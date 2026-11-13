@@ -30,6 +30,12 @@ before anything is allocated; a plan over a limit (or an overflow) is refused wi
 counted there first. Since ADR 0058 slice G1a that includes the group indexes of every mixer gain lane
 and clip gain envelope (`compile/gain_index.rs`: 4 bytes a point plus an entry each; a 100,000-point
 envelope is 400,000 bytes), built with every plan, structural or not, and held in `PreparedPlan`.
+Since slice G1 it also holds each track's resolved fader lanes (`TrackGain`: the Volume and trim
+lanes by their position in the plan's session, and the VCA's track index), and every strip carries
+the fader's two `f64` curves (level and gate, a block each, in `strip_bytes`). Adoption swaps the
+table into `ActivePlan` together with the session (`active.rs`), so the displaced one returns in the
+envelope; render workers hold a clone of the plan's `Arc` while they hold a strip, as they hold the
+session (`strip_pool.rs`).
 
 ## Plug-in delay compensation (PDC)
 

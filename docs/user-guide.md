@@ -762,6 +762,12 @@ channel fader's scale and stop where it does, at +6 dB, as in Ableton Live and L
 saved higher by an earlier build is kept and shown as it is (the control sits at the top) until you
 change it; moving an automation point only in time keeps its value.
 
+Track and master volume automation, the trim lane and a VCA's fader follow their lanes sample by
+sample, so a breakpoint acts on its own sample and the level is the same at every audio buffer size
+and in a bounce, as Ableton Live documents for volume automation and Logic Pro offers with Sample
+Accurate Automation. Several points at one time read the first point's value at that time and the
+last one's after it. A master fader stored above +12 dB plays at +12 dB.
+
 ## Main bus monitoring
 
 The main bus strip (the rightmost strip in the mixer) has a monitoring set beside its M: **Mono**,

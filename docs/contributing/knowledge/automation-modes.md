@@ -43,14 +43,17 @@ How it works:
   `touch::held(track, param)` is true (Touch and listed in `touched`). The write pass keeps writing
   the held value as before.
 - Each strip keeps a fixed table of held and returning parameters (`TouchRamps`, 8 slots, plain
-  `Copy` data). `render_active` advances it once per block before anything reads automation; a
+  `Copy` data). `render_active` updates it once per block before anything reads automation; a
   parameter that was held and no longer is starts its return at that block's first sample. Its
   value is linear from the static value to the lane's value, the lane's weight going from 0 at the
-  release to 1 after the session's configured return time (default 9,600 samples at 48 kHz). The table moves
-  with the strip into new plan tables (`move_strip`). No allocation, no lock.
-- Faders read the ramp at each block's first and last sample, like every fader curve; pans on
-  their 64-sample grid; sends at the block start. Plug-in parameters return in block steps (the
-  block-start value), and the lane's breakpoints go out at their offsets again from the ramp's end.
+  release to 1 after the session's configured return time (default 9,600 samples at 48 kHz),
+  counted in samples the strip rendered (ADR 0058 slice G1: the strip notes what it rendered, and
+  the next block's update advances by that, so a block whose preparation skipped the strip loses
+  none). The table moves with the strip into new plan tables (`move_strip`). No allocation, no lock.
+- The track and master faders, the trim lane and a VCA's fader blend the return per sample in `f64`
+  (ADR 0058 slice G1, decision 8); pans read it on their 64-sample grid and sends at the block start
+  (until slice G2). Plug-in parameters return in block steps (the block-start value, today's `f32`
+  blend), and the lane's breakpoints go out at their offsets again from the ramp's end.
 
 Switching a Touch track to Read or Latch while a control is held counts as a release: the
 parameter ramps back to its lane in the new mode. (Write leaves the Volume lane unread, as always.)
@@ -76,8 +79,8 @@ Not covered:
 - A strip that cannot move into a new plan's tables (it is rebuilt) starts with a fresh ramp table:
   a return running at that moment is lost and the lane applies at once; holds still work, since
   they read `Mixer::touched` directly.
-- A strip still out with a render worker at a block's start (ADR 0029) does not advance its table
-  that block, so its return runs longer by the missed blocks (which are silent for that strip).
+- A strip still out with a render worker at a block's start (ADR 0029) does not update its table
+  that block; the samples it renders are still counted, so the return loses none of them.
 - `sync_touched` reports at most `MAX_HELD` (64) held parameters per track, the newest; older
   touches past it count as released.
 

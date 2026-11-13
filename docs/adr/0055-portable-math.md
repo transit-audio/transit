@@ -3,7 +3,7 @@ title: Portable math, so an offline render is bit-identical on every operating s
 -->
 # ADR 0055: Portable math
 
-- **Status:** accepted 2026-11-12 (proposed 2026-11-12; settled after three judging rounds with edits; the product choices decided by the maintainer on 2026-11-12: the recommendations of the earlier open list, Settled choices); amended 2026-11-12: the FFT is its own slice, 2b, written directly in `transit_math::fft` before its first consumer (Amendment 2026-11-12)
+- **Status:** accepted 2026-11-12 (proposed 2026-11-12; settled after three judging rounds with edits; the product choices decided by the maintainer on 2026-11-12: the recommendations of the earlier open list, Settled choices); amended 2026-11-12: the FFT is its own slice, 2b, written directly in `transit_math::fft` before its first consumer (Amendment 2026-11-12); amended 2026-11-13 with ADR 0058 slice G1: `f64`-input gain conversions with named caps, and slice 4b's fader item withdrawn (Amendment with ADR 0058 slice G1)
 - **Date:** 2026-11-12
 - **Implementation:** not started. Slices in the Slices section. Issues #437, #277.
 - **Reopen when:** a `libm` release changes a pinned output table and the change is wanted; a pure-Rust correctly rounded library covers the v1 function list; a per-sample device misses the cost budget of decision 6 even with a fast variant; Rust gains a sound way to run code under flush-to-zero; a hosted plug-in is measured slowing down on denormals because transit sets no mode; a target without IEEE binary32 and binary64 semantics is adopted (ADR 0037); or the maintainer extends the promise to real-time playback.
@@ -329,6 +329,12 @@ The maintainer decided on 2026-11-12 that the FFT is not part of slice 2. It bec
 - **Unchanged.** Exactly one FFT implementation for rendered code, in `transit-math`; its specification in 2.7 (radix-2 real FFT, power-of-two sizes, twiddles from the seam, a fixed arithmetic order, a caller-owned twiddle table and scratch, `f64` and `f32`, complex forward and inverse); `rustfft` stays for display only.
 - **Judging round 1 edits.** The evidence is stated more exactly, and the specification is not loosened. The arithmetic order is one platform-independent sequence of separate multiplies and adds, with no fused multiply-add, no fast-math operations and no CPU-dependent path (source review verifies this, since automatic contraction is off in Rust but an explicit `mul_add` is not). One pinned output table covers every variant (real and complex, forward and inverse, `f32` and `f64`) at every power-of-two size from 256 through 524,288 and passes unchanged on every Windows, Linux and macOS CI run. The size range is now stated in 2.7 and slice 2b.
 - **Where it shows.** 2.7, the Parametric EQ slice 1 paragraph of decision 7, slices 2, 2b and 4e, and the Context sentence on ADR 0054.
+
+## Amendment with ADR 0058 slice G1
+
+Amendment (with ADR 0058 slice G1): `transit_math::gain` gains `db_to_gain_f64` and `db_to_gain_f64_unrounded`, `f64`-input conversions with named caps, added under 2.4 with the tests of 2.9 for an `f64` input and adversarial midpoint inputs; their contract is faithful rounding for every `f64` input (2.9's correct-rounding survey covers `f32` inputs only). Slice 4b's fader item (hoisting `lerp_gain`'s endpoint conversions) is withdrawn: ADR 0058 slice G1 replaces that code with a per-sample evaluation; 4b keeps the mixer's other conversions except the trim and send levels, which ADR 0058 converts.
+
+- **Where it shows.** 2.4 and 2.9 (the two functions and their tests, in `crates/math/src/gain.rs` and `crates/math/tests/gain_f64.rs`); decision 6's fader paragraph and slice 4b, whose fader item this withdraws. The second part of the amendment, on decision 1's block-size exclusion, lands with ADR 0058 slice G5.
 
 ## Related
 
