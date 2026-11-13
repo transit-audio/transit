@@ -290,8 +290,11 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // pre-fader copy before any pre-fader send or key reads it, `scratch` by the instrument's
         // second output channel (its contract: an instrument writes every output channel; a mono
         // strip lends `scratch` as that channel), `clipbuf` by each clip's render before its
-        // effects and the mix read it, `outbuf` by `DelayLine::read_x`, which clears and refills it.
+        // effects and the mix read it, `outbuf` by `DelayLine::read_x`, which clears and refills it,
+        // `level` and `gate` by the fader stage's moving path before it forms a gain from them.
         buf: _,
+        level: _,
+        gate: _,
         pre: _,
         key_pre,
         scratch: _,

@@ -7,11 +7,15 @@
 //! held through the session's runtime `Mixer::touched` (it reaches the audio thread with the
 //! session it already publishes for every control move); the mix decides the rest here.
 //!
-//! A strip keeps a fixed table of the parameters it holds or returns ([`TouchRamps`]), advanced once
+//! A strip keeps a fixed table of the parameters it holds or returns ([`TouchRamps`]), updated once
 //! per block on the audio thread before anything reads automation ([`TouchRamps::begin`]). A
 //! release seen at a block's start ramps from that block's first sample: linear from the held
 //! value (the control's static value, which the hold left there) to the lane's value, weight 0 at
 //! the first sample and the lane's own value after the configured number of rendered samples.
+//! A return counts the samples its strip rendered ([`TouchRamps::rendered`], called where the strip
+//! renders), so a block whose preparation skipped the strip loses none of them (ADR 0058, decision
+//! 8 and the inventory of decision 16). The blend is in `f64` ([`blend`]); the fader stage applies it
+//! per sample, other readers at their block offsets.
 //! Allocation-free and lock-free: plain `Copy` slots, string compares and a hash of the parameter.
 
 use transit_model::{AutoParam, AutomationLane, AutomationMode, Track};
@@ -53,17 +57,17 @@ struct Slot {
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct TouchRamps {
     slots: [Slot; TOUCH_SLOTS],
-    /// The frames of the block `begin` last started (what the next one advances by).
-    last: u32,
+    /// Samples the strip rendered since `begin` last ran (what the next one advances by).
+    rendered: u32,
 }
 
 impl TouchRamps {
-    /// Audio thread, once at the start of each block of `frames`, before anything reads `t`'s
-    /// automation: advances running ramps by the previous block, starts one (of `len` samples) for
-    /// each parameter released since, and notes the parameters held now. A parameter held again
-    /// while it returns is held at once.
-    pub(crate) fn begin(&mut self, t: &Track, frames: usize, len: u32) {
-        let last = std::mem::replace(&mut self.last, u32::try_from(frames).unwrap_or(u32::MAX));
+    /// Audio thread, once at the start of each block, before anything reads `t`'s automation:
+    /// advances running ramps by the samples the strip rendered since the last call, starts one (of
+    /// `len` samples) for each parameter released since, and notes the parameters held now. A
+    /// parameter held again while it returns is held at once.
+    pub(crate) fn begin(&mut self, t: &Track, len: u32) {
+        let last = std::mem::take(&mut self.rendered);
         let touch = t.mixer.automation_mode == AutomationMode::Touch;
         let holds = |key: u64| touch && t.mixer.touched.iter().any(|p| param_key(p) == key);
         for s in self.slots.iter_mut().filter(|s| s.key != 0) {
@@ -91,9 +95,22 @@ impl TouchRamps {
         }
     }
 
-    /// The lane's weight `offset` frames into the block for a parameter returning to it (0 at the
-    /// release's first sample, rising linearly), or `None` when it is not returning: the lane
-    /// applies as it is.
+    /// Audio thread, where the strip renders: it rendered `frames` samples (counted by the next
+    /// [`Self::begin`]).
+    pub(crate) fn rendered(&mut self, frames: usize) {
+        self.rendered = self.rendered.saturating_add(u32::try_from(frames).unwrap_or(u32::MAX));
+    }
+
+    /// The return of `key` at the block's first sample: `(left, len)`, the samples it has left and
+    /// its length, or `None` when it is not returning (the lane applies as it is).
+    pub(crate) fn returning(&self, key: u64) -> Option<(u32, u32)> {
+        let s = self.slots.iter().find(|s| s.key == key && !s.held)?;
+        (s.left > 0 && s.len > 0).then_some((s.left, s.len))
+    }
+
+    /// The lane's weight `offset` frames into the block for a device parameter returning to it (0 at
+    /// the release's first sample, rising linearly), or `None` when it is not returning: the lane
+    /// applies as it is. Device lanes keep today's `f32` blend (ADR 0058, decision 2).
     fn weight(&self, key: u64, offset: usize) -> Option<f32> {
         let s = self.slots.iter().find(|s| s.key == key && !s.held)?;
         let left = s.left.saturating_sub(u32::try_from(offset).unwrap_or(u32::MAX));
@@ -111,10 +128,26 @@ pub(crate) fn held(t: &Track, is: impl Fn(&AutoParam) -> bool) -> bool {
     t.mixer.automation_mode == AutomationMode::Touch && t.mixer.touched.iter().any(is)
 }
 
-/// What a reader applies for `param` of `t` `offset` frames into the block, at timeline position
-/// `at`: the static `base` while the control is held, the lane's value otherwise, eased in from
-/// `base` while the parameter returns. `ramps` is the track's own strip table (`None` reads
-/// without a return ramp: a VCA master read from a member strip).
+/// A returning term `offset` samples into the block (ADR 0058, decision 8): `base + (lane - base) *
+/// w` in `f64`, `w = 1 - left/len` with `left` the return's samples left at that sample; the lane's
+/// own value, selected, once none are left. `ret` is [`TouchRamps::returning`] at the block's first
+/// sample. The fader stage calls it per sample, [`lane_value`] at its reader's offset.
+#[inline]
+pub(crate) fn blend(base: f64, lane: f64, ret: Option<(u32, u32)>, offset: usize) -> f64 {
+    let Some((left, len)) = ret else { return lane };
+    let left = left.saturating_sub(u32::try_from(offset).unwrap_or(u32::MAX));
+    if left == 0 {
+        return lane;
+    }
+    base + (lane - base) * (1.0 - f64::from(left) / f64::from(len))
+}
+
+/// What a reader applies for the mixer gain lane `param` of `t` `offset` frames into the block, at
+/// timeline position `at`, rounded once to `f32`: the static `base` while the control is held, the
+/// lane's value by the gain-lane evaluator (ADR 0058, decision 2) otherwise, eased in from `base`
+/// while the parameter returns ([`blend`]). `ramps` is the track's own strip table (`None` reads
+/// without a return ramp: a VCA master read from a member strip). Pan and send level read here once
+/// per pan cell and block (until slice G2); the fader stage evaluates the same terms per sample.
 pub(crate) fn lane_value(
     t: &Track,
     ramps: Option<&TouchRamps>,
@@ -127,11 +160,8 @@ pub(crate) fn lane_value(
     if held(t, |p| p == param) {
         return base;
     }
-    let v = lane.value_at(at, base);
-    match ramps.and_then(|r| r.weight(param_key(param), offset)) {
-        Some(w) => base + (v - base) * w,
-        None => v,
-    }
+    let v = lane.gain_value_at(at, base);
+    blend(f64::from(base), v, ramps.and_then(|r| r.returning(param_key(param))), offset) as f32
 }
 
 /// [`lane_value`] for an insert or instrument parameter (`slot`, `name`), without building an
@@ -142,7 +172,8 @@ pub(crate) fn plugin_value(t: &Track, ramps: &TouchRamps, slot: u8, name: &str, 
     if held(t, |p| matches!(p, AutoParam::Plugin { slot: s, param } if *s == slot && param == name)) {
         return (base, 0, true);
     }
-    let v = lane.value_at(at, base);
+    // A device lane: today's evaluator (ADR 0058, decision 2).
+    let v = lane.device_value_at(at, base);
     let key = plugin_key(slot, name);
     match ramps.weight(key, 0) {
         Some(w) => (base + (v - base) * w, ramps.left(key, 0), false),
@@ -173,17 +204,25 @@ impl TouchRamps {
     }
 
     /// Test seam (feature `testing`, #742 section 14): every slot (its key, held flag, ramp left
-    /// and length; a free slot is all zero) and the last block's frames.
+    /// and length; a free slot is all zero) in canonical form: the samples the strip rendered since
+    /// the last `begin` are applied to the running returns as the next `begin` applies them. A strip
+    /// a worker held through a block's preparation carries them one `begin` longer than the serial
+    /// render does (ADR 0058, decision 8: returns count rendered samples), with the same outcome.
     #[cfg(feature = "testing")]
     pub(crate) fn record(&self, w: &mut transit_state_record::Writer<'_>) {
-        let TouchRamps { slots, last } = self;
-        for Slot { key, held, left, len } in slots {
-            w.u64(*key);
-            w.bool(*held);
-            w.u32(*left);
-            w.u32(*len);
+        let TouchRamps { slots, rendered } = self;
+        for s in slots {
+            let advanced = match s.left.saturating_sub(*rendered) {
+                _ if s.key == 0 || s.held => *s,
+                0 => Slot::default(),
+                left => Slot { left, ..*s },
+            };
+            let Slot { key, held, left, len } = advanced;
+            w.u64(key);
+            w.bool(held);
+            w.u32(left);
+            w.u32(len);
         }
-        w.u32(*last);
     }
 }
 

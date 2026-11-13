@@ -27,6 +27,7 @@ pub(crate) fn service_idle_states(s: &Session, t: &Track, strip: &mut Strip, pos
         inst.plugin.service_idle_state();
     }
 }
+use transit_math::gain::{TRIM_CAP_DB, db_to_gain_f64_unrounded};
 use transit_rt::phase_marker::Phase;
 
 /// Live input routed to monitored tracks.
@@ -46,6 +47,9 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) aligned: bool,
     /// The callback's phase marker (#162), when the engine has one: strips say which they are in.
     pub(crate) marker: Option<&'a transit_rt::phase_marker::PhaseMarker>,
+    /// The plan's group indexes and resolved fader lanes (ADR 0058 G1), from the same plan as the
+    /// session the strip renders with.
+    pub(crate) gains: &'a Arc<crate::compile::GainIndexes>,
 }
 
 pub(crate) struct StripRender<'a> {
@@ -296,12 +300,11 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
 
 fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, transport: &Transport) {
     let StripRender { live, pos, frames, keys, .. } = *block;
-    let trim = db_to_gain(t.mixer.trim_db) * if t.mixer.phase_invert { -1.0 } else { 1.0 };
-    if (trim - 1.0).abs() > f32::EPSILON {
-        for c in strip.buf.iter_mut() {
-            c.iter_mut().take(frames).for_each(|x| *x *= trim);
-        }
-    }
+    // The static trim (ADR 0058, decisions 3 and 5): the exact conversion with its +24 dB cap, the
+    // phase invert as its sign, rounded once and applied by the in-place rule (exactly 1.0 leaves
+    // the input's bits; any other gain, however close to 1, is applied).
+    let trim = db_to_gain_f64_unrounded(f64::from(t.mixer.trim_db), TRIM_CAP_DB);
+    crate::fader::apply_constant(&mut strip.buf, frames, (if t.mixer.phase_invert { -trim } else { trim }) as f32);
     let mut gr = 0.0f32;
     // A latent instrument delays its track like an insert does (G8), and so does an External
     // Instrument that plays (ADR 0020 decision 6).
@@ -383,8 +386,9 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
 }
 
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
-    let StripRender { s, pos, frames, any_solo, .. } = *block;
-    let auto_mute = t.mixer.automation_mode.reads() && t.lane(&AutoParam::Mute).is_some_and(|l| l.value_at(pos, 0.0) >= 0.5);
+    let StripRender { s, pos, frames, any_solo, live, .. } = *block;
+    // The mute lane, read once per block until slice G2's gate, by the gain-lane evaluator.
+    let auto_mute = t.mixer.automation_mode.reads() && t.lane(&AutoParam::Mute).is_some_and(|l| l.gain_value_at(pos, 0.0) >= 0.5);
     let soloed_out = any_solo && !t.mixer.solo && !t.mixer.solo_safe && !receives_solo(s, t);
     strip.muted = t.mixer.mute || auto_mute || soloed_out;
     if strip.key_pre || t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
@@ -393,42 +397,22 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
             d.extend_from_slice(src.get(..frames.min(d.capacity())).unwrap_or(&[]));
         }
     }
-    // Endpoints are the first and last sample of this block. The next block starts on its own
-    // first sample, so a breakpoint there does not ramp the block before it.
-    let last = pos.saturating_add(frames.saturating_sub(1) as i64);
-    let end = frames.saturating_sub(1);
-    let ramps = Some(&strip.touch);
-    let mut v0 = volume_db_at(t, ramps, pos, 0);
-    let mut v1 = volume_db_at(t, ramps, last, end);
-    // Trim automation (an offset on top of the volume curve).
-    if let Some(l) = t
-        .automation
-        .iter()
-        .find(|l| matches!(&l.param, AutoParam::Plugin { slot: u8::MAX, param } if param == "trim"))
-        .filter(|l| !l.points.is_empty())
-    {
-        v0 += touch::lane_value(t, ramps, &l.param, l, 0.0, pos, 0);
-        v1 += touch::lane_value(t, ramps, &l.param, l, 0.0, last, end);
+    // VCA master: its fader offsets the member's (a term of the fader's dB sum), and its mute mutes
+    // the member. The VCA's return ramp lives on its own strip, so a released VCA fader goes back to
+    // its lane without one here.
+    let gains: &crate::compile::GainIndexes = live.gains;
+    let vca = match gains.track(usize::from(strip.track)) {
+        Some(e) => e.vca.and_then(|i| s.tracks.get(i)),
+        None => t.mixer.vca.and_then(|vid| s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)),
+    };
+    if vca.is_some_and(|v| v.mixer.mute) {
+        strip.muted = true;
     }
-    // VCA master: its fader offsets the member's, and its mute mutes the member. The VCA's return
-    // ramp lives on its own strip, so a released VCA fader goes back to its lane without one here.
-    if let Some(vid) = t.mixer.vca
-        && let Some(vca) = s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)
-    {
-        v0 += volume_db_at(vca, None, pos, 0);
-        v1 += volume_db_at(vca, None, last, end);
-        if vca.mixer.mute {
-            strip.muted = true;
-        }
-    }
-    let (g0, g1) = if strip.muted { (-144.0, -144.0) } else { (v0.min(12.0), v1.min(12.0)) };
-    for c in strip.buf.iter_mut() {
-        for i in 0..frames {
-            if let Some(x) = c.get_mut(i) {
-                *x *= lerp_gain(g0, g1, i, frames.saturating_sub(1));
-            }
-        }
-    }
+    // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain.
+    let level = crate::fader::Level::track(s, t, gains, usize::from(strip.track), &strip.touch, strip.muted);
+    let Strip { buf, level: curve, gate, .. } = &mut *strip;
+    level.render(pos, frames, live.monitor_only, curve, gate, |g| g.apply_in_place(buf, frames));
+    strip.touch.rendered(frames);
 }
 
 /// A master fader over the main mix: copies the mix into the strip, runs its inserts and writes
@@ -476,21 +460,12 @@ pub(crate) fn process_master(
             }
         }
     }
-    let v0 = volume_db_at(t, Some(&strip.touch), pos, 0);
-    // Same endpoints as a track fader: the block's first and last sample, ramping over frames - 1.
-    let end = frames.saturating_sub(1);
-    let v1 = volume_db_at(t, Some(&strip.touch), pos.saturating_add(end as i64), end);
-    let n = main.len();
-    for (ch, src) in strip.buf.iter().enumerate().take(n) {
-        if let Some(m) = main.get_mut(ch) {
-            for i in 0..frames {
-                let g = lerp_gain(v0, v1, i, frames.saturating_sub(1));
-                if let (Some(d), Some(x)) = (m.get_mut(i), src.get(i)) {
-                    *d = x * g;
-                }
-            }
-        }
-    }
+    // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
+    // cap and the in-place rule, written into the main mix.
+    let level = crate::fader::Level::master(t, live.gains, usize::from(strip.track), &strip.touch);
+    let Strip { buf, level: curve, gate, .. } = &mut *strip;
+    level.render(pos, frames, live.monitor_only, curve, gate, |g| g.apply_into(buf, main, frames));
+    strip.touch.rendered(frames);
 }
 
 /// Below this magnitude (about -120 dBFS) a sample counts as silence for insert suspension.

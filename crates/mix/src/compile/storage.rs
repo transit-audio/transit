@@ -15,18 +15,20 @@ fn add(a: usize, b: usize) -> Result<usize, CompileError> {
 }
 
 /// Bytes one strip's prepared storage takes: `buf`, `pre`, `outbuf` and `clipbuf` (channels ×
-/// block each), `scratch` (block), two delay lines (channels × (`cap` + block); 0 when the strip
-/// keeps its live lines), its insert positions (filled or not), its clip-effect entries, its
-/// meter, and the strip itself. (An instrument's event state is its slot's, see `plan_slot`.)
+/// block each), `scratch` (block), the fader's two `f64` curve buffers (its level and its gate, block
+/// each: ADR 0058, decision 16), two delay lines (channels × (`cap` + block); 0 when the strip keeps
+/// its live lines), its insert positions (filled or not), its clip-effect entries, its meter, and the
+/// strip itself. (An instrument's event state is its slot's, see `plan_slot`.)
 pub(crate) fn strip_bytes(ch: usize, block: usize, cap: usize, inserts: usize, clips: usize) -> Result<usize, CompileError> {
     let f = size_of::<f32>();
     let bufs = mul(mul(mul(ch, block)?, 4)?, f)?;
     let scratch = mul(block, f)?;
+    let curves = mul(mul(block, 2)?, size_of::<f64>())?;
     let delays = if cap == 0 { 0 } else { mul(mul(mul(ch, add(cap, block)?)?, 2)?, f)? };
     let slots = mul(inserts, size_of::<Option<PluginSlot>>() + size_of::<bool>())?;
     let entries = mul(clips, size_of::<(u64, ClipFx)>())?;
     let meter = mul(ch, StripMeter::CHANNEL_BYTES)?;
-    [scratch, delays, slots, entries, meter, size_of::<Strip>()].into_iter().try_fold(bufs, add)
+    [scratch, curves, delays, slots, entries, meter, size_of::<Strip>()].into_iter().try_fold(bufs, add)
 }
 
 /// Checks every limit and the prepared bytes, with each strip's delay capacity from `cap_of`
@@ -121,6 +123,8 @@ pub(super) fn measure(
     bytes = add(bytes, mul(edge_bound, 128)?)?;
     // The group indexes of every mixer gain lane and clip envelope (ADR 0058 G1a), with their entries.
     bytes = add(bytes, super::gain_index::bytes(s)?)?;
+    // Each track's resolved fader lanes, and the shared header the active plan holds them in (G1).
+    bytes = add(bytes, super::gain_index::track_bytes(s)?)?;
     over("cells", cells, usize::from(u16::MAX))?;
     over("prepared_bytes", bytes, l.prepared_bytes)
 }

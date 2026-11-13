@@ -85,6 +85,10 @@ mod disk_tests;
 mod events;
 mod external;
 mod external_midi;
+/// The fader stage per sample (ADR 0058, slice G1).
+mod fader;
+#[cfg(test)]
+mod fader_tests;
 /// Test seam (issue #210): strip state fingerprints.
 #[cfg(feature = "testing")]
 mod fingerprint;
@@ -169,7 +173,7 @@ mod touch;
 #[cfg(test)]
 mod touch_tests;
 
-use automation::{apply_params, lerp_gain, pan_at, pan_segment, send_level, transport_at, volume_db_at};
+use automation::{apply_params, pan_at, pan_segment, send_level, transport_at};
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
 /// for the tests and the clip-path bench (`examples/clip_path_bench.rs`, ADR 0056 decision 8.8, which
 /// builds with the dev-dependency on this crate that turns `testing` on); not an API.
@@ -609,6 +613,11 @@ struct Strip {
     /// Plan mode: another strip's insert takes a pre-fader key from this one, so `pre` is filled.
     key_pre: bool,
     scratch: Vec<f32>,
+    /// The fader stage's per-sample curves (ADR 0058, decision 16): its smoothed level and its gate, in
+    /// `f64`, each the plan's largest block (allocated by the compiler, counted in `strip_bytes`).
+    /// Scratch for one block: nothing in them carries over, so they stay with the strip shell.
+    level: Vec<f64>,
+    gate: Vec<f64>,
     plugins: Vec<Option<PluginSlot>>,
     instrument: Option<PluginSlot>,
     /// Plan mode, an instrument track: the instances of its hosted MIDI effect stages, by chain
@@ -906,6 +915,8 @@ impl Strip {
             pre: Vec::new(),
             key_pre: false,
             scratch: Vec::new(),
+            level: Vec::new(),
+            gate: Vec::new(),
             plugins: Vec::new(),
             instrument: None,
             midi_fx: Vec::new(),

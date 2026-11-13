@@ -49,6 +49,7 @@ fn claimed_aux_before_cell_entry_keeps_snapshot_across_render_boundary() {
         frame: N as u64,
         marker: None,
         aligned: false,
+        gains: &plan.gain_indexes,
     };
     let b = PoolBlock {
         session: &plan.session,
@@ -190,6 +191,7 @@ fn host<R>(rig: &mut PlanRig, f: impl FnOnce(&mut Host<'_, '_>, usize, usize) ->
         frame: 0,
         marker: None,
         aligned: false,
+        gains: &plan.gain_indexes,
     };
     let empty = BusTable::default();
     let deadline = Instant::now() + FAR;

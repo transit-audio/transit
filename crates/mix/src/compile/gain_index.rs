@@ -1,8 +1,13 @@
 //! Group indexes for every mixer gain lane and clip gain envelope a plan reads (ADR 0058, decision 2
 //! and decision 16, slice G1a): counted in [`super::measure`] before anything is allocated, built off
-//! the audio thread after the plan is admitted, and held in the plan. Nothing reads them yet: slice G1
-//! reads the lane indexes, G3 the envelope indexes. The indexes change the cost of crossing a group of
-//! breakpoints sharing a time, never a value.
+//! the audio thread after the plan is admitted, and held in the plan. The indexes change the cost of
+//! crossing a group of breakpoints sharing a time, never a value.
+//!
+//! From slice G1 the fader stage reads the lane indexes through [`TrackGain`]: each track's Volume
+//! and trim lanes and its VCA, resolved once per plan against the plan's own session (by the lane's
+//! position in its track's `automation` and the VCA's track index), so the audio thread looks a
+//! strip's lanes up by its track index and never searches. The active plan holds the table beside its
+//! session and the two are swapped together at adoption. Clip envelope indexes are read from G3 on.
 
 use super::*;
 use transit_model::gain_lane::{fill_group_index, group_index_bytes};
@@ -26,11 +31,32 @@ pub(crate) struct IndexEntry {
     pub(crate) len: usize,
 }
 
-/// Every group index of a plan, in one table (one `u32` per point, offsets within each lane).
+/// A mixer gain lane a fader reads, resolved against the plan's session: its position in its track's
+/// `automation`, and its group index's place in [`GainIndexes::data`] (`None` when the lane has no
+/// index, which changes the cost of crossing a group, never a value).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LaneIx {
+    pub(crate) lane: usize,
+    pub(crate) index: Option<(usize, usize)>,
+}
+
+/// What one track's fader stage reads (ADR 0058, decision 4): the track's Volume lane and trim lane
+/// when each has points (the first lane of each, as `Track::lane` finds it), and the index of its VCA
+/// track in the plan's session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TrackGain {
+    pub(crate) volume: Option<LaneIx>,
+    pub(crate) trim: Option<LaneIx>,
+    pub(crate) vca: Option<usize>,
+}
+
+/// Every group index of a plan, in one table (one `u32` per point, offsets within each lane), and
+/// each track's resolved fader lanes, by the track's index in the plan's session.
 #[derive(Debug, Default)]
 pub(crate) struct GainIndexes {
     pub(crate) data: Box<[u32]>,
     pub(crate) entries: Box<[IndexEntry]>,
+    pub(crate) tracks: Box<[TrackGain]>,
 }
 
 impl GainIndexes {
@@ -43,6 +69,18 @@ impl GainIndexes {
     #[cfg_attr(not(test), allow(dead_code))] // Read from slice G1 on (ADR 0058).
     pub(crate) fn lane(&self, track: TrackId, lane: usize) -> Option<&[u32]> {
         self.find(track, IndexOwner::Lane(lane))
+    }
+
+    /// The fader lanes of the track at `track` in the plan's session (`None` past the table: the
+    /// reader then finds the lanes itself, without an index).
+    pub(crate) fn track(&self, track: usize) -> Option<&TrackGain> {
+        self.tracks.get(track)
+    }
+
+    /// The group index of a resolved lane.
+    pub(crate) fn index(&self, lane: &LaneIx) -> Option<&[u32]> {
+        let (start, len) = lane.index?;
+        self.data.get(start..start.checked_add(len)?)
     }
 
     /// The index of `clip`'s gain envelope on `track`.
@@ -95,6 +133,19 @@ pub(super) fn bytes(s: &Session) -> Result<usize, CompileError> {
     entries.checked_mul(size_of::<IndexEntry>()).and_then(|e| e.checked_add(table)).ok_or_else(overflow)
 }
 
+/// The bytes of the per-track fader table ([`TrackGain`], one per track) and the shared header the
+/// active plan holds the indexes in, with checked arithmetic. Allocates nothing.
+pub(super) fn track_bytes(s: &Session) -> Result<usize, CompileError> {
+    s.tracks.len().checked_mul(size_of::<TrackGain>()).and_then(|b| b.checked_add(2 * size_of::<usize>())).ok_or_else(overflow)
+}
+
+/// The position of `t`'s first lane that `is` picks, when that lane has points (as the mixer's readers
+/// find it: `Track::lane` takes the first, and an empty lane does not rule).
+fn first_lane(t: &Track, is: impl Fn(&AutoParam) -> bool) -> Option<usize> {
+    let i = t.automation.iter().position(|l| is(&l.param))?;
+    t.automation.get(i).filter(|l| !l.points.is_empty()).map(|_| i)
+}
+
 /// Builds `s`'s group indexes. Call only after [`bytes`] (through `measure`) admitted them: the two
 /// walk the same lanes and envelopes, so what is allocated is at most what was counted. A clip envelope
 /// that is not sorted by time (a file can hold one; `Session::sanitize` sorts lanes, not envelopes) gets
@@ -104,8 +155,10 @@ pub(super) fn build(s: &Session) -> GainIndexes {
         s.tracks.iter().map(|t| lanes(t).map(|(_, l)| l.points.len()).sum::<usize>() + envelopes(t).map(|c| c.gain_env.len()).sum::<usize>()).sum();
     let mut data = vec![0u32; total];
     let mut entries = Vec::with_capacity(s.tracks.iter().map(|t| lanes(t).count() + envelopes(t).count()).sum());
+    let mut tracks = Vec::with_capacity(s.tracks.len());
     let mut start = 0usize;
     for t in &s.tracks {
+        let first_entry = entries.len();
         for (i, l) in lanes(t) {
             if data.get_mut(start..).is_some_and(|out| fill_group_index(&l.points, out)) {
                 entries.push(IndexEntry { track: t.id, owner: IndexOwner::Lane(i), start, len: l.points.len() });
@@ -118,8 +171,18 @@ pub(super) fn build(s: &Session) -> GainIndexes {
                 start += c.gain_env.len();
             }
         }
+        let resolve = |lane: usize| LaneIx {
+            lane,
+            index: entries.get(first_entry..).unwrap_or_default().iter().find(|e| e.owner == IndexOwner::Lane(lane)).map(|e| (e.start, e.len)),
+        };
+        let vca = t.mixer.vca.and_then(|vid| s.tracks.iter().position(|x| x.id.0 == vid && x.kind == TrackKind::Vca));
+        tracks.push(TrackGain {
+            volume: first_lane(t, |p| *p == AutoParam::Volume).map(resolve),
+            trim: first_lane(t, AutoParam::is_trim_lane).map(resolve),
+            vca,
+        });
     }
-    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice() }
+    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice() }
 }
 
 #[cfg(test)]

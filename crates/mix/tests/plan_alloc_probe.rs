@@ -188,6 +188,51 @@ fn a_non_default_touch_release_allocates_and_frees_nothing() {
     no_cost("50 ms Touch release and its complete return", &rig.edit(&s));
 }
 
+/// ADR 0058 slice G1 (test 11): the fader stage per sample, with a moving Volume lane holding a group
+/// of points sharing a time, a moving trim lane, a VCA's moving lane, a moving master lane and a Touch
+/// return running, playing, across a locate and stopped, allocates and frees nothing.
+#[test]
+fn moving_fader_trim_vca_and_master_lanes_and_a_touch_return_allocate_nothing() {
+    use transit_model::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};
+    let (mut s, t, _) = session_with_clip();
+    s.touch_return_ms = 500;
+    let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    let m = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+    let moving = |p: AutoParam| {
+        let mut l = AutomationLane::new(p);
+        l.points = (0..400).map(|k| AutomationPoint { at: k * 97, value: if k % 2 == 0 { -3.0 } else { -15.0 } }).collect();
+        // A group of points sharing a time, inside a block.
+        l.points.splice(10..10, (0..50).map(|k| AutomationPoint { at: 9 * 97 + 40, value: -(k as f32) }));
+        l
+    };
+    let tr = s.track_mut(t).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Touch;
+    tr.mixer.touched.push(AutoParam::Volume);
+    tr.mixer.vca = Some(vca.0);
+    tr.automation.push(moving(AutoParam::Volume));
+    tr.automation.push(moving(AutoParam::Plugin { slot: u8::MAX, param: "trim".into() }));
+    for id in [vca, m] {
+        let tr = s.track_mut(id).unwrap();
+        tr.mixer.automation_mode = AutomationMode::Read;
+        tr.automation.push(moving(AutoParam::Volume));
+    }
+    let mut rig = Rig::new(&s);
+    s.track_mut(t).unwrap().mixer.touched.clear();
+    no_cost("a Touch release over moving fader, trim, VCA and master lanes", &rig.edit(&s));
+    let (_, rest) = measure(|| {
+        rig.pos = 20_000;
+        for _ in 0..BLOCKS {
+            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
+            rig.pos += 61;
+        }
+        rig.mix.monitor_only = true;
+        for _ in 0..BLOCKS {
+            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
+        }
+    });
+    assert_eq!(rest, AllocStats::default(), "a locate, overlapping blocks and stopped blocks");
+}
+
 #[test]
 fn new_document_replaces_every_slot_kind_without_callback_allocation() {
     let (mut s, t, clip) = session_with_clip();

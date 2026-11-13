@@ -125,12 +125,14 @@ impl TailCtx<'_, '_> {
 impl PlanTables {
     /// Current-block preparation runs after completed tail owners are returned, never on a
     /// placeholder or a suspect processor. Key alignment therefore sees the current chain.
+    /// `_frames`, the block's length, is no longer read: the Touch returns count the samples each
+    /// strip rendered (ADR 0058 G1); the parameter stays so the render paths' calls are unchanged.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare_block(
         &mut self,
         s: &Session,
         pos: Samples,
-        frames: usize,
+        _frames: usize,
         rate: u32,
         duplex: bool,
         aligned: bool,
@@ -143,7 +145,9 @@ impl PlanTables {
                 continue;
             }
             if let Some(t) = s.tracks.get(usize::from(st.track)) {
-                st.touch.begin(t, frames, ramp);
+                // The returns advance by the samples the strip rendered (ADR 0058, decision 8):
+                // a block that skips it here loses none of them.
+                st.touch.begin(t, ramp);
                 guarded(st, |st| strip::service_idle_states(s, t, st, pos));
             }
         }

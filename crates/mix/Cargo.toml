@@ -12,6 +12,7 @@ transit-time.workspace = true
 transit-audio-io.workspace = true
 transit-midi.workspace = true
 transit-dsp.workspace = true
+transit-math.workspace = true
 transit-clap-host.workspace = true
 transit-vst3-host.workspace = true
 transit-au-host.workspace = true

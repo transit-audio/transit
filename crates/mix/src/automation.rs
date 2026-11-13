@@ -258,19 +258,6 @@ pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: 
     }
 }
 
-/// The fader level at `pos`, `offset` frames into the block (`ramps`: the track's own strip's
-/// return ramps, #188).
-pub(crate) fn volume_db_at(t: &Track, ramps: Option<&TouchRamps>, pos: Samples, offset: usize) -> f32 {
-    if t.mixer.automation_mode.reads()
-        && t.mixer.automation_mode != transit_model::AutomationMode::Write
-        && let Some(l) = t.lane(&AutoParam::Volume)
-        && !l.points.is_empty()
-    {
-        return touch::lane_value(t, ramps, &AutoParam::Volume, l, t.mixer.volume_db, pos, offset);
-    }
-    t.mixer.volume_db
-}
-
 pub(crate) fn pan_at(t: &Track, ramps: &TouchRamps, idx: usize, pos: Samples, offset: usize) -> f32 {
     let base = t.mixer.pan.get(idx).copied().unwrap_or(if idx == 0 { 0.0 } else { 1.0 });
     let param = AutoParam::Pan(u8::try_from(idx).unwrap_or(0));
@@ -310,12 +297,6 @@ pub(crate) fn send_level(t: &Track, ramps: &TouchRamps, i: usize, base: f32, pos
         return touch::lane_value(t, Some(ramps), &param, l, base, pos, 0);
     }
     base
-}
-
-pub(crate) fn lerp_gain(db0: f32, db1: f32, i: usize, n: usize) -> f32 {
-    let g0 = db_to_gain(db0);
-    let g1 = db_to_gain(db1);
-    if n == 0 { g0 } else { g0 + (g1 - g0) * (i as f32 / n as f32) }
 }
 
 #[cfg(test)]
@@ -366,34 +347,27 @@ mod tests {
 
     #[test]
     fn master_fader_samples_and_ramps_like_a_track_fader() {
-        // #151: a block samples its curve at its first and last sample and ramps across
-        // `frames - 1`. A breakpoint on the next block's first sample must not move this one.
+        // #151's scene, rewritten to ADR 0058 decision 1 (G1 re-pin): the fader is evaluated per
+        // sample, so a breakpoint on the next block's first sample moves nothing before it, and the
+        // track and the master render the same samples, each the lane's closed form.
+        use crate::fader_tests::{bits, lane, render_parts, stereo_dc};
+        use transit_math::gain::{FADER_CAP_DB, db_to_gain_f64};
         const BLOCK: usize = 512;
-        let step = |lane: &mut transit_model::AutomationLane| {
-            lane.set_point(0, 0.0);
-            lane.set_point(BLOCK as i64 - 1, 0.0);
-            lane.set_point(BLOCK as i64, -20.0);
-            lane.set_point(2 * BLOCK as i64, -20.0);
-        };
+        let points = [(0, 0.0), (BLOCK as i64 - 1, 0.0), (BLOCK as i64, -20.0), (2 * BLOCK as i64, -20.0)];
         let render = |on_master: bool| {
-            let (mut s, t) = session_with_dc(0.5, 4 * BLOCK);
+            let mut s = Session::default();
+            let t = stereo_dc(&mut s, 0.5, 4 * BLOCK, 912);
             let m = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
-            let id = if on_master { m } else { t };
-            let tr = s.track_mut(id).unwrap();
+            let tr = s.track_mut(if on_master { m } else { t }).unwrap();
             tr.mixer.automation_mode = transit_model::AutomationMode::Read;
-            let mut lane = transit_model::AutomationLane::new(AutoParam::Volume);
-            step(&mut lane);
-            tr.automation.push(lane);
-            let mut rig = PlanRig::new(BLOCK);
-            rig.publish(&s);
-            let mut out = rig.render(0)[0].clone();
-            out.extend_from_slice(&rig.render(BLOCK as i64)[0]);
-            out
+            tr.automation.push(lane(AutoParam::Volume, &points));
+            render_parts(&s, BLOCK, &[(0, 2 * BLOCK)], &[BLOCK])
         };
         let (track, master) = (render(false), render(true));
-        assert_eq!(track.len(), master.len());
-        for (i, (a, b)) in track.iter().zip(&master).enumerate() {
-            assert!((a - b).abs() < 1e-6, "sample {i}: track {a} vs master {b}");
+        assert_eq!(bits(&track), bits(&master), "the master fader renders as a track fader");
+        for (n, x) in track[0].iter().enumerate() {
+            let want = if n < BLOCK { 0.5 } else { 0.5 * db_to_gain_f64(-20.0, FADER_CAP_DB) };
+            assert_eq!(*x, want, "sample {n}");
         }
     }
 

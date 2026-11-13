@@ -208,6 +208,7 @@ impl MixEngine {
         eng.plan = Some(Box::new(ActivePlan {
             id: PlanIdentity { generation: PlanGeneration::EMPTY, base: PlanGeneration::EMPTY, target },
             session: Arc::new(Session::default()),
+            gain_indexes: Arc::default(),
             tables: PlanTables::default(),
             status: PlanStatus::default(),
             faulted: false,
@@ -293,6 +294,9 @@ impl MixEngine {
             MixEngine::retire_events(&mut self.events.status, &mut new.strips);
         }
         std::mem::swap(&mut active.session, &mut plan.session);
+        // The session's group indexes and resolved fader lanes go with it (ADR 0058 G1), so the
+        // displaced table returns in the envelope and is freed off the audio thread.
+        std::mem::swap(&mut active.gain_indexes, &mut plan.gain_indexes);
         fault_point(4);
         // An instrument on a track that became inactive keeps no pending events (F10).
         MixEngine::void_silent_instruments(active);
@@ -412,7 +416,7 @@ impl MixEngine {
             return;
         };
         crate::render_pool::panic_checkpoint(&mut plan.tables.strips, self.pool.as_ref());
-        let ActivePlan { id, session, tables, status, .. } = plan;
+        let ActivePlan { id, session, gain_indexes, tables, status, .. } = plan;
         let sample_rate = id.target.sample_rate;
         let s: &Session = session;
         // A seek or loop wrap releases what the clips play; live sources keep sounding (F10).
@@ -479,6 +483,7 @@ impl MixEngine {
             frame,
             marker: self.marker.as_deref(),
             aligned: self.input_aligned,
+            gains: gain_indexes,
         };
         let mark = |phase: Phase, strip: Option<u32>| {
             if let Some(m) = live_in.marker {

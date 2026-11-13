@@ -134,7 +134,7 @@ impl<'a> MacroLanes<'a> {
         let mut value = None;
         for (i, m) in self.rack.mappings_to(self.member, self.slot, param) {
             if let Some(l) = macro_lane(self.lanes, i) {
-                value = Some(m.plain(l.value_at(pos, 0.0)));
+                value = Some(m.plain(l.device_value_at(pos, 0.0)));
             }
         }
         value
@@ -155,7 +155,7 @@ pub(crate) fn macro_values(s: &Session, t: &Track, pos: Samples) -> [f32; 8] {
     let reads = rack_track.mixer.automation_mode.reads();
     for (i, (out, m)) in v.iter_mut().zip(rack.macros.iter()).enumerate() {
         let lane = if reads { macro_lane(&rack_track.automation, i) } else { None };
-        let x = lane.map_or(m.value, |l| l.value_at(pos, m.value));
+        let x = lane.map_or(m.value, |l| l.device_value_at(pos, m.value));
         *out = if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 };
     }
     v

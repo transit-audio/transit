@@ -279,10 +279,11 @@ pub struct PreparedPlan {
     pub(crate) dst_claimed: Box<[bool]>,
     /// Sorted by id: each track and its strip index in the plan.
     pub(crate) tracks: Box<[(TrackId, u16)]>,
-    /// The group indexes of the plan's mixer gain lanes and clip envelopes (ADR 0058 G1a), built and
-    /// admitted by the compiler with every plan, structural or not. Not read before slice G1.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) gain_indexes: crate::compile::GainIndexes,
+    /// The group indexes of the plan's mixer gain lanes and clip envelopes and each track's resolved
+    /// fader lanes (ADR 0058 G1a, G1), built and admitted by the compiler with every plan, structural
+    /// or not, from the plan's own session. Adoption swaps it into the active plan together with the
+    /// session, so the displaced table returns in the envelope.
+    pub(crate) gain_indexes: Arc<crate::compile::GainIndexes>,
 }
 
 impl PreparedPlan {
@@ -496,6 +497,10 @@ impl Rejected {
 pub(crate) struct ActivePlan {
     pub(crate) id: PlanIdentity,
     pub(crate) session: Arc<Session>,
+    /// The session's group indexes and resolved fader lanes, swapped with `session` at adoption: the
+    /// audio thread never reads a table built for another session, and never frees one (render
+    /// workers hold a clone only while they hold a strip, as they hold the session).
+    pub(crate) gain_indexes: Arc<crate::compile::GainIndexes>,
     pub(crate) tables: PlanTables,
     pub(crate) status: PlanStatus,
     /// Set while a commit runs; still set after an unwind out of one. Render and adoption stop.

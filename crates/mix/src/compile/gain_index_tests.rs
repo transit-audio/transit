@@ -169,3 +169,92 @@ fn an_unsorted_clip_envelope_gets_no_index_and_the_plan_still_compiles() {
     assert!(bytes(&s).unwrap() >= ix.data.len() * size_of::<u32>() + ix.entries.len() * size_of::<IndexEntry>());
     rig.comp.reclaim(env);
 }
+
+/// ADR 0058 slice G1 (test 11a): every strip's count holds the fader's two `f64` curves (its level and
+/// its gate, a block each), and the plan's count holds each track's resolved fader lanes.
+#[test]
+fn the_fader_curves_and_the_track_table_are_counted() {
+    use crate::compile::strip_bytes;
+    let per_sample = strip_bytes(1, 257, 0, 0, 0).unwrap() - strip_bytes(1, 256, 0, 0, 0).unwrap();
+    assert_eq!(per_sample, 4 * size_of::<f32>() + size_of::<f32>() + 2 * size_of::<f64>(), "four f32 buffers, the scratch and two f64 curves");
+    let (s, _, _) = audio_session();
+    assert_eq!(track_bytes(&s).unwrap(), s.tracks.len() * size_of::<TrackGain>() + 2 * size_of::<usize>());
+}
+
+/// ADR 0058 slice G1 (test 11a): a session whose new storage (a strip with its fader curves, the track
+/// table) exceeds the prepared-plan limit is refused before anything is allocated, the active plan
+/// rendering on bit for bit; exactly at the limit it is admitted, its curves a block long.
+#[test]
+fn a_plan_refused_for_a_new_strips_curves_allocates_nothing_and_leaves_the_active_plan_rendering() {
+    let (base, _, _) = audio_session();
+    let mut more = base.clone();
+    let c = more.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let tr = more.track_mut(c).unwrap();
+    tr.automation.push(transit_model::AutomationLane { param: AutoParam::Volume, points: points(&[(0, 0.0), (100, -6.0)]), enabled: true });
+
+    let mut reference = Rig::new();
+    assert_eq!(reference.publish(&base), Adoption::Adopted);
+    let want: Vec<u32> = reference.render(8).iter().map(|x| x.to_bits()).collect();
+
+    let mut rig = Rig::new();
+    assert_eq!(rig.publish(&base), Adoption::Adopted);
+    let mut got = rig.render(4);
+    let attempt = |rig: &mut Rig, s: &Session| {
+        rig.issued += 1;
+        let (active, next) = (rig.comp.active(), PlanGeneration::from_raw(rig.issued));
+        let mut make = factory(&rig.log);
+        let session = Arc::new(s.clone());
+        transit_rt::testing::measure(|| rig.comp.compile(Arc::clone(&session), active, next, &mut make))
+    };
+    rig.comp.limits.prepared_bytes = 1;
+    let need = match attempt(&mut rig, &more).0 {
+        Err(CompileError::ResourceLimit { what: "prepared_bytes", need, .. }) => need,
+        other => panic!("{other:?}"),
+    };
+    rig.comp.limits.prepared_bytes = need - 1;
+    let (r, stats) = attempt(&mut rig, &more);
+    assert!(matches!(r, Err(CompileError::ResourceLimit { what: "prepared_bytes", .. })), "{r:?}");
+    assert_eq!(stats.allocs, 0, "refused before anything was allocated");
+    got.extend(rig.render(4));
+    assert_eq!(got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), want, "the active plan keeps rendering, bit for bit");
+
+    rig.comp.limits.prepared_bytes = need;
+    let mut env = rig.compile(&more);
+    let tables = env.plan().tables.as_ref().unwrap();
+    assert!(tables.strips.iter().all(|st| st.level.len() == crate::plan_tests::BLOCK && st.gate.len() == crate::plan_tests::BLOCK));
+    let ti = more.tracks.iter().position(|t| t.id == c).unwrap();
+    assert_eq!(env.plan().gain_indexes.track(ti).and_then(|g| g.volume).map(|v| v.lane), Some(0), "the new track's Volume lane, resolved");
+    assert_eq!(rig.eng.adopt_plan(&mut env), Adoption::Adopted);
+    rig.comp.reclaim(env);
+}
+
+/// ADR 0058 slice G1 (the G1a review's first point): adoption swaps the plan's group indexes and
+/// resolved fader lanes into the active plan together with the session, on the first adoption, on a
+/// session-only plan and on a structural one, so the audio thread reads the table built from its own
+/// session and the displaced table returns in the envelope, its last owner, to be freed there.
+#[test]
+fn adoption_swaps_the_gain_table_together_with_the_session() {
+    let (s, a, _) = audio_session();
+    let mut session_only = s.clone();
+    session_only.track_mut(a).unwrap().mixer.volume_db = -3.0;
+    let mut structural = session_only.clone();
+    structural.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let mut rig = Rig::new();
+    for (what, s) in [("first adoption", &s), ("session-only plan", &session_only), ("structural plan", &structural)] {
+        let active = |rig: &Rig| {
+            let p = rig.eng.plan.as_deref().unwrap();
+            (Arc::as_ptr(&p.gain_indexes), Arc::as_ptr(&p.session))
+        };
+        let (old_table, old_session) = active(&rig);
+        let mut env = rig.compile(s);
+        let (new_table, new_session) = (Arc::as_ptr(&env.plan().gain_indexes), Arc::as_ptr(&env.plan().session));
+        assert_eq!(env.plan().tables.is_some(), what != "session-only plan", "{what}: the kind of plan");
+        assert_eq!(rig.eng.adopt_plan(&mut env), Adoption::Adopted);
+        assert_eq!(active(&rig), (new_table, new_session), "{what}: the plan's table and session are active together");
+        assert_eq!((Arc::as_ptr(&env.plan().gain_indexes), Arc::as_ptr(&env.plan().session)), (old_table, old_session), "{what}: both displaced into the envelope");
+        assert_eq!(Arc::strong_count(&env.plan().gain_indexes), 1, "{what}: the envelope is the displaced table's last owner");
+        let ti = s.tracks.iter().position(|t| t.id == a).unwrap();
+        assert!(rig.eng.plan.as_deref().unwrap().gain_indexes.track(ti).is_some(), "{what}: the active table covers the active session");
+        rig.comp.reclaim(env);
+    }
+}

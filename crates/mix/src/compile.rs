@@ -10,7 +10,7 @@ use transit_model::{IoDirection, IoMap, IoPath};
 mod build;
 mod gain_index;
 mod storage;
-pub(crate) use gain_index::GainIndexes;
+pub(crate) use gain_index::{GainIndexes, LaneIx, TrackGain};
 use storage::measure;
 #[cfg(test)]
 pub(crate) use storage::strip_bytes;
@@ -711,8 +711,8 @@ impl PlanCompiler {
             log::warn!("mix: dropping delay-capacity hints that exceed the plan limits ({e:?})");
             self.hints.clear();
         }
-        // Admitted by `measure` above (ADR 0058 G1a): held in the plan, not read before slice G1.
-        let gain_indexes = gain_index::build(&session);
+        // Admitted by `measure` above (ADR 0058 G1a, G1): the fader stage reads it from the active plan.
+        let gain_indexes = Arc::new(gain_index::build(&session));
 
         let id = PlanIdentity { generation: next, base, target: self.target };
         let mut description = self.describe(&session, need, mode);

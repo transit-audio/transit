@@ -4348,6 +4348,7 @@ dependencies = [
  "transit-audio-io",
  "transit-clap-host",
  "transit-dsp",
+ "transit-math",
  "transit-midi",
  "transit-mix",
  "transit-model",

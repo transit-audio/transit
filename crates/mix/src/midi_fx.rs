@@ -286,7 +286,7 @@ fn param_value(t: &Track, index: usize, fx: &MidiEffectSlot, id: &str, pos: Samp
         .find(|l| matches!(&l.param, AutoParam::Plugin { slot: s, param } if *s == slot && param == id))
         .filter(|l| !l.points.is_empty());
     match lane {
-        Some(l) => Some(l.value_at(pos, 0.0)),
+        Some(l) => Some(l.device_value_at(pos, 0.0)),
         None => fx.params.get(id).copied(),
     }
 }

@@ -1,25 +1,20 @@
-//! Captured on the unsplit renderer at bbd3721b, before #254.
+//! A render through tempo changes is identical at every block size (ADR 0058 slice G1). Until G1 this
+//! file pinned six hashes captured on Windows, one per block size (64, 512, 4096) at two tempos, on a
+//! scene with a four-point Volume lane: they differed by block size because the fader read its lane
+//! at each block's first and last sample. With the fader evaluated per sample the three renders of
+//! each tempo became bit-identical, so the fixture is replaced by this in-process equality, which
+//! holds on every platform (the record's instruction for this case).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-#[cfg(windows)]
 #[path = "common/tempo_scene.rs"]
 mod tempo_scene;
-#[cfg(windows)]
 use transit_mix::{MixEngine, render_range};
-#[cfg(windows)]
 use transit_model::AutoParam;
-#[cfg(windows)]
 use transit_time::Range;
 
-/// The golden hashes were captured on Windows. The rendered path calls libm (sin, tan, powf, exp2),
-/// whose last bit differs between MSVC's CRT, glibc and Apple's libm, so the capture holds only on
-/// Windows; the Windows CI job enforces the regression. #277 makes the math platform-exact, after
-/// which this guard goes.
-#[cfg(windows)]
 #[test]
-fn unchanged_tempo_render_goldens() {
+fn a_tempo_render_is_identical_at_every_block_size() {
     MixEngine::force_serial(true);
-    let mut rows = String::new();
-    for (name, bpm) in [("default", 120.0), ("single", 137.0)] {
+    for bpm in [120.0, 137.0] {
         let mut s = tempo_scene::scene();
         s.tempo.set_tempo(0, bpm).unwrap();
         let tr = &mut s.tracks[0];
@@ -39,40 +34,14 @@ fn unchanged_tempo_render_goldens() {
         for (at, value) in [(0, -3.0), (371, -9.0), (4721, -2.0), (22013, -6.0)] {
             tr.lane_mut(&AutoParam::Volume).set_point(at, value);
         }
-        for block in [64, 512, 4096] {
+        let bits = |block: usize| {
             let audio = render_range(&s, Range::new(0, 48000), block);
             assert!(audio.iter().flatten().any(|v| v.abs() > 0.01));
-            // FNV-1a over channel-major IEEE-754 little-endian sample bits.
-            let hash = audio
-                .iter()
-                .flatten()
-                .flat_map(|v| v.to_bits().to_le_bytes())
-                .fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-            rows.push_str(&format!("{name} {block} {hash:016x}\n"));
+            audio.iter().map(|c| c.iter().map(|v| v.to_bits()).collect::<Vec<u32>>()).collect::<Vec<_>>()
+        };
+        let reference = bits(64);
+        for block in [512, 4096] {
+            assert!(bits(block) == reference, "{bpm} bpm: the render at {block}-sample blocks differs from the one at 64");
         }
     }
-    let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tempo_goldens.txt");
-    if std::env::var_os("TRANSIT_CAPTURE_TEMPO_GOLDENS").is_some() {
-        std::fs::write(fixture, &rows).unwrap();
-    }
-    assert_golden_rows(&rows, &std::fs::read_to_string(fixture).unwrap());
-}
-
-/// Compares line by line so a fixture checked out with CRLF endings (git
-/// `core.autocrlf` on Windows) still matches the LF rows built above.
-fn assert_golden_rows(rows: &str, fixture_text: &str) {
-    assert_eq!(rows.lines().collect::<Vec<_>>(), fixture_text.lines().collect::<Vec<_>>());
-}
-
-#[test]
-fn the_golden_comparison_ignores_line_endings() {
-    let rows = "default 64 0123456789abcdef\nsingle 512 fedcba9876543210\n";
-    assert_golden_rows(rows, &rows.replace('\n', "\r\n"));
-    assert_golden_rows(rows, rows);
-}
-
-#[test]
-#[should_panic]
-fn the_golden_comparison_still_catches_a_changed_row() {
-    assert_golden_rows("default 64 0123456789abcdef\n", "default 64 0123456789abcdee\r\n");
 }

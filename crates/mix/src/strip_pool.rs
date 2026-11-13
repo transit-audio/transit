@@ -72,6 +72,9 @@ struct Job {
     /// The plan's Session while the strip is away (a clone of the plan's `Arc`, so never the last
     /// owner: a plan is not adopted while a strip is away).
     session: Option<Arc<Session>>,
+    /// The plan's group indexes and fader lanes (ADR 0058 G1), held exactly as `session` is: set with
+    /// it, taken back with it, a clone of the plan's own `Arc`.
+    gains: Option<Arc<crate::compile::GainIndexes>>,
     pos: Samples,
     frames: usize,
     any_solo: bool,
@@ -112,6 +115,7 @@ impl Job {
         Job {
             strip: Strip::new(),
             session: None,
+            gains: None,
             pos: 0,
             frames: 0,
             any_solo: false,
@@ -139,6 +143,7 @@ impl Job {
         let Job {
             strip,
             session,
+            gains,
             pos,
             frames,
             any_solo,
@@ -157,6 +162,7 @@ impl Job {
             rendered,
         } = self;
         if let Some(s) = session.as_deref()
+            && let Some(gains) = gains.as_ref()
             && let Some(t) = s.tracks.get(usize::from(strip.track))
         {
             let input: &[Vec<f32>] = if *duplex { no_input } else { &[] };
@@ -173,6 +179,7 @@ impl Job {
                 frame: *frame,
                 marker,
                 aligned: *aligned,
+                gains,
             };
             let block = StripRender { s, busses, live: &live, pos: *pos, frames: *frames, any_solo: *any_solo, keys };
             guarded(strip, |st| process_strip(t, st, &block));
@@ -652,16 +659,19 @@ impl StripPool {
 
     fn bring_home_ownership(&mut self, i: usize, table: &mut Strip) -> bool {
         let mut session = None;
+        let mut gains = None;
         let ok = self.cells.with(i, |job| {
             take_home(table, &mut job.strip);
             session = job.session.take();
+            gains = job.gains.take();
         });
         if !ok {
             self.counters.conflicts.fetch_add(1, Ordering::Relaxed);
             return false;
         }
-        // The plan still holds its own `Arc`: this drop is never the last owner.
+        // The plan still holds its own `Arc`s: these drops are never the last owner.
         drop(session);
+        drop(gains);
         if let Some(a) = self.away.get_mut(i) {
             *a = false;
         }
@@ -1007,6 +1017,7 @@ impl StripPool {
         let ok = self.cells.with(i, |job| {
             send_away(st, &mut job.strip);
             job.session = Some(Arc::clone(b.session));
+            job.gains = Some(Arc::clone(b.live.gains));
             job.pos = b.pos;
             job.frames = b.frames;
             job.any_solo = b.any_solo;
