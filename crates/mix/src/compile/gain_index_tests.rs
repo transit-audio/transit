@@ -251,7 +251,11 @@ fn adoption_swaps_the_gain_table_together_with_the_session() {
         assert_eq!(env.plan().tables.is_some(), what != "session-only plan", "{what}: the kind of plan");
         assert_eq!(rig.eng.adopt_plan(&mut env), Adoption::Adopted);
         assert_eq!(active(&rig), (new_table, new_session), "{what}: the plan's table and session are active together");
-        assert_eq!((Arc::as_ptr(&env.plan().gain_indexes), Arc::as_ptr(&env.plan().session)), (old_table, old_session), "{what}: both displaced into the envelope");
+        assert_eq!(
+            (Arc::as_ptr(&env.plan().gain_indexes), Arc::as_ptr(&env.plan().session)),
+            (old_table, old_session),
+            "{what}: both displaced into the envelope"
+        );
         assert_eq!(Arc::strong_count(&env.plan().gain_indexes), 1, "{what}: the envelope is the displaced table's last owner");
         let ti = s.tracks.iter().position(|t| t.id == a).unwrap();
         assert!(rig.eng.plan.as_deref().unwrap().gain_indexes.track(ti).is_some(), "{what}: the active table covers the active session");
