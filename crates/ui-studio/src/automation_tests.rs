@@ -834,3 +834,31 @@ fn a_volume_lanes_top_is_the_faders_and_a_higher_stored_point_is_kept_as_it_is()
     t.drag((p.x, p.y), (p.x, p.y + 10.0), json!({}));
     assert!(t.points(a, &AutoParam::Volume)[0].1 < 6.0, "{}", t.points(a, &AutoParam::Volume)[0].1);
 }
+
+/// ADR 0058 slice G1 (test 10, through the dispatcher): the lane editor's readout of a mixer gain lane
+/// is the value the mixer applies (the gain-lane evaluator, rounded once: a group of points sharing a
+/// time reads its first value there and its last after), and of a device lane the value the device
+/// receives today (`device_value_at`: the group's last value at an interior time).
+#[test]
+fn the_lane_readout_is_what_the_mixer_and_the_device_read() {
+    use transit_model::{AutomationLane, AutomationPoint, ChannelFormat, Session, TrackKind};
+    let points: Vec<AutomationPoint> =
+        [(0, 0.5f32), (64, 0.0), (64, 1.0), (128, 0.5)].iter().map(|&(at, value)| AutomationPoint { at, value }).collect();
+    let mut s = Session::default();
+    let a = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let tr = s.track_mut(a).unwrap();
+    let mut volume = AutomationLane::new(AutoParam::Volume);
+    volume.points = points.clone();
+    let mut device = AutomationLane::new(AutoParam::Plugin { slot: 0, param: "gain".into() });
+    device.points = points;
+    tr.automation.push(volume.clone());
+    tr.automation.push(device.clone());
+    let t = s.track(a).unwrap();
+    let plugin = Lane::Plugin { slot: 0, param: "gain".into() };
+    for at in [-5, 0, 1, 63, 64, 65, 100, 127, 128, 500] {
+        assert_eq!(Lane::Volume.value_at(t, at).to_bits(), (volume.gain_value_at(at, 0.0) as f32).to_bits(), "volume at {at}");
+        assert_eq!(plugin.value_at(t, at).to_bits(), device.device_value_at(at, 0.0).to_bits(), "device lane at {at}");
+    }
+    assert_eq!((Lane::Volume.value_at(t, 64), Lane::Volume.value_at(t, 65)), (0.0, 0.992_187_5), "the mixer's group rule");
+    assert_eq!(plugin.value_at(t, 64), 1.0, "today's device rule");
+}

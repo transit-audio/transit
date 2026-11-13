@@ -20,8 +20,9 @@
 //! unsorted one ([`fill_group_index`] refuses it) and a debug build asserts the order where the
 //! evaluator interpolates.
 //!
-//! Device-parameter lanes keep [`crate::AutomationLane::value_at`]; nothing in the mixer calls this
-//! module before ADR 0058 slice G1 (lanes) and G3 (clip envelopes). Allocation-free except
+//! Device-parameter lanes keep today's evaluator, [`crate::AutomationLane::device_value_at`];
+//! [`crate::AutomationLane::value_at`] dispatches by the lane's kind. The mixer reads its gain lanes
+//! here from ADR 0058 slice G1 on (clip envelopes from G3). Allocation-free except
 //! [`build_group_index`], which runs off the audio thread (the plan compiler).
 
 use crate::AutomationPoint;

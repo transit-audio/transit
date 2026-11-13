@@ -29,7 +29,10 @@ fn a_group_gives_its_first_value_at_its_time_and_its_last_after() {
         assert_eq!(l.gain_value_at(at, 0.0), 0.5, "at and after the last group");
     }
     // Today's evaluator, kept for device lanes, reads the group's last value at an interior time.
-    assert_eq!(l.value_at(64, 0.0), 1.0);
+    assert_eq!(l.device_value_at(64, 0.0), 1.0);
+    // The dispatcher reads a mixer gain lane by the gain evaluator, rounded once.
+    assert_eq!(l.value_at(64, 0.0), 0.0);
+    assert_eq!(l.value_at(65, 0.0), 0.992_187_5);
 
     // Groups first, inside and last in the lane.
     let l = lane(AutoParam::Volume, &[(0, 3.0), (0, 4.0), (10, 5.0), (10, 6.0), (20, 7.0), (20, 8.0)]);

@@ -192,8 +192,22 @@ impl AutomationLane {
         AutomationLane { param, points: Vec::new(), enabled: true }
     }
 
-    /// Value at `at` (linear interpolation; `default` when empty).
+    /// Value at `at` (`default` when empty), by the evaluator of the lane's kind (ADR 0058, decision
+    /// 2): for a mixer gain lane ([`AutoParam::is_mixer_gain`]) the gain-lane evaluator rounded once to
+    /// `f32` ([`Self::gain_value_at`]), which is exactly what the mixer applies; for every other lane
+    /// (insert, instrument, MIDI-effect and rack-macro parameters) [`Self::device_value_at`], what the
+    /// device receives. Each call evaluates one lane, so no caller needs both values. The lane editor's
+    /// readouts and the edit commands that write anchor points read lanes through here.
     pub fn value_at(&self, at: Samples, default: f32) -> f32 {
+        if self.param.is_mixer_gain() { self.gain_value_at(at, default) as f32 } else { self.device_value_at(at, default) }
+    }
+
+    /// The device-parameter evaluator, today's arithmetic kept verbatim for device lanes (ADR 0058,
+    /// decision 2): `f32` interpolation with an `f32` positional division, the first point's value at or
+    /// before the lane's first time, the group's last value at an interior time shared by several
+    /// points, a step for Mute and SendMute. The mixer's device readers (plug-in parameters, rack
+    /// macros, MIDI-effect parameters) call it directly; mixer gain lanes use [`Self::gain_value_at`].
+    pub fn device_value_at(&self, at: Samples, default: f32) -> f32 {
         let pts = &self.points;
         let Some(first) = pts.first() else { return default };
         if at <= first.at {
@@ -216,8 +230,8 @@ impl AutomationLane {
     /// The value of a mixer gain lane at `at` by the gain-lane evaluator (ADR 0058, decision 2), in
     /// `f64`: a group of breakpoints sharing a time gives its first value at its time and its last
     /// value after it, `f64` interpolation, a step for Mute and SendMute; `default` (widened) when the
-    /// lane has no points. Meant for [`AutoParam::is_mixer_gain`] lanes; not yet called by the mixer
-    /// (slice G1 switches its readers).
+    /// lane has no points. For [`AutoParam::is_mixer_gain`] lanes: the mixer reads them through it (or its
+    /// cursor, [`crate::gain_lane::GainCursor`]) from slice G1 on.
     pub fn gain_value_at(&self, at: Samples, default: f32) -> f64 {
         crate::gain_lane::gain_value_at(&self.points, at, self.param.steps()).unwrap_or(f64::from(default))
     }
