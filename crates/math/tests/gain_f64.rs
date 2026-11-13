@@ -223,6 +223,8 @@ fn adversarial_midpoint_inputs_are_faithfully_rounded() {
                 let u = db_to_gain_f64_unrounded(d, *cap);
                 let r = db_to_gain_f64(d, *cap);
                 assert!(r == lo || r == hi, "{d:e} dB at cap {cap}: {r:e} is not one of {lo:e}, {hi:e}");
+                // Rounded once: near a midpoint a double rounding stays faithful but picks the other side.
+                assert_eq!(r.to_bits(), (u as f32).to_bits(), "{d:e} dB at cap {cap}: not the unrounded result rounded once");
                 let rel = ((u - exact.0) - exact.1).abs() / exact.0;
                 assert!(rel <= bound, "{d:e} dB: relative error {rel:e} above 2^-48");
                 worst_rel = worst_rel.max(rel);
