@@ -164,11 +164,22 @@ impl GainCursor {
                     return Some(u);
                 }
                 let w = f64::from(w.value());
-                let elapsed = (i128::from(at) - i128::from(a)) as f64;
-                let span = (i128::from(b) - i128::from(a)) as f64;
+                let elapsed = position_difference(at, a);
+                let span = position_difference(b, a);
                 Some(u + (w - u) * (elapsed / span))
             }
         }
+    }
+}
+
+/// `x - y` as the nearest `f64`, exact in integers first. When the difference fits an `i64` (every real
+/// lane) the `i64` conversion is used: it rounds the same integer to the same `f64` as the `i128` one,
+/// which is a slow software conversion on common targets.
+#[inline]
+fn position_difference(x: Samples, y: Samples) -> f64 {
+    match x.checked_sub(y) {
+        Some(d) => d as f64,
+        None => (i128::from(x) - i128::from(y)) as f64,
     }
 }
 

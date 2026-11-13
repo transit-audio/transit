@@ -54,8 +54,9 @@ fn main() {
 }
 
 /// G1's workload at `rate` Hz: `tracks` stereo tracks of constant input, no inserts, each fader on a
-/// Volume lane with a breakpoint at every block start (offset per track); `moving` alternates the
-/// points between -6 and -18 dB (every block moves), else every point is -6 dB (every block is flat).
+/// Volume lane with a breakpoint in every block (offset per track); `moving` alternates the points
+/// between -6 and -18 dB (every block moves), else every point is -6 dB (the same lane, static: every
+/// block takes the constant path).
 fn gain_session(tracks: usize, secs: usize, rate: u32, block: usize, moving: bool) -> Session {
     let mut s = Session { sample_rate: SampleRate::new(rate).expect("rate"), ..Session::default() };
     let frames = rate as usize * secs;
@@ -88,8 +89,12 @@ fn median(mut v: Vec<f64>) -> f64 {
 }
 
 fn gain_bench(tracks: usize, secs: usize, runs: usize) {
-    // One core: the strips render serially.
+    // One core: the strips render serially (the offline render otherwise spreads strips over rayon's
+    // threads, which `force_serial` does not stop).
     transit_mix::MixEngine::force_serial(true);
+    if let Err(e) = rayon::ThreadPoolBuilder::new().num_threads(1).build_global() {
+        eprintln!("render_bench: could not limit rayon to one thread: {e}");
+    }
     for (rate, block, budget) in [(48_000u32, 256usize, 2.0f64), (192_000, 1024, 8.0)] {
         let range = Range::new(0, (rate as usize * secs) as i64);
         let sessions = [gain_session(tracks, secs, rate, block, false), gain_session(tracks, secs, rate, block, true)];

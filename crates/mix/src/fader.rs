@@ -7,11 +7,12 @@
 //!   `db_to_gain_f64_unrounded(D(n), FADER_CAP_DB)`, the stage's gain `f32(level · gate)`, rounded
 //!   once. The master has the Volume term alone and no gate (decision 12).
 //! - **Constant or moving** (decision 5). A stage is constant over a block when every term is: a
-//!   static value, a held control, or a lane with no breakpoint inside the block whose two bracketing
-//!   points hold bitwise-equal values (or the block lies wholly before its first or after its last
-//!   group), with no Touch return running; stopped, every sample evaluates at the parked position, so
-//!   only a running return moves. A constant stage computes its gain once; a moving one writes its
-//!   per-sample level and gate into the strip's `f64` curves and forms each sample's gain from them.
+//!   static value, a held control, or a lane whose points bounding the segments the block touches
+//!   (the last before it, those inside it, the first after it) hold bitwise-equal values, or the block
+//!   lies wholly before its first or after its last group, with no Touch return running; stopped,
+//!   every sample evaluates at the parked position, so only a running return moves. A constant stage
+//!   computes its gain once; a moving one writes its per-sample level and gate into the strip's `f64`
+//!   curves and forms each sample's gain from them.
 //!   Both evaluate the same expression, so the constant path is a proven-equal shortcut: lane values
 //!   are finite (`Session::sanitize`), and a segment between equal values gives that value at every
 //!   sample (or `+0.0` for a `-0.0` dB pair, which converts to the same gain).
@@ -79,15 +80,13 @@ impl Term<'_> {
             Term::Static(_) => true,
             Term::Lane { ret: Some(_), .. } => false,
             Term::Lane { points, .. } => {
-                let lo = points.partition_point(|p| p.at < p0);
-                let hi = points.partition_point(|p| p.at <= p1);
-                if lo != hi {
-                    return false;
-                }
-                match (lo.checked_sub(1).and_then(|i| points.get(i)), points.get(lo)) {
-                    (Some(a), Some(b)) => a.value.to_bits() == b.value.to_bits(),
-                    _ => true,
-                }
+                // The points that bound the segments the block touches: the last before it, those
+                // inside it and the first after it. Before the first or after the last group that is
+                // one point.
+                let lo = points.partition_point(|p| p.at < p0).saturating_sub(1);
+                let hi = points.partition_point(|p| p.at <= p1).saturating_add(1).min(points.len());
+                let bound = points.get(lo..hi).unwrap_or_default();
+                bound.first().is_none_or(|a| bound.iter().all(|b| b.value.to_bits() == a.value.to_bits()))
             }
         }
     }
