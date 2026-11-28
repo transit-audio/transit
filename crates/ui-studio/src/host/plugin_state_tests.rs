@@ -39,3 +39,31 @@ fn failed_state_capture_aborts_save_and_preserves_document() {
     assert_eq!(serde_json::to_value(app.engine.session()).unwrap(), before);
     assert!(app.engine.is_dirty());
 }
+
+/// ADR 0064 HM3: a save's capture of a hosted MIDI effect stage (its instance's slot key, as the
+/// player reports it) stores the state on the stage's MIDI effect slot, and the same state again
+/// stores nothing; an insert's state still goes on the insert.
+#[test]
+fn a_hosted_midi_stages_captured_state_goes_on_its_slot() {
+    let mut app = StudioApp::new(transit_engine::Engine::default(), None, crate::Services::default());
+    let t = transit_model::TrackId(app.run("track.new", serde_json::json!({"kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap());
+    {
+        let tr = app.engine.session_mut().track_mut(t).unwrap();
+        tr.midi_effects.push(transit_model::MidiEffectSlot::new("midi_velocity"));
+        tr.midi_effects.push(transit_model::MidiEffectSlot::new("clap:com.example.notes"));
+        tr.mixer.inserts[0] = Some(transit_model::Insert::new("clap:com.example.fx"));
+    }
+    let stage = transit_mix::midi_fx_slot(1).unwrap();
+    let states = vec![(t, stage, b"stage state".to_vec()), (t, 0, b"insert state".to_vec())];
+    let before = app.engine.revision;
+    assert!(app.store_plugin_states(Ok(states.clone())).is_ok(), "{}", app.status);
+    assert_ne!(app.engine.revision, before, "storing a state changes the document");
+    let tr = app.engine.session().track(t).unwrap();
+    assert_eq!(tr.midi_effects[1].state_bytes().as_deref(), Some(&b"stage state"[..]));
+    assert_eq!(tr.midi_effects[0].state, None);
+    assert_eq!(tr.mixer.inserts[0].as_ref().unwrap().state_bytes().as_deref(), Some(&b"insert state"[..]));
+    // The same states again: the document is not touched.
+    let revision = app.engine.revision;
+    assert!(app.store_plugin_states(Ok(states)).is_ok());
+    assert_eq!(app.engine.revision, revision);
+}
