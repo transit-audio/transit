@@ -24,4 +24,5 @@ pub const CONTROL_ONLY: &[(&str, &str)] = &[
     ("setup.keyboard_shortcuts", "control channel query of the registry's shortcut names; Help > Keyboard Shortcuts draws the interface's own table (shortcuts.rs TABLE), not these strings"),
     ("edit.trim_to_fill_selection", "run by the engine's own record placement (io/recording.rs place_recording, edit.trim_to_fill_selection on punch) when the interface records; no menu or control runs it by hand"),
     ("track.playlist_duplicate", "run by the engine's own take placement (io/recording.rs, midi_take.rs) when a new take lands over existing clips, so the interface's recording uses it; no menu or control runs it by hand"),
+    ("mix.midi_effect_replace", "ADR 0064 decision 12: hosted MIDI effects are reached through programmatic entry points only until the visibility slice; the card's Replace in its menu is slice HM4, behind that gate"),
 ];

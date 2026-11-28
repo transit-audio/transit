@@ -21,7 +21,7 @@ thread_local! {
     pub(super) static LISTED: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
 }
 
-#[path = "midi_effect_session_tests.rs"]
+#[path = "tests_midi_effect_session.rs"]
 mod session;
 
 const NOTES: &str = "vst3:0123456789ABCDEF0123456789ABCDEF";
