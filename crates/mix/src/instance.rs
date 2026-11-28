@@ -39,9 +39,26 @@ pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
 /// Inactive and master tracks are included (they have strips); frozen tracks are not (they play
 /// their render, [`Session::with_frozen_audio`]).
 pub fn realtime_instance_specs(s: &Session) -> Vec<InstanceSpec> {
+    specs(s, true)
+}
+
+/// The hosted (third-party) plug-in instances a realtime engine makes for `s`: (track, slot, uid,
+/// id), exactly the specs [`instance_specs`] lists (the same rules: frozen tracks, a hosted MIDI
+/// effect stage only on a track whose instrument can take one, ADR 0064 8.2), without decoding any
+/// stored state. A device whose uid survives a change but which no longer makes an instance is
+/// absent here: what a caller that must read a live state before its instance goes compares.
+#[must_use]
+pub fn hosted_instance_keys(s: &Session) -> Vec<(TrackId, usize, u64, String)> {
+    specs(s, false).into_iter().filter(|x| is_third_party(&x.id)).map(|x| (x.track, x.slot, x.uid, x.id)).collect()
+}
+
+/// [`realtime_instance_specs`]; `with_state` false leaves every `state` out (nothing decoded).
+fn specs(s: &Session, with_state: bool) -> Vec<InstanceSpec> {
     let main_ch = main_channels(s);
     let state = |ins: &transit_model::Insert| {
-        if is_third_party(&ins.plugin) {
+        if !with_state {
+            None
+        } else if is_third_party(&ins.plugin) {
             ins.state_bytes().map(Into::into)
         } else if ins.plugin == "texture" {
             ins.frozen_recording.as_ref().and_then(|r| r.data.clone())
@@ -84,7 +101,7 @@ pub fn realtime_instance_specs(s: &Session) -> Vec<InstanceSpec> {
         if crate::midi_fx::hosts_stages(t) {
             for (i, fx) in t.midi_effects.iter().enumerate().filter(|(_, fx)| is_third_party(&fx.plugin)) {
                 if let Some(slot) = midi_fx_slot(i) {
-                    let state = fx.state_bytes().map(Into::into);
+                    let state = fx.state_bytes().filter(|_| with_state).map(Into::into);
                     out.push(InstanceSpec { track: t.id, slot, id: fx.plugin.clone(), ch: 2, state, uid: fx.uid.get(), sampler_core: None });
                 }
             }
