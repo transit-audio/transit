@@ -2,7 +2,8 @@
 //! slot (made by the test's factory for the stage's slot): on the audio thread the stage allocates
 //! nothing, through note input, its output, a Stop (whose releases wait between blocks), a state
 //! load (a new generation, a barrier) and a failing block; and the stage adds nothing to the track's
-//! audio, though the plug-in writes a loud signal into its own buffers.
+//! audio, though the plug-in writes a loud signal into its own buffers. ADR 0064 HM3: the stage's
+//! stored values and lane breakpoints reach it with nothing allocated on the audio thread.
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -16,7 +17,7 @@ use transit_mix::{
     Adoption, Arrival, DeviceGeneration, Due, EngineEpoch, EventLimits, EventOutcome, INSTRUMENT_SLOT, InstanceSpec, InstrumentEvent, MixEngine,
     NewInstance, PlanCompiler, PlanGeneration, PlanLimits, RenderFrame, RenderTarget, SlotGen, Source, mark_audio_thread, midi_fx_of_slot,
 };
-use transit_model::{ChannelFormat, Insert, MidiEffectSlot, Session, TrackKind};
+use transit_model::{AutoParam, AutomationLane, ChannelFormat, Insert, MidiEffectSlot, Session, Track, TrackKind};
 use transit_rt::testing::{AllocStats, CountingAlloc, measure};
 
 #[global_allocator]
@@ -25,11 +26,14 @@ static ALLOC: CountingAlloc = CountingAlloc;
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;
 
-/// What the test changes from outside: the generation (a state load), a failing next block.
+/// What the test changes from outside: the generation (a state load), a failing next block; and
+/// what the plug-in counts: parameter values it took at a block's start and inside it.
 #[derive(Default)]
 struct Control {
     generation: AtomicU64,
     fail_next: AtomicBool,
+    values: AtomicU64,
+    points: AtomicU64,
 }
 
 /// A note effect that echoes its input 12 semitones up, holds a note of its own, writes `loud`
@@ -74,8 +78,18 @@ impl Plugin for Echo {
     fn reset(&mut self) {
         self.reset_pending = true;
     }
-    fn set_param(&mut self, _: &str, _: f32) -> bool {
-        false
+    fn set_param(&mut self, id: &str, _: f32) -> bool {
+        self.ctl.values.fetch_add(1, Ordering::Relaxed);
+        id == "gain"
+    }
+    fn set_param_at(&mut self, offset: u32, id: &str, _: f32) -> bool {
+        if offset > 0 {
+            self.ctl.points.fetch_add(1, Ordering::Relaxed);
+        }
+        id == "gain"
+    }
+    fn sample_accurate_params(&self) -> bool {
+        true
     }
     fn param(&self, _: &str) -> Option<f32> {
         None
@@ -185,6 +199,11 @@ struct Rig {
 }
 
 fn rig(chain: bool, ctl: &Arc<Control>, heard: Option<Heard>, loud: f32) -> Rig {
+    rig_with(chain, ctl, heard, loud, |_| {})
+}
+
+/// [`rig`] with `edit` applied to the track before the plan is built.
+fn rig_with(chain: bool, ctl: &Arc<Control>, heard: Option<Heard>, loud: f32, edit: impl FnOnce(&mut Track)) -> Rig {
     let target = RenderTarget { device: DeviceGeneration(2), sample_rate: SR, max_block: BLOCK as u32, out_channels: 0, in_channels: 0 };
     let mut mix = MixEngine::realtime_with_events(target, EngineEpoch::FIRST, EventLimits::default());
     let mut comp = PlanCompiler::new(target, PlanLimits::default());
@@ -195,6 +214,7 @@ fn rig(chain: bool, ctl: &Arc<Control>, heard: Option<Heard>, loud: f32) -> Rig 
     if chain {
         s.track_mut(t).unwrap().midi_effects.push(MidiEffectSlot::new(HOSTED));
     }
+    edit(s.track_mut(t).unwrap());
     let ctl = Arc::clone(ctl);
     let mut make = move |spec: &InstanceSpec, _: SlotGen| -> Option<NewInstance> {
         let plugin: Box<dyn Plugin> = if midi_fx_of_slot(spec.slot).is_some() {
@@ -277,6 +297,37 @@ fn a_hosted_stage_allocates_nothing_on_the_audio_thread() {
     let st = r.mix.event_status().midi_fx;
     assert!(st.hosted_discarded > 0, "the failing block's output was discarded: {st:?}");
     assert!(st.released_on_edit > 0, "barriers ran: {st:?}");
+}
+
+#[test]
+fn a_hosted_stages_values_and_lanes_allocate_nothing_on_the_audio_thread() {
+    MixEngine::force_serial(true);
+    mark_audio_thread();
+    let ctl = Arc::new(Control::default());
+    ctl.generation.store(1, Ordering::Relaxed);
+    // A stored value and a lane with a breakpoint every 37 frames, alternating.
+    let mut r = rig_with(true, &ctl, None, 0.5, |t| {
+        t.midi_effects[0].params.insert("gain".into(), -6.0);
+        let mut lane = AutomationLane::new(AutoParam::Plugin { slot: AutoParam::midi_effect_slot(0).unwrap(), param: "gain".into() });
+        for k in 0..400i64 {
+            lane.set_point(k * 37, if k % 2 == 0 { -12.0 } else { 0.0 });
+        }
+        t.automation.push(lane);
+    });
+    for _ in 0..4 {
+        r.block();
+    }
+    let (values, points) = (ctl.values.load(Ordering::Relaxed), ctl.points.load(Ordering::Relaxed));
+    let ((), stats) = measure(|| {
+        for _ in 0..16 {
+            r.block();
+        }
+    });
+    assert_eq!(stats, AllocStats::default(), "the hosted stage's values and lanes on the audio thread");
+    // 16 blocks of 256 frames: every one starts on a new lane value and holds 6 or 7 breakpoints.
+    let (values, points) = (ctl.values.load(Ordering::Relaxed) - values, ctl.points.load(Ordering::Relaxed) - points);
+    assert_eq!(values, 16, "one block-start value a block");
+    assert!(points >= 16 * 6, "the breakpoints inside the blocks reached the plug-in: {points}");
 }
 
 #[test]
