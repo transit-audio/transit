@@ -158,3 +158,81 @@ fn removing_or_replacing_a_hosted_stage_captures_first_and_a_built_in_does_not()
     without.track_mut(TrackId(t)).unwrap().midi_effects.pop();
     assert!(drops_hosted(&with, &without), "an undo that takes the stage away drops a hosted device");
 }
+
+/// The rig with a BUILT-IN instrument (the Macro Oscillator) on its instrument track and the fake
+/// as a hosted MIDI effect stage, so no hosted instrument's capture can stand in for the stage's.
+fn builtin_rig() -> (Rig, Arc<Live>) {
+    let mut r = rig(true);
+    let t = r.t;
+    r.app.engine.session_mut().track_mut(t).unwrap().instrument = Some(transit_model::Insert::new("macro_oscillator"));
+    r.wait_made(1, |app| {
+        app.player.as_ref().unwrap().plays(&app.engine.session_arc())
+            && app.player.as_ref().unwrap().live_name(t, transit_mix::INSTRUMENT_SLOT).is_some()
+    });
+    let live = add_stage(&mut r);
+    (r, live)
+}
+
+/// Frames until the player plays the current document and the stage has no instance.
+fn until_stage_gone(r: &mut Rig) {
+    let t = r.t;
+    let n = r.made.count();
+    r.wait_made(n, |app| {
+        app.player.as_ref().unwrap().plays(&app.engine.session_arc()) && app.player.as_ref().unwrap().live_name(t, stage_key()).is_none()
+    });
+}
+
+/// `id` takes the stage's instance away while its slot and uid stay (the track can no longer take
+/// a stage); Undo brings it back; a new live state B without a capture; Redo `id` (a history step,
+/// adopted); Undo: the state the stage is made with the last time. Renders a step may run look in
+/// the test's folders only (a hosted id is never looked for in the machine's plug-in folders).
+fn redo_of_an_ineligible_step_then_undo(id: &str, params: impl Fn(TrackId) -> serde_json::Value) -> Option<Vec<u8>> {
+    transit_clap_host::set_scan_extra_dirs_only(true);
+    let (mut r, live) = builtin_rig();
+    let t = r.t;
+    let mut seq = transit_midi::Sequence::default();
+    seq.notes.push(transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 0, channel: 0, start: 4, length: 20 });
+    let cid = r.app.engine.session_mut().new_clip_id();
+    r.app.engine.session_mut().track_mut(t).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::midi(cid, "notes", 0, 48_000, seq));
+    r.wait_made(r.made.count(), |app| app.player.as_ref().unwrap().plays(&app.engine.session_arc()));
+    live.set(b"A");
+    r.app.run(id, params(t)).unwrap();
+    until_stage_gone(&mut r);
+    assert!(!r.app.engine.session().track(t).unwrap().midi_effects.is_empty(), "{id}: the slot stays");
+    let n = r.made.count();
+    r.app.run("edit.undo", json!({})).unwrap();
+    r.wait_made(n + 1, |app| {
+        app.player.as_ref().unwrap().live_name(t, stage_key()).is_some() && app.player.as_ref().unwrap().plays(&app.engine.session_arc())
+    });
+    let (made_with, live) = r.made.last();
+    assert_eq!(made_with.as_deref(), Some(&b"A"[..]), "{id}: the first capture");
+    live.set(b"B");
+    r.app.run("edit.redo", json!({})).unwrap();
+    until_stage_gone(&mut r);
+    let n = r.made.count();
+    r.app.run("edit.undo", json!({})).unwrap();
+    r.wait_made(n + 1, |_| true);
+    r.made.last().0
+}
+
+/// The review's repro: a built-in instrument with a hosted stage; External Instrument; Undo; live
+/// B; Redo; Undo.
+#[test]
+fn redo_of_an_external_instrument_captures_the_stages_live_state() {
+    let made = redo_of_an_ineligible_step_then_undo("instrument.external", |t| json!({"track": t.0, "return": "In 1"}));
+    assert_eq!(made.as_deref(), Some(&b"B"[..]), "the stage made again with B, not the stale A");
+}
+
+/// Flatten keeps the stage's slot while the track becomes an audio track.
+#[test]
+fn redo_of_a_flatten_captures_the_stages_live_state() {
+    let made = redo_of_an_ineligible_step_then_undo("track.flatten", |t| json!({"tracks": [t.0]}));
+    assert_eq!(made.as_deref(), Some(&b"B"[..]), "the stage made again with B, not the stale A");
+}
+
+/// Freeze keeps the track's devices and their uids while the track plays its render: no instance.
+#[test]
+fn redo_of_a_freeze_captures_the_stages_live_state() {
+    let made = redo_of_an_ineligible_step_then_undo("track.freeze", |t| json!({"tracks": [t.0]}));
+    assert_eq!(made.as_deref(), Some(&b"B"[..]), "the stage made again with B, not the stale A");
+}

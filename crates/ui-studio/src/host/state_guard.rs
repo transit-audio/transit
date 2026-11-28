@@ -30,10 +30,18 @@ fn hosted(t: &Track) -> impl Iterator<Item = u64> + '_ {
         .chain(t.midi_effects.iter().filter(|fx| fx.is_hosted()).map(|fx| fx.uid.get()))
 }
 
-/// Whether `after` lacks a hosted device that `before` has (an undo or redo that drops it).
+/// Whether a hosted instance `before` makes is not made by `after` (an undo or redo that drops it).
+/// The instances are the mix's own listing ([`transit_mix::hosted_instance_keys`]), so a device
+/// whose uid survives but which stops making an instance counts too: a hosted MIDI effect stage
+/// on a track that becomes an External Instrument track or an audio track (flatten), or any hosted
+/// device of a track that is frozen. An instance is the same one while its track and uid are (a
+/// moved device keeps its instance); a device without a uid (a copy on the same strip) by its
+/// track, slot and plug-in.
 pub(crate) fn drops_hosted(before: &Session, after: &Session) -> bool {
-    let kept: HashSet<u64> = after.tracks.iter().flat_map(hosted).collect();
-    before.tracks.iter().flat_map(hosted).any(|u| !kept.contains(&u))
+    type Key = (TrackId, u64, usize, String);
+    let key = |(t, slot, uid, id): (TrackId, usize, u64, String)| -> Key { if uid == 0 { (t, 0, slot, id) } else { (t, uid, 0, String::new()) } };
+    let kept: HashSet<Key> = transit_mix::hosted_instance_keys(after).into_iter().map(key).collect();
+    transit_mix::hosted_instance_keys(before).into_iter().map(key).any(|k| !kept.contains(&k))
 }
 
 /// Whether any track of `s` hosts a third-party device.
