@@ -184,8 +184,9 @@ fn until_stage_gone(r: &mut Rig) {
 
 /// `id` takes the stage's instance away while its slot and uid stay (the track can no longer take
 /// a stage); Undo brings it back; a new live state B without a capture; Redo `id` (a history step,
-/// adopted); Undo: the state the stage is made with the last time. Renders a step may run look in
-/// the test's folders only (a hosted id is never looked for in the machine's plug-in folders).
+/// adopted); Undo: the state the stage is made with the last time. A render the step runs (flatten,
+/// freeze) asks the host registry for the stage's plug-in, so these tests run in a child process
+/// ([`in_child`]) and the registry looks in the test's folders only (never the machine's).
 fn redo_of_an_ineligible_step_then_undo(id: &str, params: impl Fn(TrackId) -> serde_json::Value) -> Option<Vec<u8>> {
     transit_clap_host::set_scan_extra_dirs_only(true);
     let (mut r, live) = builtin_rig();
@@ -219,6 +220,9 @@ fn redo_of_an_ineligible_step_then_undo(id: &str, params: impl Fn(TrackId) -> se
 /// B; Redo; Undo.
 #[test]
 fn redo_of_an_external_instrument_captures_the_stages_live_state() {
+    if !in_child("redo_of_an_external_instrument_captures_the_stages_live_state") {
+        return;
+    }
     let made = redo_of_an_ineligible_step_then_undo("instrument.external", |t| json!({"track": t.0, "return": "In 1"}));
     assert_eq!(made.as_deref(), Some(&b"B"[..]), "the stage made again with B, not the stale A");
 }
@@ -226,6 +230,9 @@ fn redo_of_an_external_instrument_captures_the_stages_live_state() {
 /// Flatten keeps the stage's slot while the track becomes an audio track.
 #[test]
 fn redo_of_a_flatten_captures_the_stages_live_state() {
+    if !in_child("redo_of_a_flatten_captures_the_stages_live_state") {
+        return;
+    }
     let made = redo_of_an_ineligible_step_then_undo("track.flatten", |t| json!({"tracks": [t.0]}));
     assert_eq!(made.as_deref(), Some(&b"B"[..]), "the stage made again with B, not the stale A");
 }
@@ -233,6 +240,26 @@ fn redo_of_a_flatten_captures_the_stages_live_state() {
 /// Freeze keeps the track's devices and their uids while the track plays its render: no instance.
 #[test]
 fn redo_of_a_freeze_captures_the_stages_live_state() {
+    if !in_child("redo_of_a_freeze_captures_the_stages_live_state") {
+        return;
+    }
     let made = redo_of_an_ineligible_step_then_undo("track.freeze", |t| json!({"tracks": [t.0]}));
     assert_eq!(made.as_deref(), Some(&b"B"[..]), "the stage made again with B, not the stale A");
+}
+
+/// True in the child process that runs test `name` alone; in the shared test process, runs that
+/// child, asserts it passed exactly that test, and returns false (the host registries are
+/// process-global, and the shared process must not scan: `tests::the_shared_host_registries_*`).
+fn in_child(name: &str) -> bool {
+    const CHILD: &str = "TRANSIT_GUARD_MIDI_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let test = format!("host::state_guard::state_guard_tests::midi::{name}");
+    let output =
+        std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", &test, "--nocapture"]).env(CHILD, "1").output().unwrap();
+    let out = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{out}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(out.contains("1 passed"), "the child ran no test:\n{out}");
+    false
 }
