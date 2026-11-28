@@ -184,6 +184,9 @@ fn a_session_naming_a_hosted_midi_effect_that_is_not_installed_opens_with_its_no
     let mut fx = MidiEffectSlot::new(MISSING);
     fx.params.insert("3".into(), 0.5);
     fx.set_state_bytes(b"opaque state");
+    let mut page = transit_model::UserPage::named("Mine");
+    page.slots[0] = Some("3".into());
+    fx.pages = vec![page.clone()];
     let installed = MidiEffectSlot::new(NOTES);
     let mut bypassed = MidiEffectSlot::new("vst3:FEDCBA9876543210FEDCBA9876543210");
     bypassed.bypass = true;
@@ -196,7 +199,8 @@ fn a_session_naming_a_hosted_midi_effect_that_is_not_installed_opens_with_its_no
     let path = dir.join("Missing.transit").to_string_lossy().into_owned();
     let text = save(&mut e, &path);
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["needs"], json!(["hosted_midi_effects"]));
+    // The slot's user page lists its own need (ADR 0047).
+    assert_eq!(v["needs"], json!(["device_pages", "hosted_midi_effects"]));
     let (mut opened, said) = open(&path);
     let want = format!("{MISSING} (MIDI effect on Keys) is not installed. The stage is silent; bypass it to hear the track's notes without it.");
     let notes: Vec<&String> = said.iter().filter(|m| m.contains("(MIDI effect on")).collect();
@@ -206,7 +210,14 @@ fn a_session_naming_a_hosted_midi_effect_that_is_not_installed_opens_with_its_no
     assert_eq!(back.midi_effects[0].plugin, MISSING);
     assert_eq!(back.midi_effects[0].state_bytes().as_deref(), Some(&b"opaque state"[..]));
     assert_eq!(back.midi_effects[0].params.get("3"), Some(&0.5));
+    assert_eq!(back.midi_effects[0].pages, vec![page]);
     assert_eq!(save(&mut opened, &path), text, "saved byte-identical");
+    // The open from bytes (a bundle's or an autosave's path) gives the caller the same note.
+    let mut from_bytes = Engine::default();
+    let mark = from_bytes.message_pushes();
+    crate::io::open_session_bytes(&mut from_bytes, "Missing.transit", text.as_bytes()).unwrap();
+    let said_bytes: Vec<&String> = from_bytes.messages_since(mark).iter().filter(|m| m.contains("(MIDI effect on")).collect();
+    assert_eq!(said_bytes, vec![&want], "the open from bytes");
     // Before a scan has published anything, nothing can be said: no note.
     LISTED.with(|l| *l.borrow_mut() = None);
     let (_, said) = open(&path);
@@ -219,6 +230,11 @@ fn a_hand_edited_rack_with_a_hosted_stage_opens_with_its_note() {
     let rack = e.execute("rack.new", &json!({"tracks": [t.0]})).unwrap()["rack"].as_u64().unwrap();
     let rack_name = e.session().track(TrackId(rack)).unwrap().name.clone();
     e.session_mut().track_mut(TrackId(rack)).unwrap().midi_effects.push(MidiEffectSlot::new(NOTES));
+    // The member plays a note from 0.1 s for 0.5 s.
+    let mut seq = transit_midi::Sequence::default();
+    seq.notes.push(transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 0, channel: 0, start: 4, length: 20 });
+    let cid = e.session_mut().new_clip_id();
+    e.session_mut().track_mut(t).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::midi(cid, "notes", 0, 48_000, seq));
     let dir = transit_test_support::TestDir::new("hm3-rack-midi-fx");
     let path = dir.join("Rack.transit").to_string_lossy().into_owned();
     let text = save(&mut e, &path);
@@ -228,6 +244,15 @@ fn a_hand_edited_rack_with_a_hosted_stage_opens_with_its_note() {
     );
     assert_eq!(said.iter().filter(|m| m.contains("(MIDI effect on")).collect::<Vec<_>>(), vec![&want], "{said:?}");
     assert_eq!(save(&mut opened, &path), text);
+    // Silent downstream: the loaded session's member instrument hears nothing; bypassed, the note.
+    let peak = |s: &transit_model::Session| {
+        transit_mix::render_range(s, transit_time::Range::new(0, 48_000), 512).iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()))
+    };
+    let loaded = opened.session().clone();
+    assert_eq!(peak(&loaded), 0.0, "the rack's hosted stage passes nothing");
+    let mut bypassed = loaded;
+    bypassed.track_mut(TrackId(rack)).unwrap().midi_effects[0].bypass = true;
+    assert!(peak(&bypassed) > 0.0, "bypassed, the member plays its note");
 }
 
 /// The keys of a `file.bounce_mix` result before ADR 0064 HM3: a bounce with nothing to report
