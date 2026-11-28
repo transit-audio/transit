@@ -17,9 +17,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use transit_model::{Session, Track};
 
-/// The uids of `t`'s hosted (third-party) devices: inserts and instrument.
+/// The uids of `t`'s hosted (third-party) devices: inserts, instrument and the hosted MIDI effect
+/// stages of its chain (ADR 0064, 8.1: a stage's state is opaque like an insert's).
 fn hosted(t: &Track) -> impl Iterator<Item = u64> + '_ {
-    t.mixer.inserts.iter().flatten().chain(t.instrument.as_ref()).filter(|i| transit_mix::is_third_party(&i.plugin)).map(|i| i.uid.get())
+    t.mixer
+        .inserts
+        .iter()
+        .flatten()
+        .chain(t.instrument.as_ref())
+        .filter(|i| transit_mix::is_third_party(&i.plugin))
+        .map(|i| i.uid.get())
+        .chain(t.midi_effects.iter().filter(|fx| fx.is_hosted()).map(|fx| fx.uid.get()))
 }
 
 /// Whether `after` lacks a hosted device that `before` has (an undo or redo that drops it).
@@ -78,6 +86,26 @@ fn named_slot_hosts(s: &Session, params: &Value) -> bool {
     match (track, slot) {
         (Some(t), Some(i)) => t.mixer.inserts.get(i).and_then(Option::as_ref).is_some_and(|ins| transit_mix::is_third_party(&ins.plugin)),
         _ => named_tracks_host(s, params),
+    }
+}
+
+/// Whether the MIDI effect `params` names (`track?` and `index`) is a hosted stage. A command
+/// that names no track acts on the selection, and one whose effect cannot be read here counts as
+/// the whole track (the command itself refuses what it cannot read), as for [`named_slot_hosts`].
+fn named_midi_effect_hosts(s: &Session, params: &Value) -> bool {
+    let stage = |t: &Track| t.midi_effects.iter().any(transit_model::MidiEffectSlot::is_hosted);
+    let track = match params.get("track") {
+        Some(v) => match (v.as_u64(), v.as_str()) {
+            (Some(n), _) => s.track(TrackId(n)),
+            (_, Some(name)) => s.track_by_name(name),
+            _ => None,
+        },
+        None => None,
+    };
+    let index = params.get("index").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    match (track, index) {
+        (Some(t), Some(i)) => t.midi_effects.get(i).is_some_and(transit_model::MidiEffectSlot::is_hosted),
+        _ => named_tracks_where(s, params, stage),
     }
 }
 
@@ -140,14 +168,16 @@ impl Default for Guard {
     }
 }
 
-/// The stored states of `s`'s hosted devices, by uid.
+/// The stored states of `s`'s hosted devices (hosted MIDI effect stages included), by uid.
 fn hosted_states(s: &Session) -> HashMap<u64, Vec<u8>> {
-    s.tracks
+    let devices = s
+        .tracks
         .iter()
         .flat_map(|t| t.mixer.inserts.iter().flatten().chain(t.instrument.as_ref()))
         .filter(|i| transit_mix::is_third_party(&i.plugin))
-        .filter_map(|i| Some((i.uid.get(), i.state_bytes()?)))
-        .collect()
+        .filter_map(|i| Some((i.uid.get(), i.state_bytes()?)));
+    let stages = s.tracks.iter().flat_map(|t| t.midi_effects.iter()).filter(|fx| fx.is_hosted()).filter_map(|fx| Some((fx.uid.get(), fx.state_bytes()?)));
+    devices.chain(stages).collect()
 }
 
 /// Whether a track holds a third-party instrument.
@@ -168,8 +198,13 @@ impl StudioApp {
             // A width change makes its hosted instances again at once, from the stored state
             // (the instance's identity includes its channel count).
             "track.delete" | "track.change_width" | "track.load_preset" => named_tracks_host(s, params),
-            "mix.instrument" | "instrument.external" | "mix.sampler_new_patch" => named_tracks_where(s, params, hosted_instrument),
+            "mix.instrument" | "mix.sampler_new_patch" => named_tracks_where(s, params, hosted_instrument),
+            // An External Instrument also takes the track's hosted MIDI effect stages away (a stage
+            // needs a plug-in instrument, ADR 0064 8.2).
+            "instrument.external" => named_tracks_where(s, params, |t| hosted_instrument(t) || t.midi_effects.iter().any(transit_model::MidiEffectSlot::is_hosted)),
             "mix.insert_remove" => named_slot_hosts(s, params),
+            // A hosted MIDI effect stage removed or replaced (ADR 0064, 8.4).
+            "mix.midi_effect_remove" | "mix.midi_effect_replace" => named_midi_effect_hosts(s, params),
             // An insert into a named slot replaces what is there.
             "mix.insert" => params.get("slot").is_some() && named_slot_hosts(s, params),
             _ => false,
@@ -317,6 +352,15 @@ impl StudioApp {
                     && ins.state_bytes().as_deref() != Some(&state[..])
                 {
                     writes.push(json!({"track": t.id.0, "slot": slot, "state": transit_model::b64::encode(state)}));
+                }
+            }
+            // A hosted MIDI effect stage keeps its state on its slot (ADR 0064, 8.1).
+            for (i, fx) in t.midi_effects.iter().enumerate() {
+                if let Some(state) = captured.get(&fx.uid.get())
+                    && fx.is_hosted()
+                    && fx.state_bytes().as_deref() != Some(&state[..])
+                {
+                    writes.push(json!({"track": t.id.0, "slot": format!("midi{}", i + 1), "state": transit_model::b64::encode(state)}));
                 }
             }
         }

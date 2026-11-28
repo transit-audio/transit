@@ -463,3 +463,6 @@ mod round2;
 
 #[path = "state_guard_round3_tests.rs"]
 mod round3;
+
+#[path = "state_guard_midi_tests.rs"]
+mod midi;
