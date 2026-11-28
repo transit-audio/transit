@@ -25,8 +25,20 @@
 //!   frame's offset (ADR 0064 HM2: a script independent of how the host splits its blocks).
 //! - `ECHO <semitones>`: every input note-on and note-off is written again on bus 0 at its offset,
 //!   `semitones` up, with its channel, note id and velocity (a note effect, ADR 0064 HM2).
+//! - `TAT <position> <type> <bus> <a> <b> <c> <d>`: as `AT`, written in a call made while the
+//!   transport plays whose `projectTimeSamples` span holds `position`, at that offset (ADR 0064
+//!   HM3: a script on the timeline, so an offline render's stopped run-in does not consume it).
+//! - `VELPARAM`: every `AT` and `TAT` note-on is written with the "Level" parameter's value (the last point
+//!   for it this instance received, 0 before any) as its velocity, instead of its scripted one
+//!   (ADR 0064 HM3: a stored parameter value the test can hear).
+//! - `KEEP`: from now on the component state this class saves is its script, the `KEEP`, `AT`,
+//!   `TAT`, `ECHO` and `VELPARAM` lines it was given since the last `CLEAR` (`;` between them), not the
+//!   log; loaded into a fresh instance, it writes the same stream (ADR 0064 HM3: a state that
+//!   survives a save and a reopen).
 //!
-//! Its component state is the log since the last read, one line per record:
+//! It declares one parameter, id 7 "Level" (0..1, default 0, automatable); its points are logged.
+//!
+//! Its component state is the log since the last read (the script after `KEEP`), one line per record:
 //! `activateBus <media> <direction> <index> <state>`, `setActive <s> -> <0|1>`,
 //! `setProcessing <s> -> <result>`,
 //! `process <call> n=<frames> in=<numInputs> out=<numOutputs> inptr=<0|1> outptr=<0|1>
@@ -72,7 +84,19 @@ struct State {
     latency: u32,
     next_latency: Option<u32>,
     refuse: bool,
+    /// `KEEP`: the saved state is `kept`, the script lines.
+    keep: bool,
+    kept: Vec<String>,
+    /// `VELPARAM`: `AT` note-ons take `level` as their velocity.
+    velparam: bool,
+    /// The "Level" parameter's last received value.
+    level: f64,
+    /// TAT lines: (transport position, event).
+    tats: Vec<(i64, Emit)>,
 }
+
+/// The one declared parameter, "Level".
+const LEVEL_PARAM: u32 = 7;
 
 pub(crate) struct Gen {
     shape: Shape,
@@ -154,6 +178,9 @@ impl Gen {
         let w: Vec<&str> = line.split_whitespace().collect();
         let int = |i: usize| w.get(i).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
         let mut st = self.st();
+        if matches!(w.first().copied(), Some("KEEP" | "AT" | "TAT" | "ECHO" | "VELPARAM")) {
+            st.kept.push(line.to_string());
+        }
         match w.first().copied() {
             Some("CLEAR") => {
                 let (latency, refuse, setproc_err, retain) = (st.latency, st.refuse, st.setproc_err, st.retain);
@@ -171,7 +198,15 @@ impl Gen {
                 let e = Emit { call: None, ty, offset: 0, bus: int(3) as i32, a: int(4) as i32, b: int(5) as i32, c: int(6) as i32, d };
                 st.ats.push((int(1) as u64, e));
             }
+            Some("TAT") => {
+                let Some(ty) = w.get(2).and_then(|n| type_of(n)) else { return };
+                let d = w.get(7).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+                let e = Emit { call: None, ty, offset: 0, bus: int(3) as i32, a: int(4) as i32, b: int(5) as i32, c: int(6) as i32, d };
+                st.tats.push((int(1), e));
+            }
             Some("ECHO") => st.echo = Some(int(1) as i32),
+            Some("KEEP") => st.keep = true,
+            Some("VELPARAM") => st.velparam = true,
             Some("HOLD") => st.holds.push((int(1) as u64, int(2) as i32, int(3) as i16, int(4) as i16, int(5) as i32, int(6) as u64)),
             Some("FLOOD") => st.floods.push((int(1) as u64, int(2) as u32)),
             Some("RETAIN") => st.retain = true,
@@ -263,7 +298,9 @@ impl IComponentTrait for Gen {
     unsafe fn getState(&self, state: *mut IBStream) -> tresult {
         // SAFETY: the host's stream, live for this call.
         let Some(s) = (unsafe { ComRef::from_raw(state) }) else { return kInvalidArgument };
-        let mut text = std::mem::take(&mut self.st().log).join("\n").into_bytes();
+        let mut st = self.st();
+        let mut text = if st.keep { st.kept.join(";") } else { std::mem::take(&mut st.log).join("\n") }.into_bytes();
+        drop(st);
         let mut n = 0;
         // SAFETY: `text` is readable for its length; `n` is a local.
         unsafe { s.write(text.as_mut_ptr().cast(), text.len() as i32, &mut n) }
@@ -305,6 +342,8 @@ impl IAudioProcessorTrait for Gen {
         st.calls += 1;
         // SAFETY: processContext is null or valid for this call.
         let (pts, ptm) = unsafe { d.processContext.as_ref() }.map_or((0, 0.0), |c| (c.projectTimeSamples, c.projectTimeMusic));
+        // SAFETY: as above.
+        let playing = unsafe { d.processContext.as_ref() }.is_some_and(|c| c.state & ProcessContext_::StatesAndFlags_::kPlaying as u32 != 0);
         st.log.push(format!(
             "process {call} n={frames} in={} out={} inptr={} outptr={} pts={pts} ptm={ptm:?}",
             d.numInputs,
@@ -362,6 +401,9 @@ impl IAudioProcessorTrait for Gen {
                     // SAFETY: index in the queue; `at` and `v` are writable.
                     if unsafe { q.getPoint(k, &mut at, &mut v) } == kResultOk {
                         st.log.push(format!("point {pid} {at} {}", (v * 1e6).round() as i64));
+                        if pid == LEVEL_PARAM {
+                            st.level = v;
+                        }
                     }
                 }
             }
@@ -383,7 +425,34 @@ impl IAudioProcessorTrait for Gen {
             Self::write(&mut st, out.as_ref(), e, "echo");
         }
         let (start, end) = (st.frame, st.frame + frames as u64);
-        let ats: Vec<Emit> = st.ats.iter().filter(|(f, _)| *f >= start && *f < end).map(|(f, e)| Emit { offset: (f - start) as i32, ..*e }).collect();
+        let level = st.velparam.then_some(st.level);
+        let ats: Vec<Emit> = st
+            .ats
+            .iter()
+            .filter(|(f, _)| *f >= start && *f < end)
+            .map(|(f, e)| {
+                let d = match level {
+                    Some(v) if e.ty == Event_::EventTypes_::kNoteOnEvent as u16 => v,
+                    _ => e.d,
+                };
+                Emit { offset: (f - start) as i32, d, ..*e }
+            })
+            .collect();
+        let tats: Vec<Emit> = st
+            .tats
+            .iter()
+            .filter(|(p, _)| playing && *p >= pts && *p < pts + frames as i64)
+            .map(|(p, e)| {
+                let d = match level {
+                    Some(v) if e.ty == Event_::EventTypes_::kNoteOnEvent as u16 => v,
+                    _ => e.d,
+                };
+                Emit { offset: (p - pts) as i32, d, ..*e }
+            })
+            .collect();
+        for e in &tats {
+            Self::write(&mut st, out.as_ref(), e, "tat");
+        }
         for e in &ats {
             Self::write(&mut st, out.as_ref(), e, "at");
         }
@@ -438,10 +507,23 @@ impl IEditControllerTrait for Gen {
         kResultOk
     }
     unsafe fn getParameterCount(&self) -> i32 {
-        0
+        1
     }
-    unsafe fn getParameterInfo(&self, _index: i32, _info: *mut ParameterInfo) -> tresult {
-        kInvalidArgument
+    unsafe fn getParameterInfo(&self, index: i32, info: *mut ParameterInfo) -> tresult {
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        // SAFETY: the host supplies writable ParameterInfo storage for this call.
+        let i = unsafe { &mut *info };
+        i.id = LEVEL_PARAM;
+        copy_c16("Level", &mut i.title);
+        copy_c16("Level", &mut i.shortTitle);
+        copy_c16("", &mut i.units);
+        i.stepCount = 0;
+        i.defaultNormalizedValue = 0.0;
+        i.unitId = 0;
+        i.flags = ParameterInfo_::ParameterFlags_::kCanAutomate as i32;
+        kResultOk
     }
     unsafe fn getParamStringByValue(&self, _id: u32, _n: f64, _s: *mut String128) -> tresult {
         kInvalidArgument

@@ -25,13 +25,25 @@
 //! - `ECHO <semitones>`: every input note-on and note-off (CLAP dialect) is pushed again on the read
 //!   port at its time, `semitones` up, with its channel, note id and velocity (a note effect, ADR
 //!   0064 HM2).
+//! - `TAT <position> <type> <port> <channel> <key> <id> <value>`: as `AT`, pushed in a call made
+//!   while the transport plays whose span of the timeline (`song_pos_seconds` at the activation's
+//!   sample rate) holds sample `position`, at that time (ADR 0064 HM3: a script on the timeline,
+//!   so an offline render's stopped run-in does not consume it).
+//! - `VELPARAM`: every `AT` and `TAT` note-on is pushed with the "Probe" parameter's value (the last value
+//!   event for it this instance received, 0 before any) as its velocity, instead of its scripted
+//!   one (ADR 0064 HM3: a stored parameter value the test can hear).
+//! - `KEEP`: from now on the state this plug-in saves is its script, the `KEEP`, `AT`, `TAT`, `ECHO`
+//!   and `VELPARAM` lines it was given since the last `CLEAR` (`;` between them), not the log; loaded
+//!   into a fresh instance, it pushes the same stream (ADR 0064 HM3: a state that survives a save
+//!   and a reopen).
 //!
 //! It declares one parameter, id 3 "Probe" (0..1), so a parameter value it pushes as output is
 //! one the host knows.
 //!
-//! Its state is the log since the last read, one line per record: `activate -> <0|1>`,
+//! Its state is the log since the last read (the script after `KEEP`), one line per record: `activate -> <0|1>`,
 //! `deactivate`, `start -> <0|1>`, `stop`, `reset`, `process <call> n=<frames> ain=<count> aout=<count>
-//! beats=<song_pos_beats> secs=<song_pos_seconds>`, `in <on|off|choke|midi|expr|param> <time> ...`,
+//! beats=<song_pos_beats> secs=<song_pos_seconds>`, `in <on|off|choke|midi|expr> <time> ...`,
+//! `in param <time> <id> <value x 1e6>`,
 //! `wrote <what> <time> -> <true|false>`, `flood <accepted> <refused>`, `fail <call>`.
 
 use super::notes::{AUDIO, NOTE_PORTS, Note, note};
@@ -79,6 +91,17 @@ pub(crate) struct State {
     ats: Vec<(u64, Emit)>,
     /// ECHO: the transposition, when set.
     echo: Option<i16>,
+    /// `KEEP`: the saved state is `kept`, the script lines.
+    keep: bool,
+    kept: Vec<String>,
+    /// `VELPARAM`: `AT` note-ons take `probe` as their velocity.
+    velparam: bool,
+    /// The "Probe" parameter's last received value.
+    probe: f64,
+    /// TAT lines: (timeline sample, event).
+    tats: Vec<(i64, Emit)>,
+    /// The sample rate of the current activation.
+    rate: f64,
 }
 
 fn st(n: &Note) -> std::sync::MutexGuard<'_, State> {
@@ -131,6 +154,9 @@ fn command(n: &Note, line: &str) {
     let w: Vec<&str> = line.split_whitespace().collect();
     let int = |i: usize| w.get(i).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
     let mut s = st(n);
+    if matches!(w.first().copied(), Some("KEEP" | "AT" | "TAT" | "ECHO" | "VELPARAM")) {
+        s.kept.push(line.to_string());
+    }
     match w.first().copied() {
         Some("CLEAR") => {
             let (latency, refuse, midi_only, midi_only_next) = (s.latency, s.refuse, s.midi_only, s.midi_only_next);
@@ -157,7 +183,15 @@ fn command(n: &Note, line: &str) {
             let e = Emit { call: None, what, time: 0, port: int(3) as i16, channel: int(4) as i16, key: int(5) as i16, id: int(6) as i32, value };
             s.ats.push((int(1) as u64, e));
         }
+        Some("TAT") => {
+            let Some(what) = w.get(2).and_then(|x| what_of(x)) else { return };
+            let value = w.get(7).and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0);
+            let e = Emit { call: None, what, time: 0, port: int(3) as i16, channel: int(4) as i16, key: int(5) as i16, id: int(6) as i32, value };
+            s.tats.push((int(1), e));
+        }
         Some("ECHO") => s.echo = Some(int(1) as i16),
+        Some("KEEP") => s.keep = true,
+        Some("VELPARAM") => s.velparam = true,
         Some("FLOOD") => s.floods.push((int(1) as u64, int(2) as u32)),
         Some("FAIL") => s.fail = Some(int(1) as u64),
         Some("REFUSE") => s.refuse = true,
@@ -176,10 +210,11 @@ fn command(n: &Note, line: &str) {
     }
 }
 
-unsafe extern "C" fn activate(p: *const clap_plugin, _sr: f64, _min: u32, _max: u32) -> bool {
+unsafe extern "C" fn activate(p: *const clap_plugin, sr: f64, _min: u32, _max: u32) -> bool {
     // SAFETY: the host passes a live plug-in of this module.
     let n = unsafe { note(p) };
     let mut s = st(n);
+    s.rate = sr;
     let ok = !s.refuse;
     if ok {
         if let Some(l) = s.next_latency.take() {
@@ -308,7 +343,13 @@ fn log_input(s: &mut State, h: &clap_event_header) {
                 format!("in midi {} {} {} {}", h.time, e.data[0], e.data[1], e.data[2])
             }
             CLAP_EVENT_NOTE_EXPRESSION => format!("in expr {}", h.time),
-            CLAP_EVENT_PARAM_VALUE => format!("in param {}", h.time),
+            CLAP_EVENT_PARAM_VALUE => {
+                let e = &*(h as *const clap_event_header).cast::<clap_event_param_value>();
+                if e.param_id == PROBE {
+                    s.probe = e.value;
+                }
+                format!("in param {} {} {}", h.time, e.param_id, (e.value * 1e6).round() as i64)
+            }
             _ => return,
         }
     };
@@ -323,6 +364,9 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     s.calls += 1;
     // SAFETY: the transport is null or valid for this call.
     let (beats, secs) = unsafe { pr.transport.as_ref() }.map_or((0, 0), |t| (t.song_pos_beats, t.song_pos_seconds));
+    // SAFETY: as above.
+    let playing = unsafe { pr.transport.as_ref() }.is_some_and(|t| t.flags & CLAP_TRANSPORT_IS_PLAYING != 0);
+    let at = (secs as f64 * s.rate / clap_sys::fixedpoint::CLAP_SECTIME_FACTOR as f64).round() as i64;
     s.log.push(format!("process {call} n={} ain={} aout={} beats={beats} secs={secs}", pr.frames_count, pr.audio_inputs_count, pr.audio_outputs_count));
     let mut echoes: Vec<Emit> = Vec::new();
     // SAFETY: the host's input list, valid for this call.
@@ -370,7 +414,35 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
             s.log.push(format!("wrote echo {} -> {ok}", e.time));
         }
         let (start, end) = (s.frame, s.frame + u64::from(pr.frames_count));
-        let ats: Vec<Emit> = s.ats.iter().filter(|(f, _)| *f >= start && *f < end).map(|(f, e)| Emit { time: (f - start) as u32, ..*e }).collect();
+        let probe = s.velparam.then_some(s.probe);
+        let ats: Vec<Emit> = s
+            .ats
+            .iter()
+            .filter(|(f, _)| *f >= start && *f < end)
+            .map(|(f, e)| {
+                let value = match probe {
+                    Some(v) if e.what == ON => v,
+                    _ => e.value,
+                };
+                Emit { time: (f - start) as u32, value, ..*e }
+            })
+            .collect();
+        let tats: Vec<Emit> = s
+            .tats
+            .iter()
+            .filter(|(p, _)| playing && *p >= at && *p < at + i64::from(pr.frames_count))
+            .map(|(p, e)| {
+                let value = match probe {
+                    Some(v) if e.what == ON => v,
+                    _ => e.value,
+                };
+                Emit { time: (p - at) as u32, value, ..*e }
+            })
+            .collect();
+        for e in &tats {
+            let ok = push(out, e);
+            s.log.push(format!("wrote tat {} -> {ok}", e.time));
+        }
         for e in &ats {
             let ok = push(out, e);
             s.log.push(format!("wrote at {} -> {ok}", e.time));
@@ -400,7 +472,10 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
 unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostream) -> bool {
     // SAFETY: the host passes a live plug-in of this module and a valid stream.
     let (n, s) = unsafe { (note(p), &*stream) };
-    let text = std::mem::take(&mut st(n).log).join("\n");
+    let text = {
+        let mut s = st(n);
+        if s.keep { s.kept.join(";") } else { std::mem::take(&mut s.log).join("\n") }
+    };
     if text.is_empty() {
         return true;
     }
