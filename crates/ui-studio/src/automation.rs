@@ -86,8 +86,11 @@ fn base_choices(app: &mut StudioApp, s: &Session, t: &Track) -> Vec<(String, Str
     }
     for (index, effect) in t.midi_effects.iter().enumerate() {
         let Some(slot) = AutoParam::midi_effect_slot(index) else { break };
-        // The same ParamInfo table the effect and its command use, including future registry entries.
-        let params: Vec<&str> = match transit_dsp::midi_fx::info(&effect.plugin) {
+        // The same ParamInfo table the effect and its command use, including future registry
+        // entries; a hosted stage's registry table from the hosts' cache (ADR 0064 HM3: it lists the
+        // parameters of a stage the session holds, and offers no way to add one).
+        let table = lane::midi_effect_info(&effect.plugin);
+        let params: Vec<&str> = match table {
             Some(info) => info.params.iter().map(|p| p.id).collect(),
             None => effect.params.keys().map(String::as_str).collect(),
         };

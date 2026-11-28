@@ -152,17 +152,22 @@ impl StudioApp {
             // A hosted plug-in's state that the session already holds is not stored again: the
             // document stays the one the player has confirmed, so a capture right after another
             // one (a removal after the save question, issue #574) is not refused as still updating.
-            let held = self
-                .engine
-                .session()
-                .track(t)
-                .and_then(|tr| if slot == transit_mix::INSTRUMENT_SLOT { tr.instrument.as_ref() } else { tr.mixer.inserts.get(slot)?.as_ref() })
-                .filter(|ins| transit_mix::is_third_party(&ins.plugin))
-                .and_then(transit_model::Insert::state_bytes);
-            if held.as_deref() == Some(&data[..]) {
+            let midi = transit_mix::midi_fx_of_slot(slot);
+            let held = self.engine.session().track(t).and_then(|tr| match midi {
+                // A hosted MIDI effect stage keeps its state on its slot (ADR 0064, 8.1).
+                Some(i) => tr.midi_effects.get(i).filter(|fx| fx.is_hosted()).map(transit_model::MidiEffectSlot::state_bytes),
+                None => (if slot == transit_mix::INSTRUMENT_SLOT { tr.instrument.as_ref() } else { tr.mixer.inserts.get(slot)?.as_ref() })
+                    .filter(|ins| transit_mix::is_third_party(&ins.plugin))
+                    .map(transit_model::Insert::state_bytes),
+            });
+            if held.flatten().as_deref() == Some(&data[..]) {
                 continue;
             }
-            let slot = if slot == transit_mix::INSTRUMENT_SLOT { json!("instrument") } else { json!(slot) };
+            let slot = match midi {
+                Some(i) => json!(format!("midi{}", i + 1)),
+                None if slot == transit_mix::INSTRUMENT_SLOT => json!("instrument"),
+                None => json!(slot),
+            };
             let state = transit_model::b64::encode(&data);
             if let Err(e) = self.execute_ui("mix.insert_state", &json!({"track": t.0, "slot": slot, "state": state})) {
                 self.status = format!("Cannot store plugin state: {e}");

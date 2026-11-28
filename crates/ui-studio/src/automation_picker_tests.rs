@@ -98,6 +98,58 @@ fn a_mixed_case_parameter_id_gets_a_lane_that_round_trips() {
     assert_eq!(back.track(t).unwrap().lane(&p).unwrap().points[0].value, 0.25);
 }
 
+/// ADR 0064 HM3: a hosted MIDI effect stage the session holds lists its registry parameters in the
+/// picker (the CLAP "Fixture Notes" generator, which has no editor), so they can be automated and
+/// their values read from the same table. Nothing here adds a stage.
+#[test]
+fn a_hosted_midi_effect_stage_lists_its_registry_parameters() {
+    const TEST: &str = "automation_picker_tests::a_hosted_midi_effect_stage_lists_its_registry_parameters";
+    // The host registry is process-global; the fixture runs in a child process.
+    if std::env::var_os("TRANSIT_PICKER_MIDI_FX_CHILD").is_none() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env("TRANSIT_PICKER_MIDI_FX_CHILD", "1")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{out}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(out.contains("1 passed"), "the child ran no test:\n{out}");
+        return;
+    }
+    // Only the fixture folder: a `create` must not read the machine's installed plug-ins.
+    transit_clap_host::set_scan_extra_dirs_only(true);
+    let tmp = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+    let dir = transit_test_support::TestDir::new("studio-picker-midi-fx");
+    let plugins = dir.join("plugins");
+    transit_test_support::fixtures::install_clap_named(&tmp, &["--locked", "--features", "notes"], "clap-notes-picker-target", &plugins, "Notes");
+    assert!(transit_clap_host::add_search_dir(&plugins) > 0);
+    let id = transit_clap_host::scan_paths(&[plugins]).into_iter().find(|d| d.name == "Fixture Notes").unwrap().id;
+    let (mut app, t) = app_with_track("instrument");
+    {
+        let tr = app.engine.session_mut().track_mut(t).unwrap();
+        tr.midi_effects.push(transit_model::MidiEffectSlot::new(id.clone()));
+        tr.midi_effects.push(transit_model::MidiEffectSlot::new("midi_transpose"));
+    }
+    let midi = |c: &Vec<(String, String, String)>| c.iter().filter(|c| c.2.starts_with("plugin:midi")).cloned().collect::<Vec<_>>();
+    // Never loaded: no table is cached and the slot stores no value, so the stage lists nothing.
+    assert!(transit_clap_host::cached_info(&id).is_none());
+    let before = midi(&listed(&mut app, t));
+    assert_eq!(before.iter().filter(|c| c.2.starts_with("plugin:midi1:")).count(), 0, "{before:?}");
+    // Once an instance has loaded (a session's plug-ins do on open), its table is cached.
+    let info = transit_clap_host::plugin_info(&id).expect("fixture info");
+    let after = midi(&listed(&mut app, t));
+    let name = app.plugin_name(&id, false);
+    let want: Vec<(String, String, String)> =
+        info.params.iter().map(|p| ("MIDI effects".to_string(), format!("{name} · {}", p.name), format!("plugin:midi1:{}", p.id))).collect();
+    assert_eq!(want.len(), 1, "the generator's one parameter: {:?}", info.params);
+    assert_eq!(after.iter().filter(|c| c.2.starts_with("plugin:midi1:")).cloned().collect::<Vec<_>>(), want, "{after:?}");
+    assert!(after.iter().any(|c| c.2 == "plugin:midi2:semitones"), "the built-in after it still lists: {after:?}");
+    // The lane reads its parameter, and so its values, from the same table.
+    let s = app.engine.session_arc();
+    let lane = Lane::parse(&want[0].2).unwrap();
+    assert_eq!(lane.info(s.track(t).unwrap()).map(|p| (p.id, p.name)), Some(("3", "Probe")));
+}
+
 // ---- Issue #65: grouped, searchable picker model ---------------------------------------------
 
 mod grouping {

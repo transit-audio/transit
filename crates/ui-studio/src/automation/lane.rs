@@ -124,7 +124,7 @@ impl Lane {
     pub(crate) fn info(&self, t: &Track) -> Option<&'static transit_dsp::ParamInfo> {
         let Lane::Plugin { param, .. } = self else { return None };
         if let Some(effect) = self.midi_effect(t) {
-            return transit_dsp::midi_fx::info(&effect.plugin)?.param(param);
+            return midi_effect_info(&effect.plugin)?.param(param);
         }
         device_info(&self.device(t)?.plugin)?.params.iter().find(|p| p.id == param)
     }
@@ -231,8 +231,12 @@ impl Lane {
             }
             Lane::Plugin { slot, param } if AutoParam::midi_effect_index(*slot).is_some() => {
                 let effect = self.midi_effect(t);
-                let info = effect.and_then(|effect| transit_dsp::midi_fx::info(&effect.plugin));
-                let name = info.map_or_else(|| effect.map_or("MIDI effect", |effect| effect.plugin.as_str()), |info| info.name);
+                let name = match effect {
+                    // A hosted stage is named as a hosted device is (ADR 0064 HM3).
+                    Some(effect) if effect.is_hosted() => app.plugin_name(&effect.plugin, false),
+                    Some(effect) => transit_dsp::midi_fx::info(&effect.plugin).map_or_else(|| effect.plugin.clone(), |info| info.name.to_string()),
+                    None => "MIDI effect".to_string(),
+                };
                 let parameter = self.info(t).map_or(param.as_str(), |info| info.name);
                 format!("{name} · {parameter}")
             }
@@ -268,6 +272,12 @@ impl Lane {
             .map(|param| ("automation.clear", json!({"track": t.id.0, "param": param, "start": at, "end": at.saturating_add(1)})))
             .collect()
     }
+}
+
+/// A MIDI effect's parameter table: a built-in's registry entry, or a hosted stage's table from the
+/// host registries' cache ([`device_info`], ADR 0064 HM3).
+pub(crate) fn midi_effect_info(plugin: &str) -> Option<&'static transit_dsp::PluginInfo> {
+    transit_dsp::midi_fx::info(plugin).or_else(|| transit_mix::is_third_party(plugin).then(|| device_info(plugin)).flatten())
 }
 
 /// A device's parameter table: a built-in's, or a hosted plug-in's from the host registries'
