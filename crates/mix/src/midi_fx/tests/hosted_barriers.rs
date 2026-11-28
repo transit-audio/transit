@@ -432,3 +432,46 @@ fn bypassed_stage_state_load_preserves_through_note_and_unbypass_rejects_old_epo
         stop_and_settle(&mut r, "bypassed state load");
     }
 }
+
+#[test]
+fn an_unbypassed_stage_accepts_no_output_until_its_reset_has_run() {
+    // Decision 6: un-bypass is the edit's barrier, and the new epoch accepts output only from a call
+    // whose reset ran first; while the plug-in host never runs the requested reset, the plug-in's
+    // output under the current generation is discarded.
+    for size in SIZES {
+        let ctx = |w: &str| format!("{w}, block {size}");
+        let mut r = Rig::new(CLAP, 512);
+        r.track.midi_effects[0].bypass = true;
+        r.run(B, size, &[(5, input(70, 3, true))]);
+        assert_eq!(r.heard(), vec![(5, "on", 0, 70, 100, 3)], "{}", ctx("bypass passes the note through"));
+        // Un-bypassed at B; the reset it requests never runs; the plug-in writes a note 50 frames
+        // into its first call (its own frame 50: it was not processed while bypassed).
+        {
+            let mut f = r.fake.lock();
+            f.no_reset = true;
+            f.at = vec![(50, on(0, 62, 4))];
+        }
+        r.track.midi_effects[0].bypass = false;
+        let discarded = r.host.counts.hosted_discarded;
+        r.run(1500, size, &[]);
+        assert_eq!(
+            r.heard_from(B),
+            vec![(B, "off", 0, 70, 0, 3)],
+            "{}: the edit releases the through-note, and the generated note never reaches the instrument",
+            ctx("un-bypass")
+        );
+        assert!(r.host.counts.hosted_discarded > discarded, "{}", ctx("discarded"));
+        assert!(r.fake.lock().resets.is_empty(), "{}: no reset ran", ctx("no reset"));
+        // The pending reset is allowed to run: it runs before the next call (its own frame 500), and
+        // the output after it is accepted.
+        {
+            let mut f = r.fake.lock();
+            f.no_reset = false;
+            f.at.extend([(700, on(0, 63, 5)), (750, off(0, 63, 5))]);
+        }
+        r.run(2048, size, &[]);
+        assert_eq!(r.fake.lock().resets, vec![500], "{}", ctx("the reset before the next call"));
+        assert_eq!(r.heard_from(1500), vec![(1700, "on", 0, 63, 127, 0), (1750, "off", 0, 63, 0, 0)], "{}", ctx("accepted after the reset"));
+        stop_and_settle(&mut r, "un-bypass without reset");
+    }
+}
