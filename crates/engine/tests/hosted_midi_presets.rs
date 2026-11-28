@@ -276,16 +276,20 @@ fn recall(e: &mut Engine, r: &mut Rig, t: TrackId, plugin: &str, path: &Path) ->
 fn a_stages_preset_saved_through_its_midi_slot_and_loaded_back_restores_its_state_in_one_undo_step() {
     let _s = serial();
     for format in FORMATS {
-        // The state saved: a note of key 67 from 1500 to 1800; the state the plug-in moves to before
-        // the recall: a note of key 48 at the same frames.
+        // The state saved: a note of key 67 from 1500 to 1800; the state the session opens with,
+        // and the one the plug-in moves to before the recall: a note of key 48 at the same frames.
         let (saved, other) = (script(format, 67, 31, 1500, 1800), script(format, 48, 41, 1500, 1800));
         for size in SIZES {
             let what = format!("{format:?} block {size}");
-            let (mut e, t, plugin) = engine(format, &saved);
+            let (mut e, t, plugin) = engine(format, &other);
             let root = preset_root(&format!("hm5-saved-{format:?}-{size}"));
             let path = transit_engine::presets::path(&root, &plugin, "Saved").unwrap();
             let mut r = Rig::new(e.session());
             r.run_until(256, size);
+            // The plug-in takes another state of its own (a patch picked in its editor): the slot's
+            // stored state is not its live state any more.
+            r.load(saved.as_bytes());
+            r.run_until(384, size);
             // The save through the MIDI slot address: the live state, as the state job reads it.
             let live = r.state();
             assert_eq!(text(format, &live), saved, "{what}: the fixture's state is its kept script");
