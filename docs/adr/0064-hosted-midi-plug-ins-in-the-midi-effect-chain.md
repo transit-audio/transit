@@ -144,6 +144,8 @@ ADR 0057 decision 16.4 leaves ownership inside a hosted stage to this record. Th
 
 Each event below is a **host barrier**: the host ends every note it delivered from the chain (`out`), releases every pedal at an edit and presses none again, resets every stage, clears every stage ledger and rejection table and the delivery refused table, discards every hosted stage's retained input and buffered output, and starts a new epoch, exactly as ADR 0057's chain edit and reset barrier (2.13, P3a, P3b) do; all of it at offset 0 of the barrier block, before any output of that block from a stage reaches downstream. This record adds to the list of events that cause one, never to what one does.
 
+**User-bypassed stages.** While a hosted stage remains user-bypassed, changes to its instance presence, lifecycle generation or availability state do not themselves cause a host barrier. This includes state loads, restarts and refused reactivations. The stage remains transparent and is not processed. Un-bypassing remains a chain-edit barrier: before accepting output, the host clears retained input and ledger state, observes the current lifecycle generation, and requires the new epoch’s reset to complete. Generation changes racing resumed processing remain subject to the output-acceptance rules below. This exception does not suppress any other chain-edit, Stop or panic barrier.
+
 | Event | Barrier |
 |---|---|
 | A hosted stage added, removed, moved, bypassed or un-bypassed | edit (ADR 0057, 2.13) |
