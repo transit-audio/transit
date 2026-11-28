@@ -164,7 +164,12 @@ fn save_path(picked: PathBuf, ext: Option<&str>) -> PathBuf {
 }
 
 fn slot_json(slot: usize) -> Value {
-    if slot == transit_mix::INSTRUMENT_SLOT { json!("instrument") } else { json!(slot) }
+    match transit_mix::midi_fx_of_slot(slot) {
+        // A hosted MIDI effect stage's address (ADR 0064 8.5).
+        Some(i) => json!(format!("midi{}", i + 1)),
+        None if slot == transit_mix::INSTRUMENT_SLOT => json!("instrument"),
+        None => json!(slot),
+    }
 }
 
 fn slot_label(slot: usize) -> String {
@@ -186,6 +191,19 @@ impl StudioApp {
         let t = self.engine.session().track(key.0)?;
         let ins = if key.1 == transit_mix::INSTRUMENT_SLOT { t.instrument.as_ref() } else { t.mixer.inserts.get(key.1)?.as_ref() }?;
         presets::format_of(&ins.plugin).is_some().then(|| ins.clone())
+    }
+
+    /// The hosted device with preset files at `key`, as a live state job knows it: its plug-in id,
+    /// its uid and its stored state. Inserts and the instrument as [`Self::hosted_insert`], and also
+    /// a hosted MIDI effect stage (ADR 0064 8.5), so the live restore after an undo or redo of its
+    /// preset load reaches it. The header strip itself stays with inserts and instruments
+    /// ([`Self::hosted_insert`]): a stage has no editor window here.
+    fn stored_device(&self, key: (TrackId, usize)) -> Option<(String, u64, Option<Vec<u8>>)> {
+        let Some(i) = transit_mix::midi_fx_of_slot(key.1) else {
+            return self.hosted_insert(key).map(|ins| (ins.plugin.clone(), ins.uid.get(), ins.state_bytes()));
+        };
+        let fx = self.engine.session().track(key.0)?.midi_effects.get(i)?;
+        presets::format_of(&fx.plugin).is_some().then(|| (fx.plugin.clone(), fx.uid.get(), fx.state_bytes()))
     }
 
     /// The plug-in's name: the live instance's own, else the scan caches'.
@@ -368,9 +386,9 @@ impl StudioApp {
         self.player.as_ref().and_then(|p| p.instance(key.0, key.1))
     }
 
-    /// The uid of the insert at `key` (0: none).
+    /// The uid of the device at `key` (0: none).
     fn uid_at(&self, key: (TrackId, usize)) -> u64 {
-        self.hosted_insert(key).map_or(0, |i| i.uid.get())
+        self.stored_device(key).map_or(0, |d| d.1)
     }
 
     /// Whether the slot at `key` still holds the insert and the live instance of `plugin` a job
@@ -378,7 +396,7 @@ impl StudioApp {
     fn still_holds(&self, key: (TrackId, usize), op: &Op) -> bool {
         op.instance.is_some()
             && self.instance_at(key) == op.instance
-            && self.hosted_insert(key).is_some_and(|i| i.plugin == op.plugin && i.uid.get() == op.uid)
+            && self.stored_device(key).is_some_and(|(plugin, uid, _)| plugin == op.plugin && uid == op.uid)
     }
 
     /// Starts reading the live state at `key`.
@@ -530,8 +548,7 @@ impl StudioApp {
             return;
         }
         for key in self.engine.take_state_restores() {
-            let Some(state) = self.hosted_insert(key).and_then(|i| i.state_bytes()) else { continue };
-            let plugin = self.hosted_insert(key).map(|i| i.plugin).unwrap_or_default();
+            let Some((plugin, _, Some(state))) = self.stored_device(key) else { continue };
             // The undone (or redone) document's parameter values reach the plug-in first, then
             // the stored state, and the values it reports after the load are stored.
             let instance = self.instance_at(key);

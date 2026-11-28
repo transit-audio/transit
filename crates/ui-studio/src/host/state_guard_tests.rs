@@ -110,6 +110,11 @@ impl PluginStateReader for Reader {
     fn take_state_changed(&mut self) -> bool {
         self.live.changed.swap(false, Ordering::Relaxed)
     }
+    /// A live load (a preset recall, a restore after undo or redo): the plug-in takes the state.
+    fn load_state(&mut self, data: &[u8]) -> Option<transit_dsp::LoadedValues> {
+        self.live.set(data);
+        Some(Vec::new())
+    }
 }
 
 /// A closed, headless editor handle that passes on the fake's notice.
@@ -466,3 +471,6 @@ mod round3;
 
 #[path = "state_guard_midi_tests.rs"]
 mod midi;
+
+#[path = "state_guard_preset_tests.rs"]
+mod preset;
