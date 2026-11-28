@@ -374,3 +374,61 @@ fn a_skipped_call_extends_the_wait_and_a_barrier_discards_what_waits() {
         assert_eq!(r.fake.lock().heard.len(), 1, "block {size}: the waiting event was discarded");
     }
 }
+
+#[test]
+fn bypassed_stage_state_load_preserves_through_note_and_unbypass_rejects_old_epoch() {
+    // Decision 6, user-bypassed stages: a lifecycle change of a bypassed stage runs no barrier; its
+    // un-bypass is the edit's barrier, the reset runs before the stage's first processed call, the
+    // input it retained is gone, and a call under an older generation is rejected.
+    for size in SIZES {
+        let ctx = |w: &str| format!("{w}, block {size}");
+        let mut r = Rig::new(CLAP, 512);
+        // The main thread holds the instance from the start: its input at 100 is retained for the
+        // next actual call (the plug-in's own time runs on, 300 frames of skipped calls).
+        r.fake.lock().held = true;
+        r.run(300, size, &[(100, input(61, 1, true))]);
+        let retained = {
+            let f = r.fake.lock();
+            (f.offered, f.heard.len())
+        };
+        assert_eq!(retained, (1, 0), "{}", ctx("retained"));
+        // Bypassed at 300: a note struck at 600 passes through.
+        r.track.midi_effects[0].bypass = true;
+        r.run(700, size, &[(600, input(70, 3, true))]);
+        // A state load at 700 while bypassed (a new generation): no barrier, the note keeps sounding.
+        r.fake.lock().bump(true);
+        r.run(B, size, &[]);
+        assert_eq!(r.heard(), vec![(600, "on", 0, 70, 100, 3)], "{}", ctx("no release until un-bypass"));
+        assert_eq!(r.edits, vec![0, 300], "{}: the bypass is the only edit before the un-bypass", ctx("edits"));
+        // Un-bypassed at B, the main thread lets go: the plug-in writes a note 50 frames into its
+        // first processed call (its own frame 300 + 50).
+        {
+            let mut f = r.fake.lock();
+            f.held = false;
+            f.at = vec![(350, on(0, 62, 4))];
+        }
+        r.track.midi_effects[0].bypass = false;
+        r.run(1500, size, &[]);
+        assert_eq!(r.fake.lock().resets, vec![300], "{}: the reset before the first processed call (its own frame 300)", ctx("reset"));
+        assert!(r.fake.lock().heard.is_empty(), "{}: the input retained before the bypass never reached it", ctx("retained input cleared"));
+        assert_eq!(r.edits, vec![0, 300, B], "{}", ctx("edits"));
+        assert_eq!(r.heard_from(B), vec![(B, "off", 0, 70, 0, 3), (B + 50, "on", 0, 62, 127, 0)], "{}", ctx("the un-bypass"));
+        // A call under the generation before the current one (the one before the load): its output
+        // is rejected and the barrier ends the stage's note at offset 0 of that block.
+        let discarded = r.host.counts.hosted_discarded;
+        {
+            let mut f = r.fake.lock();
+            f.regress_in_process = true;
+            f.at.push((800, on(0, 64, 5)));
+        }
+        r.run(2048, size, &[]);
+        assert!(
+            r.heard_from(1500).iter().all(|h| !(h.1 == "on" && h.3 == 64)),
+            "{}: the old generation's note-on never reached the instrument",
+            ctx("old epoch")
+        );
+        assert_eq!(r.heard_from(1500).first(), Some(&(1500, "off", 0, 62, 0, 0)), "{}", ctx("old epoch barrier"));
+        assert!(r.host.counts.hosted_discarded > discarded, "{}", ctx("old epoch discarded"));
+        stop_and_settle(&mut r, "bypassed state load");
+    }
+}
