@@ -439,7 +439,7 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     // ADR 0064, 7.5: one entry per hosted MIDI effect stage that was silent for part of the render.
     let silent: Vec<String> = job.silent_midi_effects().iter().map(|st| super::silent_stage_entry(e.session(), st)).collect();
-    Ok(json!({
+    let mut out = json!({
         "path": path,
         "bytes": done.bytes,
         "seconds": seconds,
@@ -447,8 +447,12 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
         "lufs": done.lufs,
         "true_peak_db": done.true_peak_db,
         "left_out": left_out,
-        "silent_midi_effects": silent,
-    }))
+    });
+    // Only when there is something to report: otherwise the result is the object it always was.
+    if !silent.is_empty() {
+        out["silent_midi_effects"] = json!(silent);
+    }
+    Ok(out)
 }
 
 /// The bounce `file.bounce_mix` runs for `p`, not rendered yet.

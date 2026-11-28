@@ -230,13 +230,34 @@ fn a_hand_edited_rack_with_a_hosted_stage_opens_with_its_note() {
     assert_eq!(save(&mut opened, &path), text);
 }
 
-/// Bounces `0..48000` of `e`'s session; the result's entries for silent stages.
-fn bounce(e: &mut Engine, dir: &std::path::Path) -> Vec<String> {
+/// The keys of a `file.bounce_mix` result before ADR 0064 HM3: a bounce with nothing to report
+/// returns exactly these.
+const BOUNCE_KEYS: [&str; 7] = ["bytes", "left_out", "lufs", "path", "peak_db", "seconds", "true_peak_db"];
+
+/// Bounces `0..48000` of `e`'s session; the result's entries for silent stages, `None` when the
+/// result has no such key (and so exactly the keys it had before HM3).
+fn bounce(e: &mut Engine, dir: &std::path::Path) -> Option<Vec<String>> {
     transit_clap_host::set_scan_extra_dirs_only(true);
     let path = dir.join("mix.wav").to_string_lossy().into_owned();
     let r = e.execute("file.bounce_mix", &json!({"path": path, "start": 0, "end": 48_000})).unwrap();
     assert!(std::fs::metadata(&path).unwrap().len() > 44, "the bounce completed: {r}");
-    r["silent_midi_effects"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect()
+    let mut keys: Vec<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let entries = r.get("silent_midi_effects").map(|v| v.as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect::<Vec<_>>());
+    match &entries {
+        None => assert_eq!(keys, BOUNCE_KEYS, "nothing to report: the result is the object it was"),
+        Some(list) => assert!(!list.is_empty(), "the key is written only with an entry: {r}"),
+    }
+    entries
+}
+
+#[test]
+fn a_bounce_without_a_hosted_stage_returns_the_same_keys_as_before() {
+    let (mut e, t) = keys();
+    e.execute("mix.midi_effect", &json!({"track": t.0, "plugin": "midi_velocity"})).unwrap();
+    let dir = transit_test_support::TestDir::new("hm3-bounce-plain");
+    std::fs::create_dir_all(&dir).unwrap();
+    assert_eq!(bounce(&mut e, &dir), None);
 }
 
 #[test]
@@ -244,14 +265,14 @@ fn a_bounce_names_a_stage_that_is_not_installed_and_a_bypassed_one_gives_none() 
     let (mut e, t) = keys();
     let dir = transit_test_support::TestDir::new("hm3-bounce-midi-fx");
     std::fs::create_dir_all(&dir).unwrap();
-    assert_eq!(bounce(&mut e, &dir), Vec::<String>::new(), "no hosted stage: no entry");
+    assert_eq!(bounce(&mut e, &dir), None, "no hosted stage: no key");
     e.session_mut().track_mut(t).unwrap().midi_effects.push(MidiEffectSlot::new(MISSING));
-    assert_eq!(bounce(&mut e, &dir), vec![format!("Keys: {MISSING} (MIDI effect) is not installed; the export has no notes from it.")]);
+    assert_eq!(bounce(&mut e, &dir), Some(vec![format!("Keys: {MISSING} (MIDI effect) is not installed; the export has no notes from it.")]));
     // A scan that has not published says only that it could not be created.
     LISTED.with(|l| *l.borrow_mut() = None);
-    assert_eq!(bounce(&mut e, &dir), vec![format!("Keys: {MISSING} (MIDI effect) could not be created; the export has no notes from it.")]);
+    assert_eq!(bounce(&mut e, &dir), Some(vec![format!("Keys: {MISSING} (MIDI effect) could not be created; the export has no notes from it.")]));
     e.session_mut().track_mut(t).unwrap().midi_effects[0].bypass = true;
-    assert_eq!(bounce(&mut e, &dir), Vec::<String>::new(), "a bypassed stage is not reported");
+    assert_eq!(bounce(&mut e, &dir), None, "a bypassed stage is not reported: no key");
 }
 
 #[test]
@@ -264,6 +285,6 @@ fn a_bounce_names_a_hosted_stage_on_a_rack() {
     std::fs::create_dir_all(&dir).unwrap();
     assert_eq!(
         bounce(&mut e, &dir),
-        vec![format!("{rack_name}: Fixture Notes (MIDI effect) is not available on a rack; the export has no notes from it.")]
+        Some(vec![format!("{rack_name}: Fixture Notes (MIDI effect) is not available on a rack; the export has no notes from it.")])
     );
 }
