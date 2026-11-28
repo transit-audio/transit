@@ -449,7 +449,7 @@ impl super::MidiFxHost {
             .and_then(|k| cells.get_mut(k))
             .and_then(Option::as_mut)
             .filter(|c| c.midi_stage.as_ref().is_some_and(|m| m.uid == uid));
-        let Some(crate::PluginSlot { plugin: p, midi_stage: Some(store), .. }) = cell else {
+        let Some(crate::PluginSlot { plugin: p, midi_stage: Some(store), woken, .. }) = cell else {
             // Silent (7.2), or no instance in this block: its input and what waited are consumed.
             *carry_len = 0;
             self.a_len = 0;
@@ -483,6 +483,9 @@ impl super::MidiFxHost {
         }
         self.a_len = 0;
         let o = process_block(h, &mut **p, store, &mut self.next_host, &mut self.b, frames);
+        // As for an insert: cleared once the plug-in holds no undelivered value, so the slot's
+        // parameter acknowledgment follows what a call delivered (a live restore waits on it).
+        *woken = p.params_pending();
         if o.failed {
             h.failed = true;
             h.set_state(Some(Silence::Failed));

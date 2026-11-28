@@ -300,7 +300,7 @@ impl MixEngine {
         // instruments voided, before the slots' parameter passes are reset.
         fault_point(5);
         for st in &mut active.tables.strips {
-            for slot in st.plugins.iter_mut().flatten().chain(st.instrument.iter_mut()) {
+            for slot in st.plugins.iter_mut().flatten().chain(st.instrument.iter_mut()).chain(st.midi_fx.iter_mut().flatten()) {
                 slot.parameter_pass = false;
             }
             // The clips may have changed under a sounding note (#556).

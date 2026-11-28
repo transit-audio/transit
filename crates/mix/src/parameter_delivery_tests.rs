@@ -286,3 +286,73 @@ fn an_orphan_lane_does_not_shift_the_applied_cache_of_a_hosted_plugin() {
     assert_eq!(rig.eng.status().applied_mismatch, 0, "cache length matches the lane-only keys");
     assert_eq!(rig.eng.parameter_delivery(t, 0), ParameterDelivery::Ready);
 }
+
+/// A hosted MIDI effect stage that writes notes (so the stage runs it) and takes its parameter
+/// values at its next call, as `Queued` does.
+struct Stage {
+    seen: Arc<AtomicU32>,
+    calls: Arc<AtomicUsize>,
+    pending: Option<f32>,
+}
+
+impl Plugin for Stage {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        transit_dsp::plugin_info("gain").unwrap()
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {}
+    fn set_param(&mut self, _: &str, value: f32) -> bool {
+        self.pending = Some(value);
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        Some(f32::from_bits(self.seen.load(Relaxed)))
+    }
+    fn process(&mut self, _: &mut [Vec<f32>], _: usize) {
+        self.calls.fetch_add(1, Relaxed);
+        if let Some(value) = self.pending.take() {
+            self.seen.store(value.to_bits(), Relaxed);
+        }
+    }
+    fn params_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    fn note_output(&self) -> Option<transit_dsp::hosted_out::NoteOutputInfo> {
+        Some(transit_dsp::hosted_out::NoteOutputInfo { read: 0, declared: 1 })
+    }
+    fn lifecycle(&self) -> transit_dsp::hosted_out::Lifecycle {
+        transit_dsp::hosted_out::Lifecycle { generation: 1, active: true }
+    }
+}
+
+/// ADR 0064 HM5: a hosted MIDI effect stage's own acknowledgment (its slot key in the mix), which a
+/// live restore after an undo or redo of its preset load waits on, as an insert's does: pending
+/// until a call of the adopted plan delivered its values, then ready; pending again right after a
+/// new plan is adopted.
+#[test]
+fn a_hosted_midi_stage_acknowledges_its_values_once_a_call_delivered_them() {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    let mut fx = transit_model::MidiEffectSlot::new("clap:test.stage");
+    fx.params.insert("gain".into(), -3.0);
+    let tr = s.track_mut(t).unwrap();
+    tr.instrument = Some(Insert::new("macro_oscillator"));
+    tr.midi_effects.push(fx);
+    let key = midi_fx_slot(0).unwrap();
+    let (seen, calls) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicUsize::new(0)));
+    let mut rig = PlanRig::new(64).fake(t, key, Stage { seen: Arc::clone(&seen), calls: Arc::clone(&calls), pending: None });
+    rig.publish(&s);
+    assert_eq!(rig.eng.parameter_delivery(t, key), ParameterDelivery::Pending, "nothing delivered before the first block");
+    let _ = rig.render(0);
+    assert_eq!((calls.load(Relaxed), f32::from_bits(seen.load(Relaxed))), (1, -3.0), "the stage ran and took its value");
+    assert_eq!(rig.eng.parameter_delivery(t, key), ParameterDelivery::Ready, "a call delivered the stage's values");
+    // A new value: a new plan, pending until a call delivered it.
+    s.track_mut(t).unwrap().midi_effects[0].params.insert("gain".into(), -6.0);
+    rig.publish(&s);
+    assert_eq!(rig.eng.parameter_delivery(t, key), ParameterDelivery::Pending, "the adopted plan's values are not delivered yet");
+    let _ = rig.render(64);
+    assert_eq!(f32::from_bits(seen.load(Relaxed)), -6.0);
+    assert_eq!(rig.eng.parameter_delivery(t, key), ParameterDelivery::Ready);
+    // Another chain position has no stage there: pending, never another slot's answer.
+    assert_eq!(rig.eng.parameter_delivery(t, midi_fx_slot(1).unwrap()), ParameterDelivery::Pending);
+}
