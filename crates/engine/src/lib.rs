@@ -748,14 +748,16 @@ impl Engine {
     }
 
     /// After an undo or redo of a step that loaded states: the slots whose live instances must
-    /// take the stored state again (issue #68), where the slot still holds a stored state.
+    /// take the stored state again (issue #68), where the slot still holds a stored state. A hosted
+    /// MIDI effect stage's slot is its key in the mix ([`transit_mix::midi_fx_slot`], ADR 0064 8.5).
     fn note_state_restores(&mut self, slots: &[(TrackId, usize)]) {
         for &(t, slot) in slots {
-            let stored = self
-                .doc
-                .track(t)
-                .and_then(|tr| if slot == transit_mix::INSTRUMENT_SLOT { tr.instrument.as_ref() } else { tr.mixer.inserts.get(slot)?.as_ref() });
-            if stored.is_some_and(|i| i.state.is_some()) && !self.state_restores.contains(&(t, slot)) {
+            let stored = self.doc.track(t).and_then(|tr| match transit_mix::midi_fx_of_slot(slot) {
+                Some(i) => tr.midi_effects.get(i).map(|fx| fx.state.is_some()),
+                None if slot == transit_mix::INSTRUMENT_SLOT => tr.instrument.as_ref().map(|i| i.state.is_some()),
+                None => tr.mixer.inserts.get(slot)?.as_ref().map(|i| i.state.is_some()),
+            });
+            if stored == Some(true) && !self.state_restores.contains(&(t, slot)) {
                 self.state_restores.push((t, slot));
             }
         }

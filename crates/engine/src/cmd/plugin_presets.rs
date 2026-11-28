@@ -3,11 +3,17 @@
 //! save and loads a preset's state into the live instance; these commands keep the session in
 //! step: a load is one undo step (the stored state, the preset name and the stored parameter
 //! values), a save is not undoable.
+//!
+//! A hosted MIDI effect stage is addressed as `slot: "midi1"` to `"midi8"` (ADR 0064 8.5): its
+//! presets are its plug-in's own files, its state goes on its MIDI effect slot, and it keeps no
+//! preset name. Loading its state live is a state load the stage observes through the plug-in's
+//! lifecycle generation, so the mix runs a barrier for it (ADR 0064 decision 6). The commands'
+//! help text does not list these addresses until the visibility slice (ADR 0064 decision 12).
 
-use super::plugin_state::slot_param_for;
+use super::plugin_state::{midi_slot_param, slot_param_for};
 use super::*;
 use serde_json::json;
-use transit_model::{Insert, b64};
+use transit_model::{Insert, MidiEffectSlot, b64};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -86,44 +92,92 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// The hosted plug-in insert (or instrument) at `track`/`slot`, with its track and slot.
-fn hosted<'a>(e: &'a mut Engine, cmd: &str, p: &Value) -> Result<&'a mut Insert> {
+/// What a preset command addresses: a hosted plug-in insert or instrument, or a hosted MIDI effect
+/// stage (`slot: "midi1"` to `"midi8"`, ADR 0064 8.5).
+enum Device<'a> {
+    Insert(&'a mut Insert),
+    /// A MIDI effect slot keeps no preset name (its model has no such field, ADR 0064 8.1).
+    Stage(&'a mut MidiEffectSlot),
+}
+
+impl Device<'_> {
+    fn set_state(&mut self, state: &[u8]) {
+        match self {
+            Device::Insert(ins) => ins.set_state_bytes(state),
+            Device::Stage(fx) => fx.set_state_bytes(state),
+        }
+    }
+
+    fn set_preset(&mut self, name: &str) {
+        if let Device::Insert(ins) = self {
+            name.clone_into(&mut ins.preset);
+        }
+    }
+
+    fn params(&mut self) -> &mut std::collections::BTreeMap<String, f32> {
+        match self {
+            Device::Insert(ins) => &mut ins.params,
+            Device::Stage(fx) => &mut fx.params,
+        }
+    }
+}
+
+/// The plug-in id a preset file needs, refused for a device without preset files.
+fn with_presets<'a>(cmd: &str, plugin: &'a str) -> Result<&'a str> {
+    if crate::presets::format_of(plugin).is_none() {
+        return Err(bad(cmd, format!("`{plugin}` has no preset files here (VST3 and CLAP plug-ins do)")));
+    }
+    Ok(plugin)
+}
+
+/// The hosted device at `track`/`slot`: an insert, the instrument, or a hosted MIDI effect stage.
+fn hosted<'a>(e: &'a mut Engine, cmd: &str, p: &Value) -> Result<Device<'a>> {
     let t = track_param(e, cmd, p, "track")?.ok_or_else(|| bad(cmd, "`track` required"))?;
-    let slot = slot_param_for(cmd, p)?;
+    let midi = midi_slot_param(p);
+    let slot = if midi.is_some() { None } else { slot_param_for(cmd, p)? };
     let s = e.session_mut();
     let tr = s.track_mut(t).ok_or_else(|| bad(cmd, "no track"))?;
+    if let Some(i) = midi {
+        let fx = tr.midi_effects.get_mut(i).ok_or_else(|| bad(cmd, "empty slot"))?;
+        with_presets(cmd, &fx.plugin)?;
+        return Ok(Device::Stage(fx));
+    }
     let ins = match slot {
         Some(i) => tr.mixer.inserts.get_mut(i).and_then(Option::as_mut),
         None => tr.instrument.as_mut(),
     }
     .ok_or_else(|| bad(cmd, "empty slot"))?;
-    if crate::presets::format_of(&ins.plugin).is_none() {
-        return Err(bad(cmd, format!("`{}` has no preset files here (VST3 and CLAP plug-ins do)", ins.plugin)));
-    }
-    Ok(ins)
+    with_presets(cmd, &ins.plugin)?;
+    Ok(Device::Insert(ins))
 }
 
 /// The plug-in id at `track`/`slot`, without changing the document.
 fn plugin_at(e: &Engine, cmd: &str, p: &Value) -> Result<String> {
     let t = track_param(e, cmd, p, "track")?.ok_or_else(|| bad(cmd, "`track` required"))?;
-    let slot = slot_param_for(cmd, p)?;
+    let midi = midi_slot_param(p);
+    let slot = if midi.is_some() { None } else { slot_param_for(cmd, p)? };
     let tr = e.session().track(t).ok_or_else(|| bad(cmd, "no track"))?;
-    let ins = match slot {
-        Some(i) => tr.mixer.inserts.get(i).and_then(Option::as_ref),
-        None => tr.instrument.as_ref(),
+    let plugin = match midi {
+        Some(i) => tr.midi_effects.get(i).map(|fx| fx.plugin.as_str()),
+        None => match slot {
+            Some(i) => tr.mixer.inserts.get(i).and_then(Option::as_ref),
+            None => tr.instrument.as_ref(),
+        }
+        .map(|ins| ins.plugin.as_str()),
     }
     .ok_or_else(|| bad(cmd, "empty slot"))?;
-    if crate::presets::format_of(&ins.plugin).is_none() {
-        return Err(bad(cmd, format!("`{}` has no preset files here (VST3 and CLAP plug-ins do)", ins.plugin)));
-    }
-    Ok(ins.plugin.clone())
+    Ok(with_presets(cmd, plugin)?.to_owned())
 }
 
 /// Marks the slot's state as loaded by this command: its undo and redo load the stored state into
-/// the live instance.
+/// the live instance. A MIDI effect stage is marked by its slot key in the mix
+/// ([`transit_mix::midi_fx_slot`]), as the player knows its instance.
 fn mark(e: &mut Engine, cmd: &str, p: &Value) -> Result<()> {
     let t = track_param(e, cmd, p, "track")?.ok_or_else(|| bad(cmd, "`track` required"))?;
-    let slot = slot_param_for(cmd, p)?.unwrap_or(transit_mix::INSTRUMENT_SLOT);
+    let slot = match midi_slot_param(p) {
+        Some(i) => transit_mix::midi_fx_slot(i).ok_or_else(|| bad(cmd, "slot out of range"))?,
+        None => slot_param_for(cmd, p)?.unwrap_or(transit_mix::INSTRUMENT_SLOT),
+    };
     e.mark_state_load(t, slot);
     Ok(())
 }
@@ -138,15 +192,16 @@ fn state_param(cmd: &str, p: &Value) -> Result<Vec<u8>> {
     b64::decode(s).ok_or_else(|| bad(cmd, "`state` is not valid base64 (or is too large)"))
 }
 
-/// The values to store: `params` entries for parameters the insert already stores (the session
+/// The values to store: `params` entries for parameters the device already stores (the session
 /// only pushes those to the plug-in), finite ones only.
-fn apply_params(cmd: &str, ins: &mut Insert, p: &Value) -> Result<usize> {
+fn apply_params(cmd: &str, dev: &mut Device<'_>, p: &Value) -> Result<usize> {
     let Some(v) = p.get("params") else { return Ok(0) };
     let map = v.as_object().ok_or_else(|| bad(cmd, "`params` must be an object of id → value"))?;
+    let stored = dev.params();
     let mut n = 0;
     for (id, value) in map {
         let Some(x) = value.as_f64().filter(|x| x.is_finite()) else { return Err(bad(cmd, format!("`params.{id}` must be a number"))) };
-        if let Some(slot) = ins.params.get_mut(id) {
+        if let Some(slot) = stored.get_mut(id) {
             *slot = x as f32;
             n += 1;
         }
@@ -163,9 +218,9 @@ fn preset_save(e: &mut Engine, p: &Value) -> Result<Value> {
     super::file::refuse_replacing(e, CMD, &path, p)?;
     crate::io::presets::write(&path, &plugin, &state).map_err(|m| bad(CMD, m))?;
     let name = crate::presets::name_of(&path);
-    let ins = hosted(e, CMD, p)?;
-    ins.set_state_bytes(&state);
-    ins.preset.clone_from(&name);
+    let mut dev = hosted(e, CMD, p)?;
+    dev.set_state(&state);
+    dev.set_preset(&name);
     Ok(json!({"path": path.to_string_lossy(), "name": name, "bytes": state.len()}))
 }
 
@@ -175,10 +230,10 @@ fn preset_load(e: &mut Engine, p: &Value) -> Result<Value> {
     let plugin = plugin_at(e, CMD, p)?;
     let state = crate::io::presets::read(&path, &plugin).map_err(|m| bad(CMD, m))?;
     let name = crate::presets::name_of(&path);
-    let ins = hosted(e, CMD, p)?;
-    apply_params(CMD, ins, p)?;
-    ins.set_state_bytes(&state);
-    ins.preset.clone_from(&name);
+    let mut dev = hosted(e, CMD, p)?;
+    apply_params(CMD, &mut dev, p)?;
+    dev.set_state(&state);
+    dev.set_preset(&name);
     mark(e, CMD, p)?;
     Ok(json!({"name": name, "state": b64::encode(&state)}))
 }
@@ -190,11 +245,11 @@ fn state_load(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(CMD, "`state` is empty"));
     }
     let name = str_param(p, "name").map(str::to_owned);
-    let ins = hosted(e, CMD, p)?;
-    apply_params(CMD, ins, p)?;
-    ins.set_state_bytes(&state);
+    let mut dev = hosted(e, CMD, p)?;
+    apply_params(CMD, &mut dev, p)?;
+    dev.set_state(&state);
     if let Some(name) = name {
-        ins.preset = name;
+        dev.set_preset(&name);
     }
     mark(e, CMD, p)?;
     Ok(json!({"bytes": state.len()}))
@@ -205,8 +260,8 @@ fn state_values(e: &mut Engine, p: &Value) -> Result<Value> {
     if p.get("params").is_none() {
         return Err(bad(CMD, "`params` required"));
     }
-    let ins = hosted(e, CMD, p)?;
-    let n = apply_params(CMD, ins, p)?;
+    let mut dev = hosted(e, CMD, p)?;
+    let n = apply_params(CMD, &mut dev, p)?;
     Ok(json!({"stored": n}))
 }
 
@@ -355,6 +410,60 @@ mod tests {
         // A built-in device has no preset files of this kind.
         e.execute("mix.insert", &json!({"track": t, "plugin": "gain", "slot": 1})).unwrap();
         assert!(e.execute("plugin.state_load", &json!({"track": t, "slot": 1, "state": b64::encode(b"x")})).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// ADR 0064 HM5: the commands address a hosted MIDI effect stage as `"midi1"`..`"midi8"`: its
+    /// state and stored values go on its slot (no preset name: the slot has none), a load is one
+    /// undo step whose undo and redo ask for the stage's key in the mix to take the stored state
+    /// live; a built-in MIDI effect, an empty position and a position past eight are refused.
+    #[test]
+    fn a_hosted_midi_effect_stage_is_addressed_by_its_midi_slot() {
+        const STAGE: &str = "clap:com.example.notes";
+        let (mut e, t) = engine();
+        {
+            let tr = e.session_mut().track_mut(transit_model::TrackId(t)).unwrap();
+            tr.midi_effects.push(transit_model::MidiEffectSlot::new("midi_velocity"));
+            let mut fx = transit_model::MidiEffectSlot::new(STAGE);
+            fx.params.insert("3".into(), 0.25);
+            tr.midi_effects.push(fx);
+        }
+        let stage = |e: &Engine| e.session().tracks[0].midi_effects[1].clone();
+        let root = dir("midi");
+        let path = crate::presets::path(&root, STAGE, "Arp").unwrap();
+        let r = e
+            .execute("plugin.preset_save", &json!({"track": t, "slot": "midi2", "path": path.to_string_lossy(), "state": b64::encode(b"arp")}))
+            .unwrap();
+        assert_eq!(r["name"], "Arp");
+        assert_eq!(&std::fs::read(&path).unwrap()[..8], b"TRCLAPPR", "a .clappreset");
+        assert_eq!(stage(&e).state_bytes().as_deref(), Some(&b"arp"[..]), "the save stores the state on the slot");
+        e.execute("mix.insert_state", &json!({"track": t, "slot": "midi2", "state": b64::encode(b"moved on")})).unwrap();
+        let steps = e.undo_history().len();
+        let r = e
+            .execute("plugin.preset_load", &json!({"track": t, "slot": "MIDI2", "path": path.to_string_lossy(), "params": {"3": 0.75, "9": 1.0}}))
+            .unwrap();
+        assert_eq!((r["name"].as_str(), b64::decode(r["state"].as_str().unwrap())), (Some("Arp"), Some(b"arp".to_vec())));
+        let fx = stage(&e);
+        assert_eq!((fx.state_bytes(), fx.params.get("3").copied(), fx.params.contains_key("9")), (Some(b"arp".to_vec()), Some(0.75), false));
+        assert_eq!((e.undo_history().len(), e.undo_label()), (steps + 1, Some("Load Preset")), "one undo step");
+        assert!(e.take_state_restores().is_empty());
+        let key = (transit_model::TrackId(t), transit_mix::midi_fx_slot(1).unwrap());
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!((stage(&e).state_bytes(), stage(&e).params.get("3").copied()), (Some(b"moved on".to_vec()), Some(0.25)));
+        assert_eq!(e.take_state_restores(), vec![key], "the stage's key in the mix");
+        e.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(e.take_state_restores(), vec![key]);
+        // A pasted state and the values reported after a restore, through the same address.
+        e.execute("plugin.state_load", &json!({"track": t, "slot": "midi2", "state": b64::encode(b"pasted"), "name": "ignored"})).unwrap();
+        assert_eq!(stage(&e).state_bytes().as_deref(), Some(&b"pasted"[..]));
+        let r = e.execute("plugin.state_values", &json!({"track": t, "slot": "midi2", "params": {"3": 0.5}})).unwrap();
+        assert_eq!((r["stored"].as_u64(), stage(&e).params.get("3").copied()), (Some(1), Some(0.5)));
+        // The insert's own preset name is untouched by the stage's loads.
+        assert_eq!(e.session().tracks[0].mixer.inserts[0].as_ref().unwrap().preset, transit_model::Insert::new(VST3).preset);
+        for slot in ["midi1", "midi3", "midi9", "midi0"] {
+            assert!(e.execute("plugin.state_load", &json!({"track": t, "slot": slot, "state": b64::encode(b"x")})).is_err(), "{slot}");
+            assert!(e.execute("plugin.preset_load", &json!({"track": t, "slot": slot, "path": path.to_string_lossy()})).is_err(), "{slot}");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
