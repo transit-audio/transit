@@ -176,7 +176,8 @@ fn hosted_states(s: &Session) -> HashMap<u64, Vec<u8>> {
         .flat_map(|t| t.mixer.inserts.iter().flatten().chain(t.instrument.as_ref()))
         .filter(|i| transit_mix::is_third_party(&i.plugin))
         .filter_map(|i| Some((i.uid.get(), i.state_bytes()?)));
-    let stages = s.tracks.iter().flat_map(|t| t.midi_effects.iter()).filter(|fx| fx.is_hosted()).filter_map(|fx| Some((fx.uid.get(), fx.state_bytes()?)));
+    let stages =
+        s.tracks.iter().flat_map(|t| t.midi_effects.iter()).filter(|fx| fx.is_hosted()).filter_map(|fx| Some((fx.uid.get(), fx.state_bytes()?)));
     devices.chain(stages).collect()
 }
 
@@ -201,7 +202,9 @@ impl StudioApp {
             "mix.instrument" | "mix.sampler_new_patch" => named_tracks_where(s, params, hosted_instrument),
             // An External Instrument also takes the track's hosted MIDI effect stages away (a stage
             // needs a plug-in instrument, ADR 0064 8.2).
-            "instrument.external" => named_tracks_where(s, params, |t| hosted_instrument(t) || t.midi_effects.iter().any(transit_model::MidiEffectSlot::is_hosted)),
+            "instrument.external" => {
+                named_tracks_where(s, params, |t| hosted_instrument(t) || t.midi_effects.iter().any(transit_model::MidiEffectSlot::is_hosted))
+            }
             "mix.insert_remove" => named_slot_hosts(s, params),
             // A hosted MIDI effect stage removed or replaced (ADR 0064, 8.4).
             "mix.midi_effect_remove" | "mix.midi_effect_replace" => named_midi_effect_hosts(s, params),

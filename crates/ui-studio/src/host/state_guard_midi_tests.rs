@@ -64,7 +64,9 @@ fn change_then_undo_with(id: &str, p: serde_json::Value) -> Option<Vec<u8>> {
     r.app.run(id, make(r.t)).unwrap();
     // The player adopts the document without the stage: its instance is gone.
     let t = r.t;
-    r.wait_made(n, |app| app.player.as_ref().unwrap().plays(&app.engine.session_arc()) && app.player.as_ref().unwrap().live_name(t, stage_key()).is_none());
+    r.wait_made(n, |app| {
+        app.player.as_ref().unwrap().plays(&app.engine.session_arc()) && app.player.as_ref().unwrap().live_name(t, stage_key()).is_none()
+    });
     r.app.run("edit.undo", json!({})).unwrap();
     r.wait_made(n + 1, |_| true);
     r.made.last().0
