@@ -36,6 +36,9 @@
 //!   and `VELPARAM` lines it was given since the last `CLEAR` (`;` between them), not the log; loaded
 //!   into a fresh instance, it pushes the same stream (ADR 0064 HM3: a state that survives a save
 //!   and a reopen).
+//! - `FRESH`: as `CLEAR`, and kept as the first line of the script: a kept state that starts with
+//!   it replaces the script of an instance it is loaded into while running, instead of adding to it
+//!   (ADR 0064 HM5: a preset recall restores the state saved, nothing of the one before).
 //!
 //! It declares one parameter, id 3 "Probe" (0..1), so a parameter value it pushes as output is
 //! one the host knows.
@@ -158,9 +161,14 @@ fn command(n: &Note, line: &str) {
         s.kept.push(line.to_string());
     }
     match w.first().copied() {
-        Some("CLEAR") => {
-            let (latency, refuse, midi_only, midi_only_next) = (s.latency, s.refuse, s.midi_only, s.midi_only_next);
+        Some(c @ ("CLEAR" | "FRESH")) => {
+            let (latency, refuse, midi_only, midi_only_next, rate) = (s.latency, s.refuse, s.midi_only, s.midi_only_next, s.rate);
             *s = State { latency, refuse, midi_only, midi_only_next, ..State::default() };
+            if c == "FRESH" {
+                // Loaded while active: the activation's rate stays (the timeline script needs it).
+                s.rate = rate;
+                s.kept.push(line.to_string());
+            }
         }
         Some("EMIT") => {
             let Some(what) = w.get(1).and_then(|x| what_of(x)) else { return };

@@ -35,6 +35,9 @@
 //!   `TAT`, `ECHO` and `VELPARAM` lines it was given since the last `CLEAR` (`;` between them), not the
 //!   log; loaded into a fresh instance, it writes the same stream (ADR 0064 HM3: a state that
 //!   survives a save and a reopen).
+//! - `FRESH`: as `CLEAR`, and kept as the first line of the script: a kept state that starts with
+//!   it replaces the script of an instance it is loaded into while running, instead of adding to it
+//!   (ADR 0064 HM5: a preset recall restores the state saved, nothing of the one before).
 //!
 //! It declares one parameter, id 7 "Level" (0..1, default 0, automatable); its points are logged.
 //!
@@ -182,9 +185,12 @@ impl Gen {
             st.kept.push(line.to_string());
         }
         match w.first().copied() {
-            Some("CLEAR") => {
+            Some(c @ ("CLEAR" | "FRESH")) => {
                 let (latency, refuse, setproc_err, retain) = (st.latency, st.refuse, st.setproc_err, st.retain);
                 *st = State { latency, refuse, setproc_err, retain, ..State::default() };
+                if c == "FRESH" {
+                    st.kept.push(line.to_string());
+                }
             }
             Some("EMIT") => {
                 let Some(ty) = w.get(1).and_then(|n| type_of(n)) else { return };
