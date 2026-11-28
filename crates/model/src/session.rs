@@ -434,11 +434,12 @@ impl Session {
     }
 
     /// Features a file can list under `needs` (see [`Session::to_json`]) that this build understands.
-    pub const KNOWN_NEEDS: [&'static str; 9] = [
+    pub const KNOWN_NEEDS: [&'static str; 10] = [
         "clip_anchor",
         "clip_loop",
         "clip_scale_mode",
         "device_pages",
+        "hosted_midi_effects",
         "midi_hidden_notes",
         "midi_routes",
         "pre_count",
@@ -464,6 +465,11 @@ impl Session {
         // ADR 0047: user pages on any instrument, insert or MIDI effect.
         if self.tracks.iter().any(Track::has_device_pages) {
             needs.push("device_pages");
+        }
+        // ADR 0064, 7.3: a MIDI effect slot naming a hosted plug-in; an older build passes the
+        // track's notes through it as an unknown id instead of keeping the stage silent.
+        if self.tracks.iter().any(|t| t.midi_effects.iter().any(crate::MidiEffectSlot::is_hosted)) {
+            needs.push("hosted_midi_effects");
         }
         // ADR 0052 decision 17.8: a MIDI clip that is not validly looped holds a note or controller
         // before tick 0, which its left edge hides; an older build plays such a note at the clip's

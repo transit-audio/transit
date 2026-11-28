@@ -20,15 +20,19 @@ pub struct MidiEffectSlot {
     /// Stable identity while the slot lives (see [`InsertUid`]): the mix knows its chain by it.
     #[serde(skip)]
     pub uid: InsertUid,
-    /// Registry id of a built-in MIDI effect (`transit_dsp::midi_fx`). Hosted MIDI effects are not
-    /// accepted yet; an id this build does not know (or none) passes events through unchanged.
+    /// Registry id of a built-in MIDI effect (`transit_dsp::midi_fx`), or a hosted VST3 or CLAP
+    /// plug-in's id (ADR 0064, [`MidiEffectSlot::is_hosted`]). A built-in id this build does not
+    /// know (or none) passes events through unchanged (ADR 0036); a hosted one that cannot be made
+    /// is silent (ADR 0064, 7.2).
     #[serde(default)]
     pub plugin: String,
+    /// A built-in's parameter values; a hosted plug-in's host-set values only, as a hosted insert
+    /// stores them (ADR 0064, 8.1).
     #[serde(default, deserialize_with = "crate::mixer::finite_params")]
     pub params: BTreeMap<String, f32>,
     #[serde(default)]
     pub bypass: bool,
-    /// Opaque effect state (hosted MIDI effects, later), standard base64. Built-ins keep none.
+    /// A hosted plug-in's opaque state, standard base64 (ADR 0064, 8.1). Built-ins keep none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
     /// The effect's user pages for the macro strip (ADR 0047 decision 4); not written when empty.
@@ -47,9 +51,29 @@ pub(crate) fn at_most_max<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<
     Ok(chain)
 }
 
+/// The id prefixes of hosted plug-ins (CLAP, VST3, Audio Units), as the hosts define them.
+const HOSTED_PREFIXES: [&str; 3] = ["clap:", "vst3:", "au:"];
+
 impl MidiEffectSlot {
     pub fn new(plugin: impl Into<String>) -> Self {
         MidiEffectSlot { uid: InsertUid::default(), plugin: plugin.into(), params: BTreeMap::new(), bypass: false, state: None, pages: Vec::new() }
+    }
+
+    /// The slot names a hosted plug-in (ADR 0064), not a built-in.
+    #[must_use]
+    pub fn is_hosted(&self) -> bool {
+        HOSTED_PREFIXES.iter().any(|p| self.plugin.starts_with(p))
+    }
+
+    /// The decoded [`MidiEffectSlot::state`], if any (and valid).
+    #[must_use]
+    pub fn state_bytes(&self) -> Option<Vec<u8>> {
+        self.state.as_deref().and_then(crate::b64::decode)
+    }
+
+    /// Stores a hosted plug-in's state (base64-encoded); an empty blob clears it.
+    pub fn set_state_bytes(&mut self, data: &[u8]) {
+        self.state = (!data.is_empty()).then(|| crate::b64::encode(data));
     }
 }
 
@@ -93,6 +117,15 @@ impl Track {
             std::cmp::Ordering::Greater => Some(i - 1),
         });
         Some(fx)
+    }
+
+    /// Puts `fx` in place of MIDI effect `index` and returns the effect it replaces (ADR 0064, 8.4).
+    /// The slot's automation lanes stay where they are: a lane naming a parameter the new effect
+    /// lacks is inert and works again if an effect that has it returns. `None`, changing nothing,
+    /// when `index` is out of range.
+    pub fn replace_midi_effect(&mut self, index: usize, fx: MidiEffectSlot) -> Option<MidiEffectSlot> {
+        let slot = self.midi_effects.get_mut(index)?;
+        Some(std::mem::replace(slot, fx))
     }
 
     /// Moves MIDI effect `from` to position `to`; the effects between shift by one and every
@@ -224,5 +257,43 @@ mod tests {
         assert_eq!(capped.midi_effects.len(), MAX_MIDI_EFFECTS, "a hand-edited chain keeps the first eight");
         let hostile: MidiEffectSlot = serde_json::from_str(r#"{"plugin":"midi_velocity","params":{"scale":null,"min":3}}"#).unwrap();
         assert_eq!(hostile.params.len(), 1, "a non-finite value is dropped");
+    }
+
+    #[test]
+    fn replacing_an_effect_keeps_every_lane_of_its_slot_and_returns_the_old_one() {
+        let mut t = track(&["a", "b", "c"]);
+        for i in 0..3 {
+            t.lane_mut(&lane(i)).set_point(0, i as f32);
+        }
+        let other = AutoParam::Plugin { slot: AutoParam::midi_effect_slot(1).unwrap(), param: "only_the_old_one_has_it".into() };
+        t.lane_mut(&other).set_point(5, 0.5);
+        let old_uid = t.midi_effects[1].uid.get();
+        let back = t.replace_midi_effect(1, MidiEffectSlot::new("vst3:0123456789ABCDEF0123456789ABCDEF")).unwrap();
+        assert_eq!(back.plugin, "b");
+        assert_eq!(back.uid.get(), old_uid);
+        assert_eq!(order(&t), "avst3:0123456789ABCDEF0123456789ABCDEFc");
+        assert_ne!(t.midi_effects[1].uid.get(), old_uid, "a new effect is a new stage");
+        assert_eq!(lane_values(&t), vec![Some(0.0), Some(1.0), Some(2.0)]);
+        assert_eq!(t.lane(&other).map(|l| l.points[0].value), Some(0.5), "a lane the new effect has no parameter for stays");
+        assert_eq!(t.automation.len(), 4);
+        assert!(t.replace_midi_effect(3, MidiEffectSlot::new("z")).is_none());
+        assert_eq!(t.midi_effects.len(), 3);
+    }
+
+    #[test]
+    fn a_hosted_slot_keeps_its_state_and_params_and_is_known_by_its_prefix() {
+        for (id, hosted) in [("vst3:00", true), ("clap:com.x.y", true), ("au:aumi:abcd:efgh", true), ("midi_transpose", false), ("", false)] {
+            assert_eq!(MidiEffectSlot::new(id).is_hosted(), hosted, "{id}");
+        }
+        const STATE: &[u8] = &[0, 1, 0xff, 7];
+        let mut t = track(&["clap:com.example.notes"]);
+        t.midi_effects[0].set_state_bytes(STATE);
+        t.midi_effects[0].params.insert("3".into(), 0.75);
+        assert_eq!(t.midi_effects[0].state.as_deref(), Some(crate::b64::encode(STATE).as_str()));
+        let back: Track = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back.midi_effects[0].state_bytes().as_deref(), Some(STATE));
+        assert_eq!(back.midi_effects[0].params.get("3"), Some(&0.75));
+        t.midi_effects[0].set_state_bytes(&[]);
+        assert_eq!(t.midi_effects[0].state, None, "an empty state clears it");
     }
 }
