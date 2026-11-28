@@ -5,7 +5,9 @@
 //! actual call) while it is held or inactive, runs a requested reset at the start of the next
 //! actual call (forgetting its scheduled releases unless it retains them), and reports every call
 //! with its generation in `take_note_output`. Its `restart_processing` drops queued input that is
-//! not a release, as the VST3 adapter's does (ADR 0059, 3d).
+//! not a release, as the VST3 adapter's does (ADR 0059, 3d). Events scripted on the timeline
+//! (`at_pos`) are written only while the transport it was given plays, at their position (ADR
+//! 0064 HM3: an offline render's stopped run-in does not consume them).
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use transit_dsp::Plugin;
@@ -25,6 +27,12 @@ pub(super) struct Script {
     pub(super) blocks: u64,
     /// Events written at an absolute frame, in the call that contains it.
     pub(super) at: Vec<(u64, HostedOut)>,
+    /// Events written at a timeline position, in a call made while the transport plays whose span
+    /// of the timeline holds it.
+    pub(super) at_pos: Vec<(i64, HostedOut)>,
+    /// The transport of the current block: its position at the block's start, and whether it plays.
+    pos: i64,
+    playing: bool,
     /// Events written in native call `n` at local offset `o` (as written, unclamped).
     pub(super) at_call: Vec<(u64, i64, HostedOut)>,
     /// A note effect: every input note is written again, `semitones` up, with its id and velocity.
@@ -73,6 +81,9 @@ impl Script {
             calls: 0,
             blocks: 0,
             at: Vec::new(),
+            at_pos: Vec::new(),
+            pos: 0,
+            playing: false,
             at_call: Vec::new(),
             echo: None,
             holds: Vec::new(),
@@ -178,6 +189,10 @@ impl Plugin for Fake {
     fn set_param(&mut self, _: &str, _: f32) -> bool {
         false
     }
+    fn set_transport(&mut self, t: &transit_dsp::Transport) {
+        let mut s = self.st();
+        (s.pos, s.playing) = (t.samples, t.playing);
+    }
     fn param(&self, _: &str) -> Option<f32> {
         None
     }
@@ -238,6 +253,11 @@ impl Plugin for Fake {
             let at: Vec<_> = s.at.iter().filter(|(f, _)| *f >= from && *f < to).copied().collect();
             for (f, e) in at {
                 s.buf.push((f - from) as i64, start32, n32, e);
+            }
+            let (p0, p1) = (s.pos + start as i64, s.pos + (start + n) as i64);
+            let at_pos: Vec<_> = s.at_pos.iter().filter(|(p, _)| s.playing && *p >= p0 && *p < p1).copied().collect();
+            for (p, e) in at_pos {
+                s.buf.push(p - p0, start32, n32, e);
             }
             let here: Vec<_> = s.at_call.iter().filter(|(c, _, _)| *c == call).copied().collect();
             for (_, o, e) in here {

@@ -1,6 +1,12 @@
 //! An offline render of a session with a hosted stage gives the instrument the same events at the
 //! same frames as playback (ADR 0064 HM2, 4.7 and 10.3), through the plan compiler and the engine on
 //! both sides, with the fake note plug-in in the slot (the offline render's factory is the test's).
+//!
+//! The fake writes its script on the timeline and only while the transport plays, and the recorder
+//! writes down each event at the transport's position plus its offset, with whether the transport
+//! played: the offline render's stopped run-in (`RUN_IN_SECONDS`) is kept apart from the printed
+//! range, which is what is compared (review round 1 of HM3: the first version compared events of
+//! the run-in).
 
 use super::hosted_fake::{Fake, out};
 use super::*;
@@ -11,10 +17,12 @@ use transit_dsp::hosted_out::OutKind;
 use transit_model::{ChannelFormat, Insert, Session, TrackKind};
 use transit_time::Range;
 
-type Heard = Arc<Mutex<Vec<(u64, PluginEvent)>>>;
+/// (timeline position plus offset, the transport played, the event).
+type Heard = Arc<Mutex<Vec<(i64, bool, PluginEvent)>>>;
 
 struct Recorder {
-    frame: u64,
+    pos: i64,
+    playing: bool,
     heard: Heard,
 }
 
@@ -30,11 +38,12 @@ impl Plugin for Recorder {
     fn param(&self, _: &str) -> Option<f32> {
         None
     }
-    fn process(&mut self, _: &mut [Vec<f32>], frames: usize) {
-        self.frame += frames as u64;
+    fn set_transport(&mut self, t: &transit_dsp::Transport) {
+        (self.pos, self.playing) = (t.samples, t.playing);
     }
+    fn process(&mut self, _: &mut [Vec<f32>], _: usize) {}
     fn event(&mut self, offset: u32, ev: &PluginEvent) -> bool {
-        self.heard.lock().unwrap().push((self.frame + u64::from(offset), *ev));
+        self.heard.lock().unwrap().push((self.pos + i64::from(offset), self.playing, *ev));
         true
     }
 }
@@ -54,7 +63,7 @@ fn factory(heard: Heard, block: usize) -> impl FnMut(&InstanceSpec, SlotGen) -> 
         let plugin: Box<dyn Plugin> = if crate::midi_fx_of_slot(spec.slot).is_some() {
             let (mut f, h) = Fake::new(block);
             f.prepare(48_000.0, block, spec.ch);
-            h.lock().at = vec![
+            h.lock().at_pos = vec![
                 (10, out(OutKind::NoteOn, 0, 60, 7, 0.5)),
                 (300, out(OutKind::NoteOn, 1, 64, -1, 1.0)),
                 (700, out(OutKind::NoteOff, 0, 60, 7, 0.0)),
@@ -63,17 +72,20 @@ fn factory(heard: Heard, block: usize) -> impl FnMut(&InstanceSpec, SlotGen) -> 
             ];
             Box::new(f)
         } else {
-            Box::new(Recorder { frame: 0, heard: Arc::clone(&heard) })
+            Box::new(Recorder { pos: 0, playing: false, heard: Arc::clone(&heard) })
         };
         Some(NewInstance { plugin, refused_state: false })
     }
 }
 
-fn notes(h: &Heard) -> Vec<(u64, &'static str, u8, u16, i32)> {
+/// The notes heard while the transport played (the printed range); `stopped`: those heard while it
+/// was stopped (an offline render's run-in).
+fn notes(h: &Heard, playing: bool) -> Vec<(i64, &'static str, u8, u16, i32)> {
     h.lock()
         .unwrap()
         .iter()
-        .filter_map(|(f, e)| match e.message {
+        .filter(|(_, p, _)| *p == playing)
+        .filter_map(|(f, _, e)| match e.message {
             Message::NoteOn { key, .. } => Some((*f, "on", e.channel, u16::from(key), e.note_id)),
             Message::NoteOff { key, .. } => Some((*f, "off", e.channel, u16::from(key), e.note_id)),
             _ => None,
@@ -90,7 +102,8 @@ fn an_offline_render_gives_the_same_frames_as_playback() {
     let mut make = factory(Arc::clone(&offline), 512);
     let mut render = RangeRender::build_with(&s, None, Range::new(0, 2048), 512, None, &mut make).unwrap();
     while render.next_block().is_some() {}
-    assert_eq!(notes(&offline), want, "offline");
+    assert_eq!(notes(&offline, true), want, "offline: the printed range");
+    assert_eq!(notes(&offline, false), vec![], "nothing from the stopped run-in");
     // Playback at host blocks of 1, 7, 64 and 512 (an engine whose largest block is 512).
     for size in [1usize, 7, 64, 512] {
         let live: Heard = Arc::default();
@@ -108,6 +121,8 @@ fn an_offline_render_gives_the_same_frames_as_playback() {
             mix.render_active(pos, n, &mut io);
             pos += n as i64;
         }
-        assert_eq!(notes(&live), notes(&offline), "playback at block {size} equals the offline render");
+        assert_eq!(notes(&live, false), vec![], "playback runs with the transport playing");
+        assert_eq!(notes(&live, true), want, "playback at block {size}");
+        assert_eq!(notes(&live, true), notes(&offline, true), "playback at block {size} equals the offline render");
     }
 }
