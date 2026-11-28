@@ -1,6 +1,6 @@
 //! Third-party plugin state in the session (`mix.insert_state`): the UI reads each live plugin's
-//! state right before saving and stores it on its insert (base64), from where the mixer restores
-//! it into new instances.
+//! state right before saving and stores it on its insert (base64), or on its MIDI effect slot for
+//! a hosted MIDI effect (ADR 0064, 8.1), from where the mixer restores it into new instances.
 
 use super::*;
 use serde_json::json;
@@ -12,7 +12,7 @@ pub fn specs() -> Vec<CommandSpec> {
         label: "Store Plugin State",
         menu: &[],
         shortcut: None,
-        params: "{track, slot: 0..9 | \"a\"..\"j\" | \"instrument\", state: base64 | null} → {bytes}. Not undoable and not journaled (states can be large).",
+        params: "{track, slot: 0..9 | \"a\"..\"j\" | \"instrument\" | \"midi1\"..\"midi8\", state: base64 | null} → {bytes}. Not undoable and not journaled (states can be large).",
         enabled: has_tracks,
         run: insert_state,
         journal: false,
@@ -44,9 +44,18 @@ pub(super) fn slot_param_for(cmd: &str, p: &Value) -> Result<Option<usize>> {
     }
 }
 
+/// A MIDI effect slot address, `"midi1"` to `"midi8"` (the names the automation lane ids use, ADR
+/// 0064 8.5): the chain position, if `p`'s `slot` is one.
+pub(super) fn midi_slot_param(p: &Value) -> Option<usize> {
+    let s = p.get("slot")?.as_str()?.trim().to_ascii_lowercase();
+    let n: usize = s.strip_prefix("midi")?.parse().ok()?;
+    (1..=transit_model::MAX_MIDI_EFFECTS).contains(&n).then(|| n - 1)
+}
+
 fn insert_state(e: &mut Engine, p: &Value) -> Result<Value> {
     let t = track_param(e, CMD, p, "track")?.ok_or_else(|| bad(CMD, "`track` required"))?;
-    let slot = slot_param(p)?;
+    let midi = midi_slot_param(p);
+    let slot = if midi.is_some() { None } else { slot_param(p)? };
     let state = match p.get("state") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(b64::decode(s).ok_or_else(|| bad(CMD, "`state` is not valid base64 (or is too large)"))?),
@@ -54,6 +63,19 @@ fn insert_state(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let s = e.session_mut();
     let tr = s.track_mut(t).ok_or_else(|| bad(CMD, "no track"))?;
+    // A hosted MIDI effect's state goes on its slot (ADR 0064, 8.1); a built-in keeps none.
+    if let Some(i) = midi {
+        let fx = tr.midi_effects.get_mut(i).ok_or_else(|| bad(CMD, "empty slot"))?;
+        if !fx.is_hosted() {
+            return Err(bad(CMD, "a built-in MIDI effect keeps no state"));
+        }
+        let n = state.as_ref().map_or(0, Vec::len);
+        match state {
+            Some(bytes) => fx.set_state_bytes(&bytes),
+            None => fx.state = None,
+        }
+        return Ok(json!({"bytes": n}));
+    }
     let ins = match slot {
         Some(i) => tr.mixer.inserts.get_mut(i).and_then(Option::as_mut),
         None => tr.instrument.as_mut(),

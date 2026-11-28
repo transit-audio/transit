@@ -15,7 +15,14 @@ use transit_vst3_host::Vst3Descriptor;
 thread_local! {
     /// The hosted ids the test's scan says qualify (a unit test reads no plug-in cache).
     pub(super) static QUALIFIED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The hosted registry tables the test's host gives, by id (a unit test reaches no host).
+    pub(super) static TABLES: RefCell<Vec<(String, &'static transit_dsp::PluginInfo)>> = const { RefCell::new(Vec::new()) };
+    /// What the test's scan lists, (id, name); `None`: no scan has published.
+    pub(super) static LISTED: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
 }
+
+#[path = "midi_effect_session_tests.rs"]
+mod session;
 
 const NOTES: &str = "vst3:0123456789ABCDEF0123456789ABCDEF";
 const SILENT: &str = "clap:test.notes.silent";

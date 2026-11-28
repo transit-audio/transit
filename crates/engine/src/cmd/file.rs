@@ -429,10 +429,16 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     if super::realtime_render::mode_param("file.bounce_mix", p)? == super::realtime_render::RenderMode::Realtime {
         return super::realtime_render::realtime(e, p);
     }
-    let job = bounce_job(e, p)?;
+    let mut job = bounce_job(e, p)?;
     let left_out = super::external_instrument::external_in_render(e.session());
     let (path, seconds) = (job.path().to_string_lossy().into_owned(), e.session().sample_rate.seconds(job.range().len()));
-    let done = job.run()?;
+    let done = loop {
+        if let Some(done) = job.step(|| true)? {
+            break done;
+        }
+    };
+    // ADR 0064, 7.5: one entry per hosted MIDI effect stage that was silent for part of the render.
+    let silent: Vec<String> = job.silent_midi_effects().iter().map(|st| super::silent_stage_entry(e.session(), st)).collect();
     Ok(json!({
         "path": path,
         "bytes": done.bytes,
@@ -441,6 +447,7 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
         "lufs": done.lufs,
         "true_peak_db": done.true_peak_db,
         "left_out": left_out,
+        "silent_midi_effects": silent,
     }))
 }
 

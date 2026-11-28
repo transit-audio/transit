@@ -116,6 +116,12 @@ impl Bounce {
         self.range
     }
 
+    /// The hosted MIDI effect stages silent for part of the render so far (ADR 0064, 7.5; see
+    /// [`transit_mix::RangeRender::silent_midi_effects`]): read after the bounce finished.
+    pub fn silent_midi_effects(&self) -> Vec<transit_mix::SilentStage> {
+        self.render.silent_midi_effects()
+    }
+
     /// How far along the bounce is, from 0 to 1.
     pub fn progress(&self) -> f32 {
         let pass = (self.done as f64 / self.range.len().max(1) as f64).min(1.0) as f32;

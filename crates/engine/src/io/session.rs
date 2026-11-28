@@ -427,6 +427,8 @@ fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool) ->
     }
     let mut notes = std::mem::take(&mut s.load_notes);
     notes.extend(sampler_silence_notes(&s));
+    // ADR 0064: hosted MIDI effects that are not installed, or on a rack, load silent.
+    notes.extend(crate::cmd::hosted_load_notes(&s));
     // Takes an older build could not place (#192) are placed now when their files are there: a
     // change to the session as saved, so it opens modified.
     let mut as_saved = None;
@@ -699,7 +701,8 @@ pub fn open_session_bytes(e: &mut Engine, name: &str, bytes: &[u8]) -> Result<Ve
         super::frozen_recording::from_files(saved, audio, state)
     }));
     let stem = Path::new(name).file_stem().and_then(|x| x.to_str()).filter(|x| !x.is_empty()).unwrap_or("Untitled").to_string();
-    let notes = std::mem::take(&mut s.load_notes);
+    let mut notes = std::mem::take(&mut s.load_notes);
+    notes.extend(crate::cmd::hosted_load_notes(&s));
     for line in unknown_param_lines(&s) {
         log::info!("{line}");
     }
