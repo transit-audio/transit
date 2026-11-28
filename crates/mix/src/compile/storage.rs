@@ -84,9 +84,18 @@ pub(super) fn measure(
         bytes = add(bytes, mul(add(t.mixer.inserts.iter().flatten().count(), usize::from(t.instrument.is_some()))?, ScopeTap::BYTES)?)?;
         let slots = t.mixer.inserts.iter().enumerate().filter_map(|(i, ins)| ins.as_ref().map(|ins| (i, ins)));
         for (i, ins) in slots.chain(t.instrument.iter().map(|ins| (INSTRUMENT_SLOT, ins))) {
-            let len = crate::automation::applied_len(t, crate::automation::lane_slot(i), ins);
+            let len = crate::automation::applied_len(t, crate::automation::lane_slot(i), &ins.params);
             if needs_storage(len) {
                 bytes = add(bytes, mul(len, size_of::<f32>())?)?;
+            }
+        }
+        // A hosted MIDI effect stage's applied cache, from its slot's values and lanes (ADR 0064, 8.3).
+        if crate::midi_fx::hosts_stages(t) {
+            for (i, fx) in t.midi_effects.iter().enumerate().filter(|(_, fx)| is_third_party(&fx.plugin)) {
+                let len = AutoParam::midi_effect_slot(i).map_or(0, |lane| crate::automation::applied_len(t, lane, &fx.params));
+                if needs_storage(len) {
+                    bytes = add(bytes, mul(len, size_of::<f32>())?)?;
+                }
             }
         }
     }

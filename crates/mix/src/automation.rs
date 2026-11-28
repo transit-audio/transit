@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 /// Sends slot `i`'s parameters for the block of `frames` frames at `pos`: each automated one at
 /// its curve's value at the block start, then (#117) each breakpoint of its lane inside the block
@@ -25,9 +26,26 @@ pub(crate) fn apply_params(
 ) {
     // Automation lanes address insert slots; the instrument (`INSTRUMENT_SLOT`) has its own lane
     // slot, so it never picks up slot A's lanes.
-    let slot_u8 = if i == INSTRUMENT_SLOT { AutoParam::INSTRUMENT_SLOT } else { u8::try_from(i).unwrap_or(u8::MAX) };
+    apply_slot_params(session, slot, &ins.params, t, ramps, lane_slot(i), pos, frames);
+}
+
+/// [`apply_params`] for a slot whose stored values are `params` and whose lanes are those of lane
+/// slot `slot_u8`: an insert, the instrument, or a hosted MIDI effect stage (ADR 0064, 8.3: its
+/// lanes are its MIDI effect slot's, [`AutoParam::midi_effect_slot`], and reach the plug-in through
+/// [`send_points`] at their offsets as a hosted insert's do).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_slot_params(
+    session: Option<&Session>,
+    slot: &mut PluginSlot,
+    params: &BTreeMap<String, f32>,
+    t: &Track,
+    ramps: &TouchRamps,
+    slot_u8: u8,
+    pos: Samples,
+    frames: usize,
+) {
     if slot_u8 == u8::MAX {
-        return apply_values(slot, ins, pos, |_, v| v, |_| &[], ins.params.len(), std::iter::empty(), |_| false);
+        return apply_values(slot, params, pos, |_, v| v, |_| &[], params.len(), std::iter::empty(), |_| false);
     }
     let automated = t.mixer.automation_mode.reads()
         && t.automation.iter().any(|l| matches!(&l.param, AutoParam::Plugin { slot, .. } if *slot == slot_u8) && !l.points.is_empty());
@@ -53,7 +71,7 @@ pub(crate) fn apply_params(
     let rack = |k: &str| macros.as_ref().and_then(|m| m.value(k, pos));
     apply_values(
         slot,
-        ins,
+        params,
         pos,
         |k, val| rack(k).unwrap_or_else(|| read(k, val).map_or(val, |(v, _)| v)),
         |k| match lane(k) {
@@ -67,28 +85,28 @@ pub(crate) fn apply_params(
             }
             _ => &[],
         },
-        applied_len(t, slot_u8, ins),
-        lane_only(t, slot_u8, ins),
+        applied_len(t, slot_u8, params),
+        lane_only(t, slot_u8, params),
         |k| rack(k).is_some() || lane(k).is_some(),
     );
 }
 
-/// The parameters of slot `slot_u8` (an insert index or [`AutoParam::INSTRUMENT_SLOT`]) that
-/// `t` automates but `ins`'s stored map does not hold, in lane order (#296). A hosted insert's
-/// map starts empty and holds only the parameters set statically, so a lane may be the only
-/// place a parameter appears. Their last pushed values follow the stored ones in the slot's
-/// applied cache.
-pub(crate) fn lane_only<'a>(t: &'a Track, slot_u8: u8, ins: &'a transit_model::Insert) -> impl Iterator<Item = &'a str> + 'a {
+/// The parameters of slot `slot_u8` (an insert index, [`AutoParam::INSTRUMENT_SLOT`] or a MIDI
+/// effect's slot) that `t` automates but the slot's stored map `params` does not hold, in lane
+/// order (#296). A hosted plug-in's map starts empty and holds only the parameters set
+/// statically, so a lane may be the only place a parameter appears. Their last pushed values
+/// follow the stored ones in the slot's applied cache.
+pub(crate) fn lane_only<'a>(t: &'a Track, slot_u8: u8, params: &'a BTreeMap<String, f32>) -> impl Iterator<Item = &'a str> + 'a {
     t.automation.iter().filter_map(move |l| match &l.param {
-        AutoParam::Plugin { slot, param } if *slot == slot_u8 && slot_u8 != u8::MAX && !ins.params.contains_key(param) => Some(param.as_str()),
+        AutoParam::Plugin { slot, param } if *slot == slot_u8 && slot_u8 != u8::MAX && !params.contains_key(param) => Some(param.as_str()),
         _ => None,
     })
 }
 
 /// Length of slot `slot_u8`'s applied cache: the stored parameters, then [`lane_only`] ones. The
 /// compiler sizes the prepared storage with this; every reader of the cache passes the same.
-pub(crate) fn applied_len(t: &Track, slot_u8: u8, ins: &transit_model::Insert) -> usize {
-    ins.params.len().saturating_add(lane_only(t, slot_u8, ins).count())
+pub(crate) fn applied_len(t: &Track, slot_u8: u8, params: &BTreeMap<String, f32>) -> usize {
+    params.len().saturating_add(lane_only(t, slot_u8, params).count())
 }
 
 /// The lane slot of mixer slot `i` (an insert index or [`INSTRUMENT_SLOT`]); `u8::MAX` when it
@@ -122,7 +140,7 @@ pub(crate) fn apply_idle_freeze(
             .find(|l| matches!(&l.param, AutoParam::Plugin { slot, param } if *slot == slot_u8 && param == "freeze") && !l.points.is_empty())
             .map_or(*base, |l| touch::plugin_value(t, ramps, slot_u8, "freeze", l, *base, pos).0)
     });
-    let Some(last) = slot.applied.values(applied_len(t, slot_u8, ins)).get_mut(index) else { return };
+    let Some(last) = slot.applied.values(applied_len(t, slot_u8, &ins.params)).get_mut(index) else { return };
     if value.to_bits() != last.to_bits() {
         slot.plugin.set_param("freeze", value);
         *last = value;
@@ -139,7 +157,7 @@ pub(crate) fn apply_idle_freeze(
 #[allow(clippy::too_many_arguments)]
 fn apply_values<'a, 'k>(
     slot: &mut PluginSlot,
-    ins: &transit_model::Insert,
+    params: &BTreeMap<String, f32>,
     pos: Samples,
     value: impl Fn(&str, f32) -> f32,
     points: impl Fn(&str) -> &'a [transit_model::AutomationPoint],
@@ -154,8 +172,8 @@ fn apply_values<'a, 'k>(
     slot.parameter_pass = true;
     let first = std::mem::take(&mut slot.fresh);
     let cache = slot.applied.values(len);
-    let (stored, rest) = cache.split_at_mut(ins.params.len().min(cache.len()));
-    for ((k, v), last) in ins.params.iter().zip(stored.iter_mut()) {
+    let (stored, rest) = cache.split_at_mut(params.len().min(cache.len()));
+    for ((k, v), last) in params.iter().zip(stored.iter_mut()) {
         let val = value(k, *v);
         if val.to_bits() != last.to_bits() {
             let untouched = first && slot.plugin.info().param(k).is_some_and(|pi| pi.default.to_bits() == val.to_bits());

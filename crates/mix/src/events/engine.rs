@@ -375,6 +375,28 @@ impl MixEngine {
         s
     }
 
+    /// The hosted MIDI effect stages of the active plan that were in a state the user did not ask
+    /// for since they were made (ADR 0064, 7.5), each once: a rack's chain runs in every member, and
+    /// is reported under the rack. Read off the audio thread (an offline render's engine).
+    #[must_use]
+    pub fn silent_midi_effects(&self) -> Vec<crate::SilentStage> {
+        let mut out: Vec<crate::SilentStage> = Vec::new();
+        let Some(p) = self.plan.as_deref() else { return out };
+        let s: &Session = &p.session;
+        for st in &p.tables.strips {
+            let Some(e) = st.instrument.as_ref().and_then(|i| i.events.as_deref()) else { continue };
+            for (rack, index, silence) in e.fx.silent_stages() {
+                let Some(owner) = s.track(st.id).and_then(|t| if rack { s.rack_of(t).map(|(r, _)| r) } else { Some(t) }) else { continue };
+                if out.iter().any(|x| x.track == owner.id && x.index == index) {
+                    continue;
+                }
+                let plugin = owner.midi_effects.get(index).map(|f| f.plugin.clone()).unwrap_or_default();
+                out.push(crate::SilentStage { track: owner.id, index, plugin, silence });
+            }
+        }
+        out
+    }
+
     /// Control thread: record the next `capacity` submitted events (G5 boundary tests). Replaces
     /// what was recorded.
     pub fn install_event_tap(&mut self, capacity: usize) {

@@ -5,12 +5,14 @@ use super::*;
 #[derive(Debug, Clone, PartialEq)]
 pub struct InstanceSpec {
     pub track: TrackId,
-    /// Insert slot index, [`INSTRUMENT_SLOT`], or a clip-effect slot ([`clip_fx_slot`]).
+    /// Insert slot index, [`INSTRUMENT_SLOT`], a clip-effect slot ([`clip_fx_slot`]) or a hosted
+    /// MIDI effect stage's ([`midi_fx_slot`]).
     pub slot: usize,
     pub id: String,
     /// Channel count the instance is prepared for.
     pub ch: usize,
-    /// Decoded [`Insert::state`](transit_model::Insert::state).
+    /// Decoded [`Insert::state`](transit_model::Insert::state) (a hosted MIDI effect stage's
+    /// [`MidiEffectSlot::state`](transit_model::MidiEffectSlot::state)).
     pub state: Option<Arc<[u8]>>,
     /// The insert's [`InsertUid`](transit_model::InsertUid): the instance follows it when the
     /// insert moves to another slot, and a fresh instrument of the same kind replaces its instance
@@ -77,12 +79,13 @@ pub fn realtime_instance_specs(s: &Session) -> Vec<InstanceSpec> {
             });
         }
         // Hosted MIDI effect stages of an instrument track's own chain (ADR 0064, 8.2): one
-        // instance per stage, prepared with two channels for its scratch audio (4.4). A rack's chain
-        // takes none (10.2). State save and restore are HM3's.
+        // instance per stage, prepared with two channels for its scratch audio (4.4) and restored
+        // from the slot's stored state (8.1). A rack's chain takes none (10.2).
         if crate::midi_fx::hosts_stages(t) {
             for (i, fx) in t.midi_effects.iter().enumerate().filter(|(_, fx)| is_third_party(&fx.plugin)) {
                 if let Some(slot) = midi_fx_slot(i) {
-                    out.push(InstanceSpec { track: t.id, slot, id: fx.plugin.clone(), ch: 2, state: None, uid: fx.uid.get(), sampler_core: None });
+                    let state = fx.state_bytes().map(Into::into);
+                    out.push(InstanceSpec { track: t.id, slot, id: fx.plugin.clone(), ch: 2, state, uid: fx.uid.get(), sampler_core: None });
                 }
             }
         }

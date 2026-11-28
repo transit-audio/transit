@@ -841,7 +841,7 @@ impl PlanCompiler {
             ));
             for (key, kind, ins) in slot_keys(t, &clips) {
                 let Some(spec) = specs.get(&key) else { continue };
-                let params = ins.map_or(0, |i| crate::automation::applied_len(t, crate::automation::lane_slot(key.1), i));
+                let params = params_len(t, kind, key.1, ins);
                 desc.slots.push((
                     key,
                     kind,
@@ -1018,9 +1018,7 @@ impl PlanCompiler {
                     kind,
                     index: u16::try_from(index).unwrap_or(u16::MAX),
                     spec: spec.clone(),
-                    params: ins
-                        .filter(|_| kind != CellKind::MidiFx)
-                        .map_or(0, |i| crate::automation::applied_len(t, crate::automation::lane_slot(key.1), i)),
+                    params: params_len(t, kind, key.1, ins),
                     plan: SlotPlan::Absent,
                     latency: 0,
                 };
@@ -1183,6 +1181,18 @@ fn clip_entries(t: TrackId, specs: &HashMap<(TrackId, usize), InstanceSpec>) -> 
         }
     }
     m.into_iter().map(|(c, (e, k))| (c, e, k)).collect()
+}
+
+/// The applied-cache length of slot `key` ([`crate::automation::applied_len`]): its stored
+/// parameters and the lanes of parameters it does not store; a hosted MIDI effect stage's from its
+/// MIDI effect slot and that slot's lanes (ADR 0064, 8.3).
+fn params_len(t: &Track, kind: CellKind, key: usize, ins: Option<&transit_model::Insert>) -> usize {
+    match kind {
+        CellKind::MidiFx => midi_fx_of_slot(key)
+            .and_then(|i| Some((AutoParam::midi_effect_slot(i)?, t.midi_effects.get(i)?)))
+            .map_or(0, |(lane, fx)| crate::automation::applied_len(t, lane, &fx.params)),
+        _ => ins.map_or(0, |i| crate::automation::applied_len(t, crate::automation::lane_slot(key), &i.params)),
+    }
 }
 
 /// A strip's slot keys in cell order: inserts, the instrument, then each clip's EQ and compressor.

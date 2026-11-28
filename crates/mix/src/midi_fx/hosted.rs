@@ -94,7 +94,7 @@ impl HostedStore {
 
 /// A state the user did not ask for: the stage is silent (7.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Silence {
+pub enum Silence {
     /// No instance in the plan yet (Loading), or its creation returned nothing.
     NoInstance,
     /// On a rack's chain, which takes no hosted stage (10.2).
@@ -105,6 +105,17 @@ pub(crate) enum Silence {
     CouldNotRestart,
     /// A processing error, until the next Stop (7.4).
     Failed,
+}
+
+/// A hosted MIDI effect stage that was in a state the user did not ask for during a render (ADR
+/// 0064, 7.5): the chain's owner (the track, or the rack whose chain it is), the stage's position
+/// in that chain, the plug-in's id and the state it was in last.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SilentStage {
+    pub track: transit_model::TrackId,
+    pub index: usize,
+    pub plugin: String,
+    pub silence: Silence,
 }
 
 /// A hosted stage's state in the chain.
@@ -128,6 +139,9 @@ pub(super) struct Hosted {
     pub(super) state: Option<Silence>,
     /// Failed until the next Stop (7.4).
     pub(super) failed: bool,
+    /// The last state the user did not ask for that the stage was in, since it was made: what an
+    /// offline render reports (7.5). Telemetry: nothing the stage does reads it.
+    pub(super) seen: Option<Silence>,
 }
 
 impl Hosted {
@@ -142,6 +156,15 @@ impl Hosted {
             clear_ledger: true,
             state: Some(if on_rack { Silence::OnRack } else { Silence::NoInstance }),
             failed: false,
+            seen: None,
+        }
+    }
+
+    /// The stage enters `state` (a failure found in a block, or the block check's finding).
+    pub(super) fn set_state(&mut self, state: Option<Silence>) {
+        self.state = state;
+        if state.is_some() {
+            self.seen = state;
         }
     }
 
@@ -173,7 +196,7 @@ impl Hosted {
         let new_epoch = state.is_none() && generation.is_some() && generation != self.epoch;
         let barrier = inst != self.inst || state != self.state || new_epoch;
         self.inst = inst;
-        self.state = state;
+        self.set_state(state);
         if new_epoch {
             self.epoch = generation;
             self.barrier();
@@ -376,6 +399,17 @@ impl super::MidiFxHost {
         barrier
     }
 
+    /// The hosted stages of the chain that were in a state the user did not ask for since they
+    /// were made: (on the rack's chain, position in its owner's chain, the state). A bypassed
+    /// stage's check does not run, so a stage bypassed throughout reports nothing (7.5).
+    pub(crate) fn silent_stages(&self) -> impl Iterator<Item = (bool, usize, Silence)> + '_ {
+        let n_rack = self.n_rack;
+        self.stages.iter().take(self.len).enumerate().filter_map(move |(i, s)| {
+            let seen = s.as_ref()?.hosted.as_ref()?.seen?;
+            Some(if i < n_rack { (true, i, seen) } else { (false, i - n_rack, seen) })
+        })
+    }
+
     /// Stage `i` of the chain, a hosted one that is not bypassed, in `run` (see the module
     /// documentation): between blocks its input waits; in a block it is handed to the instance
     /// with what waited, the block is processed, and the stage's output replaces `a`.
@@ -451,7 +485,7 @@ impl super::MidiFxHost {
         let o = process_block(h, &mut **p, store, &mut self.next_host, &mut self.b, frames);
         if o.failed {
             h.failed = true;
-            h.state = Some(Silence::Failed);
+            h.set_state(Some(Silence::Failed));
         }
         let c = &mut self.counts;
         let add = |a: &mut u64, b: u64| *a = a.saturating_add(b);

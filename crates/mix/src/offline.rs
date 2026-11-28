@@ -205,6 +205,27 @@ impl RangeRender {
         &self.sinks
     }
 
+    /// The hosted MIDI effect stages that have been silent in a state the user did not ask for
+    /// (not installed or not created, on a rack, no readable note output, could not restart,
+    /// failed) for any part of this render so far, the run-in included (ADR 0064, 7.5). A bypassed
+    /// stage is never reported. Read after the last block for the whole render.
+    #[must_use]
+    pub fn silent_midi_effects(&self) -> Vec<SilentStage> {
+        self.eng.silent_midi_effects()
+    }
+
+    /// Test seam (feature `testing`): [`RangeRender::try_new`] with the plug-in factory given, so
+    /// an integration test can put a recording instrument beside the real hosted plug-ins.
+    #[cfg(feature = "testing")]
+    pub fn with_factory(
+        s: &Session,
+        range: Range,
+        block: usize,
+        make: &mut dyn FnMut(&InstanceSpec, SlotGen) -> Option<NewInstance>,
+    ) -> Result<Self, CompileError> {
+        Self::build_with(s, None, range, block, None, make)
+    }
+
     fn render(&mut self, pos: Samples, n: usize) {
         match self.bus {
             Some(id) => {

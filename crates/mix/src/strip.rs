@@ -196,6 +196,9 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     inst.plugin.set_rack_macros(&crate::rack::macro_values(s, t, pos));
                 }
                 if let Some(e) = inst.events.as_deref_mut() {
+                    // A hosted MIDI effect stage's transport (4.3), parameters and lanes (8.3),
+                    // before the chain runs it (ADR 0064).
+                    hosted_stage_params(s, t, &mut strip.midi_fx, &strip.touch, transport, pos, frames);
                     // The MIDI effects (#201) take the block's events from here to `flush`.
                     // A member of a rack runs the rack's MIDI effects ahead of its own (ADR 0036).
                     let rack = t.folder.and_then(|_| s.rack_of(t)).map(|(r, _)| r);
@@ -479,6 +482,31 @@ pub(crate) fn process_master(
 
 /// Below this magnitude (about -120 dBFS) a sample counts as silence for insert suspension.
 const SILENCE_THRESHOLD: f32 = 1e-6;
+
+/// Gives each hosted MIDI effect stage of `t`'s own chain, for the block of `frames` at `pos`, the
+/// transport the built-in stages see (ADR 0064, 4.3), then its stored values and its slot's lanes
+/// (8.3), as a hosted insert gets them: lane breakpoints inside the block at their offsets while
+/// the transport plays. A bypassed stage is not processed, so it gets the block-start values only,
+/// as a bypassed insert does.
+fn hosted_stage_params(
+    s: &Session,
+    t: &Track,
+    cells: &mut [Option<PluginSlot>],
+    touch: &TouchRamps,
+    transport: &Transport,
+    pos: Samples,
+    frames: usize,
+) {
+    for (i, cell) in cells.iter_mut().enumerate() {
+        let (Some(slot), Some(fx), Some(lane)) = (cell.as_mut(), t.midi_effects.get(i), AutoParam::midi_effect_slot(i)) else { continue };
+        if slot.failed || slot.midi_stage.as_ref().is_none_or(|m| m.uid != fx.uid.get()) {
+            continue;
+        }
+        slot.plugin.set_transport(transport);
+        let span = if fx.bypass { 0 } else { timed_span(transport, frames) };
+        crate::automation::apply_slot_params(Some(s), slot, &fx.params, t, touch, lane, pos, span);
+    }
+}
 
 /// The span whose automation breakpoints `apply_params` sends at their offsets: the block while
 /// the transport plays, none while it is stopped. Stopped, every block renders at the same

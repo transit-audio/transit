@@ -72,6 +72,7 @@ mod output;
 use delivery::{NO_NOTE, Note, Trigger, oldest};
 use hosted::Hosted;
 pub(crate) use hosted::{HostedStore, hosts_stages};
+pub use hosted::{Silence, SilentStage};
 use output::Output;
 
 /// Events one block takes into the chain, and each effect writes, at most.
@@ -742,7 +743,8 @@ impl MidiFxHost {
                     e.fingerprint(w);
                 });
                 w.present(hosted.as_ref(), |w, h| {
-                    let Hosted { vst3, on_rack, inst, epoch, reset_done, reset_request, clear_ledger, state, failed } = h;
+                    // `seen` is the export report's telemetry (7.5): nothing the stage does reads it.
+                    let Hosted { vst3, on_rack, inst, epoch, reset_done, reset_request, clear_ledger, state, failed, seen: _ } = h;
                     w.bool(*vst3);
                     w.bool(*on_rack);
                     w.u64(*inst);
