@@ -509,3 +509,26 @@ fn play_stop_ends_the_content_inside_a_longer_window() {
     assert!(got[0][47_999] != 0.0 && got[0][48_000..].iter().all(|x| *x == 0.0), "the content stops at playStop");
     assert!(got == want, "exactly the first second of the file");
 }
+
+#[test]
+fn a_warp_across_a_tempo_change_is_counted_even_when_its_points_agree() {
+    // 120 BPM to beat 2, then 60 BPM: beat 4 is 3 s in, so both points match unwarped playback,
+    // but the format interpolates linearly between them (beat 1 would be 0.75 s, not 0.5 s).
+    let file = stereo(192_000);
+    let clip = r#"<Clip time="0" duration="4" contentTimeUnit="beats" playStart="0"><Warps timeUnit="beats" contentTimeUnit="seconds"><Audio channels="2" sampleRate="48000" timeUnit="seconds"><File path="audio/a.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="4" contentTime="3"/></Warps></Clip>"#;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Project version="1.0">
+  <Transport><Tempo unit="bpm" value="120"/><TimeSignature numerator="4" denominator="4"/></Transport>
+  <Structure>{}</Structure>
+  <Arrangement><Lanes timeUnit="beats">{}</Lanes>
+    <TempoAutomation timeUnit="beats" unit="bpm"><Target/><RealPoint time="0" value="120"/><RealPoint time="2" value="60"/></TempoAutomation>
+  </Arrangement>
+</Project>"#,
+        track("t1", "Vox", 2),
+        lane("t1", clip)
+    );
+    let (s, report) = read(&xml, &[("audio/a.wav", &wav(&file, RATE))]);
+    assert_eq!(report, vec![line("1 warped audio clips")]);
+    assert!(s.tracks[0].clips().is_empty() && s.sources.is_empty());
+}

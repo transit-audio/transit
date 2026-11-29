@@ -325,7 +325,7 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     }
     let shift = match warps {
         None => 0.0,
-        Some(wp) => match warp_shift(&w, wp) {
+        Some(wp) => match warp_shift(&w, wp, stop) {
             Some(shift) => shift,
             None => {
                 cx.skip("warped audio clips", 1);
@@ -363,27 +363,44 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     Ok(Some(AudioIn { start: start_s, len, stop: stop_s, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
 }
 
-/// The file offset (samples) a `Warps` adds when every point maps its time to the file position
-/// the clip plays there unwarped, plus one shift they all agree on to within a sample: the warp
-/// moves the file and does not stretch it. None for any other warp, two points or fewer than two,
-/// or units that are not the clip's content unit over a file timed in seconds.
-fn warp_shift(w: &Window, wp: Node) -> Option<f64> {
+/// The file offset (samples) a `Warps` adds when it provably only moves the file: every point maps
+/// its time to the file position the clip plays there unwarped, plus one shift they all agree on to
+/// within a sample. The format interpolates linearly between points (and the clip reads past the
+/// outer ones), which is the unwarped playback only where the tempo is constant: a warp timed in
+/// beats with a tempo change anywhere between its points or inside the clip (up to `stop`) is not
+/// proven and gives None, as does a stretch, fewer than two points, or units that are not the
+/// clip's content unit over a file timed in seconds.
+fn warp_shift(w: &Window, wp: Node, stop: f64) -> Option<f64> {
     if unit_seconds(wp, w.secs) != w.secs || wp.attribute("contentTimeUnit").is_some_and(|u| u != "seconds") {
         return None;
     }
     let zero = w.at(0.0);
     let mut shift = None;
     let mut points = 0;
+    let (mut lo, mut hi) = (w.start, stop);
     for p in kids(wp, "Warp") {
         let (time, content) = (beats(p, "time")?, beats(p, "contentTime")?);
-        let off = content * w.tempo.rate - (w.at(time) - zero);
+        let at = w.at(time);
+        (lo, hi) = (lo.min(at), hi.max(at));
+        let off = content * w.tempo.rate - (at - zero);
         let first = *shift.get_or_insert(off);
         if (off - first).abs() > 1.0 {
             return None;
         }
         points += 1;
     }
+    // Timed in seconds, both sides are linear in real time; timed in beats, only between tempo changes.
+    if !w.secs && tempo_inside(w.tempo, lo, hi) {
+        return None;
+    }
     shift.filter(|_| points >= 2)
+}
+
+/// Whether a tempo change falls strictly inside `lo..hi` (samples).
+fn tempo_inside(tempo: &Conductor, lo: f64, hi: f64) -> bool {
+    // The segment starts ascend: the first one after `lo` decides.
+    let first = tempo.segs.partition_point(|seg| seg.1 <= lo).max(1);
+    tempo.segs.get(first).is_some_and(|seg| seg.1 < hi)
 }
 
 /// Whether `path` names an entry inside the archive in the form the format uses (`audio/x.wav`):
