@@ -133,8 +133,7 @@ fn factory(heard: &Heard) -> impl FnMut(&InstanceSpec, SlotGen) -> Option<NewIns
 
 /// A session at `rate` with delay compensation on and no click.
 fn session(rate: u32) -> Session {
-    let mut s = Session::default();
-    s.sample_rate = SampleRate::new(rate).unwrap();
+    let mut s = Session { sample_rate: SampleRate::new(rate).unwrap(), ..Session::default() };
     s.edit.click = false;
     s.edit.delay_compensation = true;
     s
