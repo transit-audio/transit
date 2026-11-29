@@ -61,6 +61,10 @@ impl Probe for Sampler {
     fn queue(&self) -> View<'_> {
         scenarios::view(self.path().events().queue())
     }
+
+    fn carries(&self) -> bool {
+        false
+    }
 }
 
 #[test]
@@ -244,4 +248,9 @@ fn the_panic_cancels_a_queued_press_with_its_values() {
 #[test]
 fn the_panic_settles_queued_releases_at_its_boundary() {
     scenarios::the_panic_settles_queued_releases_at_its_boundary(make);
+}
+
+#[test]
+fn the_panic_keeps_unrelated_events_at_their_frames() {
+    scenarios::the_panic_keeps_unrelated_events_at_their_frames(make);
 }

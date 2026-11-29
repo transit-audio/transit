@@ -51,6 +51,12 @@ pub(crate) trait Probe: Plugin {
     fn note_ons(&self) -> Option<u64> {
         None
     }
+    /// Events offset past a call's end wait for the next call (the four DSP instruments). The
+    /// Sampler instead hands its whole queue to each call, its core acting on such an event after
+    /// the call's last frame.
+    fn carries(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) const BLOCK: usize = 256;
@@ -592,4 +598,48 @@ pub(crate) fn the_panic_settles_queued_releases_at_its_boundary<P: Probe>(make: 
     render(&mut p, BLOCK, BLOCK);
     assert!(!p.holds(60));
     assert_eq!(outstanding(&p), 0);
+}
+
+/// All MIDI Notes Off leaves events it does not settle at their own frames (Decision 4 settles
+/// queued starts, their dependent pedal values and the releases of what the action itself
+/// releases, nothing else): a pitch bend and a CC 120 queued at frame 100 during the release tails
+/// the action starts act at frame 100, as when queued after the action.
+pub(crate) fn the_panic_keeps_unrelated_events_at_their_frames<P: Probe>(make: impl Fn() -> P) {
+    for safety in [false, true] {
+        let late = if safety { cc(120, 0) } else { bend(12_000) };
+        let play = |queue_first: bool| {
+            let mut p = make();
+            assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+            assert!(p.event(0, &on(64, PluginEvent::NO_ID)));
+            render(&mut p, BLOCK, BLOCK);
+            if queue_first {
+                assert!(p.event(100, &late));
+                p.all_notes_off();
+            } else {
+                p.all_notes_off();
+                assert!(p.event(100, &late));
+            }
+            // Controller state at frame 99, where the instrument keeps later events for the next
+            // call; otherwise one call covers frame 100.
+            let first = if p.carries() { 99 } else { BLOCK };
+            let mut out = render(&mut p, first, first);
+            if !safety && p.carries() {
+                assert_eq!(p.bend_wheel().0, 0.0, "the bend has not acted by frame 99");
+            }
+            out.extend(render(&mut p, 8 * BLOCK - first, BLOCK));
+            if !safety {
+                assert!(p.bend_wheel().0 > 0.0, "the bend acted at its frame");
+            }
+            out
+        };
+        let kept = play(true);
+        let after = play(false);
+        assert!(peak(&kept) > 0.0, "the tails sound");
+        let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert!(
+            bits(&kept) == bits(&after),
+            "a {} queued before the action acts at frame 100 (safety: {safety})",
+            if safety { "CC 120" } else { "bend" }
+        );
+    }
 }

@@ -21,8 +21,8 @@
 //!   as the instrument's own release event.
 //! - The All MIDI Notes Off action ([`Queue::panic`]) cancels the starts still queued with their
 //!   releases (Decision 4) and every queued sustain value change (each depended on a press it
-//!   cancels or releases), moves what else was queued before it to its boundary (offset 0, in
-//!   order, ahead of anything admitted after it), owes the release of every entry the instrument holds open, and queues
+//!   cancels or releases), settles at its boundary every release already queued for what it
+//!   releases (leaving every other queued event at its frame), owes the release of every entry the instrument holds open, and queues
 //!   the instrument's own release of everything once (its All Notes Off, as before), which
 //!   delivers those releases.
 //! - An omni instrument (every channel plays it, [`Channels::Omni`]) keeps one channel in its
@@ -35,7 +35,7 @@
 //! Fixed-size and allocation-free after [`Queue::new`]: real-time safe.
 
 use super::delivery::{ORDINARY, Refusals, SAFETY_SLOTS};
-use super::ledger::{ENTRIES, Entry, Ledger, Owner, Settle, Start, Verdict};
+use super::ledger::{ENTRIES, Entry, Ledger, Owner, Release, Settle, Start, Verdict};
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, Message, NoteId, PluginEvent, is_pedal};
 
 /// Queue capacity: every owned start and its release (two per entry), the ordinary allowance, the
@@ -396,16 +396,18 @@ impl<K: Copy> Queue<K> {
     /// `all_off` does not realize (`own` gives the instrument's release event for it) gets that
     /// release at offset 0 instead, oldest first. Nothing is reset.
     pub fn panic(&mut self, all_off: K, own: impl Fn(&Entry) -> Option<K>) {
-        // The open entries whose start the instrument applied: their releases are owed now.
+        // Every entry whose start the instrument applied is released by the action now, whether
+        // its release was still open or already queued for a later frame.
         let mut owed = [0u64; ENTRIES.div_ceil(64)];
         for (i, e) in self.ledger.iter() {
             if e.start == Start::Handed
-                && e.open()
+                && e.release != Release::Handed
                 && let Some(word) = owed.get_mut(usize::from(i) / 64)
             {
                 *word |= 1 << (i % 64);
             }
         }
+        let is_owed = |owed: &[u64], i: u16| owed.get(usize::from(i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0);
         let items = &mut self.items;
         self.ledger.release_all(false, |i, what, _: &Entry| {
             if what == Settle::Cancel {
@@ -422,21 +424,15 @@ impl<K: Copy> Queue<K> {
             }
             !value
         });
-        // The action is a boundary at offset 0: what was queued before it (releases already
-        // admitted, safety controllers, controller values) acts there, in its order, before
-        // anything admitted after the action, so no release queued before it can end a note or
-        // lift a press admitted after it.
-        for it in &mut self.items {
-            it.offset = 0;
-        }
+        // A release already queued for an entry the action releases is settled by the action, at its
+        // boundary: it is dropped, so it cannot end a note or lift a press admitted after the
+        // action. Every other queued event (controllers, bend, pressure, safety controllers) keeps
+        // its frame and its order.
+        self.items.retain(|it| !matches!(it.tag, Tag::Release(j) | Tag::Implied(j) if is_owed(&owed, j)));
         // Releases `all_off` does not realize: the instrument's own event, oldest first.
         loop {
-            let next = self
-                .ledger
-                .iter()
-                .filter(|(i, e)| owed.get(usize::from(*i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0) && own(e).is_some())
-                .min_by_key(|(_, e)| e.seq)
-                .map(|(i, e)| (i, own(e)));
+            let next =
+                self.ledger.iter().filter(|(i, e)| is_owed(&owed, *i) && own(e).is_some()).min_by_key(|(_, e)| e.seq).map(|(i, e)| (i, own(e)));
             let Some((i, kind)) = next else { break };
             if let Some(word) = owed.get_mut(usize::from(i) / 64) {
                 *word &= !(1 << (i % 64));
