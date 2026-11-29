@@ -11,6 +11,8 @@
 //! (another libm) only determinism is checked: these renders call `sin`, `exp2` and `tan`, so their
 //! bits are not portable.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+// The scenario list is kept as captured at the baseline (one push per scenario).
+#![allow(clippy::vec_init_then_push)]
 
 use std::sync::Arc;
 
