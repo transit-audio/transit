@@ -87,3 +87,8 @@ fn omni_pairs_across_channels() {
 fn storage_is_accounted() {
     assert_eq!(scenarios::storage_is_accounted(make, 24), 77_848);
 }
+
+#[test]
+fn an_early_offset_note_starts_then_releases() {
+    scenarios::an_early_offset_note_starts_then_releases(make);
+}

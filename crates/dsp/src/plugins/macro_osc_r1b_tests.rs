@@ -30,6 +30,10 @@ impl Probe for MacroOscillator {
     fn queue(&self) -> View<'_> {
         scenarios::view(&self.events)
     }
+
+    fn note_ons(&self) -> Option<u64> {
+        Some(self.counter)
+    }
 }
 
 #[test]
@@ -110,4 +114,9 @@ fn a_stolen_voice_keeps_its_note_owned() {
 #[test]
 fn storage_is_accounted() {
     assert_eq!(scenarios::storage_is_accounted(make, 24), 77_848);
+}
+
+#[test]
+fn an_early_offset_note_starts_then_releases() {
+    scenarios::an_early_offset_note_starts_then_releases(make);
 }

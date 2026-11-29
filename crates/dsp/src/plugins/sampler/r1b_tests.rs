@@ -185,3 +185,48 @@ fn storage_is_accounted() {
     assert_eq!(std::mem::size_of::<transit_sampler_core::event::Event>(), 16);
     assert_eq!(make().path().events().span_capacity(), crate::plugins::instrument_queue::builtin::QUEUE);
 }
+
+/// A Sampler with one one-shot zone over every key (the whole source plays once per note-on).
+fn make_one_shot() -> Sampler {
+    let mut s = Sampler::new();
+    s.set_param(OUTPUT_PARAM, 0.0);
+    s.prepare(SR, 512, 2);
+    let mut p = s.enable_core(7);
+    let frames = 2_400u64;
+    let source: Arc<dyn SampleSource> = Arc::new(SampleBuffer { sample_rate: SR, channels: vec![vec![0.25; frames as usize]] });
+    let playback = Playback { mode: PlayMode::OneShot, ..Playback::zone() };
+    let spec =
+        PatchSpec { sources: vec![source], zones: vec![Some(Zone { playback, ..Zone::new(Region::whole(0, frames)) })], ..PatchSpec::default() };
+    p.publish(spec).unwrap();
+    let mut io = vec![vec![0.0f32; 64]; 2];
+    s.process(&mut io, 64);
+    std::mem::forget(p);
+    s
+}
+
+/// The shared early-offset scenario through a one-shot zone (a Gate note started and released at
+/// one frame renders nothing here, a one-shot plays whole).
+#[test]
+fn an_early_offset_note_starts_then_releases() {
+    scenarios::an_early_offset_note_starts_then_releases(make_one_shot);
+}
+
+/// ADR 0059, Decision 1 keeps a zero-length note (a drum hit): a one-shot note-on at frame 100
+/// whose note-off was given frame 50 plays the whole one-shot, as the note-on alone does.
+#[test]
+fn an_early_offset_one_shot_sounds() {
+    let play = |off_at: Option<u32>| {
+        let mut s = make_one_shot();
+        assert!(s.event(100, &on(60, PluginEvent::NO_ID)));
+        if let Some(at) = off_at {
+            assert!(s.event(at, &off(60, PluginEvent::NO_ID)));
+        }
+        let out = render(&mut s, 4_096, BLOCK);
+        assert_eq!(s.queue().ledger.outstanding(), usize::from(off_at.is_none()));
+        out
+    };
+    let early = play(Some(50));
+    let alone = play(None);
+    assert!(early.iter().any(|x| *x != 0.0), "the one-shot sounds");
+    assert!(early.iter().map(|x| x.to_bits()).eq(alone.iter().map(|x| x.to_bits())), "the whole one-shot, as the note-on alone");
+}

@@ -120,3 +120,8 @@ fn a_restored_reset_frees_every_entry() {
     scenarios::render(&mut t, 2_000, 333);
     assert!(!t.holds(64) && !t.pedal_down());
 }
+
+#[test]
+fn an_early_offset_note_starts_then_releases() {
+    scenarios::an_early_offset_note_starts_then_releases(make);
+}

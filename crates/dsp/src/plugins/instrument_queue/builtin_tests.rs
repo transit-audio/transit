@@ -46,6 +46,11 @@ pub(crate) trait Probe: Plugin {
     fn bend_wheel(&self) -> (f32, f32);
     /// The instrument's event queue.
     fn queue(&self) -> View<'_>;
+    /// Note-ons the instrument has applied, where it counts them (an instrument-side witness that a
+    /// start reached it even when a zero-length note renders nothing).
+    fn note_ons(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub(crate) const BLOCK: usize = 256;
@@ -305,7 +310,7 @@ pub(crate) fn pedal_cycles_keep_the_note_to_the_third_release<P: Probe>(make: im
 
 /// Order at one frame: with the pedal up, CC 64 = 127, note-off A, CC 64 = 100 keeps A; note-off A
 /// then CC 64 = 127 ends A; CC 64 values 0, 127, 0 at one offset leave the pedal released; a
-/// note-off given an earlier offset than its note-on still reaches the instrument after it.
+/// note-off given an earlier offset than its note-on: `an_early_offset_note_starts_then_releases`.
 pub(crate) fn one_frame_keeps_arrival_order<P: Probe>(make: impl Fn() -> P) {
     let mut p = make();
     assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
@@ -335,13 +340,6 @@ pub(crate) fn one_frame_keeps_arrival_order<P: Probe>(make: impl Fn() -> P) {
     }
     render(&mut p, BLOCK, BLOCK);
     assert!(!p.pedal_down(), "the pedal ends released");
-    assert_eq!(outstanding(&p), 0);
-
-    let mut p = make();
-    assert!(p.event(100, &on(60, PluginEvent::NO_ID)));
-    assert!(p.event(50, &off(60, PluginEvent::NO_ID)));
-    render(&mut p, BLOCK, BLOCK);
-    assert!(!p.holds(60), "the note-off reached the instrument after its note-on");
     assert_eq!(outstanding(&p), 0);
 }
 
@@ -452,4 +450,31 @@ pub(crate) fn releases_are_accepted_at_a_full_allowance<P: Probe>(make: impl Fn(
     render(&mut p, BLOCK, BLOCK);
     assert!(!p.holds(60) && !p.kept(60) && !p.pedal_down(), "the voice and the pedal ended");
     assert_eq!(outstanding(&p), 0);
+}
+
+/// A note-off given an earlier offset than its own note-on (Decision 1: the release never goes
+/// ahead of its start, and a zero-length note is kept, since it can be a drum hit): both reach the
+/// instrument, the start first. Witnesses: the instrument renders exactly what the same note
+/// struck and released at frame 100 in that order renders; and the start is observable, either
+/// audibly (the output is not silence) or, where a zero-length note renders nothing, by the
+/// instrument's own count of applied note-ons.
+pub(crate) fn an_early_offset_note_starts_then_releases<P: Probe>(make: impl Fn() -> P) {
+    let (early, ons) = {
+        let mut p = make();
+        assert!(p.event(100, &on(60, PluginEvent::NO_ID)));
+        assert!(p.event(50, &off(60, PluginEvent::NO_ID)));
+        let out = render(&mut p, 8 * BLOCK, BLOCK);
+        assert!(!p.holds(60), "the release followed the start");
+        assert_eq!(outstanding(&p), 0);
+        (out, p.note_ons())
+    };
+    let ordered = {
+        let mut p = make();
+        assert!(p.event(100, &on(60, PluginEvent::NO_ID)));
+        assert!(p.event(100, &off(60, PluginEvent::NO_ID)));
+        render(&mut p, 8 * BLOCK, BLOCK)
+    };
+    let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert!(bits(&early) == bits(&ordered), "the start, then its release, at frame 100");
+    assert!(peak(&early) > 0.0 || ons == Some(1), "the start reached the instrument (output {}, note-ons {ons:?})", peak(&early));
 }
