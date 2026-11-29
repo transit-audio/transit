@@ -334,6 +334,11 @@ fn peer(x: &dyn Fn(i64) -> f32, t: u64) -> f32 {
     }
 }
 
+/// "Provisioned, never reported" is not this test's to prove: here the stored parameter reaches
+/// the running stage only with the plan that provisions it, so the two figures are equal in every
+/// block. `a_stage_plays_with_its_provisioned_latency_never_the_one_it_reports` (the host) and
+/// `a_figure_no_plan_provisions_never_reaches_the_effects_timing` (the engine, an automation lane)
+/// put a reported figure before the stage ahead of its plan and carry that control.
 #[test]
 fn a_latency_change_on_the_same_stage_follows_the_engines_tap_transition_sample_for_sample() {
     // One session: track A plays live notes through one latent stage (960), track B (the peer
