@@ -290,11 +290,12 @@ impl Packets {
 }
 
 /// Decode the whole first audio track. When `count_only`, samples are counted but not stored.
-fn run(bytes: &[u8], detected: FileFormat, count_only: bool) -> Result<(AudioInfo, AudioBuffer)> {
+fn run(bytes: &[u8], detected: FileFormat, count_only: bool, limit: u64) -> Result<(AudioInfo, AudioBuffer)> {
+    let limit = limit.min(MAX_DECODE_SAMPLES);
     let mut packets = Packets::open(bytes, Box::new(Cursor::new(bytes.to_vec())), detected)?;
     if let Some(n) = packets.declared_frames {
         let total = n.saturating_mul(u64::from(packets.info.channels.max(1)));
-        if !count_only && total > MAX_DECODE_SAMPLES {
+        if !count_only && total > limit {
             return Err(AudioError::TooLarge(format!("{total} samples exceeds the decode limit")));
         }
     }
@@ -303,8 +304,8 @@ fn run(bytes: &[u8], detected: FileFormat, count_only: bool) -> Result<(AudioInf
         if planar.is_empty() {
             planar = (0..ch).map(|_| Vec::new()).collect();
         }
-        if packets.frames.saturating_mul(ch as u64) > MAX_DECODE_SAMPLES {
-            return Err(AudioError::TooLarge("decoded audio exceeds the 4 GiB limit".into()));
+        if packets.frames.saturating_mul(ch as u64) > limit {
+            return Err(AudioError::TooLarge(format!("decoded audio exceeds the {limit}-sample limit")));
         }
         if count_only {
             continue;
@@ -336,12 +337,13 @@ pub(crate) fn probe(bytes: &[u8], detected: FileFormat) -> Result<AudioInfo> {
             return Ok(info);
         }
         // Length not in the header (e.g. MP3 without a Xing frame): count by decoding.
-        run(bytes, detected, true).map(|(i, _)| i)
+        run(bytes, detected, true, MAX_DECODE_SAMPLES).map(|(i, _)| i)
     })
 }
 
-pub(crate) fn decode(bytes: &[u8], detected: FileFormat) -> Result<(AudioInfo, AudioBuffer)> {
-    guarded(|| run(bytes, detected, false))
+/// Decodes at most `limit` samples (all channels), else [`AudioError::TooLarge`] before more is held.
+pub(crate) fn decode(bytes: &[u8], detected: FileFormat, limit: u64) -> Result<(AudioInfo, AudioBuffer)> {
+    guarded(|| run(bytes, detected, false, limit))
 }
 
 #[cfg(test)]
@@ -358,7 +360,7 @@ mod tests {
         let at = bytes.windows(packet.data.len()).position(|w| w == packet.data.as_ref()).unwrap();
         // Our fixed-block FLAC encoder emits an eight-byte header here. Subframe type 2 is reserved.
         bytes[at + 8] = 0x04;
-        assert!(matches!(decode(&bytes, FileFormat::Flac), Err(AudioError::Malformed(_))), "demux gap must be refused");
+        assert!(matches!(decode(&bytes, FileFormat::Flac, MAX_DECODE_SAMPLES), Err(AudioError::Malformed(_))), "demux gap must be refused");
         // Repair the packet CRC so the demuxer accepts it and the decoder sees the invalid subframe.
         let end = at + packet.data.len();
         let crc = bytes[at..end - 2].iter().fold(0u16, |mut crc, &byte| {
@@ -369,7 +371,7 @@ mod tests {
             crc
         });
         bytes[end - 2..end].copy_from_slice(&crc.to_be_bytes());
-        assert!(matches!(decode(&bytes, FileFormat::Flac), Err(AudioError::Malformed(_))), "decoder error must be refused");
+        assert!(matches!(decode(&bytes, FileFormat::Flac, MAX_DECODE_SAMPLES), Err(AudioError::Malformed(_))), "decoder error must be refused");
     }
 
     /// One MPEG-1 Layer III mono frame (128 kbit/s, 44.1 kHz, 417 bytes) of silence. With
@@ -412,19 +414,20 @@ mod tests {
 
     #[test]
     fn an_empty_last_granule_in_the_last_frame_keeps_the_audio_before_it() {
-        let (info, audio) = decode(&mp3(&[false, false, false, true]), FileFormat::Mp3).expect("the audio before the last frame is kept");
+        let (info, audio) =
+            decode(&mp3(&[false, false, false, true]), FileFormat::Mp3, MAX_DECODE_SAMPLES).expect("the audio before the last frame is kept");
         assert_eq!(info.channels, 1);
         assert_eq!(audio.channels[0].len(), 3 * 1152);
     }
 
     #[test]
     fn the_same_frame_in_the_middle_is_still_refused() {
-        let err = decode(&mp3(&[false, true, false, false]), FileFormat::Mp3).unwrap_err();
+        let err = decode(&mp3(&[false, true, false, false]), FileFormat::Mp3, MAX_DECODE_SAMPLES).unwrap_err();
         assert!(matches!(&err, AudioError::Malformed(m) if m.contains("corrupt audio packet")), "{err:?}");
     }
 
     #[test]
     fn a_stream_whose_only_frame_fails_is_refused() {
-        assert!(matches!(decode(&mp3(&[true]), FileFormat::Mp3), Err(AudioError::Malformed(_))));
+        assert!(matches!(decode(&mp3(&[true]), FileFormat::Mp3, MAX_DECODE_SAMPLES), Err(AudioError::Malformed(_))));
     }
 }

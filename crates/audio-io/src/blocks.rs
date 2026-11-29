@@ -121,7 +121,7 @@ impl BlockReader {
             None => {
                 let format = detect_format(&all, ext_hint);
                 if format == FileFormat::Opus && crate::opus::is_opus(&all) {
-                    let (info, buf) = crate::opus::decode(&all)?;
+                    let (info, buf) = crate::opus::decode(&all, crate::MAX_DECODE_SAMPLES)?;
                     return Ok(BlockReader { info, inner: Inner::Decoded(buf, 0) });
                 }
                 let packets = guarded(|| Packets::open(&all, Box::new(Cursor::new(Arc::clone(&all))), format))?;

@@ -274,32 +274,46 @@ pub fn probe_sized(prefix: &[u8], file_len: u64) -> Result<AudioInfo> {
 
 /// Decode a whole file to planar `f32`.
 pub fn decode(bytes: &[u8], ext_hint: Option<&str>) -> Result<(AudioInfo, AudioBuffer)> {
+    decode_limited(bytes, ext_hint, MAX_DECODE_SAMPLES)
+}
+
+/// [`decode`], holding at most `limit` samples (frames times channels, and never more than
+/// [`MAX_DECODE_SAMPLES`]): a file that turns out longer, whatever its header said, is refused with
+/// [`AudioError::TooLarge`] before more than that is held.
+pub fn decode_limited(bytes: &[u8], ext_hint: Option<&str>, limit: u64) -> Result<(AudioInfo, AudioBuffer)> {
+    // The native readers' frame counts are the data chunk's, capped by the bytes there: exact.
+    let fits = |info: &AudioInfo| {
+        let total = info.frames.saturating_mul(u64::from(info.channels));
+        if total > limit { Err(AudioError::TooLarge(format!("{total} samples exceeds the {limit}-sample limit"))) } else { Ok(()) }
+    };
     let format = detect_format(bytes, ext_hint);
     match format {
         FileFormat::Wav if wav::is_wav(bytes) => match wav::parse(bytes)? {
             wav::WavParse::Native(l) => {
+                fits(&l.info)?;
                 let buf = wav::decode(bytes, &l)?;
                 let mut info = l.info;
                 info.frames = buf.frames() as u64;
                 Ok((info, buf))
             }
             wav::WavParse::Foreign { bwf } => {
-                let (mut info, buf) = symph::decode(bytes, format)?;
+                let (mut info, buf) = symph::decode(bytes, format, limit)?;
                 info.bwf = bwf;
                 Ok((info, buf))
             }
         },
         FileFormat::Aiff if aiff::is_aiff(bytes) => match aiff::parse(bytes)? {
             aiff::AiffParse::Native(l) => {
+                fits(&l.info)?;
                 let buf = aiff::decode(bytes, &l)?;
                 let mut info = l.info;
                 info.frames = buf.frames() as u64;
                 Ok((info, buf))
             }
-            aiff::AiffParse::Foreign => symph::decode(bytes, format),
+            aiff::AiffParse::Foreign => symph::decode(bytes, format, limit),
         },
-        FileFormat::Opus if opus::is_opus(bytes) => opus::decode(bytes),
-        _ => symph::decode(bytes, format),
+        FileFormat::Opus if opus::is_opus(bytes) => opus::decode(bytes, limit),
+        _ => symph::decode(bytes, format, limit),
     }
 }
 

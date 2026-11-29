@@ -34,13 +34,24 @@ pub(super) struct Caps {
     pub file_bytes: u64,
     /// Bytes read from all files together.
     pub total_bytes: u64,
+    /// Bytes of decoded audio held by all files together (32-bit samples at the session's rate),
+    /// checked from each file's header before it is decoded, a rate conversion's copy included.
+    pub decoded_bytes: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files this thread started to decode: a test shows a file over the budget never was.
+    pub(super) static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// One file per track at the track cap (1,000). Each file up to 4 GiB, the ordinary import's own
 /// limit for a float file (`MAX_IMPORT_SAMPLES` 32-bit samples): an hour of 32-bit stereo at
 /// 48 kHz is 1.4 GB. 16 GiB in all, a long multitrack session of float stems; the audio is held in
-/// memory as it is for any import, and the cap stops an archive that expands without bound.
-pub(super) const CAPS: Caps = Caps { files: 1_000, file_bytes: 4 << 30, total_bytes: 16 << 30 };
+/// memory as it is for any import, and the cap stops an archive that expands without bound. The
+/// decoded audio itself is held to 8 GiB (the tree has no way to learn the machine's memory without
+/// a new dependency): a small archive of 8-bit or compressed files can decode to many times its size.
+pub(super) const CAPS: Caps = Caps { files: 1_000, file_bytes: 4 << 30, total_bytes: 16 << 30, decoded_bytes: 8 << 30 };
 
 const OUTSIDE: &str = "audio files outside the project file";
 const MISSING: &str = "audio files missing from the project file";
@@ -118,7 +129,7 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
     caps: Caps,
 ) -> Result<()> {
     let tempo = Conductor::of(s);
-    let mut files = Files { caps, read: 0, bytes: 0, got: BTreeMap::new() };
+    let mut files = Files { caps, read: 0, bytes: 0, decoded: 0, got: BTreeMap::new() };
     let mut placed: BTreeMap<TrackId, Vec<Placed>> = BTreeMap::new();
     for r in &refs.clips {
         if refs.notes.contains(&r.track) {
@@ -417,6 +428,8 @@ struct Files<'a> {
     caps: Caps,
     read: usize,
     bytes: u64,
+    /// Bytes of decoded audio the imported sources hold.
+    decoded: u64,
     /// Per path (and whether it is marked external), its source, or None when it was left out
     /// (counted once).
     got: BTreeMap<(&'a str, bool), Option<SourceId>>,
@@ -489,8 +502,34 @@ impl<'a> Files<'a> {
             .filter(|x| x.len() <= 8 && x.chars().all(|c| c.is_ascii_alphanumeric()))
             .map(str::to_ascii_lowercase);
         let label = format!("{}.{}", sanitize_name(track), ext.as_deref().unwrap_or("wav"));
-        let prepared = prepare_audio_bytes(&label, &bytes, None, ImportRate::Session(s.sample_rate.hz()), &mut |_| true).map_err(|_| UNDECODABLE)?;
+        // The memory the file takes decoded, from its header, before anything is decoded: its
+        // samples as 32-bit floats, and during a rate conversion the converted copy beside them.
+        let info = transit_audio_io::probe(&bytes, ext.as_deref()).map_err(|_| UNDECODABLE)?;
+        let rate = s.sample_rate.hz();
+        let channels = u64::from(info.channels.max(1));
+        let samples = info.frames.saturating_mul(channels);
+        let converted = if info.sample_rate != rate && info.sample_rate > 0 {
+            let frames: u64 = (u128::from(info.frames) * u128::from(rate)).div_ceil(u128::from(info.sample_rate)).try_into().unwrap_or(u64::MAX);
+            frames.saturating_mul(channels)
+        } else {
+            0
+        };
+        let need = samples.saturating_add(converted).saturating_mul(4);
+        if self.decoded.saturating_add(need) > self.caps.decoded_bytes {
+            return Err(PAST_TOTAL);
+        }
+        #[cfg(test)]
+        DECODES.with(|n| n.set(n.get() + 1));
+        // A file longer than its header said is refused before more than the budgeted samples
+        // are held.
+        let (info, buf) = transit_audio_io::decode_limited(&bytes, ext.as_deref(), samples).map_err(|err| match err {
+            transit_audio_io::AudioError::TooLarge(_) => DAMAGED,
+            _ => UNDECODABLE,
+        })?;
         drop(bytes);
+        let prepared = prepare_decoded(&label, info, buf, None, ImportRate::Session(rate), &mut |_| true).map_err(|_| UNDECODABLE)?;
+        let held = (prepared.frames() as u64).saturating_mul(prepared.channels() as u64).saturating_mul(4);
+        self.decoded = self.decoded.saturating_add(held);
         Ok(add_prepared(s, prepared, &label))
     }
 }

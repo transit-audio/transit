@@ -319,7 +319,7 @@ fn a_size_claim_over_the_cap_is_refused_unread_and_a_false_one_stops_the_read() 
     w.start_file("audio/a.wav", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
     w.write_all(&bytes).unwrap();
     let honest = w.finish().unwrap().into_inner();
-    let caps = audio::Caps { files: 10, file_bytes: len - 1, total_bytes: 1 << 40 };
+    let caps = audio::Caps { files: 10, file_bytes: len - 1, total_bytes: 1 << 40, decoded_bytes: 1 << 40 };
     let (s, report) = read_with(honest.clone(), caps);
     assert_eq!(report, vec![line("1 audio files over the size limit")]);
     assert!(s.sources.is_empty());
@@ -349,12 +349,15 @@ fn file_count_size_and_total_caps_skip_and_count() {
     let files: [(&str, &[u8]); 4] = [("audio/a.wav", &small), ("audio/big.wav", &big), ("audio/c.wav", &small), ("audio/d.wav", &small)];
     let archive = zip_bytes(&project(&structure, &lanes), &files);
     // Three files may be read, each no larger than the small one.
-    let (s, report) = read_with(archive.clone(), audio::Caps { files: 3, file_bytes: len, total_bytes: 1 << 40 });
+    let (s, report) = read_with(archive.clone(), audio::Caps { files: 3, file_bytes: len, total_bytes: 1 << 40, decoded_bytes: 1 << 40 });
     assert_eq!(report, vec![line("1 audio files over the size limit"), line("1 audio files past the limit")]);
     let with_clips: Vec<_> = s.tracks.iter().filter(|t| !t.clips().is_empty()).map(|t| t.name.as_str()).collect();
     assert_eq!(with_clips, ["A", "C"]);
     // Room for the first two files and one byte short of the third: the third and fourth are past the total.
-    let (s, report) = read_with(archive, audio::Caps { files: 10, file_bytes: big.len() as u64, total_bytes: len + big.len() as u64 + len - 1 });
+    let (s, report) = read_with(
+        archive,
+        audio::Caps { files: 10, file_bytes: big.len() as u64, total_bytes: len + big.len() as u64 + len - 1, decoded_bytes: 1 << 40 },
+    );
     assert_eq!(report, vec![line("2 audio files past the total size limit")], "the bytes read of the one that did not fit count too");
     let with_clips: Vec<_> = s.tracks.iter().filter(|t| !t.clips().is_empty()).map(|t| t.name.as_str()).collect();
     assert_eq!(with_clips, ["A", "B"]);
@@ -531,4 +534,61 @@ fn a_warp_across_a_tempo_change_is_counted_even_when_its_points_agree() {
     let (s, report) = read(&xml, &[("audio/a.wav", &wav(&file, RATE))]);
     assert_eq!(report, vec![line("1 warped audio clips")]);
     assert!(s.tracks[0].clips().is_empty() && s.sources.is_empty());
+}
+
+fn decodes() -> usize {
+    audio::DECODES.with(std::cell::Cell::get)
+}
+
+fn two_files(a: &[u8], b: &[u8], caps: audio::Caps) -> (Session, Vec<String>, usize) {
+    let structure = [track("t1", "A", 2), track("t2", "B", 2)].concat();
+    let lanes = [lane("t1", &clip(r#"time="0" duration="1""#, "audio/a.wav")), lane("t2", &clip(r#"time="0" duration="1""#, "audio/b.wav"))].concat();
+    let before = decodes();
+    let (s, report) = read_with(zip_bytes(&project(&structure, &lanes), &[("audio/a.wav", a), ("audio/b.wav", b)]), caps);
+    (s, report, decodes() - before)
+}
+
+#[test]
+fn the_decoded_budget_is_checked_from_the_header_before_decoding() {
+    // 1,000 stereo frames hold 8,000 bytes as 32-bit samples.
+    let file = wav(&stereo(1_000), RATE);
+    let caps = audio::Caps { files: 10, file_bytes: 1 << 30, total_bytes: 1 << 40, decoded_bytes: 8_000 + 7_999 };
+    let (s, report, decoded) = two_files(&file, &file, caps);
+    assert_eq!(report, vec![line("1 audio files past the total size limit")]);
+    assert_eq!(decoded, 1, "the file past the budget was never decoded");
+    let with_clips: Vec<_> = s.tracks.iter().filter(|t| !t.clips().is_empty()).map(|t| t.name.as_str()).collect();
+    assert_eq!(with_clips, ["A"]);
+    let (_, report, decoded) = two_files(&file, &file, audio::Caps { decoded_bytes: 16_000, ..caps });
+    assert!(report.is_empty(), "{report:?}");
+    assert_eq!(decoded, 2);
+    // At 44.1 kHz the conversion's copy counts too: 1,000 frames become at most 1,089 at 48 kHz,
+    // so the file is budgeted 8,000 + 8,712 bytes while it is converted.
+    let slow = wav(&stereo(1_000), 44_100);
+    let (s, report, decoded) = two_files(&slow, &file, audio::Caps { decoded_bytes: 16_711, ..caps });
+    assert_eq!(report, vec![line("1 audio files past the total size limit")]);
+    assert_eq!(decoded, 1, "only the second file was decoded");
+    assert_eq!(s.sources.len(), 1);
+    let (s, report, _) = two_files(&slow, &file, audio::Caps { decoded_bytes: 16_712 + 8_000, ..caps });
+    assert!(report.is_empty(), "{report:?}");
+    // The budget rounds the converted length up (1,089 frames); the converter makes 1,088.
+    assert_eq!(s.sources.iter().map(|x| x.frames).collect::<Vec<_>>(), [1_088, 1_000]);
+}
+
+#[test]
+fn a_header_shorter_than_the_audio_cannot_get_past_the_budget() {
+    // A FLAC file whose stream header claims 100 frames and holds 4,096.
+    let audio = AudioBuffer { sample_rate: RATE, channels: vec![tone(4_096, 0.5)] };
+    let mut flac = transit_audio_io::encode(&audio, &EncodeOptions { format: FileFormat::Flac, ..EncodeOptions::default() }).unwrap();
+    assert_eq!(&flac[..4], b"fLaC");
+    // STREAMINFO: the 36-bit total sample count is the low nibble of byte 21 and bytes 22 to 25.
+    flac[21] &= 0xF0;
+    flac[22..26].copy_from_slice(&100u32.to_be_bytes());
+    assert_eq!(transit_audio_io::probe(&flac, Some("flac")).unwrap().frames, 100, "the header now claims 100 frames");
+    let structure = track("t1", "Vox", 1);
+    let lanes = lane("t1", &clip(r#"time="0" duration="1""#, "audio/a.flac"));
+    let before = decodes();
+    let (s, report) = read(&project(&structure, &lanes), &[("audio/a.flac", &flac)]);
+    assert_eq!(decodes() - before, 1);
+    assert_eq!(report, vec![line("1 audio files damaged or cut short in the project file")]);
+    assert!(s.sources.is_empty() && s.tracks[0].clips().is_empty());
 }

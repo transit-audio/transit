@@ -313,12 +313,13 @@ pub(crate) fn probe(b: &[u8]) -> Result<AudioInfo> {
 
 /// Decodes a whole Ogg Opus file to planar `f32` at 48 kHz: the pre-skip dropped, the end
 /// trimmed to the last granule position, the header's output gain applied.
-pub(crate) fn decode(b: &[u8]) -> Result<(AudioInfo, AudioBuffer)> {
+pub(crate) fn decode(b: &[u8], limit: u64) -> Result<(AudioInfo, AudioBuffer)> {
     let all = packets(b)?;
     let (head, frames) = layout(&all)?;
     let total = frames.saturating_mul(head.channels as u64);
-    if total > crate::MAX_DECODE_SAMPLES {
-        return Err(AudioError::TooLarge(format!("{total} samples exceeds the {}-sample decode limit", crate::MAX_DECODE_SAMPLES)));
+    let limit = limit.min(crate::MAX_DECODE_SAMPLES);
+    if total > limit {
+        return Err(AudioError::TooLarge(format!("{total} samples exceeds the {limit}-sample decode limit")));
     }
     let mut dec = transit_opus::Decoder::new(head.channels).map_err(|e| AudioError::Malformed(e.to_string()))?;
     let keep = usize::try_from(frames).map_err(|_| AudioError::TooLarge("Opus length".into()))?;

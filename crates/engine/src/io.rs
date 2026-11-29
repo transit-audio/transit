@@ -256,10 +256,22 @@ pub fn prepare_audio_bytes(
     policy: ImportRate,
     progress: &mut dyn FnMut(f32) -> bool,
 ) -> Result<PreparedAudio> {
+    let ext = Path::new(name).extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
+    let (info, buf) = transit_audio_io::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
+    prepare_decoded(name, info, buf, path, policy, progress)
+}
+
+/// The rest of [`prepare_audio_bytes`] once the file is decoded: the rate policy and the peaks.
+pub(crate) fn prepare_decoded(
+    name: &str,
+    info: transit_audio_io::AudioInfo,
+    mut buf: AudioBuffer,
+    path: Option<&str>,
+    policy: ImportRate,
+    progress: &mut dyn FnMut(f32) -> bool,
+) -> Result<PreparedAudio> {
     let canceled = || EngineError::Io(format!("{name}: canceled"));
     let too_large = || crate::cmd::bad("file.import_audio", format!("{name}: file is too large to import"));
-    let ext = Path::new(name).extension().and_then(|x| x.to_str()).map(str::to_ascii_lowercase);
-    let (info, mut buf) = transit_audio_io::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
     if !progress(0.4) {
         return Err(canceled());
     }
