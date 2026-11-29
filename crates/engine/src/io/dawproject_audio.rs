@@ -1,0 +1,454 @@
+//! DAWproject import, slice 3 (issue #261): the arrangement's audio clips, with the audio files the
+//! archive holds.
+//!
+//! An audio clip is a `Clip` whose content is an `Audio` file (or a `Warps` around one). Its `time`
+//! and `duration` are in its lane's unit (beats through the imported tempo map, or seconds), and
+//! `playStart` (`playStop`, `loopStart`, `loopEnd`) in its `contentTimeUnit`. The content's zero is
+//! the file's start, heard `playStart` before the clip's `time`: in seconds that is plain time; in
+//! beats it is a position on the tempo map, so the file offset is the real time between the two.
+//! A `Warps` that only shifts the file (every point agrees on one offset, no stretch) is that
+//! offset; any other warp is left out, so no clip ever plays at a speed the file does not have.
+//!
+//! Each file is read once, out of the archive only, and decoded by the ordinary audio import
+//! ([`prepare_audio_bytes`], at the session's rate) into the session's pool as an unsaved source,
+//! the way audio enters any untitled session: the first save writes it into the new session's
+//! `Audio Files`. The clip plays the file's samples as they are: no gain, fade or stretch, and the
+//! channels the file has.
+//!
+//! The archive is hostile input. Zip entry names are only looked up, never used as file paths
+//! (sources are named after their track); a path that is external, absolute, has a drive, a
+//! backslash or a `..` is never followed. The number of files, each file's size and the total are
+//! capped by the bytes actually read, not the sizes the archive claims, so a zip bomb stops at the
+//! cap. A missing, damaged, oversized or undecodable file skips its clips with a counted line.
+
+use super::*;
+use std::collections::BTreeSet;
+use transit_time::to_samples;
+
+/// The caps on audio files read from one archive (hostile input, [`CAPS`]).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Caps {
+    /// Distinct files read.
+    pub files: usize,
+    /// Bytes read from one file.
+    pub file_bytes: u64,
+    /// Bytes read from all files together.
+    pub total_bytes: u64,
+}
+
+/// One file per track at the track cap (1,000). Each file up to 4 GiB, the ordinary import's own
+/// limit for a float file (`MAX_IMPORT_SAMPLES` 32-bit samples): an hour of 32-bit stereo at
+/// 48 kHz is 1.4 GB. 16 GiB in all, a long multitrack session of float stems; the audio is held in
+/// memory as it is for any import, and the cap stops an archive that expands without bound.
+pub(super) const CAPS: Caps = Caps { files: 1_000, file_bytes: 4 << 30, total_bytes: 16 << 30 };
+
+const OUTSIDE: &str = "audio files outside the project file";
+const MISSING: &str = "audio files missing from the project file";
+const DAMAGED: &str = "audio files damaged or cut short in the project file";
+const UNDECODABLE: &str = "audio files transit cannot decode";
+const TOO_LARGE: &str = "audio files over the size limit";
+const PAST_TOTAL: &str = "audio files past the total size limit";
+const PAST_COUNT: &str = "audio files past the limit";
+
+/// What kinds of clips a track's arrangement lanes hold, before anything is read ([`held`]).
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Held {
+    pub audio: bool,
+    pub notes: bool,
+}
+
+/// An audio clip of the arrangement on an imported track, in a lane timed in `seconds` or beats.
+pub(super) struct Ref<'a, 'i> {
+    pub track: TrackId,
+    pub clip: Node<'a, 'i>,
+    pub seconds: bool,
+}
+
+/// The audio clips found in the arrangement, and the imported tracks that hold note clips.
+#[derive(Default)]
+pub(super) struct Refs<'a, 'i> {
+    pub notes: BTreeSet<TrackId>,
+    pub clips: Vec<Ref<'a, 'i>>,
+}
+
+/// Whether clip `k`'s content is audio.
+pub(super) fn is_audio(k: Node) -> bool {
+    k.children().any(|c| c.has_tag_name("Audio") || c.has_tag_name("Warps"))
+}
+
+/// Per track `id`, whether its arrangement lanes hold audio clips and note clips the import reads
+/// (a note clip timed in seconds is left out, so it does not count). One pass over the lanes.
+pub(super) fn held<'a>(lanes: Option<Node<'a, '_>>) -> BTreeMap<&'a str, Held> {
+    fn walk<'a>(l: Node<'a, '_>, track: Option<&'a str>, secs: bool, out: &mut BTreeMap<&'a str, Held>) {
+        let (here, secs) = (l.attribute("track").or(track), unit_seconds(l, secs));
+        for c in l.children().filter(Node::is_element) {
+            match c.tag_name().name() {
+                "Lanes" => walk(c, here, secs, out),
+                "Clips" => {
+                    let Some(t) = here else { continue };
+                    let secs = unit_seconds(c, secs);
+                    for k in kids(c, "Clip") {
+                        let h = out.entry(t).or_default();
+                        if is_audio(k) {
+                            h.audio = true;
+                        } else if !secs && k.attribute("contentTimeUnit") != Some("seconds") {
+                            h.notes = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    if let Some(l) = lanes {
+        walk(l, None, false, &mut out);
+    }
+    out
+}
+
+/// The audio clips of `refs` onto their tracks, their files read from `z`. A track that also holds
+/// note clips keeps the notes and its audio clips are counted (it is an instrument track, which
+/// plays no audio clips).
+pub(super) fn import<R: std::io::Read + std::io::Seek>(
+    cx: &mut Cx,
+    s: &mut Session,
+    refs: Refs<'_, '_>,
+    z: &mut zip::ZipArchive<R>,
+    caps: Caps,
+) -> Result<()> {
+    let tempo = Conductor::of(s);
+    let mut files = Files { caps, read: 0, bytes: 0, got: BTreeMap::new() };
+    let mut placed: BTreeMap<TrackId, Vec<Placed>> = BTreeMap::new();
+    for r in &refs.clips {
+        if refs.notes.contains(&r.track) {
+            cx.skip("audio clips on tracks that also hold notes (the notes are kept)", 1);
+            continue;
+        }
+        let Some(track) = s.track(r.track).filter(|t| t.kind == TrackKind::Audio) else {
+            cx.skip("audio clips on tracks that cannot hold audio", 1);
+            continue;
+        };
+        let track_name = track.name.clone();
+        let Some(c) = clip(cx, s, &tempo, r)? else { continue };
+        let Some(source) = files.source(cx, s, z, c.file, &track_name) else { continue };
+        placed.entry(r.track).or_default().push(Placed { start: c.start, len: c.len, offset: c.offset, source, name: c.name, muted: c.muted });
+    }
+    for (tid, mut cs) in placed {
+        cs.sort_by_key(|c| c.start);
+        let mut end = i64::MIN;
+        for c in &cs {
+            if c.start < end {
+                cx.skip("overlapping clips (the later one covers the earlier)", 1);
+            }
+            end = end.max(c.start.saturating_add(c.len));
+        }
+        let parts = visible_parts(cs.iter().map(|c| (c.start, c.len)));
+        let fallback = s.track(tid).map(|t| t.name.clone()).unwrap_or_default();
+        for (i, a, b) in parts {
+            let Some(c) = cs.get(i) else { continue };
+            let id = s.new_clip_id();
+            let name = if c.name.is_empty() { fallback.clone() } else { c.name.clone() };
+            let mut clip = Clip::audio(id, name, c.source, c.offset.saturating_add(a - c.start), a, b - a);
+            clip.muted = c.muted;
+            if let Some(pl) = s.track_mut(tid).and_then(|t| t.playlist_mut()) {
+                pl.clips.push(clip);
+            }
+        }
+        if let Some(pl) = s.track_mut(tid).and_then(|t| t.playlist_mut()) {
+            pl.sort();
+        }
+    }
+    Ok(())
+}
+
+/// An audio clip ready to place, in samples.
+struct Placed {
+    start: Samples,
+    len: Samples,
+    offset: Samples,
+    source: SourceId,
+    name: String,
+    muted: bool,
+}
+
+/// An audio clip read from the arrangement: where it plays, from where in which archive entry.
+struct AudioIn<'a> {
+    start: Samples,
+    len: Samples,
+    offset: Samples,
+    name: String,
+    muted: bool,
+    file: FileRef<'a>,
+}
+
+/// The `File` an audio clip names.
+#[derive(Clone, Copy)]
+struct FileRef<'a> {
+    path: &'a str,
+    external: bool,
+}
+
+/// The session's tempo map with each segment's start in samples summed once, so every conversion
+/// is a binary search. The arithmetic is `TempoMap::tick_to_samples`'s, step for step, so a time on
+/// a whole tick lands on the sample a note clip at that time does.
+struct Conductor {
+    rate: f64,
+    /// `(tick, samples before it, bpm)`, the first at tick 0.
+    segs: Vec<(i64, f64, f64)>,
+}
+
+impl Conductor {
+    fn of(s: &Session) -> Self {
+        let rate = s.sample_rate.as_f64();
+        let tempos = s.tempo.tempos();
+        let mut bpm = tempos.first().map_or(120.0, |e| e.bpm);
+        let mut segs = vec![(0, 0.0, bpm)];
+        let (mut acc, mut seg_tick) = (0.0, 0i64);
+        for e in tempos.iter().skip(1) {
+            acc += (e.tick - seg_tick) as f64 * Self::per_tick(rate, bpm);
+            (seg_tick, bpm) = (e.tick, e.bpm);
+            segs.push((seg_tick, acc, bpm));
+        }
+        Self { rate, segs }
+    }
+
+    fn per_tick(rate: f64, bpm: f64) -> f64 {
+        rate * 60.0 / (bpm * f64::from(PPQ))
+    }
+
+    /// Beats (quarter notes, fractional) to samples, unrounded.
+    fn samples(&self, beats: f64) -> f64 {
+        let tick = beats * f64::from(PPQ);
+        // The last segment starting before `tick`; the first always applies.
+        let i = self.segs.partition_point(|seg| (seg.0 as f64) < tick).saturating_sub(1);
+        let (seg_tick, acc, bpm) = self.segs.get(i).copied().unwrap_or((0, 0.0, 120.0));
+        acc + (tick - seg_tick as f64) * Self::per_tick(self.rate, bpm)
+    }
+
+    /// Samples (fractional) to beats.
+    fn beats(&self, samples: f64) -> f64 {
+        let i = self.segs.partition_point(|seg| seg.1 <= samples).saturating_sub(1);
+        let (seg_tick, acc, bpm) = self.segs.get(i).copied().unwrap_or((0, 0.0, 120.0));
+        (seg_tick as f64 + (samples - acc) / Self::per_tick(self.rate, bpm)) / f64::from(PPQ)
+    }
+}
+
+/// Where a clip's content positions are heard: content position `c` (in the content's unit) plays
+/// at arrangement sample `at(c)`. The clip's `time` (`start`, in samples and beats) hears
+/// `playStart` (`play`).
+struct Window<'t> {
+    tempo: &'t Conductor,
+    start: f64,
+    start_beats: f64,
+    play: f64,
+    secs: bool,
+}
+
+impl Window<'_> {
+    fn at(&self, c: f64) -> f64 {
+        if self.secs { self.start + (c - self.play) * self.tempo.rate } else { self.tempo.samples(self.start_beats - self.play + c) }
+    }
+}
+
+/// One audio clip's placement: its window on its lane, its file offset and its file, or None
+/// (counted) when it is left out.
+fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Result<Option<AudioIn<'a>>> {
+    let k = r.clip;
+    if k.attribute("reference").is_some() {
+        cx.skip("linked clips", 1);
+        return Ok(None);
+    }
+    let Some(content) = k.children().find(|c| c.has_tag_name("Audio") || c.has_tag_name("Warps")) else { return Ok(None) };
+    let warps = content.has_tag_name("Warps").then_some(content);
+    let audio = if warps.is_some() { child(content, "Audio") } else { Some(content) };
+    let Some(file) = audio.and_then(|a| child(a, "File")) else {
+        cx.skip("audio clips", 1);
+        return Ok(None);
+    };
+    let Some(path) = file.attribute("path") else {
+        cx.skip("audio clips", 1);
+        return Ok(None);
+    };
+    let file = FileRef { path, external: boolean(file.attribute("external")) == Some(true) };
+    let secs = match k.attribute("contentTimeUnit") {
+        Some("seconds") => true,
+        Some("beats") => false,
+        _ => r.seconds,
+    };
+    let Some(time) = beats(k, "time") else {
+        cx.skip("clips without a valid time or length", 1);
+        return Ok(None);
+    };
+    let (start, start_beats) = if r.seconds { (time * tempo.rate, tempo.beats(time * tempo.rate)) } else { (tempo.samples(time), time) };
+    let w = Window { tempo, start, start_beats, play: beats(k, "playStart").unwrap_or(0.0), secs };
+    let end = match beats(k, "duration") {
+        Some(d) if r.seconds => Some((time + d) * tempo.rate),
+        Some(d) => Some(tempo.samples(time + d)),
+        None => beats(k, "playStop").map(|stop| w.at(stop)),
+    };
+    let Some(end) = end.filter(|e| *e > start) else {
+        cx.skip("clips without a valid time or length", 1);
+        return Ok(None);
+    };
+    if let (Some(ls), Some(le)) = (beats(k, "loopStart"), beats(k, "loopEnd"))
+        && le > ls
+        && to_samples(end) > to_samples(w.at(le))
+    {
+        cx.skip("looped audio clips", 1);
+        return Ok(None);
+    }
+    let shift = match warps {
+        None => 0.0,
+        Some(wp) => match warp_shift(&w, wp) {
+            Some(shift) => shift,
+            None => {
+                cx.skip("warped audio clips", 1);
+                return Ok(None);
+            }
+        },
+    };
+    if num(k, "fadeInTime").is_some_and(|f| f > 0.0) || num(k, "fadeOutTime").is_some_and(|f| f > 0.0) {
+        cx.skip("fades on audio clips (the clips play without them)", 1);
+    }
+    let (mut start_s, end_s) = (to_samples(start), to_samples(end));
+    let mut offset = to_samples(start - w.at(0.0) + shift);
+    let mut len = end_s - start_s;
+    // What plays before the arrangement's start is cut, as a note clip's is; what would play
+    // before the file's start is silence, so the clip starts where the file does.
+    if start_s < 0 {
+        (offset, len, start_s) = (offset.saturating_sub(start_s), len.saturating_add(start_s), 0);
+        if len <= 0 {
+            cx.skip("clips before the start of the arrangement", 1);
+            return Ok(None);
+        }
+    }
+    if offset < 0 {
+        (start_s, len, offset) = (start_s.saturating_sub(offset), len.saturating_add(offset), 0);
+        if len <= 0 {
+            cx.skip("audio clips that end before their file starts", 1);
+            return Ok(None);
+        }
+    }
+    let mut name = k.attribute("name").unwrap_or("").to_string();
+    transit_model::truncate_chars(&mut name, transit_model::MAX_NAME_CHARS);
+    if end_s > s.sample_rate.samples(86_400.0) {
+        return Err(crate::cmd::bad(CMD, format!("DAWproject: clip {name:?} ends after 24 hours")));
+    }
+    Ok(Some(AudioIn { start: start_s, len, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
+}
+
+/// The file offset (samples) a `Warps` adds when every point maps its time to the file position
+/// the clip plays there unwarped, plus one shift they all agree on to within a sample: the warp
+/// moves the file and does not stretch it. None for any other warp, two points or fewer than two,
+/// or units that are not the clip's content unit over a file timed in seconds.
+fn warp_shift(w: &Window, wp: Node) -> Option<f64> {
+    if unit_seconds(wp, w.secs) != w.secs || wp.attribute("contentTimeUnit").is_some_and(|u| u != "seconds") {
+        return None;
+    }
+    let zero = w.at(0.0);
+    let mut shift = None;
+    let mut points = 0;
+    for p in kids(wp, "Warp") {
+        let (time, content) = (beats(p, "time")?, beats(p, "contentTime")?);
+        let off = content * w.tempo.rate - (w.at(time) - zero);
+        let first = *shift.get_or_insert(off);
+        if (off - first).abs() > 1.0 {
+            return None;
+        }
+        points += 1;
+    }
+    shift.filter(|_| points >= 2)
+}
+
+/// Whether `path` names an entry inside the archive in the form the format uses (`audio/x.wav`):
+/// relative, forward slashes, no empty, `.` or `..` part, no drive or scheme.
+fn inside(path: &str) -> bool {
+    !path.is_empty()
+        && !path.contains(['\\', ':', '\0'])
+        && !path.starts_with('/')
+        && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// The audio files read so far, each once, under the caps.
+struct Files<'a> {
+    caps: Caps,
+    read: usize,
+    bytes: u64,
+    /// Per path (and whether it is marked external), its source, or None when it was left out
+    /// (counted once).
+    got: BTreeMap<(&'a str, bool), Option<SourceId>>,
+}
+
+impl<'a> Files<'a> {
+    /// The source for `file`, read and decoded the first time it is named; None (counted once per
+    /// file) when it cannot be.
+    fn source<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        cx: &mut Cx,
+        s: &mut Session,
+        z: &mut zip::ZipArchive<R>,
+        file: FileRef<'a>,
+        track: &str,
+    ) -> Option<SourceId> {
+        if let Some(got) = self.got.get(&(file.path, file.external)) {
+            return *got;
+        }
+        let got = self.load(s, z, file, track);
+        if let Err(why) = got {
+            cx.skip(why, 1);
+        }
+        self.got.insert((file.path, file.external), got.ok());
+        got.ok()
+    }
+
+    fn load<R: std::io::Read + std::io::Seek>(
+        &mut self,
+        s: &mut Session,
+        z: &mut zip::ZipArchive<R>,
+        file: FileRef<'a>,
+        track: &str,
+    ) -> std::result::Result<SourceId, &'static str> {
+        use std::io::Read as _;
+        if file.external || !inside(file.path) {
+            return Err(OUTSIDE);
+        }
+        if self.read >= self.caps.files {
+            return Err(PAST_COUNT);
+        }
+        if self.bytes >= self.caps.total_bytes {
+            return Err(PAST_TOTAL);
+        }
+        self.read += 1;
+        let mut f = match z.by_name(file.path) {
+            Ok(f) => f,
+            Err(zip::result::ZipError::FileNotFound) => return Err(MISSING),
+            Err(_) => return Err(DAMAGED),
+        };
+        // An honest size over the cap is refused unread; a dishonest one is caught by the read.
+        if f.size() > self.caps.file_bytes {
+            return Err(TOO_LARGE);
+        }
+        let room = (self.caps.total_bytes - self.bytes).min(self.caps.file_bytes);
+        let mut bytes = Vec::new();
+        let read = f.by_ref().take(room.saturating_add(1)).read_to_end(&mut bytes);
+        self.bytes = self.bytes.saturating_add(bytes.len() as u64);
+        if bytes.len() as u64 > room {
+            return Err(if room == self.caps.file_bytes { TOO_LARGE } else { PAST_TOTAL });
+        }
+        // The zip reader checks the entry's checksum at its end: a damaged or cut entry fails here.
+        if read.is_err() {
+            return Err(DAMAGED);
+        }
+        // Named after its track, never after the entry: the entry name is only looked up.
+        let ext = Path::new(file.path)
+            .extension()
+            .and_then(|x| x.to_str())
+            .filter(|x| x.len() <= 8 && x.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(str::to_ascii_lowercase);
+        let label = format!("{}.{}", sanitize_name(track), ext.as_deref().unwrap_or("wav"));
+        let prepared = prepare_audio_bytes(&label, &bytes, None, ImportRate::Session(s.sample_rate.hz()), &mut |_| true).map_err(|_| UNDECODABLE)?;
+        drop(bytes);
+        Ok(add_prepared(s, prepared, &label))
+    }
+}

@@ -84,7 +84,7 @@ fn tracks_maps_markers_notes_expression_and_stem_clips_round_trip() {
         assert_eq!(elements.get(1).and_then(|n| n.attribute("time")), Some("0.000000000"), "the lane defines the conversion from the start: {tag}");
     }
     let (got, report) = read(&xml);
-    assert_eq!(report, vec!["Not imported from the DAWproject: 1 audio clips"]);
+    assert_eq!(report, vec!["Not imported from the DAWproject: 1 audio clips on tracks that also hold notes (the notes are kept)"]);
     assert_eq!(got.tempo.tempos(), s.tempo.tempos());
     assert_eq!(got.tempo.meters(), s.tempo.meters());
     assert_eq!(got.tracks.len(), 1);

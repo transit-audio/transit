@@ -204,8 +204,16 @@ fn hostile_and_unsupported_files_are_refused() {
     assert!(err(read_dawproject(archive("<Song/>"), "x")).contains("no <Project>"));
     let laughs = r#"<?xml version="1.0"?><!DOCTYPE p [<!ENTITY a "aaaa"><!ENTITY b "&a;&a;&a;&a;">]><Project>&b;</Project>"#;
     assert!(err(read_dawproject(archive(laughs), "x")).contains("project.xml"), "no DTDs");
-    let seconds = project(PIANO, "").replace(r#"<Lanes timeUnit="beats">"#, r#"<Lanes timeUnit="seconds">"#);
-    assert!(err(read_dawproject(archive(&seconds), "x")).contains("seconds"));
+    // An arrangement timed in seconds opens (its audio clips are read, slice 3); its note clips
+    // are counted, never read as beats.
+    let seconds = project(
+        PIANO,
+        r#"<Lanes track="t1"><Clips><Clip time="0" duration="1"><Notes><Note time="0" duration="1" key="60"/></Notes></Clip></Clips></Lanes>"#,
+    )
+    .replace(r#"<Lanes timeUnit="beats">"#, r#"<Lanes timeUnit="seconds">"#);
+    let (s, report) = read(&seconds);
+    assert!(s.tracks[0].clips().is_empty());
+    assert_eq!(report, vec!["Not imported from the DAWproject: 1 clips timed in seconds"]);
     // A one-tick loop over a very long clip hits the event cap instead of running away.
     let runaway = r#"<Lanes track="t1"><Clips><Clip time="0" duration="1000000" loopStart="0" loopEnd="0.001"><Notes>
       <Note time="0" duration="0.001" key="60" vel="1"/></Notes></Clip></Clips></Lanes>"#;

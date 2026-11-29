@@ -1,0 +1,495 @@
+//! DAWproject import, slice 3 (#261): audio clips and their files, on hand-written archives and
+//! through the real export, open and save commands.
+
+use super::*;
+use serde_json::json;
+use std::io::Write as _;
+use transit_audio_io::{AudioBuffer, BitDepth};
+use transit_time::Range;
+
+const RATE: u32 = 48_000;
+
+/// 32-bit float WAV bytes of `channels` at `rate`.
+fn wav(channels: &[Vec<f32>], rate: u32) -> Vec<u8> {
+    let opts = EncodeOptions { bit_depth: BitDepth::Float32, ..EncodeOptions::default() };
+    transit_audio_io::encode(&AudioBuffer { sample_rate: rate, channels: channels.to_vec() }, &opts).unwrap()
+}
+
+/// `n` distinct, non-zero samples scaled by `k`.
+fn tone(n: usize, k: f32) -> Vec<f32> {
+    (0..n).map(|i| k * ((i * 7919 % 2003) as f32 + 1.0) / 2004.0).collect()
+}
+
+fn stereo(n: usize) -> Vec<Vec<f32>> {
+    vec![tone(n, 1.0), tone(n, -0.5)]
+}
+
+/// A deflated `project.xml` and stored `files`, as the export writes them.
+fn zip_bytes(xml: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let deflated = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    w.start_file("project.xml", deflated).unwrap();
+    w.write_all(xml.as_bytes()).unwrap();
+    let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for (name, bytes) in files {
+        w.start_file(*name, stored).unwrap();
+        w.write_all(bytes).unwrap();
+    }
+    w.finish().unwrap().into_inner()
+}
+
+fn read_with(bytes: Vec<u8>, caps: audio::Caps) -> (Session, Vec<String>) {
+    read_dawproject_capped(std::io::Cursor::new(bytes), "song", caps).unwrap()
+}
+
+fn read(xml: &str, files: &[(&str, &[u8])]) -> (Session, Vec<String>) {
+    read_with(zip_bytes(xml, files), audio::CAPS)
+}
+
+/// A project at 90 BPM that turns 150 BPM at beat 2 (beats 0-2 are 64,000 samples, each later beat
+/// 19,200), with `structure` and `lanes`.
+fn project(structure: &str, lanes: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Project version="1.0">
+  <Transport><Tempo unit="bpm" value="90"/><TimeSignature numerator="4" denominator="4"/></Transport>
+  <Structure>{structure}</Structure>
+  <Arrangement><Lanes timeUnit="beats">{lanes}</Lanes>
+    <TempoAutomation timeUnit="beats" unit="bpm"><Target/><RealPoint time="0" value="90"/><RealPoint time="2" value="150"/></TempoAutomation>
+  </Arrangement>
+</Project>"#
+    )
+}
+
+fn track(id: &str, name: &str, channels: u32) -> String {
+    format!(r#"<Track contentType="audio" id="{id}" name="{name}"><Channel role="regular" audioChannels="{channels}" id="c-{id}"/></Track>"#)
+}
+
+fn clip(attrs: &str, path: &str) -> String {
+    format!(r#"<Clip {attrs}><Audio channels="2" sampleRate="48000" timeUnit="seconds"><File path="{path}"/></Audio></Clip>"#)
+}
+
+fn lane(track: &str, clips: &str) -> String {
+    format!(r#"<Lanes track="{track}"><Clips>{clips}</Clips></Lanes>"#)
+}
+
+fn line(what: &str) -> String {
+    format!("Not imported from the DAWproject: {what}")
+}
+
+/// `(start, length, file offset)` of every clip on the track named `name`.
+fn clips_of(s: &Session, name: &str) -> Vec<(Samples, Samples, Samples)> {
+    let t = s.tracks.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("no track {name}"));
+    t.clips().iter().map(|c| (c.start, c.length, c.source_offset())).collect()
+}
+
+fn track_id(s: &Session, name: &str) -> TrackId {
+    s.tracks.iter().find(|t| t.name == name).unwrap().id
+}
+
+/// Every clip on the track named `name` renders exactly `file` from its offset, channel for
+/// channel, through the playback code (`transit_mix::render_clips`).
+fn assert_plays(s: &Session, name: &str, file: &[Vec<f32>]) {
+    let t = s.tracks.iter().find(|t| t.name == name).unwrap();
+    assert!(!t.clips().is_empty(), "{name} has no clips");
+    for c in t.clips() {
+        assert!(c.is_audio() && c.gain_db == 0.0 && c.stretch == 1.0, "{c:?}");
+        let got = transit_mix::render_clips(s, t.id, c.range());
+        let off = usize::try_from(c.source_offset()).unwrap();
+        let len = usize::try_from(c.length).unwrap();
+        let want: Vec<Vec<f32>> =
+            (0..t.channels()).map(|ch| (0..len).map(|i| file[ch % file.len()].get(off + i).copied().unwrap_or(0.0)).collect()).collect();
+        assert!(want.iter().flatten().any(|x| *x != 0.0), "the expected audio is not silence");
+        assert!(got == want, "{name}: clip at {} does not play its file from {off}", c.start);
+    }
+}
+
+#[test]
+fn a_beats_lane_places_time_length_and_play_start_through_a_tempo_change() {
+    let file = stereo(96_000);
+    let bytes = wav(&file, RATE);
+    // Beat 6 is 64,000 + 4 x 19,200; the content starts a beat (19,200 samples at 150 BPM) before
+    // it. The second clip's content is in seconds: a quarter second in.
+    let lanes = lane(
+        "t1",
+        &[
+            clip(r#"time="6" duration="2" playStart="1" contentTimeUnit="beats" name="Take""#, "audio/vox.wav"),
+            clip(r#"time="3" duration="1" playStart="0.25" contentTimeUnit="seconds""#, "audio/vox.wav"),
+        ]
+        .concat(),
+    );
+    let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/vox.wav", &bytes)]);
+    assert!(report.is_empty(), "{report:?}");
+    let t = &s.tracks[0];
+    assert_eq!((t.kind, t.format), (TrackKind::Audio, ChannelFormat::Stereo));
+    assert_eq!(clips_of(&s, "Vox"), vec![(83_200, 19_200, 12_000), (140_800, 38_400, 19_200)]);
+    assert_eq!(t.clips().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Vox", "Take"], "an unnamed clip takes its track's name");
+    assert_plays(&s, "Vox", &file);
+    assert_eq!(s.sources.len(), 1, "one file, one source");
+    let src = &s.sources[0];
+    assert_eq!((src.path.as_str(), src.channels, src.frames, src.sample_rate, src.unsaved), ("Audio Files/Vox.wav", 2, 96_000, RATE, true));
+}
+
+#[test]
+fn a_seconds_lane_reads_seconds_and_beats_content() {
+    let file = stereo(192_000);
+    let bytes = wav(&file, RATE);
+    // 2.0 s is beat 3 2/3; a beat of content before it starts at beat 2 2/3, 0.4 s earlier.
+    let lanes = format!(
+        r#"<Lanes track="t1" timeUnit="seconds"><Clips>{}{}<Clip time="3" duration="1"><Notes><Note time="0" duration="1" key="60"/></Notes></Clip></Clips></Lanes>"#,
+        clip(r#"time="1.5" duration="0.5" playStart="0.1" contentTimeUnit="seconds""#, "audio/a.wav"),
+        clip(r#"time="2" duration="0.25" playStart="1" contentTimeUnit="beats""#, "audio/a.wav"),
+    );
+    let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &bytes)]);
+    assert_eq!(report, vec![line("1 clips timed in seconds")], "a note clip in seconds is still left out");
+    assert_eq!(clips_of(&s, "Vox"), vec![(72_000, 24_000, 4_800), (96_000, 12_000, 19_200)]);
+    assert_plays(&s, "Vox", &file);
+}
+
+#[test]
+fn the_arrangement_itself_may_be_timed_in_seconds() {
+    let file = stereo(48_000);
+    let xml = project(&track("t1", "Vox", 2), &lane("t1", &clip(r#"time="0.5" duration="0.5""#, "audio/a.wav")))
+        .replace(r#"<Lanes timeUnit="beats">"#, r#"<Lanes timeUnit="seconds">"#);
+    let (s, report) = read(&xml, &[("audio/a.wav", &wav(&file, RATE))]);
+    assert!(report.is_empty(), "{report:?}");
+    assert_eq!(clips_of(&s, "Vox"), vec![(24_000, 24_000, 0)], "the clip's content takes its lane's unit");
+    assert_plays(&s, "Vox", &file);
+}
+
+#[test]
+fn mono_and_stereo_files_keep_their_channels() {
+    let (mono, two) = (vec![tone(48_000, 0.75)], stereo(48_000));
+    let structure = [track("t1", "Bass", 1), track("t2", "Keys", 2)].concat();
+    let lanes =
+        [lane("t1", &clip(r#"time="0" duration="2""#, "audio/bass.wav")), lane("t2", &clip(r#"time="0" duration="2""#, "audio/keys.wav"))].concat();
+    let (s, report) = read(&project(&structure, &lanes), &[("audio/bass.wav", &wav(&mono, RATE)), ("audio/keys.wav", &wav(&two, RATE))]);
+    assert!(report.is_empty(), "{report:?}");
+    let formats: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.format)).collect();
+    assert_eq!(formats, vec![("Bass", TrackKind::Audio, ChannelFormat::Mono), ("Keys", TrackKind::Audio, ChannelFormat::Stereo)]);
+    let channels: Vec<_> = s.sources.iter().map(|x| (x.name.as_str(), x.channels)).collect();
+    assert_eq!(channels, vec![("Bass", 1), ("Keys", 2)]);
+    assert_plays(&s, "Bass", &mono);
+    assert_plays(&s, "Keys", &two);
+}
+
+#[test]
+fn a_file_at_another_rate_is_converted_as_the_ordinary_import_converts_it() {
+    let file = stereo(44_100);
+    let bytes = wav(&file, 44_100);
+    let (s, report) =
+        read(&project(&track("t1", "Vox", 2), &lane("t1", &clip(r#"time="0" duration="1""#, "audio/a.wav"))), &[("audio/a.wav", &bytes)]);
+    assert!(report.is_empty(), "{report:?}");
+    let ordinary = prepare_audio_bytes("a.wav", &bytes, None, ImportRate::Session(RATE), &mut |_| true).unwrap();
+    let src = &s.sources[0];
+    assert_eq!((src.sample_rate, src.frames), (RATE, ordinary.frames() as u64));
+    assert_eq!(s.pool.get(src.id).unwrap().buffer.channels, ordinary.audio.buffer.channels, "the same samples the ordinary import makes");
+    assert_ne!(ordinary.frames(), 44_100, "the file was converted");
+}
+
+#[test]
+fn two_clips_naming_one_file_share_one_copy() {
+    let file = stereo(48_000);
+    let structure = [track("t1", "Lead", 2), track("t2", "Double", 2)].concat();
+    let lanes = [lane("t1", &clip(r#"time="0" duration="1""#, "audio/x.wav")), lane("t2", &clip(r#"time="2" duration="1""#, "audio/x.wav"))].concat();
+    let (s, report) = read(&project(&structure, &lanes), &[("audio/x.wav", &wav(&file, RATE))]);
+    assert!(report.is_empty(), "{report:?}");
+    assert_eq!(s.sources.len(), 1);
+    let used: Vec<_> = s.tracks.iter().flat_map(|t| t.clips()).map(|c| c.source()).collect();
+    assert_eq!(used, vec![Some(s.sources[0].id); 2]);
+    assert_eq!(s.sources[0].name, "Lead", "named after the first track that plays it, never the entry");
+    assert_plays(&s, "Lead", &file);
+    assert_plays(&s, "Double", &file);
+}
+
+#[test]
+fn fades_are_counted_and_not_applied() {
+    let file = stereo(48_000);
+    let lanes = lane("t1", &clip(r#"time="0" duration="1" fadeTimeUnit="beats" fadeInTime="0.5" fadeOutTime="0.25""#, "audio/a.wav"));
+    let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+    assert_eq!(report, vec![line("1 fades on audio clips (the clips play without them)")]);
+    let c = &s.tracks[0].clips()[0];
+    assert_eq!((c.fade_in, c.fade_out), (transit_model::Fade::default(), transit_model::Fade::default()));
+    assert_plays(&s, "Vox", &file);
+}
+
+#[test]
+fn a_warp_that_only_moves_the_file_imports_and_a_stretch_is_counted() {
+    let file = stereo(96_000);
+    let warped = |points: &str| {
+        format!(
+            r#"<Clip time="2" duration="1" contentTimeUnit="beats" playStart="0"><Warps timeUnit="beats" contentTimeUnit="seconds"><Audio channels="2" sampleRate="48000" timeUnit="seconds"><File path="audio/a.wav"/></Audio>{points}</Warps></Clip>"#
+        )
+    };
+    // At 150 BPM a beat is 0.4 s: half a second in at both points is a move; 0.8 s at a beat is a stretch.
+    let lanes = [
+        lane("t1", &warped(r#"<Warp time="0" contentTime="0.5"/><Warp time="1" contentTime="0.9"/>"#)),
+        lane("t2", &warped(r#"<Warp time="0" contentTime="0"/><Warp time="1" contentTime="0.8"/>"#)),
+    ]
+    .concat();
+    let structure = [track("t1", "Moved", 2), track("t2", "Stretched", 2)].concat();
+    let (s, report) = read(&project(&structure, &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+    assert_eq!(report, vec![line("1 warped audio clips")]);
+    assert_eq!(clips_of(&s, "Moved"), vec![(64_000, 19_200, 24_000)]);
+    assert_plays(&s, "Moved", &file);
+    assert!(clips_of(&s, "Stretched").is_empty());
+}
+
+#[test]
+fn files_outside_the_archive_are_never_read() {
+    let file = stereo(48_000);
+    let bytes = wav(&file, RATE);
+    let paths = ["../a.wav", "audio/../a.wav", "/audio/a.wav", "C:/audio/a.wav", "audio\\a.wav"];
+    let mut clips: String = paths.iter().enumerate().map(|(i, p)| clip(&format!(r#"time="{i}" duration="1""#), p)).collect();
+    // Marked external: not read even though the archive has an entry by that name.
+    clips.push_str(r#"<Clip time="8" duration="1"><Audio channels="2" sampleRate="48000"><File path="audio/a.wav" external="true"/></Audio></Clip>"#);
+    // Every one of those names is in the archive, with audio in it.
+    let mut files: Vec<(&str, &[u8])> = paths.iter().map(|p| (*p, bytes.as_slice())).collect();
+    files.push(("audio/a.wav", &bytes));
+    let (s, report) = read(&project(&track("t1", "Vox", 2), &lane("t1", &clips)), &files);
+    assert_eq!(report, vec![line("6 audio files outside the project file")]);
+    assert!(s.sources.is_empty() && s.tracks[0].clips().is_empty());
+}
+
+/// `bytes` with the byte after the first run of `marker` flipped.
+fn flip_after(mut bytes: Vec<u8>, marker: &[u8]) -> Vec<u8> {
+    let at = bytes.windows(marker.len()).position(|w| w == marker).unwrap() + marker.len();
+    bytes[at] ^= 0x40;
+    bytes
+}
+
+#[test]
+fn missing_damaged_and_undecodable_files_skip_their_clips() {
+    let good = stereo(48_000);
+    let marked: Vec<f32> = vec![0.123_456; 4_000];
+    let marker: Vec<u8> = marked.iter().take(8).flat_map(|x| x.to_le_bytes()).collect();
+    let clips = [
+        clip(r#"time="0" duration="1""#, "audio/none.wav"),
+        clip(r#"time="2" duration="1""#, "audio/bad.wav"),
+        clip(r#"time="4" duration="1""#, "audio/text.wav"),
+        clip(r#"time="6" duration="1""#, "audio/good.wav"),
+    ]
+    .concat();
+    let xml = project(&track("t1", "Vox", 2), &lane("t1", &clips));
+    let archive = zip_bytes(
+        &xml,
+        &[("audio/bad.wav", &wav(&[marked.clone(), marked], RATE)), ("audio/text.wav", b"not audio at all"), ("audio/good.wav", &wav(&good, RATE))],
+    );
+    let (s, report) = read_with(flip_after(archive, &marker), audio::CAPS);
+    assert_eq!(
+        report,
+        vec![
+            line("1 audio files damaged or cut short in the project file"),
+            line("1 audio files missing from the project file"),
+            line("1 audio files transit cannot decode"),
+        ]
+    );
+    assert_eq!(clips_of(&s, "Vox"), vec![(140_800, 19_200, 0)], "the good file still comes in");
+    assert_plays(&s, "Vox", &good);
+}
+
+/// The archive's claimed uncompressed size of `name` set to `claim`, in its local header and
+/// its central directory record.
+fn claim_size(mut bytes: Vec<u8>, name: &str, claim: u32) -> Vec<u8> {
+    let mut patched = 0;
+    for (sig, size_at, name_at) in [(0x0403_4b50u32, 22, 30), (0x0201_4b50, 24, 46)] {
+        let mut i = 0;
+        while i + name_at + name.len() <= bytes.len() {
+            if bytes[i..i + 4] == sig.to_le_bytes() && bytes[i + name_at..i + name_at + name.len()] == *name.as_bytes() {
+                bytes[i + size_at..i + size_at + 4].copy_from_slice(&claim.to_le_bytes());
+                patched += 1;
+            }
+            i += 1;
+        }
+    }
+    assert_eq!(patched, 2, "both records of {name}");
+    bytes
+}
+
+#[test]
+fn a_size_claim_over_the_cap_is_refused_unread_and_a_false_one_stops_the_read() {
+    let file = stereo(4_000);
+    let bytes = wav(&file, RATE);
+    let len = bytes.len() as u64;
+    let xml = project(&track("t1", "Vox", 2), &lane("t1", &clip(r#"time="0" duration="1""#, "audio/a.wav")));
+    // Deflated, so the entry's size is only a claim.
+    let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    w.start_file("project.xml", zip::write::SimpleFileOptions::default()).unwrap();
+    w.write_all(xml.as_bytes()).unwrap();
+    w.start_file("audio/a.wav", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated)).unwrap();
+    w.write_all(&bytes).unwrap();
+    let honest = w.finish().unwrap().into_inner();
+    let caps = audio::Caps { files: 10, file_bytes: len - 1, total_bytes: 1 << 40 };
+    let (s, report) = read_with(honest.clone(), caps);
+    assert_eq!(report, vec![line("1 audio files over the size limit")]);
+    assert!(s.sources.is_empty());
+    let (s, report) = read_with(honest.clone(), audio::Caps { file_bytes: len, ..caps });
+    assert!(report.is_empty(), "{report:?}");
+    assert_plays(&s, "Vox", &file);
+    // A claim of 100 bytes passes the cap, but the entry expands past it (a bomb's shape): the
+    // read stops at the claim and the file is left out, never decoded.
+    let (s, report) = read_with(claim_size(honest, "audio/a.wav", 100), caps);
+    assert_eq!(report, vec![line("1 audio files damaged or cut short in the project file")]);
+    assert!(s.sources.is_empty() && s.tracks[0].clips().is_empty());
+}
+
+#[test]
+fn file_count_size_and_total_caps_skip_and_count() {
+    let small = wav(&stereo(1_000), RATE);
+    let big = wav(&stereo(2_000), RATE);
+    let len = small.len() as u64;
+    let structure = [track("t1", "A", 2), track("t2", "B", 2), track("t3", "C", 2), track("t4", "D", 2)].concat();
+    let lanes = [
+        lane("t1", &clip(r#"time="0" duration="1""#, "audio/a.wav")),
+        lane("t2", &clip(r#"time="0" duration="1""#, "audio/big.wav")),
+        lane("t3", &clip(r#"time="0" duration="1""#, "audio/c.wav")),
+        lane("t4", &clip(r#"time="0" duration="1""#, "audio/d.wav")),
+    ]
+    .concat();
+    let files: [(&str, &[u8]); 4] = [("audio/a.wav", &small), ("audio/big.wav", &big), ("audio/c.wav", &small), ("audio/d.wav", &small)];
+    let archive = zip_bytes(&project(&structure, &lanes), &files);
+    // Three files may be read, each no larger than the small one.
+    let (s, report) = read_with(archive.clone(), audio::Caps { files: 3, file_bytes: len, total_bytes: 1 << 40 });
+    assert_eq!(report, vec![line("1 audio files over the size limit"), line("1 audio files past the limit")]);
+    let with_clips: Vec<_> = s.tracks.iter().filter(|t| !t.clips().is_empty()).map(|t| t.name.as_str()).collect();
+    assert_eq!(with_clips, ["A", "C"]);
+    // Room for the first two files and one byte short of the third: the third and fourth are past the total.
+    let (s, report) = read_with(archive, audio::Caps { files: 10, file_bytes: big.len() as u64, total_bytes: len + big.len() as u64 + len - 1 });
+    assert_eq!(report, vec![line("2 audio files past the total size limit")], "the bytes read of the one that did not fit count too");
+    let with_clips: Vec<_> = s.tracks.iter().filter(|t| !t.clips().is_empty()).map(|t| t.name.as_str()).collect();
+    assert_eq!(with_clips, ["A", "B"]);
+}
+
+#[test]
+fn a_track_with_notes_keeps_them_and_its_audio_clips_are_counted() {
+    let file = stereo(48_000);
+    let structure = r#"<Track contentType="audio notes" id="t1" name="Keys"><Channel role="regular" audioChannels="2" id="c1"/></Track>
+      <Track contentType="notes" id="t2" name="Loop"><Channel role="regular" audioChannels="2" id="c2"/></Track>"#;
+    let lanes = [
+        lane(
+            "t1",
+            &[
+                clip(r#"time="0" duration="1""#, "audio/a.wav"),
+                r#"<Clip time="2" duration="1"><Notes><Note time="0" duration="1" key="60"/></Notes></Clip>"#.into(),
+            ]
+            .concat(),
+        ),
+        lane("t2", &clip(r#"time="0" duration="1""#, "audio/a.wav")),
+    ]
+    .concat();
+    let (s, report) = read(&project(structure, &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+    assert_eq!(report, vec![line("1 audio clips on tracks that also hold notes (the notes are kept)")]);
+    let kinds: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips().len(), t.clips().iter().all(Clip::is_audio))).collect();
+    assert_eq!(
+        kinds,
+        vec![("Keys", TrackKind::Instrument, 1, false), ("Loop", TrackKind::Audio, 1, true)],
+        "a notes track holding only audio clips is an audio track"
+    );
+    assert_plays(&s, "Loop", &file);
+}
+
+// ─── Through the real commands ───────────────────────────────────────────────────────────────
+
+/// A session with two stereo audio tracks of known audio (one clip later than the start and into
+/// its file) and an instrument track with a note.
+fn original() -> (Engine, Vec<Vec<f32>>, Vec<Vec<f32>>) {
+    let mut s = Session::new("Song", transit_time::SampleRate::HZ_48000);
+    let (drums, bass) = (stereo(60_000), vec![tone(50_000, 0.8), tone(50_000, 0.3)]);
+    for (name, audio, start, offset, volume) in [("Drums", &drums, 4_800, 0, -6.0), ("Bass", &bass, 0, 1_000, 0.0)] {
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+        s.track_mut(t).unwrap().mixer.volume_db = volume;
+        let src = add_source(&mut s, &format!("{name}.wav"), AudioBuffer { sample_rate: RATE, channels: audio.clone() }, None, FileFormat::Wav);
+        let id = s.new_clip_id();
+        let len = audio[0].len() as i64 - offset;
+        s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, name, src, offset, start, len));
+    }
+    let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+    let mut ins = transit_model::Insert::new(transit_model::DEFAULT_INSTRUMENT);
+    crate::cmd::fill_builtin_defaults(&mut ins);
+    s.track_mut(keys).unwrap().instrument = Some(ins);
+    let notes = transit_midi::Sequence {
+        notes: vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 }],
+        ctrls: vec![],
+    };
+    let id = s.new_clip_id();
+    s.track_mut(keys).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Keys", 0, 24_000, notes));
+    (Engine::new(s), drums, bass)
+}
+
+/// The stem a written archive holds at `entry`, decoded.
+fn stem(path: &Path, entry: &str) -> Vec<Vec<f32>> {
+    use std::io::Read as _;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    z.by_name(entry).unwrap().read_to_end(&mut bytes).unwrap();
+    transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels
+}
+
+#[test]
+fn an_exported_session_opens_with_its_audio_sample_for_sample() {
+    let dir = transit_test_support::TestDir::created("dawproject-audio-round-trip");
+    let path = dir.join("song.dawproject");
+    let (mut a, drums, bass) = original();
+    a.execute("file.export_dawproject", &json!({"path": path})).unwrap();
+    let mut b = Engine::default();
+    let v = b.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(
+        v["not_imported"],
+        json!([line("1 audio clips on tracks that also hold notes (the notes are kept)")]),
+        "no audio track's clip is skipped"
+    );
+    let s = b.session();
+    let kinds: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.kind)).collect();
+    assert_eq!(kinds, vec![("Drums", TrackKind::Audio), ("Bass", TrackKind::Audio), ("Keys", TrackKind::Instrument)]);
+    assert!((s.tracks[0].mixer.volume_db - -6.0).abs() < 1e-6, "the fader comes from the channel, not the stem");
+    assert!(matches!(&s.tracks[2].clips()[0].content, ClipContent::Midi { sequence } if sequence.notes.len() == 1));
+    let end = a.session().content_end();
+    for (i, (name, audio, start, offset)) in [("Drums", &drums, 4_800usize, 0usize), ("Bass", &bass, 0, 1_000)].into_iter().enumerate() {
+        let stem = stem(&path, &format!("audio/track-{i}.wav"));
+        assert_eq!(stem[0].len() as i64, end, "{name}: a full-length stem");
+        // The stem is the track's audio as the session played it, at unity.
+        let played = transit_mix::render_clips(a.session(), track_id(a.session(), name), Range::new(0, end));
+        assert!(played == stem, "{name}: the stem is the original track's render");
+        assert!(stem[0][start..start + 10] == audio[0][offset..offset + 10], "{name}: the stem holds the known audio");
+        // One clip at the session start that plays the stem, through the playback code.
+        assert_eq!(clips_of(s, name), vec![(0, end, 0)], "{name}");
+        let got = transit_mix::render_clips(s, track_id(s, name), Range::new(0, end));
+        assert!(got == stem, "{name}: the imported track renders the stem sample for sample");
+        assert_plays(s, name, &stem);
+    }
+    assert_eq!(s.sources.len(), 2, "the instrument track's stem is not copied in");
+    assert!(s.sources.iter().all(|x| x.unsaved && x.path.starts_with("Audio Files/")), "{:?}", s.sources);
+}
+
+#[test]
+fn an_imported_session_saves_and_reopens_with_the_same_clips_and_audio() {
+    let dir = transit_test_support::TestDir::created("dawproject-audio-save");
+    let path = dir.join("song.dawproject");
+    let file = stereo(48_000);
+    let structure = [track("t1", "Lead", 2), track("t2", "Double", 2)].concat();
+    let lanes = [
+        lane("t1", &clip(r#"time="6" duration="2" playStart="1" contentTimeUnit="beats""#, "audio/x.wav")),
+        lane("t2", &clip(r#"time="2" duration="1""#, "audio/x.wav")),
+    ]
+    .concat();
+    std::fs::write(&path, zip_bytes(&project(&structure, &lanes), &[("audio/x.wav", &wav(&file, RATE))])).unwrap();
+    let mut e = Engine::default();
+    e.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(e.path, None, "untitled");
+    let saved = dir.join("Song/Song.transit");
+    std::fs::create_dir_all(dir.join("Song")).unwrap();
+    let v = e.execute("session.save", &json!({"path": saved})).unwrap();
+    assert_eq!(v["audio_files_written"], 1, "the shared file is written once");
+    let written: Vec<_> =
+        std::fs::read_dir(dir.join("Song/Audio Files")).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(written, ["Lead.wav"]);
+    let mut back = Engine::default();
+    back.execute("session.open", &json!({"path": saved})).unwrap();
+    let (before, after) = (e.session(), back.session());
+    for name in ["Lead", "Double"] {
+        assert_eq!(clips_of(after, name), clips_of(before, name), "{name}");
+        assert_plays(after, name, &file);
+    }
+    assert_eq!(clips_of(after, "Lead"), vec![(140_800, 38_400, 19_200)]);
+    assert!(after.sources.iter().all(|x| !x.unsaved && x.path == "Audio Files/Lead.wav"), "{:?}", after.sources);
+}

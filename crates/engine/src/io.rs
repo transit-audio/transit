@@ -306,20 +306,10 @@ pub fn prepare_audio_bytes(
 /// matching width). `name` replaces the file name as the source, clip and new track name. Audio
 /// prepared at another rate than the session's is resampled here.
 pub fn place_prepared(e: &mut Engine, prepared: PreparedAudio, target: Option<TrackId>, at: Samples, name: Option<&str>) -> Result<Value> {
-    let PreparedAudio { name: file, path, audio, format, file_rate, time_reference } = prepared;
-    let label = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&file).to_string();
-    let channels = audio.buffer.num_channels();
+    let label = name.map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&prepared.name).to_string();
+    let channels = prepared.channels();
     let s = e.session_mut();
-    let session_rate = s.sample_rate.hz();
-    let src = if audio.buffer.sample_rate == session_rate {
-        add_source_audio(s, &label, audio, path.as_deref(), format)
-    } else {
-        let buf = Arc::try_unwrap(audio).map_or_else(|a| a.buffer.clone(), |mut a| std::mem::take(&mut a.buffer));
-        add_source(s, &label, buf, path.as_deref(), format)
-    };
-    if let (Some(stamp), Some(sx)) = (time_reference, s.sources.last_mut()) {
-        sx.time_reference = stamp_at_rate(stamp, file_rate, session_rate);
-    }
+    let src = add_prepared(s, prepared, &label);
     let frames = s.source(src).map_or(0, |x| i64::try_from(x.frames).unwrap_or(0));
     let stem = s.source(src).map(|x| x.name.clone()).unwrap_or_default();
     let track = match target {
@@ -329,6 +319,24 @@ pub fn place_prepared(e: &mut Engine, prepared: PreparedAudio, target: Option<Tr
     let cid = s.new_clip_id();
     crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, 0, at, frames));
     Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
+}
+
+/// Prepared audio as a new source of `s` named `label`: held in the session's pool and marked
+/// unsaved, so the next save writes it into the session's `Audio Files` (or copies it from its
+/// `path`). Audio prepared at another rate than the session's is resampled here.
+pub(crate) fn add_prepared(s: &mut Session, prepared: PreparedAudio, label: &str) -> SourceId {
+    let PreparedAudio { name: _, path, audio, format, file_rate, time_reference } = prepared;
+    let session_rate = s.sample_rate.hz();
+    let src = if audio.buffer.sample_rate == session_rate {
+        add_source_audio(s, label, audio, path.as_deref(), format)
+    } else {
+        let buf = Arc::try_unwrap(audio).map_or_else(|a| a.buffer.clone(), |mut a| std::mem::take(&mut a.buffer));
+        add_source(s, label, buf, path.as_deref(), format)
+    };
+    if let (Some(stamp), Some(sx)) = (time_reference, s.sources.last_mut()) {
+        sx.time_reference = stamp_at_rate(stamp, file_rate, session_rate);
+    }
+    src
 }
 
 /// Decode and place an audio file. With no target track, a new track of matching width is made.

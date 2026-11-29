@@ -1,12 +1,14 @@
-//! DAWproject import, slice 1 (issue #261): a `.dawproject` opens as a new, untitled session with
-//! its tracks (volume, pan, mute, solo), note clips, tempo and meter, markers and MIDI expression.
-//! Devices, audio, sends, group tracks and parameter automation are later slices; the open counts
-//! every kind it leaves out and says so, so nothing disappears silently.
+//! DAWproject import, slices 1 and 3 (issue #261): a `.dawproject` opens as a new, untitled session
+//! with its tracks (volume, pan, mute, solo), note clips, audio clips with the audio files the
+//! archive holds ([`audio`]), tempo and meter, markers and MIDI expression. Devices, sends, group
+//! tracks and parameter automation are later slices; the open counts every kind it leaves out and
+//! says so, so nothing disappears silently.
 //!
 //! The archive is hostile input, read the way `read_smf` reads a MIDI file: sizes, nesting and
 //! counts are capped, every pass over the content is linear or log-linear, and a bad value skips its
 //! element (counted) or refuses the file, never panics.
-//! Times are in beats (quarter notes, the DAWproject default); scopes timed in seconds are skipped.
+//! Times are in beats (quarter notes, the DAWproject default); audio clips are read in beats or
+//! seconds, and other scopes timed in seconds are skipped.
 //! Controller ramps become steps at their points (the points are dense in practice).
 
 use super::*;
@@ -65,21 +67,29 @@ pub fn open_dawproject(e: &mut Engine, path: &str) -> Result<Vec<String>> {
 
 /// The session in a DAWproject archive, and what was not imported.
 pub fn read_dawproject(archive: impl std::io::Read + std::io::Seek, name: &str) -> Result<(Session, Vec<String>)> {
+    read_dawproject_capped(archive, name, audio::CAPS)
+}
+
+/// [`read_dawproject`] with the audio caps given (tests use small ones).
+fn read_dawproject_capped(archive: impl std::io::Read + std::io::Seek, name: &str, caps: audio::Caps) -> Result<(Session, Vec<String>)> {
     use std::io::Read as _;
     let zerr = |err: zip::result::ZipError| EngineError::Io(format!("DAWproject: {err}"));
     let mut z = zip::ZipArchive::new(archive).map_err(zerr)?;
-    let mut f = z.by_name("project.xml").map_err(zerr)?;
-    if f.size() > MAX_XML_BYTES {
-        return Err(crate::cmd::bad(CMD, "DAWproject: project.xml is too large"));
-    }
     let mut xml = String::new();
-    // The declared size is hostile too: never read past the cap.
-    f.by_ref().take(MAX_XML_BYTES).read_to_string(&mut xml).map_err(|err| EngineError::Io(format!("DAWproject: project.xml: {err}")))?;
+    {
+        let mut f = z.by_name("project.xml").map_err(zerr)?;
+        if f.size() > MAX_XML_BYTES {
+            return Err(crate::cmd::bad(CMD, "DAWproject: project.xml is too large"));
+        }
+        // The declared size is hostile too: never read past the cap.
+        f.by_ref().take(MAX_XML_BYTES).read_to_string(&mut xml).map_err(|err| EngineError::Io(format!("DAWproject: project.xml: {err}")))?;
+    }
     check_shape(&xml)?;
     let doc = Document::parse_with_options(&xml, ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES })
         .map_err(|err| crate::cmd::bad(CMD, format!("DAWproject: project.xml: {err}")))?;
     let mut cx = Cx::default();
-    let s = project(&mut cx, doc.root_element(), name)?;
+    let (mut s, refs) = project(&mut cx, doc.root_element(), name)?;
+    audio::import(&mut cx, &mut s, refs, &mut z, caps)?;
     let report = cx.report();
     Ok((s, report))
 }
@@ -216,16 +226,20 @@ fn midi7(v: f64) -> i32 {
     (v.clamp(0.0, 1.0) * 127.0).round() as i32
 }
 
-fn project(cx: &mut Cx, root: Node, name: &str) -> Result<Session> {
+/// The session in `root` and the audio clips its arrangement holds, which [`audio::import`] reads
+/// from the archive once the tracks are made.
+fn project<'a, 'i>(cx: &mut Cx, root: Node<'a, 'i>, name: &str) -> Result<(Session, audio::Refs<'a, 'i>)> {
     if !root.has_tag_name("Project") {
         return Err(crate::cmd::bad(CMD, "DAWproject: project.xml has no <Project>"));
     }
     let mut s = Session::new(name, transit_time::SampleRate::default());
     tempo_map(cx, &mut s, root);
     let mut ids = BTreeMap::new();
+    let arrangement = child(root, "Arrangement");
+    let held = audio::held(arrangement.and_then(|a| child(a, "Lanes")));
     if let Some(st) = child(root, "Structure") {
         for t in kids(st, "Track") {
-            track(cx, &mut s, t, &mut ids);
+            track(cx, &mut s, t, &mut ids, &held);
         }
         for c in kids(st, "Channel") {
             cx.skip("channels outside tracks", 1);
@@ -235,13 +249,11 @@ fn project(cx: &mut Cx, root: Node, name: &str) -> Result<Session> {
     if let Some(sc) = child(root, "Scenes") {
         cx.skip("clip launcher clips", sc.descendants().filter(|d| d.has_tag_name("Clip")).count());
     }
-    let arrangement = child(root, "Arrangement");
     let mut clips: BTreeMap<TrackId, (Vec<ClipIn>, Vec<CtrlEvent>)> = BTreeMap::new();
+    let mut refs =
+        audio::Refs { notes: ids.iter().filter(|(x, _)| held.get(**x).is_some_and(|h| h.notes)).map(|(_, t)| *t).collect(), clips: Vec::new() };
     if let Some(l) = arrangement.and_then(|a| child(a, "Lanes")) {
-        if seconds(l) {
-            return Err(crate::cmd::bad(CMD, "DAWproject: the arrangement is timed in seconds; transit reads beats only"));
-        }
-        lanes(cx, l, None, &ids, &mut clips)?;
+        lanes(cx, l, None, false, &ids, &mut clips, &mut refs)?;
     }
     for (tid, (mut cs, ctrls)) in clips {
         cs.sort_by_key(|c| c.start);
@@ -280,7 +292,7 @@ fn project(cx: &mut Cx, root: Node, name: &str) -> Result<Session> {
             }
         }
     }
-    Ok(s)
+    Ok((s, refs))
 }
 
 /// The transport's tempo and meter, then the arrangement's tempo and time-signature automation.
@@ -343,8 +355,10 @@ fn meter_at(cx: &mut Cx, s: &mut Session, tick: i64, m: Node) {
 }
 
 /// One `Track` of the structure (and the tracks nested in it): note tracks become instrument
-/// tracks, audio tracks empty audio tracks, a master channel off its defaults a Master track.
-fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&'a str, TrackId>) {
+/// tracks, audio tracks audio tracks, a master channel off its defaults a Master track. A regular
+/// track whose arrangement clips are all audio clips (`held`) is an audio track whatever its
+/// content type says, so its audio has somewhere to play.
+fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&'a str, TrackId>, held: &BTreeMap<&str, audio::Held>) {
     let ch = child(t, "Channel");
     if let Some(c) = ch {
         channel_extras(cx, c);
@@ -354,6 +368,7 @@ fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&
     // Bitwig writes a group as contentType="tracks" with role="master": nesting makes it a group.
     let group = has("tracks") || kids(t, "Track").next().is_some();
     let role = ch.and_then(|c| c.attribute("role")).unwrap_or("regular");
+    let audio_only = t.attribute("id").and_then(|x| held.get(x)).is_some_and(|h| h.audio && !h.notes);
     let kind = match role {
         _ if group => {
             cx.skip("group, effect, VCA and other tracks", 1);
@@ -361,6 +376,7 @@ fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&
         }
         "master" if ch.is_some_and(|c| !default_channel(c)) => Some(TrackKind::Master),
         "master" => None,
+        "regular" if audio_only => Some(TrackKind::Audio),
         "regular" if has("notes") => Some(TrackKind::Instrument),
         "regular" if has("audio") => Some(TrackKind::Audio),
         _ => {
@@ -399,7 +415,7 @@ fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&
         }
     }
     for sub in kids(t, "Track") {
-        track(cx, s, sub, ids);
+        track(cx, s, sub, ids, held);
     }
 }
 
@@ -450,18 +466,28 @@ fn mixer(cx: &mut Cx, m: &mut transit_model::Mixer, c: Node) {
     m.solo = boolean(c.attribute("solo")) == Some(true);
 }
 
-/// A `Lanes` timeline of the arrangement, scoped to `track` (a `track` attribute rescopes it).
-fn lanes(
+/// Whether timeline `n` is timed in seconds: its own `timeUnit`, else its parent's (`outer`).
+fn unit_seconds(n: Node, outer: bool) -> bool {
+    match n.attribute("timeUnit") {
+        Some("seconds") => true,
+        Some("beats") => false,
+        _ => outer,
+    }
+}
+
+/// A `Lanes` timeline of the arrangement, scoped to `track` (a `track` attribute rescopes it), in
+/// seconds when it or a lane around it says so (`secs`). Audio clips go to `refs`, read in either
+/// unit; everything else timed in seconds is counted.
+fn lanes<'a, 'i>(
     cx: &mut Cx,
-    l: Node,
+    l: Node<'a, 'i>,
     track: Option<Option<TrackId>>,
+    secs: bool,
     ids: &BTreeMap<&str, TrackId>,
     out: &mut BTreeMap<TrackId, (Vec<ClipIn>, Vec<CtrlEvent>)>,
+    refs: &mut audio::Refs<'a, 'i>,
 ) -> Result<()> {
-    if seconds(l) {
-        cx.skip("lanes timed in seconds", 1);
-        return Ok(());
-    }
+    let secs = unit_seconds(l, secs);
     // None: not inside any track yet; Some(None): inside a track that was not imported.
     let here = match l.attribute("track") {
         Some(x) => Some(ids.get(x).copied()),
@@ -469,22 +495,33 @@ fn lanes(
     };
     for c in l.children().filter(Node::is_element) {
         match c.tag_name().name() {
-            "Lanes" => lanes(cx, c, here, ids, out)?,
-            "Clips" if seconds(c) => cx.skip("clips timed in seconds", kids(c, "Clip").count()),
+            "Lanes" => lanes(cx, c, here, secs, ids, out, refs)?,
             "Clips" => {
+                let secs = unit_seconds(c, secs);
                 for k in kids(c, "Clip") {
-                    let Some(clip) = clip(cx, k)? else { continue };
+                    let audio = audio::is_audio(k);
+                    if !audio && secs {
+                        cx.skip("clips timed in seconds", 1);
+                        continue;
+                    }
+                    let clip = if audio { None } else { clip(cx, k)? };
+                    if !audio && clip.is_none() {
+                        continue;
+                    }
                     match here.flatten() {
                         Some(_) if cx.clips >= MAX_CLIPS => cx.skip("clips past the limit", 1),
                         Some(t) => {
                             cx.clips += 1;
-                            out.entry(t).or_default().0.push(clip);
+                            match clip {
+                                Some(clip) => out.entry(t).or_default().0.push(clip),
+                                None => refs.clips.push(audio::Ref { track: t, clip: k, seconds: secs }),
+                            }
                         }
                         None => cx.skip("clips on tracks not imported", 1),
                     }
                 }
             }
-            "Points" if seconds(c) => cx.skip("timelines timed in seconds", 1),
+            "Points" if unit_seconds(c, secs) => cx.skip("timelines timed in seconds", 1),
             "Points" => match (midi_points(cx, c, 0, None, 0)?, here.flatten()) {
                 (Some(evs), Some(t)) => out.entry(t).or_default().1.extend(evs),
                 (Some(_), None) => cx.skip("controller lanes on tracks not imported", 1),
@@ -893,23 +930,7 @@ fn from_zero(cx: &mut Cx, s: &Session, mut c: ClipIn) -> Result<Option<ClipIn>> 
 /// it on one side, and one under a later clip is dropped. Each event is copied at most once, so a
 /// long dense clip under thousands of short ones costs its events, not their product (#377).
 fn visible(cs: Vec<ClipIn>) -> Vec<ClipIn> {
-    // The visible parts, `(clip, from, to)` in ticks: in order and disjoint, so their starts and
-    // their ends both ascend.
-    let mut parts: Vec<(usize, i64, i64)> = Vec::with_capacity(cs.len());
-    for (i, c) in cs.iter().enumerate() {
-        let (from, to) = (c.start, c.start.saturating_add(c.len));
-        // The parts it overlaps: those ending after its start and starting before its end.
-        let (lo, hi) = (parts.partition_point(|p| p.2 <= from), parts.partition_point(|p| p.1 < to));
-        let mut put = Vec::with_capacity(3);
-        if let Some(&(j, a, _)) = parts.get(lo).filter(|p| lo < hi && p.1 < from) {
-            put.push((j, a, from));
-        }
-        put.push((i, from, to));
-        if let Some(&(j, _, b)) = hi.checked_sub(1).and_then(|k| parts.get(k)).filter(|p| lo < hi && p.2 > to) {
-            put.push((j, to, b));
-        }
-        parts.splice(lo..hi, put);
-    }
+    let parts = visible_parts(cs.iter().map(|c| (c.start, c.len)));
     let mut spans: Vec<Vec<(i64, i64)>> = vec![Vec::new(); cs.len()];
     for &(i, a, b) in &parts {
         if let Some(v) = spans.get_mut(i) {
@@ -940,6 +961,28 @@ fn visible(cs: Vec<ClipIn>) -> Vec<ClipIn> {
     out
 }
 
+/// The visible parts, `(clip, from, to)`, of clips given as `(start, len)` in start order (any
+/// unit): in order and disjoint, so their starts and their ends both ascend. One sweep, a binary
+/// search per clip ([`visible`]).
+fn visible_parts(cs: impl Iterator<Item = (i64, i64)>) -> Vec<(usize, i64, i64)> {
+    let mut parts: Vec<(usize, i64, i64)> = Vec::new();
+    for (i, (start, len)) in cs.enumerate() {
+        let (from, to) = (start, start.saturating_add(len));
+        // The parts it overlaps: those ending after its start and starting before its end.
+        let (lo, hi) = (parts.partition_point(|p| p.2 <= from), parts.partition_point(|p| p.1 < to));
+        let mut put = Vec::with_capacity(3);
+        if let Some(&(j, a, _)) = parts.get(lo).filter(|p| lo < hi && p.1 < from) {
+            put.push((j, a, from));
+        }
+        put.push((i, from, to));
+        if let Some(&(j, _, b)) = hi.checked_sub(1).and_then(|k| parts.get(k)).filter(|p| lo < hi && p.2 > to) {
+            put.push((j, to, b));
+        }
+        parts.splice(lo..hi, put);
+    }
+    parts
+}
+
 /// A clip onto its track, in samples through the tempo map (the caller sorts the playlist once).
 fn place(s: &mut Session, track: TrackId, c: ClipIn) {
     let start = s.tempo.tick_to_samples(c.start, s.sample_rate);
@@ -953,6 +996,13 @@ fn place(s: &mut Session, track: TrackId, c: ClipIn) {
     }
 }
 
+#[path = "dawproject_audio.rs"]
+mod audio;
+
 #[cfg(test)]
 #[path = "dawproject_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "dawproject_audio_tests.rs"]
+mod audio_tests;
