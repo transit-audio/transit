@@ -258,3 +258,32 @@ fn chains_that_report_no_latency_plan_and_render_exactly_as_before() {
     ];
     assert_eq!(got, before, "built-in MIDI effects, no MIDI effects, a hosted stage: (playback, offline)");
 }
+
+/// ADR 0064 HM6: bypassing and un-bypassing a hosted stage that reports no latency change no
+/// figure, so each plan stays Session-only (no new tables), as before the slice. Checked with this
+/// same test at the slice's base (23578ae8).
+#[test]
+fn a_hosted_stage_reporting_none_bypassed_and_un_bypassed_keeps_session_only_plans() {
+    let s = session(&[("clap:test.notes", &[])]);
+    let target = RenderTarget { device: DeviceGeneration(4), sample_rate: SR, max_block: BLOCK as u32, out_channels: 0, in_channels: 0 };
+    let mut mix = MixEngine::realtime(target);
+    let mut comp = PlanCompiler::new(target, PlanLimits::default());
+    let mut make = factory(Arc::default());
+    let mut io = vec![vec![0.0; BLOCK]; 2];
+    let mut pos = 0i64;
+    let mut tables = Vec::new();
+    let mut bypassed = s.clone();
+    bypassed.tracks[0].midi_effects[0].bypass = true;
+    for next in [&s, &bypassed, &s, &bypassed, &s] {
+        let mut env = comp.compile(Arc::new(next.clone()), comp.active(), comp.active().checked_next().unwrap(), &mut make).unwrap();
+        tables.push(env.plan.tables.is_some());
+        assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted);
+        comp.reclaim(env);
+        for _ in 0..8 {
+            mix.render_active(pos, BLOCK, &mut io);
+            pos += BLOCK as i64;
+        }
+        assert_eq!(mix.status().raw_latency_revision, 0);
+    }
+    assert_eq!(tables, [true, false, false, false, false], "the first plan builds tables; each bypass and un-bypass is Session-only");
+}

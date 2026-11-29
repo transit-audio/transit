@@ -737,7 +737,7 @@ impl MixEngine {
             }
         }
         main_meter.measure(main, frames, 0.0, host_frame);
-        crate::low_latency::observe_raw(p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()), status);
+        crate::low_latency::observe_raw(p1.iter_mut().chain(auxes.iter_mut()).chain(others.iter_mut()), &session.tracks, status);
         for (_, bus) in &mut busses.0 {
             for (dst, src) in bus.host_buf.iter_mut().zip(&bus.buf) {
                 for (d, v) in dst.iter_mut().skip(offset).zip(src).take(frames) {

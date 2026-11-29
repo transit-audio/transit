@@ -139,12 +139,6 @@ struct Desc {
     /// chains with a stage that asks for one (ADR 0057, decision 7; [`crate::midi_fx::latency`]).
     /// Part of the structure, so changed figures always bring new tables.
     midi: Vec<(TrackId, crate::midi_fx::latency::Figures)>,
-    /// The hosted MIDI effect stages each chain counts toward its figures, by track (unbypassed,
-    /// of the track's own chain, with an instance spec; ADR 0064 HM6): what the adopted plan
-    /// compares with the observed reports. Part of the structure, so a change of eligibility (a
-    /// bypass of a stage that reports 0) brings new tables and never leaves a strip comparing a
-    /// stage its plan no longer counts.
-    hosted: Vec<(TrackId, Box<[u64]>)>,
 }
 
 /// What the compiler knows of one plan's tables.
@@ -892,17 +886,6 @@ impl PlanCompiler {
             let figures = crate::midi_fx::latency::requested(s, t, rate, &|i, uid| self.movable_stage_latency(t, i, uid, mode));
             if !figures.is_empty() {
                 desc.midi.push((t.id, figures));
-            }
-            let counted: Box<[u64]> = t
-                .midi_effects
-                .iter()
-                .take(transit_model::MAX_MIDI_EFFECTS)
-                .enumerate()
-                .filter(|(i, w)| w.is_hosted() && !w.bypass && midi_fx_slot(*i).is_some_and(|k| specs.contains_key(&(t.id, k))))
-                .map(|(_, w)| w.uid.get())
-                .collect();
-            if !counted.is_empty() {
-                desc.hosted.push((t.id, counted));
             }
         }
         Description { desc, order, specs }

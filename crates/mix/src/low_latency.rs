@@ -3,7 +3,8 @@ use crate::*;
 use std::collections::{BTreeMap, BTreeSet};
 use transit_model::{EdgeKind, RouteNode};
 
-pub(crate) fn observe_raw<'a>(strips: impl Iterator<Item = &'a mut Strip>, status: &mut PlanStatus) {
+/// `tracks`: the adopted plan's session's tracks (the strips' `track` indices point into them).
+pub(crate) fn observe_raw<'a>(strips: impl Iterator<Item = &'a mut Strip>, tracks: &[Track], status: &mut PlanStatus) {
     use std::sync::atomic::Ordering;
     for st in strips {
         guarded(st, |st| {
@@ -16,17 +17,23 @@ pub(crate) fn observe_raw<'a>(strips: impl Iterator<Item = &'a mut Strip>, statu
                 }
             }
             // The first observation since an adoption: a hosted MIDI effect stage the adopted plan
-            // counts (`midi_counted`, the plan's own eligibility, never the chain's cached state)
-            // whose observed figure differs from what the plan provisions for it asks for a plan
-            // again. A change observed while another plan was pending bumped that plan's revision,
-            // which the adoption cleared, and its cell's figure stays observed, so no later swap
-            // would ask (ADR 0064 HM6). A plan that provisions the observed figure asks nothing;
-            // a stage the plan does not count (bypassed, absent) is not compared.
-            if !std::mem::replace(&mut st.midi_checked, true) {
+            // counts whose observed figure differs from what the plan provisions for it asks for a
+            // plan again. A change observed while another plan was pending bumped that plan's
+            // revision, which the adoption cleared, and its cell's figure stays observed, so no
+            // later swap would ask (ADR 0064 HM6). A plan that provisions the observed figure asks
+            // nothing. Which stages the plan counts is a function of the adopted session and the
+            // cells the plan holds, exactly as the compiler decided it (`latency::requested`: a
+            // hosted stage of the track's own chain, not bypassed, whose cell is held, on a strip
+            // whose instrument cell is held), read here from the adopted session, never from the
+            // instrument's cached chain; a Session-only plan carries it in its session. A stage the
+            // plan does not count (bypassed, absent, no instrument) is not compared.
+            if !std::mem::replace(&mut st.midi_checked, true) && st.instrument.is_some() && !st.midi_fx.is_empty() {
+                let effects = tracks.get(usize::from(st.track)).map_or(&[][..], |t| &t.midi_effects[..]);
+                let counted =
+                    |uid: u64| effects.iter().take(transit_model::MAX_MIDI_EFFECTS).any(|w| w.uid.get() == uid && w.is_hosted() && !w.bypass);
                 let stale = st.midi_fx.iter().flatten().any(|c| {
                     c.midi_stage.as_ref().is_some_and(|m| {
-                        st.midi_counted.contains(&m.uid)
-                            && c.raw_latency.load(Ordering::Acquire) != crate::midi_fx::latency::of(&st.midi_provision, m.uid)
+                        counted(m.uid) && c.raw_latency.load(Ordering::Acquire) != crate::midi_fx::latency::of(&st.midi_provision, m.uid)
                     })
                 });
                 if stale {

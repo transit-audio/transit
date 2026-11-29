@@ -304,9 +304,6 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // configuration.
         midi_provision,
         midi_checked,
-        // The plan's eligibility for the post-adoption comparison (ADR 0064 HM6): in the strip's
-        // configuration, beside the provisioning.
-        midi_counted,
         chase,
         edited,
         muted,
@@ -400,10 +397,6 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
             for (uid, latency) in midi_provision {
                 w.u64(*uid);
                 w.usize(*latency);
-            }
-            w.usize(midi_counted.len());
-            for uid in midi_counted.iter() {
-                w.u64(*uid);
             }
         });
         w.child(|w| {

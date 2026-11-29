@@ -997,3 +997,40 @@ fn a_stage_bypassed_while_its_instrument_is_failed_asks_for_no_plan_after_any_ad
         assert_no_further_plan(&mut rig, &[&bypassed, &renamed, &bypassed, &renamed], &format!("{format:?} bypassed while failed"));
     }
 }
+
+#[test]
+fn a_stage_bypassed_at_zero_that_restarts_to_480_asks_for_nothing_until_un_bypassed() {
+    let _s = serial();
+    // VST3 only: a CLAP instance that has processed and is then bypassed can only restart through
+    // the adapter's wall-clock park deadline (no block parks a bypassed stage); the eligibility this
+    // test pins is the mix's, not the adapter's.
+    let format = Format::Vst3;
+    let (s, a, b) = pending_session(&generator(format));
+    let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), pending: Some(480), ..StageSetup::default() });
+    rig.publish(&s);
+    for _ in 0..8 {
+        assert_eq!(rig.block(), (0, false), "the stage reports 0");
+    }
+    assert_eq!(rig.revision(), 0);
+    // Bypassed while it reports 0 (no figure changes: a Session-only plan), then restarted to 480.
+    let mut bypassed = s.clone();
+    bypassed.track_mut(a).unwrap().midi_effects[0].bypass = true;
+    assert_no_further_plan(&mut rig, &[&bypassed], "bypassed at 0");
+    assert_eq!(service(), Serviced { restarted: 1, waiting: 0, without_audio: 0 }, "restarted while bypassed");
+    assert_eq!(rig.block(), (0, false));
+    // The bypassed cell's new report is observed once (its figure stays current for an
+    // un-bypass); the runtime's replan and every adoption after it ask for nothing.
+    assert_eq!(rig.revision(), 1, "the bypassed cell's report observed");
+    let mut renamed = bypassed.clone();
+    renamed.track_mut(b).unwrap().name = "renamed".into();
+    assert_no_further_plan(&mut rig, &[&bypassed, &renamed, &bypassed, &renamed], "bypassed at 480");
+    for _ in 0..8 {
+        assert_eq!(rig.block(), (0, false), "a bypassed stage reports nothing");
+    }
+    // Un-bypassed: 480 (a changed figure, so new tables), and nothing more asked.
+    rig.publish(&s);
+    for k in 0..16 {
+        assert_eq!(rig.block(), (480, false), "block {k} after the un-bypass");
+        assert_eq!(rig.revision(), 0, "block {k}: nothing more asked");
+    }
+}
