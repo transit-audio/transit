@@ -465,6 +465,10 @@ impl<K: Copy> Queue<K> {
 }
 
 // ---- The state record (feature `testing`; ADR 0029, amendment for #742) ----
+//
+// A build-local test record (the transplant harness and fingerprints of one build), not session
+// state: nothing saves or reads it across builds, it carries no schema version, and a record from
+// another layout is refused by the typed reader, never migrated.
 
 #[cfg(feature = "testing")]
 impl<K: Copy> Queue<K> {

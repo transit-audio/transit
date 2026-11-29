@@ -348,6 +348,9 @@ impl Ledger {
 }
 
 // ---- The state record (feature `testing`; ADR 0029, amendment for #742) ----
+//
+// A build-local test record, not session state (see `builtin.rs`): no schema version, never read
+// across builds.
 
 #[cfg(feature = "testing")]
 impl Ledger {
