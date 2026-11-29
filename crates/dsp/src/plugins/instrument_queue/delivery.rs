@@ -18,7 +18,7 @@
 //!
 //! Fixed-size and allocation-free after [`Delivery::new`]: real-time safe.
 
-use super::ledger::{ENTRIES, Ledger, Owner, Settle, Verdict};
+use super::ledger::{ENTRIES, Ledger, Owner, Release, Settle, Verdict};
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, Message, PluginEvent, is_pedal};
 
 /// Native-event slots for events that own nothing (today's 1,024-event queues, kept): an ordinary
@@ -29,6 +29,8 @@ pub const SAFETY_SLOTS: usize = 16 * 3;
 /// The native list: the whole ledger at two events per entry, the ordinary allowance and the
 /// safety slots (ADR 0059, Decision 1: 2,480 events).
 pub const NATIVE_EVENTS: usize = 2 * ENTRIES + ORDINARY + SAFETY_SLOTS;
+/// A set of ledger entries as bits (a safety controller's superseded releases).
+const STALE_WORDS: usize = ENTRIES.div_ceil(64);
 
 /// What a queued event is to the ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,15 +236,18 @@ impl Delivery {
     }
 
     /// A safety controller: its implied releases go into their entries at its offset, then the
-    /// controller itself from its reserved slot (or the ordinary allowance for a repeat).
+    /// releases it supersedes, then the controller itself from its reserved slot (or the ordinary
+    /// allowance for a repeat).
     fn safety(&mut self, offset: u32, ev: &PluginEvent) {
         let Message::Control { cc, .. } = ev.message else { return };
         let ch = ev.channel & 0x0F;
+        let stale = self.superseded(ch, cc, offset);
         let (items, seq) = (&mut self.items, &mut self.seq);
         self.ledger.imply(ch, cc, |i, e| {
             let at = items.iter().find(|q| q.class == Class::Start(i)).map_or(offset, |s| s.offset.max(offset));
             Self::insert(items, seq, at, e.release_event(), e.native, Class::Release(i));
         });
+        self.supersede(&stale, offset);
         let slot = slot_of(ch, cc);
         match slot.and_then(|s| self.slots.get_mut(s).map(|used| (s, used))) {
             Some((s, used)) if !*used => {
@@ -258,6 +263,61 @@ impl Delivery {
                 } else {
                     self.refusals.forwarding = self.refusals.forwarding.saturating_add(1);
                 }
+            }
+        }
+    }
+
+    /// The entries (a bit per index) whose note or press safety controller `cc` at `offset` on
+    /// `channel` ends although their own release is already queued, for a later frame: CC 120 and
+    /// 123 end the channel's notes and CC 121 its pedals, as [`Ledger::imply`] does for open
+    /// entries; an entry whose start is queued for a later frame than the controller is not ended
+    /// by it. Left where it is, such a release would act on whatever the key or pedal does by
+    /// then (a new press, or a later note of the key where MIDI bytes carry no id).
+    fn superseded(&self, channel: u8, cc: u8, offset: u32) -> [u64; STALE_WORDS] {
+        let notes = matches!(cc, CC_ALL_SOUND_OFF | CC_ALL_NOTES_OFF);
+        let (mut late_start, mut late_release) = ([0u64; STALE_WORDS], [0u64; STALE_WORDS]);
+        let mark = |bits: &mut [u64; STALE_WORDS], i: u16| {
+            if let Some(w) = bits.get_mut(usize::from(i) / 64) {
+                *w |= 1 << (i % 64);
+            }
+        };
+        for it in self.items.iter().filter(|it| it.offset > offset) {
+            match it.class {
+                Class::Start(i) => mark(&mut late_start, i),
+                Class::Release(i) => mark(&mut late_release, i),
+                Class::Slot(_) | Class::Ordinary => {}
+            }
+        }
+        let mut stale = [0u64; STALE_WORDS];
+        for (i, e) in self.ledger.iter() {
+            let scope = e.channel == channel && if notes { matches!(e.owner, Owner::Note { .. }) } else { matches!(e.owner, Owner::Pedal { .. }) };
+            let bit = |bits: &[u64; STALE_WORDS]| bits.get(usize::from(i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0);
+            if scope && e.release == Release::Queued && bit(&late_release) && !bit(&late_start) {
+                mark(&mut stale, i);
+            }
+        }
+        stale
+    }
+
+    /// Moves each superseded entry's queued release (the same event, with the entry's native id)
+    /// to the controller's `offset`, oldest entry first, ahead of the controller: it is delivered
+    /// once, there, and nothing is left at its old frame.
+    fn supersede(&mut self, stale: &[u64; STALE_WORDS], offset: u32) {
+        let mut left = *stale;
+        loop {
+            let next = self
+                .ledger
+                .iter()
+                .filter(|(i, _)| left.get(usize::from(*i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0))
+                .min_by_key(|(_, e)| e.seq)
+                .map(|(i, _)| i);
+            let Some(i) = next else { break };
+            if let Some(w) = left.get_mut(usize::from(i) / 64) {
+                *w &= !(1 << (i % 64));
+            }
+            if let Some(k) = self.items.iter().position(|q| q.class == Class::Release(i)) {
+                let it = self.items.remove(k);
+                Self::insert(&mut self.items, &mut self.seq, offset, it.event, it.native, it.class);
             }
         }
     }

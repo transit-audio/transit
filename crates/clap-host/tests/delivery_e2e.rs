@@ -249,6 +249,173 @@ fn capacity_cases_deliver_every_release_reset_and_start_in_order_at_every_size()
     }
 }
 
+/// The MIDI-only variant (notes as MIDI bytes, no note ids), with the record channel on.
+fn midi_plugin(block: usize) -> Box<dyn Plugin> {
+    common::events_fixture_dir();
+    let mut p = transit_clap_host::create("clap:org.soundcraft.test.events-midi").unwrap();
+    p.prepare(48_000.0, block, 2);
+    assert!(p.load_state(b"CMD:log-start"), "the record channel");
+    let _ = p.save_state();
+    p
+}
+
+/// Plays one 256-frame block per entry of `blocks`, its events admitted in the order listed (at
+/// their offsets in that block): the records of every block.
+fn blocks(p: &mut Box<dyn Plugin>, blocks: &[&[(u32, PluginEvent)]]) -> Vec<Rec> {
+    let mut recs = Vec::new();
+    let mut io = vec![vec![0.0f32; 256]; 2];
+    for (k, events) in blocks.iter().enumerate() {
+        for (offset, e) in *events {
+            assert!(p.event(*offset, e), "admitted: {e:?}");
+        }
+        p.process(&mut io, 256);
+        recs.extend(log(p, 256 * k as u64));
+    }
+    assert_eq!(transit_clap_host::UNTRANSLATED.load(std::sync::atomic::Ordering::Relaxed), 0);
+    recs
+}
+
+/// Records a mismatch instead of stopping, so one run shows every case's native record.
+fn expect<T: PartialEq + std::fmt::Debug>(fails: &mut Vec<String>, got: T, want: T, what: &str) {
+    if got != want {
+        fails.push(format!("{what}\n   got: {got:?}\n  want: {want:?}"));
+    }
+}
+
+/// A note-on and a note-off of key 60 on channel 0 as MIDI bytes.
+const ON_60: i64 = 0x90_3C_64;
+const OFF_60: i64 = 0x80_3C_00;
+
+/// Voices of key 60 on channel 0 a MIDI-only plug-in holds after `recs` up to frame `f`: `stacking`
+/// releases one voice per note-off; otherwise a note-off ends every voice of its key.
+fn midi_voices(recs: &[Rec], f: u64, stacking: bool) -> u32 {
+    let mut n = 0u32;
+    for r in recs.iter().filter(|r| r.0 <= f && r.1 == 5) {
+        match r.2 {
+            ON_60 => n += 1,
+            OFF_60 => n = if stacking { n.saturating_sub(1) } else { 0 },
+            a if a == midi(0, 120, 0) || a == midi(0, 123, 0) => n = 0,
+            _ => {}
+        }
+    }
+    n
+}
+
+/// ADR 0059, Decisions 1 and 3b: a safety controller ends a press whose own release is already
+/// queued for a later frame. CC 121 at frame 0 of the next block resets the pedals, so the queued
+/// pedal-up at 192 is superseded: it reaches the plug-in at the controller's frame, ahead of it,
+/// and never at 192, where it would lift the new press made at 24. The new press keeps a note
+/// sustained until its own release. Both variants: controllers are MIDI at either port.
+#[test]
+fn reset_all_controllers_supersedes_a_queued_pedal_up_so_a_later_press_holds() {
+    let mut fails = Vec::new();
+    for bytes in [false, true] {
+        let mut p = if bytes { midi_plugin(256) } else { plugin(256) };
+        let recs = blocks(
+            &mut p,
+            &[
+                &[(0, cc(0, 64, 127))],
+                // Arrival order: the press's up at 192, CC 121 at 0, a new press at 24, a note.
+                &[(192, cc(0, 64, 0)), (0, cc(0, 121, 0)), (24, cc(0, 64, 127)), (30, on(0, 60)), (40, off(0, 60))],
+                &[(44, cc(0, 64, 0))],
+            ],
+        );
+        let pedals: Vec<(u64, i64)> = recs.iter().filter(|r| r.1 == 5 && (r.2 >> 8) & 0x7F != 0x3C).map(|r| (r.0, r.2)).collect();
+        expect(
+            &mut fails,
+            pedals,
+            vec![(0, midi(0, 64, 127)), (256, midi(0, 64, 0)), (256, midi(0, 121, 0)), (280, midi(0, 64, 127)), (556, midi(0, 64, 0))],
+            &format!("MIDI notes: {bytes}: the superseded up at the controller's frame, nothing at 448, each release once"),
+        );
+        if !bytes {
+            let id = recs.iter().find(|r| r.1 == 1).unwrap().3;
+            let upto = |f: u64| replay(&recs.iter().filter(|r| r.0 <= f).copied().collect::<Vec<_>>());
+            expect(&mut fails, upto(555).sustained.contains(&id), true, "the new press sustains the note to its own release");
+            assert_eq!(upto(556), Voices::default());
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// The same for notes with CC 123 and CC 120, with note ids and as MIDI bytes: note A's off is
+/// queued at 192 when the controller at 0 ends A; it reaches the plug-in at the controller's frame
+/// (with A's id where ids exist), ahead of it, and nothing is sent at 192. Note B on the same key
+/// starts at 24 and ends at its own off (48, or in the next block): MIDI bytes carry no id, so a
+/// note-off left at 192 would end B there.
+#[test]
+fn all_notes_off_and_all_sound_off_supersede_a_queued_note_off() {
+    let mut fails = Vec::new();
+    for n in [123u8, 120] {
+        for held in [false, true] {
+            let second: &[(u32, PluginEvent)] = if held {
+                &[(192, off(0, 60)), (0, cc(0, n, 0)), (24, on(0, 60))]
+            } else {
+                &[(192, off(0, 60)), (0, cc(0, n, 0)), (24, on(0, 60)), (48, off(0, 60))]
+            };
+            let third: &[(u32, PluginEvent)] = if held { &[(44, off(0, 60))] } else { &[] };
+            let b_off = if held { 556 } else { 304 };
+            // Note ids (CLAP note events).
+            let mut p = plugin(256);
+            let recs = blocks(&mut p, &[&[(0, on(0, 60))], second, third]);
+            let ons: Vec<&Rec> = recs.iter().filter(|r| r.1 == 1).collect();
+            let (a, b) = (ons[0].3, ons[1].3);
+            assert_ne!(a, b);
+            expect(
+                &mut fails,
+                recs,
+                vec![(0, 1, 60, a), (256, 2, 60, a), (256, 5, midi(0, n, 0), 0), (280, 1, 60, b), (b_off, 2, 60, b)],
+                &format!("note ids, CC {n}, B held: {held}: A's off at the controller's frame with its id, nothing at 448"),
+            );
+            // MIDI bytes.
+            let mut p = midi_plugin(256);
+            let recs = blocks(&mut p, &[&[(0, on(0, 60))], second, third]);
+            expect(
+                &mut fails,
+                recs.clone(),
+                vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, midi(0, n, 0), 0), (280, 5, ON_60, 0), (b_off, 5, OFF_60, 0)],
+                &format!("MIDI bytes, CC {n}, B held: {held}: one off for each on, A's at the controller's frame"),
+            );
+            for stacking in [true, false] {
+                let what = format!("MIDI bytes, CC {n}, B held: {held}, stacking {stacking}: B sounds from 280 until its own off at {b_off}");
+                expect(&mut fails, (midi_voices(&recs, b_off - 1, stacking), midi_voices(&recs, b_off, stacking)), (1, 0), &what);
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// What a safety controller does not end keeps its queued release where it is: a note whose start
+/// comes after the controller, a note of another channel, a note at CC 121 and a press at CC 123,
+/// and a release at the controller's own frame (ahead of it, in arrival order).
+#[test]
+fn a_safety_controller_moves_only_the_releases_of_what_it_ends() {
+    let mut fails = Vec::new();
+    // A note whose start comes after the controller (150 > 100) is not ended by it.
+    let recs = blocks(&mut plugin(256), &[&[(150, on(0, 60)), (192, off(0, 60)), (100, cc(0, 123, 0))]]);
+    let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+    expect(&mut fails, recs, vec![(100, 5, midi(0, 123, 0), 0), (150, 1, 60, a), (192, 2, 60, a)], "a later start keeps its off after it");
+    // Another channel's note.
+    let recs = blocks(&mut plugin(256), &[&[(0, on(1, 60))], &[(192, off(1, 60)), (0, cc(0, 123, 0))]]);
+    let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+    expect(&mut fails, recs, vec![(0, 1, 1060, a), (256, 5, midi(0, 123, 0), 0), (448, 2, 1060, a)], "channel 1's off stays at 448");
+    // CC 121 ends no note, CC 123 no press.
+    let recs = blocks(&mut plugin(256), &[&[(0, on(0, 60))], &[(192, off(0, 60)), (0, cc(0, 121, 0))]]);
+    let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+    expect(&mut fails, recs, vec![(0, 1, 60, a), (256, 5, midi(0, 121, 0), 0), (448, 2, 60, a)], "CC 121 leaves a note-off at 448");
+    let recs = blocks(&mut plugin(256), &[&[(0, cc(0, 64, 127))], &[(192, cc(0, 64, 0)), (0, cc(0, 123, 0))]]);
+    expect(
+        &mut fails,
+        recs,
+        vec![(0, 5, midi(0, 64, 127), 0), (256, 5, midi(0, 123, 0), 0), (448, 5, midi(0, 64, 0), 0)],
+        "CC 123 leaves a pedal-up at 448",
+    );
+    // A release at the controller's frame, admitted before it, stays ahead of it.
+    let recs = blocks(&mut plugin(256), &[&[(0, on(0, 60))], &[(100, off(0, 60)), (100, cc(0, 123, 0))]]);
+    let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+    expect(&mut fails, recs, vec![(0, 1, 60, a), (356, 2, 60, a), (356, 5, midi(0, 123, 0), 0)], "an off at the controller's frame");
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 #[test]
 fn an_edge_and_a_note_at_every_frame_arrive_at_their_frames_with_nothing_refused() {
     for total in [1204u64, 4000] {

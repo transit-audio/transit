@@ -383,6 +383,93 @@ fn a_separation_at_every_frame_falls_behind_with_bounded_service_through_the_ada
     }
 }
 
+/// Plays one 256-frame block per entry of `blocks`, its events admitted in the order listed (at
+/// their offsets in that block): the native records of every block.
+fn blocks(p: &mut Box<dyn Plugin>, blocks: &[&[(u32, PluginEvent)]]) -> Vec<Rec> {
+    let (mut base, mut recs) = (0u64, Vec::new());
+    let mut io = vec![vec![0.0f32; 256]; 2];
+    for events in blocks {
+        for (offset, e) in *events {
+            assert!(p.event(*offset, e), "admitted: {e:?}");
+        }
+        p.process(&mut io, 256);
+        recs.extend(log(p, &mut base));
+    }
+    assert_eq!(transit_vst3_host::UNTRANSLATED.load(std::sync::atomic::Ordering::Relaxed), 0);
+    recs
+}
+
+/// Records a mismatch instead of stopping, so one run shows every case's native record.
+fn expect<T: PartialEq + std::fmt::Debug>(fails: &mut Vec<String>, got: T, want: T, what: &str) {
+    if got != want {
+        fails.push(format!("{what}\n   got: {got:?}\n  want: {want:?}"));
+    }
+}
+
+/// ADR 0059, Decisions 1 and 3b: a safety controller ends a press whose own release is already
+/// queued for a later frame. CC 121 at frame 0 of the next block resets the pedals, so the queued
+/// pedal-up at 192 is superseded: it reaches the plug-in at the controller's frame (ahead of it,
+/// separated by 3b) and never at 192, where it would lift the new press made at 24. The new press
+/// keeps a note sustained until its own release.
+#[test]
+fn reset_all_controllers_supersedes_a_queued_pedal_up_so_a_later_press_holds() {
+    let mut p = synth(256);
+    let recs = blocks(
+        &mut p,
+        &[
+            &[(0, cc(64, 127))],
+            // Arrival order: the press's up at 192, CC 121 at 0, a new press at 24, a note under it.
+            &[(192, cc(64, 0)), (0, cc(121, 0)), (24, cc(64, 127)), (30, on(60)), (40, off(60))],
+            &[(44, cc(64, 0))],
+        ],
+    );
+    let mut fails = Vec::new();
+    let mut points: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 4).map(|r| (r.frame, r.a, r.b)).collect();
+    points.sort_unstable();
+    expect(
+        &mut fails,
+        points,
+        vec![(0, 100, 1_000_000), (256, 100, 0), (257, 600, 0), (280, 100, 1_000_000), (556, 100, 0)],
+        "the superseded up at the controller's frame, nothing at 448, each release delivered once",
+    );
+    let id = recs.iter().find(|r| r.code == 1).unwrap().b;
+    expect(&mut fails, end_of(&recs, id), [Some(556), Some(556)], "the new press sustains the note to its own release");
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+    both(&recs, &Voices::default(), "after the new press's release");
+}
+
+/// The same for notes with CC 123 and CC 120: note A's off is queued at 192 when the controller at
+/// 0 ends A; it reaches the plug-in at the controller's frame with A's note id, and nothing is sent
+/// at 192. Note B on the same key starts at 24 and ends at its own off (48, or in the next block).
+#[test]
+fn all_notes_off_and_all_sound_off_supersede_a_queued_note_off() {
+    let mut fails = Vec::new();
+    for (n, param) in [(123u8, 700u32), (120, 500)] {
+        for held in [false, true] {
+            let mut p = synth(256);
+            let second: &[(u32, PluginEvent)] =
+                if held { &[(192, off(60)), (0, cc(n, 0)), (24, on(60))] } else { &[(192, off(60)), (0, cc(n, 0)), (24, on(60)), (48, off(60))] };
+            let third: &[(u32, PluginEvent)] = if held { &[(44, off(60))] } else { &[] };
+            let recs = blocks(&mut p, &[&[(0, on(60))], second, third]);
+            let ons: Vec<&Rec> = recs.iter().filter(|r| r.code == 1).collect();
+            let (a, b) = (ons[0].b, ons[1].b);
+            assert_ne!(a, b);
+            let mut got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+            got.sort_unstable();
+            let b_off = if held { 556 } else { 304 };
+            expect(
+                &mut fails,
+                got,
+                vec![(0, 1, 60, a), (256, 2, 60, a), (257, 4, param, 0), (280, 1, 60, b), (b_off, 2, 60, b)],
+                &format!("CC {n}, B held: {held}: A's off at the controller's frame with its id, nothing at 448"),
+            );
+            expect(&mut fails, end_of(&recs, b), [Some(b_off), Some(b_off)], &format!("CC {n}, B held: {held}: B ends at its own off"));
+            both(&recs, &Voices::default(), &format!("CC {n}"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 #[test]
 fn a_call_that_applies_its_first_k_events_and_fails_leaves_nothing_after_stop() {
     for k in 0..=4u32 {
