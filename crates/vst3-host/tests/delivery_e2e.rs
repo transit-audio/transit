@@ -474,6 +474,55 @@ fn the_panic_and_stop_settle_a_queued_release_so_later_playing_is_untouched() {
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
+/// CC 121 supersedes the queued release of every owned pedal kind (CC 64, 66, 67 and 69), oldest
+/// reservation first, each on its own frame (3b) ahead of the controller; new presses after it
+/// hold. Notes CC 123 ends keep the oldest reservation first at one frame, with their ids. A
+/// pedal-up keeps its value.
+#[test]
+fn moved_releases_keep_reservation_order_and_payload_for_every_pedal_kind() {
+    let mut fails = Vec::new();
+    let kinds = [(64u8, 100u32), (66, 200), (67, 300), (69, 400)];
+    let first: Vec<(u32, PluginEvent)> = kinds.iter().map(|k| (0, cc(k.0, 127))).collect();
+    let mut second: Vec<(u32, PluginEvent)> = kinds.iter().rev().map(|k| (192, cc(k.0, 0))).collect();
+    second.push((0, cc(121, 0)));
+    second.extend(kinds.iter().map(|k| (24, cc(k.0, 127))));
+    let recs = blocks(&mut synth(256), &[&first, &second]);
+    let mut points: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 4).map(|r| (r.frame, r.a, r.b)).collect();
+    points.sort_unstable();
+    let mut want: Vec<(u64, u32, i64)> = kinds.iter().zip(0u64..).map(|(k, f)| (f, k.1, 1_000_000)).collect();
+    want.extend(kinds.iter().zip(256u64..).map(|(k, f)| (f, k.1, 0)));
+    want.push((260, 600, 0));
+    want.extend(kinds.iter().zip(280u64..).map(|(k, f)| (f, k.1, 1_000_000)));
+    expect(&mut fails, points, want, "every pedal kind's up ahead of CC 121, oldest first, then the new presses");
+    let v = read(&recs, true);
+    expect(&mut fails, kinds.iter().all(|k| v.down(u32::from(k.0))), true, "the four new presses hold");
+    // Three notes; their offs queued at 150, 200 and 100 in that arrival order; CC 123 at 0.
+    let recs =
+        blocks(&mut synth(256), &[&[(0, on(60)), (0, on(62)), (0, on(64))], &[(150, off(64)), (200, off(60)), (100, off(62)), (0, cc(123, 0))]]);
+    let ons: Vec<(u32, i64)> = recs.iter().filter(|r| r.code == 1).map(|r| (r.a, r.b)).collect();
+    let offs: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 2).map(|r| (r.frame, r.a, r.b)).collect();
+    expect(&mut fails, offs, ons.iter().map(|(k, id)| (256, *k, *id)).collect(), "offs at 256, oldest reservation first, with their ids");
+    // A pedal-up with value 30 keeps it.
+    let recs = blocks(&mut synth(256), &[&[(0, cc(64, 127))], &[(192, cc(64, 30)), (0, cc(121, 0))]]);
+    let ups: Vec<(u64, i64)> = recs.iter().filter(|r| r.code == 4 && r.a == 100 && r.frame >= 256).map(|r| (r.frame, r.b)).collect();
+    expect(&mut fails, ups.len() == 1 && ups[0].0 == 256 && ups[0].1 > 0 && ups[0].1 < 500_000, true, &format!("the up keeps its value 30: {ups:?}"));
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// At the end of a block: CC 121 at frame 254 implies the open sostenuto's up and supersedes the
+/// sustain's up queued at 255; 3b gives the ups frames 254 and 255, and the controller falls past
+/// the block's end, so it waits and reaches the plug-in at offset 0 of the next call. A press after
+/// it holds.
+#[test]
+fn a_controller_separated_past_the_last_frame_spills_into_the_next_call() {
+    let recs = blocks(&mut synth(256), &[&[(0, cc(64, 127)), (0, cc(66, 127))], &[(255, cc(64, 0)), (254, cc(121, 0))], &[(10, cc(64, 127))]]);
+    let mut points: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 4).map(|r| (r.frame, r.a, r.b)).collect();
+    points.sort_unstable();
+    assert_eq!(points, [(0, 100, 1_000_000), (1, 200, 1_000_000), (510, 200, 0), (511, 100, 0), (512, 600, 0), (522, 100, 1_000_000)]);
+    let v = read(&recs, true);
+    assert!(v.down(64) && !v.down(66), "the press after the controller holds");
+}
+
 /// Records a mismatch instead of stopping, so one run shows every case's native record.
 fn expect<T: PartialEq + std::fmt::Debug>(fails: &mut Vec<String>, got: T, want: T, what: &str) {
     if got != want {

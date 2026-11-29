@@ -1,10 +1,11 @@
 //! ADR 0059 R1 test hooks of the events plug-ins (one call site in the events loop):
 //!
 //! - **Record channel.** With the parameter log on (`CMD:log-start`), every event the plug-in
-//!   applies is also logged as `REC <time> <code> <a> <b>` (code 1 note on, 2 note off with
-//!   a = channel x 1000 + key and b = note id; 3 pressure; 4 parameter, a = id, b = value x 1e6;
-//!   5 MIDI, a = the three bytes), apart from the audio output, so blocks of any size and a
-//!   failed call (whose output the host silences) can be read through the saved state.
+//!   applies is also logged as `REC <time> <code> <a> <b> <v>` (code 1 note on, 2 note off with
+//!   a = channel x 1000 + key, b = note id and v = velocity x 1e6; 3 pressure; 4 parameter,
+//!   a = id, b = value x 1e6; 5 MIDI, a = the three bytes; v = 0 for all but notes), apart from
+//!   the audio output, so blocks of any size and a failed call (whose output the host silences)
+//!   can be read through the saved state.
 //! - **Stop after k.** A call that carries parameter 5 at a value in [0.9, 1.0) applies only the k
 //!   events after it, k = round((value - 0.9) x 1000), and then reports `CLAP_PROCESS_ERROR`, as
 //!   a plug-in that failed part-way would. The control value is neither applied, counted nor
@@ -21,8 +22,8 @@ static STATE: Mutex<Vec<(usize, Option<u32>, u32)>> = Mutex::new(Vec::new());
 pub(crate) fn skip(key: usize, index: u32, h: &clap_event_header, fail: &mut bool, log: &mut Option<Vec<String>>) -> bool {
     let skipped = stop(key, index, h, fail);
     if !skipped && let Some(log) = log.as_mut() {
-        if let Some((code, a, b)) = record(h) {
-            log.push(format!("REC {} {code} {a} {b}", h.time));
+        if let Some((code, a, b, v)) = record(h) {
+            log.push(format!("REC {} {code} {a} {b} {v}", h.time));
         }
     }
     skipped
@@ -62,28 +63,29 @@ fn stop(key: usize, index: u32, h: &clap_event_header, fail: &mut bool) -> bool 
     false
 }
 
-/// An event as a record (code, a, b), as the events plug-ins write them.
-fn record(h: &clap_event_header) -> Option<(u32, i64, i64)> {
+/// An event as a record (code, a, b, v), as the events plug-ins write them.
+fn record(h: &clap_event_header) -> Option<(u32, i64, i64, i64)> {
     match h.type_ {
         CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
             // SAFETY: The CLAP core NOTE_ON/OFF tag selects this aligned event payload.
             let e = unsafe { &*(std::ptr::from_ref(h).cast::<clap_event_note>()) };
-            Some((if h.type_ == CLAP_EVENT_NOTE_ON { 1 } else { 2 }, i64::from(e.channel) * 1000 + i64::from(e.key), i64::from(e.note_id)))
+            let code = if h.type_ == CLAP_EVENT_NOTE_ON { 1 } else { 2 };
+            Some((code, i64::from(e.channel) * 1000 + i64::from(e.key), i64::from(e.note_id), (e.velocity * 1e6).round() as i64))
         }
         CLAP_EVENT_NOTE_EXPRESSION => {
             // SAFETY: The CLAP core NOTE_EXPRESSION tag selects this aligned event payload.
             let e = unsafe { &*(std::ptr::from_ref(h).cast::<clap_event_note_expression>()) };
-            Some((3, i64::from(e.channel) * 1000 + i64::from(e.key), (e.value * 1e6).round() as i64))
+            Some((3, i64::from(e.channel) * 1000 + i64::from(e.key), (e.value * 1e6).round() as i64, 0))
         }
         CLAP_EVENT_PARAM_VALUE => {
             // SAFETY: The CLAP core PARAM_VALUE tag selects this aligned event payload.
             let e = unsafe { &*(std::ptr::from_ref(h).cast::<clap_event_param_value>()) };
-            Some((4, i64::from(e.param_id), (e.value * 1e6).round() as i64))
+            Some((4, i64::from(e.param_id), (e.value * 1e6).round() as i64, 0))
         }
         CLAP_EVENT_MIDI => {
             // SAFETY: The CLAP core MIDI tag selects this aligned three-byte event payload.
             let e = unsafe { &*(std::ptr::from_ref(h).cast::<clap_event_midi>()) };
-            Some((5, i64::from(e.data[0]) << 16 | i64::from(e.data[1]) << 8 | i64::from(e.data[2]), 0))
+            Some((5, i64::from(e.data[0]) << 16 | i64::from(e.data[1]) << 8 | i64::from(e.data[2]), 0, 0))
         }
         _ => None,
     }

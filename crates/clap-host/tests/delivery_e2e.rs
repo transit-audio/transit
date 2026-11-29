@@ -470,6 +470,78 @@ fn all_notes_off_and_all_sound_off_supersede_a_queued_note_off() {
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
+/// One applied event with its velocity: (frame, code, a, b, velocity x 1e6), from the record
+/// channel's fifth field (zero for all but notes).
+type Rec5 = (u64, u32, i64, i64, i64);
+
+/// [`blocks`], keeping each record's velocity.
+fn blocks5(p: &mut Box<dyn Plugin>, blocks: &[&[(u32, PluginEvent)]]) -> Vec<Rec5> {
+    let mut recs = Vec::new();
+    let mut io = vec![vec![0.0f32; 256]; 2];
+    for (k, events) in blocks.iter().enumerate() {
+        for (offset, e) in *events {
+            assert!(p.event(*offset, e), "admitted: {e:?}");
+        }
+        p.process(&mut io, 256);
+        let state = p.save_state().unwrap();
+        recs.extend(String::from_utf8_lossy(state.get(16..).unwrap_or(&[])).lines().filter_map(|l| l.strip_prefix("REC ")).map(|l| {
+            let f: Vec<i64> = l.split(' ').map(|x| x.parse().unwrap()).collect();
+            (256 * k as u64 + f[0] as u64, f[1] as u32, f[2], f[3], f[4])
+        }));
+    }
+    recs
+}
+
+fn off_vel(channel: u8, key: u8, velocity: u8) -> PluginEvent {
+    ev(channel, Message::NoteOff { key, velocity, id: NoteId::NONE })
+}
+
+/// Several releases one controller moves keep the oldest reservation first, whatever order and
+/// frames they were queued in, and each keeps its payload: a note-off's release velocity (with the
+/// note's id, and in the MIDI bytes) and a pedal-up's value.
+#[test]
+fn moved_releases_keep_reservation_order_and_payload() {
+    let mut fails = Vec::new();
+    let first: &[(u32, PluginEvent)] = &[(0, on(0, 60)), (0, on(0, 62)), (0, on(0, 64))];
+    let second: &[(u32, PluginEvent)] = &[(150, off_vel(0, 64, 90)), (200, off_vel(0, 60, 90)), (100, off_vel(0, 62, 90)), (0, cc(0, 123, 0))];
+    let recs = blocks5(&mut plugin(256), &[first, second]);
+    let ids: Vec<i64> = recs.iter().filter(|r| r.1 == 1).map(|r| r.3).collect();
+    let v90 = (90.0f64 / 127.0 * 1e6).round() as i64;
+    let mut want: Vec<Rec5> = [60, 62, 64].iter().zip(&ids).map(|(k, id)| (256, 2, *k, *id, v90)).collect();
+    want.push((256, 5, midi(0, 123, 0), 0, 0));
+    expect(&mut fails, recs.into_iter().filter(|r| r.0 >= 256).collect::<Vec<_>>(), want, "note ids: offs at 256 oldest first, velocity kept");
+    let recs = blocks(&mut midi_plugin(256), &[first, second]);
+    let got: Vec<Rec> = recs.into_iter().filter(|r| r.0 >= 256).collect();
+    let want: Vec<Rec> = vec![(256, 5, 0x80_3C_5A, 0), (256, 5, 0x80_3E_5A, 0), (256, 5, 0x80_40_5A, 0), (256, 5, midi(0, 123, 0), 0)];
+    expect(&mut fails, got, want, "MIDI bytes: offs at 256 oldest first, velocity 90 kept");
+    let recs = blocks(&mut plugin(256), &[&[(0, cc(0, 64, 127))], &[(192, cc(0, 64, 30)), (0, cc(0, 121, 0))]]);
+    expect(
+        &mut fails,
+        recs,
+        vec![(0, 5, midi(0, 64, 127), 0), (256, 5, midi(0, 64, 30), 0), (256, 5, midi(0, 121, 0), 0)],
+        "the pedal-up keeps its value 30",
+    );
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// CC 121 supersedes the queued release of every owned pedal kind (CC 64, 66, 67 and 69), oldest
+/// reservation first, ahead of it; new presses after it hold.
+#[test]
+fn reset_all_controllers_supersedes_every_pedal_kind() {
+    let kinds = [64u8, 66, 67, 69];
+    let first: Vec<(u32, PluginEvent)> = kinds.iter().map(|n| (0, cc(0, *n, 127))).collect();
+    let mut second: Vec<(u32, PluginEvent)> = kinds.iter().rev().map(|n| (192, cc(0, *n, 0))).collect();
+    second.push((0, cc(0, 121, 0)));
+    second.extend(kinds.iter().map(|n| (24, cc(0, *n, 127))));
+    let recs = blocks(&mut plugin(256), &[&first, &second]);
+    let mut want: Vec<Rec> = kinds.iter().map(|n| (0, 5, midi(0, *n, 127), 0)).collect();
+    want.extend(kinds.iter().map(|n| (256, 5, midi(0, *n, 0), 0)));
+    want.push((256, 5, midi(0, 121, 0), 0));
+    want.extend(kinds.iter().map(|n| (280, 5, midi(0, *n, 127), 0)));
+    assert_eq!(recs, want);
+    assert_eq!(replay(&recs).down.len(), 4, "the four new presses hold");
+}
+
 /// 704 notes sound; their offs are queued at 192; then 96 CC 123 arrive at frames 95 down to 0, so
 /// every controller ends the same notes again at an earlier frame. The plug-in gets every off once,
 /// at frame 0 with its note's id, oldest reservation first, ahead of the last controller; every
