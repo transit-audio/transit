@@ -682,3 +682,33 @@ fn mono_and_stereo_tracks_come_back_at_their_level_through_export_and_open() {
     assert!(imported == original, "the full mix differs, at {db:+.3} dB");
     assert_eq!(stem(&path, "audio/track-0.wav").len(), 1, "a mono track's stem is one channel");
 }
+
+#[test]
+fn a_mono_track_with_stereo_processing_after_it_exports_as_a_stereo_pair_and_is_named() {
+    let dir = transit_test_support::TestDir::created("dawproject-audio-wide-mono");
+    let path = dir.join("wide.dawproject");
+    let mut s = Session::new("Wide", transit_time::SampleRate::HZ_48000);
+    // The mono track feeds a mono bus whose aux returns centered: both sides sound after the strip.
+    let bus = s.add_bus("Mono bus", ChannelFormat::Mono);
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Vocal"));
+    s.track_mut(t).unwrap().mixer.output = transit_model::Route::Bus(bus);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Return"));
+    s.track_mut(aux).unwrap().mixer.input = transit_model::Route::Bus(bus);
+    let src = add_source(&mut s, "v.wav", AudioBuffer { sample_rate: RATE, channels: vec![tone(20_000, 0.5)] }, None, FileFormat::Wav);
+    let id = s.new_clip_id();
+    s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "Vocal", src, 0, 0, 20_000));
+    let mut a = Engine::new(s);
+    let reply = a.execute("file.export_dawproject", &json!({"path": path})).unwrap();
+    let notes = reply["notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|n| n == "Mono tracks with stereo processing after them were exported as stereo tracks with stereo stems: Vocal."),
+        "{notes:?}"
+    );
+    let stem = stem(&path, "audio/track-0.wav");
+    assert!(stem.len() == 2 && stem[1].iter().any(|x| *x != 0.0), "a two-channel stem");
+    let mut b = Engine::default();
+    b.execute("session.open", &json!({"path": path})).unwrap();
+    let vocal = b.session().tracks.iter().find(|t| t.name == "Vocal").unwrap();
+    assert_eq!(vocal.format, ChannelFormat::Stereo, "declared as wide as its stem");
+    assert_plays(b.session(), "Vocal", &stem);
+}
