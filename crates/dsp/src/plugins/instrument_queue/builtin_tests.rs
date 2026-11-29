@@ -155,8 +155,9 @@ pub(crate) fn the_panic_releases_without_a_reset_and_stop_resets<P: Probe>(make:
         assert!(p.event(0, &off(64, 9)));
         render(&mut p, BLOCK, BLOCK);
         assert!(p.holds(60) && p.kept(64) && p.pedal_down(), "60 held, 64 kept by the pedal");
-        // A start the instrument has not been handed yet.
-        assert!(p.event(BLOCK as u32 - 1, &on(67, PluginEvent::NO_ID)));
+        // A start the instrument has not been handed yet, early enough in the next block for every
+        // instrument's internal block to reach it.
+        assert!(p.event(100, &on(67, PluginEvent::NO_ID)));
         fill_allowance(&mut p);
         p.all_notes_off();
         if stop {
