@@ -757,3 +757,22 @@ fn a_mono_track_with_stereo_processing_after_it_exports_as_a_stereo_pair_and_is_
     assert_eq!(vocal.format, ChannelFormat::Stereo, "declared as wide as its stem");
     assert_plays(b.session(), "Vocal", &stem);
 }
+
+#[test]
+fn an_empty_content_window_still_covers_the_clip_under_it() {
+    let file = stereo(192_000);
+    let lanes = format!(
+        r#"<Lanes track="t1" timeUnit="seconds"><Clips>{}{}</Clips></Lanes>"#,
+        clip(r#"time="0" duration="4" playStart="0" contentTimeUnit="seconds""#, "audio/a.wav"),
+        clip(r#"time="1" duration="2" playStart="0.5" playStop="0.5" contentTimeUnit="seconds""#, "audio/a.wav")
+    );
+    let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+    assert_eq!(report, vec![line("1 overlapping clips (the later one covers the earlier)")]);
+    // The earlier clip sounds from 0 to 1 s and from 3 to 4 s; the later one plays nothing.
+    let got = transit_mix::render_clips(&s, track_id(&s, "Vox"), Range::new(0, 192_000));
+    let want: Vec<Vec<f32>> =
+        file.iter().map(|ch| ch.iter().enumerate().map(|(i, x)| if (48_000..144_000).contains(&i) { 0.0 } else { *x }).collect()).collect();
+    assert!(got[0][48_000..144_000].iter().all(|x| *x == 0.0), "silence from 1 to 3 s");
+    assert!(got == want);
+    assert_eq!(clips_of(&s, "Vox"), vec![(0, 48_000, 0), (144_000, 48_000, 144_000)]);
+}

@@ -151,6 +151,20 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         };
         let (track_name, width) = (track.name.clone(), track.channels());
         let Some(c) = clip(cx, s, &tempo, r)? else { continue };
+        // A clip whose content plays nothing still covers what it overlaps; its file is not read.
+        if c.from >= c.stop {
+            placed.entry(r.track).or_default().push(Placed {
+                start: c.start,
+                len: c.len,
+                from: c.from,
+                stop: c.stop,
+                offset: c.offset,
+                source: None,
+                name: c.name,
+                muted: c.muted,
+            });
+            continue;
+        }
         let Some(source) = files.source(cx, s, z, c.file, &track_name) else { continue };
         // The channels play as an ordinary import onto such a track plays them: mono and stereo
         // either way (a mono file on both sides of a stereo track; a stereo file on a mono track
@@ -168,9 +182,10 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         placed.entry(r.track).or_default().push(Placed {
             start: c.start,
             len: c.len,
+            from: c.from,
             stop: c.stop,
             offset: c.offset,
-            source,
+            source: Some(source),
             name: c.name,
             muted: c.muted,
         });
@@ -188,15 +203,14 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         let fallback = s.track(tid).map(|t| t.name.clone()).unwrap_or_default();
         for (i, a, b) in parts {
             let Some(c) = cs.get(i) else { continue };
-            // The arrangement window resolved the overlaps; the clip sounds only until its content
-            // stops (`playStop`), silence after that.
-            let b = b.min(c.stop);
-            if b <= a {
-                continue;
-            }
+            // The arrangement window resolved the overlaps; the clip sounds only where its content
+            // does: from the file's start (`from`) until the content stops (`playStop`), silence
+            // around that.
+            let (a, b) = (a.max(c.from), b.min(c.stop));
+            let Some(source) = c.source.filter(|_| b > a) else { continue };
             let id = s.new_clip_id();
             let name = if c.name.is_empty() { fallback.clone() } else { c.name.clone() };
-            let mut clip = Clip::audio(id, name, c.source, c.offset.saturating_add(a - c.start), a, b - a);
+            let mut clip = Clip::audio(id, name, source, c.offset.saturating_add(a - c.start), a, b - a);
             clip.muted = c.muted;
             if let Some(pl) = s.track_mut(tid).and_then(|t| t.playlist_mut()) {
                 pl.clips.push(clip);
@@ -221,10 +235,14 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
 struct Placed {
     start: Samples,
     len: Samples,
+    /// Where its content starts sounding: the file's start when that comes after `start`.
+    from: Samples,
     /// Where its content stops sounding (`playStop`), at or before `start + len`.
     stop: Samples,
+    /// The file position heard at `start` (negative: the file starts later).
     offset: Samples,
-    source: SourceId,
+    /// None for a clip whose content plays nothing: it only covers.
+    source: Option<SourceId>,
     name: String,
     muted: bool,
 }
@@ -233,6 +251,7 @@ struct Placed {
 struct AudioIn<'a> {
     start: Samples,
     len: Samples,
+    from: Samples,
     stop: Samples,
     offset: Samples,
     name: String,
@@ -352,11 +371,8 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
         cx.skip("clips without a valid time or length", 1);
         return Ok(None);
     };
-    let stop = stop.map_or(end, |p| p.min(end));
-    if stop <= start {
-        cx.skip("clips without a valid time or length", 1);
-        return Ok(None);
-    }
+    // An empty content window (`playStop` at or before `playStart`) plays nothing but still covers.
+    let stop = stop.map_or(end, |p| p.min(end)).max(start);
     if let (Some(ls), Some(le)) = (beats(k, "loopStart"), beats(k, "loopEnd"))
         && le > ls
         && to_samples(stop) > to_samples(w.at(le))
@@ -385,24 +401,19 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     // before the file's start is silence, so the clip starts where the file does.
     if start_s < 0 {
         (offset, len, start_s) = (offset.saturating_sub(start_s), len.saturating_add(start_s), 0);
-        if len <= 0 || stop_s <= 0 {
+        if len <= 0 {
             cx.skip("clips before the start of the arrangement", 1);
             return Ok(None);
         }
     }
-    if offset < 0 {
-        (start_s, len, offset) = (start_s.saturating_sub(offset), len.saturating_add(offset), 0);
-        if len <= 0 || start_s >= stop_s {
-            cx.skip("audio clips that end before their file starts", 1);
-            return Ok(None);
-        }
-    }
+    // Before the file's start the clip is silent, and its window still covers.
+    let from = if offset < 0 { start_s.saturating_sub(offset) } else { start_s };
     let mut name = k.attribute("name").unwrap_or("").to_string();
     transit_model::truncate_chars(&mut name, transit_model::MAX_NAME_CHARS);
     if end_s > s.sample_rate.samples(86_400.0) {
         return Err(crate::cmd::bad(CMD, format!("DAWproject: clip {name:?} ends after 24 hours")));
     }
-    Ok(Some(AudioIn { start: start_s, len, stop: stop_s, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
+    Ok(Some(AudioIn { start: start_s, len, from, stop: stop_s, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
 }
 
 /// The file offset (samples) a `Warps` adds when it provably only moves the file: every point maps
