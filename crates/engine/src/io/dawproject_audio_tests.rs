@@ -592,3 +592,52 @@ fn a_header_shorter_than_the_audio_cannot_get_past_the_budget() {
     assert_eq!(report, vec![line("1 audio files damaged or cut short in the project file")]);
     assert!(s.sources.is_empty() && s.tracks[0].clips().is_empty());
 }
+
+#[test]
+fn channel_layouts_import_at_their_width_and_are_never_folded() {
+    let six: Vec<Vec<f32>> = (0..6).map(|c| tone(24_000, 0.1 * (c as f32 + 1.0))).collect();
+    let (mono, two) = (vec![tone(24_000, 0.6)], stereo(24_000));
+    let structure =
+        [track("t1", "Surround", 6), track("t2", "Narrow", 2), track("t3", "Wide", 10), track("t4", "Fold", 1), track("t5", "Spread", 2)].concat();
+    let at0 = r#"time="0" duration="1""#;
+    let lanes = [
+        lane("t1", &clip(at0, "audio/six.wav")),
+        lane("t2", &clip(at0, "audio/six.wav")),
+        // A file only a clip that does not fit plays: decoded, then left out with its clip.
+        lane("t3", &clip(at0, "audio/six-b.wav")),
+        lane("t4", &clip(at0, "audio/two.wav")),
+        lane("t5", &clip(at0, "audio/mono.wav")),
+    ]
+    .concat();
+    let six_bytes = wav(&six, RATE);
+    let files: [(&str, &[u8]); 4] =
+        [("audio/six.wav", &six_bytes), ("audio/six-b.wav", &six_bytes), ("audio/two.wav", &wav(&two, RATE)), ("audio/mono.wav", &wav(&mono, RATE))];
+    let (s, report) = read(&project(&structure, &lanes), &files);
+    assert_eq!(
+        report,
+        vec![
+            line("2 audio clips whose channels do not match their track (more than two on either side)"),
+            "Changed on import from the DAWproject: 1 stereo audio clips on mono tracks, which play the average of both sides (a one-sided or uncorrelated signal is quieter)".to_string(),
+        ]
+    );
+    let widths: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.format, t.clips().len())).collect();
+    assert_eq!(
+        widths,
+        vec![
+            ("Surround", ChannelFormat::Surround51, 1),
+            ("Narrow", ChannelFormat::Stereo, 0),
+            ("Wide", ChannelFormat::Stereo, 0),
+            ("Fold", ChannelFormat::Mono, 1),
+            ("Spread", ChannelFormat::Stereo, 1)
+        ],
+        "a declared width transit has is kept; ten channels has none"
+    );
+    assert_plays(&s, "Surround", &six);
+    assert_plays(&s, "Spread", &mono);
+    // A stereo file on a mono track plays the average of its sides, as on any mono track.
+    let got = transit_mix::render_clips(&s, track_id(&s, "Fold"), Range::new(0, 24_000));
+    let want: Vec<f32> = two[0].iter().zip(&two[1]).map(|(l, r)| (l + r) / 2.0).collect();
+    assert!(got == vec![want], "the mono track plays (L + R) / 2");
+    assert_eq!(s.sources.len(), 3, "every source is played by a clip");
+    assert_eq!(s.pool.len(), 3, "and nothing else is held");
+}

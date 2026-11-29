@@ -140,9 +140,22 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
             cx.skip("audio clips on tracks that cannot hold audio", 1);
             continue;
         };
-        let track_name = track.name.clone();
+        let (track_name, width) = (track.name.clone(), track.channels());
         let Some(c) = clip(cx, s, &tempo, r)? else { continue };
         let Some(source) = files.source(cx, s, z, c.file, &track_name) else { continue };
+        // The channels play as an ordinary import onto such a track plays them: mono and stereo
+        // either way (a mono file on both sides of a stereo track; a stereo file on a mono track
+        // as the average of its sides, said in the report). Wider layouts are never folded.
+        let file = s.source(source).map_or(0, |x| usize::from(x.channels));
+        if file != width {
+            if file > 2 || width > 2 {
+                cx.skip("audio clips whose channels do not match their track (more than two on either side)", 1);
+                continue;
+            }
+            if file == 2 {
+                cx.change("stereo audio clips on mono tracks, which play the average of both sides (a one-sided or uncorrelated signal is quieter)");
+            }
+        }
         placed.entry(r.track).or_default().push(Placed {
             start: c.start,
             len: c.len,
@@ -183,6 +196,14 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         if let Some(pl) = s.track_mut(tid).and_then(|t| t.playlist_mut()) {
             pl.sort();
         }
+    }
+    // A file decoded for clips that all turned out not to fit leaves no source behind (a save
+    // would write it).
+    let used: BTreeSet<SourceId> = s.tracks.iter().flat_map(|t| t.clips()).filter_map(Clip::source).collect();
+    let unused: Vec<SourceId> = s.sources.iter().map(|x| x.id).filter(|id| !used.contains(id)).collect();
+    for id in unused {
+        s.sources.retain(|x| x.id != id);
+        s.pool.remove(id);
     }
     Ok(())
 }

@@ -154,6 +154,8 @@ fn check_shape(xml: &str) -> Result<()> {
 #[derive(Default)]
 struct Cx {
     skipped: BTreeMap<&'static str, usize>,
+    /// What was imported with an audible difference the open says, per kind.
+    changed: BTreeMap<&'static str, usize>,
     events: usize,
     clips: usize,
 }
@@ -173,8 +175,13 @@ impl Cx {
         Ok(())
     }
 
+    fn change(&mut self, what: &'static str) {
+        *self.changed.entry(what).or_default() += 1;
+    }
+
     fn report(&self) -> Vec<String> {
-        self.skipped.iter().map(|(what, n)| format!("Not imported from the DAWproject: {n} {what}")).collect()
+        let skipped = self.skipped.iter().map(|(what, n)| format!("Not imported from the DAWproject: {n} {what}"));
+        skipped.chain(self.changed.iter().map(|(what, n)| format!("Changed on import from the DAWproject: {n} {what}"))).collect()
     }
 }
 
@@ -392,10 +399,13 @@ fn track<'a>(cx: &mut Cx, s: &mut Session, t: Node<'a, '_>, ids: &mut BTreeMap<&
         room
     });
     if let Some(kind) = kind {
-        let format = if kind == TrackKind::Audio && ch.and_then(|c| c.attribute("audioChannels")) == Some("1") {
-            ChannelFormat::Mono
-        } else {
-            ChannelFormat::Stereo
+        // An audio track takes the width its channel declares when transit has that width (mono,
+        // stereo, LCR, quad, 5.0, 5.1, 7.0, 7.1); otherwise stereo, and its clips that do not fit
+        // are counted (`audio::import`).
+        let declared = ch.and_then(|c| c.attribute("audioChannels")).and_then(|n| n.trim().parse::<usize>().ok());
+        let format = match declared {
+            Some(n) if kind == TrackKind::Audio && ChannelFormat::for_channels(n).channels() == n => ChannelFormat::for_channels(n),
+            _ => ChannelFormat::Stereo,
         };
         let mut name = t.attribute("name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(kind.default_name()).to_string();
         transit_model::truncate_chars(&mut name, transit_model::MAX_NAME_CHARS);
