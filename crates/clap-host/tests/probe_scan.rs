@@ -308,6 +308,9 @@ struct Gate {
     made: AtomicUsize,
     /// Blocking marks seen.
     marks: AtomicUsize,
+    /// The plug-ins whose probe deadline was made while a blocking mark was already there: a mark
+    /// left by an earlier child, which would end this probe early as "still loading".
+    stale: Mutex<Vec<String>>,
     hold: AtomicBool,
     release: AtomicBool,
     held: Mutex<Option<std::sync::mpsc::Sender<()>>>,
@@ -317,8 +320,11 @@ impl Gate {
     fn install(mark: PathBuf) -> Arc<Gate> {
         let gate = Arc::new(Gate::default());
         let g = Arc::clone(&gate);
-        host::set_probe_deadline(Some(Arc::new(move |_: &str| {
+        host::set_probe_deadline(Some(Arc::new(move |id: &str| {
             g.made.fetch_add(1, Ordering::SeqCst);
+            if mark.exists() {
+                g.stale.lock().unwrap().push(id.to_string());
+            }
             Box::new(Held { mark: mark.clone(), seen: false, holding: false, gate: Arc::clone(&g) }) as Box<dyn host::Deadline>
         })));
         gate
@@ -371,8 +377,11 @@ fn probe_failures() {
         assert!(error.contains(reason), "{name}: {error}");
         assert!(p.probe_host.as_deref().is_some_and(|h| h.starts_with(env!("CARGO_PKG_VERSION"))), "{name}: the build that tried it: {p:?}");
     }
-    assert_eq!(find(&list, "Fixture Notes").probe.note_output, Some(true), "the plug-in before the failures has its own outcome");
-    assert_eq!(find(&list, "Fixture Notes Silent").probe.note_output, Some(false), "the plug-in after the failures has its own outcome");
+    let notes = &find(&list, "Fixture Notes").probe;
+    assert_eq!(notes.note_output, Some(true), "the plug-in before the failures has its own outcome: {notes:?}");
+    let silent = &find(&list, "Fixture Notes Silent").probe;
+    assert_eq!(silent.note_output, Some(false), "the plug-in after the failures has its own outcome: {silent:?}");
+    assert_eq!(*gate.stale.lock().unwrap(), Vec::<String>::new(), "no probe started over a blocking mark an earlier child left");
     assert_eq!(find(&list, "Fixture Probe Crash").category, transit_dsp::Category::Instrument, "a failed probe keeps the category");
     // The file itself loaded: no file error, nothing in the file problems.
     assert_eq!(host::problems(), Vec::new());
@@ -537,25 +546,34 @@ fn edge_declarations_and_helpers() {
     assert_eq!(started.len(), list.len(), "one probe per plug-in: {started:?}");
     let p = |name: &str| find(&list, name).probe.clone();
     let error = |name: &str| p(name).probe_error.unwrap_or_default();
+    // What a failure below prints: each plug-in's probe outcome, the probes started in order, and
+    // the probes that started over a blocking mark an earlier child left.
+    let outcomes = || {
+        let named: Vec<(&str, &host::ProbeOutcome)> = list.iter().map(|d| (d.name.as_str(), &d.probe)).collect();
+        format!("outcomes: {named:#?}\nstarted: {started:?}\nstarted over a stale mark: {:?}", gate.stale.lock().unwrap())
+    };
+    let stale = gate.stale.lock().unwrap().clone();
+    assert_eq!(stale, Vec::<String>::new(), "no probe started over a blocking mark an earlier child left\n{}", outcomes());
     let p64 = p("Fixture Port 64");
     assert_eq!(
         (p64.note_output, p64.note_output_index, p64.note_input, p64.audio_outputs),
         (Some(true), Some(64), Some(true), Some(0)),
-        "port 64 is read"
+        "port 64 is read\n{}",
+        outcomes()
     );
     assert!(error("Fixture Port Unreadable").contains("note output port 0 of 1 could not be read"), "{}", error("Fixture Port Unreadable"));
     assert!(error("Fixture Ports Incomplete").contains("without count or get"), "{}", error("Fixture Ports Incomplete"));
     assert!(error("Fixture Port Flood").contains("declares 5000 note output ports"), "{}", error("Fixture Port Flood"));
     for name in ["Fixture Port Unreadable", "Fixture Ports Incomplete", "Fixture Port Flood"] {
-        assert_eq!(p(name).note_output, None, "{name}: no answer, never a no");
+        assert_eq!(p(name).note_output, None, "{name}: no answer, never a no\n{}", outcomes());
     }
     // The helper held the probe child's output pipe: the child's deadline still ended the probe,
     // the helper ended with its tree, and the pass went on.
     assert!(vendor.join("helper.ready").exists(), "the helper ran");
-    assert!(error("Fixture Probe Helper").contains("still loading"), "{}", error("Fixture Probe Helper"));
+    assert!(error("Fixture Probe Helper").contains("still loading"), "{}\n{}", error("Fixture Probe Helper"), outcomes());
     wait_until_unlocked(&vendor.join("helper.lock"));
     assert!(!vendor.join("helper.done").exists(), "the helper was killed with the probe child's tree; it did not end by itself");
-    assert_eq!(p("Fixture Notes").note_output, Some(true), "the plug-in after the helpers was probed");
+    assert_eq!(p("Fixture Notes").note_output, Some(true), "the plug-in after the helpers was probed\n{}", outcomes());
     // Review round 2, finding A: a helper of a child that ends by itself is killed with the
     // child's tree, before the child is reaped (on Linux and macOS a kill after the reap signals
     // nothing, and the helper would end only by itself, writing `reaped.done`).
@@ -581,8 +599,8 @@ fn edge_declarations_and_helpers() {
     wait_until_unlocked(&vendor.join("chatter.lock"));
     assert!(!vendor.join("chatter.done").exists(), "the chattering helper's writes failed once the pipe was closed; it did not end by itself");
     // A 5 MiB line is an error at the bound, not 5 MiB kept.
-    assert!(error("Fixture Probe Long Line").contains("longer than 4194304 bytes"), "{}", error("Fixture Probe Long Line"));
-    assert_eq!(gate.marks.load(Ordering::SeqCst), if cfg!(unix) { 3 } else { 2 });
+    assert!(error("Fixture Probe Long Line").contains("longer than 4194304 bytes"), "{}\n{}", error("Fixture Probe Long Line"), outcomes());
+    assert_eq!(gate.marks.load(Ordering::SeqCst), if cfg!(unix) { 3 } else { 2 }, "{}", outcomes());
     tear_down();
 }
 
