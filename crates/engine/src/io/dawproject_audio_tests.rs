@@ -748,7 +748,7 @@ fn a_mono_track_with_stereo_processing_after_it_exports_as_a_stereo_pair_and_is_
     let reply = a.execute("file.export_dawproject", &json!({"path": path})).unwrap();
     let notes = reply["notes"].as_array().unwrap();
     assert!(
-        notes.iter().any(|n| n == "Mono tracks with stereo processing after them were exported as stereo tracks with stereo stems: Vocal."),
+        notes.iter().any(|n| n == "Mono tracks exported with stereo stems (not routed straight to a plain main output, so their panned level may not come back the same): Vocal."),
         "{notes:?}"
     );
     let stem = stem(&path, "audio/track-0.wav");
@@ -849,4 +849,38 @@ fn a_surround_track_in_a_stereo_session_exports_at_its_stem_width_and_comes_back
     let notes = reply["notes"].as_array().unwrap();
     assert!(notes.iter().any(|n| n == "Tracks exported at their stem's channel count rather than their own: Bed (6 to 2 channels)."), "{notes:?}");
     assert_eq!(b.session().tracks[0].format, ChannelFormat::Stereo);
+}
+
+#[test]
+fn a_mono_track_through_a_bus_and_a_panned_aux_takes_the_fallback() {
+    // A centered mono track into a mono bus, returned by a mono aux panned hard left: its right
+    // side is silent, but its left side is not the strip's unpanned output.
+    let dir = transit_test_support::TestDir::created("dawproject-audio-aux-left");
+    let path = dir.join("aux.dawproject");
+    let mut s = Session::new("Aux", transit_time::SampleRate::HZ_48000);
+    let bus = s.add_bus("Mono bus", ChannelFormat::Mono);
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Vocal"));
+    s.track_mut(t).unwrap().mixer.output = transit_model::Route::Bus(bus);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Return"));
+    s.track_mut(aux).unwrap().mixer.input = transit_model::Route::Bus(bus);
+    s.track_mut(aux).unwrap().mixer.pan = vec![-1.0];
+    let src = add_source(&mut s, "v.wav", AudioBuffer { sample_rate: RATE, channels: vec![tone(20_000, 0.5)] }, None, FileFormat::Wav);
+    let id = s.new_clip_id();
+    s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "Vocal", src, 0, 0, 20_000));
+    let mut a = Engine::new(s);
+    let reply = a.execute("file.export_dawproject", &json!({"path": path})).unwrap();
+    let mut b = Engine::default();
+    b.execute("session.open", &json!({"path": path})).unwrap();
+    let end = a.session().content_end();
+    let original = transit_mix::render_range(a.session(), Range::new(0, end), 512);
+    let imported = transit_mix::render_range(b.session(), Range::new(0, end), 512);
+    assert!(original[0].iter().any(|x| *x != 0.0) && original[1].iter().all(|x| *x == 0.0), "the original sounds on the left only");
+    let db = level_db(&imported, &original);
+    assert!(imported == original, "the reopened mix differs, at {db:+.3} dB");
+    let notes = reply["notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|n| n == "Mono tracks exported with stereo stems (not routed straight to a plain main output, so their panned level may not come back the same): Vocal."),
+        "{notes:?}"
+    );
+    assert!(notes.iter().any(|n| n == "Tracks exported at their stem's channel count rather than their own: Vocal (1 to 2 channels)."), "{notes:?}");
 }

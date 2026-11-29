@@ -137,16 +137,20 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
         };
         let disk = stage.path.join(format!("track-{index}.wav"));
         let channels = bounce_layout(s, None, false).1.max(1);
-        Bounce::with_options(render(&mut solo, mono), &disk, range, &opts, BounceOptions::default())?.run()?;
+        let collapse = mono && straight_to_main(s, track, channels);
+        Bounce::with_options(render(&mut solo, collapse), &disk, range, &opts, BounceOptions::default())?.run()?;
         let mut stem = Stem { track: track.id, path: format!("audio/track-{index}.wav"), disk, channels, declared: track.channels() };
         if mono {
-            if mono_stem(&stem.disk, &opts)? {
+            if collapse && mono_stem(&stem.disk, &opts)? {
                 stem.channels = 1;
             } else {
-                // Something after the strip made the other side sound (stereo processing on a
-                // send, an aux or the master): the stem keeps the main mix's width at the track's
-                // own default pan, as before, and the track says it is that wide.
-                Bounce::with_options(render(&mut solo, false), &stem.disk, range, &opts, BounceOptions::default())?.run()?;
+                // Anything between the panner and the main output (a bus, an aux, a folder, a
+                // send, a VCA, the master's processing), or a right side that sounds anyway: the
+                // stem is the main mix's width at the track's own default pan, as before this
+                // branch, and its panned level is not guaranteed to come back the same.
+                if collapse {
+                    Bounce::with_options(render(&mut solo, false), &stem.disk, range, &opts, BounceOptions::default())?.run()?;
+                }
                 wide_mono.push(track.name.clone());
             }
         }
@@ -167,7 +171,7 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
     let mut notes = export_notes(s, stems.len(), &left_out);
     if !wide_mono.is_empty() {
         notes.push(format!(
-            "Mono tracks with stereo processing after them were exported as stereo tracks with stereo stems: {}.",
+            "Mono tracks exported with stereo stems (not routed straight to a plain main output, so their panned level may not come back the same): {}.",
             wide_mono.join(", ")
         ));
     }
@@ -177,6 +181,19 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
     log::info!("DAWproject exported: path={:?} tracks={tracks} clips={clips} stems={} left_out=[{}]", path, stems.len(), left_out.join(", "));
     let notice = super::midi::export_marker_notice(s, true);
     Ok(DawprojectReport { path, tracks, clips, stems: stems.len(), notes, left_out, notice })
+}
+
+/// Whether a mono track's stem may be its strip's output alone (one channel, no pan law): the track
+/// goes straight to a stereo main output with no send and no VCA, and the master, if any, has no
+/// inserts, trim or phase flip, so nothing between its panner and the output can change what the
+/// restored fader and pan reproduce.
+fn straight_to_main(s: &Session, track: &transit_model::Track, main_channels: usize) -> bool {
+    let plain_master = |t: &transit_model::Track| t.mixer.inserts.iter().all(Option::is_none) && t.mixer.trim_db == 0.0 && !t.mixer.phase_invert;
+    main_channels == 2
+        && track.mixer.output == transit_model::Route::Main
+        && track.mixer.sends.iter().all(Option::is_none)
+        && track.mixer.vca.is_none()
+        && s.tracks.iter().filter(|t| t.kind == TrackKind::Master).all(plain_master)
 }
 
 /// Whether the hard-left stem at `path` is one channel: every channel after the first is exactly
