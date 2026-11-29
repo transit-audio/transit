@@ -301,6 +301,92 @@ fn midi_voices(recs: &[Rec], f: u64, stacking: bool) -> u32 {
     n
 }
 
+/// One step of a block: an event admitted at its offset, All MIDI Notes Off (the panic), or Stop's
+/// share (All MIDI Notes Off, then `reset`).
+#[derive(Clone, Copy)]
+enum Step {
+    At(u32, PluginEvent),
+    Panic,
+    Stop,
+}
+
+/// [`blocks`] with panics and Stops between admissions.
+fn steps(p: &mut Box<dyn Plugin>, blocks: &[&[Step]]) -> Vec<Rec> {
+    let mut recs = Vec::new();
+    let mut io = vec![vec![0.0f32; 256]; 2];
+    for (k, block) in blocks.iter().enumerate() {
+        for step in *block {
+            match *step {
+                Step::At(offset, e) => assert!(p.event(offset, &e), "admitted: {e:?}"),
+                Step::Panic => p.all_notes_off(),
+                Step::Stop => {
+                    p.all_notes_off();
+                    p.reset();
+                }
+            }
+        }
+        p.process(&mut io, 256);
+        recs.extend(log(p, 256 * k as u64));
+    }
+    assert_eq!(transit_clap_host::UNTRANSLATED.load(std::sync::atomic::Ordering::Relaxed), 0);
+    recs
+}
+
+/// ADR 0059, Decision 4: the panic (and Stop, which does what the panic does before its reset)
+/// releases everything owned at its own boundary, so a release already queued for a later frame
+/// of a press or note it releases is settled there: delivered at offset 0 of the next call (after
+/// CLAP's reset, at Stop), never at its old frame, where it would lift a press or end a note
+/// admitted after the boundary. With note ids and as MIDI bytes.
+#[test]
+fn the_panic_and_stop_settle_a_queued_release_so_later_playing_is_untouched() {
+    let mut fails = Vec::new();
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        // A press, its up queued at 192, the boundary, a new press at 24 with a note under it.
+        let recs = steps(
+            &mut plugin(256),
+            &[
+                &[Step::At(0, cc(0, 64, 127))],
+                &[Step::At(192, cc(0, 64, 0)), boundary, Step::At(24, cc(0, 64, 127)), Step::At(30, on(0, 60)), Step::At(40, off(0, 60))],
+                &[Step::At(44, cc(0, 64, 0))],
+            ],
+        );
+        let pedals: Vec<(u64, i64)> = recs.iter().filter(|r| r.1 == 5).map(|r| (r.0, r.2)).collect();
+        expect(
+            &mut fails,
+            pedals,
+            vec![(0, midi(0, 64, 127)), (256, midi(0, 64, 0)), (280, midi(0, 64, 127)), (556, midi(0, 64, 0))],
+            &format!("{what}: the queued up at offset 0, nothing at 448"),
+        );
+        let id = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+        let upto = |f: u64| replay(&recs.iter().filter(|r| r.0 <= f).copied().collect::<Vec<_>>());
+        expect(&mut fails, upto(555).sustained.contains(&id), true, &format!("{what}: the new press sustains the note to its own release"));
+        // Note A, its off queued at 192, the boundary, note B on the same key at 24, B's off at 556.
+        let script: [&[Step]; 3] =
+            [&[Step::At(0, on(0, 60))], &[Step::At(192, off(0, 60)), boundary, Step::At(24, on(0, 60))], &[Step::At(44, off(0, 60))]];
+        let recs = steps(&mut plugin(256), &script);
+        let ons: Vec<i64> = recs.iter().filter(|r| r.1 == 1).map(|r| r.3).collect();
+        let (a, b) = (ons.first().copied().unwrap_or(-1), ons.get(1).copied().unwrap_or(-1));
+        expect(
+            &mut fails,
+            recs,
+            vec![(0, 1, 60, a), (256, 2, 60, a), (280, 1, 60, b), (556, 2, 60, b)],
+            &format!("note ids, {what}: A's off at offset 0 with its id, nothing at 448"),
+        );
+        let recs = steps(&mut midi_plugin(256), &script);
+        expect(
+            &mut fails,
+            recs.clone(),
+            vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (280, 5, ON_60, 0), (556, 5, OFF_60, 0)],
+            &format!("MIDI bytes, {what}: one off for each on, A's at offset 0"),
+        );
+        for stacking in [true, false] {
+            let got = (midi_voices(&recs, 555, stacking), midi_voices(&recs, 556, stacking));
+            expect(&mut fails, got, (1, 0), &format!("MIDI bytes, {what}, stacking {stacking}: B sounds from 280 until its own off at 556"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
 /// ADR 0059, Decisions 1 and 3b: a safety controller ends a press whose own release is already
 /// queued for a later frame. CC 121 at frame 0 of the next block resets the pedals, so the queued
 /// pedal-up at 192 is superseded: it reaches the plug-in at the controller's frame, ahead of it,

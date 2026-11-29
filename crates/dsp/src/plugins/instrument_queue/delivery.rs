@@ -453,11 +453,20 @@ impl Delivery {
                 Self::insert(items, seq, 0, e.release_event(), e.native, Class::Release(i));
             }
         });
+        // The panic and Stop (not a processing error, whose containment this does not change)
+        // release everything owned at their boundary: a release already queued for a later frame
+        // belongs to an entry whose start was handed (the others were cancelled with theirs), and
+        // is settled there, at offset 0 with the owed ones, so it cannot lift a press or end a note
+        // admitted after the boundary. Every other queued event keeps its frame.
+        if !refault {
+            self.move_to(0, |it| matches!(it.class, Class::Release(_)));
+        }
     }
 
     /// The All MIDI Notes Off action (ADR 0059, Decision 4): every owned sounding voice gets a
-    /// note-off and every owned pedal its release, at offset 0; starts still queued are cancelled
-    /// with their releases. Nothing is reset.
+    /// note-off and every owned pedal its release, at offset 0, and a release already queued for a
+    /// later frame moves to offset 0 with them (oldest reservation first); starts still queued are
+    /// cancelled with their releases; every other queued event keeps its frame. Nothing is reset.
     pub fn all_notes_off(&mut self) {
         self.release_all(false);
     }
