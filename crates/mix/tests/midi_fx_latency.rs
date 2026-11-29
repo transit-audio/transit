@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use transit_audio_io::AudioBuffer;
 use transit_dsp::Plugin;
 use transit_mix::{
-    Adoption, DeviceGeneration, InstanceSpec, Message, MixEngine, NewInstance, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, PluginEvent,
-    RangeRender, RenderTarget, SlotGen, mark_audio_thread, render_track_pre_fader_timed,
+    Adoption, Arrival, DeviceGeneration, Due, EngineEpoch, EventLimits, EventOutcome, INSTRUMENT_SLOT, InstanceSpec, InstrumentEvent, Message,
+    MixEngine, NewInstance, NoteId, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, PluginEvent, RangeRender, RenderFrame, RenderTarget,
+    SlotGen, Source, mark_audio_thread, render_track_pre_fader_timed,
 };
 use transit_model::{
     AutoParam, AutomationLane, AutomationPoint, ChannelFormat, Clip, Frozen, Insert, KeyFrom, KeySource, MidiEffectSlot, Route, Session, SourceAudio,
@@ -55,7 +56,7 @@ impl Plugin for Clicks {
         None
     }
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        let instrument = self.id == CLICKS;
+        let instrument = self.id != READER;
         if instrument {
             for c in io.iter_mut() {
                 c.iter_mut().take(frames).for_each(|x| *x = 0.0);
@@ -121,8 +122,8 @@ fn factory(heard: &Heard) -> impl FnMut(&InstanceSpec, SlotGen) -> Option<NewIns
     move |spec: &InstanceSpec, _| {
         let plugin: Box<dyn Plugin> = match spec.id.as_str() {
             KEYMIX => Box::new(KeyMix),
-            CLICKS | READER => {
-                let id = if spec.id == CLICKS { CLICKS } else { READER };
+            CLICKS | CLICKS_B | READER => {
+                let id = [CLICKS, CLICKS_B, READER].into_iter().find(|id| *id == spec.id)?;
                 Box::new(Clicks { id, heard: Arc::clone(&heard), pending: Vec::with_capacity(4096), rendered: 0 })
             }
             _ => return None,
@@ -187,7 +188,7 @@ struct Rig {
 impl Rig {
     fn new(rate: u32) -> Rig {
         Rig {
-            mix: MixEngine::realtime(target(rate)),
+            mix: MixEngine::realtime_with_events(target(rate), EngineEpoch::FIRST, EventLimits::default()),
             comp: PlanCompiler::new(target(rate), PlanLimits::default()),
             heard: Arc::default(),
             issued: 0,
@@ -220,6 +221,20 @@ impl Rig {
         self.left.extend_from_slice(&self.io[0]);
         self.pos += BLOCK as i64;
         (self.mix.latency, self.mix.status().capacity_exceeded > 0)
+    }
+
+    /// Queues a live event for `track`'s instrument at render frame `at`.
+    fn send(&mut self, track: TrackId, at: u64, message: Message) -> EventOutcome {
+        let target = self.comp.active_bindings().into_iter().find(|b| b.0 == track && b.1 == INSTRUMENT_SLOT).unwrap();
+        self.mix.queue_event(&InstrumentEvent {
+            engine: EngineEpoch::FIRST,
+            target,
+            due: Due::Frame(RenderFrame(at)),
+            transport: None,
+            source: Source { port: 1, channel: 0, generation: 1 },
+            message,
+            arrival: Arrival { host_ns: 0, sequence: 0 },
+        })
     }
 
     fn heard_by(&self, id: &str) -> Vec<(u64, PluginEvent)> {
@@ -272,48 +287,181 @@ fn a_latent_effect_shifts_its_tracks_compensation_by_exactly_its_latency_from_th
     assert_eq!(fx_offline, plain_offline, "an offline render with the chain is the render without it, bit for bit");
 }
 
-/// 120 BPM at 96 kHz: 50 frames a tick. A note every 24,000 frames from frame 5,000.
-fn notes_96k() -> Vec<i64> {
-    (0..12).map(|k| 100 + 480 * k).collect()
+/// The instrument of the transition test's peer path: a second click instrument, written down
+/// under its own id.
+const CLICKS_B: &str = "clap:test.clicks.b";
+
+/// The transition test's frames, relative to its first block (96 kHz, 256-frame blocks): the
+/// increase's adoption, the decrease's, and the end.
+const UP: u64 = 64 * BLOCK as u64;
+const DOWN: u64 = UP + 128 * BLOCK as u64;
+const END: u64 = DOWN + 64 * BLOCK as u64;
+/// ADR 0057 decision 7's tap-transition bound for this configuration: the increase reads the old
+/// delay alone over `[0, FILL_UP)` after adoption (history fill: lines of 8,192 retain 8,448
+/// frames, 9,600 needs 9,856), then crossfades over `[FILL_UP, FILL_UP + 256)`; the decrease
+/// crossfades over `[0, 256)`.
+const FILL_UP: u64 = 1_280;
+const XFADE: u64 = 256;
+
+/// The latency the stage is provisioned with for an event entering it at `q`.
+fn provisioned_at(q: u64) -> u64 {
+    if (UP..DOWN).contains(&q) { 9_600 } else { 960 }
+}
+
+/// The engine's crossfade from `a` to `b`, `j` samples in (decision 7: `old + (new − old) ×
+/// min(j / 256, 1)`), in the same `f32` operations.
+fn blend(a: f32, b: f32, j: u64) -> f32 {
+    let g = (j as f32 / XFADE as f32).min(1.0);
+    a + (b - a) * g
+}
+
+/// The independent oracle of the peer path's output at `t` (frames from the first block), from
+/// its undelayed clicks `x`: 960 late until the increase's crossfade, the blend over it, 9,600
+/// late until the decrease, its blend, then 960 late.
+fn peer(x: &dyn Fn(i64) -> f32, t: u64) -> f32 {
+    let at = |d: u64| x(t as i64 - d as i64);
+    if t < UP + FILL_UP {
+        at(960)
+    } else if t < UP + FILL_UP + XFADE {
+        blend(at(960), at(9_600), t - UP - FILL_UP)
+    } else if t < DOWN {
+        at(9_600)
+    } else if t < DOWN + XFADE {
+        blend(at(9_600), at(960), t - DOWN)
+    } else {
+        at(960)
+    }
 }
 
 #[test]
-fn deferred_activation_keeps_every_block_compensated_through_an_increase_and_a_decrease() {
-    // The effect's parameter goes from 960 to 9,600 and back, at 96 kHz; the first plan's lines
-    // hold 8,192 (960 needs no more), so 9,600 needs replacement lines. Each new plan is compiled
-    // while the old one keeps playing, and adopted at a later block start, between notes.
-    let (s960, _) = two_paths(96_000, &notes_96k(), &[960.0]);
-    let (s9600, _) = two_paths(96_000, &notes_96k(), &[9_600.0]);
+fn a_latency_change_on_the_same_stage_follows_the_engines_tap_transition_sample_for_sample() {
+    // One session: track A plays live notes through one latent stage (960), track B (the peer
+    // path, which needs the compensating delay) the same or other notes with no chain. The same
+    // stage's stored parameter goes to 9,600 and back, in cloned snapshots; each plan is compiled
+    // ten blocks before its adoption frame and adopted there. 96 kHz, 256-frame blocks; the first
+    // plan's lines hold 8,192 and are full by the increase.
+    let mut s = session(96_000);
+    let a = clicks_track(&mut s, &[], &[960.0]);
+    let b = clicks_track(&mut s, &[], &[]);
+    s.track_mut(b).unwrap().instrument = Some(Insert::new(CLICKS_B));
+    let uid = s.track(a).unwrap().midi_effects[0].uid;
+    let mut raised = s.clone();
+    raised.track_mut(a).unwrap().midi_effects[0].params.insert("latency".into(), 9_600.0);
+    let lowered = s.clone();
+    for snapshot in [&raised, &lowered] {
+        assert_eq!(snapshot.track(a).unwrap().midi_effects[0].uid, uid, "the same stage: only its stored parameter changes");
+    }
+    // The note-ons: (frame, on A, on B).
+    let mut events: Vec<(u64, bool, bool)> = Vec::new();
+    // Increase. Paired probes the old delay reads in each history-fill block, at its offset 128.
+    for k in 0..5 {
+        events.push((UP + 128 + 256 * k - 960, true, true));
+    }
+    // Peer probes of the crossfade: the old contribution at offsets 0 and 128, the new at 1, 255
+    // and just after it (256); and a click the old delay would read just after it.
+    for j in [0, 128] {
+        events.push((UP + FILL_UP + j - 960, false, true));
+    }
+    for j in [1, 255, 256] {
+        events.push((UP + FILL_UP + j - 9_600, false, true));
+    }
+    events.push((UP + FILL_UP + XFADE - 960, false, true));
+    // A pre-adoption note on A alone: it entered under 960 and keeps its due frame (unmatched).
+    events.push((UP - 100, true, false));
+    // Post-adoption paired notes, met once the peer read is settled.
+    events.push((UP + 2_000, true, true));
+    events.push((UP + 3_000, true, true));
+    // Decrease: the old contribution at offsets 0, 1, 128 and 255, the new at 64 and 200, both just
+    // after (256), a pre-adoption note on A alone, and post-adoption paired notes.
+    for j in [0, 1, 128, 255, 256] {
+        events.push((DOWN + j - 9_600, false, true));
+    }
+    for j in [64, 200, 256] {
+        events.push((DOWN + j - 960, false, true));
+    }
+    events.push((DOWN - 100, true, false));
+    events.push((DOWN + 2_000, true, true));
+    events.push((DOWN + 3_000, true, true));
+    events.sort_unstable();
+
     let mut rig = Rig::new(96_000);
-    rig.publish(&s960);
-    let (raise_at, up_at, lower_at, down_at) = (312 * BLOCK, 348 * BLOCK, 500 * BLOCK, 629 * BLOCK);
-    let end = 1_160 * BLOCK;
+    rig.publish(&s);
+    let base = rig.mix.next_frame().0;
+    let (mut left, mut right) = (Vec::new(), Vec::new());
     let mut pending = None;
-    let mut blocks = Vec::new();
-    while (rig.pos as usize) < end {
-        let pos = rig.pos as usize;
-        if pos == raise_at {
-            pending = Some(rig.compile(&s9600));
-        } else if pos == lower_at {
-            pending = Some(rig.compile(&s960));
-        } else if pos == up_at || pos == down_at {
+    while (rig.pos as u64) < END {
+        let pos = rig.pos as u64;
+        if pos + 10 * BLOCK as u64 == UP {
+            pending = Some(rig.compile(&raised));
+        } else if pos + 10 * BLOCK as u64 == DOWN {
+            pending = Some(rig.compile(&lowered));
+        } else if pos == UP || pos == DOWN {
+            if pos == UP {
+                assert!(rig.mix.has_pending_events(), "the note that entered at UP - 100 waits in the stage's carry");
+            }
             rig.adopt(pending.take().unwrap());
         }
-        blocks.push((pos, rig.block()));
+        for &(q, on_a, on_b) in events.iter().filter(|(q, ..)| (pos..pos + BLOCK as u64).contains(q)) {
+            for (track, yes) in [(a, on_a), (b, on_b)] {
+                if yes {
+                    assert_eq!(rig.send(track, base + q, Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE }), EventOutcome::Queued);
+                }
+            }
+        }
+        let (latency, clamped) = rig.block();
+        let want = if (UP..DOWN).contains(&pos) { 9_600 } else { 960 };
+        assert_eq!((latency, clamped), (want, false), "block at {pos}: the provisioned target, never clamped");
+        left.extend_from_slice(&rig.io[0]);
+        right.extend_from_slice(&rig.io[1]);
     }
-    for (pos, (latency, clamped)) in blocks {
-        let want = if (up_at..down_at).contains(&pos) { 9_600 } else { 960 };
-        assert_eq!((latency, clamped), (want, false), "the block at {pos}: compensated for what plays, never clamped");
+    assert_eq!(left, right);
+
+    // The latent fixture delivers each note at its input frame plus the latency provisioned when
+    // it entered the stage, not the one in force when it emerges.
+    let on = |id: &str| -> Vec<u64> {
+        rig.heard_by(id).into_iter().filter(|(_, e)| matches!(e.message, Message::NoteOn { .. })).map(|(f, _)| f).collect()
+    };
+    let mut want_a: Vec<u64> = events.iter().filter(|e| e.1).map(|e| e.0 + provisioned_at(e.0)).filter(|f| *f < END).collect();
+    want_a.sort_unstable();
+    assert_eq!(on(CLICKS), want_a, "A: input frame plus the latency provisioned at entry");
+    assert!(on(CLICKS).contains(&(UP + 860)), "the pending note survived the parameter change's adoption");
+    let want_b: Vec<u64> = events.iter().filter(|e| e.2).map(|e| e.0).collect();
+    assert_eq!(on(CLICKS_B), want_b, "B: each note at its frame");
+
+    // Every output sample against the oracle: A's clicks plus the peer path.
+    let x = |n: i64| if n >= 0 && events.iter().any(|e| e.2 && e.0 as i64 == n) { 0.5f32 } else { 0.0 };
+    let clicks_a = |t: u64| if want_a.contains(&t) { 0.5f32 } else { 0.0 };
+    let expect: Vec<f32> = (0..END).map(|t| clicks_a(t) + peer(&x, t)).collect();
+    let first = left.iter().zip(&expect).position(|(g, w)| g.to_bits() != w.to_bits());
+    assert_eq!(first.map(|t| (t, left[t], expect[t])), None, "(frame, engine, oracle) of the first differing sample");
+
+    // The probes, by hand. History fill: the old delay meets A's notes that entered before the
+    // adoption (1.0); the one entering after it (offset 1,152) is heard on B alone, at once.
+    let at = |t: u64| left[t as usize];
+    for k in 0..4 {
+        assert_eq!(at(UP + 128 + 256 * k), 1.0, "fill block {k}");
     }
-    // Every note meets the other path's at its frame plus the latency in force when it played: the
-    // compensation steps once, at each adoption, and never misaligns a note.
-    let want: Vec<(usize, f32)> = (0..12usize)
-        .map(|k| {
-            let n = 5_000 + 24_000 * k;
-            (n + if (up_at..down_at).contains(&n) { 9_600 } else { 960 }, 1.0)
-        })
-        .collect();
-    assert_eq!(nonzero(&rig.left), want);
+    assert_eq!(at(UP + 1_152), 0.5, "a pair entering in the fill window: B through the old delay, alone");
+    assert_eq!(at(UP + 192 + 9_600), 1.0, "and both under the new timing later (B read again by the new delay)");
+    // The crossfade: old 0.5 × (1 − j/256), new 0.5 × j/256; just after it, the new delay alone.
+    assert_eq!(
+        [at(UP + FILL_UP), at(UP + FILL_UP + 1), at(UP + FILL_UP + 128), at(UP + FILL_UP + 255), at(UP + FILL_UP + 256)],
+        [0.5, 0.5 / 256.0, 0.25, 0.5 * 255.0 / 256.0, 0.5]
+    );
+    assert_eq!(at(UP + 860), 0.5, "the pre-adoption note on A keeps its due frame, unmatched");
+    assert_eq!((at(UP + 11_600), at(UP + 12_600)), (1.0, 1.0), "post-adoption pairs meet");
+    // Fixture-specific (this isolated, finite-delay click fixture, not a general guarantee): every
+    // sample from the first full block after max(Ttap, 960, 9,600) = 9,600, at 9,728, is under the
+    // new timing alone.
+    for t in UP + 9_728..DOWN {
+        let new_a = if events.iter().any(|e| e.1 && e.0 >= UP && e.0 + 9_600 == t) { 0.5 } else { 0.0 };
+        assert_eq!(at(t), new_a + x(t as i64 - 9_600), "frame {t}: the new timing alone");
+    }
+    // Decrease: old contributions fade out over [0, 256), new ones fade in, the new delay alone after.
+    assert_eq!([at(DOWN), at(DOWN + 1), at(DOWN + 128), at(DOWN + 255)], [0.5, 0.5 * 255.0 / 256.0, 0.25, 0.5 / 256.0]);
+    assert_eq!([at(DOWN + 64), at(DOWN + 200), at(DOWN + 256)], [0.125, 0.5 * 200.0 / 256.0, 0.5]);
+    assert_eq!(at(DOWN + 9_500), 0.5, "the pre-adoption note on A entered under 9,600 and keeps its due frame, unmatched");
+    assert_eq!((at(DOWN + 2_960), at(DOWN + 3_960)), (1.0, 1.0), "post-adoption pairs meet");
 }
 
 #[test]
