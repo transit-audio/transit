@@ -320,17 +320,38 @@ fn a_size_claim_over_the_cap_is_refused_unread_and_a_false_one_stops_the_read() 
     w.write_all(&bytes).unwrap();
     let honest = w.finish().unwrap().into_inner();
     let caps = audio::Caps { files: 10, file_bytes: len - 1, total_bytes: 1 << 40, decoded_bytes: 1 << 40 };
-    let (s, report) = read_with(honest.clone(), caps);
+    let read_counted = |archive: Vec<u8>, caps| {
+        let before = entry_bytes();
+        let (s, report) = read_with(archive, caps);
+        (s, report, entry_bytes() - before)
+    };
+    // Over the cap by its claim: refused with not one byte of it read.
+    let (s, report, read) = read_counted(honest.clone(), caps);
     assert_eq!(report, vec![line("1 audio files over the size limit")]);
+    assert_eq!(read, 0, "refused unread");
     assert!(s.sources.is_empty());
-    let (s, report) = read_with(honest.clone(), audio::Caps { file_bytes: len, ..caps });
+    let (s, report, read) = read_counted(honest.clone(), audio::Caps { file_bytes: len, ..caps });
     assert!(report.is_empty(), "{report:?}");
+    assert_eq!(read, len);
     assert_plays(&s, "Vox", &file);
-    // A claim of 100 bytes passes the cap, but the entry expands past it (a bomb's shape): the
-    // read stops at the claim and the file is left out, never decoded.
-    let (s, report) = read_with(claim_size(honest, "audio/a.wav", 100), caps);
+    // The importer's own bound stops the read, whatever the archive would hand over: with 40
+    // bytes of room left it reads 41 and stops, honest claim or false.
+    let room = audio::Caps { file_bytes: len, total_bytes: 40, ..caps };
+    let (s, report, read) = read_counted(honest.clone(), room);
+    assert_eq!((report, read), (vec![line("1 audio files past the total size limit")], 41));
+    assert!(s.sources.is_empty());
+    let (_, report, read) = read_counted(claim_size(honest.clone(), "audio/a.wav", 100), room);
+    assert_eq!((report, read), (vec![line("1 audio files past the total size limit")], 41), "stopped before the archive's own bound at 100");
+    // A claim of 100 bytes with room to spare: the archive reader stops at its claim (the entry
+    // expands past it, a bomb's shape) and the file is left out, never decoded.
+    let (s, report, read) = read_counted(claim_size(honest, "audio/a.wav", 100), caps);
     assert_eq!(report, vec![line("1 audio files damaged or cut short in the project file")]);
+    assert!(read <= 100, "{read}");
     assert!(s.sources.is_empty() && s.tracks[0].clips().is_empty());
+}
+
+fn entry_bytes() -> u64 {
+    audio::ENTRY_BYTES.with(std::cell::Cell::get)
 }
 
 #[test]
@@ -462,6 +483,17 @@ fn an_exported_session_opens_with_its_audio_sample_for_sample() {
     }
     assert_eq!(s.sources.len(), 2, "the instrument track's stem is not copied in");
     assert!(s.sources.iter().all(|x| x.unsaved && x.path.starts_with("Audio Files/")), "{:?}", s.sources);
+    // The whole mix, through faders, pans and the main bus, with the instrument track (whose
+    // sound is not imported) muted on both sides.
+    let muted = |s: &Session| {
+        let mut s = s.clone();
+        s.tracks.iter_mut().filter(|t| t.name == "Keys").for_each(|t| t.mixer.mute = true);
+        transit_mix::render_range(&s, Range::new(0, end), 512)
+    };
+    let (want, got) = (muted(a.session()), muted(s));
+    assert!(want.iter().flatten().any(|x| *x != 0.0));
+    let db = level_db(&got, &want);
+    assert!(got == want, "the imported session's mix differs from the original's, at {db:+.3} dB");
 }
 
 #[test]

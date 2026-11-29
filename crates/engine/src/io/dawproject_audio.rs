@@ -43,6 +43,8 @@ pub(super) struct Caps {
 thread_local! {
     /// Files this thread started to decode: a test shows a file over the budget never was.
     pub(super) static DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Bytes this thread read out of audio entries: a test shows what a refusal read.
+    pub(super) static ENTRY_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// One file per track at the track cap (1,000). Each file up to 4 GiB, the ordinary import's own
@@ -509,6 +511,8 @@ impl<'a> Files<'a> {
         let mut bytes = Vec::new();
         let read = f.by_ref().take(room.saturating_add(1)).read_to_end(&mut bytes);
         self.bytes = self.bytes.saturating_add(bytes.len() as u64);
+        #[cfg(test)]
+        ENTRY_BYTES.with(|n| n.set(n.get() + bytes.len() as u64));
         if bytes.len() as u64 > room {
             return Err(if room == self.caps.file_bytes { TOO_LARGE } else { PAST_TOTAL });
         }
