@@ -1003,3 +1003,32 @@ fn linked_clips_keep_their_side_and_linked_audio_alone_makes_an_audio_track() {
     let kinds: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips().len())).collect();
     assert_eq!(kinds, vec![("Keys", TrackKind::Instrument, 1), ("Linked", TrackKind::Audio, 0), ("Source", TrackKind::Audio, 1)]);
 }
+
+#[test]
+fn a_linked_note_only_track_and_a_notes_plus_linked_audio_track_keep_the_notes_side() {
+    let structure = r#"<Track contentType="notes" id="t1" name="Keys"><Channel role="regular" audioChannels="2" id="c1"/></Track>
+      <Track contentType="notes" id="t2" name="Echo"><Channel role="regular" audioChannels="2" id="c2"/></Track>
+      <Track contentType="audio notes" id="t3" name="Mixed"><Channel role="regular" audioChannels="2" id="c3"/></Track>
+      <Track contentType="audio" id="t4" name="Source"><Channel role="regular" audioChannels="2" id="c4"/></Track>"#;
+    let lanes = [
+        lane("t1", r#"<Clip time="0" duration="1"><Notes id="n1"><Note time="0" duration="1" key="60"/></Notes></Clip>"#),
+        // Only a linked note clip: still a notes track.
+        lane("t2", r#"<Clip time="0" duration="1" reference="n1"/>"#),
+        // A note clip and a linked audio clip: the notes are kept, the audio counted.
+        lane("t3", r#"<Clip time="0" duration="1"><Notes><Note time="0" duration="1" key="62"/></Notes></Clip><Clip time="2" duration="1" reference="audio-id"/>"#),
+        lane("t4", r#"<Clip time="4" duration="1"><Audio id="audio-id" channels="2" sampleRate="48000"><File path="audio/a.wav"/></Audio></Clip>"#),
+    ]
+    .concat();
+    let (s, report) = read(&project(structure, &lanes), &[("audio/a.wav", &wav(&stereo(48_000), RATE))]);
+    assert_eq!(report, vec![line("1 audio clips on tracks that also hold notes (the notes are kept)"), line("1 linked clips")]);
+    let kinds: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips().len())).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("Keys", TrackKind::Instrument, 1),
+            ("Echo", TrackKind::Instrument, 0),
+            ("Mixed", TrackKind::Instrument, 1),
+            ("Source", TrackKind::Audio, 1)
+        ]
+    );
+}
