@@ -435,3 +435,21 @@ pub(crate) fn omni_pairs_across_channels<P: Probe>(make: impl Fn() -> P) {
     assert!(!p.holds(62), "every key released");
     assert_eq!(outstanding(&p), 0, "and every owned note with it");
 }
+
+/// Every release class at a full ordinary allowance (ADR 0059, Decision 7's evidence for R2): an
+/// owned note-off, an owned pedal release and a release of nothing are each accepted (`true`), and
+/// the owned voice and pedal end.
+pub(crate) fn releases_are_accepted_at_a_full_allowance<P: Probe>(make: impl Fn() -> P) {
+    let mut p = make();
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.holds(60) && p.pedal_down());
+    fill_allowance(&mut p);
+    assert!(p.event(0, &off(60, PluginEvent::NO_ID)), "an owned note-off");
+    assert!(p.event(1, &cc(64, 0)), "an owned pedal release");
+    assert!(p.event(2, &off(61, PluginEvent::NO_ID)), "a release of nothing");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60) && !p.kept(60) && !p.pedal_down(), "the voice and the pedal ended");
+    assert_eq!(outstanding(&p), 0);
+}

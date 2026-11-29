@@ -103,6 +103,11 @@ fn capacity_cases_refuse_nothing() {
     scenarios::capacity_cases_refuse_nothing(make);
 }
 
+#[test]
+fn releases_are_accepted_at_a_full_allowance() {
+    scenarios::releases_are_accepted_at_a_full_allowance(make);
+}
+
 /// The core pairs by the ledger: every note it gets carries its entry's native id, so with key 60
 /// struck as voice 42 and then anonymously, the anonymous note-off releases the anonymous voice
 /// and leaves voice 42 sounding, whatever ids the host used.

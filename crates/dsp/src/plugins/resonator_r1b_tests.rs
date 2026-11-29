@@ -80,6 +80,11 @@ fn capacity_cases_refuse_nothing() {
 }
 
 #[test]
+fn releases_are_accepted_at_a_full_allowance() {
+    scenarios::releases_are_accepted_at_a_full_allowance(make);
+}
+
+#[test]
 fn omni_pairs_across_channels() {
     scenarios::omni_pairs_across_channels(make);
 }
