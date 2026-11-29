@@ -13,6 +13,13 @@ pub(crate) fn observe_raw<'a>(strips: impl Iterator<Item = &'a mut Strip>, statu
                     status.raw_latency_revision = status.raw_latency_revision.saturating_add(1);
                 }
             }
+            // A MIDI effect whose reported latency changed asks for a plan that provisions it
+            // (ADR 0057, decision 7: deferred activation).
+            if let Some(e) = st.instrument.as_mut().and_then(|i| i.events.as_deref_mut())
+                && e.fx.observe_latency()
+            {
+                status.raw_latency_revision = status.raw_latency_revision.saturating_add(1);
+            }
         });
     }
 }
@@ -108,7 +115,12 @@ pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: Ren
             })
             .max()
             .unwrap_or(0);
-        let mut own = t.freeze.as_ref().map_or_else(|| raw.get(&(t.id, INSTRUMENT_SLOT)).copied().unwrap_or(0), |f| f.latency as usize);
+        // A frozen track's render holds its MIDI effect chain's latency; a live one's chain counts
+        // like its instrument (ADR 0057, decision 7).
+        let mut own = t.freeze.as_ref().map_or_else(
+            || raw.get(&(t.id, INSTRUMENT_SLOT)).copied().unwrap_or(0).saturating_add(raw.get(&(t.id, MIDI_CHAIN_SLOT)).copied().unwrap_or(0)),
+            |f| f.latency as usize,
+        );
         let hw = hardware::specs_of(t, io, &sinks, target.in_channels, target.sample_rate);
         for (k, ins) in t.mixer.inserts.iter().enumerate().filter_map(|(k, i)| i.as_ref().map(|i| (k, i))) {
             if !ins.active || ins.bypass || selected.contains(&ins.uid.get()) {
@@ -237,6 +249,8 @@ impl Paths {
             let mut n = t.freeze.as_ref().map_or(0, |f| f.latency as usize);
             if t.freeze.is_none() {
                 n = n.saturating_add(raw.get(&(t.id, INSTRUMENT_SLOT)).copied().unwrap_or(0));
+                // The MIDI effect chain counts on the path and is never selected (ADR 0057, decision 7).
+                n = n.saturating_add(raw.get(&(t.id, MIDI_CHAIN_SLOT)).copied().unwrap_or(0));
                 for (k, ins) in t.mixer.inserts.iter().enumerate().filter_map(|(k, x)| x.as_ref().map(|x| (k, x))) {
                     if ins.active && !ins.bypass && !selected.contains(&ins.uid.get()) {
                         n = n.saturating_add(raw.get(&(t.id, k)).copied().unwrap_or(0));

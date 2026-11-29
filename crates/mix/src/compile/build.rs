@@ -44,6 +44,20 @@ impl PlanCompiler {
         for (track, spec) in &desc.external {
             raw.insert((*track, INSTRUMENT_SLOT), if self.live_input && !spec.src.is_empty() { spec.latency as usize } else { 0 });
         }
+        // Each MIDI effect chain's requested latency, on a track whose instrument this plan holds (no
+        // chain runs without one): planned like the instrument's, never bypassed by Low Latency
+        // (ADR 0057, decision 7). The figures are the snapshot `describe` read.
+        let runs_chain = |track: TrackId| {
+            per_strip.iter().any(|(ti, _, ps, _)| {
+                s.tracks.get(*ti).is_some_and(|t| t.id == track)
+                    && ps.iter().any(|p| p.kind == CellKind::Instrument && !matches!(p.plan, SlotPlan::Absent))
+            })
+        };
+        let midi: HashMap<TrackId, usize> =
+            desc.midi.iter().filter(|(t, _)| runs_chain(*t)).map(|(t, f)| (*t, crate::midi_fx::latency::sum(f))).collect();
+        for (track, latency) in &midi {
+            raw.insert((*track, crate::MIDI_CHAIN_SLOT), *latency);
+        }
         let selection_target = RenderTarget { in_channels: if self.live_input { self.target.in_channels } else { 0 }, ..self.target };
         desc.bypass = self
             .low_latency_limit
@@ -66,7 +80,8 @@ impl PlanCompiler {
                                     .and_then(Option::as_ref)
                                     .is_some_and(|ins| ins.active && !ins.bypass && !desc.bypass.contains(&ins.uid.get())))
                     })
-                    .fold(t.freeze.as_ref().map_or(0, |f| f.latency as usize), |a, p| a.saturating_add(latency_of(p, self)));
+                    .fold(t.freeze.as_ref().map_or(0, |f| f.latency as usize), |a, p| a.saturating_add(latency_of(p, self)))
+                    .saturating_add(midi.get(&t.id).copied().unwrap_or(0));
                 let hw = crate::hardware::latency_of(t, &self.io, self.target.sample_rate);
                 Some((t.id, l.saturating_add(hw).saturating_add(crate::external::latency_of(t, &self.io, self.target.sample_rate))))
             })
@@ -117,6 +132,8 @@ impl PlanCompiler {
             // A cell per chain position up to the last hosted MIDI effect stage (ADR 0064, 8.2).
             let stages = planned.iter().filter(|p| p.kind == CellKind::MidiFx).map(|p| usize::from(p.index) + 1).max().unwrap_or(0);
             st.midi_fx = (0..stages).map(|_| None).collect();
+            // What this plan provisions for the chain's stages (ADR 0057, decision 7).
+            st.midi_provision = desc.midi.iter().find(|(id, _)| *id == t.id).map_or_else(|| Box::new([]) as Box<[_]>, |(_, f)| f.clone());
             st.hw = desc.hardware.iter().filter(|(id, _)| *id == t.id).map(|(_, sp)| crate::hardware::HwSlot::new(sp.clone(), block)).collect();
             st.ext = desc.external.iter().find(|(id, _)| *id == t.id).map(|(_, sp)| crate::external::ExtSlot::new(sp.clone()));
             st.clipbuf = vec![vec![0.0; block]; ch];

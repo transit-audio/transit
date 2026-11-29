@@ -402,7 +402,9 @@ impl KeyBank {
         }
         // A frozen track reports the latency of the chain its render replaces (`frozen_latency`): the
         // forward pass reads `st.latency`, so dropping it here made a frozen key source arrive early.
-        let mut own = crate::head_latency(t, st, duplex, aligned);
+        // The MIDI effect chain's provisioned latency delays the strip's signal like the
+        // instrument's own (ADR 0057, decision 7), so the keyed insert meets its key with it.
+        let mut own = crate::head_latency(t, st, duplex, aligned).saturating_add(crate::strip::midi_latency(st));
         let mut short = 0usize;
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
             // A hardware insert has no plug-in: its round trip is the latency before the next slot.

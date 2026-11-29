@@ -300,6 +300,9 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // Hosted MIDI effect stages: their slots are in `slots` (the plugins part and each slot's
         // state), their count in the strip's configuration.
         midi_fx,
+        // The MIDI effect chain's provisioning (ADR 0057, decision 7): the plan's, in the strip's
+        // configuration.
+        midi_provision,
         chase,
         edited,
         muted,
@@ -389,6 +392,11 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
             w.usize(hw.len());
             hw.iter().for_each(|h| h.record_config(w));
             w.present(ext.as_ref(), |w, x| x.record_config(w));
+            w.usize(midi_provision.len());
+            for (uid, latency) in midi_provision {
+                w.u64(*uid);
+                w.usize(*latency);
+            }
         });
         w.child(|w| {
             w.usize(*latency);

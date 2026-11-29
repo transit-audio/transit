@@ -203,7 +203,18 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     // A member of a rack runs the rack's MIDI effects ahead of its own (ADR 0036).
                     let rack = t.folder.and_then(|_| s.rack_of(t)).map(|(r, _)| r);
                     // A chain edit ends the track's voices and releases its pedals here (ADR 0057, P3a).
-                    e.begin_fx(&mut *inst.plugin, &mut strip.midi_fx, t, rack, pos, transport, s.sample_rate.as_f64(), live.frame, frames);
+                    e.begin_fx(
+                        &mut *inst.plugin,
+                        &mut strip.midi_fx,
+                        &strip.midi_provision,
+                        t,
+                        rack,
+                        pos,
+                        transport,
+                        s.sample_rate.as_f64(),
+                        live.frame,
+                        frames,
+                    );
                     e.retry_releases(&mut *inst.plugin);
                     // A member that left its rack lets go of what the rack held (ADR 0034).
                     e.rack_membership(&mut *inst.plugin, rack.is_some());
@@ -295,6 +306,8 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     // A latent instrument delays its track like an insert does (G8), and so does an External
     // Instrument that plays (ADR 0020 decision 6).
     // A frozen track reports the latency of the chain its render replaces.
+    // The MIDI effect chain's latency is not in it: the note readers' view is after the chain, so
+    // their alignment never counts it; the strip's compensation does, below (ADR 0057, decision 7).
     let mut latency = head_latency(t, strip, !live.input.is_empty(), live.aligned);
     strip.key_in.iter_mut().for_each(|k| k.ran = false);
     strip.hw.iter_mut().for_each(hardware::HwSlot::rest);
@@ -366,7 +379,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         e.fx.notes.clear();
     }
     strip.gr = gr;
-    strip.latency = latency.min(MAX_LATENCY);
+    strip.latency = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
 }
 
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
@@ -603,6 +616,14 @@ pub(crate) fn head_latency(t: &Track, strip: &Strip, duplex: bool, aligned: bool
     frozen_latency(t)
         .saturating_add(strip.instrument.as_ref().filter(|i| !i.failed).map_or(0, |i| i.plugin.latency()))
         .saturating_add(strip.ext.as_ref().map_or(0, |x| x.latency(duplex, aligned)))
+}
+
+/// The latency the adopted plan provisions for the track's MIDI effect chain, `L_midi` (ADR 0057,
+/// decision 7): the chain delays what reaches the instrument by it, so the strip's compensation and
+/// key alignment count it ahead of the instrument's own; the note readers' alignment never does.
+/// Nothing while the instrument does not run (no chain runs then), as for its own latency.
+pub(crate) fn midi_latency(strip: &Strip) -> usize {
+    strip.instrument.as_ref().filter(|i| !i.failed && i.events.is_some()).map_or(0, |_| crate::midi_fx::latency::sum(&strip.midi_provision))
 }
 
 /// The latency in samples a frozen track reports (0 for any other).

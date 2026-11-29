@@ -79,7 +79,7 @@ impl Rig {
     /// One block of `n` frames with the input events of `events` that fall in it (absolute frames).
     pub(super) fn block(&mut self, n: usize, events: &[(u64, PluginEvent)]) {
         self.inst.at = self.frame;
-        let edit = self.host.begin_with(&mut self.inst, &mut self.cells, &self.track, None, 0, &Transport::default(), 48_000.0, self.frame, n);
+        let edit = self.host.begin_with(&mut self.inst, &mut self.cells, &[], &self.track, None, 0, &Transport::default(), 48_000.0, self.frame, n);
         if edit.is_some() {
             // The mix's edit steps (ADR 0057, 2.13): the host's pedal-ups.
             self.host.release_pedals(&mut self.inst);

@@ -256,6 +256,12 @@ pub const INSTRUMENT_SLOT: usize = usize::MAX;
 /// [`RACK_SLOT`].
 pub const MIDI_FX_SLOT: usize = 1 << (usize::BITS - 2);
 
+/// The key of a track's MIDI effect chain in the plan build's raw latencies
+/// ([`SlotLatencies`]): the chain's requested latency (ADR 0057, decision 7), which Low Latency
+/// counts on the track's path and never bypasses. Just below [`MIDI_FX_SLOT`], so it is no insert
+/// index, no clip-effect slot and no stage's slot.
+pub(crate) const MIDI_CHAIN_SLOT: usize = MIDI_FX_SLOT - 1;
+
 /// The slot index of the hosted MIDI effect stage at chain position `index` of a track's own
 /// chain ([`MIDI_FX_SLOT`]); `None` past [`transit_model::MAX_MIDI_EFFECTS`].
 #[must_use]
@@ -606,6 +612,10 @@ struct Strip {
     /// Plan mode, an instrument track: the instances of its hosted MIDI effect stages, by chain
     /// position of its own chain (ADR 0064, 8.2); empty when it has none.
     midi_fx: Vec<Option<PluginSlot>>,
+    /// Plan mode: the latency the plan provisions for each stage of the track's MIDI effect chain
+    /// that asks for one (ADR 0057, decision 7; [`midi_fx::latency`]); empty for every chain whose
+    /// stages report none. Made by the compiler, never on the audio thread.
+    midi_provision: midi_fx::latency::Figures,
     /// The instrument's next block starts somewhere new: send it the controllers in effect there.
     chase: bool,
     /// An edit was adopted since the instrument's last block: its clip notes are checked against
@@ -616,8 +626,8 @@ struct Strip {
     /// Per-clip effect chains (Clip Effects) and a scratch buffer to render clips into.
     clip_fx: ClipFxTable,
     clipbuf: Vec<Vec<f32>>,
-    /// Total latency of the instrument, the active inserts and the delays before keyed inserts
-    /// (samples).
+    /// Total latency of the MIDI effect chain (its provisioned figure), the instrument, the active
+    /// inserts and the delays before keyed inserts (samples).
     latency: usize,
     /// Plan mode: the delay of this strip's own signal before each keyed insert (a key that
     /// arrives late, [`KeyBank::align`]).
@@ -893,6 +903,7 @@ impl Strip {
             plugins: Vec::new(),
             instrument: None,
             midi_fx: Vec::new(),
+            midi_provision: Box::new([]),
             chase: true,
             edited: false,
             muted: false,

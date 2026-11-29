@@ -67,6 +67,7 @@ use crate::note_view::NoteView;
 mod delivery;
 mod edit;
 mod hosted;
+pub(crate) mod latency;
 mod ledger;
 mod output;
 use delivery::{NO_NOTE, Note, Trigger, oldest};
@@ -182,6 +183,9 @@ struct Stage {
     hosted: Option<Hosted>,
     carry: [Carried; MIDI_FX_CARRY],
     carry_len: usize,
+    /// The latency the effect reported when last observed (`observe_latency`; ADR 0057, decision
+    /// 7): its provisioned figure when the stage was made, 0 while bypassed.
+    seen: usize,
 }
 
 /// The MIDI effect chain of one instrument slot. See the module documentation.
@@ -347,17 +351,20 @@ impl MidiFxHost {
         frame: u64,
         frames: usize,
     ) -> Option<ChainEdit> {
-        self.begin_with(plugin, &mut [], t, rack, pos, transport, sample_rate, frame, frames)
+        self.begin_with(plugin, &mut [], &[], t, rack, pos, transport, sample_rate, frame, frames)
     }
 
     /// [`MidiFxHost::begin`] with the instances of the track's hosted stages (`cells`, by position
     /// in its own chain, ADR 0064 HM2): a hosted stage's instance arriving or leaving, a state the
     /// user did not ask for entered or left, or a new lifecycle generation is a barrier with an
-    /// edit's steps, before the block's events ([`hosted`]).
+    /// edit's steps, before the block's events ([`hosted`]). `provision`: the latency the adopted
+    /// plan provisions for each stage that asks for one ([`latency`]), given to each effect after
+    /// its parameters and the sample rate, before it processes (ADR 0057, decision 7).
     pub(crate) fn begin_with(
         &mut self,
         plugin: &mut dyn Plugin,
         cells: &mut [Option<crate::PluginSlot>],
+        provision: &[(u64, usize)],
         t: &Track,
         rack: Option<&Track>,
         pos: Samples,
@@ -400,6 +407,7 @@ impl MidiFxHost {
                         s.fx = fx;
                         s.hosted = hosted.map(|h| Hosted { failed, ..h });
                         s.carry_len = 0;
+                        s.seen = latency::of(provision, s.uid);
                     }
                     None => {
                         *slot = Some(Stage {
@@ -410,6 +418,7 @@ impl MidiFxHost {
                             hosted,
                             carry: [NO_CARRY; MIDI_FX_CARRY],
                             carry_len: 0,
+                            seen: latency::of(provision, w.uid.get()),
                         });
                     }
                 }
@@ -426,7 +435,9 @@ impl MidiFxHost {
         }
         for (i, s) in self.stages.iter_mut().enumerate().take(n) {
             let Some((owner, index, w)) = entry(i) else { continue };
-            let Some(fx) = s.as_mut().filter(|s| !s.bypass).and_then(|s| s.fx.as_mut()) else { continue };
+            let Some(s) = s.as_mut().filter(|s| !s.bypass) else { continue };
+            let uid = s.uid;
+            let Some(fx) = s.fx.as_mut() else { continue };
             let fx = fx.effect();
             for p in fx.info().params {
                 if let Some(v) = param_value(owner, index, w, p.id, pos) {
@@ -437,6 +448,9 @@ impl MidiFxHost {
             }
             fx.set_transport(transport);
             fx.set_sample_rate(sample_rate);
+            // Deferred activation: the effect plays with what the adopted plan compensates, whatever
+            // its parameters ask for now (a stage with no figure is provisioned none).
+            fx.set_provisioned_latency(latency::of(provision, uid));
         }
         self.frames = u32::try_from(frames).unwrap_or(u32::MAX).max(1);
         // A block the strip did not render (a render worker held it) leaves carried events overdue:
@@ -542,6 +556,20 @@ impl MidiFxHost {
             }
             self.end_notes(plugin);
         }
+    }
+
+    /// After a rendered block: whether any stage's reported latency differs from what it reported
+    /// when last observed (a bypassed stage, or one without a built-in effect, reports none), so
+    /// the runtime asks for a plan that provisions it (ADR 0057, decision 7; `observe_raw`). A
+    /// fresh stage starts from its provisioned figure, which its first plan read from it, so it
+    /// changes nothing. Bounded by the chain's stages; allocates nothing.
+    pub(crate) fn observe_latency(&mut self) -> bool {
+        let mut changed = false;
+        for s in self.stages.iter_mut().take(self.len).flatten() {
+            let reported = s.fx.as_ref().filter(|_| !s.bypass).map_or(0, |fx| fx.effect_ref().latency());
+            changed |= std::mem::replace(&mut s.seen, reported) != reported;
+        }
+        changed
     }
 
     /// Runs `a` (`a_len` events at offsets below `frames`) through the chain and gives the result
@@ -733,7 +761,7 @@ impl MidiFxHost {
         );
         w.usize(stages.len());
         for s in stages {
-            w.present(s.as_ref(), |w, Stage { uid, plugin, bypass, fx, hosted, carry, carry_len }| {
+            w.present(s.as_ref(), |w, Stage { uid, plugin, bypass, fx, hosted, carry, carry_len, seen }| {
                 w.u64(*uid);
                 w.u64(*plugin);
                 w.bool(*bypass);
@@ -760,6 +788,7 @@ impl MidiFxHost {
                     w.u64(*due);
                     crate::fingerprint::event_record(w, event);
                 }
+                w.usize(*seen);
             });
         }
         w.usize(*len);

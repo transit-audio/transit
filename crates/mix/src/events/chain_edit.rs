@@ -21,6 +21,7 @@ impl InstrumentEvents {
         &mut self,
         plugin: &mut dyn Plugin,
         cells: &mut [Option<crate::PluginSlot>],
+        provision: &[(u64, usize)],
         t: &Track,
         rack: Option<&Track>,
         pos: Samples,
@@ -29,7 +30,7 @@ impl InstrumentEvents {
         frame: u64,
         frames: usize,
     ) {
-        let Some(edit) = self.fx.begin_with(plugin, cells, t, rack, pos, transport, sample_rate, frame, frames) else { return };
+        let Some(edit) = self.fx.begin_with(plugin, cells, provision, t, rack, pos, transport, sample_rate, frame, frames) else { return };
         if edit.first {
             self.end_direct_voices(plugin);
         }

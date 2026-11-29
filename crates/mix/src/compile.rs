@@ -135,6 +135,10 @@ struct Desc {
     hardware: Vec<(TrackId, crate::hardware::HwSpec)>,
     /// The External Instruments: their return channels and latency (ADR 0020).
     external: Vec<(TrackId, crate::external::ExtSpec)>,
+    /// The latency each MIDI effect chain asks for and the plan provisions, by track, for the
+    /// chains with a stage that asks for one (ADR 0057, decision 7; [`crate::midi_fx::latency`]).
+    /// Part of the structure, so changed figures always bring new tables.
+    midi: Vec<(TrackId, crate::midi_fx::latency::Figures)>,
 }
 
 /// What the compiler knows of one plan's tables.
@@ -150,8 +154,9 @@ struct Shadow {
 }
 
 impl Shadow {
-    /// The latency of a track's instrument and inserts in this plan.
+    /// The latency of a track's MIDI effect chain, instrument and inserts in this plan.
     fn track_latency(&self, track: &Track, bypass: &BTreeSet<u64>, selecting: bool) -> usize {
+        let midi = self.desc.as_ref().and_then(|d| d.midi.iter().find(|(t, _)| *t == track.id)).map_or(0, |(_, f)| crate::midi_fx::latency::sum(f));
         self.slots
             .iter()
             .filter(|((t, k), sl)| {
@@ -166,7 +171,7 @@ impl Shadow {
                                 .and_then(Option::as_ref)
                                 .is_some_and(|ins| ins.active && !ins.bypass && !bypass.contains(&ins.uid.get()))))
             })
-            .fold(0usize, |a, (_, sl)| a.saturating_add(sl.raw_latency.load(std::sync::atomic::Ordering::Acquire)))
+            .fold(midi, |a, (_, sl)| a.saturating_add(sl.raw_latency.load(std::sync::atomic::Ordering::Acquire)))
     }
 
     /// The live strip of `track` a new strip of this shape takes over (its index), if any.
@@ -870,6 +875,16 @@ impl PlanCompiler {
             }
         }
         desc.tail = crate::graph::tail::describe(s, rows, phase1, aux_end, &desc.keys, &desc.sink_routes, &desc.hardware);
+        // Each MIDI effect chain's requested figures, read once for this plan: its planning and its
+        // provisioning use this snapshot (ADR 0057, decision 7). Only a track with an instrument to
+        // instance runs a chain.
+        let rate = f64::from(self.target.sample_rate);
+        for t in rows.iter().filter_map(|&ti| s.tracks.get(ti)).filter(|t| specs.contains_key(&(t.id, INSTRUMENT_SLOT))) {
+            let figures = crate::midi_fx::latency::requested(s, t, rate);
+            if !figures.is_empty() {
+                desc.midi.push((t.id, figures));
+            }
+        }
         Description { desc, order, specs }
     }
 
