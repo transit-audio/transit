@@ -9,12 +9,20 @@
 //! the instrument sees them) and, after each call, the keys held, the keys the pedal keeps and the
 //! pedal. It is integers and exact values only, so it is pinned on every platform.
 //!
-//! - `BASE` was captured at the pre-R1-b commit 23578ae8 and `HEAD` at the R1-b head, both on
-//!   Windows 11 x86-64 with rustc 1.99.1 (58cf8f9c3 2026-10-13), with this file's `scenarios` and
-//!   `run` unchanged: a `git archive` copy of 23578ae8 with the driver added as a test of
-//!   transit-dsp, and the head tree, each run with
-//!   `BUILTIN_DIGESTS_OUT=<file> cargo test --locked -p transit-dsp --test builtin_digests`
-//!   (the out file lists every row).
+//! - Provenance. `BASE` (audio, verdicts, refusals) was captured at the pre-R1-b commit 23578ae8
+//!   and `HEAD`'s audio, verdicts and refusals at the R1-b tree of commit c20e5cfe, both on
+//!   Windows 11 x86-64 with rustc 1.99.1 (58cf8f9c3 2026-10-13), by one standalone driver
+//!   revision (sha256 6a1dc830f829e8fe2116fb289389b90f93c78e02e32d4bda937b875ec2b2152c, kept with
+//!   the review notes) added as a test of transit-dsp to a `git archive` copy of 23578ae8 and to
+//!   the head tree. That revision had the 25 scenarios and the audio and verdict digests of this
+//!   file. This file has changed since: `run` turns on the delivery log (`observe_delivery`,
+//!   absent at the base) and returns it; `state_load_while_sounding` requires the frozen snapshot
+//!   and offers it to all five (the revision loaded it into the Texture Synth only; the other
+//!   four now refuse it, which changes neither their audio nor their verdicts: today's run
+//!   reproduces `HEAD`'s audio, verdicts and refusals exactly); and the delivery digests, their
+//!   named checks and the opt-in condition were added. `DELIVERY` was captured with this file at
+//!   its own commit (see its doc comment). Re-capture: `BUILTIN_DIGESTS_OUT=<file> cargo test
+//!   --locked -p transit-dsp --test builtin_digests` (the out file lists every row).
 //! - `DELIVERY` was captured at the R1-b head only, the same way: the base has no delivery seam,
 //!   so the comparison with the base rests on the opt-in audio digests; `DELIVERY` guards future
 //!   regressions. `BUILTIN_DELIVERY_LOGS=<directory>` writes every row's log.
@@ -753,133 +761,135 @@ const CHANGED: &[(&str, &str)] = &[
     ("sampler", "capacity_800"),
 ];
 
-/// (instrument, scenario, delivery-log digest) at the R1-b head, on every platform.
+/// (instrument, scenario, delivery-log digest) at the R1-b head, on every platform, captured with
+/// this file on Windows 11 x86-64 (rustc 1.99.1); the log's lines are integers and named variants
+/// only, so the digests do not depend on the platform.
 const DELIVERY: &[(&str, &str, u64)] = &[
-    ("macro_oscillator", "single", 0x625b3a34f84d511b),
-    ("macro_oscillator", "single_odd_block", 0x5d1bbe67ed77c6de),
-    ("macro_oscillator", "chord", 0xc95352a49bf19e12),
-    ("macro_oscillator", "overlap_anonymous", 0x7c22bbd979a28404),
-    ("macro_oscillator", "overlap_identified_newer_off_first", 0x844aa8cb62b7479c),
-    ("macro_oscillator", "overlap_identified_older_off_first", 0x7c22bbd979a28404),
-    ("macro_oscillator", "mix_restrike", 0x1ead50c4aa500ce4),
-    ("macro_oscillator", "sustain", 0xe83e39c272d85481),
-    ("macro_oscillator", "stealing", 0x9c54ecc61be06522),
-    ("macro_oscillator", "stop_across_tails", 0x937a208a42353e7d),
-    ("macro_oscillator", "stop_with_held_notes", 0xb7fda95f2f92c883),
-    ("macro_oscillator", "panic", 0xb95467b98c7b2614),
-    ("macro_oscillator", "params_to_midpoints_while_sounding", 0x34579357fb74c082),
-    ("macro_oscillator", "safety_controllers", 0xf59ef01f5d9f8691),
-    ("macro_oscillator", "channels", 0x2555384979a24802),
-    ("macro_oscillator", "legacy_api", 0x9da6b98ce587e29c),
-    ("macro_oscillator", "velocity_zero_off", 0x71e985d607350032),
-    ("macro_oscillator", "burst_300", 0x05aa3770cfcd1600),
-    ("macro_oscillator", "steal_restrike_single_off", 0x43e1cc84b8481204),
-    ("macro_oscillator", "burst_80_distinct_keys", 0x9e0ce53abe497b47),
-    ("macro_oscillator", "release_before_start_offsets", 0xb95bd375f0fad06f),
-    ("macro_oscillator", "capacity_800", 0x090be28b954891d9),
-    ("macro_oscillator", "state_load_while_sounding", 0x6813d85df06d0329),
-    ("macro_oscillator", "panic_bend_in_release_tail", 0x4280bf06cddd9b5c),
-    ("macro_oscillator", "safety_with_queued_release", 0xb66dc2a2422f0646),
-    ("modal_voice", "single", 0x7cfb9fcf10e5bd7a),
-    ("modal_voice", "single_odd_block", 0xc64f215e247f05cf),
-    ("modal_voice", "chord", 0x7d746e3513821f1d),
-    ("modal_voice", "overlap_anonymous", 0xd657cd218c144a9a),
-    ("modal_voice", "overlap_identified_newer_off_first", 0x78c090f8da8cfa1a),
-    ("modal_voice", "overlap_identified_older_off_first", 0xd657cd218c144a9a),
-    ("modal_voice", "mix_restrike", 0xe912d776ab2fb989),
-    ("modal_voice", "sustain", 0xac5e9cfc35fd8d15),
-    ("modal_voice", "stealing", 0x5a096c929e8b3f46),
-    ("modal_voice", "stop_across_tails", 0x200fd891c16928da),
-    ("modal_voice", "stop_with_held_notes", 0xca8e5bb790c0b1b1),
-    ("modal_voice", "panic", 0x28a4ec38b8bc234a),
-    ("modal_voice", "params_to_midpoints_while_sounding", 0x0c54881854db1496),
-    ("modal_voice", "safety_controllers", 0xded4a3c1f52c65a0),
-    ("modal_voice", "channels", 0xa6b4216babe8528c),
-    ("modal_voice", "legacy_api", 0x360b5f3e9887ff0c),
-    ("modal_voice", "velocity_zero_off", 0xad43e0c93ae17dba),
-    ("modal_voice", "burst_300", 0xe23c58d1efa6b585),
-    ("modal_voice", "steal_restrike_single_off", 0x5b0685631fbe6c8d),
-    ("modal_voice", "burst_80_distinct_keys", 0x688b8a1cd8b21e0b),
-    ("modal_voice", "release_before_start_offsets", 0x95d0e5bd5c6fc4af),
-    ("modal_voice", "capacity_800", 0xa0df694845067390),
-    ("modal_voice", "state_load_while_sounding", 0xa8e533647b416c83),
-    ("modal_voice", "panic_bend_in_release_tail", 0xd9b30dacaad287e8),
-    ("modal_voice", "safety_with_queued_release", 0xf562a93d774d5a74),
-    ("resonator", "single", 0xa7ace22847ec1e92),
-    ("resonator", "single_odd_block", 0xc3c8ce2f1b13cccb),
-    ("resonator", "chord", 0xe466520e1d36791f),
-    ("resonator", "overlap_anonymous", 0xcde34b042dc8f314),
-    ("resonator", "overlap_identified_newer_off_first", 0x2aa34ddc2b85acc4),
-    ("resonator", "overlap_identified_older_off_first", 0xcde34b042dc8f314),
-    ("resonator", "mix_restrike", 0xe2f671323af59517),
-    ("resonator", "sustain", 0x663f39d3b3de206e),
-    ("resonator", "stealing", 0x98c85f7628c089f8),
-    ("resonator", "stop_across_tails", 0x81df7ae862f93bb2),
-    ("resonator", "stop_with_held_notes", 0x95ad6e3aba8f4b74),
-    ("resonator", "panic", 0xe541cab1df59dd2b),
-    ("resonator", "params_to_midpoints_while_sounding", 0x34579357fb74c082),
-    ("resonator", "safety_controllers", 0x96a6adb69da4d639),
-    ("resonator", "channels", 0xc320677ecf153a55),
-    ("resonator", "legacy_api", 0xb538f542a641094f),
-    ("resonator", "velocity_zero_off", 0x2666be624b9244c1),
-    ("resonator", "burst_300", 0x96fd9d4b75ea5518),
-    ("resonator", "steal_restrike_single_off", 0x17586f64c4a8cf6a),
-    ("resonator", "burst_80_distinct_keys", 0x48feacb1d4a8d8df),
-    ("resonator", "release_before_start_offsets", 0x0b8c038bc5b5a9ef),
-    ("resonator", "capacity_800", 0x724a9b421fbb5fad),
-    ("resonator", "state_load_while_sounding", 0x6813d85df06d0329),
-    ("resonator", "panic_bend_in_release_tail", 0x4280bf06cddd9b5c),
-    ("resonator", "safety_with_queued_release", 0xc31be1e0cae9b275),
-    ("texture_synth", "single", 0x625b3a34f84d511b),
-    ("texture_synth", "single_odd_block", 0x5d1bbe67ed77c6de),
-    ("texture_synth", "chord", 0xc95352a49bf19e12),
-    ("texture_synth", "overlap_anonymous", 0x7c22bbd979a28404),
-    ("texture_synth", "overlap_identified_newer_off_first", 0x844aa8cb62b7479c),
-    ("texture_synth", "overlap_identified_older_off_first", 0x7c22bbd979a28404),
-    ("texture_synth", "mix_restrike", 0x1ead50c4aa500ce4),
-    ("texture_synth", "sustain", 0xe83e39c272d85481),
-    ("texture_synth", "stealing", 0xe68823d517c82f06),
-    ("texture_synth", "stop_across_tails", 0x937a208a42353e7d),
-    ("texture_synth", "stop_with_held_notes", 0xb7fda95f2f92c883),
-    ("texture_synth", "panic", 0xb95467b98c7b2614),
-    ("texture_synth", "params_to_midpoints_while_sounding", 0x34579357fb74c082),
-    ("texture_synth", "safety_controllers", 0xf59ef01f5d9f8691),
-    ("texture_synth", "channels", 0x2555384979a24802),
-    ("texture_synth", "legacy_api", 0x9da6b98ce587e29c),
-    ("texture_synth", "velocity_zero_off", 0x71e985d607350032),
-    ("texture_synth", "burst_300", 0x51d7105e59843524),
-    ("texture_synth", "steal_restrike_single_off", 0xcdce5e07307e3782),
-    ("texture_synth", "burst_80_distinct_keys", 0x144f05b9351bf66b),
-    ("texture_synth", "release_before_start_offsets", 0xb95bd375f0fad06f),
-    ("texture_synth", "capacity_800", 0x7ac87dfd0db319d1),
-    ("texture_synth", "state_load_while_sounding", 0xebcc05331946542d),
-    ("texture_synth", "panic_bend_in_release_tail", 0x4280bf06cddd9b5c),
-    ("texture_synth", "safety_with_queued_release", 0xb66dc2a2422f0646),
-    ("sampler", "single", 0x306161841d7ffb49),
-    ("sampler", "single_odd_block", 0xd478a279bb57f4f8),
-    ("sampler", "chord", 0x408ee8b61a67c2cd),
-    ("sampler", "overlap_anonymous", 0xcb94a1dbe94e0548),
-    ("sampler", "overlap_identified_newer_off_first", 0x07f0c0f1c4806a74),
-    ("sampler", "overlap_identified_older_off_first", 0xcb94a1dbe94e0548),
-    ("sampler", "mix_restrike", 0x439c3607db449408),
-    ("sampler", "sustain", 0x93c92aedab6c7a01),
-    ("sampler", "stealing", 0xf1acdfb28f0a4350),
-    ("sampler", "stop_across_tails", 0x49f2fd118d65ea51),
-    ("sampler", "stop_with_held_notes", 0xce51328306b9d8a7),
-    ("sampler", "panic", 0x346eab105b51fc1c),
-    ("sampler", "params_to_midpoints_while_sounding", 0xf768d52992263692),
-    ("sampler", "safety_controllers", 0x585d01ae7195744c),
-    ("sampler", "channels", 0x70d83be29ac6560d),
-    ("sampler", "legacy_api", 0xd84bdec136604bd6),
-    ("sampler", "velocity_zero_off", 0xbda77825325a55c3),
-    ("sampler", "burst_300", 0xe348a51c9c912351),
-    ("sampler", "steal_restrike_single_off", 0x115ab9b1728ebabd),
-    ("sampler", "burst_80_distinct_keys", 0xf8f7d32ea166b78b),
-    ("sampler", "release_before_start_offsets", 0x7d67648ff7d3b0bf),
-    ("sampler", "capacity_800", 0x9ac24edadbad1886),
-    ("sampler", "state_load_while_sounding", 0x1fe1f92a2ba20847),
-    ("sampler", "panic_bend_in_release_tail", 0xf6e714b4cac536b0),
-    ("sampler", "safety_with_queued_release", 0x514ab4ccbb1b37d7),
+    ("macro_oscillator", "single", 0xcdb586e8d363d3c1),
+    ("macro_oscillator", "single_odd_block", 0xe602a913c9874490),
+    ("macro_oscillator", "chord", 0x2cbc020a135d3832),
+    ("macro_oscillator", "overlap_anonymous", 0x37882695bf5825e4),
+    ("macro_oscillator", "overlap_identified_newer_off_first", 0x8d28846bbeb66298),
+    ("macro_oscillator", "overlap_identified_older_off_first", 0x37882695bf5825e4),
+    ("macro_oscillator", "mix_restrike", 0x8098b5c63243948c),
+    ("macro_oscillator", "sustain", 0x6239d9d654fcd87b),
+    ("macro_oscillator", "stealing", 0x3b674cb7e1c95e60),
+    ("macro_oscillator", "stop_across_tails", 0x5dae5cddfad8c84b),
+    ("macro_oscillator", "stop_with_held_notes", 0xa9c30bdcac81fc7f),
+    ("macro_oscillator", "panic", 0x54c62041e7071cc3),
+    ("macro_oscillator", "params_to_midpoints_while_sounding", 0x61e0f4a8922a2b2e),
+    ("macro_oscillator", "safety_controllers", 0x93a65ceb5265fb37),
+    ("macro_oscillator", "channels", 0xb93411ee7ab2f367),
+    ("macro_oscillator", "legacy_api", 0x054b5f8238ac977a),
+    ("macro_oscillator", "velocity_zero_off", 0xda0cf9e6653ce554),
+    ("macro_oscillator", "burst_300", 0x41c116e1c9683d07),
+    ("macro_oscillator", "steal_restrike_single_off", 0x2ded40318291703d),
+    ("macro_oscillator", "burst_80_distinct_keys", 0x2342c92be046a427),
+    ("macro_oscillator", "release_before_start_offsets", 0x6b3cfafd248a6d5d),
+    ("macro_oscillator", "capacity_800", 0x415cbedbf94d0b43),
+    ("macro_oscillator", "state_load_while_sounding", 0x2459eaefe2598c27),
+    ("macro_oscillator", "panic_bend_in_release_tail", 0x417d3e5c594fcac6),
+    ("macro_oscillator", "safety_with_queued_release", 0x3ee862f658d7840d),
+    ("modal_voice", "single", 0xead9610826f28874),
+    ("modal_voice", "single_odd_block", 0x5ae6b794ce107535),
+    ("modal_voice", "chord", 0x3e33cfdbdf060b2d),
+    ("modal_voice", "overlap_anonymous", 0x4bcfb41334b76eee),
+    ("modal_voice", "overlap_identified_newer_off_first", 0x91322e7d50b58022),
+    ("modal_voice", "overlap_identified_older_off_first", 0x4bcfb41334b76eee),
+    ("modal_voice", "mix_restrike", 0xaa157e8dd6f33c39),
+    ("modal_voice", "sustain", 0x73bbbc5f2fce0bff),
+    ("modal_voice", "stealing", 0x1510f33395fdf468),
+    ("modal_voice", "stop_across_tails", 0xbdcd26fbfbed334c),
+    ("modal_voice", "stop_with_held_notes", 0x0a7ed90ce494cdc5),
+    ("modal_voice", "panic", 0x8d7678eda3f15919),
+    ("modal_voice", "params_to_midpoints_while_sounding", 0x1106fdb9b2bc04ce),
+    ("modal_voice", "safety_controllers", 0x38a159ee358f4976),
+    ("modal_voice", "channels", 0x5b757278f4fdc76d),
+    ("modal_voice", "legacy_api", 0x77966529d6fafe5a),
+    ("modal_voice", "velocity_zero_off", 0x6dd21e3f3e352a78),
+    ("modal_voice", "burst_300", 0x2809ebd5c05768fe),
+    ("modal_voice", "steal_restrike_single_off", 0x2e860d2cc0a1a6f0),
+    ("modal_voice", "burst_80_distinct_keys", 0xb707d88558fabb7b),
+    ("modal_voice", "release_before_start_offsets", 0x36fdb90a0c73d385),
+    ("modal_voice", "capacity_800", 0x59f1b9358c5b8f86),
+    ("modal_voice", "state_load_while_sounding", 0xe1f3b9788eac51f1),
+    ("modal_voice", "panic_bend_in_release_tail", 0x3bfc7d93969cdd96),
+    ("modal_voice", "safety_with_queued_release", 0x4180d0654de12a1f),
+    ("resonator", "single", 0xd1e077c37f4e1f20),
+    ("resonator", "single_odd_block", 0xed922573a75d3715),
+    ("resonator", "chord", 0xc2f7be338a969387),
+    ("resonator", "overlap_anonymous", 0x1d4bd6e3c357e120),
+    ("resonator", "overlap_identified_newer_off_first", 0x051c32d987616b9c),
+    ("resonator", "overlap_identified_older_off_first", 0x1d4bd6e3c357e120),
+    ("resonator", "mix_restrike", 0xc32c7424ce407007),
+    ("resonator", "sustain", 0x9e1823dd34f2d5c8),
+    ("resonator", "stealing", 0x928c9ca723db05ca),
+    ("resonator", "stop_across_tails", 0xc1022e3de6731314),
+    ("resonator", "stop_with_held_notes", 0xdd9f28f6ccc2d948),
+    ("resonator", "panic", 0x30e4bcd93e320c44),
+    ("resonator", "params_to_midpoints_while_sounding", 0x61e0f4a8922a2b2e),
+    ("resonator", "safety_controllers", 0xe5892f02c9876197),
+    ("resonator", "channels", 0x01ee8cdc9b745494),
+    ("resonator", "legacy_api", 0x014924dd7ddc2a65),
+    ("resonator", "velocity_zero_off", 0x4978612d73b5914f),
+    ("resonator", "burst_300", 0x938482baa54c38f0),
+    ("resonator", "steal_restrike_single_off", 0xbc97cf52a1280d8b),
+    ("resonator", "burst_80_distinct_keys", 0xfa0d217fa3b26797),
+    ("resonator", "release_before_start_offsets", 0x95f9943f59bac5d9),
+    ("resonator", "capacity_800", 0xc5bc43a8d7c157ca),
+    ("resonator", "state_load_while_sounding", 0x2459eaefe2598c27),
+    ("resonator", "panic_bend_in_release_tail", 0x417d3e5c594fcac6),
+    ("resonator", "safety_with_queued_release", 0x7f858a7888d0512a),
+    ("texture_synth", "single", 0xcdb586e8d363d3c1),
+    ("texture_synth", "single_odd_block", 0xe602a913c9874490),
+    ("texture_synth", "chord", 0x2cbc020a135d3832),
+    ("texture_synth", "overlap_anonymous", 0x37882695bf5825e4),
+    ("texture_synth", "overlap_identified_newer_off_first", 0x8d28846bbeb66298),
+    ("texture_synth", "overlap_identified_older_off_first", 0x37882695bf5825e4),
+    ("texture_synth", "mix_restrike", 0x8098b5c63243948c),
+    ("texture_synth", "sustain", 0x6239d9d654fcd87b),
+    ("texture_synth", "stealing", 0x1bed7e876070da50),
+    ("texture_synth", "stop_across_tails", 0x5dae5cddfad8c84b),
+    ("texture_synth", "stop_with_held_notes", 0xa9c30bdcac81fc7f),
+    ("texture_synth", "panic", 0x54c62041e7071cc3),
+    ("texture_synth", "params_to_midpoints_while_sounding", 0x61e0f4a8922a2b2e),
+    ("texture_synth", "safety_controllers", 0x93a65ceb5265fb37),
+    ("texture_synth", "channels", 0xb93411ee7ab2f367),
+    ("texture_synth", "legacy_api", 0x054b5f8238ac977a),
+    ("texture_synth", "velocity_zero_off", 0xda0cf9e6653ce554),
+    ("texture_synth", "burst_300", 0x61ff9f9b7a402cd3),
+    ("texture_synth", "steal_restrike_single_off", 0x91e40d059e53773f),
+    ("texture_synth", "burst_80_distinct_keys", 0xde2e363ff4f3d35b),
+    ("texture_synth", "release_before_start_offsets", 0x6b3cfafd248a6d5d),
+    ("texture_synth", "capacity_800", 0xc7a74c3269289a93),
+    ("texture_synth", "state_load_while_sounding", 0xd8e3e6ecd8c248b6),
+    ("texture_synth", "panic_bend_in_release_tail", 0x417d3e5c594fcac6),
+    ("texture_synth", "safety_with_queued_release", 0x3ee862f658d7840d),
+    ("sampler", "single", 0x18a9c6afe642350b),
+    ("sampler", "single_odd_block", 0x1b558b608d73da22),
+    ("sampler", "chord", 0x97733d29189d0f15),
+    ("sampler", "overlap_anonymous", 0x589f5267a2dad024),
+    ("sampler", "overlap_identified_newer_off_first", 0x1b9e20ba4fc7156c),
+    ("sampler", "overlap_identified_older_off_first", 0x589f5267a2dad024),
+    ("sampler", "mix_restrike", 0x33d1df7e8ffdec60),
+    ("sampler", "sustain", 0x7a534ed65eb77431),
+    ("sampler", "stealing", 0x770061ed12c17086),
+    ("sampler", "stop_across_tails", 0xde301b2bc551b555),
+    ("sampler", "stop_with_held_notes", 0x1d742ffc5d116529),
+    ("sampler", "panic", 0xf73e2ac23442844a),
+    ("sampler", "params_to_midpoints_while_sounding", 0x16e52a0d4941c706),
+    ("sampler", "safety_controllers", 0x225c2b98855bdf99),
+    ("sampler", "channels", 0x43b7afb91088230e),
+    ("sampler", "legacy_api", 0x38c75ea2576652ba),
+    ("sampler", "velocity_zero_off", 0x4d3ca346162f3697),
+    ("sampler", "burst_300", 0xb40495daa1dddb08),
+    ("sampler", "steal_restrike_single_off", 0x1c859be8e5749d20),
+    ("sampler", "burst_80_distinct_keys", 0xdea3a258e964e22b),
+    ("sampler", "release_before_start_offsets", 0x4132ae73b6c29833),
+    ("sampler", "capacity_800", 0xa57ef5a57d537692),
+    ("sampler", "state_load_while_sounding", 0x4958bd94405d8935),
+    ("sampler", "panic_bend_in_release_tail", 0x0a2e1f6563fcd845),
+    ("sampler", "safety_with_queued_release", 0xaf4a1c381a8e6c00),
 ];
 
 const INSTRUMENTS: [&str; 5] = ["macro_oscillator", "modal_voice", "resonator", "texture_synth", "sampler"];
@@ -916,6 +926,13 @@ fn held_at(log: &[String], at: u64) -> u128 {
     let line = log.iter().find(|l| l.starts_with(&format!("f={at} state "))).unwrap();
     let held = line.split("held=").nth(1).unwrap().split(' ').next().unwrap();
     u128::from_str_radix(held, 16).unwrap()
+}
+
+/// The ledger entries outstanding (the queue's ownership count) in the state line logged after the
+/// call ending at frame `at`.
+fn owned_at(log: &[String], at: u64) -> usize {
+    let line = log.iter().find(|l| l.starts_with(&format!("f={at} state "))).unwrap();
+    line.split("owned=").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap()
 }
 
 #[test]
@@ -995,21 +1012,27 @@ fn the_counterexamples_deliver_at_their_frames(rows: &[(String, String, u64, u64
 }
 
 /// `state_load_while_sounding` (key 60 held from frame 0, the load before block 10, the note-off
-/// in block 30): the four that keep no state refuse the load and key 60 is still held after block
-/// 10 and released by its own note-off; the Texture Synth's restored path replaces the instance:
-/// no key is held after the load, nothing is owned, and the old note's note-off matches nothing
-/// (it is never delivered).
+/// in block 30, nothing else admitted in between, so the state line after block 10 is the state
+/// right after the load): the four that keep no state refuse the load, their ownership is exactly
+/// what it was before the attempt, key 60 is still held and is released by its own note-off; the
+/// Texture Synth's restored path replaces the instance: the ledger owns nothing (its ownership
+/// count, while the old note would still sound), no key is held, and the old note's note-off
+/// matches nothing (it is never delivered).
 #[allow(clippy::type_complexity)]
 fn the_state_load_is_answered_by_all_five(rows: &[(String, String, u64, u64, u32, u64, Vec<String>)]) {
     for id in INSTRUMENTS {
         let log = log_of(rows, id, "state_load_while_sounding");
         let held = held_at(log, 11 * 128);
+        let (before, after) = (owned_at(log, 10 * 128), owned_at(log, 11 * 128));
+        assert_eq!(before, 1, "{id}: key 60 owned before the load");
         let releases: Vec<&String> =
             log.iter().filter(|l| parse(l).is_some_and(|(f, _, rest)| f >= 30 * 128 && rest.starts_with("release#"))).collect();
         if id == "texture_synth" {
+            assert_eq!(after, 0, "texture_synth: the restored instance owns nothing");
             assert_eq!(held & (1 << 60), 0, "texture_synth: the restored instance holds no key");
             assert!(releases.is_empty(), "texture_synth: the old note's note-off matches nothing: {releases:?}");
         } else {
+            assert_eq!(after, before, "{id}: the refused load leaves ownership as it was");
             assert_ne!(held & (1 << 60), 0, "{id}: the refused load leaves key 60 held");
             assert_eq!(releases.len(), 1, "{id}: key 60 released by its own note-off: {releases:?}");
             assert_eq!(held_at(log, 31 * 128) & (1 << 60), 0, "{id}: and no longer held");
