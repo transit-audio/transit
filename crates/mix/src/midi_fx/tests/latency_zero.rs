@@ -7,8 +7,8 @@
 //! (Transpose, Velocity, the Random Sequencer), no MIDI effects, and a hosted stage (HM2's fake
 //! note plug-in echoing its input). For each, through the plan compiler and the engine: every
 //! block's latency and plan status, every strip's latency and delay capacity, whether a later edit
-//! of a parameter brought new tables, the events the instrument received with their frames and the
-//! main mix's samples, in playback and in an offline render. The values are exact (unity gains,
+//! of a parameter and a later added stage each brought new tables, the events the instrument
+//! received with their frames and the main mix's samples, in playback and in an offline render. The values are exact (unity gains,
 //! hard pans, dyadic samples, integer frames), and their digests were taken by this same test at
 //! the commit before the slice; each must be unchanged.
 
@@ -192,17 +192,21 @@ fn digests(chain: &[(&str, &[(&str, f32)])], edit: (usize, &str, f32)) -> (u64, 
     let mut io = vec![vec![0.0; BLOCK]; 2];
     let mut pos = 0i64;
     let mut io_seen = false;
+    let mut edited = s.clone();
     while pos < LEN {
-        if pos == 40 * BLOCK as i64 {
-            // A later edit (an effect's parameter, else the track's name): whether it brings new
-            // tables.
-            let mut e = s.clone();
+        if pos == 40 * BLOCK as i64 || pos == 60 * BLOCK as i64 {
+            // Later edits, and whether each brings new tables: an effect's parameter (else the
+            // track's name), then a stage added to the chain (a Transpose at its end).
             let (index, id, value) = edit;
-            match e.tracks[0].midi_effects.get_mut(index) {
-                Some(fx) => _ = fx.params.insert(id.into(), value),
-                None => e.tracks[0].name = "Renamed".into(),
+            if pos == 40 * BLOCK as i64 {
+                match edited.tracks[0].midi_effects.get_mut(index) {
+                    Some(fx) => _ = fx.params.insert(id.into(), value),
+                    None => edited.tracks[0].name = "Renamed".into(),
+                }
+            } else {
+                edited.tracks[0].midi_effects.push(MidiEffectSlot::new("midi_transpose"));
             }
-            let mut env = comp.compile(Arc::new(e), comp.active(), comp.active().checked_next().unwrap(), &mut make).unwrap();
+            let mut env = comp.compile(Arc::new(edited.clone()), comp.active(), comp.active().checked_next().unwrap(), &mut make).unwrap();
             d.word(u64::from(env.plan.tables.is_some()));
             assert_eq!(mix.adopt_plan(&mut env), Adoption::Adopted);
             comp.reclaim(env);
@@ -248,9 +252,9 @@ fn chains_that_report_no_latency_plan_and_render_exactly_as_before() {
         [digests(builtins, (1, "scale", 75.0)), digests(&[], (usize::MAX, "", 0.0)), digests(&[("clap:test.notes", &[])], (usize::MAX, "", 0.0))];
     // Taken by this test at the commit before the slice (be821462).
     let before = [
-        (14_560_326_872_234_164_371, 17_526_386_894_213_093_555),
-        (13_681_120_773_116_730_693, 1_939_395_319_251_888_869),
-        (605_523_815_007_803_874, 9_418_666_225_813_592_642),
+        (1_449_033_483_116_784_446, 17_526_386_894_213_093_555),
+        (16_244_192_548_878_869_878, 1_939_395_319_251_888_869),
+        (10_124_780_621_840_888_741, 9_418_666_225_813_592_642),
     ];
     assert_eq!(got, before, "built-in MIDI effects, no MIDI effects, a hosted stage: (playback, offline)");
 }
