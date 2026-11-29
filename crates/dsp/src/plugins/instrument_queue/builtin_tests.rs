@@ -634,7 +634,7 @@ pub(crate) fn the_panic_keeps_unrelated_events_at_their_frames<P: Probe>(make: i
         };
         let kept = play(true);
         let after = play(false);
-        assert!(peak(&kept) > 0.0, "the tails sound");
+        assert!(peak(&after) > 0.0, "the tails sound");
         let bits = |x: &[f32]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
         assert!(
             bits(&kept) == bits(&after),

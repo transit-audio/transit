@@ -13,15 +13,17 @@ use transit_sampler_core::playhead::{LoopMode, Region};
 
 const SR: f32 = 48_000.0;
 
-/// A core-path Sampler at 48 kHz whose one zone plays every key: a looped constant source in Gate
-/// mode with a 40 ms release, so a held or kept voice sounds and a released one plays its tail.
+/// A core-path Sampler at 48 kHz whose one zone plays every key: a looped sawtooth source (so its
+/// pitch, and a pitch bend, is audible) in Gate mode with a 40 ms release, so a held or kept voice
+/// sounds and a released one plays its tail.
 fn make() -> Sampler {
     let mut s = Sampler::new();
     s.set_param(OUTPUT_PARAM, 0.0);
     s.prepare(SR, 512, 2);
     let mut p = s.enable_core(7);
     let frames = 4_800u64;
-    let source: Arc<dyn SampleSource> = Arc::new(SampleBuffer { sample_rate: SR, channels: vec![vec![0.25; frames as usize]] });
+    let saw: Vec<f32> = (0..frames).map(|n| (n % 100) as f32 / 200.0 - 0.25).collect();
+    let source: Arc<dyn SampleSource> = Arc::new(SampleBuffer { sample_rate: SR, channels: vec![saw] });
     let region = Region::whole(0, frames).looped(LoopMode::Forward, 100, frames - 100);
     let playback = Playback { mode: PlayMode::Gate, release_ms: 40.0, ..Playback::zone() };
     let spec = PatchSpec { sources: vec![source], zones: vec![Some(Zone { playback, ..Zone::new(region) })], ..PatchSpec::default() };
