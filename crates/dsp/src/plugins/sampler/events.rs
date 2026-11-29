@@ -112,6 +112,7 @@ impl CoreQueue {
     }
 
     /// The queue (ledger included), for the record and the tests.
+    #[cfg(any(test, feature = "testing"))]
     pub(super) fn queue(&self) -> &Queue<EventKind> {
         &self.queue
     }
