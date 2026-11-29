@@ -767,7 +767,6 @@ fn an_empty_content_window_still_covers_the_clip_under_it() {
         clip(r#"time="1" duration="2" playStart="0.5" playStop="0.5" contentTimeUnit="seconds""#, "audio/a.wav")
     );
     let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
-    assert_eq!(report, vec![line("1 overlapping clips (the later one covers the earlier)")]);
     // The earlier clip sounds from 0 to 1 s and from 3 to 4 s; the later one plays nothing.
     let got = transit_mix::render_clips(&s, track_id(&s, "Vox"), Range::new(0, 192_000));
     let want: Vec<Vec<f32>> =
@@ -775,4 +774,5 @@ fn an_empty_content_window_still_covers_the_clip_under_it() {
     assert!(got[0][48_000..144_000].iter().all(|x| *x == 0.0), "silence from 1 to 3 s");
     assert!(got == want);
     assert_eq!(clips_of(&s, "Vox"), vec![(0, 48_000, 0), (144_000, 48_000, 144_000)]);
+    assert_eq!(report, vec![line("1 overlapping clips (the later one covers the earlier)")]);
 }
