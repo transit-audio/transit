@@ -141,7 +141,7 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
         Bounce::with_options(render(&mut solo, collapse), &disk, range, &opts, BounceOptions::default())?.run()?;
         let mut stem = Stem { track: track.id, path: format!("audio/track-{index}.wav"), disk, channels, declared: track.channels() };
         if mono {
-            if collapse && mono_stem(&stem.disk, &opts)? {
+            if collapse && mono_stem(&stem.disk, &opts) {
                 stem.channels = 1;
             } else {
                 // Anything between the panner and the main output (a bus, an aux, a folder, a
@@ -196,20 +196,71 @@ fn straight_to_main(s: &Session, track: &transit_model::Track, main_channels: us
         && s.tracks.iter().filter(|t| t.kind == TrackKind::Master).all(plain_master)
 }
 
-/// Whether the hard-left stem at `path` is one channel: every channel after the first is exactly
-/// silent. If so the file is rewritten as that one channel (same encoding).
-fn mono_stem(path: &Path, opts: &EncodeOptions) -> Result<bool> {
-    let ioerr = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
-    let bytes = std::fs::read(path).map_err(ioerr)?;
-    let (_, mut buf) = transit_audio_io::decode(&bytes, Some("wav")).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
-    drop(bytes);
-    if buf.channels.iter().skip(1).any(|c| c.iter().any(|x| *x != 0.0)) {
-        return Ok(false);
+/// Samples a stem is read in at a time (all channels): the scan and the rewrite hold this much,
+/// whatever the stem's length.
+const STEM_BLOCK_SAMPLES: usize = 1 << 17;
+
+#[cfg(test)]
+thread_local! {
+    /// A smaller [`STEM_BLOCK_SAMPLES`] for this thread's tests (0: the constant).
+    pub(super) static STEM_BLOCK_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn stem_block_samples() -> usize {
+    #[cfg(test)]
+    if let Some(n) = Some(STEM_BLOCK_LIMIT.with(std::cell::Cell::get)).filter(|n| *n > 0) {
+        return n;
     }
-    buf.channels.truncate(1);
-    let mono = transit_audio_io::encode(&buf, opts).map_err(|err| EngineError::Io(err.to_string()))?;
-    std::fs::write(path, mono).map_err(ioerr)?;
-    Ok(true)
+    STEM_BLOCK_SAMPLES
+}
+
+/// Whether the hard-left stem at `path` is one channel: every channel after the first is exactly
+/// silent. If so the file is rewritten as that one channel (same encoding). Both passes stream
+/// the file in blocks of [`STEM_BLOCK_SAMPLES`] through the block reader and the file encoder the
+/// bounce writes with (RF64 past 4 GiB), so a stem of any length the bounce wrote is handled. A
+/// stem that cannot be read or rewritten is not collapsed (false): the track takes the stereo
+/// fallback and the export goes on.
+fn mono_stem(path: &Path, opts: &EncodeOptions) -> bool {
+    let open = || -> Option<transit_audio_io::BlockReader> {
+        let file = std::fs::File::open(path).ok()?;
+        let len = file.metadata().ok()?.len();
+        transit_audio_io::BlockReader::open(Box::new(std::io::BufReader::new(file)), len, Some("wav")).ok()
+    };
+    let Some(mut reader) = open() else { return false };
+    let channels = usize::from(reader.info().channels).max(1);
+    let frames = (stem_block_samples() / channels).max(1);
+    let mut block = Vec::new();
+    loop {
+        match reader.read(&mut block, frames) {
+            Ok(0) => break,
+            Ok(_) if block.iter().skip(1).any(|c| c.iter().any(|x| *x != 0.0)) => return false,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    let Some(mut reader) = open() else { return false };
+    let rate = reader.info().sample_rate;
+    let part = path.with_extension("mono.part");
+    let written = (|| -> Option<()> {
+        let out = std::io::BufWriter::new(std::fs::File::create(&part).ok()?);
+        let mut enc = transit_audio_io::FileEncoder::new(out, opts, 1, rate, None).ok()?;
+        loop {
+            let n = reader.read(&mut block, frames).ok()?;
+            if n == 0 {
+                break;
+            }
+            enc.write(block.get(..1)?, n).ok()?;
+        }
+        let mut out = enc.finish().ok()?;
+        std::io::Write::flush(&mut out).ok()?;
+        out.get_ref().sync_all().ok()?;
+        drop(out);
+        std::fs::rename(&part, path).ok()
+    })();
+    if written.is_none() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written.is_some()
 }
 
 fn write_archive(part: &Path, xml: &str, stems: &[Stem]) -> Result<()> {

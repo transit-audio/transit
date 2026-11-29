@@ -340,3 +340,74 @@ fn the_export_writes_nothing_a_clips_left_edge_hides() {
     assert_eq!(sequence(c).ctrls.iter().map(|e| (e.tick, e.value)).collect::<Vec<_>>(), vec![(240, 90)], "{xml}");
     assert!(!xml.contains("key=\"72\""), "{xml}");
 }
+
+fn float_wav() -> EncodeOptions {
+    EncodeOptions {
+        format: FileFormat::Wav,
+        bit_depth: transit_audio_io::BitDepth::Float32,
+        dither: false,
+        bwf: None,
+        bitrate_kbps: None,
+        title: None,
+    }
+}
+
+fn ramp(n: usize) -> Vec<f32> {
+    (0..n).map(|i| ((i * 7919 % 2003) as f32 + 1.0) / 2004.0).collect()
+}
+
+/// Runs `f` with stems read 2,000 samples at a time.
+fn in_small_blocks<T>(f: impl FnOnce() -> T) -> T {
+    STEM_BLOCK_LIMIT.with(|n| n.set(2_000));
+    let out = f();
+    STEM_BLOCK_LIMIT.with(|n| n.set(0));
+    out
+}
+
+#[test]
+fn the_mono_rewrite_streams_and_writes_what_a_whole_encode_writes() {
+    let dir = temp_dir();
+    let left = ramp(30_000);
+    let stereo =
+        |right: Vec<f32>| transit_audio_io::encode(&AudioBuffer { sample_rate: 48_000, channels: vec![left.clone(), right] }, &float_wav()).unwrap();
+    // A silent right side: rewritten as one channel, in 1,000-frame blocks, byte for byte what
+    // encoding the left channel whole gives.
+    let path = dir.join("mono.wav");
+    std::fs::write(&path, stereo(vec![0.0; 30_000])).unwrap();
+    assert!(in_small_blocks(|| mono_stem(&path, &float_wav())));
+    let whole = transit_audio_io::encode(&AudioBuffer { sample_rate: 48_000, channels: vec![left.clone()] }, &float_wav()).unwrap();
+    assert!(std::fs::read(&path).unwrap() == whole, "the streamed rewrite equals the whole encode");
+    // One sample on the right, in the last block: kept as it is.
+    let mut right = vec![0.0; 30_000];
+    right[29_999] = 1e-30;
+    let path = dir.join("stereo.wav");
+    let bytes = stereo(right);
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(!in_small_blocks(|| mono_stem(&path, &float_wav())));
+    assert!(std::fs::read(&path).unwrap() == bytes, "left unchanged");
+    // A file that cannot be read is not collapsed, and nothing fails.
+    assert!(!mono_stem(&dir.join("absent.wav"), &float_wav()));
+}
+
+#[test]
+fn a_mono_stem_longer_than_one_block_still_exports_as_one_channel() {
+    let dir = temp_dir();
+    let path = dir.join("long.dawproject");
+    let mut s = Session::new("Long", transit_time::SampleRate::HZ_48000);
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Lead"));
+    let audio = ramp(30_000);
+    let src = crate::io::add_source(&mut s, "lead.wav", AudioBuffer { sample_rate: 48_000, channels: vec![audio.clone()] }, None, FileFormat::Wav);
+    let id = s.new_clip_id();
+    s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "Lead", src, 0, 0, 30_000));
+    let e = Engine::new(s);
+    // Blocks of 2,000 samples: the 60,000-sample stem is far past one, and the export still
+    // collapses it, so no whole-stem read is left on this path.
+    in_small_blocks(|| export_dawproject(&e, &path.to_string_lossy())).unwrap();
+    use std::io::Read as _;
+    let mut z = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    z.by_name("audio/track-0.wav").unwrap().read_to_end(&mut bytes).unwrap();
+    let stem = transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels;
+    assert_eq!(stem.len(), 1, "one channel");
+    assert!(stem[0] == audio, "the strip's output, unpanned");
+}
