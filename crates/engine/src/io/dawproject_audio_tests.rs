@@ -776,3 +776,34 @@ fn an_empty_content_window_still_covers_the_clip_under_it() {
     assert_eq!(clips_of(&s, "Vox"), vec![(0, 48_000, 0), (144_000, 48_000, 144_000)]);
     assert_eq!(report, vec![line("1 overlapping clips (the later one covers the earlier)")]);
 }
+
+#[test]
+fn a_warp_must_be_a_move_over_the_whole_clip_and_rise_in_both_times() {
+    let file = stereo(96_000);
+    let warped = |points: &str| {
+        format!(
+            r#"<Clip time="0" duration="1" contentTimeUnit="seconds" playStart="0"><Warps timeUnit="seconds" contentTimeUnit="seconds"><Audio channels="2" sampleRate="48000" timeUnit="seconds"><File path="audio/a.wav"/></Audio>{points}</Warps></Clip>"#
+        )
+    };
+    // Within half a sample of a move at its two points, but a slope of 2: a second in, the file is
+    // a second ahead of unwarped playback.
+    let cases = [
+        ("Steep", r#"<Warp time="0" contentTime="0"/><Warp time="0.00001" contentTime="0.00002"/>"#),
+        ("Same time", r#"<Warp time="0" contentTime="0"/><Warp time="0" contentTime="0.5"/>"#),
+        ("Backward", r#"<Warp time="0" contentTime="0.5"/><Warp time="0.5" contentTime="0.25"/>"#),
+        ("Flat", r#"<Warp time="0" contentTime="0.5"/><Warp time="0.5" contentTime="0.5"/>"#),
+    ];
+    let structure: String = cases.iter().enumerate().map(|(i, (name, _))| track(&format!("t{i}"), name, 2)).collect();
+    let mut lanes: String = cases.iter().enumerate().map(|(i, (_, points))| lane(&format!("t{i}"), &warped(points))).collect();
+    // A true move in a seconds lane still imports: a quarter second in throughout.
+    let structure = format!("{structure}{}", track("tm", "Moved", 2));
+    lanes.push_str(&lane("tm", &warped(r#"<Warp time="0" contentTime="0.25"/><Warp time="0.5" contentTime="0.75"/>"#)));
+    let xml = project(&structure, &lanes).replace(r#"<Lanes timeUnit="beats">"#, r#"<Lanes timeUnit="seconds">"#);
+    let (s, report) = read(&xml, &[("audio/a.wav", &wav(&file, RATE))]);
+    for (name, _) in cases {
+        assert!(clips_of(&s, name).is_empty(), "{name} was imported");
+    }
+    assert_eq!(report, vec![line("4 warped audio clips")]);
+    assert_eq!(clips_of(&s, "Moved"), vec![(0, 48_000, 12_000)]);
+    assert_plays(&s, "Moved", &file);
+}

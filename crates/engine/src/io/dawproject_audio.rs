@@ -326,6 +326,11 @@ impl Window<'_> {
     fn at(&self, c: f64) -> f64 {
         if self.secs { self.start + (c - self.play) * self.tempo.rate } else { self.tempo.samples(self.start_beats - self.play + c) }
     }
+
+    /// The content position heard at arrangement sample `at` (the inverse of [`Window::at`]).
+    fn content(&self, at: f64) -> f64 {
+        if self.secs { self.play + (at - self.start) / self.tempo.rate } else { self.tempo.beats(at) - (self.start_beats - self.play) }
+    }
 }
 
 /// One audio clip's placement: its window on its lane, its file offset and its file, or None
@@ -416,37 +421,49 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     Ok(Some(AudioIn { start: start_s, len, from, stop: stop_s, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
 }
 
-/// The file offset (samples) a `Warps` adds when it provably only moves the file: every point maps
-/// its time to the file position the clip plays there unwarped, plus one shift they all agree on to
-/// within a sample. The format interpolates linearly between points (and the clip reads past the
-/// outer ones), which is the unwarped playback only where the tempo is constant: a warp timed in
-/// beats with a tempo change anywhere between its points or inside the clip (up to `stop`) is not
-/// proven and gives None, as does a stretch, fewer than two points, or units that are not the
-/// clip's content unit over a file timed in seconds.
+/// The file offset (samples) a `Warps` adds when it provably only moves the file. The format maps
+/// a content time to a file time by linear interpolation between the points, and past the outer
+/// points along the outer segments; the warp is a move when that mapping, over the whole interval
+/// the clip plays (`playStart` to the content's end at `stop`), stays within one sample of the
+/// unwarped playback plus one shift. Both are linear between the points inside the interval (the
+/// unwarped side only where the tempo is constant: a warp timed in beats with a tempo change inside
+/// the clip is not proven), so the difference is checked at those points and the interval's ends.
+/// None for anything else: a stretch, fewer than two points, points that do not rise strictly in
+/// both times, or units that are not the clip's content unit over a file timed in seconds.
 fn warp_shift(w: &Window, wp: Node, stop: f64) -> Option<f64> {
     if unit_seconds(wp, w.secs) != w.secs || wp.attribute("contentTimeUnit").is_some_and(|u| u != "seconds") {
         return None;
     }
-    let zero = w.at(0.0);
-    let mut shift = None;
-    let mut points = 0;
-    let (mut lo, mut hi) = (w.start, stop);
+    let mut points: Vec<(f64, f64)> = Vec::new();
     for p in kids(wp, "Warp") {
-        let (time, content) = (beats(p, "time")?, beats(p, "contentTime")?);
-        let at = w.at(time);
-        (lo, hi) = (lo.min(at), hi.max(at));
-        let off = content * w.tempo.rate - (at - zero);
-        let first = *shift.get_or_insert(off);
-        if (off - first).abs() > 1.0 {
+        let point = (beats(p, "time")?, beats(p, "contentTime")?);
+        if points.last().is_some_and(|last| point.0 <= last.0 || point.1 <= last.1) {
             return None;
         }
-        points += 1;
+        points.push(point);
     }
+    let (first, second) = (*points.first()?, *points.get(1)?);
+    let (before_last, last) = (*points.get(points.len().saturating_sub(2))?, *points.last()?);
+    // The file time (seconds) the warp gives content time `t`.
+    let file = |t: f64| {
+        let i = points.partition_point(|p| p.0 <= t);
+        let (a, b) = match i {
+            0 => (first, second),
+            i if i >= points.len() => (before_last, last),
+            i => (points.get(i - 1).copied().unwrap_or(first), points.get(i).copied().unwrap_or(last)),
+        };
+        a.1 + (t - a.0) * (b.1 - a.1) / (b.0 - a.0)
+    };
     // Timed in seconds, both sides are linear in real time; timed in beats, only between tempo changes.
-    if !w.secs && tempo_inside(w.tempo, lo, hi) {
+    if !w.secs && tempo_inside(w.tempo, w.start, stop) {
         return None;
     }
-    shift.filter(|_| points >= 2)
+    let zero = w.at(0.0);
+    let (lo, hi) = (w.play, w.content(stop));
+    let off = |t: f64| file(t) * w.tempo.rate - (w.at(t) - zero);
+    let shift = off(lo);
+    let inside = points.iter().map(|p| p.0).filter(|t| *t > lo && *t < hi);
+    inside.chain([hi]).all(|t| (off(t) - shift).abs() <= 1.0).then_some(shift)
 }
 
 /// Whether a tempo change falls strictly inside `lo..hi` (samples).
