@@ -961,14 +961,15 @@ fn the_built_ins_play_as_before_except_where_the_record_says() {
     for (g, h) in got.iter().zip(HEAD) {
         assert_eq!((g.0.as_str(), g.1.as_str(), g.3, g.4), (h.0, h.1, h.3, h.4), "today's verdicts and refusals equal HEAD");
     }
+    // The named checks first (their messages say what broke), then the pinned logs.
+    the_counterexamples_deliver_at_their_frames(&got);
+    the_state_load_is_answered_by_all_five(&got);
     // What each instrument was handed, with frames, and its state after each call: exact on
     // every platform (pinned at HEAD; the base has no delivery seam).
     assert_eq!(DELIVERY.len(), got.len());
     for (g, d) in got.iter().zip(DELIVERY) {
         assert_eq!((g.0.as_str(), g.1.as_str(), g.5), *d, "today's delivery log equals HEAD's");
     }
-    the_counterexamples_deliver_at_their_frames(&got);
-    the_state_load_is_answered_by_all_five(&got);
     // Audio only on request (see the module docs).
     if std::env::var("BUILTIN_DIGESTS_AUDIO").is_ok_and(|v| v == "1") {
         for (g, h) in got.iter().zip(HEAD) {
