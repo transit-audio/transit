@@ -111,6 +111,8 @@ struct Clicks {
     heard: Heard,
     pending: Vec<(u32, PluginEvent)>,
     rendered: u64,
+    /// While set, the instrument writes NaN: the mix takes it out until the next reset (A only).
+    nan: Option<Arc<AtomicBool>>,
 }
 
 impl Plugin for Clicks {
@@ -126,8 +128,9 @@ impl Plugin for Clicks {
         None
     }
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        let nan = self.nan.as_ref().is_some_and(|n| n.load(Ordering::Relaxed));
         for c in io.iter_mut() {
-            c.iter_mut().take(frames).for_each(|x| *x = 0.0);
+            c.iter_mut().take(frames).for_each(|x| *x = if nan { f32::NAN } else { 0.0 });
         }
         let mut heard = self.heard.lock().unwrap();
         for (o, e) in self.pending.drain(..) {
@@ -151,13 +154,15 @@ impl Plugin for Clicks {
 /// How the stage's instance is made: its script, the latency it is restarted to before the plan
 /// reads it (none: it reports 0), and a latency whose restart it then asks for and the test's
 /// service performs; while `fail` is set, the factory makes no stage instance (a replacement that
-/// cannot be made).
+/// cannot be made); `nan` fails A's instrument.
 #[derive(Clone, Default)]
 struct StageSetup {
     script: String,
     initial: Option<u32>,
     pending: Option<u32>,
     fail: Arc<AtomicBool>,
+    /// While set, A's instrument writes NaN (a failed instrument).
+    nan: Arc<AtomicBool>,
 }
 
 fn create(id: &str) -> Box<dyn Plugin> {
@@ -195,7 +200,8 @@ fn factory(rate: u32, heard: &Heard, readers: &Readers, setup: &StageSetup) -> i
             p
         } else {
             let id = [CLICKS, CLICKS_B].into_iter().find(|id| *id == spec.id)?;
-            Box::new(Clicks { id, heard: Arc::clone(&heard), pending: Vec::with_capacity(4096), rendered: 0 })
+            let nan = (id == CLICKS).then(|| Arc::clone(&setup.nan));
+            Box::new(Clicks { id, heard: Arc::clone(&heard), pending: Vec::with_capacity(4096), rendered: 0, nan })
         };
         Some(NewInstance { plugin, refused_state: false })
     }
@@ -803,6 +809,10 @@ fn a_failed_replacement_provisions_nothing_and_a_made_one_keeps_its_figure() {
             // replacement cannot be made unless `made`.
             fail.store(!made, Ordering::Relaxed);
             // (Quad: an instrument strip renders at least stereo, so a mono format would keep it.)
+            // The layout change makes the instrument again as well as the stage: this covers a
+            // stale figure for a stage the plan cannot make, with the instrument recreated, not an
+            // instrument instance that survives while only the stage's replacement fails (a stage
+            // cell's layout is its strip's, so no session edit replaces the one without the other).
             let mut quad = s.clone();
             quad.track_mut(a).unwrap().format = ChannelFormat::Quad;
             rig.publish(&quad);
@@ -819,9 +829,11 @@ fn a_failed_replacement_provisions_nothing_and_a_made_one_keeps_its_figure() {
 #[test]
 fn a_forced_latency_decrease_keeps_the_old_figure_until_adoption_then_crossfades_at_once() {
     let _s = serial();
-    // ADR 0057 decision 7's bound for a decrease: no history fill (W = 0), the crossfade over
-    // [ADOPT, ADOPT + 256), settled from the first block after it.
-    let (w, t_tap, t_block) = bound(NEW, OLD, LINES, BLOCK as u64);
+    // ADR 0057 decision 7's bound for a decrease: no history fill (W = 0, whatever the history),
+    // the crossfade over [ADOPT, ADOPT + 256), settled from the first block after it. (This
+    // fixture's first plan is sized for 9,600, so its lines hold at least that, not the increase
+    // fixture's 8,192: no block below is clamped. The capacity does not enter a decrease's bound.)
+    let (w, t_tap, t_block) = bound(NEW, OLD, NEW, BLOCK as u64);
     assert_eq!((w, t_tap, t_block), (0, 256, 256), "the record's table for 9,600 -> 960");
     for format in FORMATS {
         let id = generator(format);
@@ -912,5 +924,76 @@ fn a_forced_latency_decrease_keeps_the_old_figure_until_adoption_then_crossfades
         for t in ADOPT + t_block..END {
             assert_eq!(at(t), clicks_a(t) + x(t as i64 - OLD as i64), "{format:?}: frame {t}: the new figure alone");
         }
+    }
+}
+
+/// After the plan that settles the stage, adoptions of `plans` in turn: each followed by eight
+/// blocks in which no further plan is asked for.
+fn assert_no_further_plan(rig: &mut Rig, plans: &[&Session], what: &str) {
+    for (k, next) in plans.iter().enumerate() {
+        rig.publish(next);
+        for j in 0..8 {
+            rig.block();
+            assert_eq!(rig.revision(), 0, "{what}: adoption {k} block {j}: no further plan is asked for");
+        }
+    }
+}
+
+#[test]
+fn a_stage_bypassed_while_its_track_is_inactive_asks_for_no_plan_after_any_adoption() {
+    let _s = serial();
+    for format in FORMATS {
+        let (s, a, b) = pending_session(&generator(format));
+        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(480), ..StageSetup::default() });
+        rig.publish(&s);
+        for _ in 0..8 {
+            assert_eq!(rig.block(), (480, false));
+        }
+        // The track goes inactive (its instances kept), then its stage is bypassed while it does
+        // not render: its chain never sees the bypass, the plans count nothing for the stage.
+        let mut inactive = s.clone();
+        inactive.track_mut(a).unwrap().inactive = true;
+        assert_no_further_plan(&mut rig, &[&inactive], &format!("{format:?} inactive"));
+        let mut bypassed = inactive.clone();
+        bypassed.track_mut(a).unwrap().midi_effects[0].bypass = true;
+        let mut renamed = bypassed.clone();
+        renamed.track_mut(b).unwrap().name = "renamed".into();
+        assert_no_further_plan(&mut rig, &[&bypassed, &renamed, &bypassed, &renamed], &format!("{format:?} bypassed while inactive"));
+        // Active and unbypassed again: the same instance, counted and compensated.
+        rig.publish(&s);
+        for _ in 0..8 {
+            assert_eq!(rig.block(), (480, false), "{format:?}: the kept instance counted again");
+        }
+        assert_eq!(rig.revision(), 0);
+        assert_eq!(rig.readers.lock().unwrap().len(), 1, "{format:?}: the instance was kept throughout");
+    }
+}
+
+#[test]
+fn a_stage_bypassed_while_its_instrument_is_failed_asks_for_no_plan_after_any_adoption() {
+    let _s = serial();
+    for format in FORMATS {
+        let (s, a, b) = pending_session(&generator(format));
+        let setup = StageSetup { script: "NOP".into(), initial: Some(480), ..StageSetup::default() };
+        let nan = Arc::clone(&setup.nan);
+        let mut rig = Rig::new(format, 48_000, setup);
+        rig.publish(&s);
+        for _ in 0..8 {
+            assert_eq!(rig.block(), (480, false));
+        }
+        // A's instrument writes NaN for one block: the mix takes it out until the next reset, and
+        // its chain no longer runs.
+        nan.store(true, Ordering::Relaxed);
+        rig.block();
+        nan.store(false, Ordering::Relaxed);
+        for _ in 0..4 {
+            rig.block();
+        }
+        assert_eq!(rig.revision(), 0);
+        let mut bypassed = s.clone();
+        bypassed.track_mut(a).unwrap().midi_effects[0].bypass = true;
+        let mut renamed = bypassed.clone();
+        renamed.track_mut(b).unwrap().name = "renamed".into();
+        assert_no_further_plan(&mut rig, &[&bypassed, &renamed, &bypassed, &renamed], &format!("{format:?} bypassed while failed"));
     }
 }

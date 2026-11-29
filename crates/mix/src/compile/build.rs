@@ -148,6 +148,18 @@ impl PlanCompiler {
             st.midi_fx = (0..stages).map(|_| None).collect();
             // What this plan provisions for the chain's stages (ADR 0057, decision 7).
             st.midi_provision = desc.midi.iter().find(|(id, _)| *id == t.id).map_or_else(|| Box::new([]) as Box<[_]>, |(_, f)| f.clone());
+            // The hosted stages this plan counts in that provisioning (ADR 0064 HM6): those `describe`
+            // found eligible whose cell this plan holds, on a track whose instrument it holds. Only
+            // these are compared with their observed reports after the adoption.
+            let holds = |kind: CellKind, uid: Option<u64>| {
+                planned.iter().any(|p| p.kind == kind && uid.is_none_or(|u| p.spec.uid == u) && !matches!(p.plan, SlotPlan::Absent))
+            };
+            st.midi_counted = desc
+                .hosted
+                .iter()
+                .find(|(id, _)| *id == t.id)
+                .filter(|_| holds(CellKind::Instrument, None))
+                .map_or_else(|| Box::new([]) as Box<[_]>, |(_, u)| u.iter().copied().filter(|u| holds(CellKind::MidiFx, Some(*u))).collect());
             st.hw = desc.hardware.iter().filter(|(id, _)| *id == t.id).map(|(_, sp)| crate::hardware::HwSlot::new(sp.clone(), block)).collect();
             st.ext = desc.external.iter().find(|(id, _)| *id == t.id).map(|(_, sp)| crate::external::ExtSlot::new(sp.clone()));
             st.clipbuf = vec![vec![0.0; block]; ch];

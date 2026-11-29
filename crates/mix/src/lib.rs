@@ -622,6 +622,9 @@ struct Strip {
     /// MIDI effect stage's observed latency with what the adopted plan provisions for it
     /// (`low_latency::observe_raw`, ADR 0064 HM6). Cleared at every adoption.
     midi_checked: bool,
+    /// Plan mode: the uids of the hosted MIDI effect stages the plan counts in `midi_provision`
+    /// (ADR 0064 HM6): the ones `observe_raw` compares after an adoption. Made by the compiler.
+    midi_counted: Box<[u64]>,
     /// The instrument's next block starts somewhere new: send it the controllers in effect there.
     chase: bool,
     /// An edit was adopted since the instrument's last block: its clip notes are checked against
@@ -911,6 +914,7 @@ impl Strip {
             midi_fx: Vec::new(),
             midi_provision: Box::new([]),
             midi_checked: false,
+            midi_counted: Box::new([]),
             chase: true,
             edited: false,
             muted: false,
