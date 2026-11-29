@@ -643,3 +643,41 @@ pub(crate) fn the_panic_keeps_unrelated_events_at_their_frames<P: Probe>(make: i
         );
     }
 }
+
+/// A safety controller that ends a note whose own release is already queued later settles that
+/// release at the controller: the stale release neither keeps the note owned nor holds the key, so
+/// a later note of the key ends at its own note-off (CC 123 and CC 120, anonymous and identified
+/// notes): A delivered; A's off queued at 192, the controller at 0, B on at 24 and off at 48.
+pub(crate) fn a_safety_controller_settles_a_queued_release<P: Probe>(make: impl Fn() -> P) {
+    for controller in [123u8, 120] {
+        for (a, b) in [(PluginEvent::NO_ID, PluginEvent::NO_ID), (7, 8)] {
+            let mut p = make();
+            assert!(p.event(0, &on(60, a)));
+            render(&mut p, BLOCK, BLOCK);
+            assert!(p.event(192, &off(60, a)), "A's release, queued late");
+            assert!(p.event(0, &cc(controller, 0)));
+            assert!(p.event(24, &on(60, b)));
+            assert!(p.event(48, &off(60, b)));
+            render(&mut p, 128, 128);
+            assert!(!p.holds(60) && !p.kept(60), "B ended at its own note-off (CC {controller}, ids {a}/{b})");
+            assert_eq!(outstanding(&p), 0, "nothing owned once the controller ended A (CC {controller}, ids {a}/{b})");
+            render(&mut p, 2 * BLOCK, BLOCK);
+            assert!(!p.holds(60));
+            assert_eq!(outstanding(&p), 0);
+        }
+    }
+    // CC 121 and a press whose release is queued later: a new press after the controller holds
+    // past the old release's frame.
+    let mut p = make();
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(192, &cc(64, 0)), "the old press's release, queued late");
+    assert!(p.event(0, &cc(121, 0)));
+    assert!(p.event(24, &cc(64, 127)), "a new press");
+    render(&mut p, 128, 128);
+    assert!(p.pedal_down());
+    assert_eq!(outstanding(&p), 1, "only the new press is owned");
+    render(&mut p, 2 * BLOCK, BLOCK);
+    assert!(p.pedal_down(), "the old release no longer lifts the new press");
+    assert_eq!(outstanding(&p), 1);
+}

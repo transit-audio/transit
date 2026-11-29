@@ -13,7 +13,8 @@
 //! otherwise:
 //! - Events the instrument does not read (the converter returns `None`: CC 66, 67 and 69 among
 //!   them) are accepted and dropped, owning nothing, as before.
-//! - A safety controller (CC 120, 121, 123) is the instrument's own release of what it implies:
+//! - A safety controller (CC 120, 121, 123) is the instrument's own release of what it implies
+//!   (and supersedes a release of those notes or presses already queued for a later frame):
 //!   the implied releases are bookkeeping items that free their entries where the controller is
 //!   applied, so the controller acts exactly as before. Only where the controller itself cannot be
 //!   forwarded (a repeat of one kind and channel before a call, at a full ordinary allowance), or
@@ -303,10 +304,29 @@ impl<K: Copy> Queue<K> {
         let ch = ev.channel & 0x0F;
         let slot = slot_of(ch, cc).filter(|&s| self.slots.get(s).is_some_and(|used| !*used));
         let forwarded = slot.is_some() || self.ordinary < ORDINARY;
-        let items = &mut self.items;
         // The channels whose entries the controller releases: its own, or every channel's notes
         // where the instrument's All Notes Off and All Sound Off act on every voice.
         let every = self.channels == Channels::Notes && matches!(cc, CC_ALL_SOUND_OFF | CC_ALL_NOTES_OFF);
+        let notes = matches!(cc, CC_ALL_SOUND_OFF | CC_ALL_NOTES_OFF);
+        // Entries of the controller's scope whose release is already queued for a later frame (and
+        // whose start is not): the controller ends their note or press first and supersedes that
+        // release, which, left queued, would keep the entry owned (holding the key against a later
+        // note's own note-off) and act later on whatever the key or pedal does by then.
+        let mut stale = [0u64; ENTRIES.div_ceil(64)];
+        for (i, e) in self.ledger.iter() {
+            let scope =
+                (every || e.channel == ch) && (if notes { matches!(e.owner, Owner::Note { .. }) } else { matches!(e.owner, Owner::Pedal { .. }) });
+            let later = |q: &Item<K>| q.offset > offset;
+            if scope
+                && e.release == Release::Queued
+                && !self.items.iter().any(|q| q.tag == Tag::Start(i) && later(q))
+                && self.items.iter().any(|q| matches!(q.tag, Tag::Release(j) | Tag::Implied(j) if j == i) && later(q))
+                && let Some(word) = stale.get_mut(usize::from(i) / 64)
+            {
+                *word |= 1 << (i % 64);
+            }
+        }
+        let items = &mut self.items;
         let channels = if every { 0..16 } else { ch..ch + 1 };
         for ch in channels {
             self.ledger.imply(ch, cc, |i, e| {
@@ -327,6 +347,24 @@ impl<K: Copy> Queue<K> {
                     }
                 }
             });
+        }
+        // The superseded releases, oldest first, at the controller (bookkeeping where it is
+        // forwarded, else the instrument's own release event).
+        loop {
+            let next = self
+                .ledger
+                .iter()
+                .filter(|(i, _)| stale.get(usize::from(*i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0))
+                .min_by_key(|(_, e)| e.seq)
+                .map(|(i, e)| (i, *e));
+            let Some((i, e)) = next else { break };
+            if let Some(word) = stale.get_mut(usize::from(i) / 64) {
+                *word &= !(1 << (i % 64));
+            }
+            self.items.retain(|q| !matches!(q.tag, Tag::Release(j) | Tag::Implied(j) if j == i));
+            let release = if forwarded { None } else { kind(&e.release_event(), e.native) };
+            let tag = if release.is_some() { Tag::Release(i) } else { Tag::Implied(i) };
+            Self::insert(&mut self.items, offset, release, tag);
         }
         match slot {
             Some(s) => {

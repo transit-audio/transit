@@ -119,3 +119,8 @@ fn the_panic_settles_queued_releases_at_its_boundary() {
 fn the_panic_keeps_unrelated_events_at_their_frames() {
     scenarios::the_panic_keeps_unrelated_events_at_their_frames(make);
 }
+
+#[test]
+fn a_safety_controller_settles_a_queued_release() {
+    scenarios::a_safety_controller_settles_a_queued_release(make);
+}
