@@ -243,7 +243,8 @@ fn project<'a, 'i>(cx: &mut Cx, root: Node<'a, 'i>, name: &str) -> Result<(Sessi
     tempo_map(cx, &mut s, root);
     let mut ids = BTreeMap::new();
     let arrangement = child(root, "Arrangement");
-    let held = audio::held(arrangement.and_then(|a| child(a, "Lanes")));
+    let audio_ids = audio::audio_ids(root);
+    let held = audio::held(arrangement.and_then(|a| child(a, "Lanes")), &audio_ids);
     if let Some(st) = child(root, "Structure") {
         for t in kids(st, "Track") {
             track(cx, &mut s, t, &mut ids, &held);
@@ -257,8 +258,8 @@ fn project<'a, 'i>(cx: &mut Cx, root: Node<'a, 'i>, name: &str) -> Result<(Sessi
         cx.skip("clip launcher clips", sc.descendants().filter(|d| d.has_tag_name("Clip")).count());
     }
     let mut clips: BTreeMap<TrackId, (Vec<ClipIn>, Vec<CtrlEvent>)> = BTreeMap::new();
-    let mut refs =
-        audio::Refs { notes: ids.iter().filter(|(x, _)| held.get(**x).is_some_and(|h| h.notes)).map(|(_, t)| *t).collect(), clips: Vec::new() };
+    let notes = ids.iter().filter(|(x, _)| held.get(**x).is_some_and(|h| h.notes)).map(|(_, t)| *t).collect();
+    let mut refs = audio::Refs { notes, clips: Vec::new(), audio_ids };
     if let Some(l) = arrangement.and_then(|a| child(a, "Lanes")) {
         lanes(cx, l, None, false, &ids, &mut clips, &mut refs)?;
     }
@@ -509,7 +510,7 @@ fn lanes<'a, 'i>(
             "Clips" => {
                 let secs = unit_seconds(c, secs);
                 for k in kids(c, "Clip") {
-                    let audio = audio::is_audio(k);
+                    let audio = audio::is_audio(k, &refs.audio_ids);
                     if !audio && secs {
                         cx.skip("clips timed in seconds", 1);
                         continue;

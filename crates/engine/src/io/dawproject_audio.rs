@@ -101,27 +101,38 @@ pub(super) struct Ref<'a, 'i> {
 pub(super) struct Refs<'a, 'i> {
     pub notes: BTreeSet<TrackId>,
     pub clips: Vec<Ref<'a, 'i>>,
+    /// The ids of the document's audio timelines ([`audio_ids`]).
+    pub audio_ids: BTreeSet<&'a str>,
 }
 
 /// Whether clip `k`'s content is audio.
-pub(super) fn is_audio(k: Node) -> bool {
-    k.children().any(|c| c.has_tag_name("Audio") || c.has_tag_name("Warps"))
+/// Whether clip `k`'s content is audio: an `Audio` or `Warps` timeline of its own, or a
+/// `reference` to one elsewhere in the file (`audio_ids`, [`audio_ids`]). A reference to anything
+/// else (a note timeline) is not.
+pub(super) fn is_audio(k: Node, audio_ids: &BTreeSet<&str>) -> bool {
+    k.children().any(|c| c.has_tag_name("Audio") || c.has_tag_name("Warps")) || k.attribute("reference").is_some_and(|r| audio_ids.contains(r))
+}
+
+/// The `id` of every `Audio` and `Warps` timeline in the document, so a linked clip's kind is
+/// known without supporting its playback. One pass.
+pub(super) fn audio_ids<'a>(root: Node<'a, '_>) -> BTreeSet<&'a str> {
+    root.descendants().filter(|n| n.has_tag_name("Audio") || n.has_tag_name("Warps")).filter_map(|n| n.attribute("id")).collect()
 }
 
 /// Per track `id`, whether its arrangement lanes hold audio clips and note clips the import reads
 /// (a note clip timed in seconds is left out, so it does not count). One pass over the lanes.
-pub(super) fn held<'a>(lanes: Option<Node<'a, '_>>) -> BTreeMap<&'a str, Held> {
-    fn walk<'a>(l: Node<'a, '_>, track: Option<&'a str>, secs: bool, out: &mut BTreeMap<&'a str, Held>) {
+pub(super) fn held<'a>(lanes: Option<Node<'a, '_>>, audio_ids: &BTreeSet<&str>) -> BTreeMap<&'a str, Held> {
+    fn walk<'a>(l: Node<'a, '_>, track: Option<&'a str>, secs: bool, audio_ids: &BTreeSet<&str>, out: &mut BTreeMap<&'a str, Held>) {
         let (here, secs) = (l.attribute("track").or(track), unit_seconds(l, secs));
         for c in l.children().filter(Node::is_element) {
             match c.tag_name().name() {
-                "Lanes" => walk(c, here, secs, out),
+                "Lanes" => walk(c, here, secs, audio_ids, out),
                 "Clips" => {
                     let Some(t) = here else { continue };
                     let secs = unit_seconds(c, secs);
                     for k in kids(c, "Clip") {
                         let h = out.entry(t).or_default();
-                        if is_audio(k) {
+                        if is_audio(k, audio_ids) {
                             h.audio = true;
                         } else if !secs && k.attribute("contentTimeUnit") != Some("seconds") {
                             h.notes = true;
@@ -134,7 +145,7 @@ pub(super) fn held<'a>(lanes: Option<Node<'a, '_>>) -> BTreeMap<&'a str, Held> {
     }
     let mut out = BTreeMap::new();
     if let Some(l) = lanes {
-        walk(l, None, false, &mut out);
+        walk(l, None, false, audio_ids, &mut out);
     }
     out
 }
@@ -170,7 +181,7 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         let source = if c.refused || c.from >= c.stop {
             None
         } else {
-            files.source(cx, s, z, c.file, &track_name).filter(|&source| {
+            c.file.and_then(|file| files.source(cx, s, z, file, &track_name)).filter(|&source| {
                 // The channels play as an ordinary import onto such a track plays them: mono and
                 // stereo either way (a mono file on both sides of a stereo track; a stereo file on
                 // a mono track as the average of its sides, said in the report). Wider layouts
@@ -266,7 +277,7 @@ struct Placed {
 
 /// An audio clip read from the arrangement: where it plays, from where in which archive entry.
 struct AudioIn<'a> {
-    /// Its content cannot be played (a loop or a warp): it only covers.
+    /// Its content cannot be played (linked, no file, a loop or a warp): it only covers.
     refused: bool,
     start: Samples,
     len: Samples,
@@ -275,7 +286,8 @@ struct AudioIn<'a> {
     offset: Samples,
     name: String,
     muted: bool,
-    file: FileRef<'a>,
+    /// None when its content names no file in this clip (linked, or an `Audio` without one).
+    file: Option<FileRef<'a>>,
 }
 
 /// The `File` an audio clip names.
@@ -356,22 +368,6 @@ impl Window<'_> {
 /// (counted) when it is left out.
 fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Result<Option<AudioIn<'a>>> {
     let k = r.clip;
-    if k.attribute("reference").is_some() {
-        cx.skip("linked clips", 1);
-        return Ok(None);
-    }
-    let Some(content) = k.children().find(|c| c.has_tag_name("Audio") || c.has_tag_name("Warps")) else { return Ok(None) };
-    let warps = content.has_tag_name("Warps").then_some(content);
-    let audio = if warps.is_some() { child(content, "Audio") } else { Some(content) };
-    let Some(file) = audio.and_then(|a| child(a, "File")) else {
-        cx.skip("audio clips", 1);
-        return Ok(None);
-    };
-    let Some(path) = file.attribute("path") else {
-        cx.skip("audio clips", 1);
-        return Ok(None);
-    };
-    let file = FileRef { path, external: boolean(file.attribute("external")) == Some(true) };
     let secs = match k.attribute("contentTimeUnit") {
         Some("seconds") => true,
         Some("beats") => false,
@@ -397,9 +393,27 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     };
     // An empty content window (`playStop` at or before `playStart`) plays nothing but still covers.
     let stop = stop.map_or(end, |p| p.min(end)).max(start);
-    // A loop or a warp transit does not play leaves the clip out, counted; its window still covers.
+    // The window stands; now the content. A linked clip (its timeline elsewhere in the file) and an
+    // `Audio` without a file are counted and cover as silence, as does a loop or a warp transit
+    // does not play.
     let mut refused = false;
-    if let (Some(ls), Some(le)) = (beats(k, "loopStart"), beats(k, "loopEnd"))
+    let content = k.children().find(|c| c.has_tag_name("Audio") || c.has_tag_name("Warps"));
+    let warps = content.filter(|c| c.has_tag_name("Warps"));
+    let audio = if warps.is_some() { warps.and_then(|w| child(w, "Audio")) } else { content };
+    let file = audio.and_then(|a| child(a, "File"));
+    let file = match (k.attribute("reference"), file.and_then(|f| f.attribute("path").map(|p| (p, f)))) {
+        (Some(_), _) => {
+            cx.skip("linked clips", 1);
+            None
+        }
+        (None, Some((path, f))) => Some(FileRef { path, external: boolean(f.attribute("external")) == Some(true) }),
+        (None, None) => {
+            cx.skip("audio clips", 1);
+            None
+        }
+    };
+    refused |= file.is_none();
+    if let (false, Some(ls), Some(le)) = (refused, beats(k, "loopStart"), beats(k, "loopEnd"))
         && le > ls
         && to_samples(stop) > to_samples(w.at(le))
     {

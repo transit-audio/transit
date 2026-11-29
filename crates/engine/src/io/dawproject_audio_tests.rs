@@ -960,3 +960,46 @@ fn a_file_whose_channels_differ_from_its_header_is_never_decoded_past_the_budget
         assert!(s.sources.is_empty());
     }
 }
+
+#[test]
+fn a_linked_or_fileless_audio_clip_covers_as_silence() {
+    let file = stereo(192_000);
+    let under = r#"<Clip time="0" duration="4" playStart="0" contentTimeUnit="seconds"><Audio id="audio-id" channels="2" sampleRate="48000" timeUnit="seconds"><File path="audio/a.wav"/></Audio></Clip>"#;
+    let cases = [
+        (r#"<Clip time="1" duration="2" contentTimeUnit="seconds" reference="audio-id"/>"#, "1 linked clips"),
+        (
+            r#"<Clip time="1" duration="2" contentTimeUnit="seconds"><Audio channels="2" sampleRate="48000" timeUnit="seconds"/></Clip>"#,
+            "1 audio clips",
+        ),
+    ];
+    for (over, counted) in cases {
+        let lanes = format!(r#"<Lanes track="t1" timeUnit="seconds"><Clips>{under}{over}</Clips></Lanes>"#);
+        let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+        assert_silence_from_1_to_3(&s, &file);
+        let mut want = vec![line(counted), line("1 overlapping clips (the later one covers the earlier)")];
+        want.sort();
+        want.push(
+            "Changed on import from the DAWproject: 1 audio clips that could not be imported leave silence where they covered other clips".into(),
+        );
+        assert_eq!(report, want);
+    }
+}
+
+#[test]
+fn linked_clips_keep_their_side_and_linked_audio_alone_makes_an_audio_track() {
+    let structure = r#"<Track contentType="notes" id="t1" name="Keys"><Channel role="regular" audioChannels="2" id="c1"/></Track>
+      <Track contentType="notes" id="t2" name="Linked"><Channel role="regular" audioChannels="2" id="c2"/></Track>
+      <Track contentType="audio" id="t3" name="Source"><Channel role="regular" audioChannels="2" id="c3"/></Track>"#;
+    let lanes = [
+        // A note clip and a linked note clip: the notes side, as before.
+        lane("t1", r#"<Clip time="0" duration="1"><Notes id="n1"><Note time="0" duration="1" key="60"/></Notes></Clip><Clip time="2" duration="1" reference="n1"/>"#),
+        // Only a linked audio clip: an audio track, not a notes track.
+        lane("t2", r#"<Clip time="0" duration="1" reference="audio-id"/>"#),
+        lane("t3", r#"<Clip time="4" duration="1"><Audio id="audio-id" channels="2" sampleRate="48000"><File path="audio/a.wav"/></Audio></Clip>"#),
+    ]
+    .concat();
+    let (s, report) = read(&project(structure, &lanes), &[("audio/a.wav", &wav(&stereo(48_000), RATE))]);
+    assert_eq!(report, vec![line("2 linked clips")]);
+    let kinds: Vec<_> = s.tracks.iter().map(|t| (t.name.as_str(), t.kind, t.clips().len())).collect();
+    assert_eq!(kinds, vec![("Keys", TrackKind::Instrument, 1), ("Linked", TrackKind::Audio, 0), ("Source", TrackKind::Audio, 1)]);
+}
