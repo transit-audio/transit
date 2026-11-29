@@ -815,3 +815,102 @@ fn a_failed_replacement_provisions_nothing_and_a_made_one_keeps_its_figure() {
         }
     }
 }
+
+#[test]
+fn a_forced_latency_decrease_keeps_the_old_figure_until_adoption_then_crossfades_at_once() {
+    let _s = serial();
+    // ADR 0057 decision 7's bound for a decrease: no history fill (W = 0), the crossfade over
+    // [ADOPT, ADOPT + 256), settled from the first block after it.
+    let (w, t_tap, t_block) = bound(NEW, OLD, LINES, BLOCK as u64);
+    assert_eq!((w, t_tap, t_block), (0, 256, 256), "the record's table for 9,600 -> 960");
+    for format in FORMATS {
+        let id = generator(format);
+        let barrier = if format == Format::Vst3 { RESTART } else { RESTART + BLOCK as u64 };
+        // (A's frame, B's delay): before the restart, between it and the adoption (the old figure),
+        // and settled under the new one.
+        let pairs = [(12_000, NEW), (RESTART + 1_500, NEW), (ADOPT - 600, NEW), (ADOPT + 1_000, OLD), (ADOPT + 4_000, OLD)];
+        let held = (RESTART - 3_000, RESTART + 1_000, 62u8, 50i32);
+        let notes: Vec<(u64, u8, i32)> = pairs.iter().enumerate().map(|(k, (f, _))| (*f, 60, k as i32 + 1)).collect();
+        let script = tat_script(format, &notes, &[held]);
+        // B's crossfade probes: the old delay's contribution at offsets 0, 1, 128 and 255, the new
+        // one's at 64, 200 and 256.
+        let mut b_frames: Vec<u64> = pairs.iter().map(|(f, d)| f - d).collect();
+        b_frames.extend([0, 1, 128, 255].map(|j| ADOPT + j - NEW));
+        b_frames.extend([64, 200, 256].map(|j| ADOPT + j - OLD));
+        b_frames.sort_unstable();
+
+        let mut s = session(96_000);
+        track(&mut s, CLICKS, Some(&id));
+        let b = track(&mut s, CLICKS_B, None);
+        let mut rig = Rig::new(format, 96_000, StageSetup { script, initial: Some(NEW as u32), pending: Some(OLD as u32), ..StageSetup::default() });
+        rig.publish(&s);
+        let base = rig.mix.next_frame().0;
+        let mut pending = None;
+        while (rig.pos as u64) < END {
+            let pos = rig.pos as u64;
+            if pos == RESTART {
+                let want = if format == Format::Vst3 {
+                    Serviced { restarted: 1, waiting: 0, without_audio: 0 }
+                } else {
+                    Serviced { restarted: 0, waiting: 1, without_audio: 0 }
+                };
+                assert_eq!(service(), want, "{format:?}: the service at the restart");
+            } else if format == Format::Clap && pos == RESTART + BLOCK as u64 {
+                assert_eq!(service(), Serviced { restarted: 1, waiting: 0, without_audio: 0 }, "the CLAP instance parked: restarted");
+            } else if pos == ADOPT {
+                rig.adopt(pending.take().expect("the replan"));
+            }
+            for &q in b_frames.iter().filter(|q| (pos..pos + BLOCK as u64).contains(*q)) {
+                rig.send(base, b, q, 60);
+            }
+            let got = rig.block();
+            let want = if pos < ADOPT { NEW as usize } else { OLD as usize };
+            assert_eq!(got, (want, false), "{format:?}: block at {pos}: the provisioned target, never clamped");
+            assert_eq!(rig.revision(), u64::from((barrier..ADOPT).contains(&pos)), "{format:?}: the observation after the block at {pos}");
+            if pos == barrier {
+                pending = Some(rig.compile(&s));
+            }
+        }
+        assert_eq!(rig.left, rig.right);
+        let mut want_a: Vec<(u64, &str, u8)> = notes.iter().flat_map(|(f, k, _)| [(*f, "on", *k), (f + 50, "off", *k)]).collect();
+        want_a.extend([(held.0, "on", held.2), (barrier, "off", held.2)]);
+        want_a.sort_by_key(|n| (n.0, n.1 == "on"));
+        assert_eq!(rig.notes(CLICKS), want_a, "{format:?}: A's notes, the barrier's note-off at its block's offset 0");
+
+        // Every output sample against the oracle: B 9,600 late until the adoption (through the
+        // restart-to-adoption interval), the blend over [ADOPT, ADOPT + Ttap), then 960 late.
+        let clicks_a = |t: u64| if notes.iter().any(|n| n.0 == t) || held.0 == t { 0.5f32 } else { 0.0 };
+        let x = |n: i64| if n >= 0 && b_frames.contains(&(n as u64)) { 0.5f32 } else { 0.0 };
+        let peer = |t: u64| {
+            let late = |d: u64| x(t as i64 - d as i64);
+            if t < ADOPT + w {
+                late(NEW)
+            } else if t < ADOPT + t_tap {
+                blend(late(NEW), late(OLD), t - ADOPT - w)
+            } else {
+                late(OLD)
+            }
+        };
+        let expect: Vec<f32> = (0..END).map(|t| clicks_a(t) + peer(t)).collect();
+        let first = rig.left.iter().zip(&expect).position(|(g, e)| g.to_bits() != e.to_bits());
+        assert_eq!(first.map(|t| (t, rig.left[t], expect[t])), None, "{format:?}: (frame, engine, oracle) of the first differing sample");
+
+        let at = |t: u64| rig.left[t as usize];
+        assert_eq!(at(12_000), 1.0, "{format:?}: before the restart, compensated for 9,600");
+        assert_eq!(
+            (at(RESTART + 1_500), at(ADOPT - 600)),
+            (1.0, 1.0),
+            "{format:?}: between the restart and the adoption the track stays compensated for the old figure"
+        );
+        assert_eq!(
+            [at(ADOPT), at(ADOPT + 1), at(ADOPT + 128), at(ADOPT + 255)],
+            [0.5, 0.5 * 255.0 / 256.0, 0.25, 0.5 / 256.0],
+            "{format:?}: the old contributions fade out"
+        );
+        assert_eq!([at(ADOPT + 64), at(ADOPT + 200), at(ADOPT + 256)], [0.125, 0.5 * 200.0 / 256.0, 0.5], "{format:?}: the new ones fade in");
+        assert_eq!((at(ADOPT + 1_000), at(ADOPT + 4_000)), (1.0, 1.0), "{format:?}: settled: compensated for exactly 960");
+        for t in ADOPT + t_block..END {
+            assert_eq!(at(t), clicks_a(t) + x(t as i64 - OLD as i64), "{format:?}: frame {t}: the new figure alone");
+        }
+    }
+}
