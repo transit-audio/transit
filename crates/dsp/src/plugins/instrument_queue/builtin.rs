@@ -20,7 +20,8 @@
 //!   where an implied release's start is still queued after the controller, is the release queued
 //!   as the instrument's own release event.
 //! - The All MIDI Notes Off action ([`Queue::panic`]) cancels the starts still queued with their
-//!   releases (Decision 4), owes the release of every entry the instrument holds open, and queues
+//!   releases (Decision 4) and every queued sustain value change (each depended on a press it
+//!   cancels or releases), owes the release of every entry the instrument holds open, and queues
 //!   the instrument's own release of everything once (its All Notes Off, as before), which
 //!   delivers those releases.
 //! - An omni instrument (every channel plays it, [`Channels::Omni`]) keeps one channel in its
@@ -34,7 +35,7 @@
 
 use super::delivery::{ORDINARY, Refusals, SAFETY_SLOTS};
 use super::ledger::{ENTRIES, Entry, Ledger, Owner, Settle, Start, Verdict};
-use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, Message, NoteId, PluginEvent};
+use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, Message, NoteId, PluginEvent, is_pedal};
 
 /// Queue capacity: every owned start and its release (two per entry), the ordinary allowance, the
 /// safety slots, and the All MIDI Notes Off action's own release (ADR 0059, Decision 1: storage for
@@ -55,6 +56,9 @@ pub enum Tag {
     Slot(u8),
     /// An event that owns nothing, counted against the ordinary allowance.
     Ordinary,
+    /// A sustain value change that owns nothing (its class is the pedal's admitted state), counted
+    /// against the ordinary allowance; its meaning depends on the press before it.
+    Value,
     /// The All MIDI Notes Off action's own release (outside the allowance): it delivers every
     /// release the action owed.
     Panic,
@@ -276,7 +280,8 @@ impl<K: Copy> Queue<K> {
             Verdict::Ordinary => {
                 if self.ordinary < ORDINARY {
                     self.ordinary += 1;
-                    Self::insert(&mut self.items, offset, Some(read), Tag::Ordinary);
+                    let tag = if matches!(ev.message, Message::Control { cc, .. } if is_pedal(cc)) { Tag::Value } else { Tag::Ordinary };
+                    Self::insert(&mut self.items, offset, Some(read), tag);
                     true
                 } else {
                     self.refusals.ordinary = self.refusals.ordinary.saturating_add(1);
@@ -355,7 +360,7 @@ impl<K: Copy> Queue<K> {
                     *used = false;
                 }
             }
-            Tag::Ordinary => self.ordinary = self.ordinary.saturating_sub(1),
+            Tag::Ordinary | Tag::Value => self.ordinary = self.ordinary.saturating_sub(1),
             // The instrument's release of everything: every release the action owed is delivered.
             Tag::Panic => self.ledger.settle(),
         }
@@ -405,6 +410,16 @@ impl<K: Copy> Queue<K> {
             if what == Settle::Cancel {
                 items.retain(|it| !matches!(it.tag, Tag::Start(j) | Tag::Release(j) | Tag::Implied(j) if j == i));
             }
+        });
+        // Every queued pedal value change depended on a press the action cancels or releases: it is
+        // cancelled with it, so no queued event presses the pedal without a reservation.
+        let ordinary = &mut self.ordinary;
+        self.items.retain(|it| {
+            let value = it.tag == Tag::Value;
+            if value {
+                *ordinary = ordinary.saturating_sub(1);
+            }
+            !value
         });
         // Releases `all_off` does not realize: the instrument's own event, oldest first.
         loop {
@@ -515,6 +530,7 @@ fn tag_record(tag: Tag, ledger: &Ledger, w: &mut transit_state_record::Writer<'_
         }
         Tag::Ordinary => w.u8(4),
         Tag::Panic => w.u8(5),
+        Tag::Value => w.u8(6),
     }
 }
 
@@ -527,6 +543,7 @@ fn tag_restore(r: &mut transit_state_record::Reader<'_>, ledger: &Ledger) -> Opt
         2 => Tag::Implied(slot(r)?),
         3 => Tag::Slot(r.u8()?),
         4 => Tag::Ordinary,
+        6 => Tag::Value,
         5 => Tag::Panic,
         _ => return None,
     })

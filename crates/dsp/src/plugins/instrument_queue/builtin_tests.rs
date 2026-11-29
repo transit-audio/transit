@@ -530,3 +530,21 @@ pub(crate) fn controllers_act_across_channels<P: Probe>(make: impl Fn() -> P) {
     assert!(!p.pedal_down(), "the pedal released");
     assert_eq!(outstanding(&p), 0, "the press settled");
 }
+
+/// All MIDI Notes Off with a sustain press and a value change of it still queued: the press is
+/// cancelled, and so is the value change whose meaning depended on it, so after the action the
+/// pedal is up and a note played next is not sustained.
+pub(crate) fn the_panic_cancels_a_queued_press_with_its_values<P: Probe>(make: impl Fn() -> P) {
+    let mut p = make();
+    assert!(p.event(0, &cc(64, 127)), "a press (a start)");
+    assert!(p.event(100, &cc(64, 100)), "a value change of it (ordinary)");
+    p.all_notes_off();
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.pedal_down(), "no pedal down after the action");
+    assert_eq!(outstanding(&p), 0);
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(0, &off(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60) && !p.kept(60), "the next note is not sustained");
+}

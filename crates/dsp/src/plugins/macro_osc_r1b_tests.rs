@@ -125,3 +125,8 @@ fn an_early_offset_note_starts_then_releases() {
 fn controllers_act_across_channels() {
     scenarios::controllers_act_across_channels(make);
 }
+
+#[test]
+fn the_panic_cancels_a_queued_press_with_its_values() {
+    scenarios::the_panic_cancels_a_queued_press_with_its_values(make);
+}
