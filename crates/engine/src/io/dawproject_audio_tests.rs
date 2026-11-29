@@ -707,8 +707,19 @@ fn mono_and_stereo_tracks_come_back_at_their_level_through_export_and_open() {
     let original = transit_mix::render_range(a.session(), Range::new(0, end), 512);
     let imported = transit_mix::render_range(b.session(), Range::new(0, end), 512);
     assert!(original.iter().flatten().any(|x| *x != 0.0));
-    let db = level_db(&imported, &original);
-    assert!(imported == original, "the full mix differs, at {db:+.3} dB");
+    if imported != original {
+        // Each track alone, for the figure of the one that is off.
+        let alone = |s: &Session, name: &str| {
+            let mut s = s.clone();
+            s.tracks.iter_mut().for_each(|t| t.mixer.mute = t.name != name);
+            transit_mix::render_range(&s, Range::new(0, end), 512)
+        };
+        let per: Vec<String> = ["Lead", "Pad", "Center"]
+            .iter()
+            .map(|n| format!("{n} {:+.3} dB", level_db(&alone(b.session(), n), &alone(a.session(), n))))
+            .collect();
+        panic!("the full mix differs, at {:+.3} dB ({})", level_db(&imported, &original), per.join(", "));
+    }
     assert_eq!(stem(&path, "audio/track-0.wav").len(), 1, "a mono track's stem is one channel");
     assert_eq!(v["not_imported"], json!([]));
     let formats: Vec<_> = b.session().tracks.iter().map(|t| (t.name.as_str(), t.format)).collect();
