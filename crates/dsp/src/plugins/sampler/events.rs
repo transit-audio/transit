@@ -1,5 +1,7 @@
 //! The core path's event queue under ADR 0059 (installment R1-b): the host's events, admitted by
-//! the built-ins' ownership ledger ([`Queue`]: every note-on and sustain press owns its release
+//! the built-ins' ownership ledger ([`Queue`], [`Channels::Notes`]: the core keeps each note's
+//! channel but has one sustain pedal, and its All Notes Off, All Sound Off and Reset All
+//! Controllers act on every voice; every note-on and sustain press owns its release
 //! until the core is handed it, a start is refused only at a full ledger and another event only at
 //! a full ordinary allowance, a refusal returns `false` for the mix to count), converted to the
 //! core's [`Event`]s. Every note the core gets carries its ledger entry's native id, so the core
@@ -11,7 +13,7 @@
 use transit_sampler_core::event::{Control, Event, EventKind};
 
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, CC_SUSTAIN, Message, PluginEvent};
-use crate::plugins::instrument_queue::builtin::{QUEUE, Queue};
+use crate::plugins::instrument_queue::builtin::{Channels, QUEUE, Queue};
 use crate::plugins::instrument_queue::ledger::Owner;
 
 fn unit7(v: u8) -> f32 {
@@ -62,7 +64,7 @@ pub(super) struct CoreQueue {
 impl CoreQueue {
     /// Allocates the queue and the span (off the audio thread).
     pub(super) fn new() -> CoreQueue {
-        CoreQueue { queue: Queue::new(false), span: Vec::with_capacity(QUEUE) }
+        CoreQueue { queue: Queue::new(Channels::Notes), span: Vec::with_capacity(QUEUE) }
     }
 
     /// Admits a host event at `offset`; `false` when refused (a note-on at a full ledger, another

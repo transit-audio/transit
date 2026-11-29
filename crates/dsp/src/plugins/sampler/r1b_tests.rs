@@ -230,3 +230,8 @@ fn an_early_offset_one_shot_sounds() {
     assert!(early.iter().any(|x| *x != 0.0), "the one-shot sounds");
     assert!(early.iter().map(|x| x.to_bits()).eq(alone.iter().map(|x| x.to_bits())), "the whole one-shot, as the note-on alone");
 }
+
+#[test]
+fn controllers_act_across_channels() {
+    scenarios::controllers_act_across_channels(make);
+}

@@ -54,7 +54,7 @@
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, CC_SUSTAIN, Message, PluginEvent};
 use crate::params::{Params, param_plumbing};
 use crate::plugins::instrument_queue::AdsrRates;
-use crate::plugins::instrument_queue::builtin::{self, Queue};
+use crate::plugins::instrument_queue::builtin::{self, Channels, Queue};
 use crate::plugins::macro_osc::matrix::{self, Matrix, NDST, NSRC, PITCH_SEMITONES, RATE_OCTAVES, Row, dst, src};
 use crate::plugins::macro_osc::shaper::{self, Fade, FilterMods, LfoSettings, Settings, Shaper};
 use crate::plugins::macro_osc::voice::{key_source, voice_gains};
@@ -302,7 +302,7 @@ impl TextureSynth {
             latency,
             host_sr: ENGINE_RATE as f32,
             ch: 2,
-            events: Queue::new(true),
+            events: Queue::new(Channels::Omni),
             held: [false; 128],
             pressed: [0; 128],
             presses: 0,

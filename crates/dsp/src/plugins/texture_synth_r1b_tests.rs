@@ -125,3 +125,8 @@ fn a_restored_reset_frees_every_entry() {
 fn an_early_offset_note_starts_then_releases() {
     scenarios::an_early_offset_note_starts_then_releases(make);
 }
+
+#[test]
+fn controllers_act_across_channels() {
+    scenarios::controllers_act_across_channels(make);
+}

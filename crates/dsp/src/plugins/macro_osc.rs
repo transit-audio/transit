@@ -56,7 +56,7 @@
 
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, CC_SUSTAIN, Message, PluginEvent};
 use crate::params::{Params, param_plumbing};
-use crate::plugins::instrument_queue::builtin::{self, Queue};
+use crate::plugins::instrument_queue::builtin::{self, Channels, Queue};
 use crate::util::{Smoother, frames_in, sane_channels, sane_sr};
 use crate::{Category, Plugin, PluginInfo, Transport, VoiceShape, db_to_gain};
 use transit_macro_osc::SampleRate;
@@ -297,7 +297,7 @@ impl MacroOscillator {
             host_sr: rate.hz(),
             rate_offset: 0.0,
             ch: 2,
-            events: Queue::new(true),
+            events: Queue::new(Channels::Omni),
             block: [0.0; BLOCK],
             pos: BLOCK,
             level: Smoother::new(0.5),

@@ -23,9 +23,12 @@
 //!   releases (Decision 4), owes the release of every entry the instrument holds open, and queues
 //!   the instrument's own release of everything once (its All Notes Off, as before), which
 //!   delivers those releases.
-//! - An omni instrument (every channel plays it) keeps one channel in its ledger, so a note-off on
-//!   any channel pairs with a note-on of its key on any channel, and a safety controller on any
-//!   channel implies every entry, as the instrument itself acts.
+//! - An omni instrument (every channel plays it, [`Channels::Omni`]) keeps one channel in its
+//!   ledger, so a note-off on any channel pairs with a note-on of its key on any channel, and a
+//!   safety controller on any channel implies every entry, as the instrument itself acts.
+//! - An instrument that keeps its notes' channels but whose sustain pedal and safety controllers
+//!   act on every voice ([`Channels::Notes`], the Sampler's core) keeps its notes' channels and one
+//!   channel for its pedal, and CC 120 and 123 on any channel imply every channel's notes.
 //!
 //! Fixed-size and allocation-free after [`Queue::new`]: real-time safe.
 
@@ -136,6 +139,16 @@ pub fn test_event(kind: TestKind) -> PluginEvent {
     PluginEvent { channel: 0, note_id: PluginEvent::NO_ID, message }
 }
 
+/// How a built-in's ledger reads MIDI channels: as the instrument itself acts on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channels {
+    /// Every channel plays the instrument as one (the four omni instruments).
+    Omni,
+    /// Notes keep their channel; the sustain pedal and the safety controllers act on every voice
+    /// whatever their channel (the Sampler).
+    Notes,
+}
+
 /// The queue of one built-in instrument instance.
 #[derive(Debug, Clone)]
 pub struct Queue<K> {
@@ -144,21 +157,21 @@ pub struct Queue<K> {
     items: Vec<Item<K>>,
     ordinary: usize,
     slots: [bool; SAFETY_SLOTS],
-    /// Every channel plays the instrument: the ledger keeps channel 0 for all.
-    omni: bool,
+    /// Which channels the ledger keeps apart.
+    channels: Channels,
     pub refusals: Refusals,
 }
 
 impl<K: Copy> Queue<K> {
     /// An empty queue, its storage allocated here (control thread).
     #[must_use]
-    pub fn new(omni: bool) -> Self {
+    pub fn new(channels: Channels) -> Self {
         Self {
             ledger: Ledger::new(),
             items: Vec::with_capacity(QUEUE),
             ordinary: 0,
             slots: [false; SAFETY_SLOTS],
-            omni,
+            channels,
             refusals: Refusals::default(),
         }
     }
@@ -235,7 +248,13 @@ impl<K: Copy> Queue<K> {
     /// full ledger or an ordinary event at a full allowance (counted).
     pub fn admit(&mut self, offset: usize, ev: &PluginEvent, kind: impl Fn(&PluginEvent, i32) -> Option<K>) -> bool {
         let Some(read) = kind(ev, PluginEvent::NO_ID) else { return true };
-        let ev = if self.omni { PluginEvent { channel: 0, ..*ev } } else { *ev };
+        // The channel the instrument acts on: one for everything (omni), or one for its pedal
+        // and safety controllers.
+        let fold = match self.channels {
+            Channels::Omni => true,
+            Channels::Notes => matches!(ev.message, Message::Control { .. }),
+        };
+        let ev = if fold { PluginEvent { channel: 0, ..*ev } } else { *ev };
         match self.ledger.admit(&ev) {
             Verdict::Start(i) => {
                 let native = self.ledger.get(i).map_or(PluginEvent::NO_ID, |e| e.native);
@@ -279,24 +298,30 @@ impl<K: Copy> Queue<K> {
         let slot = slot_of(ch, cc).filter(|&s| self.slots.get(s).is_some_and(|used| !*used));
         let forwarded = slot.is_some() || self.ordinary < ORDINARY;
         let items = &mut self.items;
-        self.ledger.imply(ch, cc, |i, e| {
-            let start = Self::start_offset(items, i);
-            match start {
-                // The controller applied at its frame releases this entry: bookkeeping only.
-                Some(s) if forwarded && s <= offset => Self::insert(items, offset, None, Tag::Implied(i)),
-                None if forwarded => Self::insert(items, offset, None, Tag::Implied(i)),
-                // Its start comes after the controller, or the controller is not forwarded: the
-                // instrument's own release event, never ahead of its start.
-                _ => {
-                    let at = start.map_or(offset, |s| s.max(offset));
-                    let release = e.release_event();
-                    match kind(&release, e.native) {
-                        Some(k) => Self::insert(items, at, Some(k), Tag::Release(i)),
-                        None => Self::insert(items, at, None, Tag::Implied(i)),
+        // The channels whose entries the controller releases: its own, or every channel's notes
+        // where the instrument's All Notes Off and All Sound Off act on every voice.
+        let every = self.channels == Channels::Notes && matches!(cc, CC_ALL_SOUND_OFF | CC_ALL_NOTES_OFF);
+        let channels = if every { 0..16 } else { ch..ch + 1 };
+        for ch in channels {
+            self.ledger.imply(ch, cc, |i, e| {
+                let start = Self::start_offset(items, i);
+                match start {
+                    // The controller applied at its frame releases this entry: bookkeeping only.
+                    Some(s) if forwarded && s <= offset => Self::insert(items, offset, None, Tag::Implied(i)),
+                    None if forwarded => Self::insert(items, offset, None, Tag::Implied(i)),
+                    // Its start comes after the controller, or the controller is not forwarded: the
+                    // instrument's own release event, never ahead of its start.
+                    _ => {
+                        let at = start.map_or(offset, |s| s.max(offset));
+                        let release = e.release_event();
+                        match kind(&release, e.native) {
+                            Some(k) => Self::insert(items, at, Some(k), Tag::Release(i)),
+                            None => Self::insert(items, at, None, Tag::Implied(i)),
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
         match slot {
             Some(s) => {
                 if let Some(used) = self.slots.get_mut(s) {
@@ -354,7 +379,7 @@ impl<K: Copy> Queue<K> {
     /// applied and whose release it has not: the keys it still holds by ownership.
     #[must_use]
     pub fn held(&self, channel: u8, key: u8) -> bool {
-        let ch = if self.omni { 0 } else { channel & 0x0F };
+        let ch = if self.channels == Channels::Omni { 0 } else { channel & 0x0F };
         self.ledger.iter().any(|(_, e)| e.start == Start::Handed && e.channel == ch && matches!(e.owner, Owner::Note { key: k, .. } if k == key))
     }
 
@@ -424,7 +449,7 @@ impl<K: Copy> Queue<K> {
     /// queued item (offset, tag with its entry named by sequence, and its kind through `kind`), the
     /// ordinary count, the slots and the refusals.
     pub fn record_state(&self, w: &mut transit_state_record::Writer<'_>, kind: impl Fn(&K, &mut transit_state_record::Writer<'_>)) {
-        let Queue { ledger, items, ordinary, slots, omni, refusals } = self;
+        let Queue { ledger, items, ordinary, slots, channels, refusals } = self;
         ledger.record_state(w);
         w.usize(items.len());
         for it in items {
@@ -434,7 +459,7 @@ impl<K: Copy> Queue<K> {
         }
         w.usize(*ordinary);
         slots.iter().for_each(|&s| w.bool(s));
-        w.bool(*omni);
+        w.bool(*channels == Channels::Omni);
         w.u64(refusals.starts);
         w.u64(refusals.ordinary);
         w.u64(refusals.forwarding);
@@ -446,7 +471,7 @@ impl<K: Copy> Queue<K> {
         r: &mut transit_state_record::Reader<'_>,
         kind: impl Fn(&mut transit_state_record::Reader<'_>) -> Option<K>,
     ) -> Option<()> {
-        let Queue { ledger, items, ordinary, slots, omni, refusals } = self;
+        let Queue { ledger, items, ordinary, slots, channels, refusals } = self;
         ledger.restore_state(r)?;
         let n = r.usize().filter(|&n| n <= items.capacity())?;
         items.clear();
@@ -460,7 +485,7 @@ impl<K: Copy> Queue<K> {
         for s in slots.iter_mut() {
             *s = r.bool()?;
         }
-        (r.bool()? == *omni).then_some(())?;
+        (r.bool()? == (*channels == Channels::Omni)).then_some(())?;
         refusals.starts = r.u64()?;
         refusals.ordinary = r.u64()?;
         refusals.forwarding = r.u64()?;

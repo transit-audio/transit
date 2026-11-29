@@ -478,3 +478,55 @@ pub(crate) fn an_early_offset_note_starts_then_releases<P: Probe>(make: impl Fn(
     assert!(bits(&early) == bits(&ordered), "the start, then its release, at frame 100");
     assert!(peak(&early) > 0.0 || ons == Some(1), "the start reached the instrument (output {}, note-ons {ons:?})", peak(&early));
 }
+
+/// Safety controllers and the sustain pedal on another channel than the notes: each acts on the
+/// whole instrument (an omni instrument folds every channel into one; the Sampler's core keeps one
+/// sustain pedal and its All Notes Off, All Sound Off and Reset All Controllers act on every
+/// voice), and the ledger settles exactly what the instrument released, on every channel, so a
+/// later note of a released key ends at its own note-off.
+pub(crate) fn controllers_act_across_channels<P: Probe>(make: impl Fn() -> P) {
+    let on_ch = |ch: u8, key: u8| PluginEvent { channel: ch, ..on(key, PluginEvent::NO_ID) };
+    let off_ch = |ch: u8, key: u8| PluginEvent { channel: ch, ..off(key, PluginEvent::NO_ID) };
+    let cc_ch = |ch: u8, n: u8, v: u8| PluginEvent { channel: ch, ..cc(n, v) };
+    let mut p = make();
+    assert!(p.event(0, &on_ch(1, 60)));
+    assert!(p.event(0, &on_ch(2, 62)));
+    assert!(p.event(0, &cc_ch(1, 64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.holds(60) && p.holds(62) && p.pedal_down());
+    assert_eq!(outstanding(&p), 3);
+    // CC 64 released on another channel than its press.
+    assert!(p.event(0, &cc_ch(2, 64, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.pedal_down(), "the pedal is up");
+    assert_eq!(outstanding(&p), 2, "and its press settled");
+    // CC 123 on channel 0 releases the notes of channels 1 and 2.
+    assert!(p.event(0, &cc_ch(0, 123, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60) && !p.holds(62), "every key released");
+    assert_eq!(outstanding(&p), 0, "every released note settled, on every channel");
+    // A new note of a released key ends at its own note-off.
+    assert!(p.event(0, &on_ch(1, 60)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(0, &off_ch(1, 60)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60), "the new note ended at its note-off");
+    assert_eq!(outstanding(&p), 0);
+    // CC 120 on channel 4 silences a voice the pedal (pressed on channel 3) keeps on channel 1.
+    assert!(p.event(0, &on_ch(1, 64)));
+    assert!(p.event(0, &cc_ch(3, 64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(0, &off_ch(1, 64)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.kept(64));
+    assert!(p.event(0, &cc_ch(4, 120, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.kept(64) && !p.holds(64), "the kept voice silenced");
+    assert_eq!(outstanding(&p), 1, "the press stays owned (CC 120 implies notes)");
+    // CC 121 on channel 5 releases the pedal pressed on channel 3.
+    assert!(p.event(0, &cc_ch(3, 64, 127)));
+    assert!(p.event(1, &cc_ch(5, 121, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.pedal_down(), "the pedal released");
+    assert_eq!(outstanding(&p), 0, "the press settled");
+}
