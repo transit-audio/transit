@@ -57,9 +57,16 @@ fn safety_controllers_take_their_slots() {
     scenarios::safety_controllers_take_their_slots(make);
 }
 
+/// With the shaper on, whose envelopes follow a key held or kept by the pedal, so the release
+/// is audible (without it, a released and a kept note sound alike).
 #[test]
 fn pedal_cycles_keep_the_note_to_the_third_release() {
-    scenarios::pedal_cycles_keep_the_note_to_the_third_release(make);
+    scenarios::pedal_cycles_keep_the_note_to_the_third_release(|| {
+        let mut t = TextureSynth::new();
+        assert!(t.set_param("shaper", 1.0));
+        t.prepare(48_000.0, 512, 2);
+        t
+    });
 }
 
 #[test]
