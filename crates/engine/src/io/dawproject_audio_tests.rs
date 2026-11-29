@@ -946,9 +946,9 @@ fn a_short_file_claiming_a_huge_length_keeps_only_what_it_holds() {
 #[test]
 fn a_file_whose_channels_differ_from_its_header_is_never_decoded_past_the_budget() {
     // Stereo audio whose STREAMINFO says mono, and mono audio whose STREAMINFO says stereo: the
-    // decoder refuses both shapes when it opens them, so neither is decoded; were one decoded, the
-    // decode would stop at the header's samples (`decode_limited`) and the decoded channel count
-    // is what the budget is checked against again after decoding.
+    // decoder refuses both shapes when it opens them, so neither is decoded. This proves the
+    // probe's refusal only: it would pass with the per-packet and post-decode budget checks
+    // removed, which no input built here reaches.
     let cases = [flac(2, 4_096, |b| b[20] &= !0b0000_1110), flac(1, 4_096, |b| b[20] |= 0b0000_0010)];
     for bytes in cases {
         assert!(transit_audio_io::probe(&bytes, Some("flac")).is_err(), "the decoder refuses the shape");

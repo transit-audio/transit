@@ -6,9 +6,11 @@
 //! `playStart` (`playStop`, `loopStart`, `loopEnd`) in its `contentTimeUnit`. The content's zero is
 //! the file's start, heard `playStart` before the clip's `time`: in seconds that is plain time; in
 //! beats it is a position on the tempo map, so the file offset is the real time between the two.
-//! `playStop` ends the sound inside a longer window. A clip with a valid window always covers what
-//! it overlaps: one whose content plays nothing, or whose content cannot be imported (counted, and
-//! the report says where it left silence over another clip), covers as silence. A `Warps` whose
+//! `playStop` ends the sound inside a longer window. Every audio clip with a valid window covers
+//! what it overlaps, its window built before its content is looked at: one whose content plays
+//! nothing, or whose content cannot be imported (counted, and the report says where it left silence
+//! over another clip), covers as silence, and so does a linked audio clip (a `reference` to an
+//! audio timeline elsewhere in the file), counted as a linked clip and not played. A `Warps` whose
 //! mapping, extrapolation included, stays within one sample of one shift over the whole played
 //! interval (points rising strictly in both times, no tempo change inside a clip timed in beats) is
 //! that offset; any other warp is left out, so an imported clip departs from its warp by at most
@@ -31,10 +33,11 @@
 //! included) is counted after: decoders grow their vectors with the audio (up to twice the
 //! decoded samples while growing), and what they decoded is kept without spare room and checked
 //! against the budget again, refused when over. Before the header check the import holds the
-//! entry's bytes and, while probing, at most as much again: symphonia's copy of them, or for Opus
-//! one Ogg page (at most 64 KiB), the packet being reassembled and the first packet (the OpusHead,
-//! kept whole whatever its size; together with the packet being reassembled no more than the
-//! entry). A missing, damaged, oversized or
+//! entry's bytes and, while probing: for native WAV and AIFF nothing more; for formats decoded by
+//! symphonia, up to two decoder copies of the entry's bytes (an unsized probe keeps its first
+//! reader while a counting decode opens another); for Opus, one Ogg page (at most 64 KiB), the
+//! packet being reassembled and the first packet (the OpusHead, kept whole whatever its size),
+//! each in a vector that may hold spare capacity (together at most twice the entry's size). A missing, damaged, oversized or
 //! undecodable file skips its clips with a counted line. The passes over the clips are linear or
 //! log-linear; registering a source scans the sources before it (quadratic in the files, which are
 //! capped at 1,000), and the zip reader parses the archive's whole directory before any of these

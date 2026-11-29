@@ -274,8 +274,9 @@ it is; a stereo file on a mono track plays the average of its two sides (the loa
 file and track whose counts differ with more than two channels on either side are left out, never
 folded.
 Anything the importer does not support (fades, loops and stretching warps on audio clips, devices,
-sends, groups, automation) is counted in the load report. An audio clip that cannot be imported
-still covers the clips under it with silence, and the report says so. Opening a project exported from transit
+sends, groups, automation) is counted in the load report. An audio clip that cannot be imported,
+or that links to audio elsewhere in the project (not played in this version), still covers the clips
+under it with silence, and the report says so. Opening a project exported from transit
 brings back its audio tracks; for instrument tracks the rendered sound is not imported; the notes play
 through the default instrument.
 
