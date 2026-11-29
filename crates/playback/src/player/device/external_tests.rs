@@ -94,7 +94,13 @@ fn a_looped_midi_track_plays_its_clip_to_the_port_off_the_audio_thread_and_stop_
     }
     real_clock();
     transit_mix::unmark_audio_thread();
-    until("Stop's All Notes Off", || fake.sent(&key).contains(&vec![0xB4, 123, 0]));
+    // Stop releases through two paths by design, each ending in a full channel reset (Sustain
+    // off, then All Notes Off): Main's panic, at once, since the audio thread may never run
+    // again; and the audio thread's Stop marker, which drops playback it pushed before it saw
+    // the stop and resets again. Snapshotting at the first All Notes Off raced the second reset
+    // (a Linux gate caught the stream between its Sustain off and its All Notes Off): wait for
+    // both resets.
+    sent_times(&fake, &key, &[0xB4, 123, 0], 2);
     let sends = fake.sends(&key);
     let messages: Vec<Vec<u8>> = sends.iter().map(|s| s.message.clone()).collect();
     // Lap 1: C, then C off and E at the eighth. The wrap ends E (it sounds across the loop end);
@@ -109,16 +115,17 @@ fn a_looped_midi_track_plays_its_clip_to_the_port_off_the_audio_thread_and_stop_
         vec![0x94, 64, 90],
     ];
     assert_eq!(messages.get(..expected_start.len()), Some(&expected_start[..]), "{messages:x?}");
-    assert_eq!(messages.get(messages.len() - 2..), Some(&[vec![0xB4, 64, 0], vec![0xB4, 123, 0]][..]), "{messages:x?}");
-    assert!(messages.contains(&vec![0x84, 64, 64]));
+    // E is held at the stop: its off comes first, then one reset from each release path. The
+    // channel is not used between them, so the second repeats the first.
+    let reset = [vec![0xB4, 64, 0], vec![0xB4, 123, 0]];
+    let expected_stop: Vec<Vec<u8>> = [vec![vec![0x84, 64, 64]], reset.to_vec(), reset.to_vec()].concat();
+    assert_eq!(messages.get(expected_start.len()..), Some(&expected_stop[..]), "{messages:x?}");
     for send in &sends {
         assert_ne!(send.thread, audio, "a MIDI send ran on the audio thread");
     }
     let status = player.midi_status().unwrap().output;
     assert_eq!(status.audio_thread_sends, 0);
     assert_eq!(status.dropped, 0);
-    // E is held at the stop: its off comes first, then the channel reset.
-    assert_eq!(messages.get(expected_start.len()), Some(&vec![0x84, 64, 64]), "{messages:x?}");
 }
 
 #[test]
