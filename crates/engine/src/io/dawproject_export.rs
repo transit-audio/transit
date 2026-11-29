@@ -206,6 +206,27 @@ thread_local! {
     pub(super) static STEM_BLOCK_LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What the mono-stem passes held on this thread: per pass (0 scan, 1 rewrite) the most
+    /// samples allocated at once in the buffers they read into and encode from, and the blocks.
+    pub(super) static STEM_HELD: std::cell::Cell<[(usize, usize); 2]> = const { std::cell::Cell::new([(0, 0); 2]) };
+}
+
+/// Records, in tests, the samples `block` holds allocated (its vectors' capacity) for `pass`.
+fn observe_held(pass: usize, block: &[Vec<f32>]) {
+    #[cfg(test)]
+    STEM_HELD.with(|h| {
+        let mut all = h.get();
+        if let Some((most, blocks)) = all.get_mut(pass) {
+            *most = (*most).max(block.iter().map(Vec::capacity).sum());
+            *blocks += 1;
+        }
+        h.set(all);
+    });
+    let _ = (pass, block);
+}
+
 fn stem_block_samples() -> usize {
     #[cfg(test)]
     if let Some(n) = Some(STEM_BLOCK_LIMIT.with(std::cell::Cell::get)).filter(|n| *n > 0) {
@@ -231,11 +252,13 @@ fn mono_stem(path: &Path, opts: &EncodeOptions) -> bool {
     let frames = (stem_block_samples() / channels).max(1);
     let mut block = Vec::new();
     loop {
-        match reader.read(&mut block, frames) {
-            Ok(0) => break,
-            Ok(_) if block.iter().skip(1).any(|c| c.iter().any(|x| *x != 0.0)) => return false,
-            Ok(_) => {}
-            Err(_) => return false,
+        let Ok(n) = reader.read(&mut block, frames) else { return false };
+        if n == 0 {
+            break;
+        }
+        observe_held(0, &block);
+        if block.iter().skip(1).any(|c| c.iter().any(|x| *x != 0.0)) {
+            return false;
         }
     }
     let Some(mut reader) = open() else { return false };
@@ -249,6 +272,7 @@ fn mono_stem(path: &Path, opts: &EncodeOptions) -> bool {
             if n == 0 {
                 break;
             }
+            observe_held(1, &block);
             enc.write(block.get(..1)?, n).ok()?;
         }
         let mut out = enc.finish().ok()?;

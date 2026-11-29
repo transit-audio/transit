@@ -365,13 +365,13 @@ fn in_small_blocks<T>(f: impl FnOnce() -> T) -> T {
 }
 
 #[test]
-fn the_mono_rewrite_streams_and_writes_what_a_whole_encode_writes() {
+fn the_mono_rewrite_writes_what_a_whole_encode_writes_and_a_sounding_right_side_or_a_bad_file_is_kept() {
     let dir = temp_dir();
     let left = ramp(30_000);
     let stereo =
         |right: Vec<f32>| transit_audio_io::encode(&AudioBuffer { sample_rate: 48_000, channels: vec![left.clone(), right] }, &float_wav()).unwrap();
-    // A silent right side: rewritten as one channel, in 1,000-frame blocks, byte for byte what
-    // encoding the left channel whole gives.
+    // A silent right side: rewritten as one channel, byte for byte what encoding the left channel
+    // whole gives.
     let path = dir.join("mono.wav");
     std::fs::write(&path, stereo(vec![0.0; 30_000])).unwrap();
     assert!(in_small_blocks(|| mono_stem(&path, &float_wav())));
@@ -390,7 +390,7 @@ fn the_mono_rewrite_streams_and_writes_what_a_whole_encode_writes() {
 }
 
 #[test]
-fn a_mono_stem_longer_than_one_block_still_exports_as_one_channel() {
+fn an_export_with_small_stem_blocks_still_writes_a_mono_stem_as_one_channel() {
     let dir = temp_dir();
     let path = dir.join("long.dawproject");
     let mut s = Session::new("Long", transit_time::SampleRate::HZ_48000);
@@ -400,8 +400,7 @@ fn a_mono_stem_longer_than_one_block_still_exports_as_one_channel() {
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "Lead", src, 0, 0, 30_000));
     let e = Engine::new(s);
-    // Blocks of 2,000 samples: the 60,000-sample stem is far past one, and the export still
-    // collapses it, so no whole-stem read is left on this path.
+    // Blocks of 2,000 samples: the export still collapses the 60,000-sample stem to the source.
     in_small_blocks(|| export_dawproject(&e, &path.to_string_lossy())).unwrap();
     use std::io::Read as _;
     let mut z = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
@@ -410,4 +409,24 @@ fn a_mono_stem_longer_than_one_block_still_exports_as_one_channel() {
     let stem = transit_audio_io::decode(&bytes, Some("wav")).unwrap().1.channels;
     assert_eq!(stem.len(), 1, "one channel");
     assert!(stem[0] == audio, "the strip's output, unpanned");
+}
+
+#[test]
+fn the_mono_stem_passes_hold_one_block_at_a_time() {
+    let dir = temp_dir();
+    // 30,000 stereo frames (60,000 samples) read in blocks of 2,048 samples (1,024 frames): 30
+    // blocks a pass, and the buffers read into and encoded from never hold more than one block.
+    // The block is a power of two so the reader's vector growth lands on it exactly.
+    let path = dir.join("long.wav");
+    let stem = AudioBuffer { sample_rate: 48_000, channels: vec![ramp(30_000), vec![0.0; 30_000]] };
+    std::fs::write(&path, transit_audio_io::encode(&stem, &float_wav()).unwrap()).unwrap();
+    STEM_HELD.with(|h| h.set([(0, 0); 2]));
+    STEM_BLOCK_LIMIT.with(|n| n.set(2_048));
+    let collapsed = mono_stem(&path, &float_wav());
+    STEM_BLOCK_LIMIT.with(|n| n.set(0));
+    assert!(collapsed);
+    let [(scan_most, scan_blocks), (write_most, write_blocks)] = STEM_HELD.with(std::cell::Cell::get);
+    assert!(scan_most > 0 && scan_most <= 2_048, "the scan held {scan_most} samples at once, more than one block");
+    assert!(write_most > 0 && write_most <= 2_048, "the rewrite held {write_most} samples at once, more than one block");
+    assert_eq!((scan_blocks, write_blocks), (30, 30));
 }
