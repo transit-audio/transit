@@ -38,13 +38,12 @@ pub(crate) fn sum(figures: &[(u64, usize)]) -> usize {
 /// so a new stage's first plan already knows its real figure. A built-in's latency is a function
 /// of its parameters and the sample rate (decision 7, as amended for P4: this stored-parameter
 /// figure is the one provisioned), so this equals the running stage's report only while the two
-/// have identical effective parameters. Two things can make them differ: an automation lane on a
-/// latency parameter (the running stage reads the lane), and a moved slot whose stored value of a
-/// parameter was removed (the running stage keeps its last value; a fresh one takes the default).
-/// Either way the stage still plays the provisioned figure; K2b must forbid automating a parameter
-/// that changes the latency. A hosted stage asks for nothing here (ADR 0064 HM6 adds
-/// its instance's figure), nor does an id this build does not know (it passes events through).
-/// Control thread.
+/// have identical effective parameters. An automation lane on a latency parameter can make them
+/// differ (the running stage reads the lane; a parameter with neither a lane nor a stored value
+/// returns to its default there, as in a fresh instance). The stage still plays the provisioned
+/// figure; K2b must forbid automating a parameter that changes the latency. A hosted stage asks
+/// for nothing here (ADR 0064 HM6 adds its instance's figure), nor does an id this build does not
+/// know (it passes events through). Control thread.
 pub(crate) fn requested(s: &Session, t: &Track, sample_rate: f64) -> Figures {
     let rack = t.folder.and_then(|_| s.rack_of(t)).map(|(r, _)| r);
     let chain = rack.into_iter().flat_map(|r| r.midi_effects.iter().take(MAX_MIDI_EFFECTS)).chain(t.midi_effects.iter().take(MAX_MIDI_EFFECTS));
