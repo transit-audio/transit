@@ -36,6 +36,9 @@ pub mod gated;
 /// A test-only generator and latch (feature `testing`): the host slices' fixture (ADR 0057, P2).
 #[cfg(feature = "testing")]
 pub mod generator;
+/// A test-only latent effect (feature `testing`): the latency slice's fixture (ADR 0057, P4).
+#[cfg(feature = "testing")]
+pub mod latent;
 /// The test-only fixtures' input ledger (feature `testing`; ADR 0057, decision 11).
 #[cfg(feature = "testing")]
 mod ledger;
@@ -185,6 +188,18 @@ pub trait MidiEffect: Send {
     /// no transport jump; the transport and parameters are still the last block's. An effect
     /// with no clock or schedule may run its `process` over one frame.
     fn process_between(&mut self, input: &[TimedEvent], out: &mut MidiOut<'_>);
+    /// The latency it asks for, in samples at the sample rate last given (ADR 0057, decision 7):
+    /// how much earlier than its input it may place a note, which delay compensation then gives
+    /// the track. A function of its parameters and the sample rate, defined once both are set,
+    /// before the first `process`. The default reports none.
+    fn latency(&self) -> usize {
+        0
+    }
+    /// The latency the adopted plan compensates for this effect, given by the host after its
+    /// parameters and the sample rate and before `process` (ADR 0057, decision 7: deferred
+    /// activation). An effect whose timing depends on its latency plays with this figure, never
+    /// with one no plan has compensated yet. The default does nothing.
+    fn set_provisioned_latency(&mut self, _samples: usize) {}
     /// Test seam (feature `testing`; ADR 0029, amendment for #742, section 12): the effect's state
     /// record, as [`crate::Plugin::fingerprint`]. The default writes no state.
     #[cfg(feature = "testing")]
@@ -231,6 +246,8 @@ pub enum Builtin {
     Gated(gated::Gated),
     #[cfg(feature = "testing")]
     Stacker(stacker::Stacker),
+    #[cfg(feature = "testing")]
+    Latent(latent::Latent),
 }
 
 impl Builtin {
@@ -264,6 +281,10 @@ impl Builtin {
             if id == stacker::STACKER_INFO.id {
                 return Some(Builtin::Stacker(stacker::Stacker::default()));
             }
+            #[cfg(feature = "testing")]
+            if id == latent::LATENT_INFO.id {
+                return Some(Builtin::Latent(latent::Latent::default()));
+            }
             None
         }
     }
@@ -283,6 +304,8 @@ impl Builtin {
             Builtin::Gated(x) => x,
             #[cfg(feature = "testing")]
             Builtin::Stacker(x) => x,
+            #[cfg(feature = "testing")]
+            Builtin::Latent(x) => x,
         }
     }
 
@@ -302,6 +325,8 @@ impl Builtin {
             Builtin::Gated(x) => x,
             #[cfg(feature = "testing")]
             Builtin::Stacker(x) => x,
+            #[cfg(feature = "testing")]
+            Builtin::Latent(x) => x,
         }
     }
 }
