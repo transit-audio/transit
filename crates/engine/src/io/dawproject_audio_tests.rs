@@ -792,6 +792,11 @@ fn a_warp_must_be_a_move_over_the_whole_clip_and_rise_in_both_times() {
         ("Same time", r#"<Warp time="0" contentTime="0"/><Warp time="0" contentTime="0.5"/>"#),
         ("Backward", r#"<Warp time="0" contentTime="0.5"/><Warp time="0.5" contentTime="0.25"/>"#),
         ("Flat", r#"<Warp time="0" contentTime="0.5"/><Warp time="0.5" contentTime="0.5"/>"#),
+        // A move over the clip, then a point after it that goes back: not a mapping that rises.
+        (
+            "Back after",
+            r#"<Warp time="0" contentTime="0.25"/><Warp time="0.5" contentTime="0.75"/><Warp time="1" contentTime="1.25"/><Warp time="3" contentTime="1"/>"#,
+        ),
     ];
     let structure: String = cases.iter().enumerate().map(|(i, (name, _))| track(&format!("t{i}"), name, 2)).collect();
     let mut lanes: String = cases.iter().enumerate().map(|(i, (_, points))| lane(&format!("t{i}"), &warped(points))).collect();
@@ -803,7 +808,7 @@ fn a_warp_must_be_a_move_over_the_whole_clip_and_rise_in_both_times() {
     for (name, _) in cases {
         assert!(clips_of(&s, name).is_empty(), "{name} was imported");
     }
-    assert_eq!(report, vec![line("4 warped audio clips")]);
+    assert_eq!(report, vec![line("5 warped audio clips")]);
     assert_eq!(clips_of(&s, "Moved"), vec![(0, 48_000, 12_000)]);
     assert_plays(&s, "Moved", &file);
 }
