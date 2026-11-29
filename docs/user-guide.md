@@ -269,8 +269,10 @@ Live's Take Lanes work the same way for everything above.
 note clips, MIDI expression, tempo and meter, markers, and audio clips. The audio files come out of
 the project file into the new session and are written to its Audio Files folder when you first save
 it; each clip plays its file with no fades or stretching. An audio track gets the channel count the
-project declares when transit has that width; a stereo file on a mono track plays the average of its
-two sides (the load report says so), and a file wider than its track is left out, never folded down.
+project declares when transit has that width. A file whose channel count matches its track plays as
+it is; a stereo file on a mono track plays the average of its two sides (the load report says so); a
+file and track whose counts differ with more than two channels on either side are left out, never
+folded.
 Anything the importer does not support (fades, loops and stretching warps on audio clips, devices,
 sends, groups, automation) is counted in the load report. Opening a project exported from transit
 brings back its audio tracks; for instrument tracks the rendered sound is not imported; the notes play
@@ -279,7 +281,10 @@ through the default instrument.
 **File > Export DAWproject…** writes those editable parts to a new `.dawproject`. Audible audio and
 instrument tracks also include full-length 32-bit float WAV stems, rendered with the track's fader and
 pan at their defaults (the project carries those) but with its inserts, sends, the auxes it feeds and
-the master's processing in them; the devices themselves, routing, groups and parameter automation are
+the master's processing in them, and each track is declared at its stem's channel count (the export
+names any whose count changed). A mono track sent straight to the main output with no sends and a
+master without processing gets a one-channel stem and comes back at its level; any other mono track
+gets a stereo stem, is named in the result, and its panned level may not come back the same; the devices themselves, routing, groups and parameter automation are
 not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
 processing. Track and master volume/pan automation is omitted in favor of the static
 mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. External Instrument

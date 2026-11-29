@@ -6,9 +6,11 @@
 //! `playStart` (`playStop`, `loopStart`, `loopEnd`) in its `contentTimeUnit`. The content's zero is
 //! the file's start, heard `playStart` before the clip's `time`: in seconds that is plain time; in
 //! beats it is a position on the tempo map, so the file offset is the real time between the two.
-//! `playStop` ends the sound inside a longer window. A `Warps` that provably only shifts the file
-//! (every point agrees on one offset, and no tempo change lies inside it) is that offset; any other
-//! warp is left out, so no clip ever plays at a speed the file does not have.
+//! `playStop` ends the sound inside a longer window; a clip whose content plays nothing still
+//! covers. A `Warps` whose mapping, extrapolation included, stays within a sample of one shift over
+//! the whole played interval (points rising strictly in both times, no tempo change inside a clip
+//! timed in beats) is that offset; any other warp is left out, so no clip ever plays at a speed the
+//! file does not have.
 //!
 //! Each file is read once, out of the archive only, and decoded as the ordinary audio import
 //! decodes it (at the session's rate) into the session's pool as an unsaved source, the way audio
@@ -21,8 +23,11 @@
 //! (sources are named after their track); a path that is external, absolute, has a drive, a
 //! backslash or a `..` is never followed. The number of files, each file's size and the total are
 //! capped by the bytes actually read, not the sizes the archive claims, so a zip bomb stops at the
-//! cap; the decoded audio is held to a budget checked from each file's header before decoding, and
-//! a decode stops at the budget whatever the header claimed. A missing, damaged, oversized or
+//! cap; the decoded audio is held to a budget (samples, a conversion's copy and the waveform
+//! overview) checked from each file's header before anything proportional to it is decoded, a
+//! decode stops at the budget whatever the header claimed, and what each source keeps (capacity
+//! included) is counted after. Before that check only the entry's bytes are held, plus one Ogg
+//! page and the packet being reassembled when probing Opus. A missing, damaged, oversized or
 //! undecodable file skips its clips with a counted line. The passes over the clips are linear or
 //! log-linear; registering a source scans the sources before it (quadratic in the files, which are
 //! capped at 1,000), and the zip reader parses the archive's whole directory before any of these
