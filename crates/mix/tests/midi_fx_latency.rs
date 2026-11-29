@@ -13,14 +13,15 @@
 use std::sync::{Arc, Mutex};
 use transit_audio_io::AudioBuffer;
 use transit_dsp::Plugin;
+use transit_midi::{CtrlEvent, CtrlKind};
 use transit_mix::{
     Adoption, Arrival, DeviceGeneration, Due, EngineEpoch, EventLimits, EventOutcome, INSTRUMENT_SLOT, InstanceSpec, InstrumentEvent, Message,
     MixEngine, NewInstance, NoteId, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, PluginEvent, RangeRender, RenderFrame, RenderTarget,
     SlotGen, Source, mark_audio_thread, render_track_pre_fader_timed,
 };
 use transit_model::{
-    AutoParam, AutomationLane, AutomationPoint, ChannelFormat, Clip, Frozen, Insert, KeyFrom, KeySource, MidiEffectSlot, Route, Session, SourceAudio,
-    SourceId, Tap, TrackId, TrackKind,
+    AutoParam, AutomationLane, AutomationPoint, ChannelFormat, Clip, ClipContent, Frozen, Insert, KeyFrom, KeySource, MidiEffectSlot, Route, Session,
+    SourceAudio, SourceId, Tap, TrackId, TrackKind,
 };
 use transit_rt::testing::{AllocStats, CountingAlloc, measure};
 use transit_time::{Range, SampleRate};
@@ -521,24 +522,50 @@ fn a_keyed_insert_after_the_chain_meets_its_key() {
 }
 
 #[test]
-fn a_note_reader_after_the_instrument_hears_each_note_on_the_frame_the_instrument_rendered_it() {
-    let notes = |chain: &[f32]| {
+fn a_note_reader_after_the_instrument_hears_each_event_on_the_frame_the_instrument_rendered_it() {
+    // Every kind of event the reader is given (note-ons, note-offs and the sustain pedal here),
+    // compared whole with what the instrument accepted of those kinds.
+    let heard = |chain: &[f32]| {
         let mut s = session(48_000);
         let a = clicks_track(&mut s, &NOTES_48K, chain);
-        s.track_mut(a).unwrap().mixer.inserts[0] = Some(Insert::new(READER));
+        let tr = s.track_mut(a).unwrap();
+        tr.mixer.inserts[0] = Some(Insert::new(READER));
+        if let ClipContent::Midi { sequence } = &mut tr.playlist_mut().unwrap().clips[0].content {
+            sequence.ctrls.push(CtrlEvent { tick: 100, channel: 0, kind: CtrlKind::Cc(64), value: 127 });
+            sequence.ctrls.push(CtrlEvent { tick: 300, channel: 0, kind: CtrlKind::Cc(64), value: 0 });
+        }
         let mut rig = Rig::new(48_000);
         rig.publish(&s);
         (0..48).for_each(|_| _ = rig.block());
-        let on = |v: Vec<(u64, PluginEvent)>| {
-            v.into_iter().filter(|(_, e)| matches!(e.message, Message::NoteOn { .. })).map(|(f, _)| f).collect::<Vec<_>>()
-        };
-        (on(rig.heard_by(CLICKS)), on(rig.heard_by(READER)), rig.mix.latency)
+        let kinds =
+            |e: &PluginEvent| matches!(e.message, Message::NoteOn { .. } | Message::NoteOff { .. } | Message::Control { cc: 64 | 120 | 123, .. });
+        let instrument: Vec<(u64, PluginEvent)> = rig.heard_by(CLICKS).into_iter().filter(|(_, e)| kinds(e)).collect();
+        (instrument, rig.heard_by(READER), rig.mix.latency)
     };
-    assert_eq!(notes(&[]), (vec![1_000, 5_000, 10_000], vec![1_000, 5_000, 10_000], 0));
-    let (instrument, reader, latency) = notes(&[480.0]);
+    let summary = |v: &[(u64, PluginEvent)]| -> Vec<(u64, &'static str)> {
+        v.iter()
+            .map(|(f, e)| {
+                let k = match e.message {
+                    Message::NoteOn { .. } => "on",
+                    Message::NoteOff { .. } => "off",
+                    _ => "pedal",
+                };
+                (*f, k)
+            })
+            .collect()
+    };
+    let want = |d: u64| -> Vec<(u64, &'static str)> {
+        let mut v = vec![(1_000 + d, "on"), (1_250 + d, "off"), (2_500 + d, "pedal"), (5_000 + d, "on"), (5_250 + d, "off")];
+        v.extend([(7_500 + d, "pedal"), (10_000 + d, "on"), (10_250 + d, "off")]);
+        v
+    };
+    let (instrument, reader, latency) = heard(&[]);
+    assert_eq!((summary(&instrument), latency), (want(0), 0));
+    assert_eq!(reader, instrument);
+    let (instrument, reader, latency) = heard(&[480.0]);
     assert_eq!(latency, 480, "the track is compensated for the chain");
-    assert_eq!(instrument, [1_480, 5_480, 10_480], "the chain delays what reaches the instrument by 480");
-    assert_eq!(reader, instrument, "the reader gets each note on the instrument's frame: no 480 added");
+    assert_eq!(summary(&instrument), want(480), "the chain delays every event that reaches the instrument by 480");
+    assert_eq!(reader, instrument, "the reader gets every event, whole, on the instrument's frame: no 480 added");
 }
 
 #[test]
@@ -552,14 +579,28 @@ fn a_frozen_track_records_the_chains_latency_and_its_effects_report_nothing_whil
     fx.params.insert("latency".into(), 480.0);
     s.track_mut(a).unwrap().midi_effects.push(fx);
     assert_eq!(render_track_pre_fader_timed(&s, a, Range::new(0, 4_800)).1, 480, "the freeze latency includes the chain's");
-    // Frozen with that latency, the track plays its render: the chain is not counted again.
-    s.pool.insert(SourceId(60), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 4_800]; 2] })));
-    let tr = s.track_mut(a).unwrap();
-    tr.freeze = Some(Frozen { source: SourceId(60), start: -480, length: 4_800, hash: tr.freeze_hash(), revision: 0, latency: 480 });
-    let mut rig = Rig::new(48_000);
-    rig.publish(&s);
-    let blocks: Vec<(usize, bool)> = (0..4).map(|_| rig.block()).collect();
-    assert!(blocks.iter().all(|b| *b == (480, false)), "the frozen track's latency only: {blocks:?}");
+    // Frozen as Freeze stores it (its render on the timeline from 0, latency 480), with the chain
+    // still in the session, the two-path mix plays exactly as it did live: the chain is not
+    // counted again. The render is the click instrument's (0.5 on both channels at each note).
+    let (live, a) = two_paths(48_000, &NOTES_48K, &[480.0]);
+    let run = |s: &Session| {
+        let mut rig = Rig::new(48_000);
+        rig.publish(s);
+        let blocks: Vec<(usize, bool)> = (0..48).map(|_| rig.block()).collect();
+        assert!(blocks.iter().all(|b| *b == (480, false)), "the track's latency once: {blocks:?}");
+        rig.left
+    };
+    let mut frozen = live.clone();
+    let mut render = vec![0.0f32; 12_000];
+    for n in [1_000, 5_000, 10_000] {
+        render[n] = 0.5;
+    }
+    frozen.pool.insert(SourceId(60), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![render.clone(), render] })));
+    let tr = frozen.track_mut(a).unwrap();
+    tr.freeze = Some(Frozen { source: SourceId(60), start: 0, length: 12_000, hash: tr.freeze_hash(), revision: 0, latency: 480 });
+    let live_out = run(&live);
+    assert_eq!(nonzero(&live_out), [(1_480, 1.0), (5_480, 1.0), (10_480, 1.0)]);
+    assert_eq!(run(&frozen), live_out, "the frozen track's output, not silent, equals the live chain's");
 }
 
 #[test]
