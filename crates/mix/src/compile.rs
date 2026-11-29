@@ -877,15 +877,37 @@ impl PlanCompiler {
         desc.tail = crate::graph::tail::describe(s, rows, phase1, aux_end, &desc.keys, &desc.sink_routes, &desc.hardware);
         // Each MIDI effect chain's requested figures, read once for this plan: its planning and its
         // provisioning use this snapshot (ADR 0057, decision 7). Only a track with an instrument to
-        // instance runs a chain.
+        // instance runs a chain. A hosted stage's figure is its instance's (ADR 0064, 10.1): known
+        // here for a stage whose running instance this plan can move (its last observed report),
+        // so the Session-only shortcut sees a changed figure; a fresh stage's is read when `build`
+        // makes it (a fresh cell changes `slots`, so it never takes the shortcut).
         let rate = f64::from(self.target.sample_rate);
         for t in rows.iter().filter_map(|&ti| s.tracks.get(ti)).filter(|t| specs.contains_key(&(t.id, INSTRUMENT_SLOT))) {
-            let figures = crate::midi_fx::latency::requested(s, t, rate);
+            let figures = crate::midi_fx::latency::requested(s, t, rate, &|i, uid| self.movable_stage_latency(t, i, uid, mode));
             if !figures.is_empty() {
                 desc.midi.push((t.id, figures));
             }
         }
         Description { desc, order, specs }
+    }
+
+    /// The last observed latency of the running instance of the hosted MIDI effect stage at
+    /// position `i` of `t`'s chain with `uid`, when the active plan holds one this compile can
+    /// move (the same plug-in and uid, made, an update); 0 otherwise. Looser than `plan_slot`'s
+    /// test, so every stage it moves was read here; one it then makes fresh is read again in
+    /// `build`.
+    fn movable_stage_latency(&self, t: &Track, i: usize, uid: u64, mode: CompileMode) -> usize {
+        let Some(id) = t.midi_effects.get(i).map(|w| w.plugin.as_str()) else { return 0 };
+        if mode != CompileMode::Update || uid == 0 {
+            return 0;
+        }
+        self.active
+            .slots
+            .iter()
+            .find(|((track, _), o)| {
+                *track == t.id && o.kind == CellKind::MidiFx && o.spec.uid == uid && o.spec.id == id && o.generation != SlotGen::VACANT
+            })
+            .map_or(0, |(_, o)| o.raw_latency.load(std::sync::atomic::Ordering::Acquire))
     }
 
     /// Decides, for one slot, between moving the active one, leaving it absent, and a fresh one.

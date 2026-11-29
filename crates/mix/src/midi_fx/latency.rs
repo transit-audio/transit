@@ -14,6 +14,12 @@
 //! The figures are part of the plan's structure (`Desc`), so a plan whose figures differ always
 //! brings new tables: a figure is never carried by a Session-only plan that leaves the strips'
 //! tables (and their provisioning) as they were.
+//!
+//! A hosted stage (ADR 0064, decision 10.1) asks for its plug-in's reported latency. It is never
+//! given `set_provisioned_latency` (a plug-in cannot be told to play an earlier figure): a
+//! restart that changes its latency is observed after a block (`observe_raw`, which bumps
+//! `raw_latency_revision`), the next plan requests the new figure, and until that plan is adopted
+//! the strip stays compensated for the provisioned old one.
 
 use transit_dsp::midi_fx::Builtin;
 use transit_model::{MAX_MIDI_EFFECTS, Session, Track};
@@ -41,14 +47,27 @@ pub(crate) fn sum(figures: &[(u64, usize)]) -> usize {
 /// have identical effective parameters. An automation lane on a latency parameter can make them
 /// differ (the running stage reads the lane; a parameter with neither a lane nor a stored value
 /// returns to its default there, as in a fresh instance). The stage still plays the provisioned
-/// figure; K2b must forbid automating a parameter that changes the latency. A hosted stage asks
-/// for nothing here (ADR 0064 HM6 adds its instance's figure), nor does an id this build does not
-/// know (it passes events through). Control thread.
-pub(crate) fn requested(s: &Session, t: &Track, sample_rate: f64) -> Figures {
+/// figure; K2b must forbid automating a parameter that changes the latency.
+///
+/// A hosted stage of the track's own chain (ADR 0064, decision 10.1, slice HM6) asks for its
+/// instance's figure, which `hosted` gives from the stage's position in `t.midi_effects` and its
+/// uid: the plan compiler reads it from the instance (the running one's last observed report
+/// for a moved stage, a fresh one's report once it is made). A hosted id on a rack's chain has
+/// no instance (ADR 0064, 10.2) and asks for nothing, nor does an id this build does not know (it
+/// passes events through). Control thread.
+pub(crate) fn requested(s: &Session, t: &Track, sample_rate: f64, hosted: &dyn Fn(usize, u64) -> usize) -> Figures {
     let rack = t.folder.and_then(|_| s.rack_of(t)).map(|(r, _)| r);
-    let chain = rack.into_iter().flat_map(|r| r.midi_effects.iter().take(MAX_MIDI_EFFECTS)).chain(t.midi_effects.iter().take(MAX_MIDI_EFFECTS));
+    let rack_chain = rack.into_iter().flat_map(|r| r.midi_effects.iter().take(MAX_MIDI_EFFECTS)).map(|w| (None, w));
+    let chain = rack_chain.chain(t.midi_effects.iter().take(MAX_MIDI_EFFECTS).enumerate().map(|(i, w)| (Some(i), w)));
     let mut out = Vec::new();
-    for w in chain.filter(|w| !w.bypass) {
+    for (own, w) in chain.filter(|(_, w)| !w.bypass) {
+        if w.is_hosted() {
+            let latency = own.map_or(0, |i| hosted(i, w.uid.get()));
+            if latency > 0 {
+                out.push((w.uid.get(), latency));
+            }
+            continue;
+        }
         let Some(mut b) = Builtin::new(&w.plugin) else { continue };
         let fx = b.effect();
         for p in fx.info().params {

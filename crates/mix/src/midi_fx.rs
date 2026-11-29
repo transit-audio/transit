@@ -565,7 +565,8 @@ impl MidiFxHost {
     /// changes nothing. Bounded by the chain's stages; allocates nothing.
     pub(crate) fn observe_latency(&mut self) -> bool {
         let mut changed = false;
-        for s in self.stages.iter_mut().take(self.len).flatten() {
+        // A hosted stage's instance is observed through its plan cell (`observe_raw`, ADR 0064 HM6).
+        for s in self.stages.iter_mut().take(self.len).flatten().filter(|s| s.hosted.is_none()) {
             let reported = s.fx.as_ref().filter(|_| !s.bypass).map_or(0, |fx| fx.effect_ref().latency());
             changed |= std::mem::replace(&mut s.seen, reported) != reported;
         }

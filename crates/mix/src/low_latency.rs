@@ -7,7 +7,9 @@ pub(crate) fn observe_raw<'a>(strips: impl Iterator<Item = &'a mut Strip>, statu
     use std::sync::atomic::Ordering;
     for st in strips {
         guarded(st, |st| {
-            for slot in st.instrument.iter().chain(st.plugins.iter().flatten()) {
+            // A hosted MIDI effect stage's instance too: a restart that changes its latency asks for
+            // a plan that requests the new figure (ADR 0064, 10.1).
+            for slot in st.instrument.iter().chain(st.plugins.iter().flatten()).chain(st.midi_fx.iter().flatten()) {
                 let raw = if slot.failed { 0 } else { slot.plugin.latency() };
                 if slot.raw_latency.swap(raw, Ordering::AcqRel) != raw {
                     status.raw_latency_revision = status.raw_latency_revision.saturating_add(1);

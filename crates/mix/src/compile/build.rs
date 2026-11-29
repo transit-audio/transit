@@ -30,6 +30,13 @@ impl PlanCompiler {
                 std::panic::resume_unwind(panic);
             }
         }
+        // A fresh hosted MIDI effect stage's figure is its new instance's report, known only now
+        // (ADR 0064, 10.1): the chains' figures are read again, in the order `describe` reads them,
+        // with each hosted stage's figure from its planned cell (a moved one keeps the snapshot
+        // `describe` read, so planning and provisioning use one figure).
+        if per_strip.iter().any(|(_, _, ps, _)| ps.iter().any(|p| p.kind == CellKind::MidiFx && matches!(p.plan, SlotPlan::Fresh(_)))) {
+            desc.midi = self.hosted_figures(s, &rows, &specs, &desc.midi, &per_strip);
+        }
         let latency_of = |p: &PlannedSlot, me: &Self| match &p.plan {
             SlotPlan::Move { old, .. } => me.active.slots.get(old).map_or(0, |o| o.raw_latency.load(std::sync::atomic::Ordering::Acquire)),
             SlotPlan::Fresh(_) => p.latency,
@@ -263,5 +270,35 @@ impl PlanCompiler {
         shadow.tracks = tables.tracks.clone();
         shadow.desc = Some(desc);
         Ok(BuiltPlan { tables, moves, attach, shadow })
+    }
+
+    /// Every chain's figures as `describe` reads them, with each hosted stage's figure taken from
+    /// its planned cell: a fresh instance's report, a moved one's figure in `read` (the snapshot
+    /// `describe` took), none for a cell left absent.
+    fn hosted_figures(
+        &self,
+        s: &Session,
+        rows: &[usize],
+        specs: &HashMap<(TrackId, usize), InstanceSpec>,
+        read: &[(TrackId, crate::midi_fx::latency::Figures)],
+        per_strip: &[PlannedStrip],
+    ) -> Vec<(TrackId, crate::midi_fx::latency::Figures)> {
+        let rate = f64::from(self.target.sample_rate);
+        let mut out = Vec::new();
+        for t in rows.iter().filter_map(|&ti| s.tracks.get(ti)).filter(|t| specs.contains_key(&(t.id, INSTRUMENT_SLOT))) {
+            let before = read.iter().find(|(id, _)| *id == t.id).map_or(&[][..], |(_, f)| &f[..]);
+            let cell = |uid: u64| {
+                per_strip.iter().flat_map(|(_, _, ps, _)| ps.iter()).find(|p| p.key.0 == t.id && p.kind == CellKind::MidiFx && p.spec.uid == uid)
+            };
+            let figures = crate::midi_fx::latency::requested(s, t, rate, &|_, uid| match cell(uid).map(|p| &p.plan) {
+                Some(SlotPlan::Fresh(_)) => cell(uid).map_or(0, |p| p.latency),
+                Some(SlotPlan::Move { .. }) => crate::midi_fx::latency::of(before, uid),
+                Some(SlotPlan::Absent) | None => 0,
+            });
+            if !figures.is_empty() {
+                out.push((t.id, figures));
+            }
+        }
+        out
     }
 }
