@@ -128,6 +128,8 @@ pub use parameter_delivery::ParameterDelivery;
 #[cfg(test)]
 mod device_pages_tests;
 #[cfg(test)]
+mod midi_latency_tests;
+#[cfg(test)]
 mod parameter_delivery_tests;
 mod plan;
 #[cfg(test)]
