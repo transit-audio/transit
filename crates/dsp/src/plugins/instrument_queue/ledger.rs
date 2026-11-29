@@ -346,3 +346,88 @@ impl Ledger {
         }
     }
 }
+
+// ---- The state record (feature `testing`; ADR 0029, amendment for #742) ----
+
+#[cfg(feature = "testing")]
+impl Ledger {
+    /// Test seam (feature `testing`, #742): the complete state, index-free: the outstanding
+    /// entries oldest first (channel, owner, native id, sequence and stages), the sequence counter
+    /// and the next native id. Which slot an entry occupies, and the free stack's order, influence
+    /// nothing a plug-in receives (matching and implied releases go by sequence, native ids by the
+    /// counter), so they are not state: two histories that differ only in when entries were freed
+    /// write the same record.
+    pub fn record_state(&self, w: &mut transit_state_record::Writer<'_>) {
+        let mut live: Vec<&Entry> = self.entries.iter().flatten().collect();
+        live.sort_by_key(|e| e.seq);
+        w.usize(live.len());
+        for e in live {
+            let Entry { channel, owner, native, seq, start, release } = *e;
+            w.u8(channel);
+            match owner {
+                Owner::Note { key, voice } => {
+                    w.u8(0);
+                    w.u8(key);
+                    w.i32(voice);
+                }
+                Owner::Pedal { cc } => {
+                    w.u8(1);
+                    w.u8(cc);
+                }
+            }
+            w.i32(native);
+            w.u64(seq);
+            w.u8(match start {
+                Start::Queued => 0,
+                Start::Handed => 1,
+            });
+            w.u8(match release {
+                Release::None => 0,
+                Release::Queued => 1,
+                Release::Handed => 2,
+            });
+        }
+        w.u64(self.seq);
+        w.i32(self.native);
+    }
+
+    /// Test seam (feature `testing`, #742): sets what [`Ledger::record_state`] wrote, the entries in
+    /// slots from 0 in sequence order.
+    pub fn restore_state(&mut self, r: &mut transit_state_record::Reader<'_>) -> Option<()> {
+        let n = r.usize().filter(|&n| n <= ENTRIES)?;
+        self.clear();
+        self.free.clear();
+        self.free.extend((n..ENTRIES).rev().map(|i| i as u16));
+        for slot in self.entries.iter_mut().take(n) {
+            let channel = r.u8()?;
+            let owner = match r.u8()? {
+                0 => Owner::Note { key: r.u8()?, voice: r.i32()? },
+                1 => Owner::Pedal { cc: r.u8()? },
+                _ => return None,
+            };
+            let native = r.i32()?;
+            let seq = r.u64()?;
+            let start = match r.u8()? {
+                0 => Start::Queued,
+                1 => Start::Handed,
+                _ => return None,
+            };
+            let release = match r.u8()? {
+                0 => Release::None,
+                1 => Release::Queued,
+                2 => Release::Handed,
+                _ => return None,
+            };
+            *slot = Some(Entry { channel, owner, native, seq, start, release });
+        }
+        self.seq = r.u64()?;
+        self.native = r.i32()?;
+        Some(())
+    }
+
+    /// Test seam (feature `testing`, #742): the slot of the outstanding entry with sequence `seq`.
+    #[must_use]
+    pub fn slot_of_seq(&self, seq: u64) -> Option<u16> {
+        self.iter().find(|(_, e)| e.seq == seq).map(|(i, _)| i)
+    }
+}

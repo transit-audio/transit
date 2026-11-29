@@ -60,18 +60,19 @@ fn no_allocation_with_all_zones_and_groups() {
                 ..Transport::default()
             });
             if block < 6 {
-                // Fill the event budget, including its release reserve, on the real event path.
-                for i in 0..767u32 {
-                    let key = match i % 4 {
-                        0 => (i % 16) as u8,
-                        1 => 36 + (i % 16) as u8,
-                        _ => 64 + (i % 56) as u8,
-                    };
-                    assert!(s.event(i % 400, &note(key, true)));
+                // Fill the ownership ledger (ADR 0059: 704 starts) on the real event path, then
+                // release every note it admitted.
+                let key = |i: u32| match i % 4 {
+                    0 => (i % 16) as u8,
+                    1 => 36 + (i % 16) as u8,
+                    _ => 64 + (i % 56) as u8,
+                };
+                for i in 0..704u32 {
+                    assert!(s.event(i % 400, &note(key(i), true)));
                 }
                 assert!(!s.event(0, &note(0, true)));
-                for i in 0..257u32 {
-                    assert!(s.event(450, &note((i % 120) as u8, false)));
+                for i in 0..704u32 {
+                    assert!(s.event(450, &note(key(i), false)));
                 }
                 assert!(s.set_param("zone001_pan", block as f32 * 10.0));
             }

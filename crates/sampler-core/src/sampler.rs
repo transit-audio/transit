@@ -841,6 +841,24 @@ impl SamplerCore {
         i
     }
 
+    /// Test seam (feature `testing`): every active voice a note owns, as (channel, key, note id,
+    /// key down, kept by the pedal).
+    #[cfg(feature = "testing")]
+    pub fn note_voices(&self) -> impl Iterator<Item = (u8, u8, i32, bool, bool)> + '_ {
+        self.voices.iter().filter(|v| v.active).filter_map(|v| match v.owner {
+            Owner::Note { channel, key, id, .. } => Some((channel, key, id, v.held, v.sustained)),
+            Owner::Press { .. } => None,
+        })
+    }
+
+    /// Test seam (feature `testing`): the sustain pedal, pitch bend and the mod wheel as the core
+    /// holds them.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn pedal_bend_wheel(&self) -> (bool, f32, f32) {
+        (self.controls.sustain, self.controls.bend, self.controls.wheel)
+    }
+
     /// The state fingerprint (voices, controllers, pad voices, render order): equal for equal
     /// schedules from reset, whatever the block sizes (Gate 6).
     #[cfg(any(test, feature = "testing"))]

@@ -473,7 +473,8 @@ fn a_full_queue_never_refuses_a_release() {
     }
     let ons: Vec<bool> = (0..300u32).map(|i| m.event(1, &ev(Message::NoteOn { key: (i % 128) as u8, velocity: 100, id: NoteId::NONE }))).collect();
     let offs: Vec<bool> = (0..300u32).map(|i| m.event(2, &ev(Message::NoteOff { key: (i % 128) as u8, velocity: 0, id: NoteId::NONE }))).collect();
-    assert_eq!(ons.iter().filter(|a| **a).count(), MAX_EVENTS - RELEASE_RESERVE - 700, "non-releases stop at the reserve");
+    // ADR 0059 (R1-b): starts take ledger entries (704) and the bends the ordinary allowance (1,024).
+    assert!(ons.iter().all(|a| *a), "every start beside 700 ordinary events is admitted");
     for (i, (a, b)) in ons.iter().zip(&offs).enumerate() {
         assert!(!*a || *b, "note {i} was admitted but its off was refused");
     }

@@ -248,21 +248,6 @@ impl DcBlocker {
     }
 }
 
-/// Sorts pending note events by offset in place (insertion sort; tiny lists, no allocation).
-pub(crate) fn sort_events<T: Copy>(ev: &mut [T], key: impl Fn(&T) -> usize) {
-    for i in 1..ev.len() {
-        let mut j = i;
-        while j > 0 {
-            let (Some(a), Some(b)) = (ev.get(j - 1), ev.get(j)) else { break };
-            if key(a) <= key(b) {
-                break;
-            }
-            ev.swap(j - 1, j);
-            j -= 1;
-        }
-    }
-}
-
 /// Test seam (feature `testing`, issue #210): the state of the shared building blocks.
 #[cfg(feature = "testing")]
 impl Smoother {

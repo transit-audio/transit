@@ -1,9 +1,9 @@
 //! Allocation and free probe for the Sampler's core path (ADR 0041 Gate 6, ADR 0012 G5): after
 //! the control side installs the core path and prepares the patches, the audio thread's calls
 //! (process, events, parameter changes, the transport, All Notes Off, reset) neither allocate nor
-//! free, through the first process (which adopts the first generation), a full 1024-event span,
-//! 64 voices with every matrix row active on shaped voices, a publication adopted mid-run with its
-//! replaced zones fading, a generation retired after its voices end (and dropped on the control
+//! free, through the first process (which adopts the first generation), a full ownership ledger
+//! (704 starts and their releases in one span), 64 voices with every matrix row active on shaped
+//! voices, a publication adopted mid-run with its replaced zones fading, a generation retired after its voices end (and dropped on the control
 //! side), and a full retirement queue holding a generation back.
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
@@ -140,13 +140,14 @@ fn the_core_path_allocates_and_frees_nothing_on_the_audio_thread() {
     });
     // The first process adopts the generation.
     rig.block(true);
-    // A full span: 767 note-ons (every pad, 64 voices sounding) and 257 releases in one block.
+    // A full ledger: 704 note-ons (every pad, 64 voices sounding) and their 704 releases in one
+    // block (ADR 0059: starts take ledger entries, owned releases are never refused).
     rig.audio(|s, _| {
-        for i in 0..767u32 {
+        for i in 0..704u32 {
             assert!(s.event(i % BLOCK as u32, &ev(30 + (i % PADS as u32) as u8, true)));
         }
-        assert!(!s.event(0, &ev(30, true)), "the reserve refuses the 768th note-on");
-        for i in 0..257u32 {
+        assert!(!s.event(0, &ev(30, true)), "the full ledger refuses the 705th note-on");
+        for i in 0..704u32 {
             assert!(s.event(BLOCK as u32 - 1, &ev(30 + (i % PADS as u32) as u8, false)));
         }
     });

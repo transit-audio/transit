@@ -1,0 +1,416 @@
+//! ADR 0059 R1-b's acceptance scenarios for the built-in instruments (Decision 6, the built-ins'
+//! row and its tests), written once and run through each real instrument: every instrument's own
+//! test module implements [`Probe`] over its own state (the keys it holds, the voices its pedal
+//! keeps, its controllers) and calls these with a factory. The assertions are on what the
+//! instrument did with what it received (held, kept and pedal state, controllers, rendered
+//! output) and on its ledger, never only on counts of accepted events.
+
+use super::builtin::Queue;
+use super::delivery::{ORDINARY, Refusals};
+use super::ledger::{ENTRIES, Ledger, Owner};
+use crate::Plugin;
+use crate::event::{Message, NoteId, PluginEvent};
+
+/// What a test reads of a built-in's queue.
+pub(crate) struct View<'a> {
+    pub ledger: &'a Ledger,
+    pub refusals: Refusals,
+    pub ordinary: usize,
+    pub len: usize,
+    pub capacity: usize,
+    /// Bytes of one queued item.
+    pub item_bytes: usize,
+}
+
+/// The view of `q`.
+pub(crate) fn view<K: Copy>(q: &Queue<K>) -> View<'_> {
+    View {
+        ledger: q.ledger(),
+        refusals: q.refusals,
+        ordinary: q.ordinary(),
+        len: q.len(),
+        capacity: q.capacity(),
+        item_bytes: std::mem::size_of::<super::builtin::Item<K>>(),
+    }
+}
+
+/// What a test reads of a built-in instrument.
+pub(crate) trait Probe: Plugin {
+    /// A key holds a voice down (not only the pedal).
+    fn holds(&self, key: u8) -> bool;
+    /// The sustain pedal keeps `key` sounding after its note-off.
+    fn kept(&self, key: u8) -> bool;
+    /// The sustain pedal is down.
+    fn pedal_down(&self) -> bool;
+    /// Pitch bend (-1..1) and the mod wheel (0..1).
+    fn bend_wheel(&self) -> (f32, f32);
+    /// The instrument's event queue.
+    fn queue(&self) -> View<'_>;
+}
+
+pub(crate) const BLOCK: usize = 256;
+
+pub(crate) fn on(key: u8, voice: i32) -> PluginEvent {
+    PluginEvent { channel: 0, note_id: voice, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE } }
+}
+
+pub(crate) fn off(key: u8, voice: i32) -> PluginEvent {
+    PluginEvent { channel: 0, note_id: voice, message: Message::NoteOff { key, velocity: 0, id: NoteId::NONE } }
+}
+
+pub(crate) fn cc(cc: u8, value: u8) -> PluginEvent {
+    PluginEvent { channel: 0, note_id: PluginEvent::NO_ID, message: Message::Control { cc, value } }
+}
+
+fn bend(value: u16) -> PluginEvent {
+    PluginEvent { channel: 0, note_id: PluginEvent::NO_ID, message: Message::PitchBend { value } }
+}
+
+/// Renders `frames` in blocks of `block`; returns the left channel.
+pub(crate) fn render(p: &mut impl Plugin, frames: usize, block: usize) -> Vec<f32> {
+    let mut io = vec![vec![0.0f32; block]; 2];
+    let mut out = Vec::with_capacity(frames);
+    while out.len() < frames {
+        let n = block.min(frames - out.len());
+        p.process(&mut io, n);
+        out.extend_from_slice(&io[0][..n]);
+    }
+    out
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0f32, |m, v| m.max(v.abs()))
+}
+
+/// Fills the ordinary allowance with pitch bends at offset 0 (the next ordinary event is refused).
+fn fill_allowance<P: Probe>(p: &mut P) {
+    let room = ORDINARY - p.queue().ordinary;
+    for _ in 0..room {
+        assert!(p.event(0, &bend(8192)), "an ordinary event within the allowance");
+    }
+    assert!(!p.event(0, &bend(8192)), "the allowance is full");
+}
+
+fn outstanding<P: Probe>(p: &P) -> usize {
+    p.queue().ledger.outstanding()
+}
+
+/// Two voices of one key, the first note-off admitted and the second at a full ordinary allowance:
+/// both admitted, the key ends only at the second, Stop leaves nothing.
+pub(crate) fn two_voices_of_one_key_end_at_a_full_allowance<P: Probe>(make: impl Fn() -> P) {
+    let mut p = make();
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    assert!(p.event(3, &on(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.holds(60), "the key sounds");
+    assert_eq!(outstanding(&p), 2, "two entries");
+    fill_allowance(&mut p);
+    assert!(p.event(0, &off(60, PluginEvent::NO_ID)), "the first owned release at a full allowance");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.holds(60), "the second note keeps the key down");
+    assert_eq!(outstanding(&p), 1);
+    fill_allowance(&mut p);
+    assert!(p.event(0, &off(60, PluginEvent::NO_ID)), "the second owned release at a full allowance");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60) && !p.kept(60), "both voices ended");
+    assert_eq!(outstanding(&p), 0, "nothing owned");
+    p.all_notes_off();
+    p.reset();
+    assert_eq!(peak(&render(&mut p, 4 * BLOCK, BLOCK)), 0.0, "Stop leaves nothing sounding");
+    assert_eq!(outstanding(&p), 0);
+}
+
+/// The full ledger refuses the next start at once (a note-on or a pedal press) and admits every
+/// owned release; a release of nothing is accepted as nothing.
+pub(crate) fn a_full_ledger_refuses_the_next_start<P: Probe>(make: impl Fn() -> P) {
+    let mut p = make();
+    for i in 0..ENTRIES {
+        assert!(p.event(0, &on((i % 128) as u8, PluginEvent::NO_ID)), "start {i}");
+    }
+    assert!(!p.event(0, &on(1, PluginEvent::NO_ID)), "a note-on past the ledger is refused");
+    assert!(!p.event(0, &cc(64, 127)), "a pedal press past the ledger is refused");
+    assert_eq!(p.queue().refusals.starts, 2, "both refusals counted");
+    assert!(!p.pedal_down());
+    for i in 0..ENTRIES {
+        assert!(p.event(1, &off((i % 128) as u8, PluginEvent::NO_ID)), "owned release {i}");
+    }
+    assert!(p.event(2, &off(1, PluginEvent::NO_ID)), "a release of nothing is accepted");
+    render(&mut p, BLOCK, BLOCK);
+    assert_eq!(outstanding(&p), 0, "every entry freed by its release");
+    assert!((0..128).all(|k| !p.holds(k)), "no key held");
+    assert!(p.queue().len == 0);
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)), "the ledger takes starts again");
+}
+
+/// All MIDI Notes Off with owned voices and the pedal, at a full ordinary allowance: every owned
+/// release reaches the instrument, a start still queued is cancelled with its release, nothing is
+/// reset (tails sound on), and nothing stays held or kept; Stop does the same, then the reset.
+pub(crate) fn the_panic_releases_without_a_reset_and_stop_resets<P: Probe>(make: impl Fn() -> P) {
+    for stop in [false, true] {
+        let mut p = make();
+        assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+        assert!(p.event(0, &on(64, 9)));
+        assert!(p.event(0, &cc(64, 127)));
+        render(&mut p, BLOCK, BLOCK);
+        assert!(p.event(0, &off(64, 9)));
+        render(&mut p, BLOCK, BLOCK);
+        assert!(p.holds(60) && p.kept(64) && p.pedal_down(), "60 held, 64 kept by the pedal");
+        // A start the instrument has not been handed yet.
+        assert!(p.event(BLOCK as u32 - 1, &on(67, PluginEvent::NO_ID)));
+        fill_allowance(&mut p);
+        p.all_notes_off();
+        if stop {
+            p.reset();
+        }
+        let out = render(&mut p, BLOCK, BLOCK);
+        assert!((0..128).all(|k| !p.holds(k) && !p.kept(k)), "nothing held or kept (stop: {stop})");
+        assert!(!p.pedal_down(), "the pedal released");
+        assert!(!p.holds(67), "the queued start was cancelled with its release");
+        assert_eq!(outstanding(&p), 0, "every owed release delivered");
+        if stop {
+            assert_eq!(peak(&out), 0.0, "Stop's reset ends the tails");
+        } else {
+            assert!(peak(&out) > 0.0, "the panic is no reset: the tails sound on");
+        }
+        // A later note-off of a released note matches nothing.
+        assert!(p.event(0, &off(60, PluginEvent::NO_ID)));
+        assert!(p.queue().len == 0);
+    }
+}
+
+/// Key 60 with voice id 42, then an anonymous key 60: the anonymous note-off releases the
+/// anonymous entry and the off for 42 releases 42's, in both orders; the key ends at the second.
+pub(crate) fn identified_and_anonymous_releases_keep_their_pairing<P: Probe>(make: impl Fn() -> P) {
+    for anonymous_first in [true, false] {
+        let mut p = make();
+        assert!(p.event(0, &on(60, 42)));
+        assert!(p.event(1, &on(60, PluginEvent::NO_ID)));
+        render(&mut p, BLOCK, BLOCK);
+        let (first, second) = if anonymous_first { (PluginEvent::NO_ID, 42) } else { (42, PluginEvent::NO_ID) };
+        assert!(p.event(0, &off(60, first)));
+        render(&mut p, BLOCK, BLOCK);
+        assert!(p.holds(60), "one note of the key still open");
+        let left: Vec<i32> = p
+            .queue()
+            .ledger
+            .iter()
+            .filter_map(|(_, e)| match e.owner {
+                Owner::Note { voice, .. } => Some(voice),
+                Owner::Pedal { .. } => None,
+            })
+            .collect();
+        assert_eq!(left, vec![second], "the off for {first} released its own entry");
+        assert!(p.event(0, &off(60, second)));
+        render(&mut p, BLOCK, BLOCK);
+        assert!(!p.holds(60), "both voices ended");
+        assert_eq!(outstanding(&p), 0);
+    }
+}
+
+/// Safety controllers at a full ordinary allowance: `event` true; CC 121 releases the pedal and
+/// resets bend and the wheel (forwarded from its slot); a second CC 121 before the call keeps its
+/// implied releases while its forwarding is refused and counted; CC 123 releases every owned note;
+/// CC 120 silences a voice the pedal keeps.
+pub(crate) fn safety_controllers_take_their_slots<P: Probe>(make: impl Fn() -> P) {
+    let mut p = make();
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    assert!(p.event(0, &on(64, PluginEvent::NO_ID)));
+    assert!(p.event(0, &bend(12_000)));
+    assert!(p.event(0, &cc(1, 100)));
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    let (b, w) = p.bend_wheel();
+    assert!(b > 0.0 && w > 0.0 && p.pedal_down());
+    fill_allowance(&mut p);
+    assert!(p.event(0, &cc(121, 0)), "CC 121 at a full allowance");
+    assert!(p.event(1, &cc(64, 127)), "a new press");
+    assert!(p.event(2, &cc(121, 0)), "a second CC 121 before the call: its implied release is kept");
+    assert_eq!(p.queue().refusals.forwarding, 1, "its own forwarding refused and counted");
+    render(&mut p, BLOCK, BLOCK);
+    assert_eq!(p.bend_wheel(), (0.0, 0.0), "bend and the wheel reset by the forwarded CC 121");
+    assert!(!p.pedal_down(), "both presses released");
+    assert_eq!(outstanding(&p), 2, "only the notes stay owned");
+    fill_allowance(&mut p);
+    assert!(p.event(0, &cc(123, 0)), "CC 123 at a full allowance");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60) && !p.holds(64), "every owned note released");
+    assert_eq!(outstanding(&p), 0);
+    // CC 120 with a voice the pedal keeps.
+    assert!(p.event(0, &on(62, PluginEvent::NO_ID)));
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(0, &off(62, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.kept(62));
+    fill_allowance(&mut p);
+    assert!(p.event(0, &cc(120, 0)), "CC 120 at a full allowance");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.kept(62), "the kept voice silenced");
+    // CC 120 implies the notes' releases only (ADR 0059, Decision 1): the press stays owned.
+    assert_eq!(outstanding(&p), 1, "the press is owned until its release");
+    assert!(p.event(0, &cc(64, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.pedal_down());
+    assert_eq!(outstanding(&p), 0);
+}
+
+/// Five sustain press cycles inside one call, a note released inside the third: every press is
+/// admitted and the note is kept to the third release at block sizes 1, 7, 64 and 512 (the output
+/// equals the same note released at the third release with no pedal); then a press, 100 values of
+/// the down class, its release and a second press: the second press admitted.
+pub(crate) fn pedal_cycles_keep_the_note_to_the_third_release<P: Probe>(make: impl Fn() -> P) {
+    let cycles = [(10u32, 20u32), (30, 40), (50, 60), (70, 80), (90, 100)];
+    let frames = 4_096;
+    for size in [1usize, 7, 64, 512] {
+        let play = |pedal: bool| {
+            let mut p = make();
+            let mut script: Vec<(u32, PluginEvent)> =
+                vec![(0, on(60, PluginEvent::NO_ID)), (if pedal { 55 } else { 60 }, off(60, PluginEvent::NO_ID))];
+            if pedal {
+                for (down, up) in cycles {
+                    script.push((down, cc(64, 127)));
+                    script.push((up, cc(64, 0)));
+                }
+            }
+            script.sort_by_key(|(at, _)| *at);
+            let mut out = Vec::new();
+            let mut io = vec![vec![0.0f32; size]; 2];
+            while out.len() < frames {
+                let start = out.len() as u32;
+                let n = size.min(frames - out.len());
+                for (at, ev) in script.iter().filter(|(at, _)| (start..start + n as u32).contains(at)) {
+                    assert!(p.event(at - start, ev), "every event admitted at block size {size}");
+                }
+                p.process(&mut io, n);
+                out.extend(io[0][..n].iter().map(|x| x.to_bits()));
+            }
+            assert_eq!(outstanding(&p), 0, "every press and the note released (block size {size})");
+            out
+        };
+        assert!(play(true) == play(false), "block size {size}: the note sounds as if released at the third pedal release");
+    }
+    let mut p = make();
+    assert!(p.event(0, &cc(64, 127)));
+    for i in 0..100u8 {
+        assert!(p.event(1, &cc(64, 64 + i % 64)), "a value of the down class is ordinary");
+    }
+    assert!(p.event(2, &cc(64, 0)), "the release");
+    assert!(p.event(3, &cc(64, 127)), "the second press admitted");
+    assert_eq!(outstanding(&p), 2);
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.pedal_down());
+    assert_eq!(outstanding(&p), 1, "the second press is owned");
+}
+
+/// Order at one frame: with the pedal up, CC 64 = 127, note-off A, CC 64 = 100 keeps A; note-off A
+/// then CC 64 = 127 ends A; CC 64 values 0, 127, 0 at one offset leave the pedal released; a
+/// note-off given an earlier offset than its note-on still reaches the instrument after it.
+pub(crate) fn one_frame_keeps_arrival_order<P: Probe>(make: impl Fn() -> P) {
+    let mut p = make();
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    for ev in [cc(64, 127), off(60, PluginEvent::NO_ID), cc(64, 100)] {
+        assert!(p.event(5, &ev));
+    }
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.kept(60) && p.pedal_down(), "A sustains");
+    assert!(p.event(5, &cc(64, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.kept(60));
+
+    let mut p = make();
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(5, &off(60, PluginEvent::NO_ID)));
+    assert!(p.event(5, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60) && !p.kept(60) && p.pedal_down(), "A ends before the press");
+
+    let mut p = make();
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    for v in [0u8, 127, 0] {
+        assert!(p.event(9, &cc(64, v)));
+    }
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.pedal_down(), "the pedal ends released");
+    assert_eq!(outstanding(&p), 0);
+
+    let mut p = make();
+    assert!(p.event(100, &on(60, PluginEvent::NO_ID)));
+    assert!(p.event(50, &off(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60), "the note-off reached the instrument after its note-on");
+    assert_eq!(outstanding(&p), 0);
+}
+
+/// ADR 0057's capacity examples refuse nothing: 200 sounding notes, 200 note-offs over frames 0 to
+/// 199 then 200 note-ons over frames 200 to 399, at block sizes 1, 7, 64 and 512; 256 sounding
+/// notes and the pedal down, then 96 times CC 121 followed by a press, one event a frame.
+pub(crate) fn capacity_cases_refuse_nothing<P: Probe>(make: impl Fn() -> P) {
+    for size in [1usize, 7, 64, 512] {
+        let mut p = make();
+        for k in 0..200u32 {
+            assert!(p.event(0, &on((k % 128) as u8, k as i32)));
+        }
+        render(&mut p, size, size);
+        let mut script: Vec<(u32, PluginEvent)> = Vec::new();
+        for k in 0..200u32 {
+            script.push((k, off((k % 128) as u8, k as i32)));
+            script.push((200 + k, on((k % 128) as u8, 1_000 + k as i32)));
+        }
+        let mut done = 0u32;
+        while done < 400 {
+            for (at, ev) in script.iter().filter(|(at, _)| (done..done + size as u32).contains(at)) {
+                assert!(p.event(at - done, ev), "block size {size}: nothing refused");
+            }
+            render(&mut p, size, size);
+            done += size as u32;
+        }
+        // Events past an instrument's last internal block boundary wait for the next one.
+        render(&mut p, BLOCK, size);
+        assert_eq!(p.queue().refusals, Refusals::default(), "block size {size}");
+        assert_eq!(outstanding(&p), 200, "200 notes sound at the end");
+    }
+    for size in [1usize, 7, 64, 512] {
+        let mut p = make();
+        for k in 0..256u32 {
+            assert!(p.event(0, &on((k % 128) as u8, k as i32)));
+        }
+        assert!(p.event(0, &cc(64, 127)));
+        render(&mut p, size, size);
+        let mut script: Vec<(u32, PluginEvent)> = Vec::new();
+        for i in 0..96u32 {
+            script.push((2 * i, cc(121, 0)));
+            script.push((2 * i + 1, cc(64, 127)));
+        }
+        let mut done = 0u32;
+        while done < 192 {
+            for (at, ev) in script.iter().filter(|(at, _)| (done..done + size as u32).contains(at)) {
+                assert!(p.event(at - done, ev), "block size {size}: nothing refused");
+            }
+            render(&mut p, size, size);
+            done += size as u32;
+        }
+        render(&mut p, BLOCK, size);
+        assert_eq!(p.queue().refusals, Refusals::default(), "block size {size}");
+        assert!(p.pedal_down(), "the last press holds");
+        assert_eq!(outstanding(&p), 257);
+    }
+}
+
+/// Storage accounting (ADR 0059, Decision 1: a built-in keeps the ledger and the slots, with no
+/// native list): the queue holds [`QUEUE`] items of `item_bytes` each, allocated at construction,
+/// beside the ledger's 704 entries and free stack. Returns the bytes of both.
+pub(crate) fn storage_is_accounted<P: Probe>(make: impl Fn() -> P, item_bytes: usize) -> usize {
+    use super::builtin::QUEUE;
+    use super::ledger::Entry;
+    let p = make();
+    assert_eq!(p.queue().item_bytes, item_bytes, "one queued item");
+    assert_eq!(p.queue().capacity, QUEUE, "the queue as constructed");
+    assert_eq!(QUEUE, 2 * 704 + 1_024 + 48 + 1);
+    assert_eq!(std::mem::size_of::<Option<Entry>>(), 24, "one ledger entry");
+    let ledger = ENTRIES * (std::mem::size_of::<Option<Entry>>() + std::mem::size_of::<u16>());
+    assert_eq!(ledger, 18_304);
+    QUEUE * item_bytes + ledger
+}

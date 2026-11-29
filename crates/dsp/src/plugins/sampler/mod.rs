@@ -6,8 +6,8 @@
 //! - **Core path** (`adapter.rs`): an instance switched with [`Sampler::enable_core`] plays through
 //!   `transit-sampler-core` (zones, 64 pads in four banks, 64 voices, the per-voice shaper and
 //!   matrix). The samples are a [`PreparedBank`] of `Arc`s by stable source id, lent to the core as
-//!   [`Source`] views (`bank.rs`); host events become core events in a fixed array of 1024 with the
-//!   release reserve (`events.rs`); each zone slot has fixed parameter ids (`zone001_level`,
+//!   [`Source`] views (`bank.rs`); host events become core events through the built-ins'
+//!   ownership ledger (ADR 0059, R1-b, `events.rs`); each zone slot has fixed parameter ids (`zone001_level`,
 //!   `zone001_pan`, the shaper and `mod` ids behind the prefix; `params.rs`), built into the zone's
 //!   settings at the session rate.
 //! - **Handoff** (`handoff.rs`): the control side publishes a [`PatchSpec`] through the
@@ -50,9 +50,9 @@
 
 use crate::event::PluginEvent;
 use crate::params::lin;
+use crate::plugins::instrument_queue::builtin;
 use crate::util::{Smoother, sane_channels, sane_sr};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Transport, Unit, db_to_gain};
-use transit_sampler_core::event::EventKind as CoreKind;
 
 mod adapter;
 mod bank;
@@ -234,34 +234,36 @@ impl Plugin for Sampler {
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
         if let Some(c) = self.core.as_deref_mut() {
-            c.push(offset, CoreKind::NoteOn { channel: 0, key: note.min(127), velocity: velocity.min(127), id: -1 });
+            c.admit(offset, &builtin::note_event(true, note, velocity));
         }
     }
 
     fn note_off(&mut self, offset: usize, note: u8) {
         if let Some(c) = self.core.as_deref_mut() {
-            c.push(offset, CoreKind::NoteOff { channel: 0, key: note.min(127), velocity: 64, id: -1 });
+            c.admit(offset, &builtin::note_event(false, note, 64));
         }
     }
 
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
         if let Some(c) = self.core.as_deref_mut()
-            && let Some(i) = events::from_midi(msg)
+            && let Some(ev) = builtin::midi_event(msg, true)
         {
-            c.push(offset, i);
+            c.admit(offset, &ev);
         }
     }
 
     fn event(&mut self, offset: u32, ev: &PluginEvent) -> bool {
         match self.core.as_deref_mut() {
-            Some(c) => events::from_event(ev).is_none_or(|i| c.push(offset as usize, i)),
+            Some(c) => c.admit(offset as usize, ev),
             None => true,
         }
     }
 
+    /// Cancels the starts still queued with their releases, owes every other note's and pedal's
+    /// release, and the core's All Notes Off (ADR 0059, Decision 4); no reset.
     fn all_notes_off(&mut self) {
         if let Some(c) = self.core.as_deref_mut() {
-            c.push(0, CoreKind::AllNotesOff);
+            c.all_notes_off();
         }
     }
 
@@ -296,3 +298,6 @@ mod output_tests;
 
 #[cfg(test)]
 mod positions_tests;
+
+#[cfg(test)]
+mod r1b_tests;

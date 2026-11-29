@@ -4,8 +4,8 @@
 //! Events act on their exact output frame, in span order: the caller sorts them by frame, stably,
 //! so events at one offset keep their incoming order (the last admitted trigger of a choke group at
 //! an offset wins). An event at or past the block's length acts after its last frame. The event
-//! queue with its 1024 entries and 257-entry release reserve is the adapter's; the core only
-//! consumes spans and never sorts, copies or stores them.
+//! queue with its ownership ledger is the adapter's; the core only consumes spans and never sorts,
+//! copies or stores them.
 
 /// The block's explicit inputs besides the events.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -53,15 +53,15 @@
 
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, CC_SUSTAIN, Message, PluginEvent};
 use crate::params::{Params, param_plumbing};
-use crate::plugins::instrument_queue::{AdsrRates, MAX_EVENTS, RELEASE_RESERVE};
+use crate::plugins::instrument_queue::AdsrRates;
+use crate::plugins::instrument_queue::builtin::{self, Queue};
 use crate::plugins::macro_osc::matrix::{self, Matrix, NDST, NSRC, PITCH_SEMITONES, RATE_OCTAVES, Row, dst, src};
 use crate::plugins::macro_osc::shaper::{self, Fade, FilterMods, LfoSettings, Settings, Shaper};
 use crate::plugins::macro_osc::voice::{key_source, voice_gains};
 use crate::plugins::resample::{Converter, Kernel};
 use crate::plugins::resonator::edge;
-use crate::util::{Smoother, frames_in, sane_channels, sane_sr, sort_events};
+use crate::util::{Smoother, frames_in, sane_channels, sane_sr};
 use crate::{Category, Plugin, PluginInfo, Transport, db_to_gain};
-use transit_instrument_core::pairing::NotePairing;
 use transit_texture::stmlib::extract_gate_flags;
 use transit_texture::{Controls, Parameter, SYNTH_SAMPLE_RATE, SeedButton, Synth, SynthResolution};
 
@@ -158,10 +158,6 @@ enum Kind {
 }
 
 impl Kind {
-    fn is_release(self) -> bool {
-        matches!(self, Kind::Off(..) | Kind::AllOff | Kind::SoundOff | Kind::Sustain(false) | Kind::ResetControllers)
-    }
-
     /// Omni: every channel plays the instrument.
     fn from_event(ev: &PluginEvent) -> Option<Kind> {
         Some(match ev.message {
@@ -190,23 +186,6 @@ impl Kind {
     fn bend(value: u16) -> Kind {
         Kind::Bend((f32::from(value.min(16383)) - 8192.0) / 8192.0)
     }
-
-    fn from_midi(msg: [u8; 3]) -> Option<Kind> {
-        let [status, d1, d2] = msg;
-        match status & 0xF0 {
-            0xA0 => Some(Kind::PolyPressure(d1 & 0x7F, d2 & 0x7F)),
-            0xB0 => Kind::from_cc(d1 & 0x7F, d2 & 0x7F),
-            0xD0 => Some(Kind::Pressure(d1 & 0x7F)),
-            0xE0 => Some(Kind::bend(u16::from(d2 & 0x7F) << 7 | u16::from(d1 & 0x7F))),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Event {
-    offset: usize,
-    kind: Kind,
 }
 
 /// The output gain a note's velocity (0..1) sets: `1 − amount · (1 − velocity)`, exactly 1 at full
@@ -251,11 +230,11 @@ pub struct TextureSynth {
     latency: usize,
     host_sr: f32,
     ch: usize,
-    events: Vec<Event>,
+    /// The event queue with its ownership ledger (ADR 0059, R1-b): omni, so every channel pairs
+    /// as one.
+    events: Queue<Kind>,
     /// Keys held down, when each was pressed (a counter), and keys released while the pedal is down.
     held: [bool; 128],
-    /// The open note-ons per key, so a note-off closes the oldest (#292).
-    pairing: NotePairing,
     pressed: [u32; 128],
     presses: u32,
     pedalled: [bool; 128],
@@ -323,9 +302,8 @@ impl TextureSynth {
             latency,
             host_sr: ENGINE_RATE as f32,
             ch: 2,
-            events: Vec::with_capacity(MAX_EVENTS),
+            events: Queue::new(true),
             held: [false; 128],
-            pairing: NotePairing::new(),
             pressed: [0; 128],
             presses: 0,
             pedalled: [false; 128],
@@ -423,14 +401,10 @@ impl TextureSynth {
         }
     }
 
-    fn push(&mut self, offset: usize, kind: Kind) -> bool {
-        let room = if kind.is_release() { MAX_EVENTS } else { MAX_EVENTS - RELEASE_RESERVE };
-        if self.events.len() < room {
-            self.events.push(Event { offset, kind });
-            true
-        } else {
-            false
-        }
+    /// Admits one event into the queue (ADR 0059, R1-b): `false` only for a note-on or sustain
+    /// press at a full ledger, or another event at a full ordinary allowance.
+    fn admit(&mut self, offset: usize, ev: &PluginEvent) -> bool {
+        self.events.admit(offset, ev, |e, _| Kind::from_event(e))
     }
 
     /// A key is held (the SEED gate's source).
@@ -455,7 +429,6 @@ impl TextureSynth {
         self.synth.reset();
         self.up.reset();
         self.held = [false; 128];
-        self.pairing.clear();
         self.pedalled = [false; 128];
         self.sustain = false;
         self.strike = None;
@@ -474,8 +447,6 @@ impl TextureSynth {
             Kind::On(key, 0) => self.apply(Kind::Off(key, 0)),
             Kind::On(key, vel) => {
                 let k = usize::from(key);
-                let held = self.held.get(k).copied().unwrap_or(false);
-                self.pairing.on(0, key, held);
                 if let Some(p) = self.poly.get_mut(k) {
                     *p = 0;
                 }
@@ -495,8 +466,7 @@ impl TextureSynth {
             Kind::Off(key, velocity) => {
                 // An off that closes an earlier note-on of a key struck again since leaves the
                 // newest note sounding (#292).
-                self.pairing.off(0, key);
-                if self.pairing.open(0, key) > 0 {
+                if self.events.held(0, key) {
                     return;
                 }
                 let k = usize::from(key);
@@ -518,7 +488,6 @@ impl TextureSynth {
             }
             Kind::AllOff => {
                 self.held = [false; 128];
-                self.pairing.clear();
                 self.pedalled = [false; 128];
                 self.sustain = false;
             }
@@ -547,15 +516,19 @@ impl TextureSynth {
         }
     }
 
-    /// Applies the events due at frame `n` of this host block, in order.
+    /// Applies the events due at frame `n` of this host block, in order, each after its ledger
+    /// bookkeeping (a release frees its entry before the instrument asks what is still held).
     fn apply_due(&mut self, n: usize) {
-        let due = self.events.iter().take_while(|e| e.offset <= n).count();
+        let due = self.events.due(n);
         for i in 0..due {
-            if let Some(e) = self.events.get(i).copied() {
-                self.apply(e.kind);
+            if let Some(it) = self.events.get(i) {
+                self.events.deliver(it.tag);
+                if let Some(kind) = it.kind {
+                    self.apply(kind);
+                }
             }
         }
-        self.events.drain(..due);
+        self.events.drain(due);
     }
 
     /// The matrix's source values now (index [`src`]).
@@ -750,7 +723,6 @@ impl Plugin for TextureSynth {
         let sr = sane_sr(sample_rate);
         self.ch = sane_channels(channels);
         self.level.set_time(20.0, ENGINE_RATE as f32);
-        self.events.reserve(MAX_EVENTS.saturating_sub(self.events.len()));
         self.update();
         if self.restored && sr == self.host_sr {
             // A frozen state restored at this rate: keep it (converter included) for its first block.
@@ -778,7 +750,6 @@ impl Plugin for TextureSynth {
             // reset may sound after it: a reset is a proven end of every voice (ADR 0059, 3d).
             self.events.clear();
             self.held = [false; 128];
-            self.pairing.clear();
             self.pressed = [0; 128];
             self.presses = 0;
             self.pedalled = [false; 128];
@@ -791,7 +762,6 @@ impl Plugin for TextureSynth {
         self.up.reset();
         self.events.clear();
         self.held = [false; 128];
-        self.pairing.clear();
         self.pressed = [0; 128];
         self.presses = 0;
         self.pedalled = [false; 128];
@@ -825,7 +795,6 @@ impl Plugin for TextureSynth {
         self.restored = false;
         let ch = self.ch.min(io.len());
         let frames = frames_in(io, frames, ch);
-        sort_events(&mut self.events, |e| e.offset);
         for n in 0..frames {
             while !self.up.ready() {
                 self.apply_due(n);
@@ -848,9 +817,7 @@ impl Plugin for TextureSynth {
         }
         self.next_pos = self.host_pos.saturating_add(frames as i64);
         // Events not reached wait for the next block, in the next host block.
-        for e in &mut self.events {
-            e.offset = e.offset.saturating_sub(frames);
-        }
+        self.events.advance(frames);
     }
 
     fn service_idle_state(&mut self) {
@@ -910,28 +877,35 @@ impl Plugin for TextureSynth {
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
-        self.push(offset, Kind::On(note.min(127), velocity.min(127)));
+        self.admit(offset, &builtin::note_event(true, note, velocity));
     }
 
     fn note_off(&mut self, offset: usize, note: u8) {
-        self.push(offset, Kind::Off(note.min(127), 0));
+        self.admit(offset, &builtin::note_event(false, note, 0));
     }
 
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
-        if let Some(kind) = Kind::from_midi(msg) {
-            self.push(offset, kind);
+        if let Some(ev) = builtin::midi_event(msg, false) {
+            self.admit(offset, &ev);
         }
     }
 
     fn event(&mut self, offset: u32, ev: &PluginEvent) -> bool {
-        Kind::from_event(ev).is_none_or(|kind| self.push(offset as usize, kind))
+        self.admit(offset as usize, ev)
     }
 
+    /// Cancels the starts still queued with their releases, owes every other note's and the
+    /// pedal's release, and releases every key and the pedal (ADR 0059, Decision 4); no reset.
     fn all_notes_off(&mut self) {
-        self.push(0, Kind::AllOff);
+        // Its All Notes Off lets go of every key and the pedal.
+        self.events.panic(Kind::AllOff, |_| None);
     }
 }
 
 #[cfg(test)]
 #[path = "texture_synth_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "texture_synth_r1b_tests.rs"]
+mod r1b_tests;

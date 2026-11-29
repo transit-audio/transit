@@ -10,9 +10,9 @@
 //!   with the converter by `prepare`), and the converter's configuration (`Converter::record_state`);
 //! - **encoded**, in the state child: the parameter values; the port's part
 //!   (`transit_resonator::record`, which leaves out its block buffers and the state a pending or
-//!   configured re-initialization rewrites); the converter's history and counters; the event queue
-//!   (each event's offset and kind); the strum ring whole, its start and length; the held, pedalled
-//!   and poly-pressure tables; the note pairing; sustain; the newest strum's key and velocity and
+//!   configured re-initialization rewrites); the converter's history and counters; the event queue (its ownership ledger, then each event's offset, ledger tag and kind, the
+//!   ordinary count, the safety slots and the refusals, `Queue::record_state`); the strum ring whole, its start and length; the held, pedalled
+//!   and poly-pressure tables; sustain; the newest strum's key and velocity and
 //!   the last release velocity; bend, wheel, channel pressure, the rack macros; the model and
 //!   polyphony the part was last told; the level smoother; both shapers; `shaped`, `gate`,
 //!   `fresh`; the running LFO phases; the tempo, bar length and bar origin; the transport anchor;
@@ -51,7 +51,6 @@ impl ResonatorInstrument {
             strum_at,
             strum_len,
             held,
-            pairing,
             pedalled,
             sustain,
             key,
@@ -84,10 +83,7 @@ impl ResonatorInstrument {
             p.record_state(w);
             part.record(w);
             up.record_state(w);
-            w.usize(events.len());
-            for e in events {
-                event_record(e, w);
-            }
+            events.record_state(w, kind_record);
             for (k, v) in strums {
                 w.u8(*k);
                 w.f32(*v);
@@ -95,7 +91,6 @@ impl ResonatorInstrument {
             w.usize(*strum_at);
             w.usize(*strum_len);
             w.bytes(&held.map(u8::from));
-            pairing.record_state(w);
             w.bytes(&pedalled.map(u8::from));
             w.bool(*sustain);
             w.u8(*key);
@@ -141,7 +136,6 @@ impl ResonatorInstrument {
             strum_at,
             strum_len,
             held,
-            pairing,
             pedalled,
             sustain,
             key,
@@ -173,11 +167,7 @@ impl ResonatorInstrument {
             p.restore_state(r)?;
             part.restore(r)?;
             up.restore_state(r)?;
-            let n = r.usize().filter(|&n| n <= events.capacity())?;
-            events.clear();
-            for _ in 0..n {
-                events.push(event_restore(r)?);
-            }
+            events.restore_state(r, kind_restore)?;
             for (k, v) in strums.iter_mut() {
                 *k = r.u8()?;
                 *v = r.f32()?;
@@ -187,7 +177,6 @@ impl ResonatorInstrument {
             let mut bytes = [0u8; 128];
             r.bytes(&mut bytes)?;
             *held = bytes.map(|b| b != 0);
-            pairing.restore_state(r)?;
             r.bytes(&mut bytes)?;
             *pedalled = bytes.map(|b| b != 0);
             *sustain = r.bool()?;
@@ -225,10 +214,8 @@ impl ResonatorInstrument {
     }
 }
 
-/// A queued event: its offset, then its kind (the variant's position, then its fields).
-fn event_record(e: &Event, w: &mut Writer<'_>) {
-    let Event { offset, kind } = e;
-    w.usize(*offset);
+/// A queued event's kind: the variant's position, then its fields.
+fn kind_record(kind: &Kind, w: &mut Writer<'_>) {
     match *kind {
         Kind::On(key, vel) => {
             w.u8(0);
@@ -267,9 +254,8 @@ fn event_record(e: &Event, w: &mut Writer<'_>) {
     }
 }
 
-fn event_restore(r: &mut Reader<'_>) -> Option<Event> {
-    let offset = r.usize()?;
-    let kind = match r.u8()? {
+fn kind_restore(r: &mut Reader<'_>) -> Option<Kind> {
+    Some(match r.u8()? {
         0 => Kind::On(r.u8()?, r.u8()?),
         1 => Kind::Off(r.u8()?, r.u8()?),
         2 => Kind::AllOff,
@@ -281,8 +267,7 @@ fn event_restore(r: &mut Reader<'_>) -> Option<Event> {
         8 => Kind::PolyPressure(r.u8()?, r.u8()?),
         9 => Kind::ResetControllers,
         _ => return None,
-    };
-    Some(Event { offset, kind })
+    })
 }
 
 /// What the transplant harness's witnesses read to assert a boundary was reached and an obligation
@@ -345,7 +330,7 @@ impl ResonatorInstrument {
             shaped: self.shaped,
             amp: self.shapers[0].amp.level,
             strums: self.strum_len,
-            pending: self.events.len(),
+            pending: self.events.pending(),
             ramping: self.level.settling(),
             anchored: self.anchor.is_some(),
             fresh: self.fresh,

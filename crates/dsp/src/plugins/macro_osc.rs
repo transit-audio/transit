@@ -14,6 +14,9 @@
 //!   Logic's convention; every channel counts as one, the instrument is omni). A key struck again
 //!   before its earlier note's off restarts the voice playing it, so that earlier off, arriving
 //!   later, closes the superseded note and leaves the voice sounding until the newest note's off.
+//!   The pairing is the event queue's ownership ledger (ADR 0059, R1-b, [`builtin`]): every
+//!   admitted note-on and sustain press owns its release until the release is applied, so a voice
+//!   stolen or ended on its own keeps its note open until its note-off.
 //! - Mono (`voices` 1): the instrument of #195. The held note is the voice's V/OCT input, a note-on
 //!   raises its trigger input and sets its level input from the velocity, a note-off lowers both
 //!   and the low-pass gate's decay is the release. Last-note priority and legato: a note played
@@ -53,10 +56,9 @@
 
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, CC_SUSTAIN, Message, PluginEvent};
 use crate::params::{Params, param_plumbing};
-use crate::plugins::instrument_queue::{MAX_EVENTS, RELEASE_RESERVE};
-use crate::util::{Smoother, frames_in, sane_channels, sane_sr, sort_events};
+use crate::plugins::instrument_queue::builtin::{self, Queue};
+use crate::util::{Smoother, frames_in, sane_channels, sane_sr};
 use crate::{Category, Plugin, PluginInfo, Transport, VoiceShape, db_to_gain};
-use transit_instrument_core::pairing::NotePairing;
 use transit_macro_osc::SampleRate;
 use transit_macro_osc::utils::random::Random;
 
@@ -181,10 +183,6 @@ enum Kind {
 }
 
 impl Kind {
-    fn is_release(self) -> bool {
-        matches!(self, Kind::Off(..) | Kind::AllOff | Kind::SoundOff | Kind::Sustain(false) | Kind::ResetControllers)
-    }
-
     /// Omni: every channel plays the instrument.
     fn from_event(ev: &PluginEvent) -> Option<Kind> {
         Some(match ev.message {
@@ -213,23 +211,6 @@ impl Kind {
     fn bend(value: u16) -> Kind {
         Kind::Bend((f32::from(value.min(16383)) - 8192.0) / 8192.0)
     }
-
-    fn from_midi(msg: [u8; 3]) -> Option<Kind> {
-        let [status, d1, d2] = msg;
-        match status & 0xF0 {
-            0xA0 => Some(Kind::PolyPressure(d1 & 0x7F, d2 & 0x7F)),
-            0xB0 => Kind::from_cc(d1 & 0x7F, d2 & 0x7F),
-            0xD0 => Some(Kind::Pressure(d1 & 0x7F)),
-            0xE0 => Some(Kind::bend(u16::from(d2 & 0x7F) << 7 | u16::from(d1 & 0x7F))),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Event {
-    offset: usize,
-    kind: Kind,
 }
 
 /// The voice rate for a host rate: the supported rate nearest on a log scale.
@@ -261,7 +242,9 @@ pub struct MacroOscillator {
     /// Semitones that correct the voices' pitch from their rate to the host's (0 at the four rates).
     rate_offset: f32,
     ch: usize,
-    events: Vec<Event>,
+    /// The event queue with its ownership ledger (ADR 0059, R1-b): omni, so every channel pairs
+    /// as one.
+    events: Queue<Kind>,
     /// The current 12-frame block, summed and scaled; `pos` frames of it were written out.
     block: [f32; BLOCK],
     pos: usize,
@@ -277,8 +260,6 @@ pub struct MacroOscillator {
     macros: [f32; 8],
     /// Phrases started (the voices' ages).
     counter: u64,
-    /// The open note-ons per key, so a note-off closes the oldest (#292).
-    pairing: NotePairing,
     /// The left and right sums of the current block (`block` is the left one).
     block_r: [f32; BLOCK],
     /// The matrix and the shaper's settings, from the parameters.
@@ -316,7 +297,7 @@ impl MacroOscillator {
             host_sr: rate.hz(),
             rate_offset: 0.0,
             ch: 2,
-            events: Vec::with_capacity(MAX_EVENTS),
+            events: Queue::new(true),
             block: [0.0; BLOCK],
             pos: BLOCK,
             level: Smoother::new(0.5),
@@ -327,7 +308,6 @@ impl MacroOscillator {
             poly: [0; 128],
             macros: [0.0; 8],
             counter: 0,
-            pairing: NotePairing::new(),
             block_r: [0.0; BLOCK],
             matrix: Matrix::default(),
             shaper: Settings::default(),
@@ -378,14 +358,28 @@ impl MacroOscillator {
         params::shaper_settings(&|i| self.p.v(i), self.bar_quarters, self.bar_origin, self.host_sr)
     }
 
+    /// Admits one event into the queue (ADR 0059, R1-b): `false` only for a note-on or sustain
+    /// press at a full ledger, or another event at a full ordinary allowance.
+    fn admit(&mut self, offset: usize, ev: &PluginEvent) -> bool {
+        self.events.admit(offset, ev, |e, _| Kind::from_event(e))
+    }
+
+    /// Tests: admits the event `kind` reads (on channel 0, no voice id), through the ledger.
+    #[cfg(test)]
     fn push(&mut self, offset: usize, kind: Kind) -> bool {
-        let room = if kind.is_release() { MAX_EVENTS } else { MAX_EVENTS - RELEASE_RESERVE };
-        if self.events.len() < room {
-            self.events.push(Event { offset, kind });
-            true
-        } else {
-            false
-        }
+        let ev = builtin::test_event(match kind {
+            Kind::On(key, velocity) => builtin::TestKind::On(key, velocity),
+            Kind::Off(key, velocity) => builtin::TestKind::Off(key, velocity),
+            Kind::AllOff => builtin::TestKind::Cc(CC_ALL_NOTES_OFF, 0),
+            Kind::SoundOff => builtin::TestKind::Cc(CC_ALL_SOUND_OFF, 0),
+            Kind::Sustain(on) => builtin::TestKind::Cc(CC_SUSTAIN, if on { 127 } else { 0 }),
+            Kind::Bend(b) => builtin::TestKind::Bend(b),
+            Kind::Wheel(w) => builtin::TestKind::Wheel(w),
+            Kind::Pressure(v) => builtin::TestKind::Pressure(v),
+            Kind::PolyPressure(key, v) => builtin::TestKind::PolyPressure(key, v),
+            Kind::ResetControllers => builtin::TestKind::Cc(CC_RESET_CONTROLLERS, 0),
+        });
+        self.admit(offset, &ev)
     }
 
     /// The voice a new note on `key` takes (several voices only): the one playing that key, a free
@@ -412,8 +406,6 @@ impl MacroOscillator {
                 if let Some(p) = self.poly.get_mut(usize::from(key)) {
                     *p = 0;
                 }
-                let held = self.slots.iter().any(|s| s.notes.holds(key));
-                self.pairing.on(0, key, held);
                 self.counter += 1;
                 let age = self.counter;
                 if self.voices == 1 {
@@ -432,8 +424,7 @@ impl MacroOscillator {
             Kind::Off(key, velocity) => {
                 // An off that closes an earlier note-on of a key struck again since leaves the
                 // newest note sounding: the re-strike took over that note's voice.
-                self.pairing.off(0, key);
-                if self.pairing.open(0, key) > 0 {
+                if self.events.held(0, key) {
                     return;
                 }
                 for s in &mut self.slots {
@@ -444,14 +435,12 @@ impl MacroOscillator {
                 for s in &mut self.slots {
                     s.notes.clear();
                 }
-                self.pairing.clear();
                 self.sustain = false;
             }
             Kind::SoundOff => {
                 for s in &mut self.slots {
                     s.reset();
                 }
-                self.pairing.clear();
                 self.sustain = false;
             }
             Kind::Sustain(on) => {
@@ -480,15 +469,19 @@ impl MacroOscillator {
         }
     }
 
-    /// Applies the events due at frame `n` of this host block, in order.
+    /// Applies the events due at frame `n` of this host block, in order, each after its ledger
+    /// bookkeeping (a release frees its entry before the instrument asks what is still held).
     fn apply_due(&mut self, n: usize) {
-        let due = self.events.iter().take_while(|e| e.offset <= n).count();
+        let due = self.events.due(n);
         for i in 0..due {
-            if let Some(e) = self.events.get(i).copied() {
-                self.apply(e.kind);
+            if let Some(it) = self.events.get(i) {
+                self.events.deliver(it.tag);
+                if let Some(kind) = it.kind {
+                    self.apply(kind);
+                }
             }
         }
-        self.events.drain(..due);
+        self.events.drain(due);
     }
 
     /// Renders the next 12 frames of every voice not idle and sums them into `block` (left) and
@@ -591,7 +584,6 @@ impl Plugin for MacroOscillator {
         self.ch = sane_channels(channels);
         self.shaper = self.settings();
         self.level.set_time(20.0, host);
-        self.events.reserve(MAX_EVENTS.saturating_sub(self.events.len()));
         self.update();
         self.reset();
     }
@@ -612,7 +604,6 @@ impl Plugin for MacroOscillator {
         self.pressure = 0;
         self.poly = [0; 128];
         self.counter = 0;
-        self.pairing.clear();
         self.block_r = [0.0; BLOCK];
         self.free_phase = [0.0; 2];
         self.anchor = None;
@@ -621,7 +612,6 @@ impl Plugin for MacroOscillator {
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         let ch = self.ch.min(io.len());
         let frames = frames_in(io, frames, ch);
-        sort_events(&mut self.events, |e| e.offset);
         for n in 0..frames {
             if self.pos >= BLOCK {
                 self.apply_due(n);
@@ -644,9 +634,7 @@ impl Plugin for MacroOscillator {
         }
         self.next_pos = self.host_pos.saturating_add(frames as i64);
         // Events not reached wait for the next block boundary, in the next host block.
-        for e in &mut self.events {
-            e.offset = e.offset.saturating_sub(frames);
-        }
+        self.events.advance(frames);
     }
 
     fn tail_samples(&self) -> usize {
@@ -697,25 +685,28 @@ impl Plugin for MacroOscillator {
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
-        self.push(offset, Kind::On(note.min(127), velocity.min(127)));
+        self.admit(offset, &builtin::note_event(true, note, velocity));
     }
 
     fn note_off(&mut self, offset: usize, note: u8) {
-        self.push(offset, Kind::Off(note.min(127), 0));
+        self.admit(offset, &builtin::note_event(false, note, 0));
     }
 
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
-        if let Some(kind) = Kind::from_midi(msg) {
-            self.push(offset, kind);
+        if let Some(ev) = builtin::midi_event(msg, false) {
+            self.admit(offset, &ev);
         }
     }
 
     fn event(&mut self, offset: u32, ev: &PluginEvent) -> bool {
-        Kind::from_event(ev).is_none_or(|kind| self.push(offset as usize, kind))
+        self.admit(offset as usize, ev)
     }
 
+    /// Cancels the starts still queued with their releases, owes every other note's and the
+    /// pedal's release, and releases every key and the pedal (ADR 0059, Decision 4); no reset.
     fn all_notes_off(&mut self) {
-        self.push(0, Kind::AllOff);
+        // Its All Notes Off lets go of every key and the pedal.
+        self.events.panic(Kind::AllOff, |_| None);
     }
 
     #[cfg(feature = "testing")]
@@ -774,3 +765,7 @@ mod preview_tests;
 #[cfg(test)]
 #[path = "macro_osc_newest_tests.rs"]
 mod newest_tests;
+
+#[cfg(test)]
+#[path = "macro_osc_r1b_tests.rs"]
+mod r1b_tests;

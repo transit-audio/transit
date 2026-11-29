@@ -1,30 +1,18 @@
-//! The core path's event queue: the host's events converted to the core's
-//! [`Event`]s into a fixed array of [`MAX_EVENTS`], with the built-in instruments' release reserve
-//! (the last [`RELEASE_RESERVE`] entries take only releases, so a note-off is never refused while
-//! notes fill the queue, and a refusal returns `false` for the mix to count, as before). At the
-//! block the array is sorted by frame in place (stable: events at one offset keep their order) and
-//! lent to the core as one span. Nothing allocates after construction.
+//! The core path's event queue under ADR 0059 (installment R1-b): the host's events, admitted by
+//! the built-ins' ownership ledger ([`Queue`]: every note-on and sustain press owns its release
+//! until the core is handed it, a start is refused only at a full ledger and another event only at
+//! a full ordinary allowance, a refusal returns `false` for the mix to count), converted to the
+//! core's [`Event`]s. Every note the core gets carries its ledger entry's native id, so the core
+//! pairs a note-off with the note-on the ledger matched (the oldest anonymous one of its channel
+//! and key, or the one of its own voice id). At the block the queue, kept in time order with
+//! arrival order at one offset, is copied into one span and lent to the core; everything in it is
+//! handed in that call. Nothing allocates after construction.
 
 use transit_sampler_core::event::{Control, Event, EventKind};
 
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, CC_SUSTAIN, Message, PluginEvent};
-use crate::plugins::instrument_queue::{MAX_EVENTS, RELEASE_RESERVE};
-use crate::util::sort_events;
-
-/// Whether the core event is in the release class (never refused while the reserve lasts).
-fn is_release(kind: &EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::NoteOff { .. }
-            | EventKind::NoteOn { velocity: 0, .. }
-            | EventKind::AllNotesOff
-            | EventKind::AllSoundOff
-            | EventKind::Stop
-            | EventKind::Reset
-            | EventKind::ResetControllers
-            | EventKind::Control(Control::Sustain(false))
-    )
-}
+use crate::plugins::instrument_queue::builtin::{QUEUE, Queue};
+use crate::plugins::instrument_queue::ledger::Owner;
 
 fn unit7(v: u8) -> f32 {
     f32::from(v.min(127)) / 127.0
@@ -46,12 +34,12 @@ fn from_cc(cc: u8, value: u8) -> Option<EventKind> {
     })
 }
 
-/// The core path's reading of a plug-in event: notes with their channel, voice id and release
-/// velocity, the sustain pedal, the mod wheel (7- or 14-bit), pitch bend, channel and poly
-/// pressure, All Sound Off, All Notes Off and Reset All Controllers. Anything else is `None`.
-pub(super) fn from_event(ev: &PluginEvent) -> Option<EventKind> {
+/// The core path's reading of a plug-in event: notes with their channel, `id` (the native id of
+/// the ledger entry the note starts or releases) and release velocity, the sustain pedal, the mod
+/// wheel (7- or 14-bit), pitch bend, channel and poly pressure, All Sound Off, All Notes Off and
+/// Reset All Controllers. Anything else is `None`.
+pub(super) fn from_event(ev: &PluginEvent, id: i32) -> Option<EventKind> {
     let channel = ev.channel & 0x0F;
-    let id = ev.note_id;
     Some(match ev.message {
         Message::NoteOn { key, velocity, .. } => EventKind::NoteOn { channel, key: key.min(127), velocity: velocity.min(127), id },
         Message::NoteOff { key, velocity, .. } => EventKind::NoteOff { channel, key: key.min(127), velocity: velocity.min(127), id },
@@ -64,65 +52,139 @@ pub(super) fn from_event(ev: &PluginEvent) -> Option<EventKind> {
     })
 }
 
-/// The same reading for raw MIDI 1.0 bytes ([`crate::Plugin::midi`]).
-pub(super) fn from_midi(msg: [u8; 3]) -> Option<EventKind> {
-    let [status, d1, d2] = msg;
-    let channel = status & 0x0F;
-    let (key, value) = (d1 & 0x7F, d2 & 0x7F);
-    Some(match status & 0xF0 {
-        0x80 => EventKind::NoteOff { channel, key, velocity: value, id: -1 },
-        0x90 => EventKind::NoteOn { channel, key, velocity: value, id: -1 },
-        0xA0 => EventKind::Control(Control::PolyAftertouch { key, value: unit7(value) }),
-        0xB0 => from_cc(key, value)?,
-        0xD0 => EventKind::Control(Control::Aftertouch(unit7(key))),
-        0xE0 => EventKind::Control(Control::PitchBend(bend(u16::from(value) << 7 | u16::from(key)))),
-        _ => return None,
-    })
-}
-
 /// The fixed queue of core events.
 pub(super) struct CoreQueue {
-    ev: Box<[Event; MAX_EVENTS]>,
-    len: usize,
+    queue: Queue<EventKind>,
+    /// The block's events as one span for the core.
+    span: Vec<Event>,
 }
 
 impl CoreQueue {
-    /// Allocates the array (off the audio thread).
+    /// Allocates the queue and the span (off the audio thread).
     pub(super) fn new() -> CoreQueue {
-        CoreQueue { ev: Box::new([Event::new(0, EventKind::Reset); MAX_EVENTS]), len: 0 }
+        CoreQueue { queue: Queue::new(false), span: Vec::with_capacity(QUEUE) }
     }
 
-    /// Queues `kind` at `offset`; `false` when refused (the reserve keeps the last entries for
-    /// releases). Never logs or allocates.
-    pub(super) fn push(&mut self, offset: usize, kind: EventKind) -> bool {
-        let room = if is_release(&kind) { MAX_EVENTS } else { MAX_EVENTS - RELEASE_RESERVE };
-        if self.len >= room {
-            return false;
-        }
-        let frame = u32::try_from(offset).unwrap_or(u32::MAX);
-        match self.ev.get_mut(self.len) {
-            Some(slot) => {
-                *slot = Event::new(frame, kind);
-                self.len += 1;
-                true
-            }
-            None => false,
-        }
+    /// Admits a host event at `offset`; `false` when refused (a note-on at a full ledger, another
+    /// event at a full ordinary allowance). Never logs or allocates.
+    pub(super) fn admit(&mut self, offset: usize, ev: &PluginEvent) -> bool {
+        self.queue.admit(offset, ev, from_event)
     }
 
-    /// Sorts the queued events by frame (stable) and returns them as one span.
+    /// The All MIDI Notes Off action (ADR 0059, Decision 4): queued starts cancelled with their
+    /// releases, every other note's and pedal's release owed. The core's All Notes Off releases
+    /// every voice but leaves the pedal down, so an owed pedal release goes to the core as its own
+    /// event.
+    pub(super) fn all_notes_off(&mut self) {
+        self.queue.panic(EventKind::AllNotesOff, |e| match e.owner {
+            Owner::Pedal { .. } => Some(EventKind::Control(Control::Sustain(false))),
+            Owner::Note { .. } => None,
+        });
+    }
+
+    /// The queued events in time order as one span (frames past the block are the core's to clamp).
     pub(super) fn sorted(&mut self) -> &[Event] {
-        let span = self.ev.get_mut(..self.len).unwrap_or_default();
-        sort_events(span, |e| e.frame as usize);
-        span
+        self.span.clear();
+        for it in self.queue.items() {
+            if let Some(kind) = it.kind {
+                self.span.push(Event::new(u32::try_from(it.offset).unwrap_or(u32::MAX), kind));
+            }
+        }
+        &self.span
     }
 
+    /// The core was handed every queued event in one call: their ledger bookkeeping, then nothing
+    /// is queued.
+    pub(super) fn handed(&mut self) {
+        for i in 0..self.queue.len() {
+            if let Some(it) = self.queue.get(i) {
+                self.queue.deliver(it.tag);
+            }
+        }
+        self.queue.drain(self.queue.len());
+        self.span.clear();
+    }
+
+    /// A proven reset (the core's power-on reset): nothing queued, nothing owned.
     pub(super) fn clear(&mut self) {
-        self.len = 0;
+        self.queue.clear();
+        self.span.clear();
+    }
+
+    /// The queue (ledger included), for the record and the tests.
+    pub(super) fn queue(&self) -> &Queue<EventKind> {
+        &self.queue
     }
 
     #[cfg(test)]
     pub(super) fn len(&self) -> usize {
-        self.len
+        self.queue.len()
+    }
+
+    #[cfg(test)]
+    pub(super) fn span_capacity(&self) -> usize {
+        self.span.capacity()
+    }
+}
+
+/// Test seam (feature `testing`): a queued core event's kind in the Sampler's fingerprint, the
+/// variant's position, then its fields.
+#[cfg(feature = "testing")]
+pub(super) fn kind_record(kind: &EventKind, w: &mut transit_state_record::Writer<'_>) {
+    let note = |w: &mut transit_state_record::Writer<'_>, tag: u8, channel: u8, key: u8, velocity: u8, id: i32| {
+        w.u8(tag);
+        w.u8(channel);
+        w.u8(key);
+        w.u8(velocity);
+        w.i32(id);
+    };
+    match *kind {
+        EventKind::NoteOn { channel, key, velocity, id } => note(w, 0, channel, key, velocity, id),
+        EventKind::NoteOff { channel, key, velocity, id } => note(w, 1, channel, key, velocity, id),
+        EventKind::PadPress { pad, velocity } => {
+            w.u8(2);
+            w.u8(pad);
+            w.u8(velocity);
+        }
+        EventKind::PadRelease { pad } => {
+            w.u8(3);
+            w.u8(pad);
+        }
+        EventKind::Control(c) => {
+            w.u8(4);
+            match c {
+                Control::Sustain(down) => {
+                    w.u8(0);
+                    w.bool(down);
+                }
+                Control::ModWheel(x) => {
+                    w.u8(1);
+                    w.f32(x);
+                }
+                Control::PitchBend(x) => {
+                    w.u8(2);
+                    w.f32(x);
+                }
+                Control::Aftertouch(x) => {
+                    w.u8(3);
+                    w.f32(x);
+                }
+                Control::PolyAftertouch { key, value } => {
+                    w.u8(4);
+                    w.u8(key);
+                    w.f32(value);
+                }
+                Control::Macro { index, value } => {
+                    w.u8(5);
+                    w.u8(index);
+                    w.f32(value);
+                }
+            }
+        }
+        EventKind::AllNotesOff => w.u8(5),
+        EventKind::AllSoundOff => w.u8(6),
+        EventKind::ResetControllers => w.u8(7),
+        EventKind::Stop => w.u8(8),
+        EventKind::Reset => w.u8(9),
     }
 }

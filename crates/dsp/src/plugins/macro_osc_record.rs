@@ -10,10 +10,11 @@
 //!   them, sounding or not: the port's voice with every engine of its bank, its generator,
 //!   envelopes, trigger delay, post-processors and tuning, then the slot's MIDI state, shaper and
 //!   seed, `Slot::record_state`); the voice count; the voice rate and the rate correction; the
-//!   event queue (each event's offset and kind); the partial firmware block (`block`, `block_r`)
-//!   and its position `pos`; the level smoother; the controllers (sustain, bend, wheel, channel
-//!   pressure, poly pressure per key, the rack macros); the phrase counter; the note pairing; the
-//!   running LFO phases; the tempo, bar length and bar origin; the transport anchor; the host
+//!   event queue (its ownership ledger, then each event's offset, ledger tag and kind, the
+//!   ordinary count, the safety slots and the refusals, `Queue::record_state`); the partial
+//!   firmware block (`block`, `block_r`) and its position `pos`; the level smoother; the
+//!   controllers (sustain, bend, wheel, channel pressure, poly pressure per key, the rack macros);
+//!   the phrase counter; the running LFO phases; the tempo, bar length and bar origin; the transport anchor; the host
 //!   positions;
 //! - **derived**, re-derived by restore from restored state and configuration, never kept from the
 //!   receiving instance: `matrix` is `Matrix::new` over the rows the parameter values set, and
@@ -54,7 +55,6 @@ impl MacroOscillator {
             poly,
             macros,
             counter,
-            pairing,
             block_r,
             // Derived (see the module docs).
             matrix: _,
@@ -74,10 +74,7 @@ impl MacroOscillator {
             w.usize(*voices);
             w.u8(rate_index(*rate));
             w.f32(*rate_offset);
-            w.usize(events.len());
-            for e in events {
-                event_record(e, w);
-            }
+            events.record_state(w, kind_record);
             w.f32s(block);
             w.usize(*pos);
             level.fingerprint(w);
@@ -88,7 +85,6 @@ impl MacroOscillator {
             w.bytes(poly);
             w.f32s(macros);
             w.u64(*counter);
-            pairing.record_state(w);
             w.f32s(block_r);
             free_phase.iter().for_each(|&x| w.f64(x));
             w.f64(*tempo);
@@ -127,7 +123,6 @@ impl MacroOscillator {
             poly,
             macros,
             counter,
-            pairing,
             block_r,
             matrix: _,
             shaper: _,
@@ -146,11 +141,7 @@ impl MacroOscillator {
             *voices = r.usize().filter(|v| (1..=MAX_VOICES).contains(v))?;
             *rate = rate_of(r.u8()?)?;
             *rate_offset = r.f32()?;
-            let n = r.usize().filter(|&n| n <= events.capacity())?;
-            events.clear();
-            for _ in 0..n {
-                events.push(event_restore(r)?);
-            }
+            events.restore_state(r, kind_restore)?;
             r.f32s(block)?;
             *pos = r.usize().filter(|&p| p <= BLOCK)?;
             level.restore(r)?;
@@ -161,7 +152,6 @@ impl MacroOscillator {
             r.bytes(poly)?;
             r.f32s(macros)?;
             *counter = r.u64()?;
-            pairing.restore_state(r)?;
             r.f32s(block_r)?;
             for x in free_phase.iter_mut() {
                 *x = r.f64()?;
@@ -200,10 +190,8 @@ fn rate_of(index: u8) -> Option<SampleRate> {
     })
 }
 
-/// A queued event: its offset, then its kind (the variant's position, then its fields).
-fn event_record(e: &Event, w: &mut Writer<'_>) {
-    let Event { offset, kind } = e;
-    w.usize(*offset);
+/// A queued event's kind: the variant's position, then its fields.
+fn kind_record(kind: &Kind, w: &mut Writer<'_>) {
     match *kind {
         Kind::On(key, vel) => {
             w.u8(0);
@@ -242,9 +230,8 @@ fn event_record(e: &Event, w: &mut Writer<'_>) {
     }
 }
 
-fn event_restore(r: &mut Reader<'_>) -> Option<Event> {
-    let offset = r.usize()?;
-    let kind = match r.u8()? {
+fn kind_restore(r: &mut Reader<'_>) -> Option<Kind> {
+    Some(match r.u8()? {
         0 => Kind::On(r.u8()?, r.u8()?),
         1 => Kind::Off(r.u8()?, r.u8()?),
         2 => Kind::AllOff,
@@ -256,8 +243,7 @@ fn event_restore(r: &mut Reader<'_>) -> Option<Event> {
         8 => Kind::PolyPressure(r.u8()?, r.u8()?),
         9 => Kind::ResetControllers,
         _ => return None,
-    };
-    Some(Event { offset, kind })
+    })
 }
 
 /// What the transplant harness's witnesses read to assert a boundary was reached and an obligation
@@ -313,7 +299,7 @@ impl MacroOscillator {
             sustain: self.sustain,
             ramping: self.level.settling(),
             pos: self.pos,
-            pending: self.events.len(),
+            pending: self.events.pending(),
             engines,
             anchored: self.anchor.is_some(),
         }

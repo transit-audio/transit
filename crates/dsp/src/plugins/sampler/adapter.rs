@@ -31,6 +31,7 @@ use super::handoff::{self, AudioEnd, Generation, Publisher};
 use super::pads::PadWords;
 use super::params::SlotParams;
 use crate::Transport;
+use crate::event::PluginEvent;
 use crate::plugins::lfo::SyncDivision;
 use crate::util::frames_in;
 
@@ -129,9 +130,14 @@ impl CorePath {
         }
     }
 
-    /// Queues a host event; `false` when the queue refused it.
-    pub(super) fn push(&mut self, offset: usize, kind: EventKind) -> bool {
-        self.queue.push(offset, kind)
+    /// Admits a host event into the queue (ADR 0059, R1-b); `false` when it refused it.
+    pub(super) fn admit(&mut self, offset: usize, ev: &PluginEvent) -> bool {
+        self.queue.admit(offset, ev)
+    }
+
+    /// The All MIDI Notes Off action (ADR 0059, Decision 4).
+    pub(super) fn all_notes_off(&mut self) {
+        self.queue.all_notes_off();
     }
 
     pub(super) fn set_param(&mut self, id: &str, value: f32) -> bool {
@@ -176,7 +182,7 @@ impl CorePath {
                 frames
             }
         };
-        queue.clear();
+        queue.handed();
         if let [l, r, rest @ ..] = io {
             for c in rest.iter_mut().take(ch.saturating_sub(2)) {
                 for ((x, a), b) in c.iter_mut().zip(l.iter()).zip(r.iter()).take(frames) {
@@ -312,6 +318,8 @@ impl CorePath {
     pub(super) fn fingerprint(&self, w: &mut transit_state_record::Writer<'_>) {
         self.core.fingerprint(w);
         w.u64(self.frame);
+        // The queue's ownership ledger pairs every later note-off (ADR 0059, R1-b).
+        self.queue.queue().record_state(w, super::events::kind_record);
     }
 
     /// The core, for the crate's tests.
@@ -335,5 +343,11 @@ impl CorePath {
     #[cfg(test)]
     pub(super) fn queued(&self) -> usize {
         self.queue.len()
+    }
+
+    /// The event queue, for the crate's tests.
+    #[cfg(test)]
+    pub(super) fn events(&self) -> &CoreQueue {
+        &self.queue
     }
 }

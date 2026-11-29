@@ -330,7 +330,7 @@ fn slot_ids_are_stable_and_the_unprefixed_legacy_ids_are_retired() {
 }
 
 #[test]
-fn the_event_queue_keeps_its_release_reserve_and_refuses_with_false() {
+fn the_event_queue_admits_by_the_ledger_and_refuses_with_false() {
     let (mut s, _p) = instance();
     let ev = |message| PluginEvent { channel: 2, note_id: -1, message };
     let mut ons = 0;
@@ -339,12 +339,14 @@ fn the_event_queue_keeps_its_release_reserve_and_refuses_with_false() {
             ons += 1;
         }
     }
-    assert_eq!(ons, 1_024 - 257, "non-releases stop at the reserve");
-    for i in 0..257u32 {
-        assert!(s.event(1, &ev(Message::NoteOff { key: (i % 128) as u8, velocity: 0, id: NoteId::NONE })), "release {i}");
+    // ADR 0059 (R1-b): starts take ledger entries; the 705th is refused at once.
+    assert_eq!(ons, 704, "starts stop at the ledger");
+    for i in 0..704u32 {
+        assert!(s.event(1, &ev(Message::NoteOff { key: (i % 128) as u8, velocity: 0, id: NoteId::NONE })), "owned release {i}");
     }
-    assert_eq!(s.core.as_deref().unwrap().queued(), 1_024);
-    assert!(!s.event(2, &ev(Message::NoteOff { key: 1, velocity: 0, id: NoteId::NONE })), "a full queue refuses even a release");
+    assert_eq!(s.core.as_deref().unwrap().queued(), 1_408);
+    assert!(s.event(2, &ev(Message::NoteOff { key: 1, velocity: 0, id: NoteId::NONE })), "a release of nothing is accepted as nothing");
+    assert_eq!(s.core.as_deref().unwrap().queued(), 1_408, "and queues nothing");
     block(&mut s, 64);
     assert_eq!(s.core.as_deref().unwrap().queued(), 0);
     assert!(s.event(0, &ev(Message::NoteOn { key: 1, velocity: 100, id: NoteId::NONE })), "the queue empties each block");
