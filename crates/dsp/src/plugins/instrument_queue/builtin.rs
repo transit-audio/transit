@@ -21,7 +21,8 @@
 //!   as the instrument's own release event.
 //! - The All MIDI Notes Off action ([`Queue::panic`]) cancels the starts still queued with their
 //!   releases (Decision 4) and every queued sustain value change (each depended on a press it
-//!   cancels or releases), owes the release of every entry the instrument holds open, and queues
+//!   cancels or releases), moves what else was queued before it to its boundary (offset 0, in
+//!   order, ahead of anything admitted after it), owes the release of every entry the instrument holds open, and queues
 //!   the instrument's own release of everything once (its All Notes Off, as before), which
 //!   delivers those releases.
 //! - An omni instrument (every channel plays it, [`Channels::Omni`]) keeps one channel in its
@@ -421,6 +422,13 @@ impl<K: Copy> Queue<K> {
             }
             !value
         });
+        // The action is a boundary at offset 0: what was queued before it (releases already
+        // admitted, safety controllers, controller values) acts there, in its order, before
+        // anything admitted after the action, so no release queued before it can end a note or
+        // lift a press admitted after it.
+        for it in &mut self.items {
+            it.offset = 0;
+        }
         // Releases `all_off` does not realize: the instrument's own event, oldest first.
         loop {
             let next = self

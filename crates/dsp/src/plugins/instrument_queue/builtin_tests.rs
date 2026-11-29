@@ -548,3 +548,48 @@ pub(crate) fn the_panic_cancels_a_queued_press_with_its_values<P: Probe>(make: i
     render(&mut p, BLOCK, BLOCK);
     assert!(!p.holds(60) && !p.kept(60), "the next note is not sustained");
 }
+
+/// All MIDI Notes Off with releases already queued later in the block: they act at the action's
+/// boundary, before anything admitted after it, so an old pedal-up cannot release a new press and
+/// an old note-off cannot end a new note; and the pedal is up from the action's frame on.
+pub(crate) fn the_panic_settles_queued_releases_at_its_boundary<P: Probe>(make: impl Fn() -> P) {
+    // An old pedal-up and a new press.
+    let mut p = make();
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(100, &cc(64, 0)), "the old press's release, at frame 100");
+    p.all_notes_off();
+    assert!(p.event(0, &cc(64, 127)), "a new press after the action");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.pedal_down(), "the new press holds: the old release acted at the action");
+    assert_eq!(outstanding(&p), 1, "only the new press is owned");
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(0, &off(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.kept(60), "a note under the new press is sustained");
+    // The pedal is up from the action's frame, before the old release's frame.
+    let mut p = make();
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(200, &cc(64, 0)));
+    p.all_notes_off();
+    render(&mut p, 48, 48);
+    assert!(!p.pedal_down(), "the pedal is up right after the action");
+    render(&mut p, BLOCK, BLOCK);
+    assert_eq!(outstanding(&p), 0);
+    // An old note-off and a new note of its key.
+    let mut p = make();
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(100, &off(60, PluginEvent::NO_ID)), "the old note's release, at frame 100");
+    p.all_notes_off();
+    assert!(p.event(0, &on(60, PluginEvent::NO_ID)), "the key struck again after the action");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.holds(60), "the new note sounds on");
+    assert_eq!(outstanding(&p), 1);
+    assert!(p.event(0, &off(60, PluginEvent::NO_ID)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60));
+    assert_eq!(outstanding(&p), 0);
+}

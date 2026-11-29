@@ -130,3 +130,8 @@ fn controllers_act_across_channels() {
 fn the_panic_cancels_a_queued_press_with_its_values() {
     scenarios::the_panic_cancels_a_queued_press_with_its_values(make);
 }
+
+#[test]
+fn the_panic_settles_queued_releases_at_its_boundary() {
+    scenarios::the_panic_settles_queued_releases_at_its_boundary(make);
+}
