@@ -414,3 +414,23 @@ pub(crate) fn storage_is_accounted<P: Probe>(make: impl Fn() -> P, item_bytes: u
     assert_eq!(ledger, 18_304);
     QUEUE * item_bytes + ledger
 }
+
+/// An omni instrument (every channel plays it) pairs as before R1-b across channels: a note-off on
+/// another channel than its note-on ends the key, and CC 123 on any channel releases every owned
+/// note, as the instrument itself releases every key.
+pub(crate) fn omni_pairs_across_channels<P: Probe>(make: impl Fn() -> P) {
+    let on_ch = |ch: u8, key: u8| PluginEvent { channel: ch, ..on(key, PluginEvent::NO_ID) };
+    let off_ch = |ch: u8, key: u8| PluginEvent { channel: ch, ..off(key, PluginEvent::NO_ID) };
+    let mut p = make();
+    assert!(p.event(0, &on_ch(0, 60)));
+    assert!(p.event(0, &on_ch(2, 62)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(0, &off_ch(1, 60)), "a note-off on channel 1");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(60), "it ends channel 0's note");
+    assert_eq!(outstanding(&p), 1);
+    assert!(p.event(0, &PluginEvent { channel: 5, ..cc(123, 0) }), "CC 123 on channel 5");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.holds(62), "every key released");
+    assert_eq!(outstanding(&p), 0, "and every owned note with it");
+}

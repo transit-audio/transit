@@ -71,6 +71,11 @@ fn one_frame_keeps_arrival_order() {
 fn capacity_cases_refuse_nothing() {
     scenarios::capacity_cases_refuse_nothing(make);
 }
+
+#[test]
+fn omni_pairs_across_channels() {
+    scenarios::omni_pairs_across_channels(make);
+}
 /// A voice stolen for a new note keeps its note owned (ADR 0059, R1-b: stealing frees no
 /// reservation): with two voices, 60 is stolen by 64, struck again (it takes a voice back), and
 /// its first note's late note-off leaves the re-struck note sounding until its own note-off.

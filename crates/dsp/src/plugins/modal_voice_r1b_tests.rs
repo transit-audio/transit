@@ -72,6 +72,11 @@ fn capacity_cases_refuse_nothing() {
     scenarios::capacity_cases_refuse_nothing(make);
 }
 
+#[test]
+fn omni_pairs_across_channels() {
+    scenarios::omni_pairs_across_channels(make);
+}
+
 /// Storage per instance: the queue's items and the ledger (24-byte items: 59,544 + 18,304 bytes).
 #[test]
 fn storage_is_accounted() {
