@@ -31,8 +31,8 @@ struct Stem {
     path: String,
     disk: PathBuf,
     channels: usize,
-    /// The channel count the track's `<Channel>` declares: the track's own, except a mono track
-    /// whose stem had to stay two-channel ([`mono_stem`]).
+    /// The channel count the track's `<Channel>` declares: the stem's final width (a track without
+    /// a stem declares its own).
     declared: usize,
 }
 
@@ -103,6 +103,7 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
     let left_out = crate::cmd::external_in_render(s);
     let mut stems = Vec::new();
     let mut wide_mono = Vec::new();
+    let mut widths = Vec::new();
     let mut solo = Arc::new(s.clone());
     for (index, track) in s.tracks.iter().enumerate() {
         let external = track.external_instrument().is_some() && track.freeze.is_none();
@@ -146,9 +147,14 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
                 // send, an aux or the master): the stem keeps the main mix's width at the track's
                 // own default pan, as before, and the track says it is that wide.
                 Bounce::with_options(render(&mut solo, false), &stem.disk, range, &opts, BounceOptions::default())?.run()?;
-                stem.declared = channels;
                 wide_mono.push(track.name.clone());
             }
+        }
+        // The track declares the stem's final width, so the pair opens consistently: a mono
+        // stem, or the main output's width for anything else.
+        stem.declared = stem.channels;
+        if stem.declared != track.channels() {
+            widths.push(format!("{} ({} to {} channels)", track.name, track.channels(), stem.declared));
         }
         stems.push(stem);
     }
@@ -164,6 +170,9 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
             "Mono tracks with stereo processing after them were exported as stereo tracks with stereo stems: {}.",
             wide_mono.join(", ")
         ));
+    }
+    if !widths.is_empty() {
+        notes.push(format!("Tracks exported at their stem's channel count rather than their own: {}.", widths.join(", ")));
     }
     log::info!("DAWproject exported: path={:?} tracks={tracks} clips={clips} stems={} left_out=[{}]", path, stems.len(), left_out.join(", "));
     let notice = super::midi::export_marker_notice(s, true);

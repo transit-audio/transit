@@ -814,3 +814,39 @@ fn a_warp_must_be_a_move_over_the_whole_clip_and_rise_in_both_times() {
     assert_eq!(clips_of(&s, "Moved"), vec![(0, 48_000, 12_000)]);
     assert_plays(&s, "Moved", &file);
 }
+
+#[test]
+fn a_surround_track_in_a_stereo_session_exports_at_its_stem_width_and_comes_back() {
+    let dir = transit_test_support::TestDir::created("dawproject-audio-surround");
+    let path = dir.join("surround.dawproject");
+    let mut s = Session::new("Surround", transit_time::SampleRate::HZ_48000);
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Surround51, Some("Bed"));
+    s.track_mut(t).unwrap().mixer.volume_db = -6.0;
+    let six: Vec<Vec<f32>> = (0..6).map(|c| tone(20_000, 0.1 * (c as f32 + 1.0))).collect();
+    let src = add_source(&mut s, "bed.wav", AudioBuffer { sample_rate: RATE, channels: six }, None, FileFormat::Wav);
+    let id = s.new_clip_id();
+    s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "Bed", src, 0, 0, 20_000));
+    let mut a = Engine::new(s);
+    let reply = a.execute("file.export_dawproject", &json!({"path": path})).unwrap();
+    let mut b = Engine::default();
+    let v = b.execute("session.open", &json!({"path": path})).unwrap();
+    let end = a.session().content_end();
+    let original = transit_mix::render_range(a.session(), Range::new(0, end), 512);
+    let imported = transit_mix::render_range(b.session(), Range::new(0, end), 512);
+    assert!(original.iter().flatten().any(|x| *x != 0.0));
+    // The original applies the fader to six channels and folds them to stereo; the reopened track
+    // applies it to the folded pair. The same arithmetic in another order: the two mixes may differ
+    // by float rounding only, a few units in the last place of the loudest sample.
+    let worst = original.iter().flatten().zip(imported.iter().flatten()).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+    let peak = original.iter().flatten().fold(0.0f32, |m, x| m.max(x.abs()));
+    let db = level_db(&imported, &original);
+    assert!(
+        worst <= 4.0 * f32::EPSILON * peak && db.abs() < 1e-4,
+        "the full mix differs beyond rounding: {db:+.6} dB, worst sample {worst:e} against a peak of {peak}"
+    );
+    assert_eq!(original.len(), imported.len());
+    assert_eq!(v["not_imported"], json!([]), "the clip is not left out");
+    let notes = reply["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|n| n == "Tracks exported at their stem's channel count rather than their own: Bed (6 to 2 channels)."), "{notes:?}");
+    assert_eq!(b.session().tracks[0].format, ChannelFormat::Stereo);
+}
