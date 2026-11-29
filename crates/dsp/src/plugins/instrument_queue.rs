@@ -21,3 +21,7 @@ mod tests;
 #[cfg(test)]
 #[path = "instrument_queue/separation_tests.rs"]
 mod separation_tests;
+
+#[cfg(test)]
+#[path = "instrument_queue/supersede_tests.rs"]
+mod supersede_tests;

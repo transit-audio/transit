@@ -106,6 +106,10 @@ pub struct Delivery {
     /// Native events an ordinary host event becomes in this format (a CLAP `Control14`: two).
     expand: fn(&Message) -> u8,
     pub refusals: Refusals,
+    /// Test seam: ledger slots visited and queued items visited or moved by safety controllers'
+    /// supersession (the cost bound's witness).
+    #[cfg(test)]
+    work: std::cell::Cell<u64>,
 }
 
 const fn slot_of(channel: u8, cc: u8) -> Option<usize> {
@@ -141,7 +145,24 @@ impl Delivery {
             separate,
             expand,
             refusals: Refusals::default(),
+            #[cfg(test)]
+            work: std::cell::Cell::new(0),
         }
+    }
+
+    /// Test seam: the supersession work counted so far (ledger slots and queued items).
+    #[cfg(test)]
+    pub(super) fn work(&self) -> u64 {
+        self.work.get()
+    }
+
+    /// Counts `n` units of supersession work (tests only).
+    #[inline]
+    fn tick(&self, n: usize) {
+        #[cfg(test)]
+        self.work.set(self.work.get().saturating_add(n as u64));
+        #[cfg(not(test))]
+        let _ = n;
     }
 
     /// The ledger (read only).
@@ -236,7 +257,7 @@ impl Delivery {
     }
 
     /// A safety controller: its implied releases go into their entries at its offset, then the
-    /// releases it supersedes, then the controller itself from its reserved slot (or the ordinary
+    /// releases it supersedes ([`Delivery::superseded`], moved by [`Delivery::move_to`]), then the controller itself from its reserved slot (or the ordinary
     /// allowance for a repeat).
     fn safety(&mut self, offset: u32, ev: &PluginEvent) {
         let Message::Control { cc, .. } = ev.message else { return };
@@ -247,7 +268,7 @@ impl Delivery {
             let at = items.iter().find(|q| q.class == Class::Start(i)).map_or(offset, |s| s.offset.max(offset));
             Self::insert(items, seq, at, e.release_event(), e.native, Class::Release(i));
         });
-        self.supersede(&stale, offset);
+        self.move_to(offset, |it| matches!(it.class, Class::Release(i) if stale.get(usize::from(i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)));
         let slot = slot_of(ch, cc);
         match slot.and_then(|s| self.slots.get_mut(s).map(|used| (s, used))) {
             Some((s, used)) if !*used => {
@@ -288,6 +309,7 @@ impl Delivery {
                 Class::Slot(_) | Class::Ordinary => {}
             }
         }
+        self.tick(self.items.len() + ENTRIES);
         let mut stale = [0u64; STALE_WORDS];
         for (i, e) in self.ledger.iter() {
             let scope = e.channel == channel && if notes { matches!(e.owner, Owner::Note { .. }) } else { matches!(e.owner, Owner::Pedal { .. }) };
@@ -299,26 +321,37 @@ impl Delivery {
         stale
     }
 
-    /// Moves each superseded entry's queued release (the same event, with the entry's native id)
-    /// to the controller's `offset`, oldest entry first, ahead of the controller: it is delivered
-    /// once, there, and nothing is left at its old frame.
-    fn supersede(&mut self, stale: &[u64; STALE_WORDS], offset: u32) {
-        let mut left = *stale;
-        loop {
-            let next = self
-                .ledger
-                .iter()
-                .filter(|(i, _)| left.get(usize::from(*i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0))
-                .min_by_key(|(_, e)| e.seq)
-                .map(|(i, _)| i);
-            let Some(i) = next else { break };
-            if let Some(w) = left.get_mut(usize::from(i) / 64) {
-                *w &= !(1 << (i % 64));
+    /// Moves every picked release, each queued for a frame later than `at`, to `at`: after every
+    /// event already queued at or before `at`, oldest reservation first, with new arrival numbers
+    /// in that order. Each is the same item (its event and native id): delivered once, there, and
+    /// nothing is left at its old frame. Every other event keeps its frame and its order. One
+    /// backward pass over the queue's later events gathers the picked ones in place, then the
+    /// gathered set is ordered once: linear in the queue plus that one ordering, no allocation.
+    fn move_to(&mut self, at: u32, pick: impl Fn(&Item) -> bool) {
+        // Offsets are in order (sorted at admission; `prepare` clamps monotonically).
+        let p = self.items.partition_point(|q| q.offset <= at);
+        let len = self.items.len();
+        // Invariant going down: the picked items seen so far fill `j + 1 .. j + 1 + k`; an item
+        // that stays swaps with the last of them, so the others keep their order.
+        let mut k = 0usize;
+        for j in (p..len).rev() {
+            if self.items.get(j).is_some_and(|it| it.offset > at && pick(it)) {
+                k += 1;
+            } else if k > 0 {
+                self.items.swap(j, j + k);
             }
-            if let Some(k) = self.items.iter().position(|q| q.class == Class::Release(i)) {
-                let it = self.items.remove(k);
-                Self::insert(&mut self.items, &mut self.seq, offset, it.event, it.native, it.class);
-            }
+        }
+        self.tick(len - p + k);
+        let (items, seq, ledger) = (&mut self.items, &mut self.seq, &self.ledger);
+        let Some(moved) = items.get_mut(p..p + k) else { return };
+        moved.sort_unstable_by_key(|it| match it.class {
+            Class::Release(i) => ledger.get(i).map_or(u64::MAX, |e| e.seq),
+            _ => u64::MAX,
+        });
+        for it in moved {
+            *seq = seq.wrapping_add(1);
+            it.seq = *seq;
+            it.offset = at;
         }
     }
 

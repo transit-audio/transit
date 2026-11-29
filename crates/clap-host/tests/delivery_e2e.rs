@@ -384,6 +384,26 @@ fn all_notes_off_and_all_sound_off_supersede_a_queued_note_off() {
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
+/// 704 notes sound; their offs are queued at 192; then 96 CC 123 arrive at frames 95 down to 0, so
+/// every controller ends the same notes again at an earlier frame. The plug-in gets every off once,
+/// at frame 0 with its note's id, oldest reservation first, ahead of the last controller; every
+/// other controller at its own frame; nothing at 192.
+#[test]
+fn descending_controllers_deliver_every_queued_off_once_ahead_of_the_earliest() {
+    let mut p = plugin(256);
+    let key = |k: u16| (k % 128) as u8;
+    let first: Vec<(u32, PluginEvent)> = (0..704u16).map(|k| (0, on(0, key(k)))).collect();
+    let mut second: Vec<(u32, PluginEvent)> = (0..704u16).map(|k| (192, off(0, key(k)))).collect();
+    second.extend((0..96u32).rev().map(|f| (f, cc(0, 123, 0))));
+    let recs = blocks(&mut p, &[&first, &second]);
+    let ons: Vec<Rec> = recs.iter().filter(|r| r.0 < 256).copied().collect();
+    assert_eq!(ons.len(), 704);
+    let mut want: Vec<Rec> = ons.iter().map(|r| (256, 2, r.2, r.3)).collect();
+    want.extend((0..96u64).map(|f| (256 + f, 5, midi(0, 123, 0), 0)));
+    let got: Vec<Rec> = recs.iter().filter(|r| r.0 >= 256).copied().collect();
+    assert_eq!(got, want);
+}
+
 /// What a safety controller does not end keeps its queued release where it is: a note whose start
 /// comes after the controller, a note of another channel, a note at CC 121 and a press at CC 123,
 /// and a release at the controller's own frame (ahead of it, in arrival order).
