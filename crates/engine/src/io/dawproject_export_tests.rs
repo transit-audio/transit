@@ -67,7 +67,7 @@ fn tracks_maps_markers_notes_expression_and_stem_clips_round_trip() {
     let at = s.tempo.tick_to_samples(1920, s.sample_rate);
     s.add_marker("B & <section>", MarkerKind::Marker, at, at);
 
-    let stem = Stem { track, path: "audio/track-0.wav".into(), disk: PathBuf::new(), channels: 2 };
+    let stem = Stem { track, path: "audio/track-0.wav".into(), disk: PathBuf::new(), channels: 2, declared: 2 };
     let xml = project_xml(&s, &[stem]);
     let doc = roxmltree::Document::parse(&xml).unwrap();
     let clip = doc.descendants().find(|n| n.has_tag_name("Clip") && n.attribute("name") == Some("Verse & < chorus >")).unwrap();
@@ -308,8 +308,8 @@ fn inactive_tracks_are_omitted_and_solo_safe_is_translated() {
     let inactive = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Inactive MIDI"));
     s.track_mut(inactive).unwrap().inactive = true;
     let stems = [
-        Stem { track: solo, path: "audio/solo.wav".into(), disk: PathBuf::new(), channels: 2 },
-        Stem { track: safe, path: "audio/safe.wav".into(), disk: PathBuf::new(), channels: 2 },
+        Stem { track: solo, path: "audio/solo.wav".into(), disk: PathBuf::new(), channels: 2, declared: 2 },
+        Stem { track: safe, path: "audio/safe.wav".into(), disk: PathBuf::new(), channels: 2, declared: 2 },
     ];
     let xml = project_xml(&s, &stems);
     let doc = roxmltree::Document::parse(&xml).unwrap();

@@ -31,6 +31,9 @@ struct Stem {
     path: String,
     disk: PathBuf,
     channels: usize,
+    /// The channel count the track's `<Channel>` declares: the track's own, except a mono track
+    /// whose stem had to stay two-channel ([`mono_stem`]).
+    declared: usize,
 }
 
 pub fn dawproject_file(path: &str) -> PathBuf {
@@ -99,6 +102,7 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
     };
     let left_out = crate::cmd::external_in_render(s);
     let mut stems = Vec::new();
+    let mut wide_mono = Vec::new();
     let mut solo = Arc::new(s.clone());
     for (index, track) in s.tracks.iter().enumerate() {
         let external = track.external_instrument().is_some() && track.freeze.is_none();
@@ -111,21 +115,42 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
             continue;
         }
         let downstream = downstream_tracks(s, track.id);
-        for t in &mut Arc::make_mut(&mut solo).tracks {
-            t.mixer.solo = t.id == track.id || downstream.contains(&t.id);
-            t.mixer.solo_safe = false;
-            if t.id == track.id || t.kind == TrackKind::Master {
-                // The archive carries these static controls; printing them into the stem too would
-                // apply them twice. Their lanes are omitted with the other mixer automation. Clip
-                // processing, inserts, trim and sends still render into the stem.
-                t.mixer.volume_db = 0.0;
-                t.mixer.pan = transit_model::Mixer::new(t.format).pan;
-                t.automation.retain(|lane| !matches!(lane.param, transit_model::AutoParam::Volume | transit_model::AutoParam::Pan(_)));
+        let mono = track.channels() == 1;
+        let render = |solo: &mut Arc<Session>, hard_left: bool| {
+            for t in &mut Arc::make_mut(solo).tracks {
+                t.mixer.solo = t.id == track.id || downstream.contains(&t.id);
+                t.mixer.solo_safe = false;
+                if t.id == track.id || t.kind == TrackKind::Master {
+                    // The archive carries these static controls; printing them into the stem too
+                    // would apply them twice. Their lanes are omitted with the other mixer
+                    // automation. Clip processing, inserts, trim and sends still render into the
+                    // stem. A mono track renders hard left, where every pan law is exactly unity
+                    // on the left and silent on the right, so its left channel is the strip's
+                    // output with no pan law in it (the pre-fader print's technique).
+                    t.mixer.volume_db = 0.0;
+                    t.mixer.pan = if hard_left && t.id == track.id { vec![-1.0] } else { transit_model::Mixer::new(t.format).pan };
+                    t.automation.retain(|lane| !matches!(lane.param, transit_model::AutoParam::Volume | transit_model::AutoParam::Pan(_)));
+                }
+            }
+            Arc::clone(solo)
+        };
+        let disk = stage.path.join(format!("track-{index}.wav"));
+        let channels = bounce_layout(s, None, false).1.max(1);
+        Bounce::with_options(render(&mut solo, mono), &disk, range, &opts, BounceOptions::default())?.run()?;
+        let mut stem = Stem { track: track.id, path: format!("audio/track-{index}.wav"), disk, channels, declared: track.channels() };
+        if mono {
+            if mono_stem(&stem.disk, &opts)? {
+                stem.channels = 1;
+            } else {
+                // Something after the strip made the other side sound (stereo processing on a
+                // send, an aux or the master): the stem keeps the main mix's width at the track's
+                // own default pan, as before, and the track says it is that wide.
+                Bounce::with_options(render(&mut solo, false), &stem.disk, range, &opts, BounceOptions::default())?.run()?;
+                stem.declared = channels;
+                wide_mono.push(track.name.clone());
             }
         }
-        let disk = stage.path.join(format!("track-{index}.wav"));
-        Bounce::with_options(Arc::clone(&solo), &disk, range, &opts, BounceOptions::default())?.run()?;
-        stems.push(Stem { track: track.id, path: format!("audio/track-{index}.wav"), disk, channels: bounce_layout(s, None, false).1.max(1) });
+        stems.push(stem);
     }
     let xml = project_xml(s, &stems);
     write_archive(&part, &xml, &stems)?;
@@ -133,10 +158,32 @@ pub fn export_dawproject(e: &Engine, path: &str) -> Result<DawprojectReport> {
     let tracks = s.tracks.iter().filter(|t| exported_track(t)).count();
     let clips =
         s.tracks.iter().filter(|t| exported_track(t)).flat_map(|t| t.clips()).filter(|c| matches!(&c.content, ClipContent::Midi { .. })).count();
-    let notes = export_notes(s, stems.len(), &left_out);
+    let mut notes = export_notes(s, stems.len(), &left_out);
+    if !wide_mono.is_empty() {
+        notes.push(format!(
+            "Mono tracks with stereo processing after them were exported as stereo tracks with stereo stems: {}.",
+            wide_mono.join(", ")
+        ));
+    }
     log::info!("DAWproject exported: path={:?} tracks={tracks} clips={clips} stems={} left_out=[{}]", path, stems.len(), left_out.join(", "));
     let notice = super::midi::export_marker_notice(s, true);
     Ok(DawprojectReport { path, tracks, clips, stems: stems.len(), notes, left_out, notice })
+}
+
+/// Whether the hard-left stem at `path` is one channel: every channel after the first is exactly
+/// silent. If so the file is rewritten as that one channel (same encoding).
+fn mono_stem(path: &Path, opts: &EncodeOptions) -> Result<bool> {
+    let ioerr = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
+    let bytes = std::fs::read(path).map_err(ioerr)?;
+    let (_, mut buf) = transit_audio_io::decode(&bytes, Some("wav")).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
+    drop(bytes);
+    if buf.channels.iter().skip(1).any(|c| c.iter().any(|x| *x != 0.0)) {
+        return Ok(false);
+    }
+    buf.channels.truncate(1);
+    let mono = transit_audio_io::encode(&buf, opts).map_err(|err| EngineError::Io(err.to_string()))?;
+    std::fs::write(path, mono).map_err(ioerr)?;
+    Ok(true)
 }
 
 fn write_archive(part: &Path, xml: &str, stems: &[Stem]) -> Result<()> {
@@ -379,7 +426,7 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
             "    <Track contentType=\"{content}\" loaded=\"true\" id=\"track-{index}\" name=\"{}\" color=\"{}\"><Channel audioChannels=\"{}\" role=\"{role}\" solo=\"{}\" id=\"channel-{index}\">",
             escaped(&t.name),
             color(t.color),
-            t.channels(),
+            by_track.get(&t.id).map_or(t.channels(), |stem| stem.declared),
             t.mixer.solo || (any_solo && t.mixer.solo_safe)
         );
         line!(

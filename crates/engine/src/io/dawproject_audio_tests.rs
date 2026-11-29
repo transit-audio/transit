@@ -641,3 +641,44 @@ fn channel_layouts_import_at_their_width_and_are_never_folded() {
     assert_eq!(s.sources.len(), 3, "every source is played by a clip");
     assert_eq!(s.pool.len(), 3, "and nothing else is held");
 }
+
+/// The level of `got` against `want` in dB (RMS over every channel).
+fn level_db(got: &[Vec<f32>], want: &[Vec<f32>]) -> f64 {
+    let rms = |x: &[Vec<f32>]| (x.iter().flatten().map(|v| f64::from(*v).powi(2)).sum::<f64>()).sqrt();
+    20.0 * (rms(got) / rms(want)).log10()
+}
+
+#[test]
+fn mono_and_stereo_tracks_come_back_at_their_level_through_export_and_open() {
+    let dir = transit_test_support::TestDir::created("dawproject-audio-level");
+    let path = dir.join("level.dawproject");
+    let mut s = Session::new("Level", transit_time::SampleRate::HZ_48000);
+    let tracks = [
+        ("Lead", ChannelFormat::Mono, -6.0, vec![-0.5], vec![tone(30_000, 0.7)]),
+        ("Pad", ChannelFormat::Stereo, -6.0, vec![-1.0, 0.5], stereo(30_000)),
+        ("Center", ChannelFormat::Mono, 0.0, vec![0.0], vec![tone(30_000, -0.4)]),
+    ];
+    for (i, (name, format, volume, pan, audio)) in tracks.iter().enumerate() {
+        let t = s.add_track(TrackKind::Audio, *format, Some(name));
+        let m = &mut s.track_mut(t).unwrap().mixer;
+        (m.volume_db, m.pan) = (*volume, pan.clone());
+        let src = add_source(&mut s, &format!("{name}.wav"), AudioBuffer { sample_rate: RATE, channels: audio.clone() }, None, FileFormat::Wav);
+        let id = s.new_clip_id();
+        let start = 1_000 * i as i64;
+        s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, *name, src, 0, start, 30_000));
+    }
+    let mut a = Engine::new(s);
+    a.execute("file.export_dawproject", &json!({"path": path})).unwrap();
+    let mut b = Engine::default();
+    let v = b.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(v["not_imported"], json!([]));
+    let formats: Vec<_> = b.session().tracks.iter().map(|t| (t.name.as_str(), t.format)).collect();
+    assert_eq!(formats, vec![("Lead", ChannelFormat::Mono), ("Pad", ChannelFormat::Stereo), ("Center", ChannelFormat::Mono)]);
+    let end = a.session().content_end();
+    let original = transit_mix::render_range(a.session(), Range::new(0, end), 512);
+    let imported = transit_mix::render_range(b.session(), Range::new(0, end), 512);
+    assert!(original.iter().flatten().any(|x| *x != 0.0));
+    let db = level_db(&imported, &original);
+    assert!(imported == original, "the full mix differs, at {db:+.3} dB");
+    assert_eq!(stem(&path, "audio/track-0.wav").len(), 1, "a mono track's stem is one channel");
+}

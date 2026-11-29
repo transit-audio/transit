@@ -177,7 +177,13 @@ fn session(start: Samples, length: Samples) -> (Session, TrackId) {
 }
 
 fn stem(s: &Session, track: TrackId) -> Stem {
-    Stem { track, path: "audio/track-0.wav".into(), disk: PathBuf::new(), channels: bounce_layout(s, None, false).1.max(1) }
+    Stem {
+        track,
+        path: "audio/track-0.wav".into(),
+        disk: PathBuf::new(),
+        channels: bounce_layout(s, None, false).1.max(1),
+        declared: s.track(track).map_or(2, |t| t.channels()),
+    }
 }
 
 /// Every `time` attribute of the document's `tag` elements, in document order.
