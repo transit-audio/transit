@@ -182,10 +182,30 @@ pub(crate) struct Packet {
     pub(crate) granule: Option<i64>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Packet records [`packets`] made on this thread: a test shows a reader that streams makes none.
+    pub(crate) static PACKET_RECORDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Every packet of the first logical stream in `b`, in order, up to its EOS page. Pages of other
 /// streams (a grouped file) are skipped.
 pub(crate) fn packets(b: &[u8]) -> Result<Vec<Packet>> {
     let mut out = Vec::new();
+    for_each_packet(b, |_, data, granule| {
+        #[cfg(test)]
+        PACKET_RECORDS.with(|n| n.set(n.get() + 1));
+        out.push(Packet { data: data.to_vec(), granule });
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// [`packets`] without collecting them: `each(index, data, granule)` runs for every packet in
+/// order, and only the packet being reassembled is held (plus one page's checksum copy), so a
+/// stream of many tiny packets costs no memory per packet. An error from `each` stops the walk.
+pub(crate) fn for_each_packet(b: &[u8], mut each: impl FnMut(usize, &[u8], Option<i64>) -> Result<()>) -> Result<()> {
+    let mut index = 0usize;
     let mut pos = 0;
     let mut serial = None;
     let mut partial: Option<Vec<u8>> = None;
@@ -211,7 +231,9 @@ pub(crate) fn packets(b: &[u8]) -> Result<Vec<Packet>> {
             at += l;
             if l < 255 {
                 let granule = if Some(i) == last_end { Some(page.granule) } else { None };
-                out.push(Packet { data: std::mem::take(&mut cur), granule });
+                each(index, &cur, granule)?;
+                index += 1;
+                cur.clear();
             }
         }
         if page.lacing.last().is_some_and(|&l| l == 255) {
@@ -221,7 +243,7 @@ pub(crate) fn packets(b: &[u8]) -> Result<Vec<Packet>> {
             break;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(test)]

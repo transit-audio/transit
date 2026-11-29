@@ -586,25 +586,27 @@ fn two_files(a: &[u8], b: &[u8], caps: audio::Caps) -> (Session, Vec<String>, us
 
 #[test]
 fn the_decoded_budget_is_checked_from_the_header_before_decoding() {
-    // 1,000 stereo frames hold 8,000 bytes as 32-bit samples.
+    // 1,000 stereo frames hold 8,000 bytes as 32-bit samples, and their overview 1,032 more (per
+    // channel 32 + 8 + 2 + 1 blocks of 12 bytes): 9,032 bytes kept.
     let file = wav(&stereo(1_000), RATE);
-    let caps = audio::Caps { files: 10, file_bytes: 1 << 30, total_bytes: 1 << 40, decoded_bytes: 8_000 + 7_999 };
+    let caps = audio::Caps { files: 10, file_bytes: 1 << 30, total_bytes: 1 << 40, decoded_bytes: 9_032 + 9_031 };
     let (s, report, decoded) = two_files(&file, &file, caps);
     assert_eq!(report, vec![line("1 audio files past the total size limit")]);
     assert_eq!(decoded, 1, "the file past the budget was never decoded");
     let with_clips: Vec<_> = s.tracks.iter().filter(|t| !t.clips().is_empty()).map(|t| t.name.as_str()).collect();
     assert_eq!(with_clips, ["A"]);
-    let (_, report, decoded) = two_files(&file, &file, audio::Caps { decoded_bytes: 16_000, ..caps });
+    let (_, report, decoded) = two_files(&file, &file, audio::Caps { decoded_bytes: 18_064, ..caps });
     assert!(report.is_empty(), "{report:?}");
     assert_eq!(decoded, 2);
     // At 44.1 kHz the conversion's copy counts too: 1,000 frames become at most 1,089 at 48 kHz,
-    // so the file is budgeted 8,000 + 8,712 bytes while it is converted.
+    // so the file is budgeted 8,000 + 8,712 bytes of samples and 1,152 of overview (35 + 9 + 3 + 1
+    // blocks per channel): 17,864.
     let slow = wav(&stereo(1_000), 44_100);
-    let (s, report, decoded) = two_files(&slow, &file, audio::Caps { decoded_bytes: 16_711, ..caps });
+    let (s, report, decoded) = two_files(&slow, &file, audio::Caps { decoded_bytes: 17_863, ..caps });
     assert_eq!(report, vec![line("1 audio files past the total size limit")]);
     assert_eq!(decoded, 1, "only the second file was decoded");
     assert_eq!(s.sources.len(), 1);
-    let (s, report, _) = two_files(&slow, &file, audio::Caps { decoded_bytes: 16_712 + 8_000, ..caps });
+    let (s, report, _) = two_files(&slow, &file, audio::Caps { decoded_bytes: 17_864 + 9_032, ..caps });
     assert!(report.is_empty(), "{report:?}");
     // The budget rounds the converted length up (1,089 frames); the converter makes 1,088.
     assert_eq!(s.sources.iter().map(|x| x.frames).collect::<Vec<_>>(), [1_088, 1_000]);

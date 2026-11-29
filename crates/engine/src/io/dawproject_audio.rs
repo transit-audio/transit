@@ -569,13 +569,15 @@ impl<'a> Files<'a> {
         let rate = s.sample_rate.hz();
         let channels = u64::from(info.channels.max(1));
         let samples = info.frames.saturating_mul(channels);
-        let converted = if info.sample_rate != rate && info.sample_rate > 0 {
-            let frames: u64 = (u128::from(info.frames) * u128::from(rate)).div_ceil(u128::from(info.sample_rate)).try_into().unwrap_or(u64::MAX);
-            frames.saturating_mul(channels)
+        let kept_frames: u64 = if info.sample_rate != rate && info.sample_rate > 0 {
+            (u128::from(info.frames) * u128::from(rate)).div_ceil(u128::from(info.sample_rate)).try_into().unwrap_or(u64::MAX)
         } else {
-            0
+            info.frames
         };
-        let need = samples.saturating_add(converted).saturating_mul(4);
+        let converted = if kept_frames == info.frames && info.sample_rate == rate { 0 } else { kept_frames.saturating_mul(channels) };
+        // The waveform overview the source keeps, per channel (an eighth of the samples' bytes).
+        let peaks = (transit_audio_io::peaks::Peaks::bytes_for(usize::try_from(kept_frames).unwrap_or(usize::MAX)) as u64).saturating_mul(channels);
+        let need = samples.saturating_add(converted).saturating_mul(4).saturating_add(peaks);
         if self.decoded.saturating_add(need) > self.caps.decoded_bytes {
             return Err(PAST_TOTAL);
         }
@@ -589,7 +591,10 @@ impl<'a> Files<'a> {
         })?;
         drop(bytes);
         let prepared = prepare_decoded(&label, info, buf, None, ImportRate::Session(rate), &mut |_| true).map_err(|_| UNDECODABLE)?;
-        let held = (prepared.frames() as u64).saturating_mul(prepared.channels() as u64).saturating_mul(4);
+        // What the source actually keeps: its sample vectors' capacity and its overview.
+        let audio = &prepared.audio;
+        let samples_held: usize = audio.buffer.channels.iter().map(|c| c.capacity() * 4).sum();
+        let held = (samples_held + audio.peaks.iter().map(transit_audio_io::peaks::Peaks::heap_bytes).sum::<usize>()) as u64;
         self.decoded = self.decoded.saturating_add(held);
         Ok(add_prepared(s, prepared, &label))
     }

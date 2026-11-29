@@ -10,7 +10,7 @@
 //! next frame, and the last page's granule position trims it, so the decoded file is exactly the
 //! bounce: `round(frames * 48000 / rate)` samples (RFC 7845 sections 4.2 and 4.5).
 
-use crate::ogg::{PageWriter, packets};
+use crate::ogg::{PageWriter, for_each_packet, packets};
 use crate::resample::Resampler;
 use crate::{AudioBuffer, AudioError, AudioInfo, FileFormat, Result, SampleFormat};
 use std::io::{Seek, Write};
@@ -304,18 +304,41 @@ fn info(head: &Head, frames: u64) -> AudioInfo {
     }
 }
 
+/// [`layout`] in one streaming pass: the OpusHead, whether OpusTags follows it, and the last
+/// granule position, holding no packet but the head. The same answers and errors as collecting the
+/// packets first: every page is read (and checked) before the head is parsed.
+fn scan(b: &[u8]) -> Result<(Head, u64)> {
+    let (mut first, mut tags, mut last) = (None::<Vec<u8>>, false, None);
+    for_each_packet(b, |i, data, granule| {
+        match i {
+            0 => first = Some(data.to_vec()),
+            1 => tags = data.get(..8) == Some(b"OpusTags"),
+            _ => {}
+        }
+        if granule.is_some() {
+            last = granule;
+        }
+        Ok(())
+    })?;
+    let head = parse_head(&first.ok_or_else(|| AudioError::Malformed("an empty Ogg stream".into()))?)?;
+    if !tags {
+        return Err(AudioError::Malformed("OpusTags missing".into()));
+    }
+    let frames = u64::try_from(last.unwrap_or(0)).unwrap_or(0).saturating_sub(head.pre_skip);
+    Ok((head, frames))
+}
+
 /// Reads an Ogg Opus file's header and length without decoding it.
 pub(crate) fn probe(b: &[u8]) -> Result<AudioInfo> {
-    let all = packets(b)?;
-    let (head, frames) = layout(&all)?;
+    let (head, frames) = scan(b)?;
     Ok(info(&head, frames))
 }
 
 /// Decodes a whole Ogg Opus file to planar `f32` at 48 kHz: the pre-skip dropped, the end
 /// trimmed to the last granule position, the header's output gain applied.
 pub(crate) fn decode(b: &[u8], limit: u64) -> Result<(AudioInfo, AudioBuffer)> {
-    let all = packets(b)?;
-    let (head, frames) = layout(&all)?;
+    // Two streaming passes (the length, then the audio): no packet records are held.
+    let (head, frames) = scan(b)?;
     let total = frames.saturating_mul(head.channels as u64);
     let limit = limit.min(crate::MAX_DECODE_SAMPLES);
     if total > limit {
@@ -326,24 +349,27 @@ pub(crate) fn decode(b: &[u8], limit: u64) -> Result<(AudioInfo, AudioBuffer)> {
     let mut channels: Vec<Vec<f32>> = (0..head.channels).map(|_| Vec::with_capacity(keep)).collect();
     let mut skip = head.pre_skip;
     let gain = if head.gain_db == 0.0 { 1.0 } else { 10f32.powf(head.gain_db / 20.0) };
-    'packets: for p in all.iter().skip(2) {
-        if p.data.is_empty() {
-            continue;
+    let mut full = false;
+    for_each_packet(b, |i, data, _| {
+        if i < 2 || full || data.is_empty() {
+            return Ok(());
         }
-        let pcm = dec.decode(&p.data).map_err(|e| AudioError::Malformed(e.to_string()))?;
+        let pcm = dec.decode(data).map_err(|e| AudioError::Malformed(e.to_string()))?;
         for frame in pcm.chunks_exact(head.channels) {
             if skip > 0 {
                 skip -= 1;
                 continue;
             }
             if channels[0].len() >= keep {
-                break 'packets;
+                full = true;
+                return Ok(());
             }
             for (ch, &v) in channels.iter_mut().zip(frame) {
                 ch.push(v * gain);
             }
         }
-    }
+        Ok(())
+    })?;
     let buf = AudioBuffer { sample_rate: transit_opus::SAMPLE_RATE, channels };
     let frames = buf.frames() as u64;
     Ok((info(&head, frames), buf))
@@ -379,4 +405,49 @@ pub fn opus_granules(b: &[u8]) -> Result<(u16, i64)> {
     let (head, _) = layout(&all)?;
     let last = all.iter().rev().find_map(|p| p.granule).unwrap_or(0);
     Ok((head.pre_skip as u16, last))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ogg::PACKET_RECORDS;
+
+    /// A valid mono OpusHead and OpusTags, then `pages` pages of 255 empty packets each, every
+    /// page at granule 0: about 282 bytes a page and no audio.
+    fn empty_packets(pages: usize) -> Vec<u8> {
+        let mut w = PageWriter::new(Vec::new(), 1);
+        let mut head = b"OpusHead".to_vec();
+        head.extend_from_slice(&[1, 1, 0, 0, 0x80, 0xBB, 0, 0, 0, 0, 0]);
+        w.packet(&head, 0).unwrap();
+        w.flush(false).unwrap();
+        w.packet(b"OpusTags\0\0\0\0\0\0\0\0", 0).unwrap();
+        w.flush(false).unwrap();
+        for _ in 0..pages {
+            for _ in 0..255 {
+                w.packet(&[], 0).unwrap();
+            }
+            w.flush(false).unwrap();
+        }
+        w.flush(true).unwrap();
+        w.into_inner()
+    }
+
+    fn records() -> usize {
+        PACKET_RECORDS.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn probing_and_decoding_hold_no_record_per_packet() {
+        let bytes = empty_packets(64);
+        assert!(bytes.len() < 64 * 300, "{}", bytes.len());
+        let before = records();
+        let info = probe(&bytes).unwrap();
+        assert_eq!((info.channels, info.frames), (1, 0));
+        let (_, buf) = decode(&bytes, crate::MAX_DECODE_SAMPLES).unwrap();
+        assert_eq!(buf.frames(), 0);
+        assert_eq!(records() - before, 0, "the streaming reader makes no packet records");
+        // Collected, the same file is one record per packet: 64 x 255 and the two headers.
+        assert_eq!(packets(&bytes).unwrap().len(), 64 * 255 + 2);
+        assert_eq!(records() - before, 64 * 255 + 2);
+    }
 }

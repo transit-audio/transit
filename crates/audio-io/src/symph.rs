@@ -299,10 +299,15 @@ fn run(bytes: &[u8], detected: FileFormat, count_only: bool, limit: u64) -> Resu
             return Err(AudioError::TooLarge(format!("{total} samples exceeds the decode limit")));
         }
     }
+    // A known length (declared, or the caller's limit below the ceiling) is reserved up front, so
+    // the vectors hold no doubling slack.
+    let ch0 = u64::from(packets.info.channels.max(1));
+    let reserve = packets.declared_frames.or_else(|| (limit < MAX_DECODE_SAMPLES).then(|| limit / ch0));
+    let reserve = reserve.filter(|n| !count_only && n.saturating_mul(ch0) <= limit).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
     let mut planar: Vec<Vec<f32>> = Vec::new();
     while let Some((_, ch)) = packets.next(!count_only)? {
         if planar.is_empty() {
-            planar = (0..ch).map(|_| Vec::new()).collect();
+            planar = (0..ch).map(|_| Vec::with_capacity(reserve)).collect();
         }
         if packets.frames.saturating_mul(ch as u64) > limit {
             return Err(AudioError::TooLarge(format!("decoded audio exceeds the {limit}-sample limit")));

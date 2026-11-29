@@ -63,6 +63,23 @@ impl Peaks {
     }
 
     /// Number of samples the overview was built from.
+    /// The bytes the overview of `samples` samples holds: [`Peaks::build`]'s levels, each sized
+    /// exactly (about an eighth of the samples' own bytes).
+    pub fn bytes_for(samples: usize) -> usize {
+        let mut blocks = samples.div_ceil(BLOCK);
+        let mut total = blocks;
+        while blocks > 1 {
+            blocks = blocks.div_ceil(FANOUT);
+            total += blocks;
+        }
+        total * std::mem::size_of::<Block>()
+    }
+
+    /// The bytes this overview holds (its levels' capacity).
+    pub fn heap_bytes(&self) -> usize {
+        self.levels.iter().map(|l| l.capacity() * std::mem::size_of::<Block>()).sum()
+    }
+
     pub fn len_samples(&self) -> usize {
         self.len
     }
