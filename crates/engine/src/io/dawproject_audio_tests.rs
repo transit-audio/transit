@@ -929,9 +929,9 @@ fn flac(channels: usize, frames: usize, patch: impl Fn(&mut Vec<u8>)) -> Vec<u8>
 
 #[test]
 fn a_short_file_claiming_a_huge_length_keeps_only_what_it_holds() {
-    // 4,096 frames whose STREAMINFO claims 2^27: within the budget, so it is decoded, and the
-    // source keeps exactly the frames it decoded (no room reserved from the claim).
-    let bytes = flac(1, 4_096, |b| {
+    // 5,000 frames whose STREAMINFO claims 2^27: within the budget, so it is decoded, and the
+    // source keeps exactly the frames it decoded (no room reserved from the claim, no growth slack).
+    let bytes = flac(1, 5_000, |b| {
         b[21] &= 0xF0;
         b[22..26].copy_from_slice(&(1u32 << 27).to_be_bytes());
     });
@@ -940,7 +940,7 @@ fn a_short_file_claiming_a_huge_length_keeps_only_what_it_holds() {
     let (s, report) = read(&project(&track("t1", "Vox", 1), &lanes), &[("audio/a.flac", &bytes)]);
     assert!(report.is_empty(), "{report:?}");
     let audio = s.pool.get(s.sources[0].id).unwrap();
-    assert_eq!((audio.buffer.frames(), audio.buffer.channels[0].capacity()), (4_096, 4_096), "kept without spare room");
+    assert_eq!((audio.buffer.frames(), audio.buffer.channels[0].capacity()), (5_000, 5_000), "kept without spare room");
 }
 
 #[test]
