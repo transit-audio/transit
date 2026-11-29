@@ -268,14 +268,20 @@ Live's Take Lanes work the same way for everything above.
 **File > Open** opens a `.dawproject` as a new, untitled session with its tracks, mixer settings,
 note clips, MIDI expression, tempo and meter, markers, and audio clips. The audio files come out of
 the project file into the new session and are written to its Audio Files folder when you first save
-it; each clip plays its file as it is, with no fades, stretching or channel changes. Anything the
-importer does not support (fades, loops and stretching warps on audio clips, devices, sends, groups,
-automation) is counted in the load report.
+it; each clip plays its file with no fades or stretching. An audio track gets the channel count the
+project declares when transit has that width; a stereo file on a mono track plays the average of its
+two sides (the load report says so), and a file wider than its track is left out, never folded down.
+Anything the importer does not support (fades, loops and stretching warps on audio clips, devices,
+sends, groups, automation) is counted in the load report. Opening a project exported from transit
+brings back its audio tracks; for instrument tracks the rendered sound is not imported; the notes play
+through the default instrument.
 
 **File > Export DAWproject…** writes those editable parts to a new `.dawproject`. Audible audio and
-instrument tracks also include full-length 32-bit float WAV stems, so built-in and hosted device
-processing survives even though the devices themselves, routing, groups and parameter automation are
-not exported separately. Track and master volume/pan automation is omitted in favor of the static
+instrument tracks also include full-length 32-bit float WAV stems, rendered with the track's fader and
+pan at their defaults (the project carries those) but with its inserts, sends, the auxes it feeds and
+the master's processing in them; the devices themselves, routing, groups and parameter automation are
+not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
+processing. Track and master volume/pan automation is omitted in favor of the static
 mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. External Instrument
 audio cannot render offline; those tracks keep their MIDI and are named in the result. The confirmation
 dialog states these limits before choosing a location.

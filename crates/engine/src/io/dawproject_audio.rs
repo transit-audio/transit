@@ -6,20 +6,27 @@
 //! `playStart` (`playStop`, `loopStart`, `loopEnd`) in its `contentTimeUnit`. The content's zero is
 //! the file's start, heard `playStart` before the clip's `time`: in seconds that is plain time; in
 //! beats it is a position on the tempo map, so the file offset is the real time between the two.
-//! A `Warps` that only shifts the file (every point agrees on one offset, no stretch) is that
-//! offset; any other warp is left out, so no clip ever plays at a speed the file does not have.
+//! `playStop` ends the sound inside a longer window. A `Warps` that provably only shifts the file
+//! (every point agrees on one offset, and no tempo change lies inside it) is that offset; any other
+//! warp is left out, so no clip ever plays at a speed the file does not have.
 //!
-//! Each file is read once, out of the archive only, and decoded by the ordinary audio import
-//! ([`prepare_audio_bytes`], at the session's rate) into the session's pool as an unsaved source,
-//! the way audio enters any untitled session: the first save writes it into the new session's
-//! `Audio Files`. The clip plays the file's samples as they are: no gain, fade or stretch, and the
-//! channels the file has.
+//! Each file is read once, out of the archive only, and decoded as the ordinary audio import
+//! decodes it (at the session's rate) into the session's pool as an unsaved source, the way audio
+//! enters any untitled session: the first save writes it into the new session's `Audio Files`. The
+//! clip plays the file's samples with no gain, fade or stretch. Channels play as an ordinary import
+//! onto the track plays them (a stereo file on a mono track as the average of its sides, reported);
+//! counts that differ beyond mono and stereo are never folded: the clip is counted.
 //!
 //! The archive is hostile input. Zip entry names are only looked up, never used as file paths
 //! (sources are named after their track); a path that is external, absolute, has a drive, a
 //! backslash or a `..` is never followed. The number of files, each file's size and the total are
 //! capped by the bytes actually read, not the sizes the archive claims, so a zip bomb stops at the
-//! cap. A missing, damaged, oversized or undecodable file skips its clips with a counted line.
+//! cap; the decoded audio is held to a budget checked from each file's header before decoding, and
+//! a decode stops at the budget whatever the header claimed. A missing, damaged, oversized or
+//! undecodable file skips its clips with a counted line. The passes over the clips are linear or
+//! log-linear; registering a source scans the sources before it (quadratic in the files, which are
+//! capped at 1,000), and the zip reader parses the archive's whole directory before any of these
+//! caps applies.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -367,8 +374,9 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
             }
         },
     };
-    if num(k, "fadeInTime").is_some_and(|f| f > 0.0) || num(k, "fadeOutTime").is_some_and(|f| f > 0.0) {
-        cx.skip("fades on audio clips (the clips play without them)", 1);
+    // A negative fade-in is how the format writes a crossfade: counted with the fades.
+    if num(k, "fadeInTime").is_some_and(|f| f != 0.0) || num(k, "fadeOutTime").is_some_and(|f| f != 0.0) {
+        cx.skip("fades and crossfades on audio clips (the clips play without them)", 1);
     }
     let (mut start_s, end_s, stop_s) = (to_samples(start), to_samples(end), to_samples(stop));
     let mut offset = to_samples(start - w.at(0.0) + shift);

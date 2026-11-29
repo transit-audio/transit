@@ -207,10 +207,14 @@ fn fades_are_counted_and_not_applied() {
     let file = stereo(48_000);
     let lanes = lane("t1", &clip(r#"time="0" duration="1" fadeTimeUnit="beats" fadeInTime="0.5" fadeOutTime="0.25""#, "audio/a.wav"));
     let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
-    assert_eq!(report, vec![line("1 fades on audio clips (the clips play without them)")]);
+    assert_eq!(report, vec![line("1 fades and crossfades on audio clips (the clips play without them)")]);
     let c = &s.tracks[0].clips()[0];
     assert_eq!((c.fade_in, c.fade_out), (transit_model::Fade::default(), transit_model::Fade::default()));
     assert_plays(&s, "Vox", &file);
+    // A negative fade-in is a crossfade: counted the same way.
+    let lanes = lane("t1", &clip(r#"time="0" duration="1" fadeTimeUnit="beats" fadeInTime="-0.25""#, "audio/a.wav"));
+    let (_, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+    assert_eq!(report, vec![line("1 fades and crossfades on audio clips (the clips play without them)")]);
 }
 
 #[test]
@@ -714,10 +718,8 @@ fn mono_and_stereo_tracks_come_back_at_their_level_through_export_and_open() {
             s.tracks.iter_mut().for_each(|t| t.mixer.mute = t.name != name);
             transit_mix::render_range(&s, Range::new(0, end), 512)
         };
-        let per: Vec<String> = ["Lead", "Pad", "Center"]
-            .iter()
-            .map(|n| format!("{n} {:+.3} dB", level_db(&alone(b.session(), n), &alone(a.session(), n))))
-            .collect();
+        let per: Vec<String> =
+            ["Lead", "Pad", "Center"].iter().map(|n| format!("{n} {:+.3} dB", level_db(&alone(b.session(), n), &alone(a.session(), n)))).collect();
         panic!("the full mix differs, at {:+.3} dB ({})", level_db(&imported, &original), per.join(", "));
     }
     assert_eq!(stem(&path, "audio/track-0.wav").len(), 1, "a mono track's stem is one channel");
