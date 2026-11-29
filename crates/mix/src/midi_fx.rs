@@ -558,6 +558,12 @@ impl MidiFxHost {
         }
     }
 
+    /// Whether the chain holds a hosted stage with `uid` that is not bypassed (whose figure the
+    /// plan requests; ADR 0064 HM6).
+    pub(crate) fn runs_hosted(&self, uid: u64) -> bool {
+        self.stages.iter().take(self.len).flatten().any(|s| s.uid == uid && s.hosted.is_some() && !s.bypass)
+    }
+
     /// After a rendered block: whether any stage's reported latency differs from what it reported
     /// when last observed (a bypassed stage, or one without a built-in effect, reports none), so
     /// the runtime asks for a plan that provisions it (ADR 0057, decision 7; `observe_raw`). A

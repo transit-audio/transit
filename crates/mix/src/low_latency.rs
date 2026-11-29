@@ -15,6 +15,24 @@ pub(crate) fn observe_raw<'a>(strips: impl Iterator<Item = &'a mut Strip>, statu
                     status.raw_latency_revision = status.raw_latency_revision.saturating_add(1);
                 }
             }
+            // The first observation since an adoption: a running hosted MIDI effect stage whose
+            // observed figure differs from what the adopted plan provisions for it asks for a plan
+            // again. A change observed while another plan was pending bumped that plan's revision,
+            // which the adoption cleared, and its cell's figure stays observed, so no later swap
+            // would ask (ADR 0064 HM6). A plan that provisions the observed figure asks nothing, so
+            // this never loops; a user-bypassed stage asks for nothing and is not compared.
+            if !std::mem::replace(&mut st.midi_checked, true) {
+                let fx = st.instrument.as_ref().and_then(|i| i.events.as_deref()).map(|e| &e.fx);
+                let stale = st.midi_fx.iter().flatten().any(|c| {
+                    c.midi_stage.as_ref().is_some_and(|m| {
+                        fx.is_some_and(|fx| fx.runs_hosted(m.uid))
+                            && c.raw_latency.load(Ordering::Acquire) != crate::midi_fx::latency::of(&st.midi_provision, m.uid)
+                    })
+                });
+                if stale {
+                    status.raw_latency_revision = status.raw_latency_revision.saturating_add(1);
+                }
+            }
             // A MIDI effect whose reported latency changed asks for a plan that provisions it
             // (ADR 0057, decision 7: deferred activation).
             if let Some(e) = st.instrument.as_mut().and_then(|i| i.events.as_deref_mut())

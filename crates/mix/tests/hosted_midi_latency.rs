@@ -150,7 +150,7 @@ impl Plugin for Clicks {
 /// How the stage's instance is made: its script, the latency it is restarted to before the plan
 /// reads it (none: it reports 0), and a latency whose restart it then asks for and the test's
 /// service performs.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct StageSetup {
     script: String,
     initial: Option<u32>,
@@ -295,6 +295,20 @@ impl Rig {
         (self.mix.latency, self.mix.status().capacity_exceeded > 0)
     }
 
+    /// Performs the stage's pending restart through the main-thread service: a VST3 instance at
+    /// once; a processing CLAP instance after one parked block, rendered here (its latency checked).
+    fn restart(&mut self) {
+        match self.format {
+            Format::Vst3 => assert_eq!(service(), Serviced { restarted: 1, waiting: 0, without_audio: 0 }, "the VST3 restart"),
+            Format::Clap => {
+                assert_eq!(service(), Serviced { restarted: 0, waiting: 1, without_audio: 0 }, "the CLAP park asked");
+                let latency = self.mix.latency;
+                assert_eq!(self.block(), (latency, false), "the parked block");
+                assert_eq!(service(), Serviced { restarted: 1, waiting: 0, without_audio: 0 }, "the CLAP restart");
+            }
+        }
+    }
+
     fn revision(&self) -> u64 {
         self.mix.status().raw_latency_revision
     }
@@ -371,7 +385,7 @@ fn a_hosted_stage_reporting_480_shifts_its_tracks_compensation_by_exactly_480_fr
         let cid = s.new_clip_id();
         s.track_mut(b).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(cid, "notes", 0, 2_000_000, seq));
         let run = |initial: Option<u32>| {
-            let setup = StageSetup { script: script.clone(), initial, pending: None };
+            let setup = StageSetup { script: script.clone(), initial, ..StageSetup::default() };
             // A fresh engine and compiler: the first plan, with a fresh instance of the stage.
             let mut rig = Rig::new(format, 48_000, setup.clone());
             rig.publish(&s);
@@ -482,7 +496,7 @@ fn a_forced_latency_change_restarts_the_plug_in_runs_a_barrier_and_moves_compens
         let mut s = session(96_000);
         track(&mut s, CLICKS, Some(&id));
         let b = track(&mut s, CLICKS_B, None);
-        let mut rig = Rig::new(format, 96_000, StageSetup { script, initial: Some(OLD as u32), pending: Some(NEW as u32) });
+        let mut rig = Rig::new(format, 96_000, StageSetup { script, initial: Some(OLD as u32), pending: Some(NEW as u32), ..StageSetup::default() });
         rig.publish(&s);
         let base = rig.mix.next_frame().0;
         let mut pending = None;
@@ -598,7 +612,7 @@ fn a_bypassed_stage_reports_nothing_and_its_restart_runs_no_barrier() {
         let a = track(&mut s, CLICKS, Some(&id));
         track(&mut s, CLICKS_B, None);
         s.track_mut(a).unwrap().midi_effects[0].bypass = true;
-        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(480), pending: Some(960) });
+        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(480), pending: Some(960), ..StageSetup::default() });
         rig.publish(&s);
         let base = rig.mix.next_frame().0;
         // A live note through the bypassed stage, held.
@@ -637,7 +651,7 @@ fn a_removed_stage_reports_nothing() {
         let mut s = session(48_000);
         let a = track(&mut s, CLICKS, Some(&id));
         track(&mut s, CLICKS_B, None);
-        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(960), pending: None });
+        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(960), ..StageSetup::default() });
         rig.publish(&s);
         let removed_at = 4_096u64;
         let mut removed = s.clone();
@@ -652,5 +666,116 @@ fn a_removed_stage_reports_nothing() {
             assert_eq!(got, (want, false), "{format:?}: block at {pos}: the stage reports 960, then nothing once removed");
         }
         assert_eq!(rig.revision(), 0, "{format:?}");
+    }
+}
+
+/// The two-track session of the pending-plan tests (48 kHz): A holds the stage, B is the peer.
+fn pending_session(id: &str) -> (Session, TrackId, TrackId) {
+    let mut s = session(48_000);
+    let a = track(&mut s, CLICKS, Some(id));
+    let b = track(&mut s, CLICKS_B, None);
+    (s, a, b)
+}
+
+#[test]
+fn a_restart_observed_while_an_unrelated_plan_is_pending_still_gets_its_plan() {
+    let _s = serial();
+    for format in FORMATS {
+        let (s, _, b) = pending_session(&generator(format));
+        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(480), pending: Some(960), ..StageSetup::default() });
+        rig.publish(&s);
+        for _ in 0..8 {
+            assert_eq!(rig.block(), (480, false));
+        }
+        assert_eq!(rig.revision(), 0);
+        // An unrelated edit (B's name) is compiled while 480 is what the stage reports.
+        let mut edited = s.clone();
+        edited.track_mut(b).unwrap().name = "renamed".into();
+        let edit = rig.compile(&edited);
+        // The stage restarts to 960 and a block observes it before the edit's plan is adopted.
+        rig.restart();
+        assert_eq!(rig.block(), (480, false), "{format:?}: compensated for the provisioned old figure");
+        assert_eq!(rig.revision(), 1, "{format:?}: observed on the plan in force");
+        // The edit's plan clears that plan's status and provisions the old figure: the first
+        // observation after it asks again.
+        rig.adopt(edit);
+        assert_eq!(rig.block(), (480, false), "{format:?}: the edit's plan provisions 480");
+        assert_eq!(rig.revision(), 1, "{format:?}: the outstanding refresh is asked for again after the adoption");
+        // The runtime's corrective plan provisions 960, and asks for nothing more.
+        rig.publish(&edited);
+        for k in 0..16 {
+            assert_eq!(rig.block(), (960, false), "{format:?}: block {k} after the corrective plan");
+            assert_eq!(rig.revision(), 0, "{format:?}: block {k}: nothing more asked");
+        }
+    }
+}
+
+#[test]
+fn a_second_restart_while_a_latency_plan_is_pending_still_gets_its_plan() {
+    let _s = serial();
+    for format in FORMATS {
+        let (s, _, _) = pending_session(&generator(format));
+        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(480), pending: Some(960), ..StageSetup::default() });
+        rig.publish(&s);
+        for _ in 0..8 {
+            assert_eq!(rig.block(), (480, false));
+        }
+        rig.restart();
+        assert_eq!(rig.block(), (480, false));
+        assert_eq!(rig.revision(), 1, "{format:?}: the first restart observed");
+        // The plan for 960 is compiled; before its adoption the stage restarts again, to 1,920 (the
+        // command through its state reader, then the service).
+        let latency_plan = rig.compile(&s);
+        assert!(rig.readers.lock().unwrap()[0].load_state(b"LATENCY 1920").is_some());
+        rig.restart();
+        assert_eq!(rig.block(), (480, false));
+        assert_eq!(rig.revision(), 2, "{format:?}: the second restart observed");
+        rig.adopt(latency_plan);
+        assert_eq!(rig.block(), (960, false), "{format:?}: the adopted plan provisions 960");
+        assert_eq!(rig.revision(), 1, "{format:?}: 1,920 is asked for again after the adoption");
+        rig.publish(&s);
+        for k in 0..16 {
+            assert_eq!(rig.block(), (1_920, false), "{format:?}: block {k} after the corrective plan");
+            assert_eq!(rig.revision(), 0, "{format:?}: block {k}: nothing more asked");
+        }
+    }
+}
+
+#[test]
+fn an_adoption_that_provisions_the_observed_figure_asks_for_nothing_more_nor_does_a_bypassed_stage() {
+    let _s = serial();
+    for format in FORMATS {
+        let (s, a, b) = pending_session(&generator(format));
+        let mut rig = Rig::new(format, 48_000, StageSetup { script: "NOP".into(), initial: Some(480), pending: Some(960), ..StageSetup::default() });
+        rig.publish(&s);
+        rig.block();
+        rig.restart();
+        rig.block();
+        assert_eq!(rig.revision(), 1);
+        rig.publish(&s);
+        // Plans adopted after the one that provisions 960: the same session, an unrelated edit.
+        let mut edited = s.clone();
+        edited.track_mut(b).unwrap().name = "renamed".into();
+        for (k, next) in [&s, &edited, &s].into_iter().enumerate() {
+            for j in 0..8 {
+                assert_eq!(rig.block(), (960, false), "{format:?}: plan {k} block {j}");
+                assert_eq!(rig.revision(), 0, "{format:?}: plan {k} block {j}: nothing asked");
+            }
+            rig.publish(next);
+        }
+        // Bypassed, the stage asks for nothing though its instance reports 960: no plan asks again,
+        // through further adoptions.
+        let mut bypassed = edited.clone();
+        bypassed.track_mut(a).unwrap().midi_effects[0].bypass = true;
+        rig.publish(&bypassed);
+        let mut renamed = bypassed.clone();
+        renamed.track_mut(b).unwrap().name = "again".into();
+        for (k, next) in [&renamed, &bypassed].into_iter().enumerate() {
+            for j in 0..8 {
+                assert_eq!(rig.block(), (0, false), "{format:?}: bypassed plan {k} block {j}");
+                assert_eq!(rig.revision(), 0, "{format:?}: bypassed plan {k} block {j}: nothing asked");
+            }
+            rig.publish(next);
+        }
     }
 }

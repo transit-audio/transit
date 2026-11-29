@@ -305,6 +305,8 @@ impl MixEngine {
             }
             // The clips may have changed under a sounding note (#556).
             st.edited = true;
+            // The adopted plan's provisioning is checked against what was observed (ADR 0064 HM6).
+            st.midi_checked = false;
         }
         active.id = plan.id;
         active.status = PlanStatus::default();

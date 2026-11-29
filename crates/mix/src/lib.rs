@@ -618,6 +618,10 @@ struct Strip {
     /// that asks for one (ADR 0057, decision 7; [`midi_fx::latency`]); empty for every chain whose
     /// stages report none. Made by the compiler, never on the audio thread.
     midi_provision: midi_fx::latency::Figures,
+    /// Plan mode: the first observation since the last adoption compared each running hosted
+    /// MIDI effect stage's observed latency with what the adopted plan provisions for it
+    /// (`low_latency::observe_raw`, ADR 0064 HM6). Cleared at every adoption.
+    midi_checked: bool,
     /// The instrument's next block starts somewhere new: send it the controllers in effect there.
     chase: bool,
     /// An edit was adopted since the instrument's last block: its clip notes are checked against
@@ -906,6 +910,7 @@ impl Strip {
             instrument: None,
             midi_fx: Vec::new(),
             midi_provision: Box::new([]),
+            midi_checked: false,
             chase: true,
             edited: false,
             muted: false,
