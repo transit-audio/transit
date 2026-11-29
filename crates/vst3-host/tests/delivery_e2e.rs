@@ -458,10 +458,8 @@ fn the_panic_and_stop_settle_a_queued_release_so_later_playing_is_untouched() {
         let id = recs.iter().find(|r| r.code == 1).map_or(-1, |r| r.b);
         expect(&mut fails, end_of(&recs, id), [Some(556), Some(556)], &format!("{what}: the new press sustains the note to its own release"));
         // Note A, its off queued at 192, the boundary, note B on the same key at 24, B's off at 556.
-        let recs = steps(
-            &mut synth(256),
-            &[&[Step::At(0, on(60))], &[Step::At(192, off(60)), boundary, Step::At(24, on(60))], &[Step::At(44, off(60))]],
-        );
+        let recs =
+            steps(&mut synth(256), &[&[Step::At(0, on(60))], &[Step::At(192, off(60)), boundary, Step::At(24, on(60))], &[Step::At(44, off(60))]]);
         let ons: Vec<i64> = recs.iter().filter(|r| r.code == 1).map(|r| r.b).collect();
         let mut got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
         got.sort_unstable();
