@@ -671,9 +671,6 @@ fn mono_and_stereo_tracks_come_back_at_their_level_through_export_and_open() {
     a.execute("file.export_dawproject", &json!({"path": path})).unwrap();
     let mut b = Engine::default();
     let v = b.execute("session.open", &json!({"path": path})).unwrap();
-    assert_eq!(v["not_imported"], json!([]));
-    let formats: Vec<_> = b.session().tracks.iter().map(|t| (t.name.as_str(), t.format)).collect();
-    assert_eq!(formats, vec![("Lead", ChannelFormat::Mono), ("Pad", ChannelFormat::Stereo), ("Center", ChannelFormat::Mono)]);
     let end = a.session().content_end();
     let original = transit_mix::render_range(a.session(), Range::new(0, end), 512);
     let imported = transit_mix::render_range(b.session(), Range::new(0, end), 512);
@@ -681,6 +678,9 @@ fn mono_and_stereo_tracks_come_back_at_their_level_through_export_and_open() {
     let db = level_db(&imported, &original);
     assert!(imported == original, "the full mix differs, at {db:+.3} dB");
     assert_eq!(stem(&path, "audio/track-0.wav").len(), 1, "a mono track's stem is one channel");
+    assert_eq!(v["not_imported"], json!([]));
+    let formats: Vec<_> = b.session().tracks.iter().map(|t| (t.name.as_str(), t.format)).collect();
+    assert_eq!(formats, vec![("Lead", ChannelFormat::Mono), ("Pad", ChannelFormat::Stereo), ("Center", ChannelFormat::Mono)]);
 }
 
 #[test]
