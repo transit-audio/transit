@@ -763,20 +763,53 @@ fn a_mono_track_with_stereo_processing_after_it_exports_as_a_stereo_pair_and_is_
 #[test]
 fn an_empty_content_window_still_covers_the_clip_under_it() {
     let file = stereo(192_000);
+    let bytes = wav(&file, RATE);
+    // The empty clip names a file no other clip plays: it is never read.
     let lanes = format!(
         r#"<Lanes track="t1" timeUnit="seconds"><Clips>{}{}</Clips></Lanes>"#,
         clip(r#"time="0" duration="4" playStart="0" contentTimeUnit="seconds""#, "audio/a.wav"),
-        clip(r#"time="1" duration="2" playStart="0.5" playStop="0.5" contentTimeUnit="seconds""#, "audio/a.wav")
+        clip(r#"time="1" duration="2" playStart="0.5" playStop="0.5" contentTimeUnit="seconds""#, "audio/other.wav")
     );
-    let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+    let (bytes_before, decodes_before) = (entry_bytes(), decodes());
+    let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &bytes), ("audio/other.wav", &bytes)]);
     // The earlier clip sounds from 0 to 1 s and from 3 to 4 s; the later one plays nothing.
-    let got = transit_mix::render_clips(&s, track_id(&s, "Vox"), Range::new(0, 192_000));
+    assert_silence_from_1_to_3(&s, &file);
+    assert_eq!((entry_bytes() - bytes_before, decodes() - decodes_before), (bytes.len() as u64, 1), "only the audible clip's file was read");
+    assert_eq!(s.sources.len(), 1);
+    assert_eq!(report, vec![line("1 overlapping clips (the later one covers the earlier)")]);
+}
+
+/// The track Vox plays `file` from 0 to 1 s and from 3 to 4 s, silence between.
+fn assert_silence_from_1_to_3(s: &Session, file: &[Vec<f32>]) {
+    let got = transit_mix::render_clips(s, track_id(s, "Vox"), Range::new(0, 192_000));
     let want: Vec<Vec<f32>> =
         file.iter().map(|ch| ch.iter().enumerate().map(|(i, x)| if (48_000..144_000).contains(&i) { 0.0 } else { *x }).collect()).collect();
     assert!(got[0][48_000..144_000].iter().all(|x| *x == 0.0), "silence from 1 to 3 s");
     assert!(got == want);
-    assert_eq!(clips_of(&s, "Vox"), vec![(0, 48_000, 0), (144_000, 48_000, 144_000)]);
-    assert_eq!(report, vec![line("1 overlapping clips (the later one covers the earlier)")]);
+    assert_eq!(clips_of(s, "Vox"), vec![(0, 48_000, 0), (144_000, 48_000, 144_000)]);
+}
+
+#[test]
+fn a_clip_that_cannot_be_imported_still_covers_as_silence() {
+    let file = stereo(192_000);
+    let under = clip(r#"time="0" duration="4" playStart="0" contentTimeUnit="seconds""#, "audio/a.wav");
+    let stretched = r#"<Clip time="1" duration="2" contentTimeUnit="seconds" playStart="0"><Warps timeUnit="seconds" contentTimeUnit="seconds"><Audio channels="2" sampleRate="48000" timeUnit="seconds"><File path="audio/a.wav"/></Audio><Warp time="0" contentTime="0"/><Warp time="1" contentTime="2"/></Warps></Clip>"#;
+    let cases = [
+        (clip(r#"time="1" duration="2" contentTimeUnit="seconds""#, "audio/missing.wav"), "1 audio files missing from the project file"),
+        (stretched.to_string(), "1 warped audio clips"),
+    ];
+    for (over, counted) in cases {
+        let lanes = format!(r#"<Lanes track="t1" timeUnit="seconds"><Clips>{under}{over}</Clips></Lanes>"#);
+        let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+        assert_silence_from_1_to_3(&s, &file);
+        // The report lists each kind in name order, the changes after what was left out.
+        let mut want = vec![line(counted), line("1 overlapping clips (the later one covers the earlier)")];
+        want.sort();
+        want.push(
+            "Changed on import from the DAWproject: 1 audio clips that could not be imported leave silence where they covered other clips".into(),
+        );
+        assert_eq!(report, want);
+    }
 }
 
 #[test]

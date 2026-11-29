@@ -156,41 +156,40 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         };
         let (track_name, width) = (track.name.clone(), track.channels());
         let Some(c) = clip(cx, s, &tempo, r)? else { continue };
-        // A clip whose content plays nothing still covers what it overlaps; its file is not read.
-        if c.from >= c.stop {
-            placed.entry(r.track).or_default().push(Placed {
-                start: c.start,
-                len: c.len,
-                from: c.from,
-                stop: c.stop,
-                offset: c.offset,
-                source: None,
-                name: c.name,
-                muted: c.muted,
-            });
-            continue;
-        }
-        let Some(source) = files.source(cx, s, z, c.file, &track_name) else { continue };
-        // The channels play as an ordinary import onto such a track plays them: mono and stereo
-        // either way (a mono file on both sides of a stereo track; a stereo file on a mono track
-        // as the average of its sides, said in the report). Wider layouts are never folded.
-        let file = s.source(source).map_or(0, |x| usize::from(x.channels));
-        if file != width {
-            if file > 2 || width > 2 {
-                cx.skip("audio clips whose channels do not match their track (more than two on either side)", 1);
-                continue;
-            }
-            if file == 2 {
-                cx.change("stereo audio clips on mono tracks, which play the average of both sides (a one-sided or uncorrelated signal is quieter)");
-            }
-        }
+        // A clip with a valid window always covers what it overlaps. One whose content plays
+        // nothing has no file read; one whose content cannot be imported (a refused loop or warp,
+        // a file that is outside, missing, damaged, undecodable or over a limit, channels that do
+        // not fit) is counted and covers as silence, never uncovering the clip under it.
+        let source = if c.refused || c.from >= c.stop {
+            None
+        } else {
+            files.source(cx, s, z, c.file, &track_name).filter(|&source| {
+                // The channels play as an ordinary import onto such a track plays them: mono and
+                // stereo either way (a mono file on both sides of a stereo track; a stereo file on
+                // a mono track as the average of its sides, said in the report). Wider layouts
+                // are never folded.
+                let file = s.source(source).map_or(0, |x| usize::from(x.channels));
+                if file != width && (file > 2 || width > 2) {
+                    cx.skip("audio clips whose channels do not match their track (more than two on either side)", 1);
+                    return false;
+                }
+                if file == 2 && width == 1 {
+                    cx.change(
+                        "stereo audio clips on mono tracks, which play the average of both sides (a one-sided or uncorrelated signal is quieter)",
+                    );
+                }
+                true
+            })
+        };
+        let failed = source.is_none() && (c.refused || c.from < c.stop);
         placed.entry(r.track).or_default().push(Placed {
             start: c.start,
             len: c.len,
             from: c.from,
             stop: c.stop,
             offset: c.offset,
-            source: Some(source),
+            source,
+            failed,
             name: c.name,
             muted: c.muted,
         });
@@ -201,6 +200,9 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         for c in &cs {
             if c.start < end {
                 cx.skip("overlapping clips (the later one covers the earlier)", 1);
+                if c.failed {
+                    cx.change("audio clips that could not be imported leave silence where they covered other clips");
+                }
             }
             end = end.max(c.start.saturating_add(c.len));
         }
@@ -248,12 +250,17 @@ struct Placed {
     offset: Samples,
     /// None for a clip whose content plays nothing: it only covers.
     source: Option<SourceId>,
+    /// Its content could not be imported (counted already): where it covers another clip, the
+    /// report says silence was left there.
+    failed: bool,
     name: String,
     muted: bool,
 }
 
 /// An audio clip read from the arrangement: where it plays, from where in which archive entry.
 struct AudioIn<'a> {
+    /// Its content cannot be played (a loop or a warp): it only covers.
+    refused: bool,
     start: Samples,
     len: Samples,
     from: Samples,
@@ -383,25 +390,25 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     };
     // An empty content window (`playStop` at or before `playStart`) plays nothing but still covers.
     let stop = stop.map_or(end, |p| p.min(end)).max(start);
+    // A loop or a warp transit does not play leaves the clip out, counted; its window still covers.
+    let mut refused = false;
     if let (Some(ls), Some(le)) = (beats(k, "loopStart"), beats(k, "loopEnd"))
         && le > ls
         && to_samples(stop) > to_samples(w.at(le))
     {
         cx.skip("looped audio clips", 1);
-        return Ok(None);
+        refused = true;
     }
-    let shift = match warps {
+    let shift = match warps.filter(|_| !refused) {
         None => 0.0,
-        Some(wp) => match warp_shift(&w, wp, stop) {
-            Some(shift) => shift,
-            None => {
-                cx.skip("warped audio clips", 1);
-                return Ok(None);
-            }
-        },
+        Some(wp) => warp_shift(&w, wp, stop).unwrap_or_else(|| {
+            cx.skip("warped audio clips", 1);
+            refused = true;
+            0.0
+        }),
     };
     // A negative fade-in is how the format writes a crossfade: counted with the fades.
-    if num(k, "fadeInTime").is_some_and(|f| f != 0.0) || num(k, "fadeOutTime").is_some_and(|f| f != 0.0) {
+    if !refused && (num(k, "fadeInTime").is_some_and(|f| f != 0.0) || num(k, "fadeOutTime").is_some_and(|f| f != 0.0)) {
         cx.skip("fades and crossfades on audio clips (the clips play without them)", 1);
     }
     let (mut start_s, end_s, stop_s) = (to_samples(start), to_samples(end), to_samples(stop));
@@ -423,7 +430,7 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     if end_s > s.sample_rate.samples(86_400.0) {
         return Err(crate::cmd::bad(CMD, format!("DAWproject: clip {name:?} ends after 24 hours")));
     }
-    Ok(Some(AudioIn { start: start_s, len, from, stop: stop_s, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
+    Ok(Some(AudioIn { refused, start: start_s, len, from, stop: stop_s, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
 }
 
 /// The file offset (samples) a `Warps` adds when it provably only moves the file. The format maps
