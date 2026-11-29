@@ -596,6 +596,17 @@ pub trait Plugin: Send {
     fn restore_print(&mut self, _r: &mut transit_state_record::Reader<'_>) -> bool {
         false
     }
+    /// Test seam (feature `testing`): a built-in instrument starts (or stops) logging what it is
+    /// handed (every event with the frame it took effect at, its offset and what it is to the
+    /// ownership ledger) and its semantic state after each call (held keys, keys the pedal keeps,
+    /// the pedal), frames counted from here. The default logs nothing. Allocates while on.
+    #[cfg(feature = "testing")]
+    fn observe_delivery(&mut self, _on: bool) {}
+    /// Test seam (feature `testing`): the log [`Plugin::observe_delivery`] keeps, emptied.
+    #[cfg(feature = "testing")]
+    fn delivery_log(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// The transport for the next block, given before `process`.
     fn set_transport(&mut self, _transport: &Transport) {}
     /// Instruments: note events at sample offsets within the next block.

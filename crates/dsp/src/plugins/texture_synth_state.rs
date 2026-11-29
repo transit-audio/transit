@@ -167,6 +167,8 @@ impl TextureSynth {
         }
         let Some(mut new) = Self::decode(data) else { return false };
         new.capture = self.capture.take();
+        #[cfg(feature = "testing")]
+        new.events.adopt_observer(&mut self.events);
         *self = new;
         true
     }

@@ -475,7 +475,7 @@ impl MacroOscillator {
         let due = self.events.due(n);
         for i in 0..due {
             if let Some(it) = self.events.get(i) {
-                self.events.deliver(it.tag);
+                self.events.deliver(&it);
                 if let Some(kind) = it.kind {
                     self.apply(kind);
                 }
@@ -635,6 +635,11 @@ impl Plugin for MacroOscillator {
         self.next_pos = self.host_pos.saturating_add(frames as i64);
         // Events not reached wait for the next block boundary, in the next host block.
         self.events.advance(frames);
+        #[cfg(feature = "testing")]
+        if self.events.observing() {
+            let line = self.semantic_line();
+            self.events.observe_state(&line);
+        }
     }
 
     fn tail_samples(&self) -> usize {
@@ -682,6 +687,16 @@ impl Plugin for MacroOscillator {
 
     fn newest_voice(&self) -> Option<VoiceShape> {
         self.newest()
+    }
+
+    #[cfg(feature = "testing")]
+    fn observe_delivery(&mut self, on: bool) {
+        self.events.observe(on);
+    }
+
+    #[cfg(feature = "testing")]
+    fn delivery_log(&mut self) -> Vec<String> {
+        self.events.take_log()
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
@@ -769,3 +784,15 @@ mod newest_tests;
 #[cfg(test)]
 #[path = "macro_osc_r1b_tests.rs"]
 mod r1b_tests;
+
+/// Test seam (feature `testing`): the semantic state the delivery log records after each call.
+#[cfg(feature = "testing")]
+impl MacroOscillator {
+    /// Keys held down, keys the pedal keeps (bit `k` for key `k`), and the sustain pedal.
+    fn semantic_line(&self) -> String {
+        let bits = |f: &dyn Fn(u8) -> bool| (0u8..128).fold(0u128, |m, k| m | u128::from(f(k)) << k);
+        let held = bits(&|k| self.slots.iter().any(|s| s.notes.holds(k)));
+        let kept = bits(&|k| self.slots.iter().any(|s| s.notes.contains(k) && !s.notes.holds(k)));
+        format!("held={held:032x} kept={kept:032x} pedal={}", self.sustain)
+    }
+}

@@ -232,6 +232,18 @@ impl Plugin for Sampler {
         self.core.as_deref().map_or(0, CorePath::tail_samples)
     }
 
+    #[cfg(feature = "testing")]
+    fn observe_delivery(&mut self, on: bool) {
+        if let Some(c) = self.core.as_deref_mut() {
+            c.observe_delivery(on);
+        }
+    }
+
+    #[cfg(feature = "testing")]
+    fn delivery_log(&mut self) -> Vec<String> {
+        self.core.as_deref_mut().map(CorePath::delivery_log).unwrap_or_default()
+    }
+
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
         if let Some(c) = self.core.as_deref_mut() {
             c.admit(offset, &builtin::note_event(true, note, velocity));

@@ -166,9 +166,18 @@ pub struct Queue<K> {
     /// Which channels the ledger keeps apart.
     channels: Channels,
     pub refusals: Refusals,
+    /// Test seam (feature `testing`): the delivery log while a test observes it (`None`
+    /// otherwise, so nothing is logged or allocated), the frames of the calls before the current
+    /// one, and the current frame of delivery within it.
+    #[cfg(feature = "testing")]
+    obs: Option<Vec<String>>,
+    #[cfg(feature = "testing")]
+    clock: u64,
+    #[cfg(feature = "testing")]
+    now: u64,
 }
 
-impl<K: Copy> Queue<K> {
+impl<K: Copy + core::fmt::Debug> Queue<K> {
     /// An empty queue, its storage allocated here (control thread).
     #[must_use]
     pub fn new(channels: Channels) -> Self {
@@ -179,6 +188,12 @@ impl<K: Copy> Queue<K> {
             slots: [false; SAFETY_SLOTS],
             channels,
             refusals: Refusals::default(),
+            #[cfg(feature = "testing")]
+            obs: None,
+            #[cfg(feature = "testing")]
+            clock: 0,
+            #[cfg(feature = "testing")]
+            now: 0,
         }
     }
 
@@ -381,17 +396,23 @@ impl<K: Copy> Queue<K> {
         }
     }
 
-    /// Items due at frame `n` (offset at or before it), counted from the front.
+    /// Items due at frame `n` of the current call (offset at or before it), counted from the front.
     #[must_use]
-    pub fn due(&self, n: usize) -> usize {
+    pub fn due(&mut self, n: usize) -> usize {
+        #[cfg(feature = "testing")]
+        {
+            self.now = n as u64;
+        }
         self.items.iter().take_while(|it| it.offset <= n).count()
     }
 
-    /// The instrument applies an item with `tag` (call it before acting on the item's kind): a
-    /// start is handed, a release frees its entry (in-process delivery cannot fail), a slot or an
-    /// ordinary event gives its room back.
-    pub fn deliver(&mut self, tag: Tag) {
-        match tag {
+    /// The instrument applies `it` (call it before acting on the item's kind): a start is handed,
+    /// a release frees its entry (in-process delivery cannot fail), a slot or an ordinary event
+    /// gives its room back.
+    pub fn deliver(&mut self, it: &Item<K>) {
+        #[cfg(feature = "testing")]
+        self.log_delivery(it);
+        match it.tag {
             Tag::Start(i) => self.ledger.start_handed(i),
             Tag::Release(i) | Tag::Implied(i) => self.ledger.free_entry(i),
             Tag::Slot(s) => {
@@ -417,6 +438,30 @@ impl<K: Copy> Queue<K> {
         for it in &mut self.items {
             it.offset = it.offset.saturating_sub(frames);
         }
+        #[cfg(feature = "testing")]
+        {
+            self.clock += frames as u64;
+        }
+    }
+
+    /// The Sampler's core was handed every queued event in one call of `frames` (an event offset
+    /// past the call acts after its last frame): their bookkeeping, then nothing is queued.
+    pub fn hand_all(&mut self, frames: usize) {
+        for i in 0..self.items.len() {
+            if let Some(it) = self.items.get(i).copied() {
+                #[cfg(feature = "testing")]
+                {
+                    self.now = it.offset.min(frames) as u64;
+                }
+                self.deliver(&it);
+            }
+        }
+        self.items.clear();
+        #[cfg(feature = "testing")]
+        {
+            self.clock += frames as u64;
+        }
+        let _ = frames;
     }
 
     /// Notes of `key` on `channel` (any channel for an omni instrument) whose start the instrument
@@ -498,6 +543,62 @@ impl<K: Copy> Queue<K> {
     }
 }
 
+// ---- The delivery log (feature `testing`): what the instrument was handed, exactly ----
+
+#[cfg(feature = "testing")]
+impl<K: Copy + core::fmt::Debug> Queue<K> {
+    /// Test seam: starts (or, `false`, stops) logging every item the instrument is handed and the
+    /// instrument's state lines, frames counted from here. Allocates; never while not observing.
+    pub fn observe(&mut self, on: bool) {
+        self.obs = on.then(Vec::new);
+        self.clock = 0;
+        self.now = 0;
+    }
+
+    /// Test seam: whether a test observes this queue.
+    #[must_use]
+    pub fn observing(&self) -> bool {
+        self.obs.is_some()
+    }
+
+    /// Test seam: the log so far (it keeps observing, emptied).
+    pub fn take_log(&mut self) -> Vec<String> {
+        self.obs.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Test seam: the instrument's semantic state after a call (`line`), at the frame the call
+    /// ended.
+    pub fn observe_state(&mut self, line: &str) {
+        let clock = self.clock;
+        if let Some(log) = self.obs.as_mut() {
+            log.push(format!("f={clock} state {line}"));
+        }
+    }
+
+    /// Test seam: carries `from`'s observation over (an instrument replaced whole by a restore).
+    pub fn adopt_observer(&mut self, from: &mut Queue<K>) {
+        self.obs = from.obs.take();
+        self.clock = from.clock;
+    }
+
+    /// One delivered item: the frame it took effect at, its offset in the call, what it is to the
+    /// ledger (entries named by sequence) and what the instrument applies.
+    fn log_delivery(&mut self, it: &Item<K>) {
+        let Some(log) = self.obs.as_mut() else { return };
+        let seq = |i: u16| self.ledger.get(i).map_or(u64::MAX, |e| e.seq);
+        let tag = match it.tag {
+            Tag::Start(i) => format!("start#{}", seq(i)),
+            Tag::Release(i) => format!("release#{}", seq(i)),
+            Tag::Implied(i) => format!("implied#{}", seq(i)),
+            Tag::Slot(s) => format!("slot{s}"),
+            Tag::Ordinary => "ordinary".to_string(),
+            Tag::Value => "value".to_string(),
+            Tag::Panic => "panic".to_string(),
+        };
+        log.push(format!("f={} o={} {tag} {:?}", self.clock + self.now, it.offset, it.kind));
+    }
+}
+
 // ---- The state record (feature `testing`; ADR 0029, amendment for #742) ----
 //
 // A build-local test record (the transplant harness and fingerprints of one build), not session
@@ -505,12 +606,13 @@ impl<K: Copy> Queue<K> {
 // another layout is refused by the typed reader, never migrated.
 
 #[cfg(feature = "testing")]
-impl<K: Copy> Queue<K> {
+impl<K: Copy + core::fmt::Debug> Queue<K> {
     /// Test seam (feature `testing`, #742): the complete state: the ledger (index-free), every
     /// queued item (offset, tag with its entry named by sequence, and its kind through `kind`), the
     /// ordinary count, the slots and the refusals.
     pub fn record_state(&self, w: &mut transit_state_record::Writer<'_>, kind: impl Fn(&K, &mut transit_state_record::Writer<'_>)) {
-        let Queue { ledger, items, ordinary, slots, channels, refusals } = self;
+        // The delivery log is a test observation, not state.
+        let Queue { ledger, items, ordinary, slots, channels, refusals, obs: _, clock: _, now: _ } = self;
         ledger.record_state(w);
         w.usize(items.len());
         for it in items {
@@ -532,7 +634,8 @@ impl<K: Copy> Queue<K> {
         r: &mut transit_state_record::Reader<'_>,
         kind: impl Fn(&mut transit_state_record::Reader<'_>) -> Option<K>,
     ) -> Option<()> {
-        let Queue { ledger, items, ordinary, slots, channels, refusals } = self;
+        // The delivery log is a test observation, not state.
+        let Queue { ledger, items, ordinary, slots, channels, refusals, obs: _, clock: _, now: _ } = self;
         ledger.restore_state(r)?;
         let n = r.usize().filter(|&n| n <= items.capacity())?;
         items.clear();

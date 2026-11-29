@@ -23,7 +23,7 @@ pub(crate) struct View<'a> {
 }
 
 /// The view of `q`.
-pub(crate) fn view<K: Copy>(q: &Queue<K>) -> View<'_> {
+pub(crate) fn view<K: Copy + core::fmt::Debug>(q: &Queue<K>) -> View<'_> {
     View {
         ledger: q.ledger(),
         refusals: q.refusals,

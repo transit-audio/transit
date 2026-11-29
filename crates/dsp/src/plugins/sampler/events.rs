@@ -97,14 +97,15 @@ impl CoreQueue {
 
     /// The core was handed every queued event in one call: their ledger bookkeeping, then nothing
     /// is queued.
-    pub(super) fn handed(&mut self) {
-        for i in 0..self.queue.len() {
-            if let Some(it) = self.queue.get(i) {
-                self.queue.deliver(it.tag);
-            }
-        }
-        self.queue.drain(self.queue.len());
+    pub(super) fn handed(&mut self, frames: usize) {
+        self.queue.hand_all(frames);
         self.span.clear();
+    }
+
+    /// Test seam (feature `testing`): the queue, to observe what the core is handed.
+    #[cfg(feature = "testing")]
+    pub(super) fn queue_mut(&mut self) -> &mut Queue<EventKind> {
+        &mut self.queue
     }
 
     /// A proven reset (the core's power-on reset): nothing queued, nothing owned.

@@ -182,7 +182,15 @@ impl CorePath {
                 frames
             }
         };
-        queue.handed();
+        queue.handed(frames);
+        #[cfg(feature = "testing")]
+        if queue.queue_mut().observing() {
+            let bits = |f: &dyn Fn(u8) -> bool| (0u8..128).fold(0u128, |m, k| m | u128::from(f(k)) << k);
+            let held = bits(&|k| core.note_voices().any(|v| v.1 == k && v.3));
+            let kept = bits(&|k| core.note_voices().any(|v| v.1 == k && !v.3 && v.4));
+            let line = format!("held={held:032x} kept={kept:032x} pedal={}", core.pedal_bend_wheel().0);
+            queue.queue_mut().observe_state(&line);
+        }
         if let [l, r, rest @ ..] = io {
             for c in rest.iter_mut().take(ch.saturating_sub(2)) {
                 for ((x, a), b) in c.iter_mut().zip(l.iter()).zip(r.iter()).take(frames) {
@@ -343,6 +351,18 @@ impl CorePath {
     #[cfg(test)]
     pub(super) fn queued(&self) -> usize {
         self.queue.len()
+    }
+
+    /// Test seam (feature `testing`): starts or stops the delivery log.
+    #[cfg(feature = "testing")]
+    pub(super) fn observe_delivery(&mut self, on: bool) {
+        self.queue.queue_mut().observe(on);
+    }
+
+    /// Test seam (feature `testing`): the delivery log, emptied.
+    #[cfg(feature = "testing")]
+    pub(super) fn delivery_log(&mut self) -> Vec<String> {
+        self.queue.queue_mut().take_log()
     }
 
     /// The event queue, for the crate's tests.
