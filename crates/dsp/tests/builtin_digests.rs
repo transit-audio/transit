@@ -1,8 +1,13 @@
 //! ADR 0059 R1-b's evidence that the built-in instruments play as before: digests of what each of
 //! the five built-ins (Macro Oscillator, Modal Voice, Resonator, Texture Synth, Sampler) renders and
 //! accepts for 25 playing scenarios, through the real instruments and the `Plugin` API at 48 kHz.
-//! Per row: an audio digest (every output sample's bits), a verdict digest (every `event` answer)
-//! and the refusal count.
+//! Per row: an audio digest (every output sample's bits), a verdict digest (every `event` answer),
+//! the refusal count, and a delivery digest: the digest of the instrument's delivery log, the
+//! testing seam `Plugin::observe_delivery`. That log lists every event the instrument was handed
+//! (the frame it took effect at, its offset in the call, what it is to the ownership ledger with
+//! entries named by sequence, and the instrument's own reading of it, identities included where
+//! the instrument sees them) and, after each call, the keys held, the keys the pedal keeps and the
+//! pedal. It is integers and exact values only, so it is pinned on every platform.
 //!
 //! - `BASE` was captured at the pre-R1-b commit 23578ae8 and `HEAD` at the R1-b head, both on
 //!   Windows 11 x86-64 with rustc 1.99.1 (58cf8f9c3 2026-10-13), with this file's `scenarios` and
@@ -10,15 +15,21 @@
 //!   transit-dsp, and the head tree, each run with
 //!   `BUILTIN_DIGESTS_OUT=<file> cargo test --locked -p transit-dsp --test builtin_digests`
 //!   (the out file lists every row).
-//! - Checked by default, on every platform: a render is deterministic within the process; today's
-//!   verdict digest and refusal count equal `HEAD`'s (admission is exact integer logic); and the
-//!   pinned difference between `BASE` and `HEAD` is exactly `CHANGED`. That last check is
-//!   historical evidence of what R1-b changed in these captures: it compares two constants and
-//!   cannot detect a future regression. The event-delivery and state assertions (identities,
-//!   offsets, order, held keys, pedal state) are the shared R1-b scenarios in
-//!   `src/plugins/instrument_queue/builtin_tests.rs`.
+//! - `DELIVERY` was captured at the R1-b head only, the same way: the base has no delivery seam,
+//!   so the comparison with the base rests on the opt-in audio digests; `DELIVERY` guards future
+//!   regressions. `BUILTIN_DELIVERY_LOGS=<directory>` writes every row's log.
+//! - Checked by default, on every platform: a render and its delivery log are deterministic within
+//!   the process; today's verdict digest and refusal count equal `HEAD`'s (admission is exact
+//!   integer logic); today's delivery digest equals `DELIVERY`'s for every row; the two
+//!   counterexamples deliver at their frames and the state load is answered as each instrument
+//!   should (the named checks below); and the pinned difference between `BASE` and `HEAD` is
+//!   exactly `CHANGED`. That last check is historical evidence of what R1-b changed in these
+//!   captures: it compares two constants and cannot detect a future regression.
+//! - What a panic guarantees here: it cancels queued starts and their dependent pedal values and
+//!   settles the releases of what it releases. Other queued events, a queued safety controller
+//!   included, keep their frame and can still act after it, as at the base.
 //! - Opt-in, on any platform: `BUILTIN_DIGESTS_AUDIO=1 cargo test --locked -p transit-dsp --test
-//!   builtin_digests` also compares today's audio digests with `HEAD`. Not by default: these
+//!   builtin_digests` (the value exactly `1`) also compares today's audio digests with `HEAD`. Not by default: these
 //!   renders go through the standard library's `sin`, `tan` and `exp2` (instrument-core's math
 //!   under `std`, the resampling kernel's `f64::sin`), whose results are not pinned across
 //!   platforms or library versions, so a default comparison could fail with no defect.
@@ -370,12 +381,10 @@ fn instrument(id: &str, block: usize) -> Box<dyn Plugin> {
     }
 }
 
-/// The Texture Synth's frozen state after a held note (the only built-in with a state to load).
-fn frozen_state(id: &str) -> Option<Vec<u8>> {
-    if id != "texture_synth" {
-        return None;
-    }
-    let mut t = create(id).unwrap();
+/// The Texture Synth's frozen state after a held note (the only built-in with a state to load),
+/// offered to all five in `state_load_while_sounding`. Required: a missing snapshot fails.
+fn frozen_state() -> Vec<u8> {
+    let mut t = create("texture_synth").unwrap();
     t.prepare(RATE, 128, 2);
     let mut io = vec![vec![0.0f32; 128]; 2];
     t.event(0, &on(0, 57, 100, -1));
@@ -386,12 +395,16 @@ fn frozen_state(id: &str) -> Option<Vec<u8>> {
     for _ in 0..20 {
         t.process(&mut io, 128);
     }
-    t.save_state()
+    t.save_state().expect("the Texture Synth's frozen snapshot is available")
 }
 
-fn run(id: &str, sc: &Scenario) -> (u64, u64, u32) {
+/// One scenario through one instrument: its audio digest, its verdict digest, its refusals, and
+/// its delivery log (what the instrument was handed, with frames, and its state after each call,
+/// through the testing seam `Plugin::observe_delivery`).
+fn run(id: &str, sc: &Scenario) -> (u64, u64, u32, Vec<String>) {
     let mut p = instrument(id, sc.block);
-    let state = frozen_state(id);
+    p.observe_delivery(true);
+    let state = frozen_state();
     let mut io = vec![vec![0.0f32; sc.block]; 2];
     let mut audio = Fnv::new();
     let mut accepted = Fnv::new();
@@ -409,9 +422,8 @@ fn run(id: &str, sc: &Scenario) -> (u64, u64, u32) {
                 Act::Panic => p.all_notes_off(),
                 Act::Reset => p.reset(),
                 Act::StateLoad => {
-                    if let Some(s) = &state {
-                        assert!(p.load_state(s), "the frozen state loads");
-                    }
+                    // Only the Texture Synth keeps a state; the others refuse it.
+                    assert_eq!(p.load_state(&state), id == "texture_synth", "{id}: the state load's answer");
                 }
                 Act::Params => {
                     for info in p.info().params.iter().take(12) {
@@ -434,7 +446,21 @@ fn run(id: &str, sc: &Scenario) -> (u64, u64, u32) {
             }
         }
     }
-    (audio.0, accepted.0, refused)
+    (audio.0, accepted.0, refused, p.delivery_log())
+}
+
+/// The digest of a delivery log (its lines and their order).
+fn log_digest(log: &[String]) -> u64 {
+    let mut h = Fnv::new();
+    for line in log {
+        for chunk in line.as_bytes().chunks(4) {
+            let mut w = [0u8; 4];
+            w[..chunk.len()].copy_from_slice(chunk);
+            h.u32(u32::from_le_bytes(w));
+        }
+        h.u32(0x0A0A_0A0A);
+    }
+    h.0
 }
 
 /// (instrument, scenario, audio digest, verdict digest, refusals) at 23578ae8, before R1-b.
@@ -727,26 +753,184 @@ const CHANGED: &[(&str, &str)] = &[
     ("sampler", "capacity_800"),
 ];
 
+/// (instrument, scenario, delivery-log digest) at the R1-b head, on every platform.
+const DELIVERY: &[(&str, &str, u64)] = &[
+    ("macro_oscillator", "single", 0x625b3a34f84d511b),
+    ("macro_oscillator", "single_odd_block", 0x5d1bbe67ed77c6de),
+    ("macro_oscillator", "chord", 0xc95352a49bf19e12),
+    ("macro_oscillator", "overlap_anonymous", 0x7c22bbd979a28404),
+    ("macro_oscillator", "overlap_identified_newer_off_first", 0x844aa8cb62b7479c),
+    ("macro_oscillator", "overlap_identified_older_off_first", 0x7c22bbd979a28404),
+    ("macro_oscillator", "mix_restrike", 0x1ead50c4aa500ce4),
+    ("macro_oscillator", "sustain", 0xe83e39c272d85481),
+    ("macro_oscillator", "stealing", 0x9c54ecc61be06522),
+    ("macro_oscillator", "stop_across_tails", 0x937a208a42353e7d),
+    ("macro_oscillator", "stop_with_held_notes", 0xb7fda95f2f92c883),
+    ("macro_oscillator", "panic", 0xb95467b98c7b2614),
+    ("macro_oscillator", "params_to_midpoints_while_sounding", 0x34579357fb74c082),
+    ("macro_oscillator", "safety_controllers", 0xf59ef01f5d9f8691),
+    ("macro_oscillator", "channels", 0x2555384979a24802),
+    ("macro_oscillator", "legacy_api", 0x9da6b98ce587e29c),
+    ("macro_oscillator", "velocity_zero_off", 0x71e985d607350032),
+    ("macro_oscillator", "burst_300", 0x05aa3770cfcd1600),
+    ("macro_oscillator", "steal_restrike_single_off", 0x43e1cc84b8481204),
+    ("macro_oscillator", "burst_80_distinct_keys", 0x9e0ce53abe497b47),
+    ("macro_oscillator", "release_before_start_offsets", 0xb95bd375f0fad06f),
+    ("macro_oscillator", "capacity_800", 0x090be28b954891d9),
+    ("macro_oscillator", "state_load_while_sounding", 0x6813d85df06d0329),
+    ("macro_oscillator", "panic_bend_in_release_tail", 0x4280bf06cddd9b5c),
+    ("macro_oscillator", "safety_with_queued_release", 0xb66dc2a2422f0646),
+    ("modal_voice", "single", 0x7cfb9fcf10e5bd7a),
+    ("modal_voice", "single_odd_block", 0xc64f215e247f05cf),
+    ("modal_voice", "chord", 0x7d746e3513821f1d),
+    ("modal_voice", "overlap_anonymous", 0xd657cd218c144a9a),
+    ("modal_voice", "overlap_identified_newer_off_first", 0x78c090f8da8cfa1a),
+    ("modal_voice", "overlap_identified_older_off_first", 0xd657cd218c144a9a),
+    ("modal_voice", "mix_restrike", 0xe912d776ab2fb989),
+    ("modal_voice", "sustain", 0xac5e9cfc35fd8d15),
+    ("modal_voice", "stealing", 0x5a096c929e8b3f46),
+    ("modal_voice", "stop_across_tails", 0x200fd891c16928da),
+    ("modal_voice", "stop_with_held_notes", 0xca8e5bb790c0b1b1),
+    ("modal_voice", "panic", 0x28a4ec38b8bc234a),
+    ("modal_voice", "params_to_midpoints_while_sounding", 0x0c54881854db1496),
+    ("modal_voice", "safety_controllers", 0xded4a3c1f52c65a0),
+    ("modal_voice", "channels", 0xa6b4216babe8528c),
+    ("modal_voice", "legacy_api", 0x360b5f3e9887ff0c),
+    ("modal_voice", "velocity_zero_off", 0xad43e0c93ae17dba),
+    ("modal_voice", "burst_300", 0xe23c58d1efa6b585),
+    ("modal_voice", "steal_restrike_single_off", 0x5b0685631fbe6c8d),
+    ("modal_voice", "burst_80_distinct_keys", 0x688b8a1cd8b21e0b),
+    ("modal_voice", "release_before_start_offsets", 0x95d0e5bd5c6fc4af),
+    ("modal_voice", "capacity_800", 0xa0df694845067390),
+    ("modal_voice", "state_load_while_sounding", 0xa8e533647b416c83),
+    ("modal_voice", "panic_bend_in_release_tail", 0xd9b30dacaad287e8),
+    ("modal_voice", "safety_with_queued_release", 0xf562a93d774d5a74),
+    ("resonator", "single", 0xa7ace22847ec1e92),
+    ("resonator", "single_odd_block", 0xc3c8ce2f1b13cccb),
+    ("resonator", "chord", 0xe466520e1d36791f),
+    ("resonator", "overlap_anonymous", 0xcde34b042dc8f314),
+    ("resonator", "overlap_identified_newer_off_first", 0x2aa34ddc2b85acc4),
+    ("resonator", "overlap_identified_older_off_first", 0xcde34b042dc8f314),
+    ("resonator", "mix_restrike", 0xe2f671323af59517),
+    ("resonator", "sustain", 0x663f39d3b3de206e),
+    ("resonator", "stealing", 0x98c85f7628c089f8),
+    ("resonator", "stop_across_tails", 0x81df7ae862f93bb2),
+    ("resonator", "stop_with_held_notes", 0x95ad6e3aba8f4b74),
+    ("resonator", "panic", 0xe541cab1df59dd2b),
+    ("resonator", "params_to_midpoints_while_sounding", 0x34579357fb74c082),
+    ("resonator", "safety_controllers", 0x96a6adb69da4d639),
+    ("resonator", "channels", 0xc320677ecf153a55),
+    ("resonator", "legacy_api", 0xb538f542a641094f),
+    ("resonator", "velocity_zero_off", 0x2666be624b9244c1),
+    ("resonator", "burst_300", 0x96fd9d4b75ea5518),
+    ("resonator", "steal_restrike_single_off", 0x17586f64c4a8cf6a),
+    ("resonator", "burst_80_distinct_keys", 0x48feacb1d4a8d8df),
+    ("resonator", "release_before_start_offsets", 0x0b8c038bc5b5a9ef),
+    ("resonator", "capacity_800", 0x724a9b421fbb5fad),
+    ("resonator", "state_load_while_sounding", 0x6813d85df06d0329),
+    ("resonator", "panic_bend_in_release_tail", 0x4280bf06cddd9b5c),
+    ("resonator", "safety_with_queued_release", 0xc31be1e0cae9b275),
+    ("texture_synth", "single", 0x625b3a34f84d511b),
+    ("texture_synth", "single_odd_block", 0x5d1bbe67ed77c6de),
+    ("texture_synth", "chord", 0xc95352a49bf19e12),
+    ("texture_synth", "overlap_anonymous", 0x7c22bbd979a28404),
+    ("texture_synth", "overlap_identified_newer_off_first", 0x844aa8cb62b7479c),
+    ("texture_synth", "overlap_identified_older_off_first", 0x7c22bbd979a28404),
+    ("texture_synth", "mix_restrike", 0x1ead50c4aa500ce4),
+    ("texture_synth", "sustain", 0xe83e39c272d85481),
+    ("texture_synth", "stealing", 0xe68823d517c82f06),
+    ("texture_synth", "stop_across_tails", 0x937a208a42353e7d),
+    ("texture_synth", "stop_with_held_notes", 0xb7fda95f2f92c883),
+    ("texture_synth", "panic", 0xb95467b98c7b2614),
+    ("texture_synth", "params_to_midpoints_while_sounding", 0x34579357fb74c082),
+    ("texture_synth", "safety_controllers", 0xf59ef01f5d9f8691),
+    ("texture_synth", "channels", 0x2555384979a24802),
+    ("texture_synth", "legacy_api", 0x9da6b98ce587e29c),
+    ("texture_synth", "velocity_zero_off", 0x71e985d607350032),
+    ("texture_synth", "burst_300", 0x51d7105e59843524),
+    ("texture_synth", "steal_restrike_single_off", 0xcdce5e07307e3782),
+    ("texture_synth", "burst_80_distinct_keys", 0x144f05b9351bf66b),
+    ("texture_synth", "release_before_start_offsets", 0xb95bd375f0fad06f),
+    ("texture_synth", "capacity_800", 0x7ac87dfd0db319d1),
+    ("texture_synth", "state_load_while_sounding", 0xebcc05331946542d),
+    ("texture_synth", "panic_bend_in_release_tail", 0x4280bf06cddd9b5c),
+    ("texture_synth", "safety_with_queued_release", 0xb66dc2a2422f0646),
+    ("sampler", "single", 0x306161841d7ffb49),
+    ("sampler", "single_odd_block", 0xd478a279bb57f4f8),
+    ("sampler", "chord", 0x408ee8b61a67c2cd),
+    ("sampler", "overlap_anonymous", 0xcb94a1dbe94e0548),
+    ("sampler", "overlap_identified_newer_off_first", 0x07f0c0f1c4806a74),
+    ("sampler", "overlap_identified_older_off_first", 0xcb94a1dbe94e0548),
+    ("sampler", "mix_restrike", 0x439c3607db449408),
+    ("sampler", "sustain", 0x93c92aedab6c7a01),
+    ("sampler", "stealing", 0xf1acdfb28f0a4350),
+    ("sampler", "stop_across_tails", 0x49f2fd118d65ea51),
+    ("sampler", "stop_with_held_notes", 0xce51328306b9d8a7),
+    ("sampler", "panic", 0x346eab105b51fc1c),
+    ("sampler", "params_to_midpoints_while_sounding", 0xf768d52992263692),
+    ("sampler", "safety_controllers", 0x585d01ae7195744c),
+    ("sampler", "channels", 0x70d83be29ac6560d),
+    ("sampler", "legacy_api", 0xd84bdec136604bd6),
+    ("sampler", "velocity_zero_off", 0xbda77825325a55c3),
+    ("sampler", "burst_300", 0xe348a51c9c912351),
+    ("sampler", "steal_restrike_single_off", 0x115ab9b1728ebabd),
+    ("sampler", "burst_80_distinct_keys", 0xf8f7d32ea166b78b),
+    ("sampler", "release_before_start_offsets", 0x7d67648ff7d3b0bf),
+    ("sampler", "capacity_800", 0x9ac24edadbad1886),
+    ("sampler", "state_load_while_sounding", 0x1fe1f92a2ba20847),
+    ("sampler", "panic_bend_in_release_tail", 0xf6e714b4cac536b0),
+    ("sampler", "safety_with_queued_release", 0x514ab4ccbb1b37d7),
+];
+
 const INSTRUMENTS: [&str; 5] = ["macro_oscillator", "modal_voice", "resonator", "texture_synth", "sampler"];
 
-fn all() -> Vec<(String, String, u64, u64, u32)> {
+/// Every row: (instrument, scenario, audio, verdicts, refusals, delivery digest, delivery log).
+#[allow(clippy::type_complexity)]
+fn all() -> Vec<(String, String, u64, u64, u32, u64, Vec<String>)> {
     let mut out = Vec::new();
     for id in INSTRUMENTS {
         for sc in scenarios() {
-            let (a, e, refused) = run(id, &sc);
-            out.push((id.to_string(), sc.name.to_string(), a, e, refused));
+            let (a, e, refused, log) = run(id, &sc);
+            out.push((id.to_string(), sc.name.to_string(), a, e, refused, log_digest(&log), log));
         }
     }
     out
 }
 
+/// The delivery log of one row.
+fn log_of<'a>(rows: &'a [(String, String, u64, u64, u32, u64, Vec<String>)], id: &str, scenario: &str) -> &'a [String] {
+    rows.iter().find(|r| r.0 == id && r.1 == scenario).map(|r| r.6.as_slice()).unwrap()
+}
+
+/// (frame, offset, the rest) of a delivered line, `None` for a state line.
+fn parse(line: &str) -> Option<(u64, usize, &str)> {
+    let rest = line.strip_prefix("f=")?;
+    let (f, rest) = rest.split_once(' ')?;
+    let rest = rest.strip_prefix("o=")?;
+    let (o, rest) = rest.split_once(' ')?;
+    Some((f.parse().ok()?, o.parse().ok()?, rest))
+}
+
+/// The held-key bits of the state line logged after the call ending at frame `at`.
+fn held_at(log: &[String], at: u64) -> u128 {
+    let line = log.iter().find(|l| l.starts_with(&format!("f={at} state "))).unwrap();
+    let held = line.split("held=").nth(1).unwrap().split(' ').next().unwrap();
+    u128::from_str_radix(held, 16).unwrap()
+}
+
 #[test]
 fn the_built_ins_play_as_before_except_where_the_record_says() {
     let got = all();
-    assert!(got == all(), "a render is deterministic");
+    assert!(got == all(), "a render (and its delivery log) is deterministic");
     if let Some(path) = std::env::var_os("BUILTIN_DIGESTS_OUT") {
-        let text: String = got.iter().map(|(i, s, a, e, r)| format!("{i} {s} audio={a:016x} accepted={e:016x} refused={r}\n")).collect();
+        let text: String =
+            got.iter().map(|(i, s, a, e, r, d, _)| format!("{i} {s} audio={a:016x} accepted={e:016x} refused={r} delivery={d:016x}\n")).collect();
         std::fs::write(path, text).unwrap();
+    }
+    if let Some(dir) = std::env::var_os("BUILTIN_DELIVERY_LOGS") {
+        for (i, s, .., log) in &got {
+            std::fs::write(std::path::Path::new(&dir).join(format!("{i}-{s}.log")), log.join("\n")).unwrap();
+        }
     }
     assert_eq!(BASE.len(), INSTRUMENTS.len() * scenarios().len());
     assert_eq!(HEAD.len(), BASE.len());
@@ -760,10 +944,75 @@ fn the_built_ins_play_as_before_except_where_the_record_says() {
     for (g, h) in got.iter().zip(HEAD) {
         assert_eq!((g.0.as_str(), g.1.as_str(), g.3, g.4), (h.0, h.1, h.3, h.4), "today's verdicts and refusals equal HEAD");
     }
+    // What each instrument was handed, with frames, and its state after each call: exact on
+    // every platform (pinned at HEAD; the base has no delivery seam).
+    assert_eq!(DELIVERY.len(), got.len());
+    for (g, d) in got.iter().zip(DELIVERY) {
+        assert_eq!((g.0.as_str(), g.1.as_str(), g.5), *d, "today's delivery log equals HEAD's");
+    }
+    the_counterexamples_deliver_at_their_frames(&got);
+    the_state_load_is_answered_by_all_five(&got);
     // Audio only on request (see the module docs).
-    if std::env::var_os("BUILTIN_DIGESTS_AUDIO").is_some() {
+    if std::env::var("BUILTIN_DIGESTS_AUDIO").is_ok_and(|v| v == "1") {
         for (g, h) in got.iter().zip(HEAD) {
             assert_eq!((g.0.as_str(), g.1.as_str(), g.2), (h.0, h.1, h.2), "today's audio equals HEAD");
+        }
+    }
+}
+
+/// `safety_with_queued_release`: B's release (scheduled at frame 48 of block 10, frame 1,328) is
+/// delivered at offset 48 and A's late release (offset 120) never is (CC 123 settled it); and
+/// `panic_bend_in_release_tail`: the bend is delivered at offset 100 of block 20 (frame 2,660),
+/// not at the panic's frame. The frame an instrument applies an event at is its own block
+/// boundary at or after the offset (12 frames for the Macro Oscillator, the converter's block for
+/// the others, the frame itself for the Sampler).
+#[allow(clippy::type_complexity)]
+fn the_counterexamples_deliver_at_their_frames(rows: &[(String, String, u64, u64, u32, u64, Vec<String>)]) {
+    for id in INSTRUMENTS {
+        let log = log_of(rows, id, "safety_with_queued_release");
+        let block10: Vec<(u64, usize, &str)> = log.iter().filter_map(|l| parse(l)).filter(|(f, ..)| (1_280..1_408).contains(f)).collect();
+        let b_off = block10
+            .iter()
+            .find(|(_, o, rest)| *o == 48 && rest.starts_with("release#"))
+            .unwrap_or_else(|| panic!("{id}: B's release at offset 48: {block10:?}"));
+        assert!(b_off.0 >= 1_328, "{id}: B released at its frame, not before: {b_off:?}");
+        if id == "sampler" {
+            assert_eq!(b_off.0, 1_328, "{id}: B released at frame 1,328 exactly");
+        }
+        assert!(!block10.iter().any(|(_, o, rest)| *o == 120 && rest.starts_with("release#")), "{id}: A's late release superseded: {block10:?}");
+        let log = log_of(rows, id, "panic_bend_in_release_tail");
+        let bend = log
+            .iter()
+            .filter_map(|l| parse(l))
+            .find(|(f, _, rest)| (2_560..2_688).contains(f) && rest.contains("end"))
+            .unwrap_or_else(|| panic!("{id}: the bend in block 20"));
+        assert_eq!(bend.1, 100, "{id}: the bend keeps offset 100: {bend:?}");
+        assert!(bend.0 >= 2_660, "{id}: the bend acts at frame 2,660 or the instrument's next boundary: {bend:?}");
+        if id == "sampler" {
+            assert_eq!(bend.0, 2_660, "{id}: the bend's frame");
+        }
+    }
+}
+
+/// `state_load_while_sounding` (key 60 held from frame 0, the load before block 10, the note-off
+/// in block 30): the four that keep no state refuse the load and key 60 is still held after block
+/// 10 and released by its own note-off; the Texture Synth's restored path replaces the instance:
+/// no key is held after the load, nothing is owned, and the old note's note-off matches nothing
+/// (it is never delivered).
+#[allow(clippy::type_complexity)]
+fn the_state_load_is_answered_by_all_five(rows: &[(String, String, u64, u64, u32, u64, Vec<String>)]) {
+    for id in INSTRUMENTS {
+        let log = log_of(rows, id, "state_load_while_sounding");
+        let held = held_at(log, 11 * 128);
+        let releases: Vec<&String> =
+            log.iter().filter(|l| parse(l).is_some_and(|(f, _, rest)| f >= 30 * 128 && rest.starts_with("release#"))).collect();
+        if id == "texture_synth" {
+            assert_eq!(held & (1 << 60), 0, "texture_synth: the restored instance holds no key");
+            assert!(releases.is_empty(), "texture_synth: the old note's note-off matches nothing: {releases:?}");
+        } else {
+            assert_ne!(held & (1 << 60), 0, "{id}: the refused load leaves key 60 held");
+            assert_eq!(releases.len(), 1, "{id}: key 60 released by its own note-off: {releases:?}");
+            assert_eq!(held_at(log, 31 * 128) & (1 << 60), 0, "{id}: and no longer held");
         }
     }
 }
