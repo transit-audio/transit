@@ -493,3 +493,19 @@ fn an_imported_session_saves_and_reopens_with_the_same_clips_and_audio() {
     assert_eq!(clips_of(after, "Lead"), vec![(140_800, 38_400, 19_200)]);
     assert!(after.sources.iter().all(|x| !x.unsaved && x.path == "Audio Files/Lead.wav"), "{:?}", after.sources);
 }
+
+#[test]
+fn play_stop_ends_the_content_inside_a_longer_window() {
+    let file = stereo(192_000);
+    let lanes = format!(
+        r#"<Lanes track="t1" timeUnit="seconds"><Clips>{}</Clips></Lanes>"#,
+        clip(r#"time="0" duration="4" playStart="0" playStop="1" contentTimeUnit="seconds""#, "audio/a.wav")
+    );
+    let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.wav", &wav(&file, RATE))]);
+    assert!(report.is_empty(), "{report:?}");
+    // The four-second window plays one second of the file, then silence.
+    let got = transit_mix::render_clips(&s, track_id(&s, "Vox"), Range::new(0, 192_000));
+    let want: Vec<Vec<f32>> = file.iter().map(|ch| ch.iter().enumerate().map(|(i, x)| if i < 48_000 { *x } else { 0.0 }).collect()).collect();
+    assert!(got[0][47_999] != 0.0 && got[0][48_000..].iter().all(|x| *x == 0.0), "the content stops at playStop");
+    assert!(got == want, "exactly the first second of the file");
+}

@@ -132,7 +132,15 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         let track_name = track.name.clone();
         let Some(c) = clip(cx, s, &tempo, r)? else { continue };
         let Some(source) = files.source(cx, s, z, c.file, &track_name) else { continue };
-        placed.entry(r.track).or_default().push(Placed { start: c.start, len: c.len, offset: c.offset, source, name: c.name, muted: c.muted });
+        placed.entry(r.track).or_default().push(Placed {
+            start: c.start,
+            len: c.len,
+            stop: c.stop,
+            offset: c.offset,
+            source,
+            name: c.name,
+            muted: c.muted,
+        });
     }
     for (tid, mut cs) in placed {
         cs.sort_by_key(|c| c.start);
@@ -147,6 +155,12 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
         let fallback = s.track(tid).map(|t| t.name.clone()).unwrap_or_default();
         for (i, a, b) in parts {
             let Some(c) = cs.get(i) else { continue };
+            // The arrangement window resolved the overlaps; the clip sounds only until its content
+            // stops (`playStop`), silence after that.
+            let b = b.min(c.stop);
+            if b <= a {
+                continue;
+            }
             let id = s.new_clip_id();
             let name = if c.name.is_empty() { fallback.clone() } else { c.name.clone() };
             let mut clip = Clip::audio(id, name, c.source, c.offset.saturating_add(a - c.start), a, b - a);
@@ -166,6 +180,8 @@ pub(super) fn import<R: std::io::Read + std::io::Seek>(
 struct Placed {
     start: Samples,
     len: Samples,
+    /// Where its content stops sounding (`playStop`), at or before `start + len`.
+    stop: Samples,
     offset: Samples,
     source: SourceId,
     name: String,
@@ -176,6 +192,7 @@ struct Placed {
 struct AudioIn<'a> {
     start: Samples,
     len: Samples,
+    stop: Samples,
     offset: Samples,
     name: String,
     muted: bool,
@@ -282,18 +299,26 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     };
     let (start, start_beats) = if r.seconds { (time * tempo.rate, tempo.beats(time * tempo.rate)) } else { (tempo.samples(time), time) };
     let w = Window { tempo, start, start_beats, play: beats(k, "playStart").unwrap_or(0.0), secs };
+    // The arrangement window (`duration`) and the content window (`playStart` to `playStop`) are
+    // separate: content that stops before the window ends leaves silence after it.
+    let stop = beats(k, "playStop").map(|stop| w.at(stop));
     let end = match beats(k, "duration") {
         Some(d) if r.seconds => Some((time + d) * tempo.rate),
         Some(d) => Some(tempo.samples(time + d)),
-        None => beats(k, "playStop").map(|stop| w.at(stop)),
+        None => stop,
     };
     let Some(end) = end.filter(|e| *e > start) else {
         cx.skip("clips without a valid time or length", 1);
         return Ok(None);
     };
+    let stop = stop.map_or(end, |p| p.min(end));
+    if stop <= start {
+        cx.skip("clips without a valid time or length", 1);
+        return Ok(None);
+    }
     if let (Some(ls), Some(le)) = (beats(k, "loopStart"), beats(k, "loopEnd"))
         && le > ls
-        && to_samples(end) > to_samples(w.at(le))
+        && to_samples(stop) > to_samples(w.at(le))
     {
         cx.skip("looped audio clips", 1);
         return Ok(None);
@@ -311,21 +336,21 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     if num(k, "fadeInTime").is_some_and(|f| f > 0.0) || num(k, "fadeOutTime").is_some_and(|f| f > 0.0) {
         cx.skip("fades on audio clips (the clips play without them)", 1);
     }
-    let (mut start_s, end_s) = (to_samples(start), to_samples(end));
+    let (mut start_s, end_s, stop_s) = (to_samples(start), to_samples(end), to_samples(stop));
     let mut offset = to_samples(start - w.at(0.0) + shift);
     let mut len = end_s - start_s;
     // What plays before the arrangement's start is cut, as a note clip's is; what would play
     // before the file's start is silence, so the clip starts where the file does.
     if start_s < 0 {
         (offset, len, start_s) = (offset.saturating_sub(start_s), len.saturating_add(start_s), 0);
-        if len <= 0 {
+        if len <= 0 || stop_s <= 0 {
             cx.skip("clips before the start of the arrangement", 1);
             return Ok(None);
         }
     }
     if offset < 0 {
         (start_s, len, offset) = (start_s.saturating_sub(offset), len.saturating_add(offset), 0);
-        if len <= 0 {
+        if len <= 0 || start_s >= stop_s {
             cx.skip("audio clips that end before their file starts", 1);
             return Ok(None);
         }
@@ -335,7 +360,7 @@ fn clip<'a>(cx: &mut Cx, s: &Session, tempo: &Conductor, r: &Ref<'a, '_>) -> Res
     if end_s > s.sample_rate.samples(86_400.0) {
         return Err(crate::cmd::bad(CMD, format!("DAWproject: clip {name:?} ends after 24 hours")));
     }
-    Ok(Some(AudioIn { start: start_s, len, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
+    Ok(Some(AudioIn { start: start_s, len, stop: stop_s, offset, name, muted: boolean(k.attribute("enable")) == Some(false), file }))
 }
 
 /// The file offset (samples) a `Warps` adds when every point maps its time to the file position
