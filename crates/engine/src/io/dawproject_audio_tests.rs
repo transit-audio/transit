@@ -917,3 +917,46 @@ fn a_mono_track_through_a_bus_and_a_panned_aux_takes_the_fallback() {
     );
     assert!(notes.iter().any(|n| n == "Tracks exported at their stem's channel count rather than their own: Vocal (1 to 2 channels)."), "{notes:?}");
 }
+
+/// Mono FLAC of `frames` frames (`channels` channels), its STREAMINFO patched by `patch`.
+fn flac(channels: usize, frames: usize, patch: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    let audio = AudioBuffer { sample_rate: RATE, channels: (0..channels).map(|c| tone(frames, 0.3 + 0.2 * c as f32)).collect() };
+    let mut bytes = transit_audio_io::encode(&audio, &EncodeOptions { format: FileFormat::Flac, ..EncodeOptions::default() }).unwrap();
+    assert_eq!(&bytes[..4], b"fLaC");
+    patch(&mut bytes);
+    bytes
+}
+
+#[test]
+fn a_short_file_claiming_a_huge_length_keeps_only_what_it_holds() {
+    // 4,096 frames whose STREAMINFO claims 2^27: within the budget, so it is decoded, and the
+    // source keeps exactly the frames it decoded (no room reserved from the claim).
+    let bytes = flac(1, 4_096, |b| {
+        b[21] &= 0xF0;
+        b[22..26].copy_from_slice(&(1u32 << 27).to_be_bytes());
+    });
+    assert_eq!(transit_audio_io::probe(&bytes, Some("flac")).unwrap().frames, 1 << 27);
+    let lanes = lane("t1", &clip(r#"time="0" duration="1""#, "audio/a.flac"));
+    let (s, report) = read(&project(&track("t1", "Vox", 1), &lanes), &[("audio/a.flac", &bytes)]);
+    assert!(report.is_empty(), "{report:?}");
+    let audio = s.pool.get(s.sources[0].id).unwrap();
+    assert_eq!((audio.buffer.frames(), audio.buffer.channels[0].capacity()), (4_096, 4_096), "kept without spare room");
+}
+
+#[test]
+fn a_file_whose_channels_differ_from_its_header_is_never_decoded_past_the_budget() {
+    // Stereo audio whose STREAMINFO says mono, and mono audio whose STREAMINFO says stereo: the
+    // decoder refuses both shapes when it opens them, so neither is decoded; were one decoded, the
+    // decode would stop at the header's samples (`decode_limited`) and the decoded channel count
+    // is what the budget is checked against again after decoding.
+    let cases = [flac(2, 4_096, |b| b[20] &= !0b0000_1110), flac(1, 4_096, |b| b[20] |= 0b0000_0010)];
+    for bytes in cases {
+        assert!(transit_audio_io::probe(&bytes, Some("flac")).is_err(), "the decoder refuses the shape");
+        let lanes = lane("t1", &clip(r#"time="0" duration="1""#, "audio/a.flac"));
+        let before = decodes();
+        let (s, report) = read(&project(&track("t1", "Vox", 2), &lanes), &[("audio/a.flac", &bytes)]);
+        assert_eq!(report, vec![line("1 audio files transit cannot decode")]);
+        assert_eq!(decodes() - before, 0, "never decoded");
+        assert!(s.sources.is_empty());
+    }
+}

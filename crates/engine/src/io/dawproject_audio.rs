@@ -597,11 +597,30 @@ impl<'a> Files<'a> {
         DECODES.with(|n| n.set(n.get() + 1));
         // A file longer than its header said is refused before more than the budgeted samples
         // are held.
-        let (info, buf) = transit_audio_io::decode_limited(&bytes, ext.as_deref(), samples).map_err(|err| match err {
+        let (info, mut buf) = transit_audio_io::decode_limited(&bytes, ext.as_deref(), samples).map_err(|err| match err {
             transit_audio_io::AudioError::TooLarge(_) => DAMAGED,
             _ => UNDECODABLE,
         })?;
         drop(bytes);
+        // The decoders grow their vectors with the audio (never from a header's claim): what they
+        // decoded is kept without spare room, and checked again against the budget as it actually
+        // is (its own channel count and length), refused when over.
+        for c in &mut buf.channels {
+            c.shrink_to_fit();
+        }
+        let (frames, channels) = (buf.frames() as u64, buf.num_channels() as u64);
+        let kept_frames: u64 = if buf.sample_rate != rate && buf.sample_rate > 0 {
+            (u128::from(frames) * u128::from(rate)).div_ceil(u128::from(buf.sample_rate)).try_into().unwrap_or(u64::MAX)
+        } else {
+            frames
+        };
+        let held_now: u64 = buf.channels.iter().map(|c| c.capacity() as u64 * 4).sum();
+        let converted = if buf.sample_rate == rate { 0 } else { kept_frames.saturating_mul(channels).saturating_mul(4) };
+        let overview =
+            (transit_audio_io::peaks::Peaks::bytes_for(usize::try_from(kept_frames).unwrap_or(usize::MAX)) as u64).saturating_mul(channels);
+        if self.decoded.saturating_add(held_now).saturating_add(converted).saturating_add(overview) > self.caps.decoded_bytes {
+            return Err(PAST_TOTAL);
+        }
         let prepared = prepare_decoded(&label, info, buf, None, ImportRate::Session(rate), &mut |_| true).map_err(|_| UNDECODABLE)?;
         // What the source actually keeps: its sample vectors' capacity and its overview.
         let audio = &prepared.audio;

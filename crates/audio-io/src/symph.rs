@@ -299,15 +299,12 @@ fn run(bytes: &[u8], detected: FileFormat, count_only: bool, limit: u64) -> Resu
             return Err(AudioError::TooLarge(format!("{total} samples exceeds the decode limit")));
         }
     }
-    // A known length (declared, or the caller's limit below the ceiling) is reserved up front, so
-    // the vectors hold no doubling slack.
-    let ch0 = u64::from(packets.info.channels.max(1));
-    let reserve = packets.declared_frames.or_else(|| (limit < MAX_DECODE_SAMPLES).then(|| limit / ch0));
-    let reserve = reserve.filter(|n| !count_only && n.saturating_mul(ch0) <= limit).and_then(|n| usize::try_from(n).ok()).unwrap_or(0);
+    // The vectors grow with the samples actually decoded: a header's length is never reserved (a
+    // short file can claim any length).
     let mut planar: Vec<Vec<f32>> = Vec::new();
     while let Some((_, ch)) = packets.next(!count_only)? {
         if planar.is_empty() {
-            planar = (0..ch).map(|_| Vec::with_capacity(reserve)).collect();
+            planar = (0..ch).map(|_| Vec::new()).collect();
         }
         if packets.frames.saturating_mul(ch as u64) > limit {
             return Err(AudioError::TooLarge(format!("decoded audio exceeds the {limit}-sample limit")));
@@ -330,8 +327,17 @@ fn run(bytes: &[u8], detected: FileFormat, count_only: bool, limit: u64) -> Resu
         planar = (0..usize::from(info.channels)).map(|_| Vec::new()).collect();
     }
     info.frames = if count_only { frames } else { planar.iter().map(Vec::len).min().unwrap_or(0) as u64 };
+    #[cfg(test)]
+    PLANAR_CAPACITY.with(|c| c.set(planar.iter().map(Vec::capacity).max().unwrap_or(0)));
     let sample_rate = info.sample_rate;
     Ok((info, AudioBuffer { sample_rate, channels: planar }))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The largest channel capacity the last decode on this thread ended with: a test shows a
+    /// header's claimed length was not reserved.
+    pub(crate) static PLANAR_CAPACITY: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn probe(bytes: &[u8], detected: FileFormat) -> Result<AudioInfo> {
@@ -354,6 +360,22 @@ pub(crate) fn decode(bytes: &[u8], detected: FileFormat, limit: u64) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_declared_length_is_not_reserved() {
+        // 4,096 mono frames whose STREAMINFO claims 2^27 (the 36-bit total sample count is the
+        // low nibble of byte 21 and bytes 22 to 25).
+        let audio = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4096]] };
+        let mut bytes = crate::encode(&audio, &crate::EncodeOptions { format: FileFormat::Flac, ..Default::default() }).unwrap();
+        bytes[21] &= 0xF0;
+        bytes[22..26].copy_from_slice(&(1u32 << 27).to_be_bytes());
+        assert_eq!(probe(&bytes, FileFormat::Flac).unwrap().frames, 1 << 27, "the header claims 2^27 frames");
+        PLANAR_CAPACITY.with(|c| c.set(usize::MAX));
+        let (info, buf) = crate::decode(&bytes, Some("flac")).unwrap();
+        assert_eq!((info.frames, buf.frames()), (4096, 4096));
+        let capacity = PLANAR_CAPACITY.with(std::cell::Cell::get);
+        assert!(capacity < 1 << 16, "the vectors grew with the audio, not the claim: {capacity}");
+    }
 
     #[test]
     fn a_corrupt_middle_packet_cannot_shorten_the_import() {
