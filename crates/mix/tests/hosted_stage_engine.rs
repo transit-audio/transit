@@ -3,12 +3,13 @@
 //! nothing, through note input, its output, a Stop (whose releases wait between blocks), a state
 //! load (a new generation, a barrier) and a failing block; and the stage adds nothing to the track's
 //! audio, though the plug-in writes a loud signal into its own buffers. ADR 0064 HM3: the stage's
-//! stored values and lane breakpoints reach it with nothing allocated on the audio thread.
+//! stored values and lane breakpoints reach it with nothing allocated on the audio thread. ADR 0064
+//! HM6: a change of the stage's reported latency is observed with nothing allocated.
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use transit_dsp::Plugin;
 use transit_dsp::event::{Message, NoteId, PluginEvent};
@@ -26,12 +27,14 @@ static ALLOC: CountingAlloc = CountingAlloc;
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;
 
-/// What the test changes from outside: the generation (a state load), a failing next block; and
-/// what the plug-in counts: parameter values it took at a block's start and inside it.
+/// What the test changes from outside: the generation (a state load), a failing next block, the
+/// reported latency; and what the plug-in counts: parameter values it took at a block's start and
+/// inside it.
 #[derive(Default)]
 struct Control {
     generation: AtomicU64,
     fail_next: AtomicBool,
+    latency: AtomicUsize,
     values: AtomicU64,
     points: AtomicU64,
 }
@@ -90,6 +93,9 @@ impl Plugin for Echo {
     }
     fn sample_accurate_params(&self) -> bool {
         true
+    }
+    fn latency(&self) -> usize {
+        self.ctl.latency.load(Ordering::Relaxed)
     }
     fn param(&self, _: &str) -> Option<f32> {
         None
@@ -297,6 +303,39 @@ fn a_hosted_stage_allocates_nothing_on_the_audio_thread() {
     let st = r.mix.event_status().midi_fx;
     assert!(st.hosted_discarded > 0, "the failing block's output was discarded: {st:?}");
     assert!(st.released_on_edit > 0, "barriers ran: {st:?}");
+}
+
+#[test]
+fn a_hosted_stages_latency_observation_allocates_nothing_on_the_audio_thread() {
+    // ADR 0064 HM6: a restart that changes the stage's latency (a new generation and a new figure)
+    // is observed after the block through the stage's plan cell (`observe_raw`), with nothing
+    // allocated.
+    MixEngine::force_serial(true);
+    mark_audio_thread();
+    let ctl = Arc::new(Control::default());
+    ctl.generation.store(1, Ordering::Relaxed);
+    ctl.latency.store(480, Ordering::Relaxed);
+    let mut r = rig(true, &ctl, None, 0.5);
+    for _ in 0..4 {
+        r.block();
+    }
+    assert_eq!(r.mix.status().raw_latency_revision, 0, "the first plan read the instance's figure");
+    let ((), stats) = measure(|| {
+        let now = r.mix.next_frame().0;
+        for k in 0..8u8 {
+            r.live(now + u64::from(k) * 40, Message::NoteOn { key: 40 + k, velocity: 100, id: NoteId::NONE });
+        }
+        r.block();
+        r.block();
+        // The restart: a new generation (the barrier) and a new figure (the observation).
+        ctl.generation.store(2, Ordering::Relaxed);
+        ctl.latency.store(960, Ordering::Relaxed);
+        for _ in 0..4 {
+            r.block();
+        }
+    });
+    assert_eq!(stats, AllocStats::default(), "observing the hosted stage's latency on the audio thread");
+    assert_eq!(r.mix.status().raw_latency_revision, 1, "the new figure was observed, once");
 }
 
 #[test]
