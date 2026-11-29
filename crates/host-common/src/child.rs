@@ -97,7 +97,9 @@ impl Collector {
 /// `deadline` passes or when `stop` turns true; in every case the child's tree is killed while
 /// the child is still unreaped (so its group id is still its own), what is already in the pipe is
 /// read once more (a complete answer there still counts), and then the child is reaped and the
-/// pipe closed.
+/// pipe closed. The pipe belongs to the guard ([`Running`]), so it closes only after the child is
+/// reaped on every way out, an error in reading its output among them: a child never sees its
+/// output closed while it can still run.
 pub(crate) fn run(
     program: &Path,
     args: &[&OsStr],
@@ -132,7 +134,7 @@ pub(crate) fn run(
         false => contained,
     };
     // From here on the guard ends the child, however this function is left.
-    let mut running = Running { child, tree: None, reaped: false };
+    let mut running = Running { child, tree: None, reaped: false, output: None };
     match contained {
         Ok(tree) => running.tree = Some(tree),
         Err(e) => {
@@ -141,21 +143,24 @@ pub(crate) fn run(
             return Err(fail(format!("the scan process could not be contained ({e}); it was stopped before loading anything")));
         }
     }
+    // Its output is set up before it is told "go": a failure here ends a child that has loaded
+    // nothing.
+    running.output = match running.child.stdout.take().map(Output::new) {
+        Some(Ok(output)) => Some(output),
+        Some(Err(e)) => return Err(fail(format!("the scan process's output cannot be read: {e}"))),
+        None => return Err(fail("no output from the scan process".into())),
+    };
     if let Some(mut input) = running.child.stdin.take() {
         use std::io::Write as _;
         let _ = input.write_all(go);
     }
-    let mut output = match running.child.stdout.take().map(Output::new) {
-        Some(Ok(output)) => output,
-        Some(Err(e)) => return Err(fail(format!("the scan process's output cannot be read: {e}"))),
-        None => return Err(fail("no output from the scan process".into())),
-    };
     let mut collected = Collector::new(MAX_LINE, MAX_OUTPUT);
     let mut buf = vec![0u8; 64 * 1024];
     let mut eof = false;
     // Reads what is in the pipe now, until it is empty, the output ends (`eof`) or an answer is
     // held (the rest is not read).
-    let mut pump = |output: &mut Output, collected: &mut Collector, eof: &mut bool| -> Result<(), String> {
+    let mut pump = |running: &mut Running, collected: &mut Collector, eof: &mut bool| -> Result<(), String> {
+        let Some(output) = running.output.as_mut() else { return Ok(()) };
         while !*eof && collected.reply().is_none() {
             match output.read_available(&mut buf).map_err(|e| format!("its output cannot be read: {e}"))? {
                 Read::Bytes(n) => collected.push(&buf[..n])?,
@@ -169,7 +174,7 @@ pub(crate) fn run(
         Ok(())
     };
     let status = loop {
-        pump(&mut output, &mut collected, &mut eof).map_err(fail)?;
+        pump(&mut running, &mut collected, &mut eof).map_err(fail)?;
         if collected.reply().is_some() {
             running.end();
             break None;
@@ -183,7 +188,7 @@ pub(crate) fn run(
                 // which a process outside the tree (one that left it on purpose) can hold off:
                 // collection also ends at the answer, the deadline or a stop.
                 loop {
-                    pump(&mut output, &mut collected, &mut eof).map_err(fail)?;
+                    pump(&mut running, &mut collected, &mut eof).map_err(fail)?;
                     if eof || collected.reply().is_some() || deadline.passed() || stop() {
                         break;
                     }
@@ -197,12 +202,11 @@ pub(crate) fn run(
         if deadline.passed() || stop() {
             running.end();
             // A complete answer already in the pipe still counts.
-            let _ = pump(&mut output, &mut collected, &mut eof);
+            let _ = pump(&mut running, &mut collected, &mut eof);
             break None;
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    drop(output);
     drop(running);
     match (collected.reply(), status) {
         (Some(json), _) => Ok(json.to_string()),
@@ -211,13 +215,18 @@ pub(crate) fn run(
     }
 }
 
-/// A started scan child and its tree. However a run is left (a return, an error, or a panic in a
-/// deadline or stop callback), dropping it ends the child as [`Running::end`] does: no process
-/// and no zombie is left.
+/// A started scan child, its tree and the read end of its output. However a run is left (a
+/// return, an error, or a panic in a deadline or stop callback), dropping it ends the child as
+/// [`Running::end`] does, and only then closes the pipe: no process and no zombie is left, and no
+/// child goes on running after its output was closed (a plug-in whose write fails would go on to
+/// whatever it does next).
 struct Running {
     child: std::process::Child,
     tree: Option<Tree>,
     reaped: bool,
+    /// Closed when the guard is dropped, after [`Running::end`] (a field is dropped after the
+    /// `Drop` body runs).
+    output: Option<Output>,
 }
 
 impl Running {
@@ -247,9 +256,19 @@ impl Running {
     }
 }
 
+// Each pipe a guard closed on this thread: whether its child was reaped by then (tests).
+#[cfg(test)]
+thread_local! {
+    static CLOSED: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         self.end();
+        #[cfg(test)]
+        if self.output.is_some() {
+            CLOSED.with_borrow_mut(|c| c.push(self.reaped));
+        }
     }
 }
 

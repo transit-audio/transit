@@ -116,3 +116,35 @@ fn a_panic_in_a_callback_leaves_no_child_behind() {
     assert_eq!(state, "", "the child {pid} is gone, reaped (a zombie shows Z)");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A deadline that never passes.
+struct Never;
+
+impl Deadline for Never {
+    fn passed(&mut self) -> bool {
+        false
+    }
+    fn limit(&self) -> Duration {
+        Duration::from_secs(7)
+    }
+}
+
+/// A child whose output fails the run (here a line past its bound, written by a child still
+/// blocked on the rest of it) is killed and reaped before the read end of its output closes: the
+/// guard owns the pipe. Closed first, the child's blocked write would fail and it would go on to
+/// whatever it does next while the host had not killed it yet (the scan tests' long-line plug-in
+/// then left a mark that ended the next plug-in's probe as "still loading").
+#[test]
+fn an_output_error_ends_the_child_before_its_pipe_closes() {
+    let d = transit_test_support::TestDir::created("child-output-error");
+    let long = d.join("long-line");
+    std::fs::write(&long, vec![b'x'; MAX_LINE + 1024 * 1024]).unwrap();
+    #[cfg(unix)]
+    let (program, args) = ("cat", [long.as_os_str()]);
+    #[cfg(windows)]
+    let (program, args) = ("cmd", [OsStr::new("/C"), OsStr::new("type"), long.as_os_str()]);
+    CLOSED.with_borrow_mut(Vec::clear);
+    let e = run(Path::new(program), &args, Path::new("x"), &mut Never, || false).unwrap_err();
+    assert!(e.contains(&format!("longer than {MAX_LINE} bytes")), "{e}");
+    assert_eq!(CLOSED.with_borrow(Clone::clone), [true], "the guard closed the pipe once, after it ended and reaped the child");
+}
