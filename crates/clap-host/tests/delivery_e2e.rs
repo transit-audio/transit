@@ -283,7 +283,7 @@ fn expect<T: PartialEq + std::fmt::Debug>(fails: &mut Vec<String>, got: T, want:
 }
 
 /// A note-on and a note-off of key 60 on channel 0 as MIDI bytes.
-const ON_60: i64 = 0x90_3C_64;
+const ON_60: i64 = 0x903C64;
 const OFF_60: i64 = 0x80_3C_00;
 
 /// Voices of key 60 on channel 0 a MIDI-only plug-in holds after `recs` up to frame `f`: `stacking`
