@@ -30,11 +30,18 @@ impl PlanCompiler {
                 std::panic::resume_unwind(panic);
             }
         }
-        // A fresh hosted MIDI effect stage's figure is its new instance's report, known only now
-        // (ADR 0064, 10.1): the chains' figures are read again, in the order `describe` reads them,
-        // with each hosted stage's figure from its planned cell (a moved one keeps the snapshot
-        // `describe` read, so planning and provisioning use one figure).
-        if per_strip.iter().any(|(_, _, ps, _)| ps.iter().any(|p| p.kind == CellKind::MidiFx && matches!(p.plan, SlotPlan::Fresh(_)))) {
+        // A hosted MIDI effect stage's figure is what this plan holds for it (ADR 0064, 10.1): a
+        // fresh instance's report, known only now; the snapshot `describe` read for a moved one (so
+        // planning and provisioning use one figure); none for a cell left absent (a replacement
+        // the factory could not make), whatever `describe` read from the instance it replaces.
+        // So whenever a cell is fresh or `describe` took a hosted figure, the chains' figures are
+        // read again, in `describe`'s order, from the planned cells. (A Session-only plan never
+        // gets here with a figure this would change: it is taken only when `Desc` equals the
+        // active plan's, so every slot keeps its key, plug-in, uid, channels and layout and every
+        // stage `describe` read is moved.)
+        let hosted_figure = |t: TrackId, uid: u64| s.track(t).is_some_and(|tr| tr.midi_effects.iter().any(|w| w.uid.get() == uid && w.is_hosted()));
+        let fresh = per_strip.iter().any(|(_, _, ps, _)| ps.iter().any(|p| p.kind == CellKind::MidiFx && matches!(p.plan, SlotPlan::Fresh(_))));
+        if fresh || desc.midi.iter().any(|(t, f)| f.iter().any(|(uid, _)| hosted_figure(*t, *uid))) {
             desc.midi = self.hosted_figures(s, &rows, &specs, &desc.midi, &per_strip);
         }
         let latency_of = |p: &PlannedSlot, me: &Self| match &p.plan {

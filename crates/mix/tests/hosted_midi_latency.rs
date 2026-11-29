@@ -19,6 +19,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::indexing_slicing)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use transit_dsp::{Plugin, PluginStateReader};
 use transit_mix::{
@@ -149,12 +150,14 @@ impl Plugin for Clicks {
 
 /// How the stage's instance is made: its script, the latency it is restarted to before the plan
 /// reads it (none: it reports 0), and a latency whose restart it then asks for and the test's
-/// service performs.
+/// service performs; while `fail` is set, the factory makes no stage instance (a replacement that
+/// cannot be made).
 #[derive(Clone, Default)]
 struct StageSetup {
     script: String,
     initial: Option<u32>,
     pending: Option<u32>,
+    fail: Arc<AtomicBool>,
 }
 
 fn create(id: &str) -> Box<dyn Plugin> {
@@ -168,6 +171,9 @@ fn factory(rate: u32, heard: &Heard, readers: &Readers, setup: &StageSetup) -> i
     let (heard, readers, setup) = (Arc::clone(heard), Arc::clone(readers), setup.clone());
     move |spec: &InstanceSpec, _| {
         let plugin: Box<dyn Plugin> = if midi_fx_of_slot(spec.slot).is_some() {
+            if setup.fail.load(Ordering::Relaxed) {
+                return None;
+            }
             let mut p = create(&spec.id);
             p.collect_note_output(true);
             p.prepare(rate as f32, BLOCK, spec.ch);
@@ -776,6 +782,36 @@ fn an_adoption_that_provisions_the_observed_figure_asks_for_nothing_more_nor_doe
                 assert_eq!(rig.revision(), 0, "{format:?}: bypassed plan {k} block {j}: nothing asked");
             }
             rig.publish(next);
+        }
+    }
+}
+
+#[test]
+fn a_failed_replacement_provisions_nothing_and_a_made_one_keeps_its_figure() {
+    let _s = serial();
+    for format in FORMATS {
+        for made in [false, true] {
+            let (s, a, _) = pending_session(&generator(format));
+            let setup = StageSetup { script: "NOP".into(), initial: Some(480), ..StageSetup::default() };
+            let fail = Arc::clone(&setup.fail);
+            let mut rig = Rig::new(format, 48_000, setup);
+            rig.publish(&s);
+            for _ in 0..8 {
+                assert_eq!(rig.block(), (480, false));
+            }
+            // A's layout changes: its instrument and its stage are made again; the stage's
+            // replacement cannot be made unless `made`.
+            fail.store(!made, Ordering::Relaxed);
+            // (Quad: an instrument strip renders at least stereo, so a mono format would keep it.)
+            let mut quad = s.clone();
+            quad.track_mut(a).unwrap().format = ChannelFormat::Quad;
+            rig.publish(&quad);
+            let want = if made { 480 } else { 0 };
+            for k in 0..16 {
+                assert_eq!(rig.block(), (want, false), "{format:?} made {made}: block {k} after the layout change");
+            }
+            assert_eq!(rig.readers.lock().unwrap().len(), if made { 2 } else { 1 }, "{format:?} made {made}: stage instances made");
+            assert_eq!(rig.revision(), 0, "{format:?} made {made}");
         }
     }
 }
