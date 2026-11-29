@@ -266,8 +266,11 @@ Live's Take Lanes work the same way for everything above.
 ## DAWproject interchange
 
 **File > Open** opens a `.dawproject` as a new, untitled session with its tracks, mixer settings,
-note clips, MIDI expression, tempo and meter, and markers. Anything the importer does not support is
-counted in the load report.
+note clips, MIDI expression, tempo and meter, markers, and audio clips. The audio files come out of
+the project file into the new session and are written to its Audio Files folder when you first save
+it; each clip plays its file as it is, with no fades, stretching or channel changes. Anything the
+importer does not support (fades, loops and stretching warps on audio clips, devices, sends, groups,
+automation) is counted in the load report.
 
 **File > Export DAWproject…** writes those editable parts to a new `.dawproject`. Audible audio and
 instrument tracks also include full-length 32-bit float WAV stems, so built-in and hosted device
