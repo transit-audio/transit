@@ -274,7 +274,8 @@ it is; a stereo file on a mono track plays the average of its two sides (the loa
 file and track whose counts differ with more than two channels on either side are left out, never
 folded.
 Anything the importer does not support (fades, loops and stretching warps on audio clips, devices,
-sends, groups, automation) is counted in the load report. Opening a project exported from transit
+sends, groups, automation) is counted in the load report. An audio clip that cannot be imported
+still covers the clips under it with silence, and the report says so. Opening a project exported from transit
 brings back its audio tracks; for instrument tracks the rendered sound is not imported; the notes play
 through the default instrument.
 
@@ -282,9 +283,11 @@ through the default instrument.
 instrument tracks also include full-length 32-bit float WAV stems, rendered with the track's fader and
 pan at their defaults (the project carries those) but with its inserts, sends, the auxes it feeds and
 the master's processing in them, and each track is declared at its stem's channel count (the export
-names any whose count changed). A mono track sent straight to the main output with no sends and a
-master without processing gets a one-channel stem and comes back at its level; any other mono track
-gets a stereo stem, is named in the result, and its panned level may not come back the same; the devices themselves, routing, groups and parameter automation are
+names any whose count changed). A mono track gets a one-channel stem and comes back at its level
+only when it is sent straight to a two-channel main output, has no sends and no VCA, the master has
+no inserts, trim or phase flip, and its rendered right side is silent; any other mono track gets a
+stem as wide as the main output, is named in the result, and its panned level may not come back the
+same; the devices themselves, routing, groups and parameter automation are
 not exported separately, so opening the project elsewhere, or in transit again, does not rebuild that
 processing. Track and master volume/pan automation is omitted in favor of the static
 mixer values. Muted and empty tracks have no stem; inactive tracks are omitted. External Instrument
