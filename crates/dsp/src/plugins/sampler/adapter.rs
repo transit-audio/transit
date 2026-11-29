@@ -164,6 +164,9 @@ impl CorePath {
             // Before the block's own events, at its first frame, without rendering.
             core.process(&ctx, &banks, &[Event::new(0, EventKind::Stop)], &mut []);
             self.stop_due = false;
+            // The transport's own Stop is not a queued event.
+            #[cfg(feature = "testing")]
+            drop(core.take_applied());
         }
         let events = queue.sorted();
         // Before the core renders: the pads as they stand and the voices playing at the block start.
@@ -182,6 +185,8 @@ impl CorePath {
                 frames
             }
         };
+        #[cfg(feature = "testing")]
+        queue.queue_mut().core_applied(core.take_applied());
         queue.handed(frames);
         #[cfg(feature = "testing")]
         if queue.queue_mut().observing() {
@@ -357,6 +362,7 @@ impl CorePath {
     #[cfg(feature = "testing")]
     pub(super) fn observe_delivery(&mut self, on: bool) {
         self.queue.queue_mut().observe(on);
+        self.core.observe_applied(on);
     }
 
     /// Test seam (feature `testing`): the delivery log, emptied.

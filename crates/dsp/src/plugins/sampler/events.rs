@@ -192,3 +192,33 @@ pub(super) fn kind_record(kind: &EventKind, w: &mut transit_state_record::Writer
         EventKind::Reset => w.u8(9),
     }
 }
+
+/// The delivery log's encoding of the core's events (feature `testing`): notes by their raw MIDI
+/// integers with the channel and the ledger entry's native id; pitch bend as the 14-bit value it
+/// was read from (`round(x * 8192 + 8192)`); the mod wheel and the macros on the 14-bit scale
+/// (`round(x * 16383)`); channel and poly pressure as the 7-bit value they were read from
+/// (`round(x * 127)`); the sustain pedal as down or up; the rest by name.
+impl crate::plugins::instrument_queue::builtin::Logged for EventKind {
+    #[cfg(feature = "testing")]
+    fn logged(&self) -> String {
+        let n14 = |x: f32| (x * 16383.0).round() as i32;
+        let n7 = |x: f32| (x * 127.0).round() as i32;
+        match *self {
+            EventKind::NoteOn { channel, key, velocity, id } => format!("note-on ch={channel} key={key} vel={velocity} id={id}"),
+            EventKind::NoteOff { channel, key, velocity, id } => format!("note-off ch={channel} key={key} vel={velocity} id={id}"),
+            EventKind::PadPress { pad, velocity } => format!("pad-press pad={pad} vel={velocity}"),
+            EventKind::PadRelease { pad } => format!("pad-release pad={pad}"),
+            EventKind::Control(Control::Sustain(down)) => format!("sustain {}", if down { "down" } else { "up" }),
+            EventKind::Control(Control::ModWheel(x)) => format!("wheel value14={}", n14(x)),
+            EventKind::Control(Control::PitchBend(x)) => format!("bend value={}", (x * 8192.0 + 8192.0).round() as i32),
+            EventKind::Control(Control::Aftertouch(x)) => format!("pressure value={}", n7(x)),
+            EventKind::Control(Control::PolyAftertouch { key, value }) => format!("poly-pressure key={key} value={}", n7(value)),
+            EventKind::Control(Control::Macro { index, value }) => format!("macro index={index} value14={}", n14(value)),
+            EventKind::AllNotesOff => "all-notes-off".to_string(),
+            EventKind::AllSoundOff => "all-sound-off".to_string(),
+            EventKind::ResetControllers => "reset-controllers".to_string(),
+            EventKind::Stop => "stop".to_string(),
+            EventKind::Reset => "reset".to_string(),
+        }
+    }
+}

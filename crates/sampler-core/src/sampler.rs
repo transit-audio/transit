@@ -95,6 +95,10 @@ pub struct SamplerCore {
     /// The open note-ons per key and channel: a note-off without a host id closes the oldest
     /// (#292).
     pairing: NotePairing,
+    /// Test seam (feature `testing`): each event the core applies, with the frame it applies it
+    /// at, while a test observes (`None` otherwise: nothing is kept).
+    #[cfg(feature = "testing")]
+    applied: Option<Vec<(u32, EventKind)>>,
 }
 
 impl Default for SamplerCore {
@@ -127,6 +131,8 @@ impl SamplerCore {
             members: Vec::new(),
             was_playing: None,
             pairing: NotePairing::new(),
+            #[cfg(feature = "testing")]
+            applied: None,
         }
     }
 
@@ -404,6 +410,10 @@ impl SamplerCore {
                     break;
                 }
                 started |= self.apply(e.kind, ctx, cursor, sources);
+                #[cfg(feature = "testing")]
+                if let Some(applied) = self.applied.as_mut() {
+                    applied.push((cursor as u32, e.kind));
+                }
                 i += 1;
             }
             if started {
@@ -839,6 +849,19 @@ impl SamplerCore {
         }
         self.diag.steals += 1;
         i
+    }
+
+    /// Test seam (feature `testing`): starts (or, `false`, stops) keeping each event the core
+    /// applies with the frame it applies it at. Allocates while on.
+    #[cfg(feature = "testing")]
+    pub fn observe_applied(&mut self, on: bool) {
+        self.applied = on.then(Vec::new);
+    }
+
+    /// Test seam (feature `testing`): the events applied since the last call, in order, emptied.
+    #[cfg(feature = "testing")]
+    pub fn take_applied(&mut self) -> Vec<(u32, EventKind)> {
+        self.applied.as_mut().map(core::mem::take).unwrap_or_default()
     }
 
     /// Test seam (feature `testing`): every active voice a note owns, as (channel, key, note id,

@@ -1053,3 +1053,26 @@ impl ModalVoiceInstrument {
         format!("held={held:032x} kept={kept:032x} pedal={}", self.sustain)
     }
 }
+
+/// The delivery log's encoding of this instrument's events (feature `testing`): notes and pressure
+/// by their raw MIDI integers; pitch bend as the 14-bit value it was read from
+/// (`round(bend * 8192 + 8192)`, exact: the reading is `(value - 8192) / 8192`); the mod wheel on
+/// the 14-bit scale (`round(wheel * 16383)`, the 14-bit value it was read from, or for a 7-bit CC 1
+/// the nearest 14-bit step of `value / 127`); the sustain pedal as down or up; the rest by name.
+impl crate::plugins::instrument_queue::builtin::Logged for Kind {
+    #[cfg(feature = "testing")]
+    fn logged(&self) -> String {
+        match *self {
+            Kind::On(key, vel) => format!("note-on key={key} vel={vel}"),
+            Kind::Off(key, vel) => format!("note-off key={key} vel={vel}"),
+            Kind::AllOff => "all-notes-off".to_string(),
+            Kind::SoundOff => "all-sound-off".to_string(),
+            Kind::Sustain(down) => format!("sustain {}", if down { "down" } else { "up" }),
+            Kind::Bend(b) => format!("bend value={}", (b * 8192.0 + 8192.0).round() as i32),
+            Kind::Wheel(w) => format!("wheel value14={}", (w * 16383.0).round() as i32),
+            Kind::Pressure(v) => format!("pressure value={v}"),
+            Kind::PolyPressure(key, v) => format!("poly-pressure key={key} value={v}"),
+            Kind::ResetControllers => "reset-controllers".to_string(),
+        }
+    }
+}

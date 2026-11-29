@@ -155,6 +155,14 @@ pub enum Channels {
     Notes,
 }
 
+/// A built-in's event as the delivery log writes it (feature `testing`): integers and named
+/// variants only, no float formatting. Each instrument states its mapping where it implements it.
+pub trait Logged {
+    /// The event's line in the log.
+    #[cfg(feature = "testing")]
+    fn logged(&self) -> String;
+}
+
 /// The queue of one built-in instrument instance.
 #[derive(Debug, Clone)]
 pub struct Queue<K> {
@@ -175,9 +183,13 @@ pub struct Queue<K> {
     clock: u64,
     #[cfg(feature = "testing")]
     now: u64,
+    /// Test seam (feature `testing`): what the Sampler's core applied in the current call, with
+    /// the frames it applied them at, to be logged in place of the queue's offsets.
+    #[cfg(feature = "testing")]
+    applied: Option<Vec<(u32, K)>>,
 }
 
-impl<K: Copy + core::fmt::Debug> Queue<K> {
+impl<K: Copy + Logged> Queue<K> {
     /// An empty queue, its storage allocated here (control thread).
     #[must_use]
     pub fn new(channels: Channels) -> Self {
@@ -194,6 +206,8 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
             clock: 0,
             #[cfg(feature = "testing")]
             now: 0,
+            #[cfg(feature = "testing")]
+            applied: None,
         }
     }
 
@@ -412,6 +426,11 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
     pub fn deliver(&mut self, it: &Item<K>) {
         #[cfg(feature = "testing")]
         self.log_delivery(it);
+        self.settle_item(it);
+    }
+
+    /// An item's ledger bookkeeping (see [`Queue::deliver`]).
+    fn settle_item(&mut self, it: &Item<K>) {
         match it.tag {
             Tag::Start(i) => self.ledger.start_handed(i),
             Tag::Release(i) | Tag::Implied(i) => self.ledger.free_entry(i),
@@ -447,13 +466,11 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
     /// The Sampler's core was handed every queued event in one call of `frames` (an event offset
     /// past the call acts after its last frame): their bookkeeping, then nothing is queued.
     pub fn hand_all(&mut self, frames: usize) {
+        #[cfg(feature = "testing")]
+        self.log_handed(frames);
         for i in 0..self.items.len() {
             if let Some(it) = self.items.get(i).copied() {
-                #[cfg(feature = "testing")]
-                {
-                    self.now = it.offset.min(frames) as u64;
-                }
-                self.deliver(&it);
+                self.settle_item(&it);
             }
         }
         self.items.clear();
@@ -546,7 +563,7 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
 // ---- The delivery log (feature `testing`): what the instrument was handed, exactly ----
 
 #[cfg(feature = "testing")]
-impl<K: Copy + core::fmt::Debug> Queue<K> {
+impl<K: Copy + Logged> Queue<K> {
     /// Test seam: starts (or, `false`, stops) logging every item the instrument is handed and the
     /// instrument's state lines, frames counted from here. Allocates; never while not observing.
     pub fn observe(&mut self, on: bool) {
@@ -569,9 +586,72 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
     /// Test seam: the instrument's semantic state after a call (`line`), at the frame the call
     /// ended.
     pub fn observe_state(&mut self, line: &str) {
-        let clock = self.clock;
+        let (clock, owned) = (self.clock, self.ledger.outstanding());
         if let Some(log) = self.obs.as_mut() {
-            log.push(format!("f={clock} state {line}"));
+            log.push(format!("f={clock} state {line} owned={owned}"));
+        }
+    }
+
+    /// Test seam: what the Sampler's core applied in the call about to be handed, in order, with
+    /// the frames it applied them at.
+    pub fn core_applied(&mut self, applied: Vec<(u32, K)>) {
+        if self.obs.is_some() {
+            self.applied = Some(applied);
+        }
+    }
+
+    /// The Sampler's call, logged from what its core applied: the queue's events in order, each
+    /// paired with the core's next application (its frame and the event the core actually applied);
+    /// bookkeeping items (`None`) at their offset, marked; anything the core applied beyond the
+    /// queue's events after them. A delay, a drop or a swap in the core shows in the lines.
+    fn log_handed(&mut self, frames: usize) {
+        let Some(applied) = self.applied.take() else {
+            for i in 0..self.items.len() {
+                if let Some(it) = self.items.get(i).copied() {
+                    self.now = it.offset.min(frames) as u64;
+                    self.log_delivery(&it);
+                }
+            }
+            return;
+        };
+        let mut next = applied.into_iter();
+        for i in 0..self.items.len() {
+            let Some(it) = self.items.get(i).copied() else { continue };
+            let tag = self.tag_name(it.tag);
+            let clock = self.clock;
+            let line = match it.kind {
+                Some(_) => match next.next() {
+                    Some((frame, kind)) => format!("f={} o={} {tag} {}", clock + u64::from(frame), it.offset, kind.logged()),
+                    None => format!("f=- o={} {tag} not-applied", it.offset),
+                },
+                None => format!("f={} o={} {tag} bookkeeping", clock + it.offset.min(frames) as u64, it.offset),
+            };
+            if let Some(log) = self.obs.as_mut() {
+                log.push(line);
+            }
+        }
+        for (frame, kind) in next {
+            let line = format!("f={} core-only {}", self.clock + u64::from(frame), kind.logged());
+            if let Some(log) = self.obs.as_mut() {
+                log.push(line);
+            }
+        }
+    }
+
+    /// A tag's name in the log: entries by sequence, safety slots by controller and channel.
+    fn tag_name(&self, tag: Tag) -> String {
+        let seq = |i: u16| self.ledger.get(i).map_or(u64::MAX, |e| e.seq);
+        match tag {
+            Tag::Start(i) => format!("start#{}", seq(i)),
+            Tag::Release(i) => format!("release#{}", seq(i)),
+            Tag::Implied(i) => format!("implied#{}", seq(i)),
+            Tag::Slot(s) => {
+                let name = ["all-sound-off", "reset-controllers", "all-notes-off"].get(usize::from(s % 3)).copied().unwrap_or("slot");
+                format!("{name}-slot-ch{}", s / 3)
+            }
+            Tag::Ordinary => "ordinary".to_string(),
+            Tag::Value => "value".to_string(),
+            Tag::Panic => "panic".to_string(),
         }
     }
 
@@ -579,23 +659,21 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
     pub fn adopt_observer(&mut self, from: &mut Queue<K>) {
         self.obs = from.obs.take();
         self.clock = from.clock;
+        self.applied = from.applied.take();
     }
 
     /// One delivered item: the frame it took effect at, its offset in the call, what it is to the
     /// ledger (entries named by sequence) and what the instrument applies.
     fn log_delivery(&mut self, it: &Item<K>) {
-        let Some(log) = self.obs.as_mut() else { return };
-        let seq = |i: u16| self.ledger.get(i).map_or(u64::MAX, |e| e.seq);
-        let tag = match it.tag {
-            Tag::Start(i) => format!("start#{}", seq(i)),
-            Tag::Release(i) => format!("release#{}", seq(i)),
-            Tag::Implied(i) => format!("implied#{}", seq(i)),
-            Tag::Slot(s) => format!("slot{s}"),
-            Tag::Ordinary => "ordinary".to_string(),
-            Tag::Value => "value".to_string(),
-            Tag::Panic => "panic".to_string(),
-        };
-        log.push(format!("f={} o={} {tag} {:?}", self.clock + self.now, it.offset, it.kind));
+        if self.obs.is_none() {
+            return;
+        }
+        let tag = self.tag_name(it.tag);
+        let what = it.kind.as_ref().map_or_else(|| "bookkeeping".to_string(), Logged::logged);
+        let line = format!("f={} o={} {tag} {what}", self.clock + self.now, it.offset);
+        if let Some(log) = self.obs.as_mut() {
+            log.push(line);
+        }
     }
 }
 
@@ -606,13 +684,13 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
 // another layout is refused by the typed reader, never migrated.
 
 #[cfg(feature = "testing")]
-impl<K: Copy + core::fmt::Debug> Queue<K> {
+impl<K: Copy + Logged> Queue<K> {
     /// Test seam (feature `testing`, #742): the complete state: the ledger (index-free), every
     /// queued item (offset, tag with its entry named by sequence, and its kind through `kind`), the
     /// ordinary count, the slots and the refusals.
     pub fn record_state(&self, w: &mut transit_state_record::Writer<'_>, kind: impl Fn(&K, &mut transit_state_record::Writer<'_>)) {
         // The delivery log is a test observation, not state.
-        let Queue { ledger, items, ordinary, slots, channels, refusals, obs: _, clock: _, now: _ } = self;
+        let Queue { ledger, items, ordinary, slots, channels, refusals, obs: _, clock: _, now: _, applied: _ } = self;
         ledger.record_state(w);
         w.usize(items.len());
         for it in items {
@@ -635,7 +713,7 @@ impl<K: Copy + core::fmt::Debug> Queue<K> {
         kind: impl Fn(&mut transit_state_record::Reader<'_>) -> Option<K>,
     ) -> Option<()> {
         // The delivery log is a test observation, not state.
-        let Queue { ledger, items, ordinary, slots, channels, refusals, obs: _, clock: _, now: _ } = self;
+        let Queue { ledger, items, ordinary, slots, channels, refusals, obs: _, clock: _, now: _, applied: _ } = self;
         ledger.restore_state(r)?;
         let n = r.usize().filter(|&n| n <= items.capacity())?;
         items.clear();
