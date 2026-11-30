@@ -308,6 +308,8 @@ enum Step {
     At(u32, PluginEvent),
     Panic,
     Stop,
+    /// A call the adapter skips (no frames): what is queued moves to offset 0, in arrival order.
+    Skip,
 }
 
 /// [`blocks`] with panics and Stops between admissions.
@@ -323,6 +325,7 @@ fn steps(p: &mut Box<dyn Plugin>, blocks: &[&[Step]]) -> Vec<Rec> {
                     p.all_notes_off();
                     p.reset();
                 }
+                Step::Skip => p.process(&mut io, 0),
             }
         }
         p.process(&mut io, 256);
@@ -582,4 +585,60 @@ fn an_edge_and_a_note_at_every_frame_arrive_at_their_frames_with_nothing_refused
             assert_eq!(replay(&recs), Voices::default());
         }
     }
+}
+
+/// ADR 0059 R1-h, a moved note-off through a skipped call: the skipped call's carry puts what is
+/// queued at offset 0 in arrival order, and the moved note-off's arrival number is newer than
+/// everything queued before the boundary, so it now follows them. What can precede it is only a
+/// note already ended in the same flush (with CC 123, a later note of the key whose own off was
+/// queued before the controller) or an event that changes no voice it ends (poly pressure queued
+/// after its off, which carries no id of the ended note). The plug-in ends exactly what the base
+/// ends: no voice sounds afterwards, with note ids and as MIDI bytes. Each case states the base's
+/// record (taken at 2e60c3a3 with the same script).
+#[test]
+fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
+    let mut fails = Vec::new();
+    let pressure = ev(0, Message::PolyPressure { key: 60, value: 64, id: NoteId::NONE });
+    let p64 = (64.0f64 / 127.0 * 1e6).round() as i64;
+    let cc123 = midi(0, 123, 0);
+    let first: &[Step] = &[Step::At(0, on(0, 60))];
+    let with_cc: &[Step] =
+        &[Step::At(192, off(0, 60)), Step::At(220, on(0, 60)), Step::At(240, off(0, 60)), Step::At(100, cc(0, 123, 0)), Step::Skip];
+    let with_panic: &[Step] = &[Step::At(192, off(0, 60)), Step::At(150, pressure), Step::Panic, Step::Skip];
+    // Note ids: (A, B) are the native ids the fixture logs for the first and second note-on.
+    for (what, second) in [("CC 123", with_cc), ("the panic", with_panic)] {
+        let recs = steps(&mut plugin(256), &[first, second]);
+        let ids: Vec<i64> = recs.iter().filter(|r| r.1 == 1).map(|r| r.3).collect();
+        let (a, b) = (ids.first().copied().unwrap_or(-1), ids.get(1).copied().unwrap_or(-1));
+        let (want, main): (Vec<Rec>, Vec<Rec>) = if what == "CC 123" {
+            (
+                vec![(0, 1, 60, a), (256, 1, 60, b), (256, 2, 60, b), (256, 2, 60, a), (256, 5, cc123, 0)],
+                vec![(0, 1, 60, a), (256, 2, 60, a), (256, 1, 60, b), (256, 2, 60, b), (256, 5, cc123, 0)],
+            )
+        } else {
+            (vec![(0, 1, 60, a), (256, 3, 60, p64), (256, 2, 60, a)], vec![(0, 1, 60, a), (256, 2, 60, a), (256, 3, 60, p64)])
+        };
+        let held = |r: &[Rec]| replay(r).held;
+        expect(&mut fails, held(&recs), held(&main), &format!("note ids, {what}: nothing sounds afterwards, as on the base"));
+        expect(&mut fails, recs, want, &format!("note ids, {what}: the record"));
+        // MIDI bytes.
+        let recs = steps(&mut midi_plugin(256), &[first, second]);
+        let (want, main): (Vec<Rec>, Vec<Rec>) = if what == "CC 123" {
+            (
+                vec![(0, 5, ON_60, 0), (256, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, OFF_60, 0), (256, 5, cc123, 0)],
+                vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, cc123, 0)],
+            )
+        } else {
+            (
+                vec![(0, 5, ON_60, 0), (256, 5, 0xA0_3C_40, 0), (256, 5, OFF_60, 0)],
+                vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, 0xA0_3C_40, 0)],
+            )
+        };
+        for stacking in [true, false] {
+            let what = format!("MIDI bytes, {what}, stacking {stacking}: voices left as on the base");
+            expect(&mut fails, midi_voices(&recs, 1000, stacking), midi_voices(&main, 1000, stacking), &what);
+        }
+        expect(&mut fails, recs, want, &format!("MIDI bytes, {what}: the record"));
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
 }

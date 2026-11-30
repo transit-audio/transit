@@ -406,6 +406,8 @@ enum Step {
     At(u32, PluginEvent),
     Panic,
     Stop,
+    /// A call the adapter skips (no frames): what is queued moves to offset 0, in arrival order.
+    Skip,
 }
 
 /// [`blocks`] with panics and Stops between admissions.
@@ -421,6 +423,7 @@ fn steps(p: &mut Box<dyn Plugin>, blocks: &[&[Step]]) -> Vec<Rec> {
                     p.all_notes_off();
                     p.reset();
                 }
+                Step::Skip => p.process(&mut io, 0),
             }
         }
         p.process(&mut io, 256);
@@ -558,4 +561,42 @@ fn a_call_that_applies_its_first_k_events_and_fails_leaves_nothing_after_stop() 
         both(&recs, &Voices::default(), &format!("k = {k}"));
         assert_eq!(transit_vst3_host::UNTRANSLATED.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
+}
+
+/// ADR 0059 R1-h, a moved note-off through a skipped call: the skipped call's carry puts what is
+/// queued at offset 0 in arrival order, and the moved note-off's arrival number is newer than
+/// everything queued before the boundary, so it now follows them. What can precede it is only a
+/// note already ended in the same flush (with CC 123, a later note of the key whose own off was
+/// queued before the controller) or an event that changes no voice it ends (poly pressure queued
+/// after its off, which carries no id of the ended note). The plug-in ends exactly what the base
+/// ends: no voice sounds afterwards. Each case states the base's record (taken at 2e60c3a3 with the
+/// same script); records are in the fixture's order within a call (notes, then points).
+#[test]
+fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
+    let mut fails = Vec::new();
+    let pressure = ev(0, Message::PolyPressure { key: 60, value: 64, id: NoteId::NONE });
+    let first: &[Step] = &[Step::At(0, on(60))];
+    let with_cc: &[Step] = &[Step::At(192, off(60)), Step::At(220, on(60)), Step::At(240, off(60)), Step::At(100, cc(123, 0)), Step::Skip];
+    let with_panic: &[Step] = &[Step::At(192, off(60)), Step::At(150, pressure), Step::Panic, Step::Skip];
+    for (what, second) in [("CC 123", with_cc), ("the panic", with_panic)] {
+        let recs = steps(&mut synth(256), &[first, second]);
+        let ids: Vec<i64> = recs.iter().filter(|r| r.code == 1).map(|r| r.b).collect();
+        let (a, b) = (ids.first().copied().unwrap_or(-1), ids.get(1).copied().unwrap_or(-1));
+        let got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+        let (want, main): (Vec<(u64, u32, u32, i64)>, Vec<(u64, u32, u32, i64)>) = if what == "CC 123" {
+            (
+                vec![(0, 1, 60, a), (256, 1, 60, b), (256, 2, 60, b), (256, 2, 60, a), (257, 4, 700, 0)],
+                vec![(0, 1, 60, a), (256, 2, 60, a), (256, 1, 60, b), (256, 2, 60, b), (257, 4, 700, 0)],
+            )
+        } else {
+            (vec![(0, 1, 60, a), (256, 3, 60, -1), (256, 2, 60, a)], vec![(0, 1, 60, a), (256, 2, 60, a), (256, 3, 60, -1)])
+        };
+        let sounding = |r: &[(u64, u32, u32, i64)]| {
+            let recs: Vec<Rec> = r.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
+            read(&recs, true).sounding()
+        };
+        expect(&mut fails, sounding(&got), sounding(&main), &format!("{what}: nothing sounds afterwards, as on the base"));
+        expect(&mut fails, got, want, &format!("{what}: the record"));
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
