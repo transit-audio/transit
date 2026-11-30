@@ -16,10 +16,11 @@
 //! 2. an up-class value is never handed while a reservation other than its own is live, and (time
 //!    order) an old release never lifts a press admitted after the boundary that retired its own;
 //! 3. ordinary playing is preserved: with admission in time order and no boundary, the queue hands
-//!    exactly what the base's delivery hands (the base's ordering modelled independently: offsets
-//!    clamped to the call, then offset and arrival; a skipped call moves everything to offset 0 in
-//!    arrival order), and with admission in time order every value admitted after the last boundary
-//!    is handed (an implementation that drops every value fails both).
+//!    exactly what the base's delivery hands, in the same call and sub-call at the same offset (the
+//!    base's ordering modelled independently: offsets clamped to the call, then offset and arrival;
+//!    a skipped call moves everything to offset 0 in arrival order), and with admission in time
+//!    order every value admitted after the last boundary is handed (an implementation that drops
+//!    every value fails both).
 //!
 //! It also checks after every command that the queue's own accounting holds (tokens, active
 //! counts, ordinary slots) and, at the end, that every discarded value was counted exactly once.
@@ -316,11 +317,16 @@ impl Model {
     }
 }
 
-/// The base's delivery for ordinary playing, modelled independently: (offset, arrival) per event.
+/// Where and what was handed: (call, sub-call, offset in the call, arrival number).
+type Handed = (u32, usize, u32, u64);
+
+/// The base's delivery for ordinary playing, modelled independently: (offset, arrival) per event,
+/// and what it hands with its coordinates.
 #[derive(Default)]
 struct Base {
     items: Vec<(u32, u64)>,
-    out: Vec<u64>,
+    out: Vec<Handed>,
+    calls: u32,
 }
 
 impl Base {
@@ -331,10 +337,12 @@ impl Base {
         for it in &mut self.items {
             it.0 = it.0.min(frames - 1);
         }
-        for &end in ends {
+        let k = self.calls;
+        self.calls += 1;
+        for (j, &end) in ends.iter().enumerate() {
             let mut now: Vec<(u32, u64)> = self.items.iter().copied().filter(|it| it.0 < end).collect();
             now.sort_unstable();
-            self.out.extend(now.iter().map(|it| it.1));
+            self.out.extend(now.iter().map(|it| (k, j, it.0, it.1)));
             self.items.retain(|it| it.0 >= end);
         }
         self.skip();
@@ -377,8 +385,8 @@ fn run(cmds: &[Cmd], frames: u32, separate: bool, seen: &mut Seen) -> Option<Str
             last_frame = 0;
         }
     }
-    let mut delivered: Vec<u64> = Vec::new();
-    let step = |q: &mut Delivery, m: &mut Model, base: &mut Base, delivered: &mut Vec<u64>, c: Cmd| {
+    let mut delivered: Vec<Handed> = Vec::new();
+    let step = |q: &mut Delivery, m: &mut Model, base: &mut Base, delivered: &mut Vec<Handed>, c: Cmd| {
         match c {
             Cmd::Val(p, v, f) => {
                 let (ch, n) = PEDALS[p];
@@ -412,12 +420,12 @@ fn run(cmds: &[Cmd], frames: u32, separate: bool, seen: &mut Seen) -> Option<Str
                     _ => vec![frames],
                 };
                 q.prepare(frames);
-                for &end in &ends {
+                for (j, &end) in ends.iter().enumerate() {
                     let batch = q.batch(end).to_vec();
                     for it in &batch {
                         m.handed(it, in_order);
                         if m.by_seq.contains_key(&it.seq) {
-                            delivered.push(it.seq);
+                            delivered.push((base.calls, j, it.offset, it.seq));
                         }
                     }
                     q.finish(true);

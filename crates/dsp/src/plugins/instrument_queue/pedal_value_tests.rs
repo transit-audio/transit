@@ -183,11 +183,12 @@ fn a_failed_or_unmade_call_commits_nothing_projected() {
     assert_eq!((q.discarded(), q.ordinary()), (0, 0));
 }
 
-/// The token pool never runs out. At the most a sequence can hold, 703 reservations keep their
-/// tokens (their values handed, their releases waiting) while 1,024 queued values each hold the
-/// token of a reservation that has ended: 1,727 of the pool's 1,728 (the 704th entry is the one the
-/// ended reservations passed through, and the allowance is full). Nothing is refused, and after
-/// delivery every token is back.
+/// The token pool never runs out. 703 reservations keep their tokens (their values handed, their
+/// releases waiting) while 1,024 queued values each hold the token of a reservation that has ended:
+/// 1,727 tokens in use, nothing refused. A press then takes the last entry, and its first attempted
+/// tied value takes the last token before the full allowance refuses the value: all 1,728 in use,
+/// which is safe, since every entry now has its token and no ordinary slot is left for a value that
+/// could need another. After delivery every token is back.
 #[test]
 fn the_token_pool_holds_every_reservation_and_every_retained_value() {
     let mut q = Delivery::new(false);
@@ -218,9 +219,15 @@ fn the_token_pool_holds_every_reservation_and_every_retained_value() {
     assert_eq!(q.values().tokens_in_use(), TOKENS - 1);
     assert_eq!(q.refusals.starts + q.refusals.ordinary, 0, "nothing refused");
     ok(&q);
+    assert!(q.admit(t, &cc(0, 67, 127)), "a press into the last entry");
+    assert!(!q.admit(t, &cc(0, 67, 100)), "its value is refused at the full allowance");
+    assert_eq!(q.refusals.ordinary, 1);
+    assert_eq!(q.values().tokens_in_use(), TOKENS, "the refused value's tie took the last token");
+    ok(&q);
+    assert!(q.admit(far, &cc(0, 67, 0)), "that press's release");
     let handed = q.batch(u32::MAX).to_vec();
     assert_eq!(handed.iter().filter(|it| matches!(it.class, Class::Value(_))).count(), 0, "no retained value is handed");
-    assert_eq!(handed.len(), ENTRIES - 1, "the 703 releases");
+    assert_eq!(handed.len(), ENTRIES + 1, "the 703 releases, the last press and its release");
     q.finish(true);
     assert_eq!(q.discarded(), ORDINARY as u64);
     assert_eq!((q.ledger().outstanding(), q.ordinary()), (0, 0));
@@ -230,9 +237,12 @@ fn the_token_pool_holds_every_reservation_and_every_retained_value() {
 
 /// The operation bound with many release-bearing sub-calls and retained values: 256 notes and one
 /// pedal sound; 256 note-offs at frames 0 to 255 and 256 values of the held pedal at 256 to 511
-/// are delivered in 512 one-frame sub-calls. Every value is handed. The validation work (the scan
-/// for each batch's end, the projection's fixed setup, each batch item visited and settled) is at
-/// most 3 per queued event plus 3 per sub-call: no rescan of the retained values after a sub-call.
+/// are delivered in 512 one-frame sub-calls. Every value is handed. The validation work, an
+/// instrumented visit count on the path of batches that complete (the scan for each batch's end, the
+/// projection's fixed setup, each batch item visited and settled), is at most 3 per queued event
+/// plus 3 per sub-call: no rescan of the retained values after a sub-call. Not counted: the fixed
+/// passes over the 704 entries at the panic and Stop (revocation) and at a processing error
+/// (recount), and the sort that puts back a batch abandoned without `finish`.
 #[test]
 fn validation_work_is_bounded_per_event_and_sub_call() {
     let mut q = Delivery::new(false);
@@ -266,7 +276,8 @@ fn validation_work_is_bounded_per_event_and_sub_call() {
 
 /// CC 121 moves an already-queued pedal release of its channel to its frame, ahead of it, keeping
 /// the release's payload and arrival number; a release queued at or before the controller's frame
-/// stays; another channel's is untouched; a press queued for a later frame is not ended by it.
+/// stays; another channel's is untouched. A press queued for a later frame keeps its start, and the
+/// inherited `Ledger::imply` closes it with an implied release at the press's own frame (150).
 #[test]
 fn cc_121_moves_its_channels_queued_pedal_releases() {
     let mut q = Delivery::new(false);

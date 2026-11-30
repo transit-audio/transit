@@ -17,7 +17,8 @@
 //!
 //! **Identity.** A queued value names its reservation by a token, not by a ledger slot, so a freed
 //! and reused slot can never be mistaken for the value's own reservation. A token is taken (from a
-//! fixed pool) the first time a value is admitted under a reservation and maps to that
+//! fixed pool) by the first tied value attempted under a reservation (before the allowance check,
+//! so a refused value can take it; it then stays with the reservation) and maps to that
 //! reservation's slot until the reservation ends; then it is retired (it maps to nothing) and is
 //! returned to the pool only when no queued value holds it any longer. Every live token is either
 //! mapped to an outstanding reservation (at most [`ENTRIES`]) or retired and held by at least one
@@ -252,8 +253,9 @@ impl Values {
         }
     }
 
-    /// The panic or Stop: the values queued under every outstanding reservation lose their
-    /// eligibility (the owed releases stay owed). One pass over the slots.
+    /// The panic or Stop: the down-class values queued under every outstanding reservation lose
+    /// their eligibility (the owed releases stay owed); up-class values keep the up-class rule (handed
+    /// when no other reservation of their pedal is active). One pass over the slots.
     pub fn revoke_all(&mut self) {
         for &t in self.of_entry.iter() {
             if let Some(tok) = self.tokens.get_mut(usize::from(t)) {

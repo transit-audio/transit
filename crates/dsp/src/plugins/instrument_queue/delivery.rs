@@ -681,7 +681,8 @@ impl Delivery {
         self.ledger.release_all(refault, |i, what, e| match what {
             Settle::Cancel => {
                 items.retain(|it| it.class != Class::Start(i) && it.class != Class::Release(i));
-                // Its values stay queued and are discarded at delivery: their press never sounded.
+                // Its values stay queued: down-class ones are discarded at delivery (their press
+                // never sounded); up-class ones are handed only while no other press is active.
                 values.retire(i);
             }
             Settle::Owe => {
@@ -698,9 +699,10 @@ impl Delivery {
         // release everything owned at their boundary: a release already queued for a later frame,
         // a note-off or a pedal release, belongs to an entry whose start was handed (the others
         // were cancelled with theirs), and is settled there, at offset 0 with the owed releases, so
-        // it cannot end a note or lift a pedal pressed after the boundary. The values queued under
-        // those reservations lose their eligibility (revoked; their releases stay owed), so a
-        // down-class value cannot press an ended pedal again; delivery discards it. Every other
+        // it cannot end a note or lift a pedal pressed after the boundary. The down-class values
+        // queued under those reservations lose their eligibility (revoked; their releases stay
+        // owed), so none can press an ended pedal again; delivery discards them. Up-class values
+        // keep the up-class rule: handed only while no other reservation of their pedal is active. Every other
         // queued event keeps its queued offset. Each moved release keeps its own arrival number,
         // and a skipped call's carry puts every queued event at offset 0 in arrival order; when a
         // skipped call follows the boundary before anything else is admitted, the carried queue is
@@ -714,8 +716,9 @@ impl Delivery {
     /// note-off and every owned pedal whose release is not already queued gets its release, at
     /// offset 0, and a release already queued for a later frame (a note-off or a pedal release)
     /// moves to offset 0 with them (in their arrival order); starts still queued are cancelled with
-    /// their releases; the pedal values queued under the ended reservations are discarded at
-    /// delivery; every other queued event keeps its queued offset (a queued offset is not a
+    /// their releases; the down-class pedal values queued under the ended reservations are
+    /// discarded at delivery, and up-class ones are handed only while no other reservation of their
+    /// pedal is active; every other queued event keeps its queued offset (a queued offset is not a
     /// delivered frame at VST3, where 3b's separation applies). Nothing is reset.
     pub fn all_notes_off(&mut self) {
         self.release_all(false);

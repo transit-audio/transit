@@ -293,7 +293,11 @@ fn table(n: u8) -> Vec<Case> {
             ],
         },
         Case {
-            name: "A's released entry freed and reused by a cancelled press: A's down value is discarded at the panic",
+            // CLAP separates nothing, so A's value is checked in the same call as A's release (after
+            // it) and cannot wait past it; holding a value across the reuse of its entry needs a value
+            // that waits past a successful call, which only VST3's separation (3b) gives: that case is
+            // in the VST3 table, and the shared queue's reuse test covers it directly.
+            name: "A's down value after A's release and the note safety controllers at the block's end is discarded in that call; a later press and the panic change nothing",
             blocks: vec![
                 vec![a],
                 vec![at(255, 100), at(254, 0), Step::At(254, cc(0, 120, 0)), Step::At(254, cc(0, 123, 0))],
