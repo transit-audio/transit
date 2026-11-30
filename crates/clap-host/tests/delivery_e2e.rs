@@ -562,6 +562,39 @@ fn descending_controllers_deliver_every_queued_off_once_ahead_of_the_earliest() 
     assert_eq!(got, want);
 }
 
+/// The events a controller does not move keep their relative order around the releases it moves:
+/// at one frame, controllers and an unmoved release (of a note whose start comes after the
+/// controller) are interleaved with moved releases in arrival order; after the move, the unmoved
+/// ones are still in that order at that frame.
+#[test]
+fn unmoved_events_keep_their_order_around_moved_releases() {
+    let second: &[(u32, PluginEvent)] = &[
+        (200, cc(0, 1, 1)),
+        (200, off(0, 60)),
+        (150, on(0, 64)),
+        (200, off(0, 64)),
+        (200, cc(0, 1, 2)),
+        (200, off(0, 62)),
+        (200, cc(0, 1, 3)),
+        (100, cc(0, 123, 0)),
+    ];
+    let recs = blocks(&mut plugin(256), &[&[(0, on(0, 60)), (0, on(0, 62))], second]);
+    let ids: Vec<i64> = recs.iter().filter(|r| r.1 == 1).map(|r| r.3).collect();
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+    let got: Vec<Rec> = recs.into_iter().filter(|r| r.0 >= 256).collect();
+    let want = vec![
+        (356, 2, 60, a),
+        (356, 2, 62, b),
+        (356, 5, midi(0, 123, 0), 0),
+        (406, 1, 64, c),
+        (456, 5, midi(0, 1, 1), 0),
+        (456, 2, 64, c),
+        (456, 5, midi(0, 1, 2), 0),
+        (456, 5, midi(0, 1, 3), 0),
+    ];
+    assert_eq!(got, want);
+}
+
 /// What a safety controller does not end keeps its queued release where it is: a note whose start
 /// comes after the controller, a note of another channel, a note at CC 121 and a press at CC 123,
 /// and a release at the controller's own frame (ahead of it, in arrival order).
