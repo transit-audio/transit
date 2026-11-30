@@ -348,7 +348,8 @@ impl Delivery {
     /// (the implied releases [`Ledger::imply`] adds before it are not counted here, and that path
     /// is not linear).
     fn move_to(&mut self, at: u32, pick: impl Fn(&Item) -> bool) {
-        // Test seam: every probe, visit, swap, comparison and relabel below counts one unit.
+        // Test seam: every probe (of both binary searches), visit, swap, comparison and moved
+        // release below counts one unit.
         #[cfg(test)]
         let work = &self.work;
         let count = |n: usize| {
@@ -390,7 +391,10 @@ impl Delivery {
         // already at `at` by arrival number, the one ordering here (O(M log M) comparisons for the
         // M events at `at`, the moved ones included; the standard library's unstable sort
         // guarantees that worst case).
-        let q = items.partition_point(|x| x.offset < at);
+        let q = items.partition_point(|x| {
+            count(1);
+            x.offset < at
+        });
         if let Some(frame) = items.get_mut(q..p + k) {
             frame.sort_unstable_by(|a, b| {
                 count(1);

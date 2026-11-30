@@ -21,14 +21,15 @@ fn deliver(q: &mut Delivery, frames: u32) {
 /// The operation bound of one controller's supersession, O(E + Q + M log M), from what the test
 /// seam counts (one unit per ledger slot visited, queued event visited, binary-search probe, swap,
 /// ordering comparison and moved release): one pass over the ledger and the queue to find the
-/// stale set (E + Q), the search for the first later event (at most log2(Q) + 1 = 12 probes), one
+/// stale set (E + Q), the two binary searches for the boundary frame's bounds (at most
+/// log2(Q) + 1 = 12 probes each), one
 /// backward pass with at most one swap per event (2Q), the K moved releases (each keeps its own
 /// arrival number), and the one ordering of the boundary frame's M events by arrival number (here
 /// M = K, the moved releases alone). The standard library bounds its unstable sort's comparisons
 /// by O(M log M) without stating the constant; 4 x M x ceil(log2 M) is a generous allowance, and
 /// the measured figure is printed. Q is at most the native list (2,480), K and M here at most the
 /// ledger (704, ceil(log2) = 10).
-const PER_CONTROLLER: u64 = (ENTRIES + NATIVE_EVENTS + 12 + 2 * NATIVE_EVENTS + 4 * ENTRIES * 10 + ENTRIES) as u64;
+const PER_CONTROLLER: u64 = (ENTRIES + NATIVE_EVENTS + 24 + 2 * NATIVE_EVENTS + 4 * ENTRIES * 10 + ENTRIES) as u64;
 
 /// 704 notes sound; their offs are queued at 192; then 96 CC 123 arrive at frames 95 down to 0, so
 /// every controller ends the same notes again at an earlier frame. The plug-in gets every off once,
