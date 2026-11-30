@@ -14,7 +14,8 @@
 //! - Events the instrument does not read (the converter returns `None`: CC 66, 67 and 69 among
 //!   them) are accepted and dropped, owning nothing, as before.
 //! - A safety controller (CC 120, 121, 123) is the instrument's own release of what it implies
-//!   (and supersedes a release of those notes or presses already queued for a later frame):
+//!   (a release of those notes or presses already queued for a later frame moves, payload and
+//!   identity kept, to the controller's frame ahead of it):
 //!   the implied releases are bookkeeping items that free their entries where the controller is
 //!   applied, so the controller acts exactly as before. Only where the controller itself cannot be
 //!   forwarded (a repeat of one kind and channel before a call, at a full ordinary allowance), or
@@ -377,8 +378,9 @@ impl<K: Copy + Logged> Queue<K> {
                 }
             });
         }
-        // The superseded releases, oldest first, at the controller (bookkeeping where it is
-        // forwarded, else the instrument's own release event).
+        // The superseded releases, oldest first, moved to the controller's frame ahead of it: the
+        // same release the host sent, its payload and identity kept (ADR 0059, Decision 1), nothing
+        // left at its former frame, never ahead of its start (the stale condition above).
         loop {
             let next = self
                 .ledger
@@ -386,14 +388,14 @@ impl<K: Copy + Logged> Queue<K> {
                 .filter(|(i, _)| stale.get(usize::from(*i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0))
                 .min_by_key(|(_, e)| e.seq)
                 .map(|(i, e)| (i, *e));
-            let Some((i, e)) = next else { break };
+            let Some((i, _)) = next else { break };
             if let Some(word) = stale.get_mut(usize::from(i) / 64) {
                 *word &= !(1 << (i % 64));
             }
-            self.items.retain(|q| !matches!(q.tag, Tag::Release(j) | Tag::Implied(j) if j == i));
-            let release = if forwarded { None } else { kind(&e.release_event(), e.native) };
-            let tag = if release.is_some() { Tag::Release(i) } else { Tag::Implied(i) };
-            Self::insert(&mut self.items, offset, release, tag);
+            if let Some(pos) = self.items.iter().position(|q| matches!(q.tag, Tag::Release(j) | Tag::Implied(j) if j == i) && q.offset > offset) {
+                let it = self.items.remove(pos);
+                Self::insert(&mut self.items, offset, it.kind, it.tag);
+            }
         }
         match slot {
             Some(s) => {

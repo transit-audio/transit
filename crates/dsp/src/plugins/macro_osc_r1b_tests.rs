@@ -145,3 +145,8 @@ fn the_panic_keeps_unrelated_events_at_their_frames() {
 fn a_safety_controller_settles_a_queued_release() {
     scenarios::a_safety_controller_settles_a_queued_release(make);
 }
+
+#[test]
+fn a_safety_controller_moves_queued_releases_with_their_payload() {
+    scenarios::a_safety_controller_moves_queued_releases_with_their_payload(make);
+}

@@ -681,3 +681,76 @@ pub(crate) fn a_safety_controller_settles_a_queued_release<P: Probe>(make: impl 
     assert!(p.pedal_down(), "the old release no longer lifts the new press");
     assert_eq!(outstanding(&p), 1);
 }
+
+/// The delivery-log lines with offset `o` delivered within frames `from..to`, as (frame, rest).
+fn delivered_at(log: &[String], o: usize, from: u64, to: u64) -> Vec<String> {
+    log.iter()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("f=")?;
+            let (f, rest) = rest.split_once(' ')?;
+            let f: u64 = f.parse().ok()?;
+            let rest = rest.strip_prefix(&format!("o={o} "))?;
+            (from..to).contains(&f).then(|| rest.to_string())
+        })
+        .collect()
+}
+
+/// A safety controller that ends notes (CC 123, CC 120) or a pedal press (CC 121) whose releases
+/// are already queued for later frames moves those same releases to its frame ahead of itself,
+/// oldest reservation first, with their payload (the release velocity) and identity, and leaves
+/// nothing at their former frames (ADR 0059, Decision 1, safety controllers: the sentence for
+/// hosted and built-in instruments alike). Observed through the instrument's delivery log.
+pub(crate) fn a_safety_controller_moves_queued_releases_with_their_payload<P: Probe>(make: impl Fn() -> P) {
+    for controller in [123u8, 120] {
+        let mut p = make();
+        p.observe_delivery(true);
+        assert!(p.event(0, &on(60, PluginEvent::NO_ID)));
+        assert!(p.event(0, &on(62, PluginEvent::NO_ID)));
+        render(&mut p, BLOCK, BLOCK);
+        let vel = |key: u8, velocity: u8| PluginEvent {
+            channel: 0,
+            note_id: PluginEvent::NO_ID,
+            message: Message::NoteOff { key, velocity, id: NoteId::NONE },
+        };
+        assert!(p.event(192, &vel(60, 90)), "60's release, velocity 90, queued late");
+        assert!(p.event(190, &vel(62, 91)), "62's release, velocity 91, queued late");
+        assert!(p.event(0, &cc(controller, 0)));
+        render(&mut p, BLOCK, BLOCK);
+        let log = p.delivery_log();
+        let at0 = delivered_at(&log, 0, BLOCK as u64, 2 * BLOCK as u64);
+        let releases: Vec<&String> = at0.iter().filter(|l| l.starts_with("release#")).collect();
+        assert_eq!(releases.len(), 2, "CC {controller}: both releases at the controller's frame: {at0:?}");
+        assert!(
+            releases[0].contains("key=60 vel=90") && releases[1].contains("key=62 vel=91"),
+            "CC {controller}: oldest reservation first, payload kept: {releases:?}"
+        );
+        let names = ["all-sound-off", "reset-controllers", "all-notes-off"];
+        let slot = names[match controller {
+            120 => 0,
+            121 => 1,
+            _ => 2,
+        }];
+        let pos = |needle: &str| at0.iter().position(|l| l.contains(needle)).unwrap_or(usize::MAX);
+        assert!(pos("key=62 vel=91") < pos(&format!("{slot}-slot")), "CC {controller}: ahead of the controller: {at0:?}");
+        for o in [190, 192] {
+            assert!(delivered_at(&log, o, BLOCK as u64, 3 * BLOCK as u64).is_empty(), "CC {controller}: nothing at the former frame {o}");
+        }
+        assert_eq!(outstanding(&p), 0);
+    }
+    // CC 121 and a queued pedal release: the same release at the controller's frame.
+    let mut p = make();
+    p.observe_delivery(true);
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(192, &cc(64, 30)), "the press's release (value 30), queued late");
+    assert!(p.event(0, &cc(121, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    let log = p.delivery_log();
+    let at0 = delivered_at(&log, 0, BLOCK as u64, 2 * BLOCK as u64);
+    let pos = |needle: &str| at0.iter().position(|l| l.contains(needle)).unwrap_or(usize::MAX);
+    assert!(pos("release#") < pos("reset-controllers-slot"), "CC 121: the pedal's release ahead of it: {at0:?}");
+    assert!(at0.iter().any(|l| l.starts_with("release#") && l.contains("sustain up")), "CC 121: the release itself, not bookkeeping: {at0:?}");
+    assert!(delivered_at(&log, 192, BLOCK as u64, 3 * BLOCK as u64).is_empty(), "CC 121: nothing at the former frame");
+    assert!(!p.pedal_down());
+    assert_eq!(outstanding(&p), 0);
+}
