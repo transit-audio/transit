@@ -651,7 +651,14 @@ impl Vst3Plugin {
             shared,
         };
         #[cfg(test)]
-        CONSTRUCTED.set([p.delivery.capacity(), p.notes.capacity(), p.timed.capacity(), p.points.capacity(), p.batch.capacity()]);
+        CONSTRUCTED.set([
+            p.delivery.capacity(),
+            p.notes.capacity(),
+            p.timed.capacity(),
+            p.points.capacity(),
+            p.batch.capacity(),
+            p.delivery.value_storage(),
+        ]);
         let shared = Arc::clone(&p.shared);
         let core = lock(&shared.core);
         let mut values = Vec::with_capacity(p.ids.len());
@@ -1361,8 +1368,8 @@ struct Vst3Editor {
 std::thread_local! {
     /// Test seam (ADR 0059 storage accounting): the capacities the last `Vst3Plugin::new` on this
     /// thread allocated: delivery items, translated notes, timed points, merged points, host-value
-    /// batch.
-    pub(crate) static CONSTRUCTED: std::cell::Cell<[usize; 5]> = const { std::cell::Cell::new([0; 5]) };
+    /// batch, and the bytes of the delivery's pedal-value validation.
+    pub(crate) static CONSTRUCTED: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
 }
 
 #[cfg(test)]

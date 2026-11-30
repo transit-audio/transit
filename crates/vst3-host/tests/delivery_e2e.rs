@@ -595,12 +595,13 @@ fn a_moved_note_off_through_a_skipped_call_carries_as_on_the_base() {
 }
 
 /// A moved note-off beside an already-queued pedal-up at the panic and Stop (rounds 8 and 10):
-/// (i) through a skipped call the carry delivers exactly what the base delivers (A's off at 0, the
-/// up at 1); (ii) with both queued at 192 and no skipped call, the branch delivers A's off at the
-/// boundary (frame 0) and the up at 192, an ACCEPTED difference: the base gives A's off 192 and the
-/// up 193 (3b's separation). The pedal ends up and the note ends as on the base, and no event of
-/// the pair arrives later than on the base. Each case states the base's record (taken at 2e60c3a3
-/// with the same script); records are sorted by frame, code and parameter.
+/// (i) through a skipped call the carry delivers exactly what the base delivers (A's off at frame
+/// 0, the up at 1 by 3b's separation); (ii) with both queued at 192 and no skipped call, both are
+/// settled at the boundary in their arrival order (A's off at 0, the up at 1), since the panic and
+/// Stop move queued pedal releases as well as note-offs (ADR 0059, Decision 1): the base gives A's
+/// off 192 and the up 193. The pedal ends up and the note ends as on the base, and no event of the
+/// pair arrives later than on the base. Each case states the base's record (taken at 2e60c3a3 with
+/// the same script); records are sorted by frame, code and parameter.
 #[test]
 fn a_moved_note_off_beside_a_queued_pedal_up_carries_as_on_the_base_and_moves_only_without_a_skipped_call() {
     let mut fails = Vec::new();
@@ -617,7 +618,7 @@ fn a_moved_note_off_beside_a_queued_pedal_up_carries_as_on_the_base_and_moves_on
             let (tail, main_tail) = if case.starts_with("(i)") {
                 ([(256, 2, 60, a), (257, 4, 100, 0)], [(256, 2, 60, a), (257, 4, 100, 0)])
             } else {
-                ([(256, 2, 60, a), (448, 4, 100, 0)], [(448, 2, 60, a), (449, 4, 100, 0)])
+                ([(256, 2, 60, a), (257, 4, 100, 0)], [(448, 2, 60, a), (449, 4, 100, 0)])
             };
             let want: Vec<(u64, u32, u32, i64)> = start.iter().copied().chain(tail).collect();
             let main: Vec<(u64, u32, u32, i64)> = start.iter().copied().chain(main_tail).collect();
@@ -692,10 +693,12 @@ fn a_moved_note_off_before_queued_controller_events_through_a_skipped_call_carri
 /// ADR 0059 R1-h, a moved note-off keeps its carried order (round 10): sustain down and note A were
 /// delivered; A's off at 100, sustain up at 150, a second press at 160 and value 80 at 170 are
 /// queued; the panic (or Stop), a skipped call, a normal call. The panic cancels the unhanded
-/// second press; value 80 survives the panic (Stop's reset drops it). The moved note-off keeps its
-/// place among the events admitted before the boundary, so the carry delivers exactly what the
-/// base delivers (VST3 keeps one point per parameter and offset, so the up and the 80 share one
-/// point there). Each case states the base's record (taken at 2e60c3a3 with the same script).
+/// second press, and value 80, a value of that cancelled press, is discarded at delivery (ADR 0059,
+/// Decision 1, "Pedals"; Stop's reset drops it on both). The moved note-off keeps its place among
+/// the events admitted before the boundary, so the carry delivers A's off at 0 and the up at 1.
+/// The base, which kept one point per parameter and offset, gave the up and the 80 one point, 80:
+/// the pedal stayed down with no reservation and A sustained. Each case states the base's record
+/// (taken at 2e60c3a3 with the same script) and what is delivered now.
 #[test]
 fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustain_it() {
     let mut fails = Vec::new();
@@ -707,9 +710,17 @@ fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustai
         let a = recs.iter().find(|r| r.code == 1).map_or(-1, |r| r.b);
         let mut got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
         got.sort_unstable();
-        let last = if what == "panic" { 629_921 } else { 0 };
-        let main = vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, last)];
-        expect(&mut fails, got, main, &format!("{what}: the record equals the base's"));
+        let base_last = if what == "panic" { 629_921 } else { 0 };
+        let main = [(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, base_last)];
+        let main: Vec<Rec> = main.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
+        expect(&mut fails, read(&main, true).down(64), what == "panic", &format!("{what}: the base left the pedal down at the panic"));
+        let want = vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, 0)];
+        let recs: Vec<Rec> = got.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
+        for first in [true, false] {
+            let v = read(&recs, first);
+            expect(&mut fails, (v.sounding(), v.down(64)), (0, false), &format!("{what}: A ends and the pedal is up (points first: {first})"));
+        }
+        expect(&mut fails, got, want, &format!("{what}: the record"));
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }

@@ -167,8 +167,16 @@ fn storage_is_accounted() {
     assert_eq!(NATIVE_EVENTS, 2480);
     assert_eq!(std::mem::size_of::<Option<Entry>>(), 24, "one ledger entry");
     assert_eq!(std::mem::size_of::<Item>(), 40, "one queued event of the native list");
-    let bytes = ENTRIES * std::mem::size_of::<Option<Entry>>() + ENTRIES * 2 + NATIVE_EVENTS * std::mem::size_of::<Item>();
-    assert_eq!(bytes, 16_896 + 1_408 + 99_200, "ledger, free list and native list per hosted instance");
+    // The pedal-value validation (delivery-time identity): a four-byte token per reservation and per
+    // retained value, a two-byte free index each, and a two-byte token per ledger entry, measured
+    // from the constructed buffers.
+    assert_eq!(std::mem::size_of::<super::pedal_values::Token>(), 4, "one reservation token");
+    assert_eq!(super::pedal_values::TOKENS, ENTRIES + ORDINARY);
+    let q = Delivery::new(false);
+    assert_eq!(q.capacity(), NATIVE_EVENTS);
+    assert_eq!(q.value_storage(), 1_728 * 4 + 1_728 * 2 + 704 * 2, "tokens, their free list, a token per entry");
+    let bytes = ENTRIES * std::mem::size_of::<Option<Entry>>() + ENTRIES * 2 + NATIVE_EVENTS * std::mem::size_of::<Item>() + q.value_storage();
+    assert_eq!(bytes, 16_896 + 1_408 + 99_200 + 11_776, "ledger, free list, native list and pedal-value tokens per hosted instance");
 }
 
 #[test]

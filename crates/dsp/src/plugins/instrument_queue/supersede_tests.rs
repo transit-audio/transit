@@ -1,9 +1,10 @@
 //! ADR 0059, Decision 1, "Safety controllers", for notes: a safety controller (CC 120 or 123) that
 //! ends an owned note whose note-off is already queued for a later frame moves that note-off to its
-//! own frame, ahead of it, in arrival order (each keeps its own arrival number). These tests pin the delivered result and the
-//! operation bound of that move at the shared queue (the adapters' tests pin what the plug-in
-//! receives). Pedal presses are deliberately excluded here: the hosted queue does not move pedal
-//! releases yet.
+//! own frame, ahead of it, in arrival order (each keeps its own arrival number). These tests pin the
+//! delivered result and the operation bound of that move at the shared queue (the adapters' tests
+//! pin what the plug-in receives). Pedal releases moved by CC 121, the panic and Stop, with the
+//! delivery-time validation of queued pedal values that protects them, are tested in
+//! `pedal_value_tests.rs`.
 
 use super::delivery::{Class, Delivery, NATIVE_EVENTS};
 use super::ledger::ENTRIES;

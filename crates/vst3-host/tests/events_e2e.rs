@@ -29,11 +29,15 @@ fn ev(channel: u8, note_id: i32, message: Message) -> PluginEvent {
     PluginEvent { channel, note_id, message }
 }
 
+/// The pedal's press and release are admitted in time order (press, then its release). Admitted
+/// the other way round (the up at 32 first, then the press at 0), the up is a value change of a
+/// pedal with no press, untied, and delivery discards it while the press it would lift is active
+/// (ADR 0059, Decision 1, "Pedals"; the base delivered it, lifting a press the ledger still held).
 #[test]
 fn two_parameter_edges_per_block_reach_the_plug_in_in_order() {
     let mut p = synth(256);
-    assert!(p.event(32, &ev(3, -1, Message::Control { cc: 64, value: 0 })));
     assert!(p.event(0, &ev(3, -1, Message::Control { cc: 64, value: 127 })));
+    assert!(p.event(32, &ev(3, -1, Message::Control { cc: 64, value: 0 })));
     assert!(p.set_param_at(40, "5", 0.8));
     assert!(p.set_param_at(5, "5", 0.2));
     let r = records(&mut p, 256);
@@ -41,6 +45,12 @@ fn two_parameter_edges_per_block_reach_the_plug_in_in_order() {
     assert_eq!(points(103), vec![(0, 1_000_000), (32, 0)], "CC 64 on channel 4 drives its own channel's mapping: {r:?}");
     assert_eq!(points(5), vec![(5, 200_000), (40, 800_000)], "each set_param_at point, ascending");
     assert!(points(100).is_empty(), "channel 1's mapping is another parameter");
+    let mut p = synth(256);
+    assert!(p.event(32, &ev(3, -1, Message::Control { cc: 64, value: 0 })));
+    assert!(p.event(0, &ev(3, -1, Message::Control { cc: 64, value: 127 })));
+    let r = records(&mut p, 256);
+    let points = |id: u32| r.iter().filter(|x| x.0 == 4 && x.2 == id).map(|x| (x.1, x.3)).collect::<Vec<_>>();
+    assert_eq!(points(103), vec![(0, 1_000_000)], "the untied up admitted before the press is discarded: {r:?}");
 }
 
 /// #117: past the timed points a block holds, a point still lands: the parameter's latest queued

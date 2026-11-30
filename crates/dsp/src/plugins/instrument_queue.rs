@@ -8,6 +8,7 @@ pub use transit_instrument_core::adsr::{Adsr, AdsrRates, Stage};
 pub mod builtin;
 pub mod delivery;
 pub mod ledger;
+mod pedal_values;
 
 #[cfg(test)]
 #[path = "instrument_queue/tests.rs"]
@@ -20,6 +21,14 @@ mod separation_tests;
 #[cfg(test)]
 #[path = "instrument_queue/supersede_tests.rs"]
 mod supersede_tests;
+
+#[cfg(test)]
+#[path = "instrument_queue/pedal_value_tests.rs"]
+mod pedal_value_tests;
+
+#[cfg(test)]
+#[path = "instrument_queue/pedal_value_property_tests.rs"]
+mod pedal_value_property_tests;
 
 #[cfg(test)]
 #[path = "instrument_queue/builtin_tests.rs"]

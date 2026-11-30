@@ -47,11 +47,16 @@ fn storage_is_measured_from_the_constructed_buffers() {
         p
     });
     drop(plugin);
-    let [items, notes, timed, points, batch] = crate::plugin::CONSTRUCTED.get();
+    let [items, notes, timed, points, batch, values] = crate::plugin::CONSTRUCTED.get();
     assert_eq!([items, notes, timed, points, batch], [NATIVE_EVENTS, NATIVE_EVENTS, EVENT_CAP, PARAM_POINTS, PARAM_QUEUE_CAP]);
+    // The pedal-value validation: 1,728 four-byte tokens, their 1,728 two-byte free indices and a
+    // two-byte token per ledger entry.
+    let ordinary = transit_dsp::plugins::instrument_queue::delivery::ORDINARY;
+    assert_eq!(values, (ledger::ENTRIES + ordinary) * (4 + 2) + ledger::ENTRIES * 2, "pedal-value storage as constructed");
     let shared = ledger::ENTRIES * size_of::<Option<ledger::Entry>>()
         + ledger::ENTRIES * size_of::<u16>()
-        + items * size_of::<transit_dsp::plugins::instrument_queue::delivery::Item>();
+        + items * size_of::<transit_dsp::plugins::instrument_queue::delivery::Item>()
+        + values;
     let adapter = notes * size_of::<NoteEvent>() + timed * size_of::<ParamPoint>() + points * size_of::<ParamPoint>() + batch * 16;
     let after = shared + adapter + native;
     // Before ADR 0059, with the same constructors: notes, controls and timed points of EVENT_CAP,
@@ -65,8 +70,9 @@ fn storage_is_measured_from_the_constructed_buffers() {
         + pool(&ParamChanges::new(old, 0))
         + 2 * list(&EventList::new(EVENT_CAP));
     let total = usize::try_from(made.bytes + adapted.bytes).unwrap();
-    assert_eq!((shared, adapter, native, after, before), (117_504, 368_256, 1_019_392, 1_505_152, 1_097_728), "measured payload");
-    // The whole creation's requested bytes vary with paths and platform (2,278,867 measured on
-    // Windows on 2026-11-27); they always include the scoped payload.
+    assert_eq!((shared, adapter, native, after, before), (129_280, 368_256, 1_019_392, 1_516_928, 1_097_728), "measured payload");
+    // The whole creation's requested bytes vary with paths and platform (2,290,683 measured on
+    // Windows on 2026-11-30); they always include the scoped payload.
+    eprintln!("requested during creation: {total} bytes (scoped payload {after})");
     assert!(total >= after, "total {total}");
 }

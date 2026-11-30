@@ -16,9 +16,15 @@
 //! is never overtaken by a later arrival of its channel, every frame serves the first waiting event
 //! of each channel, and past a call's end the wait continues at offset 0 of the next call.
 //!
+//! Queued pedal value changes are validated at delivery ([`super::pedal_values`]): a batch is
+//! prepared in delivery order, and a value that would put its pedal down outside its own
+//! reservation's interval, or up while another reservation of its channel and pedal is active, is
+//! discarded and counted, its ordinary slots returned.
+//!
 //! Fixed-size and allocation-free after [`Delivery::new`]: real-time safe.
 
 use super::ledger::{ENTRIES, Ledger, Owner, Release, Settle, Verdict};
+use super::pedal_values::{Tie, Values};
 use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, Message, PluginEvent, is_pedal};
 
 /// Native-event slots for events that own nothing (today's 1,024-event queues, kept): an ordinary
@@ -43,6 +49,9 @@ pub enum Class {
     Slot(u8),
     /// An event that owns nothing, counted against the ordinary allowance.
     Ordinary,
+    /// A pedal value change admitted under the reservation of token `.0`: it owns nothing and is
+    /// counted against the ordinary allowance, and it is validated at delivery.
+    Value(u16),
 }
 
 /// One queued event.
@@ -100,8 +109,12 @@ pub struct Delivery {
     ordinary: usize,
     slots: [bool; SAFETY_SLOTS],
     seq: u64,
-    /// Items of the current sub-call (a prefix of `items`).
+    /// Items of the current sub-call (a prefix of `items`): the first `kept` are handed, the rest
+    /// are pedal values discarded at delivery.
     batch: usize,
+    kept: usize,
+    /// Queued pedal value changes' reservations and the active pedal counts.
+    values: Values,
     separate: bool,
     /// Native events an ordinary host event becomes in this format (a CLAP `Control14`: two).
     expand: fn(&Message) -> u8,
@@ -110,6 +123,10 @@ pub struct Delivery {
     /// items visited, binary-search probes, swaps, ordering comparisons, relabels).
     #[cfg(test)]
     work: std::cell::Cell<u64>,
+    /// Test seam: the operations of delivery-time validation (batch items visited, settled or
+    /// discarded, and the projection's fixed setup).
+    #[cfg(test)]
+    checks: std::cell::Cell<u64>,
 }
 
 const fn slot_of(channel: u8, cc: u8) -> Option<usize> {
@@ -142,11 +159,15 @@ impl Delivery {
             slots: [false; SAFETY_SLOTS],
             seq: 0,
             batch: 0,
+            kept: 0,
+            values: Values::new(),
             separate,
             expand,
             refusals: Refusals::default(),
             #[cfg(test)]
             work: std::cell::Cell::new(0),
+            #[cfg(test)]
+            checks: std::cell::Cell::new(0),
         }
     }
 
@@ -154,6 +175,64 @@ impl Delivery {
     #[cfg(test)]
     pub(super) fn work(&self) -> u64 {
         self.work.get()
+    }
+
+    /// Test seam: the validation operations counted so far.
+    #[cfg(test)]
+    pub(super) fn checks(&self) -> u64 {
+        self.checks.get()
+    }
+
+    /// Counts `n` units of validation work (tests only).
+    #[inline]
+    fn check(&self, n: usize) {
+        #[cfg(test)]
+        self.checks.set(self.checks.get().saturating_add(n as u64));
+        #[cfg(not(test))]
+        let _ = n;
+    }
+
+    /// Test seam: the pedal-value state.
+    #[cfg(test)]
+    pub(super) fn values(&self) -> &Values {
+        &self.values
+    }
+
+    /// Test seam: the pedal-value invariants ([`Values::check`]) and the ordinary allowance's
+    /// accounting (the slots of every queued event that owns nothing).
+    #[cfg(test)]
+    pub(super) fn check_invariants(&self) -> Result<(), String> {
+        let mut held = vec![0u16; super::pedal_values::TOKENS];
+        let mut slots = 0usize;
+        for it in &self.items {
+            match it.class {
+                Class::Value(t) => {
+                    if let Some(h) = held.get_mut(usize::from(t)) {
+                        *h += 1;
+                    }
+                    slots += usize::from(it.slots);
+                }
+                Class::Ordinary => slots += usize::from(it.slots),
+                _ => {}
+            }
+        }
+        if slots != self.ordinary {
+            return Err(format!("ordinary allowance {} but queued events hold {slots}", self.ordinary));
+        }
+        self.values.check(&self.ledger, &held)
+    }
+
+    /// Pedal value changes discarded at delivery so far (each once).
+    #[must_use]
+    pub fn discarded(&self) -> u64 {
+        self.values.discarded
+    }
+
+    /// Bytes of element storage the pedal-value validation allocates (storage accounting): the
+    /// reservation tokens, their free list and a token per ledger entry.
+    #[must_use]
+    pub fn value_storage(&self) -> usize {
+        self.values.storage()
     }
 
     /// Counts `n` units of supersession work (tests only).
@@ -214,6 +293,9 @@ impl Delivery {
             Verdict::Start(i) => {
                 let native = self.ledger.get(i).map_or(PluginEvent::NO_ID, |e| e.native);
                 if Self::insert(&mut self.items, &mut self.seq, offset, *ev, native, Class::Start(i)) {
+                    if let Message::Control { cc, .. } = ev.message {
+                        self.values.pressed(i, ev.channel & 0x0F, cc);
+                    }
                     true
                 } else {
                     self.ledger.free_entry(i);
@@ -238,11 +320,25 @@ impl Delivery {
                     Message::PolyPressure { key, .. } => self.ledger.native_of(ev.channel, key, ev.note_id),
                     _ => PluginEvent::NO_ID,
                 };
+                // A pedal value change keeps the reservation it was admitted under (validated at
+                // delivery); `None` (no token free) is ruled out by the pool's size.
+                let tie = match ev.message {
+                    Message::Control { cc, value } if is_pedal(cc) => self.values.tie(&self.ledger, ev.channel, cc, value),
+                    _ => Some(Tie::Untied),
+                };
+                let class = match tie {
+                    Some(Tie::Token(t)) => Class::Value(t),
+                    _ => Class::Ordinary,
+                };
                 let n = (self.expand)(&ev.message).max(1);
-                if self.ordinary + usize::from(n) <= ORDINARY
-                    && Self::insert_slots(&mut self.items, &mut self.seq, offset, *ev, native, Class::Ordinary, n)
+                if tie.is_some()
+                    && self.ordinary + usize::from(n) <= ORDINARY
+                    && Self::insert_slots(&mut self.items, &mut self.seq, offset, *ev, native, class, n)
                 {
                     self.ordinary += usize::from(n);
+                    if let Class::Value(t) = class {
+                        self.values.hold(t);
+                    }
                     true
                 } else {
                     self.refusals.ordinary = self.refusals.ordinary.saturating_add(1);
@@ -257,17 +353,10 @@ impl Delivery {
     }
 
     /// A safety controller: its implied releases go into their entries at its offset, then the
-    /// note-offs CC 120 and CC 123 supersede ([`Delivery::superseded`], moved by
-    /// [`Delivery::move_to`]), then the controller itself from its reserved slot (or the ordinary
-    /// allowance for a repeat).
-    ///
-    /// Known limit: pedal releases and queued pedal value changes are not reconciled here yet. CC
-    /// 121 selects and moves no queued pedal release and cancels no queued value, so their queued
-    /// offsets stay as before (a stale pedal-up queued for a later frame still lifts a press made
-    /// after CC 121; a queued down-class value of an ended press still presses the pedal again with
-    /// no reservation). Their delivered frame at VST3 can still shift by 3b's separation when a
-    /// note release next to them moves. Pedal presses wait for delivery-time validation of queued
-    /// values (ADR 0059 R1-h).
+    /// releases it supersedes ([`Delivery::superseded`]: note-offs at CC 120 and CC 123, pedal
+    /// releases at CC 121) move to its frame ([`Delivery::move_to`]), then the controller itself
+    /// from its reserved slot (or the ordinary allowance for a repeat). Queued pedal value changes
+    /// stay where they are; delivery validates them against the moved releases.
     fn safety(&mut self, offset: u32, ev: &PluginEvent) {
         let Message::Control { cc, .. } = ev.message else { return };
         let ch = ev.channel & 0x0F;
@@ -297,15 +386,16 @@ impl Delivery {
         }
     }
 
-    /// The entries (a bit per index) whose note safety controller `cc` (CC 120 or 123) at `offset`
-    /// on `channel` ends although their own note-off is already queued, for a later frame, as
-    /// [`Ledger::imply`] does for open notes; an entry whose start is queued for a later frame
-    /// than the controller is not ended by it. Left where it is, such a note-off would act on
-    /// whatever the key does by then (a later note of the key where MIDI bytes carry no id). CC
-    /// 121 supersedes nothing (pedal releases are not moved yet: see [`Delivery::safety`]).
+    /// The entries (a bit per index) whose safety controller `cc` at `offset` on `channel` ends
+    /// although their own release is already queued, for a later frame, as [`Ledger::imply`] does
+    /// for open entries: notes at CC 120 and 123, pedal presses at CC 121. An entry whose start is
+    /// queued for a later frame than the controller is not ended by it. Left where it is, such a
+    /// release would act on whatever the key or pedal does by then (a later note of the key where
+    /// MIDI bytes carry no id; a press made after the controller).
     fn superseded(&self, channel: u8, cc: u8, offset: u32) -> [u64; STALE_WORDS] {
         let notes = matches!(cc, CC_ALL_SOUND_OFF | CC_ALL_NOTES_OFF);
-        if !notes {
+        let pedals = cc == CC_RESET_CONTROLLERS;
+        if !notes && !pedals {
             return [0u64; STALE_WORDS];
         }
         let (mut late_start, mut late_release) = ([0u64; STALE_WORDS], [0u64; STALE_WORDS]);
@@ -318,13 +408,17 @@ impl Delivery {
             match it.class {
                 Class::Start(i) => mark(&mut late_start, i),
                 Class::Release(i) => mark(&mut late_release, i),
-                Class::Slot(_) | Class::Ordinary => {}
+                Class::Slot(_) | Class::Ordinary | Class::Value(_) => {}
             }
         }
         self.tick(self.items.len() + ENTRIES);
         let mut stale = [0u64; STALE_WORDS];
         for (i, e) in self.ledger.iter() {
-            let scope = e.channel == channel && matches!(e.owner, Owner::Note { .. });
+            let scope = e.channel == channel
+                && match e.owner {
+                    Owner::Note { .. } => notes,
+                    Owner::Pedal { .. } => pedals,
+                };
             let bit = |bits: &[u64; STALE_WORDS]| bits.get(usize::from(i) / 64).is_some_and(|w| w & (1 << (i % 64)) != 0);
             if scope && e.release == Release::Queued && bit(&late_release) && !bit(&late_start) {
                 mark(&mut stale, i);
@@ -333,8 +427,8 @@ impl Delivery {
         stale
     }
 
-    /// Moves every picked release (its callers pick note-offs only: pedal releases are not moved
-    /// yet, see [`Delivery::safety`]), each queued for a frame later than `at`, to `at`. Each is
+    /// Moves every picked release (note-offs and pedal releases), each queued for a frame later
+    /// than `at`, to `at`. Each is
     /// the same item (its event, native id and its own arrival number): delivered once, there, and
     /// nothing is left at its old frame. Every other event keeps its frame and its order. The
     /// moved releases join the events already at `at` by arrival number, so the queue stays
@@ -407,6 +501,7 @@ impl Delivery {
     /// frame, and with `separate` every event gets the frame 3b gives it (events that wait past the
     /// block keep an offset of `frames` until [`Delivery::carry`]).
     pub fn prepare(&mut self, frames: u32) {
+        self.unbatch();
         let last = frames.saturating_sub(1);
         for it in &mut self.items {
             it.offset = it.offset.min(last);
@@ -418,6 +513,20 @@ impl Delivery {
             }
         }
         self.batch = 0;
+        self.kept = 0;
+    }
+
+    /// A batch prepared but neither finished nor carried: its discarded values (gathered behind the
+    /// handed events) go back to their places, so the queue is ordered by offset, then arrival,
+    /// again. Nothing was committed.
+    fn unbatch(&mut self) {
+        if self.batch > self.kept
+            && let Some(prefix) = self.items.get_mut(..self.batch)
+        {
+            prefix.sort_unstable_by_key(|it| (it.offset, it.seq));
+        }
+        self.batch = 0;
+        self.kept = 0;
     }
 
     /// 3b's rule: per channel, a controller-borne voice event never shares a frame with another
@@ -448,11 +557,48 @@ impl Delivery {
         self.items.sort_unstable_by_key(|it| (it.offset, it.seq));
     }
 
-    /// The events of the next sub-call: every queued event before `end` (offsets within the block).
+    /// The events of the next sub-call: every queued event before `end` (offsets within the block),
+    /// in delivery order, except the pedal value changes delivery discards (ADR 0059, Decision 1,
+    /// "Pedals"). The batch is walked once in that order with a projection of the ledger (the
+    /// committed state plus the starts and releases earlier in the batch); each value is checked in
+    /// constant time ([`Values::eligible`]). The discarded values are gathered behind the handed
+    /// events in the same pass (one swap each, no shift of the queue) and settled by
+    /// [`Delivery::finish`]: nothing is committed here.
     pub fn batch(&mut self, end: u32) -> &[Item] {
+        self.unbatch();
         let k = self.items.iter().position(|it| it.offset >= end).unwrap_or(self.items.len());
+        let mut proj = self.values.project();
+        // The scan for the batch's end (k + 1 visits) and the projection's fixed setup.
+        self.check(k + 2);
+        let mut w = 0usize;
+        for r in 0..k {
+            self.check(1);
+            let Some(&it) = self.items.get(r) else { break };
+            let keep = match it.class {
+                Class::Start(i) => {
+                    proj.start(&self.ledger, i);
+                    true
+                }
+                Class::Release(i) => {
+                    proj.release(&self.ledger, i);
+                    true
+                }
+                Class::Value(t) => self.values.eligible(&proj, &self.ledger, &it.event, Tie::Token(t)),
+                Class::Ordinary => match it.event.message {
+                    Message::Control { cc, .. } if is_pedal(cc) => self.values.eligible(&proj, &self.ledger, &it.event, Tie::Untied),
+                    _ => true,
+                },
+                Class::Slot(_) => true,
+            };
+            if keep {
+                // The handed events keep their order; the discarded ones gather behind them.
+                self.items.swap(w, r);
+                w += 1;
+            }
+        }
         self.batch = k;
-        self.items.get(..k).unwrap_or(&[])
+        self.kept = w;
+        self.items.get(..w).unwrap_or(&[])
     }
 
     /// The sub-call that handed [`Delivery::batch`] returned: `ok` frees every entry whose release
@@ -460,22 +606,57 @@ impl Delivery {
     /// start was handed, in this call or before, owes its release (queued at offset 0, including
     /// one this call handed), and every entry whose start was never handed is cancelled with its
     /// release.
+    ///
+    /// The pedal values the batch discarded return their ordinary slots and are counted, once each.
     pub fn finish(&mut self, ok: bool) {
         let k = self.batch.min(self.items.len());
-        for it in self.items.get(..k).unwrap_or(&[]) {
+        let w = self.kept.min(k);
+        for (j, it) in self.items.get(..k).unwrap_or(&[]).iter().enumerate() {
+            self.check(1);
+            if j >= w {
+                // Discarded at delivery.
+                self.ordinary = self.ordinary.saturating_sub(usize::from(it.slots));
+                self.values.discarded = self.values.discarded.saturating_add(1);
+                if let Class::Value(t) = it.class {
+                    self.values.release_token(t);
+                }
+                continue;
+            }
             match it.class {
-                Class::Start(i) => self.ledger.start_handed(i),
-                Class::Release(i) => self.ledger.release_handed(i),
+                Class::Start(i) => {
+                    self.ledger.start_handed(i);
+                    if let Some(e) = self.ledger.get(i) {
+                        self.values.started(e);
+                    }
+                }
+                Class::Release(i) => {
+                    if let Some(e) = self.ledger.get(i)
+                        && e.release == Release::Queued
+                        && e.start == super::ledger::Start::Handed
+                    {
+                        self.values.released(e);
+                    }
+                    self.ledger.release_handed(i);
+                    // A call that succeeds frees the entry (`settle`), which ends its reservation.
+                    if ok && self.ledger.get(i).is_some_and(|e| e.release == Release::Handed) {
+                        self.values.retire(i);
+                    }
+                }
                 Class::Slot(s) => {
                     if let Some(used) = self.slots.get_mut(usize::from(s)) {
                         *used = false;
                     }
                 }
                 Class::Ordinary => self.ordinary = self.ordinary.saturating_sub(usize::from(it.slots)),
+                Class::Value(t) => {
+                    self.ordinary = self.ordinary.saturating_sub(usize::from(it.slots));
+                    self.values.release_token(t);
+                }
             }
         }
         self.items.drain(..k);
         self.batch = 0;
+        self.kept = 0;
         if ok {
             self.ledger.settle();
         } else {
@@ -491,43 +672,51 @@ impl Delivery {
         }
         self.items.sort_unstable_by_key(|it| it.seq);
         self.batch = 0;
+        self.kept = 0;
     }
 
     fn release_all(&mut self, refault: bool) {
-        let (items, seq) = (&mut self.items, &mut self.seq);
+        self.unbatch();
+        let (items, seq, values) = (&mut self.items, &mut self.seq, &mut self.values);
         self.ledger.release_all(refault, |i, what, e| match what {
-            Settle::Cancel => items.retain(|it| it.class != Class::Start(i) && it.class != Class::Release(i)),
+            Settle::Cancel => {
+                items.retain(|it| it.class != Class::Start(i) && it.class != Class::Release(i));
+                // Its values stay queued and are discarded at delivery: their press never sounded.
+                values.retire(i);
+            }
             Settle::Owe => {
                 Self::insert(items, seq, 0, e.release_event(), e.native, Class::Release(i));
             }
         });
-        // The panic and Stop (not a processing error, whose containment this does not change)
-        // release everything owned at their boundary: a note-off already queued for a later frame
-        // belongs to an entry whose start was handed (the others were cancelled with theirs), and
-        // is settled there, at offset 0 with the owed releases, so it cannot end a note admitted
-        // after the boundary. Every other queued event keeps its queued offset. Known limit:
-        // pedal releases already queued and queued pedal value changes are not reconciled here yet
-        // (a stale pedal-up queued for a later frame still lifts a press made after the panic or
-        // Stop; a queued down-class value still presses the pedal again after its release). An
-        // unchanged queued offset is not an unchanged delivered frame: at VST3, 3b's separation
-        // can give a pedal release next to a moved note-off a different frame than on the base
-        // when no call is skipped (the note-off at the boundary, the pedal release at its own
-        // frame). Each moved note-off keeps its own arrival number, and a skipped call's carry
-        // puts every queued event at offset 0 in arrival order; when a skipped call follows the
-        // boundary before anything else is admitted, the carried queue is the same events with
-        // the same arrival numbers as without the move, so it is delivered alike (see `move_to`).
-        if !refault {
-            self.move_to(0, |it| matches!(it.class, Class::Release(_)) && !matches!(it.event.message, Message::Control { .. }));
+        if refault {
+            // A processing error owes again the releases its call handed: those reservations are
+            // active again.
+            self.values.recount(&self.ledger);
+            return;
         }
+        // The panic and Stop (not a processing error, whose containment this does not change)
+        // release everything owned at their boundary: a release already queued for a later frame,
+        // a note-off or a pedal release, belongs to an entry whose start was handed (the others
+        // were cancelled with theirs), and is settled there, at offset 0 with the owed releases, so
+        // it cannot end a note or lift a pedal pressed after the boundary. The values queued under
+        // those reservations lose their eligibility (revoked; their releases stay owed), so a
+        // down-class value cannot press an ended pedal again; delivery discards it. Every other
+        // queued event keeps its queued offset. Each moved release keeps its own arrival number,
+        // and a skipped call's carry puts every queued event at offset 0 in arrival order; when a
+        // skipped call follows the boundary before anything else is admitted, the carried queue is
+        // the same events with the same arrival numbers as without the move, so it is delivered
+        // alike (see `move_to`).
+        self.values.revoke_all();
+        self.move_to(0, |it| matches!(it.class, Class::Release(_)));
     }
 
     /// The All MIDI Notes Off action (ADR 0059, Decision 4): every owned sounding voice gets a
     /// note-off and every owned pedal whose release is not already queued gets its release, at
-    /// offset 0, and a note-off already queued for a later frame moves to offset 0 with them
-    /// (in their arrival order); a pedal release already queued stays at its frame; starts still
-    /// queued are cancelled with their releases; every other queued event keeps its queued offset,
-    /// pedal value changes included (a known limit, and a queued offset is not a delivered frame at
-    /// VST3: see [`Delivery::release_all`]). Nothing is reset.
+    /// offset 0, and a release already queued for a later frame (a note-off or a pedal release)
+    /// moves to offset 0 with them (in their arrival order); starts still queued are cancelled with
+    /// their releases; the pedal values queued under the ended reservations are discarded at
+    /// delivery; every other queued event keeps its queued offset (a queued offset is not a
+    /// delivered frame at VST3, where 3b's separation applies). Nothing is reset.
     pub fn all_notes_off(&mut self) {
         self.release_all(false);
     }
@@ -537,10 +726,15 @@ impl Delivery {
     /// releases stay queued for the next actual call; their entries are freed when it succeeds.
     pub fn reset(&mut self) {
         self.release_all(false);
-        let (ordinary, slots) = (&mut self.ordinary, &mut self.slots);
+        let (ordinary, slots, values) = (&mut self.ordinary, &mut self.slots, &mut self.values);
         self.items.retain(|it| match it.class {
             Class::Ordinary if !it.event.message.survives_reset() => {
                 *ordinary = ordinary.saturating_sub(usize::from(it.slots));
+                false
+            }
+            Class::Value(t) if !it.event.message.survives_reset() => {
+                *ordinary = ordinary.saturating_sub(usize::from(it.slots));
+                values.release_token(t);
                 false
             }
             Class::Slot(s) if !it.event.message.survives_reset() => {
@@ -552,6 +746,7 @@ impl Delivery {
             _ => true,
         });
         self.batch = 0;
+        self.kept = 0;
     }
 
     /// Owned releases waiting for delivery (a skipped call, a containment until Stop).

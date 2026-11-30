@@ -555,7 +555,13 @@ impl ClapPlugin {
             block: 0,
         };
         #[cfg(test)]
-        CONSTRUCTED.set([plugin.queue.capacity(), plugin.delivery.capacity(), raw_capacity, plugin.info.params.len()]);
+        CONSTRUCTED.set([
+            plugin.queue.capacity(),
+            plugin.delivery.capacity(),
+            raw_capacity,
+            plugin.info.params.len(),
+            plugin.delivery.value_storage(),
+        ]);
         plugin
     }
 
@@ -1198,8 +1204,8 @@ struct ClapEditor {
 std::thread_local! {
     /// Test seam (ADR 0059 storage accounting): what the last `ClapPlugin::new` on this thread
     /// allocated: the event queue's and the delivery list's capacities, the native list's
-    /// capacity, and the parameter count.
-    pub(crate) static CONSTRUCTED: std::cell::Cell<[usize; 4]> = const { std::cell::Cell::new([0; 4]) };
+    /// capacity, the parameter count, and the bytes of the delivery's pedal-value validation.
+    pub(crate) static CONSTRUCTED: std::cell::Cell<[usize; 5]> = const { std::cell::Cell::new([0; 5]) };
 }
 
 #[cfg(test)]

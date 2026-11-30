@@ -628,11 +628,11 @@ fn a_moved_note_off_through_a_skipped_call_carries_as_on_the_base() {
 
 /// A moved note-off beside an already-queued pedal-up at the panic and Stop (rounds 8 and 10):
 /// (i) through a skipped call the carry delivers exactly what the base delivers (A's off, then the
-/// up, at frame 0); (ii) with both queued at 192 and no skipped call, the branch delivers A's off
-/// at the boundary (frame 0) and the up still at 192, an ACCEPTED difference: the base delivers both
-/// at 192. The pedal ends up and the note ends as on the base, and no event of the pair arrives
-/// later than on the base. Each case states the base's record (taken at 2e60c3a3 with the same
-/// script).
+/// up, at frame 0); (ii) with both queued at 192 and no skipped call, both are settled at the
+/// boundary (frame 0) in their arrival order, A's off then the up, since the panic and Stop move
+/// queued pedal releases as well as note-offs (ADR 0059, Decision 1): the base delivers both at
+/// 192. The pedal ends up and the note ends as on the base, and no event of the pair arrives later
+/// than on the base. Each case states the base's record (taken at 2e60c3a3 with the same script).
 #[test]
 fn a_moved_note_off_beside_a_queued_pedal_up_carries_as_on_the_base_and_moves_only_without_a_skipped_call() {
     let mut fails = Vec::new();
@@ -648,7 +648,7 @@ fn a_moved_note_off_beside_a_queued_pedal_up_carries_as_on_the_base_and_moves_on
             let (tail, main_tail): ([Rec; 2], [Rec; 2]) = if case.starts_with("(i)") {
                 ([(256, 2, 60, a), (256, 5, up, 0)], [(256, 2, 60, a), (256, 5, up, 0)])
             } else {
-                ([(256, 2, 60, a), (448, 5, up, 0)], [(448, 2, 60, a), (448, 5, up, 0)])
+                ([(256, 2, 60, a), (256, 5, up, 0)], [(448, 2, 60, a), (448, 5, up, 0)])
             };
             let want: Vec<Rec> = start.iter().copied().chain(tail).collect();
             let main: Vec<Rec> = start.iter().copied().chain(main_tail).collect();
@@ -709,11 +709,12 @@ fn a_moved_note_off_before_queued_controller_events_through_a_skipped_call_carri
 /// ADR 0059 R1-h, a moved note-off keeps its carried order (round 10): sustain down and note A were
 /// delivered; A's off at 100, sustain up at 150, a second press at 160 and value 80 at 170 are
 /// queued; the panic (or Stop), a skipped call, a normal call. The panic cancels the unhanded
-/// second press; value 80 is an ordinary value and survives the panic (Stop's reset drops it). The
-/// moved note-off keeps its place among the events admitted before the boundary, so the carry
-/// delivers what the base delivers: A's off, the up, then 80 at frame 0, and A ends (it would stay
-/// sustained if its off came after the 80). With note ids and as MIDI bytes; each case states the
-/// base's record (taken at 2e60c3a3 with the same script).
+/// second press, and value 80, a value of that cancelled press, is discarded at delivery (ADR 0059,
+/// Decision 1, "Pedals"; the base delivered it after the up, leaving the pedal down with no
+/// reservation; Stop's reset drops it on both). The moved note-off keeps its place among the events
+/// admitted before the boundary, so the carry delivers A's off, then the up, at frame 0, and A ends.
+/// With note ids and as MIDI bytes; each case states the base's record (taken at 2e60c3a3 with the
+/// same script) and what is delivered now.
 #[test]
 fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustain_it() {
     let mut fails = Vec::new();
@@ -728,18 +729,24 @@ fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustai
             boundary,
             Step::Skip,
         ];
-        let tail: &[(u64, i64)] = if what == "panic" { &[(256, up), (256, eighty)] } else { &[(256, up)] };
+        // The base's tail: the up and, at the panic, value 80. Now: the up alone (80 discarded).
+        let main_tail: &[(u64, i64)] = if what == "panic" { &[(256, up), (256, eighty)] } else { &[(256, up)] };
+        let tail: &[(u64, i64)] = &[(256, up)];
         let recs = steps(&mut plugin(256), &[first, second]);
         let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+        let mut want: Vec<Rec> = vec![(0, 5, down, 0), (0, 1, 60, a), (256, 2, 60, a)];
+        want.extend(tail.iter().map(|&(f, m)| (f, 5, m, 0)));
         let mut main: Vec<Rec> = vec![(0, 5, down, 0), (0, 1, 60, a), (256, 2, 60, a)];
-        main.extend(tail.iter().map(|&(f, m)| (f, 5, m, 0)));
+        main.extend(main_tail.iter().map(|&(f, m)| (f, 5, m, 0)));
         let v = replay(&recs);
         expect(&mut fails, (v.held.is_empty(), v.sustained.is_empty()), (true, true), &format!("note ids, {what}: A ended"));
-        expect(&mut fails, recs, main, &format!("note ids, {what}: the record equals the base's"));
+        expect(&mut fails, v.down.is_empty(), true, &format!("note ids, {what}: no pedal down"));
+        expect(&mut fails, replay(&main).down.is_empty(), what != "panic", &format!("note ids, {what}: the base left the pedal down at the panic"));
+        expect(&mut fails, recs, want, &format!("note ids, {what}: the record"));
         let recs = steps(&mut midi_plugin(256), &[first, second]);
-        let mut main: Vec<Rec> = vec![(0, 5, down, 0), (0, 5, ON_60, 0), (256, 5, OFF_60, 0)];
-        main.extend(tail.iter().map(|&(f, m)| (f, 5, m, 0)));
-        expect(&mut fails, recs, main, &format!("MIDI bytes, {what}: the record equals the base's"));
+        let mut want: Vec<Rec> = vec![(0, 5, down, 0), (0, 5, ON_60, 0), (256, 5, OFF_60, 0)];
+        want.extend(tail.iter().map(|&(f, m)| (f, 5, m, 0)));
+        expect(&mut fails, recs, want, &format!("MIDI bytes, {what}: the record"));
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
@@ -748,10 +755,12 @@ fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustai
 /// and notes 60, 62, 64 (reserved in that order) were delivered; off 62 at 100, off 64 at 150,
 /// sustain up at 175 and off 60 at 200 are queued; the panic (or Stop); a skipped call. The moved
 /// offs are carried in their arrival order among the events admitted before the boundary, so the
-/// plug-in receives exactly the base's record: off 62, off 64, the up, off 60. The extension (up at
-/// 160, a press at 170 the panic cancels, value 80 at 180) ends, as on the base, with 60 sustained.
-/// Native notes and MIDI bytes; within-frame order as delivered. Each case states the base's
-/// complete record (taken at 2e60c3a3 with the same script).
+/// plug-in receives exactly the base's record: off 62, off 64, the up, off 60. In the extension (up
+/// at 160, a press at 170 the panic cancels, value 80 at 180) value 80 belongs to the cancelled
+/// press and is discarded at delivery (ADR 0059, Decision 1, "Pedals"): every note ends and the
+/// pedal is up, where the base delivered 80 and ended with the pedal down, owned by nothing, and 60
+/// sustained under it. Native notes and MIDI bytes; within-frame order as delivered. Each case
+/// states the base's complete record (taken at 2e60c3a3 with the same script).
 #[test]
 fn several_moved_note_offs_carry_in_arrival_order_as_on_the_base() {
     let mut fails = Vec::new();
@@ -771,16 +780,39 @@ fn several_moved_note_offs_carry_in_arrival_order_as_on_the_base() {
             Step::Skip,
         ];
         for (case, second) in [("three notes", three), ("with a cancelled press and its value", ext)] {
-            // Stop's reset drops the down-class value 80; the panic keeps it.
-            let value = case.starts_with("with") && what == "panic";
+            // Stop's reset drops the down-class value 80 on both; at the panic the base delivered it
+            // (its record had (256, 5, eighty, 0) before off 60) and now it is discarded at delivery.
+            if case.starts_with("with") && what == "panic" {
+                let based: Vec<Rec> = vec![
+                    (0, 5, down, 0),
+                    (0, 1, 60, 1),
+                    (0, 1, 62, 2),
+                    (0, 1, 64, 3),
+                    (256, 2, 62, 2),
+                    (256, 2, 64, 3),
+                    (256, 5, up, 0),
+                    (256, 5, eighty, 0),
+                    (256, 2, 60, 1),
+                ];
+                let (now, base) = (replay(&steps(&mut plugin(256), &[first, second])), replay(&based));
+                expect(
+                    &mut fails,
+                    (now.sustained.len(), now.down.is_empty()),
+                    (0, true),
+                    &format!("{what}, {case}: every note ends, the pedal is up"),
+                );
+                expect(
+                    &mut fails,
+                    (base.sustained.len(), base.down.is_empty()),
+                    (1, false),
+                    &format!("{what}, {case}: the base's record left 60 sustained"),
+                );
+            }
             let recs = steps(&mut plugin(256), &[first, second]);
             let mut main: Vec<Rec> =
                 vec![(0, 5, down, 0), (0, 1, 60, 1), (0, 1, 62, 2), (0, 1, 64, 3), (256, 2, 62, 2), (256, 2, 64, 3), (256, 5, up, 0)];
-            if value {
-                main.push((256, 5, eighty, 0));
-            }
             main.push((256, 2, 60, 1));
-            expect(&mut fails, recs, main, &format!("note ids, {what}, {case}: the base's record"));
+            expect(&mut fails, recs, main, &format!("note ids, {what}, {case}: the record (the base's without value 80)"));
             let recs = steps(&mut midi_plugin(256), &[first, second]);
             let mut main: Vec<Rec> = vec![
                 (0, 5, down, 0),
@@ -791,11 +823,8 @@ fn several_moved_note_offs_carry_in_arrival_order_as_on_the_base() {
                 (256, 5, 0x80_40_00, 0),
                 (256, 5, up, 0),
             ];
-            if value {
-                main.push((256, 5, eighty, 0));
-            }
             main.push((256, 5, OFF_60, 0));
-            expect(&mut fails, recs, main, &format!("MIDI bytes, {what}, {case}: the base's record"));
+            expect(&mut fails, recs, main, &format!("MIDI bytes, {what}, {case}: the record (the base's without value 80)"));
         }
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
