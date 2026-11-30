@@ -257,8 +257,13 @@ impl Delivery {
     }
 
     /// A safety controller: its implied releases go into their entries at its offset, then the
-    /// releases it supersedes ([`Delivery::superseded`], moved by [`Delivery::move_to`]), then the controller itself from its reserved slot (or the ordinary
-    /// allowance for a repeat).
+    /// releases it supersedes ([`Delivery::superseded`], moved by [`Delivery::move_to`]), then the
+    /// controller itself from its reserved slot (or the ordinary allowance for a repeat).
+    ///
+    /// Known limit: queued pedal value changes (values of CC 64, 66, 67 or 69 that cross nothing)
+    /// are not reconciled with the presses CC 121 ends yet. A value queued after the controller
+    /// still reaches the plug-in at its frame (CC 121, orphaned down: a down-class value of an
+    /// ended press presses the pedal again with no reservation).
     fn safety(&mut self, offset: u32, ev: &PluginEvent) {
         let Message::Control { cc, .. } = ev.message else { return };
         let ch = ev.channel & 0x0F;
@@ -482,7 +487,10 @@ impl Delivery {
         // release everything owned at their boundary: a release already queued for a later frame
         // belongs to an entry whose start was handed (the others were cancelled with theirs), and
         // is settled there, at offset 0 with the owed ones, so it cannot lift a press or end a note
-        // admitted after the boundary. Every other queued event keeps its frame.
+        // admitted after the boundary. Every other queued event keeps its frame. Known limit:
+        // queued pedal value changes are not reconciled at this boundary yet (panic, orphaned
+        // down: a down-class value presses the pedal again after its release; Stop, stale up: an
+        // up-class value after the old release lifts a press made after Stop).
         if !refault {
             self.move_to(0, |it| matches!(it.class, Class::Release(_)));
         }
@@ -491,7 +499,8 @@ impl Delivery {
     /// The All MIDI Notes Off action (ADR 0059, Decision 4): every owned sounding voice gets a
     /// note-off and every owned pedal its release, at offset 0, and a release already queued for a
     /// later frame moves to offset 0 with them (oldest reservation first); starts still queued are
-    /// cancelled with their releases; every other queued event keeps its frame. Nothing is reset.
+    /// cancelled with their releases; every other queued event keeps its frame (queued pedal value
+    /// changes included, a known limit: see [`Delivery::release_all`]). Nothing is reset.
     pub fn all_notes_off(&mut self) {
         self.release_all(false);
     }
