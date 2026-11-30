@@ -188,15 +188,22 @@ fn live_input_on_an_armed_external_track_is_echoed_without_an_instrument() {
         status.routes == 1 && status.output.track(track) == Some(&crate::player::midi_out::DestinationState::Connected)
     });
     assert!(fake.input_port(&input).unwrap().deliver(0, &[0x90, 60, 100]));
-    // The ingress worker is a real thread: its hand-off is waited for under the 10 s stall bound.
-    until("the echo", || fake.sent(&key).contains(&vec![0x91, 60, 100]));
+    // The ingress worker is a real thread: its hand-off is waited for under the 10 s stall bound,
+    // until the output thread has taken the echo, sent or held for later.
+    until("the output thread takes the echo", || {
+        clock.settle();
+        !clock.sent().is_empty() || clock.next_due().is_some()
+    });
     // The output thread's clock never moved: the echo went out at once, without the track's
     // 100 ms offset. This replaces a 250 ms real-time bound from delivery to send. The wake-on-data
     // property of the ingress worker (#62) is asserted from the worker's own timestamps by
     // `an_idle_ingress_worker_wakes_on_the_input_callback_not_on_a_timer`.
     assert_eq!(clock.sent(), [(T0, vec![0x91, 60, 100])], "the echo waited for a step or took the offset");
     assert!(fake.input_port(&input).unwrap().deliver(1_000, &[0x80, 60, 0]));
-    until("the echoed release", || fake.sent(&key).contains(&vec![0x81, 60, 0]));
+    until("the output thread takes the echoed release", || {
+        clock.settle();
+        clock.sent().len() > 1 || clock.next_due().is_some()
+    });
     assert_eq!(clock.sent(), [(T0, vec![0x91, 60, 100]), (T0, vec![0x81, 60, 0])]);
 }
 
