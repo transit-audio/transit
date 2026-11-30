@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-const PERIOD: Duration = Duration::from_millis(5);
+pub(super) const PERIOD: Duration = Duration::from_millis(5);
 
 // The pinned buffer permits Sync handles for some non-Sync payloads. Require
 // the actual payload's stronger bound independently of its handle auto traits.
@@ -127,7 +127,7 @@ impl ClockService {
         Self::start_with(reader, move || origin.now_ns(), PERIOD)
     }
 
-    fn start_with(reader: ClockReader, mut now: impl FnMut() -> Option<u64> + Send + 'static, period: Duration) -> std::io::Result<Self> {
+    pub(super) fn start_with(reader: ClockReader, mut now: impl FnMut() -> Option<u64> + Send + 'static, period: Duration) -> std::io::Result<Self> {
         let key = reader.key();
         let (mut pump, ui, audio, placements) = prepare(reader);
         let state = Arc::clone(&pump.state);
@@ -142,6 +142,12 @@ impl ClockService {
     /// UI/control snapshot only; this lock is never touched by the worker or audio.
     pub fn report(&self) -> ClockReport {
         self.ui.lock().unwrap_or_else(PoisonError::into_inner).poll()
+    }
+
+    /// [`Self::report`] at host time `now_ns` (test builds: a stepped clock's time).
+    #[cfg(test)]
+    pub(super) fn report_at(&self, now_ns: u64) -> ClockReport {
+        self.ui.lock().unwrap_or_else(PoisonError::into_inner).poll_with(|| Some(now_ns))
     }
 
     pub(crate) fn key(&self) -> super::ClockKey {

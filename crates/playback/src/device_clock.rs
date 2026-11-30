@@ -540,9 +540,14 @@ mod tests;
 
 pub mod service;
 
+#[cfg(test)]
+pub(crate) mod stepped;
+
 /// Native device clocks are maintained independently of UI progress.
 pub(crate) struct MaintainedClock {
     service: Box<service::ClockService>,
+    #[cfg(test)]
+    stepped: Option<stepped::HostClock>,
 }
 impl MaintainedClock {
     pub(crate) fn prepare_recording(
@@ -559,9 +564,23 @@ impl MaintainedClock {
     }
 
     pub(crate) fn start(reader: ClockReader) -> std::io::Result<Self> {
-        Ok(Self { service: Box::new(service::ClockService::start(reader)?) })
+        #[cfg(test)]
+        if let Some(clock) = stepped::installed() {
+            let now = clock.clone();
+            let service = service::ClockService::start_with(reader, move || Some(now.now_ns()), service::PERIOD)?;
+            return Ok(Self { service: Box::new(service), stepped: Some(clock) });
+        }
+        Ok(Self {
+            service: Box::new(service::ClockService::start(reader)?),
+            #[cfg(test)]
+            stepped: None,
+        })
     }
     pub(crate) fn report(&mut self) -> ClockReport {
+        #[cfg(test)]
+        if let Some(clock) = &self.stepped {
+            return self.service.report_at(clock.now_ns());
+        }
         self.service.report()
     }
 }
