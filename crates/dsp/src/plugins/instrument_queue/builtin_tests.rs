@@ -791,6 +791,17 @@ pub(crate) fn a_boundary_cancels_the_values_of_the_pedal_it_ends<P: Probe>(make:
     let values: Vec<&String> = log.iter().filter(|l| l.contains(" value sustain")).collect();
     assert!(values.iter().any(|l| l.contains(" o=50 ")), "the new press's value delivered: {values:?}");
     assert!(!values.iter().any(|l| l.contains(" o=100 ")), "the old press's value cancelled: {values:?}");
+    // A value of the old press before CC 121's frame acts before it, and stays.
+    let mut p = make();
+    p.observe_delivery(true);
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(10, &cc(64, 90)), "a value before the controller");
+    assert!(p.event(20, &cc(121, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    let log = p.delivery_log();
+    assert!(log.iter().any(|l| l.contains(" o=10 value sustain down")), "the value before CC 121 is delivered: {log:?}");
+    assert!(!p.pedal_down());
     // A panic: the old press's release at 192 and an up-class value at 200, then a new press at 24.
     let mut p = make();
     assert!(p.event(0, &cc(64, 127)));
