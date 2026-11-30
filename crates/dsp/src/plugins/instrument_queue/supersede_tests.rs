@@ -18,13 +18,15 @@ fn deliver(q: &mut Delivery, frames: u32) {
     q.carry();
 }
 
-/// The operation bound of one controller's supersession, O(E + Q + K log K), from what the test
-/// seam counts (one unit per ledger slot visited, queued event visited, binary-search probe, swap,
-/// ordering comparison and relabel): one pass over the ledger and the queue to find the stale set
-/// (E + Q), the search for the first later event (at most log2(Q) + 1 = 12 probes), one backward
-/// pass with at most one swap per event (2Q), the ordering of the K moved releases and their K
-/// relabels. The standard library bounds its unstable sort's comparisons by O(K log K) without
-/// stating the constant; 4 x K x ceil(log2 K) is a generous allowance, and the measured figure is
+/// The operation bound of one controller's supersession, O(E + Q + K log K + M log M), from what
+/// the test seam counts (one unit per ledger slot visited, queued event visited, binary-search
+/// probe, swap, ordering comparison and relabel): one pass over the ledger and the queue to find
+/// the stale set (E + Q), the search for the first later event (at most log2(Q) + 1 = 12 probes),
+/// one backward pass with at most one swap per event (2Q), the orderings of the K moved releases'
+/// arrival numbers and of the moved releases, their K relabels, and the ordering of the boundary
+/// frame's M events (here only the moved releases, already in order). The standard library bounds
+/// its unstable sort's comparisons by O(n log n) without stating the constant; 4 x K x
+/// ceil(log2 K) is a generous allowance for the three orderings here, and the measured figure is
 /// printed. Q is at most the native list (2,480), K at most the ledger (704, ceil(log2) = 10).
 const PER_CONTROLLER: u64 = (ENTRIES + NATIVE_EVENTS + 12 + 2 * NATIVE_EVENTS + 4 * ENTRIES * 10 + ENTRIES) as u64;
 

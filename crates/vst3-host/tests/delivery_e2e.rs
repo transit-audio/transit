@@ -563,17 +563,14 @@ fn a_call_that_applies_its_first_k_events_and_fails_leaves_nothing_after_stop() 
     }
 }
 
-/// ADR 0059 R1-h, a moved note-off through a skipped call: the skipped call's carry puts what is
-/// queued at offset 0 in arrival order, and the moved note-off's arrival number is newer than
-/// everything queued before the boundary, so it now follows them. In these two scripts, what
-/// comes to precede it is a note already ended in the same flush (with CC 123, a later note of the
-/// key whose own off was queued before the controller) or poly pressure queued after its off,
-/// which carries no id of the ended note. That is not a general claim: a queued pedal release or
-/// safety controller can also precede it (the accepted-difference tests below). The plug-in ends exactly what the base
-/// ends: no voice sounds afterwards. Each case states the base's record (taken at 2e60c3a3 with the
-/// same script); records are in the fixture's order within a call (notes, then points).
+/// ADR 0059 R1-h, a moved note-off through a skipped call carries as on the base: the moved
+/// note-off keeps its place among the events admitted before the boundary (its arrival number),
+/// so the skipped call's carry delivers exactly what the base delivers. The scripts: CC 123 with a
+/// later note of the key queued before it, and the panic with poly pressure queued after the off.
+/// Each case states the base's record (taken at 2e60c3a3 with the same script); records are in the
+/// fixture's order within a call (notes, then points).
 #[test]
-fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
+fn a_moved_note_off_through_a_skipped_call_carries_as_on_the_base() {
     let mut fails = Vec::new();
     let pressure = ev(0, Message::PolyPressure { key: 60, value: 64, id: NoteId::NONE });
     let first: &[Step] = &[Step::At(0, on(60))];
@@ -584,36 +581,25 @@ fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
         let ids: Vec<i64> = recs.iter().filter(|r| r.code == 1).map(|r| r.b).collect();
         let (a, b) = (ids.first().copied().unwrap_or(-1), ids.get(1).copied().unwrap_or(-1));
         let got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
-        let (want, main): (Vec<(u64, u32, u32, i64)>, Vec<(u64, u32, u32, i64)>) = if what == "CC 123" {
-            (
-                vec![(0, 1, 60, a), (256, 1, 60, b), (256, 2, 60, b), (256, 2, 60, a), (257, 4, 700, 0)],
-                vec![(0, 1, 60, a), (256, 2, 60, a), (256, 1, 60, b), (256, 2, 60, b), (257, 4, 700, 0)],
-            )
+        let main: Vec<(u64, u32, u32, i64)> = if what == "CC 123" {
+            vec![(0, 1, 60, a), (256, 2, 60, a), (256, 1, 60, b), (256, 2, 60, b), (257, 4, 700, 0)]
         } else {
-            (vec![(0, 1, 60, a), (256, 3, 60, -1), (256, 2, 60, a)], vec![(0, 1, 60, a), (256, 2, 60, a), (256, 3, 60, -1)])
+            vec![(0, 1, 60, a), (256, 2, 60, a), (256, 3, 60, -1)]
         };
-        let sounding = |r: &[(u64, u32, u32, i64)]| {
-            let recs: Vec<Rec> = r.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
-            read(&recs, true).sounding()
-        };
-        expect(&mut fails, sounding(&got), sounding(&main), &format!("{what}: nothing sounds afterwards, as on the base"));
-        expect(&mut fails, got, want, &format!("{what}: the record"));
+        expect(&mut fails, got, main, &format!("{what}: the record equals the base's"));
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// An ACCEPTED difference from the base, pinned (ADR 0059 R1-h, round-8 ruling): note A and a
-/// sustain press were delivered; A's off and the pedal's up are queued; then the panic or Stop. The
-/// branch moves A's off to offset 0 and leaves the pedal's up where it was queued, so 3b's
-/// separation gives the pair different frames: (i) after a skipped call the carry orders the up
-/// first, so the base's A off at 0 and up at 1 become the up at 0 and A off at 1; (ii) with both
-/// queued at 192 and no skipped call, A's off arrives at 0 and the up at 192, where the base gives
-/// A's off 192 and the up 193. The pedal ends up, the note ends, and neither event arrives later
-/// than on the base by more than the bound (one frame per controller-borne event of the channel
-/// ahead of A's off after the carry: one here). Each case states the base's record (taken at
-/// 2e60c3a3 with the same script); records are sorted by frame, code and parameter.
+/// A moved note-off beside an already-queued pedal-up at the panic and Stop (rounds 8 and 10):
+/// (i) through a skipped call the carry delivers exactly what the base delivers (A's off at 0, the
+/// up at 1); (ii) with both queued at 192 and no skipped call, the branch delivers A's off at the
+/// boundary (frame 0) and the up at 192, an ACCEPTED difference: the base gives A's off 192 and the
+/// up 193 (3b's separation). The pedal ends up and the note ends as on the base, and no event of
+/// the pair arrives later than on the base. Each case states the base's record (taken at 2e60c3a3
+/// with the same script); records are sorted by frame, code and parameter.
 #[test]
-fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_and_stop() {
+fn a_moved_note_off_beside_a_queued_pedal_up_carries_as_on_the_base_and_moves_only_without_a_skipped_call() {
     let mut fails = Vec::new();
     let first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(0, on(60))];
     for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
@@ -626,13 +612,12 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
             got.sort_unstable();
             let start = [(0, 4, 100, 1_000_000), (1, 1, 60, a)];
             let (tail, main_tail) = if case.starts_with("(i)") {
-                ([(256, 4, 100, 0), (257, 2, 60, a)], [(256, 2, 60, a), (257, 4, 100, 0)])
+                ([(256, 2, 60, a), (257, 4, 100, 0)], [(256, 2, 60, a), (257, 4, 100, 0)])
             } else {
                 ([(256, 2, 60, a), (448, 4, 100, 0)], [(448, 2, 60, a), (449, 4, 100, 0)])
             };
             let want: Vec<(u64, u32, u32, i64)> = start.iter().copied().chain(tail).collect();
-            let mut main: Vec<(u64, u32, u32, i64)> = start.iter().copied().chain(main_tail).collect();
-            main.sort_unstable();
+            let main: Vec<(u64, u32, u32, i64)> = start.iter().copied().chain(main_tail).collect();
             let what = format!("{what}, {case}");
             let state = |r: &[(u64, u32, u32, i64)]| {
                 let recs: Vec<Rec> = r.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
@@ -644,12 +629,7 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
             expect(&mut fails, state(&got), state(&main), &format!("{what}: the pedal ends up and the note ends, as on the base"));
             for code in [2u32, 4] {
                 let at = |r: &[(u64, u32, u32, i64)]| r.iter().filter(|x| x.1 == code && x.0 >= 256).map(|x| x.0).max().unwrap_or(0);
-                expect(
-                    &mut fails,
-                    at(&got) <= at(&main) + 1,
-                    true,
-                    &format!("{what}: event {code} later than on the base by at most the one controller-borne event ahead of it"),
-                );
+                expect(&mut fails, at(&got) <= at(&main), true, &format!("{what}: event {code} no later than on the base"));
             }
             expect(&mut fails, got, want, &format!("{what}: the record"));
         }
@@ -657,18 +637,14 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// An ACCEPTED, BOUNDED difference from the base, pinned (ADR 0059 R1-h, round-9 ruling). After the
-/// panic or Stop and a skipped call, the carry orders what is queued by arrival number, and a
-/// moved note-off's is newer than everything admitted before the boundary, so at VST3 it now comes
-/// after the controller-borne voice events of its channel that followed it on the base, and 3b
-/// separates each by one frame. The cases: (a) three pedal-ups already queued after note A's off
-/// (the base: A off at 0, ups at 1, 2, 3; here ups at 0, 1, 2 and A off at 3); (b) a CC 123
-/// queued after A's off; (c) an open pedal's release that the boundary itself owes. A's off is
-/// later than on the base by exactly the number of those events ahead of it (3, 1, 1); A ends and
-/// every pedal ends as on the base. Each case states the base's record (taken at 2e60c3a3 with the
-/// same script); records are sorted by frame, code and parameter.
+/// A moved note-off after controller-borne voice events queued after it, through a skipped call
+/// (rounds 9 and 10): (a) three pedal-ups already queued after note A's off; (b) a CC 123 queued
+/// after it; (c) an open pedal's release the boundary itself owes. The moved note-off keeps its
+/// place among the events admitted before the boundary, so the carry delivers exactly what the base
+/// delivers (round 9's differences of 3, 1 and 1 frames are gone). Each case states the base's
+/// record (taken at 2e60c3a3 with the same script); records are sorted by frame, code and parameter.
 #[test]
-fn accepted_bounded_difference_a_moved_note_off_after_queued_controller_events_through_a_skipped_call() {
+fn a_moved_note_off_before_queued_controller_events_through_a_skipped_call_carries_as_on_the_base() {
     let mut fails = Vec::new();
     for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
         let three_first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(1, cc(66, 127)), Step::At(2, cc(67, 127)), Step::At(3, on(60))];
@@ -678,65 +654,59 @@ fn accepted_bounded_difference_a_moved_note_off_after_queued_controller_events_t
         let cc_second: &[Step] = &[Step::At(100, off(60)), Step::At(150, cc(123, 0)), boundary, Step::Skip];
         let owed_first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(1, on(60))];
         let owed_second: &[Step] = &[Step::At(100, off(60)), boundary, Step::Skip];
-        let cases: [(&str, &[Step], &[Step], u64); 3] = [
-            ("(a) three queued pedal-ups", three_first, three, 3),
-            ("(b) a queued CC 123", cc_first, cc_second, 1),
-            ("(c) an owed pedal release", owed_first, owed_second, 1),
+        let cases: [(&str, &[Step], &[Step]); 3] = [
+            ("(a) three queued pedal-ups", three_first, three),
+            ("(b) a queued CC 123", cc_first, cc_second),
+            ("(c) an owed pedal release", owed_first, owed_second),
         ];
-        for (case, first, second, ahead) in cases {
+        for (case, first, second) in cases {
             let recs = steps(&mut synth(256), &[first, second]);
             let a = recs.iter().find(|r| r.code == 1).map_or(-1, |r| r.b);
             let mut got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
             got.sort_unstable();
-            let (want, main): (Vec<(u64, u32, u32, i64)>, Vec<(u64, u32, u32, i64)>) = match ahead {
-                3 => (
-                    vec![
-                        (0, 4, 100, 1_000_000),
-                        (1, 4, 200, 1_000_000),
-                        (2, 4, 300, 1_000_000),
-                        (3, 1, 60, a),
-                        (256, 4, 100, 0),
-                        (257, 4, 200, 0),
-                        (258, 4, 300, 0),
-                        (259, 2, 60, a),
-                    ],
-                    vec![
-                        (0, 4, 100, 1_000_000),
-                        (1, 4, 200, 1_000_000),
-                        (2, 4, 300, 1_000_000),
-                        (3, 1, 60, a),
-                        (256, 2, 60, a),
-                        (257, 4, 100, 0),
-                        (258, 4, 200, 0),
-                        (259, 4, 300, 0),
-                    ],
-                ),
-                _ if case.starts_with("(b)") => {
-                    (vec![(0, 1, 60, a), (256, 4, 700, 0), (257, 2, 60, a)], vec![(0, 1, 60, a), (256, 2, 60, a), (257, 4, 700, 0)])
-                }
-                _ => (
-                    vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 4, 100, 0), (257, 2, 60, a)],
-                    vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, 0)],
-                ),
+            let main: Vec<(u64, u32, u32, i64)> = if case.starts_with("(a)") {
+                vec![
+                    (0, 4, 100, 1_000_000),
+                    (1, 4, 200, 1_000_000),
+                    (2, 4, 300, 1_000_000),
+                    (3, 1, 60, a),
+                    (256, 2, 60, a),
+                    (257, 4, 100, 0),
+                    (258, 4, 200, 0),
+                    (259, 4, 300, 0),
+                ]
+            } else if case.starts_with("(b)") {
+                vec![(0, 1, 60, a), (256, 2, 60, a), (257, 4, 700, 0)]
+            } else {
+                vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, 0)]
             };
-            let what = format!("{what}, {case}");
-            let state = |r: &[(u64, u32, u32, i64)]| {
-                let recs: Vec<Rec> = r.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
-                [true, false].map(|first| {
-                    let v = read(&recs, first);
-                    (v.sounding(), v.down(64), v.down(66), v.down(67))
-                })
-            };
-            expect(&mut fails, state(&got), state(&main), &format!("{what}: A ends and every pedal ends as on the base"));
-            let off_at = |r: &[(u64, u32, u32, i64)]| r.iter().find(|x| x.1 == 2).map_or(0, |x| x.0);
-            expect(
-                &mut fails,
-                off_at(&got),
-                off_at(&main) + ahead,
-                &format!("{what}: A's off later than on the base by the {ahead} event(s) ahead of it"),
-            );
-            expect(&mut fails, got, want, &format!("{what}: the record"));
+            expect(&mut fails, got, main, &format!("{what}, {case}: the record equals the base's"));
         }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// ADR 0059 R1-h, a moved note-off keeps its carried order (round 10): sustain down and note A were
+/// delivered; A's off at 100, sustain up at 150, a second press at 160 and value 80 at 170 are
+/// queued; the panic (or Stop), a skipped call, a normal call. The panic cancels the unhanded
+/// second press; value 80 survives the panic (Stop's reset drops it). The moved note-off keeps its
+/// place among the events admitted before the boundary, so the carry delivers exactly what the
+/// base delivers (VST3 keeps one point per parameter and offset, so the up and the 80 share one
+/// point there). Each case states the base's record (taken at 2e60c3a3 with the same script).
+#[test]
+fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustain_it() {
+    let mut fails = Vec::new();
+    let first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(0, on(60))];
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        let second: &[Step] =
+            &[Step::At(100, off(60)), Step::At(150, cc(64, 0)), Step::At(160, cc(64, 127)), Step::At(170, cc(64, 80)), boundary, Step::Skip];
+        let recs = steps(&mut synth(256), &[first, second]);
+        let a = recs.iter().find(|r| r.code == 1).map_or(-1, |r| r.b);
+        let mut got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+        got.sort_unstable();
+        let last = if what == "panic" { 629_921 } else { 0 };
+        let main = vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, last)];
+        expect(&mut fails, got, main, &format!("{what}: the record equals the base's"));
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }

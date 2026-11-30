@@ -587,17 +587,14 @@ fn an_edge_and_a_note_at_every_frame_arrive_at_their_frames_with_nothing_refused
     }
 }
 
-/// ADR 0059 R1-h, a moved note-off through a skipped call: the skipped call's carry puts what is
-/// queued at offset 0 in arrival order, and the moved note-off's arrival number is newer than
-/// everything queued before the boundary, so it now follows them. In these two scripts, what
-/// comes to precede it is a note already ended in the same flush (with CC 123, a later note of the
-/// key whose own off was queued before the controller) or poly pressure queued after its off,
-/// which carries no id of the ended note. That is not a general claim: a queued pedal release or
-/// safety controller can also precede it (the accepted-difference tests below). The plug-in ends exactly what the base
-/// ends: no voice sounds afterwards, with note ids and as MIDI bytes. Each case states the base's
-/// record (taken at 2e60c3a3 with the same script).
+/// ADR 0059 R1-h, a moved note-off through a skipped call carries as on the base: the moved
+/// note-off keeps its place among the events admitted before the boundary (its arrival number),
+/// so the skipped call's carry delivers exactly what the base delivers. The scripts: CC 123 with a
+/// later note of the key queued before it, and the panic with poly pressure queued after the off.
+/// With note ids and as MIDI bytes; each case states the base's record (taken at 2e60c3a3 with the
+/// same script).
 #[test]
-fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
+fn a_moved_note_off_through_a_skipped_call_carries_as_on_the_base() {
     let mut fails = Vec::new();
     let pressure = ev(0, Message::PolyPressure { key: 60, value: 64, id: NoteId::NONE });
     let p64 = (64.0f64 / 127.0 * 1e6).round() as i64;
@@ -606,55 +603,36 @@ fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
     let with_cc: &[Step] =
         &[Step::At(192, off(0, 60)), Step::At(220, on(0, 60)), Step::At(240, off(0, 60)), Step::At(100, cc(0, 123, 0)), Step::Skip];
     let with_panic: &[Step] = &[Step::At(192, off(0, 60)), Step::At(150, pressure), Step::Panic, Step::Skip];
-    // Note ids: (A, B) are the native ids the fixture logs for the first and second note-on.
     for (what, second) in [("CC 123", with_cc), ("the panic", with_panic)] {
         let recs = steps(&mut plugin(256), &[first, second]);
         let ids: Vec<i64> = recs.iter().filter(|r| r.1 == 1).map(|r| r.3).collect();
         let (a, b) = (ids.first().copied().unwrap_or(-1), ids.get(1).copied().unwrap_or(-1));
-        let (want, main): (Vec<Rec>, Vec<Rec>) = if what == "CC 123" {
-            (
-                vec![(0, 1, 60, a), (256, 1, 60, b), (256, 2, 60, b), (256, 2, 60, a), (256, 5, cc123, 0)],
-                vec![(0, 1, 60, a), (256, 2, 60, a), (256, 1, 60, b), (256, 2, 60, b), (256, 5, cc123, 0)],
-            )
+        let main: Vec<Rec> = if what == "CC 123" {
+            vec![(0, 1, 60, a), (256, 2, 60, a), (256, 1, 60, b), (256, 2, 60, b), (256, 5, cc123, 0)]
         } else {
-            (vec![(0, 1, 60, a), (256, 3, 60, p64), (256, 2, 60, a)], vec![(0, 1, 60, a), (256, 2, 60, a), (256, 3, 60, p64)])
+            vec![(0, 1, 60, a), (256, 2, 60, a), (256, 3, 60, p64)]
         };
-        let held = |r: &[Rec]| replay(r).held;
-        expect(&mut fails, held(&recs), held(&main), &format!("note ids, {what}: nothing sounds afterwards, as on the base"));
-        expect(&mut fails, recs, want, &format!("note ids, {what}: the record"));
-        // MIDI bytes.
+        expect(&mut fails, recs, main, &format!("note ids, {what}: the record equals the base's"));
         let recs = steps(&mut midi_plugin(256), &[first, second]);
-        let (want, main): (Vec<Rec>, Vec<Rec>) = if what == "CC 123" {
-            (
-                vec![(0, 5, ON_60, 0), (256, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, OFF_60, 0), (256, 5, cc123, 0)],
-                vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, cc123, 0)],
-            )
+        let main: Vec<Rec> = if what == "CC 123" {
+            vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, cc123, 0)]
         } else {
-            (
-                vec![(0, 5, ON_60, 0), (256, 5, 0xA0_3C_40, 0), (256, 5, OFF_60, 0)],
-                vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, 0xA0_3C_40, 0)],
-            )
+            vec![(0, 5, ON_60, 0), (256, 5, OFF_60, 0), (256, 5, 0xA0_3C_40, 0)]
         };
-        for stacking in [true, false] {
-            let what = format!("MIDI bytes, {what}, stacking {stacking}: voices left as on the base");
-            expect(&mut fails, midi_voices(&recs, 1000, stacking), midi_voices(&main, 1000, stacking), &what);
-        }
-        expect(&mut fails, recs, want, &format!("MIDI bytes, {what}: the record"));
+        expect(&mut fails, recs, main, &format!("MIDI bytes, {what}: the record equals the base's"));
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// An ACCEPTED difference from the base, pinned (ADR 0059 R1-h, round-8 ruling): note A and a
-/// sustain press were delivered; A's off and the pedal's up are queued; then the panic or Stop. The
-/// branch moves A's off to offset 0 and leaves the pedal's up where it was queued, so (i) after a
-/// skipped call the carry orders the up before A's off (both at offset 0, order swapped), and (ii)
-/// with both queued at 192 and no skipped call A's off arrives at 0 while the up stays at 192.
-/// The pedal ends up, the note ends, and neither event arrives later than on the base by more than
-/// the bound (one frame per controller-borne event of the channel ahead of A's off after the carry:
-/// one here, and at CLAP the frames are equal). Each case states the base's record (taken at
-/// 2e60c3a3 with the same script).
+/// A moved note-off beside an already-queued pedal-up at the panic and Stop (rounds 8 and 10):
+/// (i) through a skipped call the carry delivers exactly what the base delivers (A's off, then the
+/// up, at frame 0); (ii) with both queued at 192 and no skipped call, the branch delivers A's off
+/// at the boundary (frame 0) and the up still at 192, an ACCEPTED difference: the base delivers both
+/// at 192. The pedal ends up and the note ends as on the base, and no event of the pair arrives
+/// later than on the base. Each case states the base's record (taken at 2e60c3a3 with the same
+/// script).
 #[test]
-fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_and_stop() {
+fn a_moved_note_off_beside_a_queued_pedal_up_carries_as_on_the_base_and_moves_only_without_a_skipped_call() {
     let mut fails = Vec::new();
     let (up, down) = (midi(0, 64, 0), midi(0, 64, 127));
     let first: &[Step] = &[Step::At(0, cc(0, 64, 127)), Step::At(0, on(0, 60))];
@@ -665,20 +643,18 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
             let recs = steps(&mut plugin(256), &[first, second]);
             let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
             let start: Vec<Rec> = vec![(0, 5, down, 0), (0, 1, 60, a)];
-            let tail: [Rec; 2] = if case.starts_with("(i)") { [(256, 5, up, 0), (256, 2, 60, a)] } else { [(256, 2, 60, a), (448, 5, up, 0)] };
-            let main_tail: [Rec; 2] = if case.starts_with("(i)") { [(256, 2, 60, a), (256, 5, up, 0)] } else { [(448, 2, 60, a), (448, 5, up, 0)] };
+            let (tail, main_tail): ([Rec; 2], [Rec; 2]) = if case.starts_with("(i)") {
+                ([(256, 2, 60, a), (256, 5, up, 0)], [(256, 2, 60, a), (256, 5, up, 0)])
+            } else {
+                ([(256, 2, 60, a), (448, 5, up, 0)], [(448, 2, 60, a), (448, 5, up, 0)])
+            };
             let want: Vec<Rec> = start.iter().copied().chain(tail).collect();
             let main: Vec<Rec> = start.iter().copied().chain(main_tail).collect();
             let what = format!("{what}, {case}");
             expect(&mut fails, replay(&recs), replay(&main), &format!("{what}: the pedal ends up and the note ends, as on the base"));
             for code in [2u32, 5] {
                 let at = |r: &[Rec]| r.iter().filter(|x| x.1 == code && x.0 >= 256).map(|x| x.0).max().unwrap_or(0);
-                expect(
-                    &mut fails,
-                    at(&recs) <= at(&main) + 1,
-                    true,
-                    &format!("{what}: event {code} later than on the base by at most the one controller-borne event ahead of it"),
-                );
+                expect(&mut fails, at(&recs) <= at(&main), true, &format!("{what}: event {code} no later than on the base"));
             }
             expect(&mut fails, recs, want, &format!("{what}: the record"));
         }
@@ -686,15 +662,14 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// An ACCEPTED, BOUNDED difference from the base, pinned (ADR 0059 R1-h, round-9 ruling), the CLAP
-/// counterpart of the VST3 test of the same name: after the panic or Stop and a skipped call, a
-/// moved note-off comes after the controller-borne voice events of its channel that followed it on
-/// the base. CLAP separates nothing, so all of them share the call's frame 0 and only their order
-/// differs: (a) three pedal-ups already queued after note A's off; (b) a CC 123 queued after it;
-/// (c) an open pedal's release that the boundary itself owes. A ends and every pedal ends as on
-/// the base. Each case states the base's record (taken at 2e60c3a3 with the same script).
+/// A moved note-off after controller-borne voice events queued after it, through a skipped call
+/// (rounds 9 and 10): (a) three pedal-ups already queued after note A's off; (b) a CC 123 queued
+/// after it; (c) an open pedal's release the boundary itself owes. The moved note-off keeps its
+/// place among the events admitted before the boundary, so the carry delivers exactly what the base
+/// delivers (round 9's differences are gone). Each case states the base's record (taken at
+/// 2e60c3a3 with the same script).
 #[test]
-fn accepted_bounded_difference_a_moved_note_off_after_queued_controller_events_through_a_skipped_call() {
+fn a_moved_note_off_before_queued_controller_events_through_a_skipped_call_carries_as_on_the_base() {
     let mut fails = Vec::new();
     for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
         let three_first: &[Step] = &[Step::At(0, cc(0, 64, 127)), Step::At(1, cc(0, 66, 127)), Step::At(2, cc(0, 67, 127)), Step::At(3, on(0, 60))];
@@ -712,7 +687,6 @@ fn accepted_bounded_difference_a_moved_note_off_after_queued_controller_events_t
         for (case, first, second) in cases {
             let recs = steps(&mut plugin(256), &[first, second]);
             let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
-            let off_a = (256, 2, 60, a);
             let (start, after): (Vec<Rec>, Vec<Rec>) = if case.starts_with("(a)") {
                 (
                     vec![(0, 5, midi(0, 64, 127), 0), (1, 5, midi(0, 66, 127), 0), (2, 5, midi(0, 67, 127), 0), (3, 1, 60, a)],
@@ -723,12 +697,47 @@ fn accepted_bounded_difference_a_moved_note_off_after_queued_controller_events_t
             } else {
                 (vec![(0, 5, midi(0, 64, 127), 0), (1, 1, 60, a)], vec![(256, 5, midi(0, 64, 0), 0)])
             };
-            let want: Vec<Rec> = start.iter().copied().chain(after.iter().copied()).chain([off_a]).collect();
-            let main: Vec<Rec> = start.iter().copied().chain([off_a]).chain(after.iter().copied()).collect();
-            let what = format!("{what}, {case}");
-            expect(&mut fails, replay(&recs), replay(&main), &format!("{what}: A ends and every pedal ends as on the base"));
-            expect(&mut fails, recs, want, &format!("{what}: the record (one frame, order swapped)"));
+            let main: Vec<Rec> = start.iter().copied().chain([(256, 2, 60, a)]).chain(after.iter().copied()).collect();
+            expect(&mut fails, recs, main, &format!("{what}, {case}: the record equals the base's"));
         }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// ADR 0059 R1-h, a moved note-off keeps its carried order (round 10): sustain down and note A were
+/// delivered; A's off at 100, sustain up at 150, a second press at 160 and value 80 at 170 are
+/// queued; the panic (or Stop), a skipped call, a normal call. The panic cancels the unhanded
+/// second press; value 80 is an ordinary value and survives the panic (Stop's reset drops it). The
+/// moved note-off keeps its place among the events admitted before the boundary, so the carry
+/// delivers what the base delivers: A's off, the up, then 80 at frame 0, and A ends (it would stay
+/// sustained if its off came after the 80). With note ids and as MIDI bytes; each case states the
+/// base's record (taken at 2e60c3a3 with the same script).
+#[test]
+fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustain_it() {
+    let mut fails = Vec::new();
+    let (down, up, eighty) = (midi(0, 64, 127), midi(0, 64, 0), midi(0, 64, 80));
+    let first: &[Step] = &[Step::At(0, cc(0, 64, 127)), Step::At(0, on(0, 60))];
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        let second: &[Step] = &[
+            Step::At(100, off(0, 60)),
+            Step::At(150, cc(0, 64, 0)),
+            Step::At(160, cc(0, 64, 127)),
+            Step::At(170, cc(0, 64, 80)),
+            boundary,
+            Step::Skip,
+        ];
+        let tail: &[(u64, i64)] = if what == "panic" { &[(256, up), (256, eighty)] } else { &[(256, up)] };
+        let recs = steps(&mut plugin(256), &[first, second]);
+        let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+        let mut main: Vec<Rec> = vec![(0, 5, down, 0), (0, 1, 60, a), (256, 2, 60, a)];
+        main.extend(tail.iter().map(|&(f, m)| (f, 5, m, 0)));
+        let v = replay(&recs);
+        expect(&mut fails, (v.held.is_empty(), v.sustained.is_empty()), (true, true), &format!("note ids, {what}: A ended"));
+        expect(&mut fails, recs, main, &format!("note ids, {what}: the record equals the base's"));
+        let recs = steps(&mut midi_plugin(256), &[first, second]);
+        let mut main: Vec<Rec> = vec![(0, 5, down, 0), (0, 5, ON_60, 0), (256, 5, OFF_60, 0)];
+        main.extend(tail.iter().map(|&(f, m)| (f, 5, m, 0)));
+        expect(&mut fails, recs, main, &format!("MIDI bytes, {what}: the record equals the base's"));
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }

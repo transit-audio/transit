@@ -334,25 +334,24 @@ impl Delivery {
     }
 
     /// Moves every picked release (its callers pick note-offs only: pedal releases are not moved
-    /// yet, see [`Delivery::safety`]), each queued for a frame later than `at`, to `at`: after
-    /// every event already queued at or before `at`, oldest reservation first, with new arrival
-    /// numbers in that order. Each is the same item (its event and native id): delivered once,
-    /// there, and nothing is left at its old frame. Every other event keeps its frame and its
-    /// order. A skipped call's carry orders by arrival number, so a moved note-off then follows
-    /// every event queued before the boundary at offset 0, a queued pedal release included. At
-    /// VST3 it then comes after the controller-borne voice events of its channel that followed it
-    /// on the base (pedal releases already queued, at most one per pedal kind; pedal releases the
-    /// boundary owes for still-open pedals; CC 120, 121 or 123 queued after it), and 3b separates
-    /// each: it arrives later than on the base by one frame per such event when no other note event
-    /// sits between them, and by at most two per such event otherwise; other channels add nothing.
-    /// At CLAP only the order within the frame differs. The adapters' tests pin that the note and
-    /// the pedals end as on the base, and pin these accepted differences (three queued pedal-ups:
-    /// three frames). One
-    /// backward pass over the queue's later events gathers the picked ones in place, then the
-    /// gathered set is ordered once: O(Q + K log K) for Q queued events and K moved releases, no
-    /// allocation. With [`Delivery::superseded`]'s O(E + Q) scan, a controller's supersession is
-    /// O(E + Q + K log K) (the implied releases [`Ledger::imply`] adds before it are not counted
-    /// here, and that path is not linear).
+    /// yet, see [`Delivery::safety`]), each queued for a frame later than `at`, to `at`, oldest
+    /// reservation first among themselves. Each is the same item (its event and native id):
+    /// delivered once, there, and nothing is left at its old frame. Every other event keeps its
+    /// frame and its order. The moved releases keep their own arrival numbers as a set (dealt out
+    /// again in reservation order) and join the events already at `at` by arrival number, so the
+    /// queue stays ordered by offset, then arrival. A skipped call's carry orders by arrival
+    /// number, so a single moved release lands exactly where the base carries it among the events
+    /// admitted before the boundary (the adapters' tests pin this against the base's records).
+    /// Where several moved releases were admitted in a different order from their reservations,
+    /// the carry orders them by reservation where the base orders them by arrival, and they also
+    /// trade places relative to any event admitted between them; that is the one place the
+    /// carried order can differ from the base's. One backward pass over the queue's later events gathers the
+    /// picked ones in place; the moved set's arrival numbers and the moved set are each ordered
+    /// once, and the boundary frame's events (M, the moved set included) once more: O(Q + K log K
+    /// + M log M) for Q queued events and K moved releases, no allocation. With
+    /// [`Delivery::superseded`]'s O(E + Q) scan, a controller's supersession is O(E + Q + K log K
+    /// + M log M) (the implied releases [`Ledger::imply`] adds before it are not counted here,
+    /// and that path is not linear).
     fn move_to(&mut self, at: u32, pick: impl Fn(&Item) -> bool) {
         // Test seam: every probe, visit, swap, comparison and relabel below counts one unit.
         #[cfg(test)]
@@ -383,10 +382,26 @@ impl Delivery {
                 self.items.swap(j, j + k);
             }
         }
-        let (items, seq, ledger) = (&mut self.items, &mut self.seq, &self.ledger);
+        let (items, ledger) = (&mut self.items, &self.ledger);
         let Some(moved) = items.get_mut(p..p + k) else { return };
-        // The one ordering of the K moved releases: O(K log K) comparisons (the standard library's
-        // unstable sort guarantees that worst case), each two O(1) ledger lookups.
+        // The moved releases keep their own arrival numbers as a set, so a skipped call's carry
+        // (which orders by arrival number) puts each where the base carries it among the events
+        // admitted before the boundary; within the set the numbers are dealt out again in
+        // reservation order (oldest first), so the moved releases themselves keep the record's
+        // order. Three orderings of the moved set or the boundary frame's events, each O(n log n)
+        // comparisons for its n events (the standard library's unstable sort guarantees that worst
+        // case); no allocation (one stack array of the moved set's numbers, at most one per
+        // ledger entry).
+        let mut numbers = [0u64; ENTRIES];
+        let held = moved.len().min(ENTRIES);
+        for (n, it) in numbers.iter_mut().zip(moved.iter()) {
+            *n = it.seq;
+        }
+        let numbers = numbers.get_mut(..held).unwrap_or(&mut []);
+        numbers.sort_unstable_by(|a, b| {
+            count(1);
+            a.cmp(b)
+        });
         let key = |it: &Item| match it.class {
             Class::Release(i) => ledger.get(i).map_or(u64::MAX, |e| e.seq),
             _ => u64::MAX,
@@ -396,10 +411,18 @@ impl Delivery {
             key(a).cmp(&key(b))
         });
         count(moved.len());
-        for it in moved {
-            *seq = seq.wrapping_add(1);
-            it.seq = *seq;
+        for (it, n) in moved.iter_mut().zip(numbers.iter()) {
+            it.seq = *n;
             it.offset = at;
+        }
+        // The queue stays ordered by offset, then arrival: the moved releases join the events
+        // already at `at` by arrival number.
+        let q = items.partition_point(|x| x.offset < at);
+        if let Some(frame) = items.get_mut(q..p + k) {
+            frame.sort_unstable_by(|a, b| {
+                count(1);
+                a.seq.cmp(&b.seq)
+            });
         }
     }
 
@@ -510,9 +533,10 @@ impl Delivery {
         // (a stale pedal-up queued for a later frame still lifts a press made after the panic or
         // Stop; a queued down-class value still presses the pedal again after its release). An
         // unchanged queued offset is not an unchanged delivered frame: at VST3, 3b's separation
-        // can give a pedal release next to a moved note-off a different frame than on the base,
-        // and after a skipped call the moved note-off can arrive later than on the base by one
-        // frame per controller-borne voice event of its channel ahead of it (see `move_to`).
+        // can give a pedal release next to a moved note-off a different frame than on the base
+        // when no call is skipped (the note-off at the boundary, the pedal release at its own
+        // frame). After a skipped call the moved note-off keeps its carried place, so the carry
+        // delivers what the base delivers (see `move_to`).
         if !refault {
             self.move_to(0, |it| matches!(it.class, Class::Release(_)) && !matches!(it.event.message, Message::Control { .. }));
         }
