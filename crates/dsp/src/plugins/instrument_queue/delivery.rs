@@ -106,8 +106,8 @@ pub struct Delivery {
     /// Native events an ordinary host event becomes in this format (a CLAP `Control14`: two).
     expand: fn(&Message) -> u8,
     pub refusals: Refusals,
-    /// Test seam: ledger slots visited and queued items visited or moved by safety controllers'
-    /// supersession (the cost bound's witness).
+    /// Test seam: the operations of safety controllers' supersession (ledger slots and queued
+    /// items visited, binary-search probes, swaps, ordering comparisons, relabels).
     #[cfg(test)]
     work: std::cell::Cell<u64>,
 }
@@ -150,7 +150,7 @@ impl Delivery {
         }
     }
 
-    /// Test seam: the supersession work counted so far (ledger slots and queued items).
+    /// Test seam: the supersession operations counted so far.
     #[cfg(test)]
     pub(super) fn work(&self) -> u64 {
         self.work.get()
@@ -326,28 +326,53 @@ impl Delivery {
     /// in that order. Each is the same item (its event and native id): delivered once, there, and
     /// nothing is left at its old frame. Every other event keeps its frame and its order. One
     /// backward pass over the queue's later events gathers the picked ones in place, then the
-    /// gathered set is ordered once: linear in the queue plus that one ordering, no allocation.
+    /// gathered set is ordered once: O(Q + K log K) for Q queued events and K moved releases, no
+    /// allocation. With [`Delivery::superseded`]'s O(E + Q) scan, a controller's supersession is
+    /// O(E + Q + K log K) (the implied releases [`Ledger::imply`] adds before it are not counted
+    /// here, and that path is not linear).
     fn move_to(&mut self, at: u32, pick: impl Fn(&Item) -> bool) {
-        // Offsets are in order (sorted at admission; `prepare` clamps monotonically).
-        let p = self.items.partition_point(|q| q.offset <= at);
+        // Test seam: every probe, visit, swap, comparison and relabel below counts one unit.
+        #[cfg(test)]
+        let work = &self.work;
+        let count = |n: usize| {
+            #[cfg(test)]
+            work.set(work.get().saturating_add(n as u64));
+            #[cfg(not(test))]
+            let _ = n;
+        };
+        // Offsets are in order (sorted at admission; `prepare` clamps monotonically): a binary
+        // search, at most log2(Q) + 1 probes.
+        let p = self.items.partition_point(|q| {
+            count(1);
+            q.offset <= at
+        });
         let len = self.items.len();
         // Invariant going down: the picked items seen so far fill `j + 1 .. j + 1 + k`; an item
-        // that stays swaps with the last of them, so the others keep their order.
+        // that stays swaps with the last of them, so the others keep their order. Q - p visits and
+        // at most Q - p swaps.
         let mut k = 0usize;
         for j in (p..len).rev() {
+            count(1);
             if self.items.get(j).is_some_and(|it| it.offset > at && pick(it)) {
                 k += 1;
             } else if k > 0 {
+                count(1);
                 self.items.swap(j, j + k);
             }
         }
-        self.tick(len - p + k);
         let (items, seq, ledger) = (&mut self.items, &mut self.seq, &self.ledger);
         let Some(moved) = items.get_mut(p..p + k) else { return };
-        moved.sort_unstable_by_key(|it| match it.class {
+        // The one ordering of the K moved releases: O(K log K) comparisons (the standard library's
+        // unstable sort guarantees that worst case), each two O(1) ledger lookups.
+        let key = |it: &Item| match it.class {
             Class::Release(i) => ledger.get(i).map_or(u64::MAX, |e| e.seq),
             _ => u64::MAX,
+        };
+        moved.sort_unstable_by(|a, b| {
+            count(1);
+            key(a).cmp(&key(b))
         });
+        count(moved.len());
         for it in moved {
             *seq = seq.wrapping_add(1);
             it.seq = *seq;

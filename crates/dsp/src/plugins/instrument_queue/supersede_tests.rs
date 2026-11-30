@@ -1,7 +1,7 @@
 //! ADR 0059, Decision 1, "Safety controllers": a safety controller that ends an owned note or press
 //! whose release is already queued for a later frame moves that release to its own frame, ahead of
-//! it, oldest reservation first. These tests pin the delivered result and the cost bound of that
-//! move at the shared queue (the adapters' tests pin what the plug-in receives).
+//! it, oldest reservation first. These tests pin the delivered result and the operation bound of
+//! that move at the shared queue (the adapters' tests pin what the plug-in receives).
 
 use super::delivery::{Class, Delivery, NATIVE_EVENTS};
 use super::ledger::ENTRIES;
@@ -16,16 +16,23 @@ fn deliver(q: &mut Delivery, frames: u32) {
     q.carry();
 }
 
-/// The cost bound of one controller's supersession: one pass over the ledger and a bounded number
-/// of passes over the queue (the one ordering of the stale set is counted once per entry).
-const PER_CONTROLLER: u64 = (ENTRIES + 3 * NATIVE_EVENTS) as u64;
+/// The operation bound of one controller's supersession, O(E + Q + K log K), from what the test
+/// seam counts (one unit per ledger slot visited, queued event visited, binary-search probe, swap,
+/// ordering comparison and relabel): one pass over the ledger and the queue to find the stale set
+/// (E + Q), the search for the first later event (at most log2(Q) + 1 = 12 probes), one backward
+/// pass with at most one swap per event (2Q), the ordering of the K moved releases and their K
+/// relabels. The standard library bounds its unstable sort's comparisons by O(K log K) without
+/// stating the constant; 4 x K x ceil(log2 K) is a generous allowance, and the measured figure is
+/// printed. Q is at most the native list (2,480), K at most the ledger (704, ceil(log2) = 10).
+const PER_CONTROLLER: u64 = (ENTRIES + NATIVE_EVENTS + 12 + 2 * NATIVE_EVENTS + 4 * ENTRIES * 10 + ENTRIES) as u64;
 
 /// 704 notes sound; their offs are queued at 192; then 96 CC 123 arrive at frames 95 down to 0, so
 /// every controller ends the same notes again at an earlier frame. The plug-in gets every off once,
 /// at frame 0, oldest reservation first, ahead of the last controller; each other controller at its
-/// own frame; nothing at 192. The work stays within the per-controller bound.
+/// own frame; nothing at 192. The counted operations stay within the per-controller bound, which
+/// includes the K log K ordering term.
 #[test]
-fn descending_controllers_move_the_same_releases_in_bounded_work() {
+fn descending_controllers_move_the_same_releases_within_an_n_log_n_operation_bound() {
     let mut q = Delivery::new(false);
     let key = |k: usize| (k % 128) as u8;
     for k in 0..ENTRIES {
@@ -40,7 +47,7 @@ fn descending_controllers_move_the_same_releases_in_bounded_work() {
         assert!(q.admit(f, &cc(0, 123, 0)));
     }
     let work = q.work() - before;
-    eprintln!("supersession work for 96 controllers: {work}");
+    eprintln!("supersession operations for 96 controllers: {work} (bound {})", 96 * PER_CONTROLLER);
     q.prepare(256);
     let items = q.items().to_vec();
     assert_eq!(items.len(), ENTRIES + 96);
@@ -56,5 +63,5 @@ fn descending_controllers_move_the_same_releases_in_bounded_work() {
     let frames: Vec<u32> = controllers.iter().map(|it| it.offset).collect();
     assert_eq!(frames, (0..96).collect::<Vec<u32>>(), "each controller at its own frame, the offs ahead of the one at 0");
     assert!(controllers.iter().all(|it| it.event.message == Message::Control { cc: 123, value: 0 }));
-    assert!(work <= 96 * PER_CONTROLLER, "supersession work {work} exceeds {} (96 controllers)", 96 * PER_CONTROLLER);
+    assert!(work <= 96 * PER_CONTROLLER, "supersession operations {work} exceed {} (96 controllers)", 96 * PER_CONTROLLER);
 }
