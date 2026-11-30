@@ -345,13 +345,13 @@ impl Delivery {
     /// Where several moved releases were admitted in a different order from their reservations,
     /// the carry orders them by reservation where the base orders them by arrival, and they also
     /// trade places relative to any event admitted between them; that is the one place the
-    /// carried order can differ from the base's. One backward pass over the queue's later events gathers the
-    /// picked ones in place; the moved set's arrival numbers and the moved set are each ordered
-    /// once, and the boundary frame's events (M, the moved set included) once more: O(Q + K log K
-    /// + M log M) for Q queued events and K moved releases, no allocation. With
-    /// [`Delivery::superseded`]'s O(E + Q) scan, a controller's supersession is O(E + Q + K log K
-    /// + M log M) (the implied releases [`Ledger::imply`] adds before it are not counted here,
-    /// and that path is not linear).
+    /// carried order can differ from the base's. One backward pass over the queue's later events
+    /// gathers the picked ones in place; the moved set's arrival numbers and the moved set are each
+    /// ordered once, and the boundary frame's events (M, the moved set included) once more, which
+    /// is O(Q + K log K + M log M) for Q queued events and K moved releases, with no allocation.
+    /// With [`Delivery::superseded`]'s O(E + Q) scan, a controller's supersession is
+    /// O(E + Q + K log K + M log M) (the implied releases [`Ledger::imply`] adds before it are not
+    /// counted here, and that path is not linear).
     fn move_to(&mut self, at: u32, pick: impl Fn(&Item) -> bool) {
         // Test seam: every probe, visit, swap, comparison and relabel below counts one unit.
         #[cfg(test)]
