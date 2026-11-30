@@ -789,7 +789,7 @@ const DELIVERY: &[(&str, &str, u64)] = &[
     ("macro_oscillator", "capacity_800", 0x415cbedbf94d0b43),
     ("macro_oscillator", "state_load_while_sounding", 0x2459eaefe2598c27),
     ("macro_oscillator", "panic_bend_in_release_tail", 0x417d3e5c594fcac6),
-    ("macro_oscillator", "safety_with_queued_release", 0x3ee862f658d7840d),
+    ("macro_oscillator", "safety_with_queued_release", 0xf3061394e17cc70e),
     ("modal_voice", "single", 0xead9610826f28874),
     ("modal_voice", "single_odd_block", 0x5ae6b794ce107535),
     ("modal_voice", "chord", 0x3e33cfdbdf060b2d),
@@ -814,7 +814,7 @@ const DELIVERY: &[(&str, &str, u64)] = &[
     ("modal_voice", "capacity_800", 0x59f1b9358c5b8f86),
     ("modal_voice", "state_load_while_sounding", 0xe1f3b9788eac51f1),
     ("modal_voice", "panic_bend_in_release_tail", 0x3bfc7d93969cdd96),
-    ("modal_voice", "safety_with_queued_release", 0x4180d0654de12a1f),
+    ("modal_voice", "safety_with_queued_release", 0x8396af3f4903be54),
     ("resonator", "single", 0xd1e077c37f4e1f20),
     ("resonator", "single_odd_block", 0xed922573a75d3715),
     ("resonator", "chord", 0xc2f7be338a969387),
@@ -839,7 +839,7 @@ const DELIVERY: &[(&str, &str, u64)] = &[
     ("resonator", "capacity_800", 0xc5bc43a8d7c157ca),
     ("resonator", "state_load_while_sounding", 0x2459eaefe2598c27),
     ("resonator", "panic_bend_in_release_tail", 0x417d3e5c594fcac6),
-    ("resonator", "safety_with_queued_release", 0x7f858a7888d0512a),
+    ("resonator", "safety_with_queued_release", 0x081817047a7a68b1),
     ("texture_synth", "single", 0xcdb586e8d363d3c1),
     ("texture_synth", "single_odd_block", 0xe602a913c9874490),
     ("texture_synth", "chord", 0x2cbc020a135d3832),
@@ -864,7 +864,7 @@ const DELIVERY: &[(&str, &str, u64)] = &[
     ("texture_synth", "capacity_800", 0xc7a74c3269289a93),
     ("texture_synth", "state_load_while_sounding", 0xd8e3e6ecd8c248b6),
     ("texture_synth", "panic_bend_in_release_tail", 0x417d3e5c594fcac6),
-    ("texture_synth", "safety_with_queued_release", 0x3ee862f658d7840d),
+    ("texture_synth", "safety_with_queued_release", 0xf3061394e17cc70e),
     ("sampler", "single", 0x18a9c6afe642350b),
     ("sampler", "single_odd_block", 0x1b558b608d73da22),
     ("sampler", "chord", 0x97733d29189d0f15),
@@ -889,7 +889,7 @@ const DELIVERY: &[(&str, &str, u64)] = &[
     ("sampler", "capacity_800", 0xa57ef5a57d537692),
     ("sampler", "state_load_while_sounding", 0x4958bd94405d8935),
     ("sampler", "panic_bend_in_release_tail", 0x0a2e1f6563fcd845),
-    ("sampler", "safety_with_queued_release", 0xaf4a1c381a8e6c00),
+    ("sampler", "safety_with_queued_release", 0xfcaa41e9dac72cd5),
 ];
 
 const INSTRUMENTS: [&str; 5] = ["macro_oscillator", "modal_voice", "resonator", "texture_synth", "sampler"];
@@ -979,7 +979,8 @@ fn the_built_ins_play_as_before_except_where_the_record_says() {
 }
 
 /// `safety_with_queued_release`: B's release (scheduled at frame 48 of block 10, frame 1,328) is
-/// delivered at offset 48 and A's late release (offset 120) never is (CC 123 settled it); and
+/// delivered at offset 48, and A's late release (offset 120) is the same release moved to CC 123's
+/// frame ahead of it (offset 0), never delivered at 120; and
 /// `panic_bend_in_release_tail`: the bend is delivered at offset 100 of block 20 (frame 2,660),
 /// not at the panic's frame. The frame an instrument applies an event at is its own block
 /// boundary at or after the offset (12 frames for the Macro Oscillator, the converter's block for
@@ -997,7 +998,11 @@ fn the_counterexamples_deliver_at_their_frames(rows: &[(String, String, u64, u64
         if id == "sampler" {
             assert_eq!(b_off.0, 1_328, "{id}: B released at frame 1,328 exactly");
         }
-        assert!(!block10.iter().any(|(_, o, rest)| *o == 120 && rest.starts_with("release#")), "{id}: A's late release superseded: {block10:?}");
+        assert!(!block10.iter().any(|(_, o, rest)| *o == 120 && rest.starts_with("release#")), "{id}: nothing at A's former frame: {block10:?}");
+        let at0: Vec<&str> = block10.iter().filter(|(_, o, _)| *o == 0).map(|(.., rest)| *rest).collect();
+        let a = at0.iter().position(|r| r.starts_with("release#") && r.contains("note-off")).unwrap_or(usize::MAX);
+        let ctl = at0.iter().position(|r| r.starts_with("all-notes-off-slot")).unwrap_or(0);
+        assert!(a < ctl, "{id}: A's release moved to the controller's frame ahead of it: {at0:?}");
         let log = log_of(rows, id, "panic_bend_in_release_tail");
         let bend = log
             .iter()
