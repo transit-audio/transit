@@ -677,3 +677,50 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+/// An ACCEPTED, BOUNDED difference from the base, pinned (ADR 0059 R1-h, round-9 ruling), the CLAP
+/// counterpart of the VST3 test of the same name: after the panic or Stop and a skipped call, a
+/// moved note-off comes after the controller-borne voice events of its channel that followed it on
+/// the base. CLAP separates nothing, so all of them share the call's frame 0 and only their order
+/// differs: (a) three pedal-ups already queued after note A's off; (b) a CC 123 queued after it;
+/// (c) an open pedal's release that the boundary itself owes. A ends and every pedal ends as on
+/// the base. Each case states the base's record (taken at 2e60c3a3 with the same script).
+#[test]
+fn accepted_bounded_difference_a_moved_note_off_after_queued_controller_events_through_a_skipped_call() {
+    let mut fails = Vec::new();
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        let three_first: &[Step] = &[Step::At(0, cc(0, 64, 127)), Step::At(1, cc(0, 66, 127)), Step::At(2, cc(0, 67, 127)), Step::At(3, on(0, 60))];
+        let three: &[Step] =
+            &[Step::At(100, off(0, 60)), Step::At(150, cc(0, 64, 0)), Step::At(180, cc(0, 66, 0)), Step::At(192, cc(0, 67, 0)), boundary, Step::Skip];
+        let cc_first: &[Step] = &[Step::At(0, on(0, 60))];
+        let cc_second: &[Step] = &[Step::At(100, off(0, 60)), Step::At(150, cc(0, 123, 0)), boundary, Step::Skip];
+        let owed_first: &[Step] = &[Step::At(0, cc(0, 64, 127)), Step::At(1, on(0, 60))];
+        let owed_second: &[Step] = &[Step::At(100, off(0, 60)), boundary, Step::Skip];
+        let cases: [(&str, &[Step], &[Step]); 3] = [
+            ("(a) three queued pedal-ups", three_first, three),
+            ("(b) a queued CC 123", cc_first, cc_second),
+            ("(c) an owed pedal release", owed_first, owed_second),
+        ];
+        for (case, first, second) in cases {
+            let recs = steps(&mut plugin(256), &[first, second]);
+            let a = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
+            let off_a = (256, 2, 60, a);
+            let (start, after): (Vec<Rec>, Vec<Rec>) = if case.starts_with("(a)") {
+                (
+                    vec![(0, 5, midi(0, 64, 127), 0), (1, 5, midi(0, 66, 127), 0), (2, 5, midi(0, 67, 127), 0), (3, 1, 60, a)],
+                    vec![(256, 5, midi(0, 64, 0), 0), (256, 5, midi(0, 66, 0), 0), (256, 5, midi(0, 67, 0), 0)],
+                )
+            } else if case.starts_with("(b)") {
+                (vec![(0, 1, 60, a)], vec![(256, 5, midi(0, 123, 0), 0)])
+            } else {
+                (vec![(0, 5, midi(0, 64, 127), 0), (1, 1, 60, a)], vec![(256, 5, midi(0, 64, 0), 0)])
+            };
+            let want: Vec<Rec> = start.iter().copied().chain(after.iter().copied()).chain([off_a]).collect();
+            let main: Vec<Rec> = start.iter().copied().chain([off_a]).chain(after.iter().copied()).collect();
+            let what = format!("{what}, {case}");
+            expect(&mut fails, replay(&recs), replay(&main), &format!("{what}: A ends and every pedal ends as on the base"));
+            expect(&mut fails, recs, want, &format!("{what}: the record (one frame, order swapped)"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}

@@ -649,3 +649,87 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+/// An ACCEPTED, BOUNDED difference from the base, pinned (ADR 0059 R1-h, round-9 ruling). After the
+/// panic or Stop and a skipped call, the carry orders what is queued by arrival number, and a
+/// moved note-off's is newer than everything admitted before the boundary, so at VST3 it now comes
+/// after the controller-borne voice events of its channel that followed it on the base, and 3b
+/// separates each by one frame. The cases: (a) three pedal-ups already queued after note A's off
+/// (the base: A off at 0, ups at 1, 2, 3; here ups at 0, 1, 2 and A off at 3); (b) a CC 123
+/// queued after A's off; (c) an open pedal's release that the boundary itself owes. A's off is
+/// later than on the base by exactly the number of those events ahead of it (3, 1, 1); A ends and
+/// every pedal ends as on the base. Each case states the base's record (taken at 2e60c3a3 with the
+/// same script); records are sorted by frame, code and parameter.
+#[test]
+fn accepted_bounded_difference_a_moved_note_off_after_queued_controller_events_through_a_skipped_call() {
+    let mut fails = Vec::new();
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        let three_first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(1, cc(66, 127)), Step::At(2, cc(67, 127)), Step::At(3, on(60))];
+        let three: &[Step] =
+            &[Step::At(100, off(60)), Step::At(150, cc(64, 0)), Step::At(180, cc(66, 0)), Step::At(192, cc(67, 0)), boundary, Step::Skip];
+        let cc_first: &[Step] = &[Step::At(0, on(60))];
+        let cc_second: &[Step] = &[Step::At(100, off(60)), Step::At(150, cc(123, 0)), boundary, Step::Skip];
+        let owed_first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(1, on(60))];
+        let owed_second: &[Step] = &[Step::At(100, off(60)), boundary, Step::Skip];
+        let cases: [(&str, &[Step], &[Step], u64); 3] = [
+            ("(a) three queued pedal-ups", three_first, three, 3),
+            ("(b) a queued CC 123", cc_first, cc_second, 1),
+            ("(c) an owed pedal release", owed_first, owed_second, 1),
+        ];
+        for (case, first, second, ahead) in cases {
+            let recs = steps(&mut synth(256), &[first, second]);
+            let a = recs.iter().find(|r| r.code == 1).map_or(-1, |r| r.b);
+            let mut got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+            got.sort_unstable();
+            let (want, main): (Vec<(u64, u32, u32, i64)>, Vec<(u64, u32, u32, i64)>) = match ahead {
+                3 => (
+                    vec![
+                        (0, 4, 100, 1_000_000),
+                        (1, 4, 200, 1_000_000),
+                        (2, 4, 300, 1_000_000),
+                        (3, 1, 60, a),
+                        (256, 4, 100, 0),
+                        (257, 4, 200, 0),
+                        (258, 4, 300, 0),
+                        (259, 2, 60, a),
+                    ],
+                    vec![
+                        (0, 4, 100, 1_000_000),
+                        (1, 4, 200, 1_000_000),
+                        (2, 4, 300, 1_000_000),
+                        (3, 1, 60, a),
+                        (256, 2, 60, a),
+                        (257, 4, 100, 0),
+                        (258, 4, 200, 0),
+                        (259, 4, 300, 0),
+                    ],
+                ),
+                _ if case.starts_with("(b)") => {
+                    (vec![(0, 1, 60, a), (256, 4, 700, 0), (257, 2, 60, a)], vec![(0, 1, 60, a), (256, 2, 60, a), (257, 4, 700, 0)])
+                }
+                _ => (
+                    vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 4, 100, 0), (257, 2, 60, a)],
+                    vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, 0)],
+                ),
+            };
+            let what = format!("{what}, {case}");
+            let state = |r: &[(u64, u32, u32, i64)]| {
+                let recs: Vec<Rec> = r.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
+                [true, false].map(|first| {
+                    let v = read(&recs, first);
+                    (v.sounding(), v.down(64), v.down(66), v.down(67))
+                })
+            };
+            expect(&mut fails, state(&got), state(&main), &format!("{what}: A ends and every pedal ends as on the base"));
+            let off_at = |r: &[(u64, u32, u32, i64)]| r.iter().find(|x| x.1 == 2).map_or(0, |x| x.0);
+            expect(
+                &mut fails,
+                off_at(&got),
+                off_at(&main) + ahead,
+                &format!("{what}: A's off later than on the base by the {ahead} event(s) ahead of it"),
+            );
+            expect(&mut fails, got, want, &format!("{what}: the record"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
