@@ -339,9 +339,15 @@ impl Delivery {
     /// numbers in that order. Each is the same item (its event and native id): delivered once,
     /// there, and nothing is left at its old frame. Every other event keeps its frame and its
     /// order. A skipped call's carry orders by arrival number, so a moved note-off then follows
-    /// every event queued before the boundary at offset 0, a queued pedal release included: the
-    /// adapters' tests pin that for notes the plug-in ends what the base ends, and pin the accepted
-    /// one-frame shift of a moved note-off beside an already-queued pedal-up at VST3. One
+    /// every event queued before the boundary at offset 0, a queued pedal release included. At
+    /// VST3 it then comes after the controller-borne voice events of its channel that followed it
+    /// on the base (pedal releases already queued, at most one per pedal kind; pedal releases the
+    /// boundary owes for still-open pedals; CC 120, 121 or 123 queued after it), and 3b separates
+    /// each: it arrives later than on the base by one frame per such event when no other note event
+    /// sits between them, and by at most two per such event otherwise; other channels add nothing.
+    /// At CLAP only the order within the frame differs. The adapters' tests pin that the note and
+    /// the pedals end as on the base, and pin these accepted differences (three queued pedal-ups:
+    /// three frames). One
     /// backward pass over the queue's later events gathers the picked ones in place, then the
     /// gathered set is ordered once: O(Q + K log K) for Q queued events and K moved releases, no
     /// allocation. With [`Delivery::superseded`]'s O(E + Q) scan, a controller's supersession is
@@ -504,7 +510,9 @@ impl Delivery {
         // (a stale pedal-up queued for a later frame still lifts a press made after the panic or
         // Stop; a queued down-class value still presses the pedal again after its release). An
         // unchanged queued offset is not an unchanged delivered frame: at VST3, 3b's separation
-        // can give a pedal release next to a moved note-off a different frame than on the base.
+        // can give a pedal release next to a moved note-off a different frame than on the base,
+        // and after a skipped call the moved note-off can arrive later than on the base by one
+        // frame per controller-borne voice event of its channel ahead of it (see `move_to`).
         if !refault {
             self.move_to(0, |it| matches!(it.class, Class::Release(_)) && !matches!(it.event.message, Message::Control { .. }));
         }

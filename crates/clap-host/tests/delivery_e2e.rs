@@ -589,10 +589,11 @@ fn an_edge_and_a_note_at_every_frame_arrive_at_their_frames_with_nothing_refused
 
 /// ADR 0059 R1-h, a moved note-off through a skipped call: the skipped call's carry puts what is
 /// queued at offset 0 in arrival order, and the moved note-off's arrival number is newer than
-/// everything queued before the boundary, so it now follows them. What can precede it is only a
-/// note already ended in the same flush (with CC 123, a later note of the key whose own off was
-/// queued before the controller) or an event that changes no voice it ends (poly pressure queued
-/// after its off, which carries no id of the ended note). The plug-in ends exactly what the base
+/// everything queued before the boundary, so it now follows them. In these two scripts, what
+/// comes to precede it is a note already ended in the same flush (with CC 123, a later note of the
+/// key whose own off was queued before the controller) or poly pressure queued after its off,
+/// which carries no id of the ended note. That is not a general claim: a queued pedal release or
+/// safety controller can also precede it (the accepted-difference tests below). The plug-in ends exactly what the base
 /// ends: no voice sounds afterwards, with note ids and as MIDI bytes. Each case states the base's
 /// record (taken at 2e60c3a3 with the same script).
 #[test]
@@ -648,8 +649,10 @@ fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
 /// branch moves A's off to offset 0 and leaves the pedal's up where it was queued, so (i) after a
 /// skipped call the carry orders the up before A's off (both at offset 0, order swapped), and (ii)
 /// with both queued at 192 and no skipped call A's off arrives at 0 while the up stays at 192.
-/// The pedal ends up, the note ends, and neither event arrives more than one frame later than on
-/// the base. Each case states the base's record (taken at 2e60c3a3 with the same script).
+/// The pedal ends up, the note ends, and neither event arrives later than on the base by more than
+/// the bound (one frame per controller-borne event of the channel ahead of A's off after the carry:
+/// one here, and at CLAP the frames are equal). Each case states the base's record (taken at
+/// 2e60c3a3 with the same script).
 #[test]
 fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_and_stop() {
     let mut fails = Vec::new();
@@ -670,7 +673,12 @@ fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_an
             expect(&mut fails, replay(&recs), replay(&main), &format!("{what}: the pedal ends up and the note ends, as on the base"));
             for code in [2u32, 5] {
                 let at = |r: &[Rec]| r.iter().filter(|x| x.1 == code && x.0 >= 256).map(|x| x.0).max().unwrap_or(0);
-                expect(&mut fails, at(&recs) <= at(&main) + 1, true, &format!("{what}: event {code} at most one frame later than on the base"));
+                expect(
+                    &mut fails,
+                    at(&recs) <= at(&main) + 1,
+                    true,
+                    &format!("{what}: event {code} later than on the base by at most the one controller-borne event ahead of it"),
+                );
             }
             expect(&mut fails, recs, want, &format!("{what}: the record"));
         }
