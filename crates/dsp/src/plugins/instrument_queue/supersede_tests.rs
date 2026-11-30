@@ -1,7 +1,9 @@
-//! ADR 0059, Decision 1, "Safety controllers": a safety controller that ends an owned note or press
-//! whose release is already queued for a later frame moves that release to its own frame, ahead of
-//! it, oldest reservation first. These tests pin the delivered result and the operation bound of
-//! that move at the shared queue (the adapters' tests pin what the plug-in receives).
+//! ADR 0059, Decision 1, "Safety controllers", for notes: a safety controller (CC 120 or 123) that
+//! ends an owned note whose note-off is already queued for a later frame moves that note-off to its
+//! own frame, ahead of it, oldest reservation first. These tests pin the delivered result and the
+//! operation bound of that move at the shared queue (the adapters' tests pin what the plug-in
+//! receives). Pedal presses are deliberately excluded here: the hosted queue does not move pedal
+//! releases yet.
 
 use super::delivery::{Class, Delivery, NATIVE_EVENTS};
 use super::ledger::ENTRIES;

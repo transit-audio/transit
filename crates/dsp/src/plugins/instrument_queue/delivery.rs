@@ -262,10 +262,12 @@ impl Delivery {
     /// allowance for a repeat).
     ///
     /// Known limit: pedal releases and queued pedal value changes are not reconciled here yet. CC
-    /// 121 moves no queued pedal release and cancels no queued value; they behave as before (a
-    /// stale pedal-up queued for a later frame still lifts a press made after CC 121; a queued
-    /// down-class value of an ended press still presses the pedal again with no reservation). Pedal
-    /// presses wait for delivery-time validation of queued values (ADR 0059 R1-h).
+    /// 121 selects and moves no queued pedal release and cancels no queued value, so their queued
+    /// offsets stay as before (a stale pedal-up queued for a later frame still lifts a press made
+    /// after CC 121; a queued down-class value of an ended press still presses the pedal again with
+    /// no reservation). Their delivered frame at VST3 can still shift by 3b's separation when a
+    /// note release next to them moves. Pedal presses wait for delivery-time validation of queued
+    /// values (ADR 0059 R1-h).
     fn safety(&mut self, offset: u32, ev: &PluginEvent) {
         let Message::Control { cc, .. } = ev.message else { return };
         let ch = ev.channel & 0x0F;
@@ -336,9 +338,10 @@ impl Delivery {
     /// every event already queued at or before `at`, oldest reservation first, with new arrival
     /// numbers in that order. Each is the same item (its event and native id): delivered once,
     /// there, and nothing is left at its old frame. Every other event keeps its frame and its
-    /// order (a skipped call's carry orders by arrival number, so a moved note-off then follows
-    /// the events queued before the boundary at offset 0; only notes already ended by then, or
-    /// events that change no voice it ends, can precede it). One
+    /// order. A skipped call's carry orders by arrival number, so a moved note-off then follows
+    /// every event queued before the boundary at offset 0, a queued pedal release included: the
+    /// adapters' tests pin that for notes the plug-in ends what the base ends, and pin the accepted
+    /// one-frame shift of a moved note-off beside an already-queued pedal-up at VST3. One
     /// backward pass over the queue's later events gathers the picked ones in place, then the
     /// gathered set is ordered once: O(Q + K log K) for Q queued events and K moved releases, no
     /// allocation. With [`Delivery::superseded`]'s O(E + Q) scan, a controller's supersession is
@@ -496,21 +499,24 @@ impl Delivery {
         // release everything owned at their boundary: a note-off already queued for a later frame
         // belongs to an entry whose start was handed (the others were cancelled with theirs), and
         // is settled there, at offset 0 with the owed releases, so it cannot end a note admitted
-        // after the boundary. Every other queued event keeps its frame. Known limit: pedal
-        // releases and queued pedal value changes are not reconciled here yet and behave as before
+        // after the boundary. Every other queued event keeps its queued offset. Known limit:
+        // pedal releases already queued and queued pedal value changes are not reconciled here yet
         // (a stale pedal-up queued for a later frame still lifts a press made after the panic or
-        // Stop; a queued down-class value still presses the pedal again after its release).
+        // Stop; a queued down-class value still presses the pedal again after its release). An
+        // unchanged queued offset is not an unchanged delivered frame: at VST3, 3b's separation
+        // can give a pedal release next to a moved note-off a different frame than on the base.
         if !refault {
             self.move_to(0, |it| matches!(it.class, Class::Release(_)) && !matches!(it.event.message, Message::Control { .. }));
         }
     }
 
     /// The All MIDI Notes Off action (ADR 0059, Decision 4): every owned sounding voice gets a
-    /// note-off and every owned pedal its release, at offset 0, and a note-off already queued for
-    /// a later frame moves to offset 0 with them (oldest reservation first); starts still queued
-    /// are cancelled with their releases; every other queued event keeps its frame, pedal releases
-    /// and pedal value changes included (a known limit: see [`Delivery::release_all`]). Nothing is
-    /// reset.
+    /// note-off and every owned pedal whose release is not already queued gets its release, at
+    /// offset 0, and a note-off already queued for a later frame moves to offset 0 with them
+    /// (oldest reservation first); a pedal release already queued stays at its frame; starts still
+    /// queued are cancelled with their releases; every other queued event keeps its queued offset,
+    /// pedal value changes included (a known limit, and a queued offset is not a delivered frame at
+    /// VST3: see [`Delivery::release_all`]). Nothing is reset.
     pub fn all_notes_off(&mut self) {
         self.release_all(false);
     }
