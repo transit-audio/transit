@@ -333,33 +333,15 @@ fn steps(p: &mut Box<dyn Plugin>, blocks: &[&[Step]]) -> Vec<Rec> {
 }
 
 /// ADR 0059, Decision 4: the panic (and Stop, which does what the panic does before its reset)
-/// releases everything owned at its own boundary, so a release already queued for a later frame
-/// of a press or note it releases is settled there: delivered at offset 0 of the next call (after
-/// CLAP's reset, at Stop), never at its old frame, where it would lift a press or end a note
-/// admitted after the boundary. With note ids and as MIDI bytes.
+/// releases everything owned at its own boundary, so a note-off already queued for a later frame
+/// of a note it releases is settled there: delivered at offset 0 of the next call (after CLAP's
+/// reset, at Stop), never at its old frame, where it would end a note admitted after the boundary.
+/// With note ids and as MIDI bytes. (Pedal releases are not moved at these boundaries yet:
+/// pedal_boundary_parity_e2e.rs pins them to the base.)
 #[test]
-fn the_panic_and_stop_settle_a_queued_release_so_later_playing_is_untouched() {
+fn the_panic_and_stop_settle_a_queued_note_off_so_later_playing_is_untouched() {
     let mut fails = Vec::new();
     for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
-        // A press, its up queued at 192, the boundary, a new press at 24 with a note under it.
-        let recs = steps(
-            &mut plugin(256),
-            &[
-                &[Step::At(0, cc(0, 64, 127))],
-                &[Step::At(192, cc(0, 64, 0)), boundary, Step::At(24, cc(0, 64, 127)), Step::At(30, on(0, 60)), Step::At(40, off(0, 60))],
-                &[Step::At(44, cc(0, 64, 0))],
-            ],
-        );
-        let pedals: Vec<(u64, i64)> = recs.iter().filter(|r| r.1 == 5).map(|r| (r.0, r.2)).collect();
-        expect(
-            &mut fails,
-            pedals,
-            vec![(0, midi(0, 64, 127)), (256, midi(0, 64, 0)), (280, midi(0, 64, 127)), (556, midi(0, 64, 0))],
-            &format!("{what}: the queued up at offset 0, nothing at 448"),
-        );
-        let id = recs.iter().find(|r| r.1 == 1).map_or(-1, |r| r.3);
-        let upto = |f: u64| replay(&recs.iter().filter(|r| r.0 <= f).copied().collect::<Vec<_>>());
-        expect(&mut fails, upto(555).sustained.contains(&id), true, &format!("{what}: the new press sustains the note to its own release"));
         // Note A, its off queued at 192, the boundary, note B on the same key at 24, B's off at 556.
         let script: [&[Step]; 3] =
             [&[Step::At(0, on(0, 60))], &[Step::At(192, off(0, 60)), boundary, Step::At(24, on(0, 60))], &[Step::At(44, off(0, 60))]];
@@ -387,43 +369,8 @@ fn the_panic_and_stop_settle_a_queued_release_so_later_playing_is_untouched() {
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// ADR 0059, Decisions 1 and 3b: a safety controller ends a press whose own release is already
-/// queued for a later frame. CC 121 at frame 0 of the next block resets the pedals, so the queued
-/// pedal-up at 192 is superseded: it reaches the plug-in at the controller's frame, ahead of it,
-/// and never at 192, where it would lift the new press made at 24. The new press keeps a note
-/// sustained until its own release. Both variants: controllers are MIDI at either port.
-#[test]
-fn reset_all_controllers_supersedes_a_queued_pedal_up_so_a_later_press_holds() {
-    let mut fails = Vec::new();
-    for bytes in [false, true] {
-        let mut p = if bytes { midi_plugin(256) } else { plugin(256) };
-        let recs = blocks(
-            &mut p,
-            &[
-                &[(0, cc(0, 64, 127))],
-                // Arrival order: the press's up at 192, CC 121 at 0, a new press at 24, a note.
-                &[(192, cc(0, 64, 0)), (0, cc(0, 121, 0)), (24, cc(0, 64, 127)), (30, on(0, 60)), (40, off(0, 60))],
-                &[(44, cc(0, 64, 0))],
-            ],
-        );
-        let pedals: Vec<(u64, i64)> = recs.iter().filter(|r| r.1 == 5 && (r.2 >> 8) & 0x7F != 0x3C).map(|r| (r.0, r.2)).collect();
-        expect(
-            &mut fails,
-            pedals,
-            vec![(0, midi(0, 64, 127)), (256, midi(0, 64, 0)), (256, midi(0, 121, 0)), (280, midi(0, 64, 127)), (556, midi(0, 64, 0))],
-            &format!("MIDI notes: {bytes}: the superseded up at the controller's frame, nothing at 448, each release once"),
-        );
-        if !bytes {
-            let id = recs.iter().find(|r| r.1 == 1).unwrap().3;
-            let upto = |f: u64| replay(&recs.iter().filter(|r| r.0 <= f).copied().collect::<Vec<_>>());
-            expect(&mut fails, upto(555).sustained.contains(&id), true, "the new press sustains the note to its own release");
-            assert_eq!(upto(556), Voices::default());
-        }
-    }
-    assert!(fails.is_empty(), "{}", fails.join("\n"));
-}
-
-/// The same for notes with CC 123 and CC 120, with note ids and as MIDI bytes: note A's off is
+/// ADR 0059, Decisions 1 and 3b, for notes with CC 123 and CC 120, with note ids and as MIDI
+/// bytes: note A's off is
 /// queued at 192 when the controller at 0 ends A; it reaches the plug-in at the controller's frame
 /// (with A's id where ids exist), ahead of it, and nothing is sent at 192. Note B on the same key
 /// starts at 24 and ends at its own off (48, or in the next block): MIDI bytes carry no id, so a
@@ -496,11 +443,11 @@ fn off_vel(channel: u8, key: u8, velocity: u8) -> PluginEvent {
     ev(channel, Message::NoteOff { key, velocity, id: NoteId::NONE })
 }
 
-/// Several releases one controller moves keep the oldest reservation first, whatever order and
-/// frames they were queued in, and each keeps its payload: a note-off's release velocity (with the
-/// note's id, and in the MIDI bytes) and a pedal-up's value.
+/// Several note-offs one controller moves keep the oldest reservation first, whatever order and
+/// frames they were queued in, and each keeps its release velocity (with the note's id, and in the
+/// MIDI bytes).
 #[test]
-fn moved_releases_keep_reservation_order_and_payload() {
+fn moved_note_offs_keep_reservation_order_and_payload() {
     let mut fails = Vec::new();
     let first: &[(u32, PluginEvent)] = &[(0, on(0, 60)), (0, on(0, 62)), (0, on(0, 64))];
     let second: &[(u32, PluginEvent)] = &[(150, off_vel(0, 64, 90)), (200, off_vel(0, 60, 90)), (100, off_vel(0, 62, 90)), (0, cc(0, 123, 0))];
@@ -514,32 +461,7 @@ fn moved_releases_keep_reservation_order_and_payload() {
     let got: Vec<Rec> = recs.into_iter().filter(|r| r.0 >= 256).collect();
     let want: Vec<Rec> = vec![(256, 5, 0x80_3C_5A, 0), (256, 5, 0x80_3E_5A, 0), (256, 5, 0x80_40_5A, 0), (256, 5, midi(0, 123, 0), 0)];
     expect(&mut fails, got, want, "MIDI bytes: offs at 256 oldest first, velocity 90 kept");
-    let recs = blocks(&mut plugin(256), &[&[(0, cc(0, 64, 127))], &[(192, cc(0, 64, 30)), (0, cc(0, 121, 0))]]);
-    expect(
-        &mut fails,
-        recs,
-        vec![(0, 5, midi(0, 64, 127), 0), (256, 5, midi(0, 64, 30), 0), (256, 5, midi(0, 121, 0), 0)],
-        "the pedal-up keeps its value 30",
-    );
     assert!(fails.is_empty(), "{}", fails.join("\n"));
-}
-
-/// CC 121 supersedes the queued release of every owned pedal kind (CC 64, 66, 67 and 69), oldest
-/// reservation first, ahead of it; new presses after it hold.
-#[test]
-fn reset_all_controllers_supersedes_every_pedal_kind() {
-    let kinds = [64u8, 66, 67, 69];
-    let first: Vec<(u32, PluginEvent)> = kinds.iter().map(|n| (0, cc(0, *n, 127))).collect();
-    let mut second: Vec<(u32, PluginEvent)> = kinds.iter().rev().map(|n| (192, cc(0, *n, 0))).collect();
-    second.push((0, cc(0, 121, 0)));
-    second.extend(kinds.iter().map(|n| (24, cc(0, *n, 127))));
-    let recs = blocks(&mut plugin(256), &[&first, &second]);
-    let mut want: Vec<Rec> = kinds.iter().map(|n| (0, 5, midi(0, *n, 127), 0)).collect();
-    want.extend(kinds.iter().map(|n| (256, 5, midi(0, *n, 0), 0)));
-    want.push((256, 5, midi(0, 121, 0), 0));
-    want.extend(kinds.iter().map(|n| (280, 5, midi(0, *n, 127), 0)));
-    assert_eq!(recs, want);
-    assert_eq!(replay(&recs).down.len(), 4, "the four new presses hold");
 }
 
 /// 704 notes sound; their offs are queued at 192; then 96 CC 123 arrive at frames 95 down to 0, so

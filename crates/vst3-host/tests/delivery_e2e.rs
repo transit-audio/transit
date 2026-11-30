@@ -431,32 +431,14 @@ fn steps(p: &mut Box<dyn Plugin>, blocks: &[&[Step]]) -> Vec<Rec> {
 }
 
 /// ADR 0059, Decision 4: the panic (and Stop, which does what the panic does before its reset)
-/// releases everything owned at its own boundary, so a release already queued for a later frame
-/// of a press or note it releases is settled there: delivered at offset 0 of the next call, never
-/// at its old frame, where it would lift a press or end a note admitted after the panic.
+/// releases everything owned at its own boundary, so a note-off already queued for a later frame
+/// of a note it releases is settled there: delivered at offset 0 of the next call, never at its old
+/// frame, where it would end a note admitted after the panic. (Pedal releases are not moved at
+/// these boundaries yet: pedal_boundary_parity_e2e.rs pins them to the base.)
 #[test]
-fn the_panic_and_stop_settle_a_queued_release_so_later_playing_is_untouched() {
+fn the_panic_and_stop_settle_a_queued_note_off_so_later_playing_is_untouched() {
     let mut fails = Vec::new();
     for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
-        // A press, its up queued at 192, the boundary, a new press at 24 with a note under it.
-        let recs = steps(
-            &mut synth(256),
-            &[
-                &[Step::At(0, cc(64, 127))],
-                &[Step::At(192, cc(64, 0)), boundary, Step::At(24, cc(64, 127)), Step::At(30, on(60)), Step::At(40, off(60))],
-                &[Step::At(44, cc(64, 0))],
-            ],
-        );
-        let mut points: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 4).map(|r| (r.frame, r.a, r.b)).collect();
-        points.sort_unstable();
-        expect(
-            &mut fails,
-            points,
-            vec![(0, 100, 1_000_000), (256, 100, 0), (280, 100, 1_000_000), (556, 100, 0)],
-            &format!("{what}: the queued up at offset 0, nothing at 448"),
-        );
-        let id = recs.iter().find(|r| r.code == 1).map_or(-1, |r| r.b);
-        expect(&mut fails, end_of(&recs, id), [Some(556), Some(556)], &format!("{what}: the new press sustains the note to its own release"));
         // Note A, its off queued at 192, the boundary, note B on the same key at 24, B's off at 556.
         let recs =
             steps(&mut synth(256), &[&[Step::At(0, on(60))], &[Step::At(192, off(60)), boundary, Step::At(24, on(60))], &[Step::At(44, off(60))]]);
@@ -474,56 +456,17 @@ fn the_panic_and_stop_settle_a_queued_release_so_later_playing_is_untouched() {
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// CC 121 supersedes the queued release of every owned pedal kind (CC 64, 66, 67 and 69), oldest
-/// reservation first, each on its own frame (3b) ahead of the controller; new presses after it
-/// hold. Notes CC 123 ends keep the oldest reservation first at one frame, with their ids. A
-/// pedal-up keeps its value.
+/// Notes CC 123 ends keep the oldest reservation first at one frame, with their ids.
 #[test]
-fn moved_releases_keep_reservation_order_and_payload_for_every_pedal_kind() {
+fn moved_note_offs_keep_reservation_order() {
     let mut fails = Vec::new();
-    let kinds = [(64u8, 100u32), (66, 200), (67, 300), (69, 400)];
-    let first: Vec<(u32, PluginEvent)> = kinds.iter().map(|k| (0, cc(k.0, 127))).collect();
-    let mut second: Vec<(u32, PluginEvent)> = kinds.iter().rev().map(|k| (192, cc(k.0, 0))).collect();
-    second.push((0, cc(121, 0)));
-    second.extend(kinds.iter().map(|k| (24, cc(k.0, 127))));
-    let recs = blocks(&mut synth(256), &[&first, &second]);
-    let mut points: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 4).map(|r| (r.frame, r.a, r.b)).collect();
-    points.sort_unstable();
-    let mut want: Vec<(u64, u32, i64)> = kinds.iter().zip(0u64..).map(|(k, f)| (f, k.1, 1_000_000)).collect();
-    want.extend(kinds.iter().zip(256u64..).map(|(k, f)| (f, k.1, 0)));
-    want.push((260, 600, 0));
-    want.extend(kinds.iter().zip(280u64..).map(|(k, f)| (f, k.1, 1_000_000)));
-    expect(&mut fails, points, want, "every pedal kind's up ahead of CC 121, oldest first, then the new presses");
-    let v = read(&recs, true);
-    expect(&mut fails, kinds.iter().all(|k| v.down(u32::from(k.0))), true, "the four new presses hold");
     // Three notes; their offs queued at 150, 200 and 100 in that arrival order; CC 123 at 0.
     let recs =
         blocks(&mut synth(256), &[&[(0, on(60)), (0, on(62)), (0, on(64))], &[(150, off(64)), (200, off(60)), (100, off(62)), (0, cc(123, 0))]]);
     let ons: Vec<(u32, i64)> = recs.iter().filter(|r| r.code == 1).map(|r| (r.a, r.b)).collect();
     let offs: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 2).map(|r| (r.frame, r.a, r.b)).collect();
     expect(&mut fails, offs, ons.iter().map(|(k, id)| (256, *k, *id)).collect(), "offs at 256, oldest reservation first, with their ids");
-    // A pedal-up with value 30 keeps it.
-    let recs = blocks(&mut synth(256), &[&[(0, cc(64, 127))], &[(192, cc(64, 30)), (0, cc(121, 0))]]);
-    let ups: Vec<(u64, i64)> = recs.iter().filter(|r| r.code == 4 && r.a == 100 && r.frame >= 256).map(|r| (r.frame, r.b)).collect();
-    // The fixture records a point as round(value x 1e6) stored in an f32: 30 / 127 is 236,220.
-    let thirty = (30.0f64 / 127.0 * 1e6).round() as f32 as i64;
-    assert_eq!(thirty, 236_220);
-    expect(&mut fails, ups, vec![(256, thirty)], "the up keeps its value 30, exactly");
     assert!(fails.is_empty(), "{}", fails.join("\n"));
-}
-
-/// At the end of a block: CC 121 at frame 254 implies the open sostenuto's up and supersedes the
-/// sustain's up queued at 255; 3b gives the ups frames 254 and 255, and the controller falls past
-/// the block's end, so it waits and reaches the plug-in at offset 0 of the next call. A press after
-/// it holds.
-#[test]
-fn a_controller_separated_past_the_last_frame_spills_into_the_next_call() {
-    let recs = blocks(&mut synth(256), &[&[(0, cc(64, 127)), (0, cc(66, 127))], &[(255, cc(64, 0)), (254, cc(121, 0))], &[(10, cc(64, 127))]]);
-    let mut points: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 4).map(|r| (r.frame, r.a, r.b)).collect();
-    points.sort_unstable();
-    assert_eq!(points, [(0, 100, 1_000_000), (1, 200, 1_000_000), (510, 200, 0), (511, 100, 0), (512, 600, 0), (522, 100, 1_000_000)]);
-    let v = read(&recs, true);
-    assert!(v.down(64) && !v.down(66), "the press after the controller holds");
 }
 
 /// Records a mismatch instead of stopping, so one run shows every case's native record.
@@ -533,39 +476,7 @@ fn expect<T: PartialEq + std::fmt::Debug>(fails: &mut Vec<String>, got: T, want:
     }
 }
 
-/// ADR 0059, Decisions 1 and 3b: a safety controller ends a press whose own release is already
-/// queued for a later frame. CC 121 at frame 0 of the next block resets the pedals, so the queued
-/// pedal-up at 192 is superseded: it reaches the plug-in at the controller's frame (ahead of it,
-/// separated by 3b) and never at 192, where it would lift the new press made at 24. The new press
-/// keeps a note sustained until its own release.
-#[test]
-fn reset_all_controllers_supersedes_a_queued_pedal_up_so_a_later_press_holds() {
-    let mut p = synth(256);
-    let recs = blocks(
-        &mut p,
-        &[
-            &[(0, cc(64, 127))],
-            // Arrival order: the press's up at 192, CC 121 at 0, a new press at 24, a note under it.
-            &[(192, cc(64, 0)), (0, cc(121, 0)), (24, cc(64, 127)), (30, on(60)), (40, off(60))],
-            &[(44, cc(64, 0))],
-        ],
-    );
-    let mut fails = Vec::new();
-    let mut points: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 4).map(|r| (r.frame, r.a, r.b)).collect();
-    points.sort_unstable();
-    expect(
-        &mut fails,
-        points,
-        vec![(0, 100, 1_000_000), (256, 100, 0), (257, 600, 0), (280, 100, 1_000_000), (556, 100, 0)],
-        "the superseded up at the controller's frame, nothing at 448, each release delivered once",
-    );
-    let id = recs.iter().find(|r| r.code == 1).unwrap().b;
-    expect(&mut fails, end_of(&recs, id), [Some(556), Some(556)], "the new press sustains the note to its own release");
-    assert!(fails.is_empty(), "{}", fails.join("\n"));
-    both(&recs, &Voices::default(), "after the new press's release");
-}
-
-/// The same for notes with CC 123 and CC 120: note A's off is queued at 192 when the controller at
+/// ADR 0059, Decisions 1 and 3b, for notes with CC 123 and CC 120: note A's off is queued at 192 when the controller at
 /// 0 ends A; it reaches the plug-in at the controller's frame with A's note id, and nothing is sent
 /// at 192. Note B on the same key starts at 24 and ends at its own off (48, or in the next block).
 #[test]
