@@ -754,3 +754,53 @@ pub(crate) fn a_safety_controller_moves_queued_releases_with_their_payload<P: Pr
     assert!(!p.pedal_down());
     assert_eq!(outstanding(&p), 0);
 }
+
+/// A pedal state that CC 121 or a panic ends takes its queued pedal values with it, down-class
+/// and up-class, values after its queued release included; a press admitted after the boundary
+/// keeps its own values.
+pub(crate) fn a_boundary_cancels_the_values_of_the_pedal_it_ends<P: Probe>(make: impl Fn() -> P) {
+    // CC 121: the old press's value at 100 and its release at 192, then CC 121 at 0.
+    let mut p = make();
+    p.observe_delivery(true);
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(100, &cc(64, 100)), "a value of the old press");
+    assert!(p.event(192, &cc(64, 0)), "its release");
+    assert!(p.event(200, &cc(64, 30)), "an up-class value after its release");
+    assert!(p.event(0, &cc(121, 0)));
+    render(&mut p, BLOCK, BLOCK);
+    render(&mut p, BLOCK, BLOCK);
+    assert!(!p.pedal_down(), "CC 121 left the pedal up");
+    assert_eq!(outstanding(&p), 0);
+    let log = p.delivery_log();
+    let values: Vec<&String> = log.iter().filter(|l| l.contains(" value sustain")).collect();
+    assert!(values.is_empty(), "the ended press's values (down at 100, up at 200) are cancelled: {values:?}");
+    // CC 121, then a new press with its own value: the new press and its value survive.
+    let mut p = make();
+    p.observe_delivery(true);
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(100, &cc(64, 100)), "a value of the old press");
+    assert!(p.event(0, &cc(121, 0)));
+    assert!(p.event(24, &cc(64, 127)), "a new press after CC 121");
+    assert!(p.event(50, &cc(64, 110)), "its own value");
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.pedal_down(), "the new press holds");
+    assert_eq!(outstanding(&p), 1);
+    let log = p.delivery_log();
+    let values: Vec<&String> = log.iter().filter(|l| l.contains(" value sustain")).collect();
+    assert!(values.iter().any(|l| l.contains(" o=50 ")), "the new press's value delivered: {values:?}");
+    assert!(!values.iter().any(|l| l.contains(" o=100 ")), "the old press's value cancelled: {values:?}");
+    // A panic: the old press's release at 192 and an up-class value at 200, then a new press at 24.
+    let mut p = make();
+    assert!(p.event(0, &cc(64, 127)));
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.event(192, &cc(64, 0)));
+    assert!(p.event(200, &cc(64, 30)), "an up-class value after the release");
+    p.all_notes_off();
+    assert!(p.event(24, &cc(64, 127)), "a new press after the panic");
+    render(&mut p, BLOCK, BLOCK);
+    render(&mut p, BLOCK, BLOCK);
+    assert!(p.pedal_down(), "no stale value lifts the new press");
+    assert_eq!(outstanding(&p), 1);
+}

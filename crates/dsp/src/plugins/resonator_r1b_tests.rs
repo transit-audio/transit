@@ -129,3 +129,8 @@ fn a_safety_controller_settles_a_queued_release() {
 fn a_safety_controller_moves_queued_releases_with_their_payload() {
     scenarios::a_safety_controller_moves_queued_releases_with_their_payload(make);
 }
+
+#[test]
+fn a_boundary_cancels_the_values_of_the_pedal_it_ends() {
+    scenarios::a_boundary_cancels_the_values_of_the_pedal_it_ends(make);
+}

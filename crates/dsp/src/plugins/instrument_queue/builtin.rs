@@ -397,6 +397,26 @@ impl<K: Copy + Logged> Queue<K> {
                 Self::insert(&mut self.items, offset, it.kind, it.tag);
             }
         }
+        // CC 121 ends the pedal state: its queued values after the controller (down-class and
+        // up-class, after its queued release too) go with it; a press queued after the controller
+        // keeps its own values (those after its start).
+        if cc == CC_RESET_CONTROLLERS {
+            let ledger = &self.ledger;
+            let later_press = self.items.iter().position(|q| {
+                q.offset > offset
+                    && matches!(q.tag, Tag::Start(j) if ledger.get(j).is_some_and(|e| matches!(e.owner, Owner::Pedal { .. }) && (every || e.channel == ch)))
+            });
+            let end = later_press.unwrap_or(self.items.len());
+            let (ordinary, mut k) = (&mut self.ordinary, 0usize);
+            self.items.retain(|q| {
+                let cancel = k < end && q.tag == Tag::Value && q.offset > offset;
+                k += 1;
+                if cancel {
+                    *ordinary = ordinary.saturating_sub(1);
+                }
+                !cancel
+            });
+        }
         match slot {
             Some(s) => {
                 if let Some(used) = self.slots.get_mut(s) {
