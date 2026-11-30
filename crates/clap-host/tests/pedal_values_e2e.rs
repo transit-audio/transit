@@ -293,10 +293,16 @@ fn table(n: u8) -> Vec<Case> {
             ],
         },
         Case {
-            // CLAP separates nothing, so A's value is checked in the same call as A's release (after
-            // it) and cannot wait past it; holding a value across the reuse of its entry needs a value
-            // that waits past a successful call, which only VST3's separation (3b) gives: that case is
-            // in the VST3 table, and the shared queue's reuse test covers it directly.
+            // In this row's single 256-frame call CLAP separates nothing, so A's value is checked in
+            // the same call as A's release, after it, and discarded there. A CLAP value can outlive a
+            // successful release: with smaller native sub-calls, a processing error in a sub-call
+            // after the one that delivered A's release ends the block, and the adapter carries the
+            // values of the sub-calls not made. But carry puts such a value at offset 0 with its own
+            // older arrival number, ahead of any press admitted afterwards, so that press has not
+            // started at the value's position and a slot-based identity would discard it too. A
+            // reused entry whose press starts before the old value needs the value to wait behind
+            // later events, which VST3's separation (3b) gives: that case is in the VST3 table, and
+            // the shared queue's reuse test covers it directly.
             name: "A's down value after A's release and the note safety controllers at the block's end is discarded in that call; a later press and the panic change nothing",
             blocks: vec![
                 vec![a],
