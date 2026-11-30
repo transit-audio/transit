@@ -364,7 +364,7 @@ fn table(n: u8) -> Vec<Case> {
             ],
         ),
         c(
-            "A's down value waits past the call after A's release; a note on channel 2 reuses A's freed entry and starts before it: A's value is still A's, discarded",
+            "A's down value waits past the call after A's release; a press of the same pedal on channel 2 reuses A's freed entry and starts before it: A's value is still A's, discarded",
             vec![
                 vec![a],
                 vec![
@@ -375,10 +375,7 @@ fn table(n: u8) -> Vec<Case> {
                     at(254, 100),
                     at(253, 0),
                 ],
-                vec![Step::At(
-                    0,
-                    PluginEvent { channel: 2, note_id: PluginEvent::NO_ID, message: Message::NoteOn { key: 60, velocity: 100, id: NoteId::NONE } },
-                )],
+                vec![Step::At(0, cc(2, n, 127))],
             ],
             vec![
                 (0, 4, pa, enc(127)),
@@ -387,7 +384,7 @@ fn table(n: u8) -> Vec<Case> {
                 (509, 4, pa, enc(0)),
                 (510, 4, 500, enc(0)),
                 (511, 4, 700, enc(0)),
-                (512, 1, 60, 0),
+                (512, 4, pa + 2, enc(127)),
                 (512, 4, 700, enc(0)),
                 (513, 4, pa, enc(100)),
                 (513, 4, 700, enc(0)),
@@ -400,7 +397,7 @@ fn table(n: u8) -> Vec<Case> {
                 (509, 4, pa, enc(0)),
                 (510, 4, 500, enc(0)),
                 (511, 4, 700, enc(0)),
-                (512, 1, 60, 0),
+                (512, 4, pa + 2, enc(127)),
                 (512, 4, 700, enc(0)),
                 (513, 4, 700, enc(0)),
                 (768, 4, pa1, enc(0)),
