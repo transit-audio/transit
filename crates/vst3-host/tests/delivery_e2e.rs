@@ -600,3 +600,52 @@ fn a_moved_note_off_through_a_skipped_call_ends_what_the_base_ends() {
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
+
+/// An ACCEPTED difference from the base, pinned (ADR 0059 R1-h, round-8 ruling): note A and a
+/// sustain press were delivered; A's off and the pedal's up are queued; then the panic or Stop. The
+/// branch moves A's off to offset 0 and leaves the pedal's up where it was queued, so 3b's
+/// separation gives the pair different frames: (i) after a skipped call the carry orders the up
+/// first, so the base's A off at 0 and up at 1 become the up at 0 and A off at 1; (ii) with both
+/// queued at 192 and no skipped call, A's off arrives at 0 and the up at 192, where the base gives
+/// A's off 192 and the up 193. The pedal ends up, the note ends, and neither event arrives more
+/// than one frame later than on the base. Each case states the base's record (taken at 2e60c3a3
+/// with the same script); records are sorted by frame, code and parameter.
+#[test]
+fn accepted_difference_a_moved_note_off_beside_a_queued_pedal_up_at_the_panic_and_stop() {
+    let mut fails = Vec::new();
+    let first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(0, on(60))];
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        let carried: &[Step] = &[Step::At(100, off(60)), Step::At(192, cc(64, 0)), boundary, Step::Skip];
+        let same_frame: &[Step] = &[Step::At(192, off(60)), Step::At(192, cc(64, 0)), boundary];
+        for (case, second) in [("(i) through a skipped call", carried), ("(ii) at one frame", same_frame)] {
+            let recs = steps(&mut synth(256), &[first, second]);
+            let a = recs.iter().find(|r| r.code == 1).map_or(-1, |r| r.b);
+            let mut got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+            got.sort_unstable();
+            let start = [(0, 4, 100, 1_000_000), (1, 1, 60, a)];
+            let (tail, main_tail) = if case.starts_with("(i)") {
+                ([(256, 4, 100, 0), (257, 2, 60, a)], [(256, 2, 60, a), (257, 4, 100, 0)])
+            } else {
+                ([(256, 2, 60, a), (448, 4, 100, 0)], [(448, 2, 60, a), (449, 4, 100, 0)])
+            };
+            let want: Vec<(u64, u32, u32, i64)> = start.iter().copied().chain(tail).collect();
+            let mut main: Vec<(u64, u32, u32, i64)> = start.iter().copied().chain(main_tail).collect();
+            main.sort_unstable();
+            let what = format!("{what}, {case}");
+            let state = |r: &[(u64, u32, u32, i64)]| {
+                let recs: Vec<Rec> = r.iter().map(|x| Rec { frame: x.0, code: x.1, a: x.2, b: x.3 }).collect();
+                [true, false].map(|first| {
+                    let v = read(&recs, first);
+                    (v.sounding(), v.down(64))
+                })
+            };
+            expect(&mut fails, state(&got), state(&main), &format!("{what}: the pedal ends up and the note ends, as on the base"));
+            for code in [2u32, 4] {
+                let at = |r: &[(u64, u32, u32, i64)]| r.iter().filter(|x| x.1 == code && x.0 >= 256).map(|x| x.0).max().unwrap_or(0);
+                expect(&mut fails, at(&got) <= at(&main) + 1, true, &format!("{what}: event {code} at most one frame later than on the base"));
+            }
+            expect(&mut fails, got, want, &format!("{what}: the record"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
