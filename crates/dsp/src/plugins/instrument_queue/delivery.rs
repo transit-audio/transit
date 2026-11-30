@@ -112,6 +112,19 @@ pub struct Delivery {
     work: std::cell::Cell<u64>,
 }
 
+/// The channel and pedal kind (CC 64, 66, 67, 69) of a pedal controller event, as one index.
+fn pedal_slot(ev: &PluginEvent) -> Option<usize> {
+    let Message::Control { cc, .. } = ev.message else { return None };
+    let k = match cc {
+        64 => 0,
+        66 => 1,
+        67 => 2,
+        69 => 3,
+        _ => return None,
+    };
+    Some(usize::from(ev.channel & 0x0F) * 4 + k)
+}
+
 const fn slot_of(channel: u8, cc: u8) -> Option<usize> {
     let k = match cc {
         CC_ALL_SOUND_OFF => 0,
@@ -260,10 +273,12 @@ impl Delivery {
     /// releases it supersedes ([`Delivery::superseded`], moved by [`Delivery::move_to`]), then the
     /// controller itself from its reserved slot (or the ordinary allowance for a repeat).
     ///
-    /// Known limit: queued pedal value changes (values of CC 64, 66, 67 or 69 that cross nothing)
-    /// are not reconciled with the presses CC 121 ends yet. A value queued after the controller
-    /// still reaches the plug-in at its frame (CC 121, orphaned down: a down-class value of an
-    /// ended press presses the pedal again with no reservation).
+    /// Queued pedal value changes (values of CC 64, 66, 67 or 69 that cross nothing): those under a
+    /// pedal release this controller moves, between its frame and the release's old frame, are
+    /// cancelled with the move ([`Delivery::cancel_under`]). Known limit, inherited from the base:
+    /// every other queued value keeps its frame, so a value after the old release frame, or of a
+    /// press whose release is not moved, still reaches the plug-in (CC 121, orphaned down: a
+    /// down-class value of an ended press presses the pedal again with no reservation).
     fn safety(&mut self, offset: u32, ev: &PluginEvent) {
         let Message::Control { cc, .. } = ev.message else { return };
         let ch = ev.channel & 0x0F;
@@ -356,9 +371,14 @@ impl Delivery {
         // that stays swaps with the last of them, so the others keep their order. Q - p visits and
         // at most Q - p swaps.
         let mut k = 0usize;
+        // The old frame F of each moved pedal release, per channel and pedal kind.
+        let mut windows: [Option<u32>; 16 * 4] = [None; 16 * 4];
         for j in (p..len).rev() {
             count(1);
-            if self.items.get(j).is_some_and(|it| it.offset > at && pick(it)) {
+            if let Some(it) = self.items.get(j).filter(|it| it.offset > at && pick(it)) {
+                if let Some(w) = pedal_slot(&it.event).and_then(|w| windows.get_mut(w)) {
+                    *w = Some(w.map_or(it.offset, |f| f.max(it.offset)));
+                }
                 k += 1;
             } else if k > 0 {
                 count(1);
@@ -367,6 +387,7 @@ impl Delivery {
         }
         let (items, seq, ledger) = (&mut self.items, &mut self.seq, &self.ledger);
         let Some(moved) = items.get_mut(p..p + k) else { return };
+        let any_window = windows.iter().any(Option::is_some);
         // The one ordering of the K moved releases: O(K log K) comparisons (the standard library's
         // unstable sort guarantees that worst case), each two O(1) ledger lookups.
         let key = |it: &Item| match it.class {
@@ -383,6 +404,46 @@ impl Delivery {
             it.seq = *seq;
             it.offset = at;
         }
+        if any_window {
+            count(self.items.len());
+            self.cancel_under(at, &windows);
+        }
+    }
+
+    /// The ordinary value changes of a pedal whose release a boundary just moved from its old frame
+    /// F (`windows`, per channel and pedal kind) to `at`: those queued in (`at`, F] belonged to the
+    /// state that release ends, and before the move the release at F followed and repaired them
+    /// (a down-class one re-pressing an ended pedal, or an up-class one leaving its depth instead
+    /// of 0). They are cancelled with the move, their ordinary slots given back, up to the first
+    /// queued press of that pedal after `at` (values after such a press belong to it). Values
+    /// after F or at or before `at`, other channels and pedals, and every other event keep their
+    /// frames and order. One pass over the queue, no allocation (ADR 0059 R1-h, an interim
+    /// position-based rule until delivery-time validation replaces it).
+    fn cancel_under(&mut self, at: u32, windows: &[Option<u32>; 16 * 4]) {
+        let mut stopped = [false; 16 * 4];
+        let ordinary = &mut self.ordinary;
+        self.items.retain(|it| {
+            let Some(w) = pedal_slot(&it.event) else { return true };
+            if it.offset <= at {
+                return true;
+            }
+            match it.class {
+                Class::Start(_) => {
+                    if let Some(s) = stopped.get_mut(w) {
+                        *s = true;
+                    }
+                    true
+                }
+                Class::Ordinary => {
+                    let under = windows.get(w).copied().flatten().is_some_and(|f| it.offset <= f) && !stopped.get(w).copied().unwrap_or(true);
+                    if under {
+                        *ordinary = ordinary.saturating_sub(usize::from(it.slots));
+                    }
+                    !under
+                }
+                Class::Release(_) | Class::Slot(_) => true,
+            }
+        });
     }
 
     /// The start of a block of `frames` (more than zero): offsets past its end come to its last
@@ -487,10 +548,13 @@ impl Delivery {
         // release everything owned at their boundary: a release already queued for a later frame
         // belongs to an entry whose start was handed (the others were cancelled with theirs), and
         // is settled there, at offset 0 with the owed ones, so it cannot lift a press or end a note
-        // admitted after the boundary. Every other queued event keeps its frame. Known limit:
-        // queued pedal value changes are not reconciled at this boundary yet (panic, orphaned
-        // down: a down-class value presses the pedal again after its release; Stop, stale up: an
-        // up-class value after the old release lifts a press made after Stop).
+        // admitted after the boundary. A moved pedal release takes the queued values of its pedal
+        // under it, between offset 0 and its old frame ([`Delivery::cancel_under`]). Every other
+        // queued event keeps its frame. Known limit, inherited from the base: a pedal value after
+        // the old release frame, or of a press with no moved release (its release owed now at
+        // offset 0), is not reconciled (panic, orphaned down: a down-class value presses the pedal
+        // again after its release; Stop, stale up: an up-class value after the old release lifts a
+        // press made after Stop).
         if !refault {
             self.move_to(0, |it| matches!(it.class, Class::Release(_)));
         }
@@ -499,8 +563,9 @@ impl Delivery {
     /// The All MIDI Notes Off action (ADR 0059, Decision 4): every owned sounding voice gets a
     /// note-off and every owned pedal its release, at offset 0, and a release already queued for a
     /// later frame moves to offset 0 with them (oldest reservation first); starts still queued are
-    /// cancelled with their releases; every other queued event keeps its frame (queued pedal value
-    /// changes included, a known limit: see [`Delivery::release_all`]). Nothing is reset.
+    /// cancelled with their releases; queued pedal value changes under a moved pedal release are
+    /// cancelled with it; every other queued event keeps its frame (the other pedal values
+    /// included, an inherited limit: see [`Delivery::release_all`]). Nothing is reset.
     pub fn all_notes_off(&mut self) {
         self.release_all(false);
     }
