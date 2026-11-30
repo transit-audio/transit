@@ -2,6 +2,7 @@
 //! External MIDI output (#61) through the real Player: the audio callback schedules a MIDI
 //! track's clip into the output thread, which sends on the fake backend. No hardware MIDI.
 use super::*;
+use crate::player::midi_out::stepped::{self, MidiClock};
 use std::time::{Duration, Instant};
 use transit_midi_io::fake::Fake;
 use transit_model::{ChannelFormat, Clip, ClipId, MidiOutChannel, MidiOutPort, MidiOutput, TrackKind};
@@ -40,13 +41,17 @@ fn session(fake: &Fake) -> (Session, TrackId, transit_midi_io::PortKey) {
     (s, t, key)
 }
 
+/// The host time both test clocks start at: the callbacks' frame clock and the MIDI output
+/// thread's stepped clock.
+const T0: u64 = 1_000_000_000;
+
 /// Stamps this thread's device callbacks from a frame-derived clock (#226): the callback-entry
-/// host time of output frame `f` is `now + f / 48 kHz`, so the external MIDI stamps follow the
-/// frames rendered and the callbacks need no real-time pacing. The stamps lie ahead of real time
-/// while the test renders faster than that; the output thread sends each at its stamp.
+/// host time of output frame `f` is `T0 + f / 48 kHz`, so the external MIDI stamps follow the
+/// frames rendered and the callbacks need no real-time pacing. The output thread runs on a clock
+/// the test steps from `T0` (`midi_out::stepped`, installed before `enable`), so no stamp waits for
+/// a real instant: each goes out when the test steps to it ([`play_until`]).
 fn frame_clock() {
-    let base = transit_audio_backend::HostOrigin::default().now_ns().unwrap();
-    crate::player::audio::FRAME_CLOCK_BASE.set(Some(base));
+    crate::player::audio::FRAME_CLOCK_BASE.set(Some(T0));
 }
 
 /// Releases the frame-derived clock on this thread.
@@ -54,10 +59,29 @@ fn real_clock() {
     crate::player::audio::FRAME_CLOCK_BASE.set(None);
 }
 
-/// Waits until the output thread has sent `message` `n` times: everything stamped before it was
-/// sent first, and a stop after this cannot drop it as scheduled playback.
-fn sent_times(fake: &Fake, key: &transit_midi_io::PortKey, message: &[u8], n: usize) {
-    until(&format!("{message:x?} sent {n} times"), || fake.sent(key).iter().filter(|m| m.as_slice() == message).count() >= n);
+/// Steps the output thread's clock to each pending deadline in turn until it has sent `message` `n`
+/// times: everything stamped before it was sent first, and a stop after this cannot drop it as
+/// scheduled playback. At one stepped nanosecond before each deadline nothing more has gone out;
+/// what goes out on the step to it goes out at that instant.
+fn play_until(clock: &MidiClock, message: &[u8], n: usize) {
+    clock.settle();
+    while clock.sent().iter().filter(|(_, m)| m.as_slice() == message).count() < n {
+        let before = clock.sent();
+        let due = clock.next_due().unwrap_or_else(|| panic!("nothing is pending and {message:x?} went out fewer than {n} times: {before:x?}"));
+        clock.step_to(due - 1);
+        assert_eq!(clock.sent(), before, "sent before its instant {due}");
+        clock.step_to(due);
+        let sent = clock.sent();
+        assert!(sent[before.len()..].iter().all(|(at, _)| *at == due), "sent at another instant than its deadline {due}: {sent:x?}");
+    }
+}
+
+/// The MIDI-enabled Player's output thread on a stepped clock from `T0`.
+fn enable_stepped(player: &mut Player, fake: &Fake) -> MidiClock {
+    let clock = MidiClock::new(T0);
+    let _stepped = stepped::install(&clock);
+    player.midi.get_mut().as_mut().unwrap().enable(fake.io());
+    clock
 }
 
 #[test]
@@ -66,7 +90,7 @@ fn a_looped_midi_track_plays_its_clip_to_the_port_off_the_audio_thread_and_stop_
     let (s, track, key) = session(&fake);
     assert_eq!(s.sample_rate.hz(), 48_000);
     let (mut player, access, _clock) = Player::prepare(Arc::new(s), 48_000, transit_model::IoMap::default()).unwrap();
-    player.midi.get_mut().as_mut().unwrap().enable(fake.io());
+    let clock = enable_stepped(&mut player, &fake);
     let mut callback = DeviceOutput::new(access, &player, 2);
     until("the destination opens", || {
         player.service().unwrap();
@@ -85,9 +109,10 @@ fn a_looped_midi_track_plays_its_clip_to_the_port_off_the_audio_thread_and_stop_
         let ((), heap) = measure(|| callback.fill_f32(&mut block));
         assert!(heap.is_zero(), "the callback allocated while scheduling external MIDI: {heap:?}");
     }
-    // Stop drops playback still scheduled; it comes once lap 2's E has gone out (observable
-    // state), so the output thread's speed does not decide whether E is held at the stop.
-    sent_times(&fake, &key, &[0x94, 64, 90], 2);
+    // Stop drops playback still scheduled; it comes once lap 2's E has gone out at its stepped
+    // instant, so neither the output thread's speed nor a real instant decides whether E is held
+    // at the stop.
+    play_until(&clock, &[0x94, 64, 90], 2);
     player.stop().unwrap();
     for _ in 0..4 {
         callback.fill_f32(&mut block);
@@ -97,10 +122,10 @@ fn a_looped_midi_track_plays_its_clip_to_the_port_off_the_audio_thread_and_stop_
     // Stop releases through two paths by design, each ending in a full channel reset (Sustain
     // off, then All Notes Off): Main's panic, at once, since the audio thread may never run
     // again; and the audio thread's Stop marker, which drops playback it pushed before it saw
-    // the stop and resets again. Snapshotting at the first All Notes Off raced the second reset
-    // (a Linux gate caught the stream between its Sustain off and its All Notes Off): wait for
-    // both resets.
-    sent_times(&fake, &key, &[0xB4, 123, 0], 2);
+    // the stop and resets again. Both are queued before this pass (the panic on the control
+    // queue, the marker on the ring), so one whole pass of the thread takes both: no snapshot
+    // can fall between the two resets.
+    clock.settle();
     let sends = fake.sends(&key);
     let messages: Vec<Vec<u8>> = sends.iter().map(|s| s.message.clone()).collect();
     // Lap 1: C, then C off and E at the eighth. The wrap ends E (it sounds across the loop end);
@@ -120,12 +145,26 @@ fn a_looped_midi_track_plays_its_clip_to_the_port_off_the_audio_thread_and_stop_
     let reset = [vec![0xB4, 64, 0], vec![0xB4, 123, 0]];
     let expected_stop: Vec<Vec<u8>> = [vec![vec![0x84, 64, 64]], reset.to_vec(), reset.to_vec()].concat();
     assert_eq!(messages.get(expected_start.len()..), Some(&expected_stop[..]), "{messages:x?}");
+    // The stepped log is the same stream, every playback event at its stamp: a beat is 500 ms at
+    // 120 BPM, so C, then C off and E an eighth (250 ms) later, the wrap and lap 2's C a beat
+    // after the first C, lap 2's C off and E another eighth on. The stop's releases go out at once,
+    // at the instant the clock stands at.
+    let log = clock.sent();
+    assert_eq!(log.iter().map(|(_, m)| m.clone()).collect::<Vec<_>>(), messages, "the stepped log is the port's stream");
+    let first = log[0].0;
+    let ms: Vec<u64> = log.iter().map(|(at, _)| (at - first + 500_000) / 1_000_000).collect();
+    assert_eq!(ms, [0, 250, 250, 500, 500, 750, 750, 750, 750, 750, 750, 750], "{log:?}");
+    for (at, _) in &log[..7] {
+        assert_eq!((at - first) % 250_000_000, 0, "a stamp off its frame's instant: {log:?}");
+    }
     for send in &sends {
         assert_ne!(send.thread, audio, "a MIDI send ran on the audio thread");
     }
     let status = player.midi_status().unwrap().output;
     assert_eq!(status.audio_thread_sends, 0);
     assert_eq!(status.dropped, 0);
+    // Every playback event went out at its exact deadline.
+    assert_eq!((status.late, status.max_late_ns), (0, 0), "{status:?}");
 }
 
 #[test]
@@ -140,7 +179,7 @@ fn live_input_on_an_armed_external_track_is_echoed_without_an_instrument() {
         offset_ms: 100.0,
     };
     let (mut player, access, _clock) = Player::prepare(Arc::new(s), 48_000, transit_model::IoMap::default()).unwrap();
-    player.midi.get_mut().as_mut().unwrap().enable(fake.io());
+    let clock = enable_stepped(&mut player, &fake);
     let mut callback = DeviceOutput::new(access, &player, 2);
     until("the input route and the destination are ready", || {
         player.service().unwrap();
@@ -148,19 +187,17 @@ fn live_input_on_an_armed_external_track_is_echoed_without_an_instrument() {
         let status = player.midi_status().unwrap();
         status.routes == 1 && status.output.track(track) == Some(&crate::player::midi_out::DestinationState::Connected)
     });
-    let played = Instant::now();
     assert!(fake.input_port(&input).unwrap().deliver(0, &[0x90, 60, 100]));
+    // The ingress worker is a real thread: its hand-off is waited for under the 10 s stall bound.
     until("the echo", || fake.sent(&key).contains(&vec![0x91, 60, 100]));
-    let latency = fake.sends(&key).iter().find(|s| s.message == vec![0x91, 60, 100]).unwrap().at - played;
-    // This is a stall bound, not a latency measurement (#87, E49). The wake-on-data property of
-    // the ingress worker (#62) is asserted from the worker's own timestamps by
-    // `an_idle_ingress_worker_wakes_on_the_input_callback_not_on_a_timer`. A 10 ms wall-clock
-    // bound across two threads tripped on a loaded macOS runner (10.96 ms), so this one allows
-    // 250 ms: over 10x the scheduling jitter seen on CI and 12x the worker's 20 ms idle safety
-    // net, and still far below a lost wake-up or a stuck echo ring.
-    assert!(latency < Duration::from_millis(250), "echo took {latency:?}");
+    // The output thread's clock never moved: the echo went out at once, without the track's
+    // 100 ms offset. This replaces a 250 ms real-time bound from delivery to send. The wake-on-data
+    // property of the ingress worker (#62) is asserted from the worker's own timestamps by
+    // `an_idle_ingress_worker_wakes_on_the_input_callback_not_on_a_timer`.
+    assert_eq!(clock.sent(), [(T0, vec![0x91, 60, 100])], "the echo waited for a step or took the offset");
     assert!(fake.input_port(&input).unwrap().deliver(1_000, &[0x80, 60, 0]));
     until("the echoed release", || fake.sent(&key).contains(&vec![0x81, 60, 0]));
+    assert_eq!(clock.sent(), [(T0, vec![0x91, 60, 100]), (T0, vec![0x81, 60, 0])]);
 }
 
 /// The MIDI Monitor through the Player (#91): input on a routed and an unrouted port, and the echo
@@ -362,7 +399,7 @@ fn a_loop_set_mid_note_while_playing_ends_the_held_note_at_its_wrap() {
     let fake = Fake::default();
     let (s, track, key) = session(&fake);
     let (mut player, access, _clock) = Player::prepare(Arc::new(s), 48_000, transit_model::IoMap::default()).unwrap();
-    player.midi.get_mut().as_mut().unwrap().enable(fake.io());
+    let clock = enable_stepped(&mut player, &fake);
     let mut callback = DeviceOutput::new(access, &player, 2);
     until("the destination opens", || {
         player.service().unwrap();
@@ -387,15 +424,16 @@ fn a_loop_set_mid_note_while_playing_ends_the_held_note_at_its_wrap() {
         wrapped |= k > 29 && player.position() < QUARTER / 2;
     }
     assert!(wrapped, "the transport never wrapped");
-    // Lap 2's E has gone out before the stop (observable state), as in the looped test.
-    sent_times(&fake, &key, &[0x94, 64, 90], 2);
+    // Lap 2's E has gone out at its stepped instant before the stop, as in the looped test.
+    play_until(&clock, &[0x94, 64, 90], 2);
     player.stop().unwrap();
     for _ in 0..4 {
         callback.fill_f32(&mut block);
     }
     real_clock();
     transit_mix::unmark_audio_thread();
-    until("Stop's All Notes Off", || fake.sent(&key).contains(&vec![0xB4, 123, 0]));
+    // One whole pass takes Main's panic and the audio thread's Stop marker (both queued before it).
+    clock.settle();
     let messages: Vec<Vec<u8>> = fake.sends(&key).iter().map(|s| s.message.clone()).collect();
     // Lap 1: C, C off, E. The wrap ends E; lap 2 starts C again.
     let expected_start: Vec<Vec<u8>> = vec![
@@ -408,10 +446,14 @@ fn a_loop_set_mid_note_while_playing_ends_the_held_note_at_its_wrap() {
         vec![0x94, 64, 90],
     ];
     assert_eq!(messages.get(..expected_start.len()), Some(&expected_start[..]), "{messages:x?}");
-    // Every note-on is ended by Stop at the latest.
+    // Every note-on is ended by Stop at the latest: E's off, then a reset from each release path.
     for pitch in [60u8, 64] {
         let ons = messages.iter().filter(|m| m[..2] == [0x94, pitch]).count();
         let offs = messages.iter().filter(|m| m[..2] == [0x84, pitch]).count();
         assert_eq!(ons, offs, "pitch {pitch} left sounding: {messages:x?}");
     }
+    let reset = [vec![0xB4, 64, 0], vec![0xB4, 123, 0]];
+    let expected_stop: Vec<Vec<u8>> = [vec![vec![0x84, 64, 64]], reset.to_vec(), reset.to_vec()].concat();
+    assert_eq!(messages.get(expected_start.len()..), Some(&expected_stop[..]), "{messages:x?}");
+    assert_eq!(player.midi_status().unwrap().output.late, 0, "a playback event went out after its deadline");
 }

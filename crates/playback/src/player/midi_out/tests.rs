@@ -1,7 +1,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! The MIDI output thread against the fake backend. No hardware MIDI is ever opened.
+use super::stepped::{MidiClock, install};
 use super::*;
 use transit_midi_io::fake::{Fake, FakeSend};
+
+/// The stepped clock's start: the output thread's "now" until a test steps it.
+const T0: u64 = 1_000_000_000;
+const MS: u64 = 1_000_000;
 
 // A deadline is only a deadlock guard; success always needs the observed state.
 fn until(what: &str, mut ready: impl FnMut() -> bool) {
@@ -24,10 +29,13 @@ fn message(track: u64, at_ns: u64, bytes: [u8; 3]) -> OutEvent {
     OutEvent { kind: Kind::Message, track, at_ns, bytes, len: 3, delay_ns: 0 }
 }
 
+/// The output thread on a fake port, on a clock the test steps (`stepped`): from `T0`, its time
+/// moves only when the test steps it, so an event goes out when the test reaches its instant and
+/// never because a real instant arrived or the thread ran late.
 struct Rig {
     fake: Fake,
     key: PortKey,
-    origin: HostOrigin,
+    clock: MidiClock,
     out: Out,
     playback: Producer,
     echo: Producer,
@@ -37,17 +45,25 @@ impl Rig {
     fn new(destinations: impl FnOnce(&PortKey) -> Vec<Destination>) -> Self {
         let fake = Fake::default();
         let key = fake.add_output("Synth OUT");
-        let origin = HostOrigin::default();
+        let clock = MidiClock::new(T0);
         let (mut out, playback, echo) = Out::new();
-        out.start(fake.io(), origin).unwrap();
+        {
+            let _stepped = install(&clock);
+            out.start(fake.io(), HostOrigin::default()).unwrap();
+        }
         out.configure(destinations(&key));
-        let rig = Self { fake, key, origin, out, playback, echo };
+        let rig = Self { fake, key, clock, out, playback, echo };
         until("the destination opens", || rig.out.status().tracks.iter().all(|t| t.state == DestinationState::Connected));
         rig
     }
 
     fn now(&self) -> u64 {
-        self.origin.now_ns().unwrap()
+        self.clock.now_ns()
+    }
+
+    /// What the thread has sent, each message with the stepped instant it went out at.
+    fn log(&self) -> Vec<(u64, Vec<u8>)> {
+        self.clock.sent()
     }
 
     fn sent(&self) -> Vec<Vec<u8>> {
@@ -60,10 +76,14 @@ impl Rig {
     }
 }
 
+/// Each event goes out exactly when the stepped clock reaches its instant plus the destination's
+/// 15 ms offset: not at one stepped nanosecond before, and in push order at equal instants. The
+/// earlier form compared real send times against a 250 ms stall bound, which a loaded host
+/// tripped at 251.6 ms (E81).
 #[test]
 fn events_go_out_in_order_at_their_instant_plus_the_offset_and_never_from_the_audio_thread() {
     let mut rig = Rig::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 15)]);
-    let base = rig.now() + 20_000_000;
+    let base = rig.now() + 20 * MS;
     // The producer runs on a thread marked as the audio thread, as the callback is.
     transit_mix::mark_audio_thread();
     let audio = std::thread::current().id();
@@ -80,27 +100,29 @@ fn events_go_out_in_order_at_their_instant_plus_the_offset_and_never_from_the_au
     transit_mix::unmark_audio_thread();
     assert!(pushed);
     assert!(stats.is_zero(), "pushing allocated: {stats:?}");
-    let sends = rig.wait_sent(4);
-    assert_eq!(
-        sends.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
-        [vec![0x90, 60, 100], vec![0x90, 64, 100], vec![0x80, 60, 64], vec![0x80, 64, 64]]
-    );
-    let origin = rig.origin.instant();
-    for (send, at) in sends.iter().zip([base, base + 5_000_000, base + 10_000_000, base + 10_000_000]) {
-        let due = origin + Duration::from_nanos(at + 15_000_000);
-        assert!(send.at >= due, "sent {:?} before its instant plus the 15 ms offset", due - send.at);
-        // A stall bound, not a latency measurement: send jitter on a shared runner is load-dependent
-        // and the exact lateness is not the property (#87, E49). The deterministic checks are the
-        // thread's own counters below; a send that waited 250 ms is a stuck output thread.
-        assert!(send.at - due < Duration::from_millis(250), "sent {:?} late", send.at - due);
+    // The thread has taken all four off the ring at T0 and holds them.
+    rig.clock.settle();
+    assert_eq!(rig.log(), [], "nothing is due before its instant plus the offset");
+    let (c_on, e_on, c_off, e_off) = (vec![0x90, 60, 100], vec![0x90, 64, 100], vec![0x80, 60, 64], vec![0x80, 64, 64]);
+    let mut expect: Vec<(u64, Vec<u8>)> = Vec::new();
+    for (due, group) in [(base + 15 * MS, vec![c_on]), (base + 20 * MS, vec![e_on]), (base + 25 * MS, vec![c_off, e_off])] {
+        rig.clock.step_to(due - 1);
+        assert_eq!(rig.log(), expect, "sent before its instant {due} plus the offset");
+        rig.clock.step_to(due);
+        expect.extend(group.into_iter().map(|m| (due, m)));
+        assert_eq!(rig.log(), expect, "at {due}: due events go out at their instant plus the offset, in push order");
+    }
+    let sends = rig.fake.sends(&rig.key);
+    assert_eq!(sends.iter().map(|s| s.message.clone()).collect::<Vec<_>>(), expect.iter().map(|(_, m)| m.clone()).collect::<Vec<_>>());
+    for send in &sends {
         assert_ne!(send.thread, audio, "a send ran on the audio thread");
         assert_ne!(send.thread, std::thread::current().id());
     }
     let status = rig.out.status();
     assert_eq!(status.audio_thread_sends, 0);
     assert_eq!(status.sent, 4);
-    // `late` counts sends over 2 ms past their deadline, which host jitter can trip; it is not
-    // asserted. Nothing may be dropped or left unsent.
+    // Every send left at its exact deadline: none late, and the worst lateness is zero.
+    assert_eq!((status.late, status.max_late_ns), (0, 0), "{status:?}");
     assert_eq!((status.dropped, status.unsent), (0, 0), "{status:?}");
 }
 
@@ -109,17 +131,21 @@ fn stop_drops_scheduled_playback_and_releases_held_notes_and_pedals() {
     let mut rig = Rig::new(|key| vec![destination(1, key, MidiOutChannel::Channel(3), 0)]);
     assert!(rig.playback.push(message(1, 0, [0x93, 60, 100])));
     assert!(rig.playback.push(message(1, 0, [0xB3, 64, 127])));
-    rig.wait_sent(2);
-    // A note scheduled a second ahead belongs to audio that Stop discards.
-    assert!(rig.playback.push(message(1, rig.now() + 1_000_000_000, [0x93, 72, 100])));
+    rig.clock.settle();
+    assert_eq!(rig.sent(), [vec![0x93, 60, 100], vec![0xB3, 64, 127]]);
+    // A note scheduled a second ahead belongs to audio that Stop discards. The clock stands still,
+    // so the note cannot fall due before the Stop is taken, however the threads are scheduled.
+    assert!(rig.playback.push(message(1, rig.now() + 1_000 * MS, [0x93, 72, 100])));
     assert!(rig.playback.push(OutEvent { kind: Kind::Stop, ..OutEvent::default() }));
+    rig.clock.settle();
     // The held note's off and the pedal it held up, then Sustain off and All Notes Off on the
     // channel the port was used on.
-    let sends = rig.wait_sent(6);
-    let tail: Vec<_> = sends.iter().skip(2).map(|s| s.message.clone()).collect();
+    let tail: Vec<_> = rig.sent().into_iter().skip(2).collect();
     assert_eq!(tail, [vec![0x83, 60, 64], vec![0xB3, 64, 0], vec![0xB3, 64, 0], vec![0xB3, 123, 0]]);
-    std::thread::sleep(Duration::from_millis(30));
-    assert!(!rig.sent().contains(&vec![0x93, 72, 100]), "a note scheduled past Stop was sent");
+    // Past the dropped note's instant: it never goes out.
+    rig.clock.step_to(T0 + 1_000 * MS);
+    rig.clock.step_to(T0 + 10_000 * MS);
+    assert_eq!(rig.sent().len(), 6, "a note scheduled past Stop was sent: {:x?}", rig.sent());
 }
 
 /// The output thread's scheduler without its thread, on a fake port, at a clock the test sets:
@@ -129,6 +155,7 @@ struct Scheduler {
     fake: Fake,
     key: PortKey,
     worker: Worker,
+    clock: MidiClock,
     playback: Producer,
 }
 
@@ -140,14 +167,16 @@ impl Scheduler {
         let (_echo, receive_echo) = test_ring(QUEUE);
         let (_control, receive) = mpsc::sync_channel(1);
         let mut worker = Worker::new(fake.io(), HostOrigin::default(), receive, receive_playback, receive_echo, Arc::default(), Arc::default());
+        let clock = MidiClock::new(0);
+        worker.clock = Some(clock.clone());
         worker.set_destinations(destinations(&key));
-        Self { fake, key, worker, playback }
+        Self { fake, key, worker, clock, playback }
     }
 
     /// One pass of the thread's loop at host time `now`: drain the ring, send what is due. What
     /// the port has received so far.
     fn at(&mut self, now: u64) -> Vec<Vec<u8>> {
-        self.worker.clock = Some(now);
+        self.clock.set(now);
         self.worker.drain();
         self.worker.send_due();
         self.fake.sent(&self.key)
@@ -295,39 +324,49 @@ fn a_port_absent_at_load_is_missing_and_sends_nothing_until_it_appears() {
     assert!(out.status().ports.iter().any(|p| p.key == key), "the picker lists the output");
 }
 
+/// Echo goes out at the stepped instant it was taken, with no step of the clock: it ignores the
+/// destination's 250 ms offset and waits for nothing. The earlier form bounded the real time from
+/// push to send at 200 ms, which a loaded host tripped at 286 ms (E81).
 #[test]
 fn echo_goes_out_at_once_on_the_destination_channel_with_bounded_latency() {
     let mut rig = Rig::new(|key| vec![destination(5, key, MidiOutChannel::Channel(9), 250)]);
-    let pushed = Instant::now();
     // Echo ignores the offset: live playing is never delayed for alignment.
     assert!(rig.echo.push(message(5, rig.now(), [0x90, 60, 100])));
-    let sends = rig.wait_sent(1);
-    assert_eq!(sends[0].message, vec![0x99, 60, 100]);
-    let latency = sends[0].at - pushed;
-    // Protects "echo ignores the 250 ms offset", not a latency figure: a delayed echo cannot pass,
-    // host jitter can (#87, E49).
-    assert!(latency < Duration::from_millis(200), "echo took {latency:?}");
+    rig.clock.settle();
+    assert_eq!(rig.log(), [(T0, vec![0x99, 60, 100])], "the echo goes out at once, without a step and without the offset");
+    assert_eq!(rig.clock.next_due(), None, "nothing is held back for a later instant");
     // Stop ends notes that live input holds too.
     assert!(rig.playback.push(OutEvent { kind: Kind::Stop, ..OutEvent::default() }));
-    let sends = rig.wait_sent(4);
-    assert_eq!(sends.iter().skip(1).map(|s| s.message.clone()).collect::<Vec<_>>(), [vec![0x89, 60, 64], vec![0xB9, 64, 0], vec![0xB9, 123, 0]]);
+    rig.clock.settle();
+    assert_eq!(rig.log().into_iter().skip(1).collect::<Vec<_>>(), [(T0, vec![0x89, 60, 64]), (T0, vec![0xB9, 64, 0]), (T0, vec![0xB9, 123, 0])]);
 }
 
 #[test]
 fn exit_releases_every_held_note_and_the_panic_releases_now() {
     let fake = Fake::default();
     let key = fake.add_output("Synth OUT");
+    let clock = MidiClock::new(T0);
     let (mut out, mut playback, _echo) = Out::new();
-    out.start(fake.io(), HostOrigin::default()).unwrap();
+    {
+        let _stepped = install(&clock);
+        out.start(fake.io(), HostOrigin::default()).unwrap();
+    }
     out.configure(vec![destination(1, &key, MidiOutChannel::AsRecorded, 0)]);
     assert!(playback.push(message(1, 0, [0x92, 60, 100])));
-    until("sent", || fake.sent(&key).len() == 1);
+    clock.settle();
+    assert_eq!(fake.sent(&key), [vec![0x92, 60, 100]]);
     out.panic();
-    until("panic", || fake.sent(&key).len() == 4);
+    clock.settle();
     assert_eq!(fake.sent(&key)[1..], [vec![0x82, 60, 64], vec![0xB2, 64, 0], vec![0xB2, 123, 0]]);
     assert!(playback.push(message(1, 0, [0x92, 62, 100])));
-    until("sent", || fake.sent(&key).len() == 5);
+    clock.settle();
+    assert_eq!(fake.sent(&key).len(), 5);
+    // The drop waits only briefly for the thread (it never joins a stuck driver), so the exit is
+    // read from the thread's own signal, not from the drop's 500 ms bound: a thread descheduled
+    // past that bound still releases, and the test waits for it.
+    let shared = Arc::clone(&out.shared);
     drop(out);
+    until("the thread exits after its final releases", || shared.finished.load(Ordering::Acquire));
     assert_eq!(fake.sent(&key)[5..], [vec![0x82, 62, 64], vec![0xB2, 64, 0], vec![0xB2, 123, 0]]);
 }
 
@@ -351,18 +390,18 @@ fn disarming_ends_what_the_echo_holds_and_a_late_echo_cannot_start_a_note() {
     let mut rig = Rig::new(|key| vec![destination(3, key, MidiOutChannel::AsRecorded, 0)]);
     assert!(rig.echo.push(message(3, 0, [0x90, 60, 100])));
     assert!(rig.echo.push(message(3, 0, [0xB0, 64, 127])));
-    rig.wait_sent(2);
+    rig.clock.settle();
+    assert_eq!(rig.sent(), [vec![0x90, 60, 100], vec![0xB0, 64, 127]]);
     let disarmed = |key: &PortKey| vec![Destination { echo: false, ..destination(3, key, MidiOutChannel::AsRecorded, 0) }];
     rig.out.configure(disarmed(&rig.key));
-    let sends = rig.wait_sent(4);
-    assert_eq!(sends.iter().skip(2).map(|s| s.message.clone()).collect::<Vec<_>>(), [vec![0x80, 60, 64], vec![0xB0, 64, 0]]);
-    // An echo still in flight from the revoked route may end things but not start them.
+    rig.clock.settle();
+    assert_eq!(rig.sent()[2..], [vec![0x80, 60, 64], vec![0xB0, 64, 0]]);
+    // An echo still in flight from the revoked route may end things but not start them. After a
+    // whole pass the thread has taken both from the ring: what it sends of them is final.
     assert!(rig.echo.push(message(3, 0, [0x90, 62, 100])));
     assert!(rig.echo.push(message(3, 0, [0x80, 60, 0])));
-    rig.wait_sent(5);
-    std::thread::sleep(Duration::from_millis(20));
-    assert_eq!(rig.sent().last(), Some(&vec![0x80, 60, 0]));
-    assert!(!rig.sent().contains(&vec![0x90, 62, 100]));
+    rig.clock.settle();
+    assert_eq!(rig.sent()[4..], [vec![0x80, 60, 0]], "a late echo started a note: {:x?}", rig.sent());
 }
 
 #[test]
@@ -401,17 +440,20 @@ fn an_external_instrument_tracks_destination_has_no_offset() {
 #[test]
 fn a_note_off_stamped_before_its_note_on_after_a_drops_still_follows_it() {
     let mut rig = Rig::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
-    let base = rig.now() + 20_000_000;
-    let a_old = 22_000_000u64; // C = 1061 frames at 48 kHz, about 22 ms
-    let len = 5_000_000u64;
+    let base = rig.now() + 20 * MS;
+    let a_old = 22 * MS; // C = 1061 frames at 48 kHz, about 22 ms
+    let len = 5 * MS;
     assert!(rig.playback.push(message(1, base + a_old, [0x90, 60, 100])));
     assert!(rig.playback.push(message(1, base + len, [0x80, 60, 64]))); // A_new = 0
-    let sends = rig.wait_sent(2);
-    let order: Vec<Vec<u8>> = sends.iter().map(|s| s.message.clone()).collect();
-    assert_eq!(order, [vec![0x90, 60, 100], vec![0x80, 60, 64]], "the off overtook its on: the note would hang");
-    let due = rig.origin.instant() + Duration::from_nanos(base + a_old);
-    assert!(sends[1].at >= due, "the off went out before its on's instant");
-    std::thread::sleep(Duration::from_millis(30));
+    rig.clock.settle();
+    rig.clock.step_to(base + len);
+    assert_eq!(rig.log(), [], "the off went out at its own stamp, ahead of its on");
+    rig.clock.step_to(base + a_old - 1);
+    assert_eq!(rig.log(), [], "the off went out before its on's instant");
+    rig.clock.step_to(base + a_old);
+    let due = base + a_old;
+    assert_eq!(rig.log(), [(due, vec![0x90, 60, 100]), (due, vec![0x80, 60, 64])], "the off overtook its on: the note would hang");
+    rig.clock.step_to(T0 + 10_000 * MS);
     assert_eq!(rig.sent().len(), 2);
 }
 
@@ -423,24 +465,29 @@ fn a_wrap_releases_a_device_track_without_the_mixs_delay_and_a_bare_track_with_i
     let mut rig = Rig::new(|key| {
         vec![destination(1, key, MidiOutChannel::AsRecorded, 0), Destination { device: true, ..destination(2, key, MidiOutChannel::AsRecorded, 0) }]
     });
-    let wrap = rig.now() + 20_000_000;
-    let delay = 30_000_000u64;
+    let wrap = rig.now() + 20 * MS;
+    let delay = 30 * MS;
     assert!(rig.playback.push(message(1, 0, [0x90, 60, 100])));
     assert!(rig.playback.push(message(2, 0, [0x91, 62, 100])));
-    rig.wait_sent(2);
+    rig.clock.settle();
+    let mut expect = vec![(T0, vec![0x90, 60, 100]), (T0, vec![0x91, 62, 100])];
+    assert_eq!(rig.log(), expect);
     assert!(rig.playback.push(OutEvent { kind: Kind::Release, at_ns: wrap, delay_ns: delay, ..OutEvent::default() }));
     // The device's next lap restarts its note at the wrap; the bare track's at the wrap plus A.
     assert!(rig.playback.push(message(2, wrap, [0x91, 62, 100])));
     assert!(rig.playback.push(message(1, wrap + delay, [0x90, 60, 100])));
-    let sends = rig.wait_sent(6);
-    assert_eq!(
-        sends.iter().map(|s| s.message.clone()).collect::<Vec<_>>(),
-        [vec![0x90, 60, 100], vec![0x91, 62, 100], vec![0x81, 62, 64], vec![0x91, 62, 100], vec![0x80, 60, 64], vec![0x90, 60, 100]]
-    );
-    let origin = rig.origin.instant();
-    assert!(sends[2].at >= origin + Duration::from_nanos(wrap));
-    assert!(sends[4].at >= origin + Duration::from_nanos(wrap + delay), "the bare track ended before its notes do");
-    std::thread::sleep(Duration::from_millis(40));
+    rig.clock.settle();
+    rig.clock.step_to(wrap - 1);
+    assert_eq!(rig.log(), expect, "the device ended before the wrap");
+    rig.clock.step_to(wrap);
+    expect.extend([(wrap, vec![0x81, 62, 64]), (wrap, vec![0x91, 62, 100])]);
+    assert_eq!(rig.log(), expect, "the device releases at the wrap, without the mix's delay, then restarts");
+    rig.clock.step_to(wrap + delay - 1);
+    assert_eq!(rig.log(), expect, "the bare track ended before its notes do");
+    rig.clock.step_to(wrap + delay);
+    expect.extend([(wrap + delay, vec![0x80, 60, 64]), (wrap + delay, vec![0x90, 60, 100])]);
+    assert_eq!(rig.log(), expect, "the bare track releases at the wrap plus A, then restarts");
+    rig.clock.step_to(T0 + 10_000 * MS);
     assert_eq!(rig.sent().len(), 6, "the device's restarted note was released with the bare track");
 }
 
@@ -474,19 +521,29 @@ fn a_locate_with_a_lower_a_resets_the_deadline_clamp_so_the_next_lap_is_on_time(
 
     // End to end on the output thread: the order, and the discarded note never goes out.
     let mut rig = Rig::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
-    let base = rig.now() + 30_000_000;
+    let base = rig.now() + 30 * MS;
     assert!(rig.playback.push(message(1, 0, [0x90, 50, 100])));
-    rig.wait_sent(1);
-    assert!(rig.playback.push(message(1, base + 200_000_000, [0x90, 60, 100]))); // the old lap, A_old large
+    rig.clock.settle();
+    let mut expect = vec![(T0, vec![0x90, 50, 100])];
+    assert_eq!(rig.log(), expect);
+    assert!(rig.playback.push(message(1, base + 200 * MS, [0x90, 60, 100]))); // the old lap, A_old large
     assert!(rig.playback.push(OutEvent { kind: Kind::Release, at_ns: base, delay_ns: 0, ..OutEvent::default() }));
-    assert!(rig.playback.push(message(1, base + 1_000_000, [0x90, 62, 100])));
-    let sends = rig.wait_sent(3);
-    let order: Vec<Vec<u8>> = sends.iter().map(|s| s.message.clone()).collect();
-    assert_eq!(order, [vec![0x90, 50, 100], vec![0x80, 50, 64], vec![0x90, 62, 100]]);
-    assert!(sends[2].at >= rig.origin.instant() + Duration::from_nanos(base + 1_000_000), "the next lap went out before its instant");
-    // timing: sleep-ok past the discarded note's instant before a negative check; a slow host cannot fail it
-    std::thread::sleep(Duration::from_millis(250));
-    assert!(!rig.sent().contains(&vec![0x90, 60, 100]), "the discarded old-lap note went out");
+    assert!(rig.playback.push(message(1, base + MS, [0x90, 62, 100])));
+    rig.clock.settle();
+    rig.clock.step_to(base - 1);
+    assert_eq!(rig.log(), expect, "released before the locate's instant");
+    rig.clock.step_to(base);
+    expect.push((base, vec![0x80, 50, 64]));
+    assert_eq!(rig.log(), expect, "the release at the locate's instant");
+    rig.clock.step_to(base + MS - 1);
+    assert_eq!(rig.log(), expect, "the next lap went out before its instant");
+    rig.clock.step_to(base + MS);
+    expect.push((base + MS, vec![0x90, 62, 100]));
+    assert_eq!(rig.log(), expect, "the next lap goes out at its own instant, not the old lap's deadline");
+    // Past the discarded note's instant: it never goes out.
+    rig.clock.step_to(base + 200 * MS);
+    rig.clock.step_to(T0 + 10_000 * MS);
+    assert_eq!(rig.log(), expect, "the discarded old-lap note went out");
 }
 
 /// One bogus far-future stamp does not stall the track: the clamp holds an event at most
@@ -514,14 +571,18 @@ fn the_deadline_clamp_is_capped_so_a_far_future_stamp_cannot_stall_a_track() {
     assert_eq!(pending[1].deadline, pending[0].deadline.saturating_add(CLAMP_CAP_NS), "the following note is held exactly to the cap");
     assert_eq!(pending[2].deadline, u64::MAX, "the original future stamp is preserved");
 
-    // Keep the end-to-end delivery proof too. Its ten-second deadlock guard is not a latency
-    // measurement; the exact cap is proved above, independently of output-thread scheduling.
+    // End to end on the output thread: the following note goes out exactly at the cap past the
+    // instant the thread took it, and the far-future one never within the test.
     let mut rig = Rig::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
     assert!(rig.playback.push(message(1, u64::MAX, [0x90, 60, 100])));
     assert!(rig.playback.push(message(1, 1, [0x90, 62, 100])));
-    let sends = rig.wait_sent(1);
-    assert_eq!(sends.len(), 1);
-    assert_eq!(sends[0].message, vec![0x90, 62, 100]);
+    rig.clock.settle();
+    assert_eq!(rig.clock.next_due(), Some(T0 + CLAMP_CAP_NS));
+    rig.clock.step_to(T0 + CLAMP_CAP_NS - 1);
+    assert_eq!(rig.log(), [], "the held note went out before the cap");
+    rig.clock.step_to(T0 + CLAMP_CAP_NS);
+    assert_eq!(rig.log(), [(T0 + CLAMP_CAP_NS, vec![0x90, 62, 100])]);
+    assert_eq!(rig.clock.next_due(), Some(u64::MAX), "the far-future stamp is kept");
 }
 
 fn stall(rig: &Rig) {

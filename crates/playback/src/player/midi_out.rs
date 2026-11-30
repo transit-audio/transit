@@ -343,15 +343,27 @@ impl Out {
         let counters = Arc::clone(&self.counters);
         let shared = Arc::clone(&self.shared);
         let monitor = self.monitor.take();
+        #[cfg(test)]
+        let clock = stepped::installed();
+        #[cfg(test)]
+        let attach = clock.clone();
         let thread = std::thread::Builder::new().name("transit-midi-out".into()).spawn(move || {
             let mut worker = Worker::new(io, origin, receive, playback, echo, counters, Arc::clone(&shared));
             worker.monitor = monitor;
+            #[cfg(test)]
+            {
+                worker.clock = clock;
+            }
             worker.run();
             drop(worker);
             shared.finished.store(true, Ordering::Release);
         });
         match thread {
             Ok(thread) => {
+                #[cfg(test)]
+                if let Some(clock) = attach {
+                    clock.attach(thread.thread().clone());
+                }
                 self.thread = Some(thread);
                 Ok(())
             }
@@ -566,10 +578,11 @@ struct Worker {
     track_releases: Vec<u64>,
     /// The MIDI Monitor's output ring (#91): every successful send is copied here.
     monitor: Option<Tap>,
-    /// Tests: the scheduler's clock in host nanoseconds, set by hand (`None`: the host clock), so
-    /// a test of what is due when drives the scheduler without the wall clock (#423, E49).
+    /// Tests: the scheduler's clock, stepped by the test (`None`: the host clock), so a test of
+    /// what is due when drives the scheduler, on this thread or synchronously, without the wall
+    /// clock (#423, E49, E81). See [`stepped`].
     #[cfg(test)]
-    clock: Option<u64>,
+    clock: Option<stepped::MidiClock>,
 }
 
 fn origin_index(origin: Origin) -> usize {
@@ -619,8 +632,8 @@ impl Worker {
 
     fn now(&self) -> u64 {
         #[cfg(test)]
-        if let Some(now) = self.clock {
-            return now;
+        if let Some(clock) = &self.clock {
+            return clock.now_ns();
         }
         self.origin.now_ns().unwrap_or(0)
     }
@@ -635,6 +648,8 @@ impl Worker {
                 }
                 self.shared.stalled.store(false, Ordering::Release);
             }
+            #[cfg(test)]
+            let asked = self.clock.as_ref().map(stepped::MidiClock::begin);
             self.control();
             self.drain();
             if self.last_poll.is_none_or(|last| last.elapsed() >= PORT_POLL) {
@@ -645,6 +660,10 @@ impl Worker {
             self.send_due();
             if self.dirty {
                 self.publish();
+            }
+            #[cfg(test)]
+            if let (Some(clock), Some(asked)) = (&self.clock, asked) {
+                clock.end(asked, self.pending.first().map(|p| p.deadline));
             }
             self.wait();
         }
@@ -658,6 +677,11 @@ impl Worker {
     }
 
     fn wait(&self) {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            clock.wait();
+            return;
+        }
         let Some(next) = self.pending.first().map(|p| p.deadline) else {
             if self.tracks.is_empty() {
                 // No external destination: nothing on the rings needs sending. Wake for the port
@@ -1092,6 +1116,10 @@ impl Worker {
                     p.used |= 1 << (status & 0x0F);
                 }
                 self.counters.sent.fetch_add(1, Ordering::Relaxed);
+                #[cfg(test)]
+                if let Some(clock) = &self.clock {
+                    clock.record(message);
+                }
                 if let Some(tap) = self.monitor.as_mut().filter(|tap| tap.enabled()) {
                     let now = self.origin.now_ns().unwrap_or(0);
                     tap.push(MonitorEvent::message(Dir::Out, port as u16, now, message));
@@ -1197,6 +1225,9 @@ pub(super) fn test_ring(capacity: usize) -> (Producer, rtrb::Consumer<OutEvent>)
     let (tx, rx) = rtrb::RingBuffer::new(capacity);
     (Producer { tx, counters: Arc::default() }, rx)
 }
+
+#[cfg(test)]
+pub(in crate::player) mod stepped;
 
 #[cfg(test)]
 mod tests;
