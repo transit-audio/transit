@@ -505,7 +505,10 @@ fn moved_releases_keep_reservation_order_and_payload_for_every_pedal_kind() {
     // A pedal-up with value 30 keeps it.
     let recs = blocks(&mut synth(256), &[&[(0, cc(64, 127))], &[(192, cc(64, 30)), (0, cc(121, 0))]]);
     let ups: Vec<(u64, i64)> = recs.iter().filter(|r| r.code == 4 && r.a == 100 && r.frame >= 256).map(|r| (r.frame, r.b)).collect();
-    expect(&mut fails, ups.len() == 1 && ups[0].0 == 256 && ups[0].1 > 0 && ups[0].1 < 500_000, true, &format!("the up keeps its value 30: {ups:?}"));
+    // The fixture records a point as round(value x 1e6) stored in an f32: 30 / 127 is 236,220.
+    let thirty = (30.0f64 / 127.0 * 1e6).round() as f32 as i64;
+    assert_eq!(thirty, 236_220);
+    expect(&mut fails, ups, vec![(256, thirty)], "the up keeps its value 30, exactly");
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
