@@ -1,6 +1,6 @@
 //! ADR 0059, Decision 1, "Safety controllers", for notes: a safety controller (CC 120 or 123) that
 //! ends an owned note whose note-off is already queued for a later frame moves that note-off to its
-//! own frame, ahead of it, oldest reservation first. These tests pin the delivered result and the
+//! own frame, ahead of it, in arrival order (each keeps its own arrival number). These tests pin the delivered result and the
 //! operation bound of that move at the shared queue (the adapters' tests pin what the plug-in
 //! receives). Pedal presses are deliberately excluded here: the hosted queue does not move pedal
 //! releases yet.
@@ -18,21 +18,21 @@ fn deliver(q: &mut Delivery, frames: u32) {
     q.carry();
 }
 
-/// The operation bound of one controller's supersession, O(E + Q + K log K + M log M), from what
-/// the test seam counts (one unit per ledger slot visited, queued event visited, binary-search
-/// probe, swap, ordering comparison and relabel): one pass over the ledger and the queue to find
-/// the stale set (E + Q), the search for the first later event (at most log2(Q) + 1 = 12 probes),
-/// one backward pass with at most one swap per event (2Q), the orderings of the K moved releases'
-/// arrival numbers and of the moved releases, their K relabels, and the ordering of the boundary
-/// frame's M events (here only the moved releases, already in order). The standard library bounds
-/// its unstable sort's comparisons by O(n log n) without stating the constant; 4 x K x
-/// ceil(log2 K) is a generous allowance for the three orderings here, and the measured figure is
-/// printed. Q is at most the native list (2,480), K at most the ledger (704, ceil(log2) = 10).
+/// The operation bound of one controller's supersession, O(E + Q + M log M), from what the test
+/// seam counts (one unit per ledger slot visited, queued event visited, binary-search probe, swap,
+/// ordering comparison and moved release): one pass over the ledger and the queue to find the
+/// stale set (E + Q), the search for the first later event (at most log2(Q) + 1 = 12 probes), one
+/// backward pass with at most one swap per event (2Q), the K moved releases (each keeps its own
+/// arrival number), and the one ordering of the boundary frame's M events by arrival number (here
+/// M = K, the moved releases alone). The standard library bounds its unstable sort's comparisons
+/// by O(M log M) without stating the constant; 4 x M x ceil(log2 M) is a generous allowance, and
+/// the measured figure is printed. Q is at most the native list (2,480), K and M here at most the
+/// ledger (704, ceil(log2) = 10).
 const PER_CONTROLLER: u64 = (ENTRIES + NATIVE_EVENTS + 12 + 2 * NATIVE_EVENTS + 4 * ENTRIES * 10 + ENTRIES) as u64;
 
 /// 704 notes sound; their offs are queued at 192; then 96 CC 123 arrive at frames 95 down to 0, so
 /// every controller ends the same notes again at an earlier frame. The plug-in gets every off once,
-/// at frame 0, oldest reservation first, ahead of the last controller; each other controller at its
+/// at frame 0, in arrival order (here also reservation order), ahead of the last controller; each other controller at its
 /// own frame; nothing at 192. The counted operations stay within the per-controller bound, which
 /// includes the K log K ordering term.
 #[test]
@@ -60,7 +60,7 @@ fn descending_controllers_move_the_same_releases_within_an_n_log_n_operation_bou
     for (j, it) in offs.iter().enumerate() {
         let Class::Release(i) = it.class else { panic!("item {j} is {:?}", it.class) };
         let seq = q.ledger().get(i).unwrap().seq;
-        assert!(seq > last_seq, "oldest reservation first at item {j}");
+        assert!(seq > last_seq, "arrival order (here also reservation order) at item {j}");
         last_seq = seq;
         assert_eq!((it.offset, it.event.message), (0, Message::NoteOff { key: key(j), velocity: 0, id: crate::event::NoteId::NONE }), "off {j}");
     }

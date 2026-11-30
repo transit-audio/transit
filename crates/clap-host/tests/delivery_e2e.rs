@@ -446,30 +446,32 @@ fn off_vel(channel: u8, key: u8, velocity: u8) -> PluginEvent {
     ev(channel, Message::NoteOff { key, velocity, id: NoteId::NONE })
 }
 
-/// Several note-offs one controller moves keep the oldest reservation first, whatever order and
-/// frames they were queued in, and each keeps its release velocity (with the note's id, and in the
-/// MIDI bytes).
+/// Several note-offs one controller moves are delivered in their arrival order (each keeps its own
+/// arrival number), whatever frames they were queued at, and each keeps its release velocity (with
+/// the note's id, and in the MIDI bytes): offs queued as 64 at 150, 60 at 200, 62 at 100 arrive at
+/// the controller's frame as 64, 60, 62.
 #[test]
-fn moved_note_offs_keep_reservation_order_and_payload() {
+fn moved_note_offs_keep_arrival_order_and_payload() {
     let mut fails = Vec::new();
     let first: &[(u32, PluginEvent)] = &[(0, on(0, 60)), (0, on(0, 62)), (0, on(0, 64))];
     let second: &[(u32, PluginEvent)] = &[(150, off_vel(0, 64, 90)), (200, off_vel(0, 60, 90)), (100, off_vel(0, 62, 90)), (0, cc(0, 123, 0))];
     let recs = blocks5(&mut plugin(256), &[first, second]);
     let ids: Vec<i64> = recs.iter().filter(|r| r.1 == 1).map(|r| r.3).collect();
     let v90 = (90.0f64 / 127.0 * 1e6).round() as i64;
-    let mut want: Vec<Rec5> = [60, 62, 64].iter().zip(&ids).map(|(k, id)| (256, 2, *k, *id, v90)).collect();
+    let id = |k: i64| ids.get(((k - 60) / 2) as usize).copied().unwrap_or(-1);
+    let mut want: Vec<Rec5> = [64i64, 60, 62].iter().map(|k| (256, 2, *k, id(*k), v90)).collect();
     want.push((256, 5, midi(0, 123, 0), 0, 0));
-    expect(&mut fails, recs.into_iter().filter(|r| r.0 >= 256).collect::<Vec<_>>(), want, "note ids: offs at 256 oldest first, velocity kept");
+    expect(&mut fails, recs.into_iter().filter(|r| r.0 >= 256).collect::<Vec<_>>(), want, "note ids: offs at 256 in arrival order, velocity kept");
     let recs = blocks(&mut midi_plugin(256), &[first, second]);
     let got: Vec<Rec> = recs.into_iter().filter(|r| r.0 >= 256).collect();
-    let want: Vec<Rec> = vec![(256, 5, 0x80_3C_5A, 0), (256, 5, 0x80_3E_5A, 0), (256, 5, 0x80_40_5A, 0), (256, 5, midi(0, 123, 0), 0)];
-    expect(&mut fails, got, want, "MIDI bytes: offs at 256 oldest first, velocity 90 kept");
+    let want: Vec<Rec> = vec![(256, 5, 0x80_40_5A, 0), (256, 5, 0x80_3C_5A, 0), (256, 5, 0x80_3E_5A, 0), (256, 5, midi(0, 123, 0), 0)];
+    expect(&mut fails, got, want, "MIDI bytes: offs at 256 in arrival order, velocity 90 kept");
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
 /// 704 notes sound; their offs are queued at 192; then 96 CC 123 arrive at frames 95 down to 0, so
 /// every controller ends the same notes again at an earlier frame. The plug-in gets every off once,
-/// at frame 0 with its note's id, oldest reservation first, ahead of the last controller; every
+/// at frame 0 with its note's id, in arrival order (here also reservation order), ahead of the last controller; every
 /// other controller at its own frame; nothing at 192.
 #[test]
 fn descending_controllers_deliver_every_queued_off_once_ahead_of_the_earliest() {
@@ -738,6 +740,112 @@ fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustai
         let mut main: Vec<Rec> = vec![(0, 5, down, 0), (0, 5, ON_60, 0), (256, 5, OFF_60, 0)];
         main.extend(tail.iter().map(|&(f, m)| (f, 5, m, 0)));
         expect(&mut fails, recs, main, &format!("MIDI bytes, {what}: the record equals the base's"));
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// ADR 0059 R1-h, several moved note-offs keep their own arrival numbers (round 11): sustain down
+/// and notes 60, 62, 64 (reserved in that order) were delivered; off 62 at 100, off 64 at 150,
+/// sustain up at 175 and off 60 at 200 are queued; the panic (or Stop); a skipped call. The moved
+/// offs are carried in their arrival order among the events admitted before the boundary, so the
+/// plug-in receives exactly the base's record: off 62, off 64, the up, off 60. The extension (up at
+/// 160, a press at 170 the panic cancels, value 80 at 180) ends, as on the base, with 60 sustained.
+/// Native notes and MIDI bytes; within-frame order as delivered. Each case states the base's
+/// complete record (taken at 2e60c3a3 with the same script).
+#[test]
+fn several_moved_note_offs_carry_in_arrival_order_as_on_the_base() {
+    let mut fails = Vec::new();
+    let (down, up, eighty) = (midi(0, 64, 127), midi(0, 64, 0), midi(0, 64, 80));
+    let first: &[Step] = &[Step::At(0, cc(0, 64, 127)), Step::At(0, on(0, 60)), Step::At(0, on(0, 62)), Step::At(0, on(0, 64))];
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        let three: &[Step] =
+            &[Step::At(100, off(0, 62)), Step::At(150, off(0, 64)), Step::At(175, cc(0, 64, 0)), Step::At(200, off(0, 60)), boundary, Step::Skip];
+        let ext: &[Step] = &[
+            Step::At(100, off(0, 62)),
+            Step::At(150, off(0, 64)),
+            Step::At(160, cc(0, 64, 0)),
+            Step::At(170, cc(0, 64, 127)),
+            Step::At(180, cc(0, 64, 80)),
+            Step::At(200, off(0, 60)),
+            boundary,
+            Step::Skip,
+        ];
+        for (case, second) in [("three notes", three), ("with a cancelled press and its value", ext)] {
+            // Stop's reset drops the down-class value 80; the panic keeps it.
+            let value = case.starts_with("with") && what == "panic";
+            let recs = steps(&mut plugin(256), &[first, second]);
+            let mut main: Vec<Rec> =
+                vec![(0, 5, down, 0), (0, 1, 60, 1), (0, 1, 62, 2), (0, 1, 64, 3), (256, 2, 62, 2), (256, 2, 64, 3), (256, 5, up, 0)];
+            if value {
+                main.push((256, 5, eighty, 0));
+            }
+            main.push((256, 2, 60, 1));
+            expect(&mut fails, recs, main, &format!("note ids, {what}, {case}: the base's record"));
+            let recs = steps(&mut midi_plugin(256), &[first, second]);
+            let mut main: Vec<Rec> = vec![
+                (0, 5, down, 0),
+                (0, 5, ON_60, 0),
+                (0, 5, 0x903E64, 0),
+                (0, 5, 0x904064, 0),
+                (256, 5, 0x80_3E_00, 0),
+                (256, 5, 0x80_40_00, 0),
+                (256, 5, up, 0),
+            ];
+            if value {
+                main.push((256, 5, eighty, 0));
+            }
+            main.push((256, 5, OFF_60, 0));
+            expect(&mut fails, recs, main, &format!("MIDI bytes, {what}, {case}: the base's record"));
+        }
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// ADR 0059 R1-h, moved note-offs at CC 120 and CC 123 (round 11): (a) a note-on at the
+/// controller's frame admitted before it, its off queued for 192: the off moves to the controller's
+/// frame after its own start and ahead of the controller (the base delivers it at 192); (b) two
+/// held notes, off 62 queued at 150 and off 60 at 200, then the controller at 0: both move to 0 in
+/// their arrival order, off 62 then off 60, ahead of the controller (the base delivers them at 150
+/// and 200 after it). Native notes and MIDI bytes; within-frame order as delivered. Each case
+/// states the base's record (taken at 2e60c3a3 with the same script).
+#[test]
+fn moved_note_offs_at_cc_120_and_123_follow_their_start_and_their_arrival_order() {
+    let mut fails = Vec::new();
+    for n in [120u8, 123] {
+        let ctl = midi(0, n, 0);
+        let start: &[Step] = &[Step::At(100, on(0, 60)), Step::At(192, off(0, 60)), Step::At(100, cc(0, n, 0))];
+        let recs = steps(&mut plugin(256), &[start]);
+        let _main: Vec<Rec> = vec![(100, 1, 60, 0), (100, 5, ctl, 0), (192, 2, 60, 0)];
+        expect(
+            &mut fails,
+            recs,
+            vec![(100, 1, 60, 0), (100, 2, 60, 0), (100, 5, ctl, 0)],
+            &format!("note ids, CC {n}: a start at the controller's frame"),
+        );
+        let recs = steps(&mut midi_plugin(256), &[start]);
+        expect(
+            &mut fails,
+            recs,
+            vec![(100, 5, ON_60, 0), (100, 5, OFF_60, 0), (100, 5, ctl, 0)],
+            &format!("MIDI bytes, CC {n}: a start at the controller's frame"),
+        );
+        let held: &[Step] = &[Step::At(0, on(0, 60)), Step::At(0, on(0, 62))];
+        let offs: &[Step] = &[Step::At(150, off(0, 62)), Step::At(200, off(0, 60)), Step::At(0, cc(0, n, 0))];
+        let recs = steps(&mut plugin(256), &[held, offs]);
+        let _main: Vec<Rec> = vec![(0, 1, 60, 0), (0, 1, 62, 1), (256, 5, ctl, 0), (406, 2, 62, 1), (456, 2, 60, 0)];
+        expect(
+            &mut fails,
+            recs,
+            vec![(0, 1, 60, 0), (0, 1, 62, 1), (256, 2, 62, 1), (256, 2, 60, 0), (256, 5, ctl, 0)],
+            &format!("note ids, CC {n}: offs in arrival order"),
+        );
+        let recs = steps(&mut midi_plugin(256), &[held, offs]);
+        expect(
+            &mut fails,
+            recs,
+            vec![(0, 5, ON_60, 0), (0, 5, 0x903E64, 0), (256, 5, 0x80_3E_00, 0), (256, 5, OFF_60, 0), (256, 5, ctl, 0)],
+            &format!("MIDI bytes, CC {n}: offs in arrival order"),
+        );
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }

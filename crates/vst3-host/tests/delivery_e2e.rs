@@ -459,16 +459,19 @@ fn the_panic_and_stop_settle_a_queued_note_off_so_later_playing_is_untouched() {
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
-/// Notes CC 123 ends keep the oldest reservation first at one frame, with their ids.
+/// Note-offs CC 123 moves are delivered at one frame in their arrival order (each keeps its own
+/// arrival number), with their ids: offs queued as 64 at 150, 60 at 200, 62 at 100 arrive as 64,
+/// 60, 62.
 #[test]
-fn moved_note_offs_keep_reservation_order() {
+fn moved_note_offs_keep_arrival_order() {
     let mut fails = Vec::new();
     // Three notes; their offs queued at 150, 200 and 100 in that arrival order; CC 123 at 0.
     let recs =
         blocks(&mut synth(256), &[&[(0, on(60)), (0, on(62)), (0, on(64))], &[(150, off(64)), (200, off(60)), (100, off(62)), (0, cc(123, 0))]]);
     let ons: Vec<(u32, i64)> = recs.iter().filter(|r| r.code == 1).map(|r| (r.a, r.b)).collect();
     let offs: Vec<(u64, u32, i64)> = recs.iter().filter(|r| r.code == 2).map(|r| (r.frame, r.a, r.b)).collect();
-    expect(&mut fails, offs, ons.iter().map(|(k, id)| (256, *k, *id)).collect(), "offs at 256, oldest reservation first, with their ids");
+    let id = |k: u32| ons.iter().find(|(key, _)| *key == k).map_or(-1, |(_, id)| *id);
+    expect(&mut fails, offs, [64u32, 60, 62].iter().map(|k| (256, *k, id(*k))).collect(), "offs at 256 in arrival order, with their ids");
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
 
@@ -707,6 +710,67 @@ fn a_moved_note_off_keeps_its_carried_order_so_a_later_pedal_value_cannot_sustai
         let last = if what == "panic" { 629_921 } else { 0 };
         let main = vec![(0, 4, 100, 1_000_000), (1, 1, 60, a), (256, 2, 60, a), (257, 4, 100, last)];
         expect(&mut fails, got, main, &format!("{what}: the record equals the base's"));
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// ADR 0059 R1-h, several moved note-offs keep their own arrival numbers (round 11): sustain down
+/// and notes 60, 62, 64 (reserved in that order) were delivered; off 62 at 100, off 64 at 150,
+/// sustain up at 175 and off 60 at 200 are queued; the panic (or Stop); a skipped call. The moved
+/// offs are carried in their arrival order among the events admitted before the boundary, so the
+/// plug-in receives exactly the base's record: offs 62 and 64 at frame 0, the up at 1, off 60 at 2.
+/// Records are in the fixture's order within a call (the note list, then the parameter list), not
+/// sorted. Each case states the base's complete record (taken at 2e60c3a3 with the same script).
+#[test]
+fn several_moved_note_offs_carry_in_arrival_order_as_on_the_base() {
+    let mut fails = Vec::new();
+    let first: &[Step] = &[Step::At(0, cc(64, 127)), Step::At(0, on(60)), Step::At(0, on(62)), Step::At(0, on(64))];
+    for (what, boundary) in [("panic", Step::Panic), ("stop", Step::Stop)] {
+        let three: &[Step] =
+            &[Step::At(100, off(62)), Step::At(150, off(64)), Step::At(175, cc(64, 0)), Step::At(200, off(60)), boundary, Step::Skip];
+        let recs = steps(&mut synth(256), &[first, three]);
+        let got: Vec<(u64, u32, u32, i64)> = recs.iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+        let main = vec![
+            (1, 1, 60, 1),
+            (1, 1, 62, 2),
+            (1, 1, 64, 3),
+            (0, 4, 100, 1_000_000),
+            (256, 2, 62, 2),
+            (256, 2, 64, 3),
+            (258, 2, 60, 1),
+            (257, 4, 100, 0),
+        ];
+        expect(&mut fails, got, main, &format!("{what}: the base's record"));
+    }
+    assert!(fails.is_empty(), "{}", fails.join("\n"));
+}
+
+/// ADR 0059 R1-h, moved note-offs at CC 120 and CC 123 (round 11): (a) a note-on at the
+/// controller's frame admitted before it, its off queued for 192: the off moves to the controller's
+/// frame after its own start, and 3b puts the controller one frame later (the base delivers the off
+/// at 192); (b) two held notes, off 62 queued at 150 and off 60 at 200, then the controller at 0:
+/// both move to 0 in their arrival order, off 62 then off 60, and the controller follows at 1 (the
+/// base delivers the offs at 150 and 200). Records are in the fixture's order within a call (the
+/// note list, then the parameter list), not sorted. Each case states the base's record (taken at
+/// 2e60c3a3 with the same script).
+#[test]
+fn moved_note_offs_at_cc_120_and_123_follow_their_start_and_their_arrival_order() {
+    let mut fails = Vec::new();
+    for (n, param) in [(120u8, 500u32), (123, 700)] {
+        let start: &[Step] = &[Step::At(100, on(60)), Step::At(192, off(60)), Step::At(100, cc(n, 0))];
+        let got: Vec<(u64, u32, u32, i64)> = steps(&mut synth(256), &[start]).iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+        let _main = [(100, 1, 60, 0), (192, 2, 60, 0), (101, 4, param, 0)];
+        expect(&mut fails, got, vec![(100, 1, 60, 0), (100, 2, 60, 0), (101, 4, param, 0)], &format!("CC {n}: a start at the controller's frame"));
+        let held: &[Step] = &[Step::At(0, on(60)), Step::At(0, on(62))];
+        let offs: &[Step] = &[Step::At(150, off(62)), Step::At(200, off(60)), Step::At(0, cc(n, 0))];
+        let got: Vec<(u64, u32, u32, i64)> = steps(&mut synth(256), &[held, offs]).iter().map(|r| (r.frame, r.code, r.a, r.b)).collect();
+        let _main = [(0, 1, 60, 0), (0, 1, 62, 1), (406, 2, 62, 1), (456, 2, 60, 0), (256, 4, param, 0)];
+        expect(
+            &mut fails,
+            got,
+            vec![(0, 1, 60, 0), (0, 1, 62, 1), (256, 2, 62, 1), (256, 2, 60, 0), (257, 4, param, 0)],
+            &format!("CC {n}: offs in arrival order"),
+        );
     }
     assert!(fails.is_empty(), "{}", fails.join("\n"));
 }
