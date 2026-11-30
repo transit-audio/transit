@@ -27,9 +27,10 @@
 //! Coverage: every sequence of four commands over a 20-command alphabet (one pedal, frames 0, 2
 //! and 3 of a 4-frame block: 160,000 sequences), with and without VST3's separation (3b), and
 //! 20,000 sequences of 6 to 18 commands from a fixed-seed generator over three pedals on two
-//! channels, frames up to 7 of an 8-frame block, both separations. Sequences whose admissions are
-//! not in time order within a block are run too, and asserted on 1 and on the up-value half of 2
-//! only. Finite enumeration is regression evidence, not a proof over all lengths; the argument for
+//! channels, frames up to 7 of an 8-frame block, both separations. Time order is reckoned per
+//! block (a call, a skipped call, the panic and Stop start a new timeline, as they fall between
+//! blocks). Sequences whose admissions are not in time order are run too, and asserted on 1 and on
+//! the up-value half of 2 only. Finite enumeration is regression evidence, not a proof over all lengths; the argument for
 //! all lengths is the token lifetime invariant (a token maps to its reservation until that ends,
 //! and is reused only when no queued value holds it) and the sequential projection, both checked
 //! here at every step.
@@ -370,7 +371,9 @@ fn run(cmds: &[Cmd], frames: u32, separate: bool, seen: &mut Seen) -> Option<Str
             in_order &= f >= last_frame;
             last_frame = f;
         }
-        if matches!(c, Cmd::Call | Cmd::Sub(_) | Cmd::Ones | Cmd::Skip) {
+        // A call, a skipped call, the panic and Stop fall between blocks: what is admitted after
+        // them starts a new timeline.
+        if matches!(c, Cmd::Call | Cmd::Sub(_) | Cmd::Ones | Cmd::Skip | Cmd::Panic | Cmd::Stop) {
             last_frame = 0;
         }
     }

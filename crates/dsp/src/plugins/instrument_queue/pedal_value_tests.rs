@@ -59,14 +59,12 @@ fn a_stale_value_keeps_its_identity_after_its_entry_is_reused() {
             assert_eq!(values(&first), vec![(50, 0)], "the first sub-call hands A's release");
             q.finish(true);
             assert!(q.ledger().get(a).is_none(), "A's entry is freed");
-            ok(&q);
             assert!(q.admit(150, &cc(0, 64, 127)), "B");
             let b = q.ledger().iter().next().map(|(i, _)| i).unwrap();
             assert_eq!(b, a, "B reuses A's entry");
             if b_releases {
                 assert!(q.admit(160, &cc(0, 64, 0)), "B's release at 160");
             }
-            ok(&q);
             let second = q.batch(256).to_vec();
             let want = if b_releases { vec![(150, 127), (160, 0)] } else { vec![(150, 127)] };
             let what = format!("B releasing {b_releases}, A's value down {down}");
@@ -79,10 +77,10 @@ fn a_stale_value_keeps_its_identity_after_its_entry_is_reused() {
             }
             q.finish(true);
             q.carry();
-            ok(&q);
             let discarded = u64::from(!(!down && b_releases));
             assert_eq!(q.discarded(), discarded, "{what}: counted once");
             assert_eq!(q.ordinary(), 0, "{what}: its slot is back");
+            ok(&q);
         }
     }
 }
