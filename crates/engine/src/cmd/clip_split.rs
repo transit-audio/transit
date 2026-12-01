@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use transit_audio_io::{AudioBuffer, FileFormat};
 use transit_model::disk::DiskSource;
-use transit_model::{ChannelFormat, ClipContent, ClipId, MAX_NAME_CHARS, SourceAudio, SourceId, TrackId, TrackKind};
+use transit_model::{ChannelFormat, ClipContent, ClipId, MAX_NAME_CHARS, SourceAudio, SourceId, TrackId, TrackKind, limit_name};
 
 const ID: &str = "clip.split_to_mono";
 
@@ -46,10 +46,13 @@ fn split_label(n: usize, ch: usize) -> String {
 }
 
 /// `base` and the channel `label` joined by `sep`, the base shortened so the whole fits in `max`
-/// characters: a long name loses the end of its stem, never its channel ending.
+/// characters: a long name loses the end of its stem, never its channel ending. The base is trimmed
+/// before it is cut ([`limit_name`]), so 256 spaces and a character keep the character; a base of
+/// spaces only is the default name of an audio track, which is what the split makes.
 fn with_label(base: &str, sep: &str, label: &str, max: usize) -> String {
     let keep = max.saturating_sub(sep.chars().count() + label.chars().count());
-    format!("{}{sep}{label}", base.chars().take(keep).collect::<String>())
+    let base = limit_name(base, keep).unwrap_or_else(|| TrackKind::Audio.default_name().chars().take(keep).collect());
+    format!("{base}{sep}{label}")
 }
 
 /// The clips to split onto one group of new tracks: a track's stereo clips are one group and its

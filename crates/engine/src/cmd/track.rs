@@ -330,7 +330,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
         let Some(idx) = s.track_index(t) else { continue };
         let Some(mut nt) = s.tracks.get(idx).cloned() else { continue };
         nt.id = transit_model::TrackId(s.alloc());
-        nt.name = s.unique_track_name(&format!("{}.dup", nt.name));
+        nt.name = s.unique_track_name(&format!("{}.dup", nt.name), nt.kind);
         if !pl {
             for p in &mut nt.playlists {
                 p.clips.clear();

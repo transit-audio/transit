@@ -551,3 +551,37 @@ fn a_duplicate_of_a_track_with_a_256_character_name_stays_distinct_through_a_sav
     assert_eq!(after, before, "a reopen changes no name");
     assert_ne!(after[0], after[1], "the duplicate is a different name");
 }
+
+/// #771: a name of 256 spaces and one character is trimmed before the name limit cuts it, so neither
+/// a new track nor the tracks, clips and sources of a split get a name of spaces only; a name that
+/// is all spaces falls back to the default track name.
+#[test]
+fn a_name_of_spaces_and_one_character_is_trimmed_before_the_limit() {
+    let d = transit_test_support::TestDir::new("split-to-mono-spaces");
+    std::fs::create_dir_all(&*d).unwrap();
+    let wav = d.join("Mics.wav");
+    std::fs::write(&wav, stereo_wav(480, 16_384, -8_192)).unwrap();
+    let mut e = Engine::default();
+    let max = transit_model::MAX_NAME_CHARS;
+    let padded = format!("{}x", " ".repeat(max));
+    let t = e.execute("track.new", &json!({"kind": "audio", "format": "stereo", "name": padded})).unwrap()["tracks"][0].as_u64().unwrap();
+    assert_eq!(e.session().track(TrackId(t)).unwrap().name, "x", "a new track's name");
+    e.execute("file.import_audio", &json!({"path": wav.to_string_lossy(), "track": t})).unwrap();
+    let s = e.session_mut();
+    s.track_mut(TrackId(t)).unwrap().name.clone_from(&padded);
+    s.sources.last_mut().unwrap().name.clone_from(&padded);
+    s.track_mut(TrackId(t)).unwrap().playlist_mut().unwrap().clips[0].name.clone_from(&padded);
+    let cid = e.session().track(TrackId(t)).unwrap().clips()[0].id.0;
+    let r = e.execute("clip.split_to_mono", &json!({"clips": [cid]})).unwrap();
+    for (i, side) in ["L", "R"].into_iter().enumerate() {
+        let s = e.session();
+        let tr = s.track(TrackId(r["tracks"][i].as_u64().unwrap())).unwrap();
+        assert_eq!(tr.name, format!("x {side}"), "track");
+        let c = &tr.clips()[0];
+        assert_eq!(c.name, format!("x.{side}"), "clip");
+        let transit_engine::model::ClipContent::Audio { source, .. } = c.content else { panic!("an audio clip") };
+        assert_eq!(s.source(source).unwrap().name, format!("x.{side}"), "source");
+    }
+    let blank = e.execute("track.new", &json!({"kind": "audio", "name": " ".repeat(max + 1)})).unwrap()["tracks"][0].as_u64().unwrap();
+    assert_eq!(e.session().track(TrackId(blank)).unwrap().name, "Audio 1", "an all-spaces name");
+}

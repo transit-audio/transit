@@ -106,7 +106,7 @@ pub(crate) fn import_session_data(e: &mut Engine, path: &str, names: Option<Vec<
         let donor_id = tr.id;
         tr.id = TrackId(s.alloc());
         renamed.push((donor_id, tr.id));
-        tr.name = s.unique_track_name(&tr.name);
+        tr.name = s.unique_track_name(&tr.name, tr.kind);
         tr.folder = None;
         tr.mixer.vca = None;
         for pl in &mut tr.playlists {

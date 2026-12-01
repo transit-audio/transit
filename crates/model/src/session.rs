@@ -669,18 +669,19 @@ impl Session {
     /// A unique track name: `base`, or `base 1`, `base 2` … like the incumbent ("Audio 1"). The name
     /// is never longer than [`MAX_NAME_CHARS`]: a longer `base` is cut first, and a name that needs a
     /// number loses the end of its stem to make room. A longer name is cut on a save, and two names
-    /// that differed only at the end would meet there.
-    pub fn unique_track_name(&self, base: &str) -> String {
-        let base: String = base.chars().take(MAX_NAME_CHARS).collect();
+    /// that differed only at the end would meet there. `base` is trimmed before it is cut (see
+    /// [`limit_name`]); one with nothing left is the default name of a `kind` track.
+    pub fn unique_track_name(&self, base: &str, kind: TrackKind) -> String {
+        let base = limit_name(base, MAX_NAME_CHARS).unwrap_or_else(|| kind.default_name().to_string());
         let taken = |n: &str| self.tracks.iter().any(|t| t.name == n);
-        if !base.is_empty() && !taken(&base) && !matches!(base.as_str(), "Audio" | "Aux" | "MIDI" | "Inst" | "VCA" | "Folder" | "Master") {
+        if !taken(&base) && !matches!(base.as_str(), "Audio" | "Aux" | "MIDI" | "Inst" | "VCA" | "Folder" | "Master") {
             return base;
         }
         (1..)
             .map(|i: u64| {
                 let number = format!(" {i}");
                 let keep = MAX_NAME_CHARS.saturating_sub(number.chars().count());
-                format!("{}{number}", base.chars().take(keep).collect::<String>())
+                format!("{}{number}", base.chars().take(keep).collect::<String>().trim_end())
             })
             .find(|n| !taken(n))
             .unwrap_or(base)
@@ -689,7 +690,7 @@ impl Session {
     /// Add a track with defaults; returns its id.
     pub fn add_track(&mut self, kind: TrackKind, format: ChannelFormat, name: Option<&str>) -> TrackId {
         let id = TrackId(self.alloc());
-        let name = self.unique_track_name(name.unwrap_or(kind.default_name()));
+        let name = self.unique_track_name(name.unwrap_or(kind.default_name()), kind);
         let color = if kind == TrackKind::Master { [140, 140, 140] } else { self.next_track_color() };
         let mut t = Track::new(id, name, kind, format, color);
         if kind == TrackKind::Master {
@@ -964,6 +965,15 @@ pub fn truncate_chars(s: &mut String, max: usize) {
     }
 }
 
+/// `name` trimmed of surrounding whitespace and then cut to at most `max` characters (and trimmed
+/// at the end again, so a cut never leaves trailing spaces); `None` when nothing is left. The trim
+/// comes first: 256 spaces and a character are that character, never 256 spaces (#771).
+pub fn limit_name(name: &str, max: usize) -> Option<String> {
+    let cut: String = name.trim().chars().take(max).collect();
+    let cut = cut.trim_end();
+    (!cut.is_empty()).then(|| cut.to_string())
+}
+
 /// The entries of a saved session's `needs` that a reader knowing `known` does not know (at most
 /// eight, each cut to 40 characters). [`Session::from_json`] reads with [`Session::KNOWN_NEEDS`];
 /// a test reads with an older build's list to show what that build says.
@@ -1159,9 +1169,9 @@ mod tests {
         for name in ["Piano", "Piano 1", "Piano 3", "Piano 02", "Pianos 2"] {
             s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
         }
-        assert_eq!(s.unique_track_name("Piano"), "Piano 2");
-        assert_eq!(s.unique_track_name("Organ"), "Organ");
-        assert_eq!(s.unique_track_name("Audio"), "Audio 1");
+        assert_eq!(s.unique_track_name("Piano", TrackKind::Audio), "Piano 2");
+        assert_eq!(s.unique_track_name("Organ", TrackKind::Audio), "Organ");
+        assert_eq!(s.unique_track_name("Audio", TrackKind::Audio), "Audio 1");
     }
 
     /// #771: a numbered name stays within the limit by shortening its stem, so two long names that
@@ -1179,6 +1189,18 @@ mod tests {
         let reopened: Vec<String> = back.tracks.iter().map(|t| t.name.clone()).collect();
         assert_eq!(reopened, names, "a save cuts nothing");
         assert_eq!(reopened.iter().collect::<std::collections::HashSet<_>>().len(), 3, "{reopened:?}");
+    }
+
+    /// #771: a name is trimmed before the limit cuts it, so 256 spaces and a character give that
+    /// character, not 256 spaces; a name of spaces only falls back to the kind's default name.
+    #[test]
+    fn a_track_name_is_trimmed_before_the_name_limit() {
+        let mut s = Session::default();
+        let a = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(&format!("{}x", " ".repeat(MAX_NAME_CHARS))));
+        let b = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(&" ".repeat(MAX_NAME_CHARS + 1)));
+        let c = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(" Kick "));
+        let names: Vec<String> = [a, b, c].iter().map(|t| s.track(*t).unwrap().name.clone()).collect();
+        assert_eq!(names, ["x", "MIDI 1", "Kick"]);
     }
 
     #[test]
