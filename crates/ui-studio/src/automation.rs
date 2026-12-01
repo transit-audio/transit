@@ -291,6 +291,8 @@ pub struct LaneRow {
     pub height: f32,
     /// The value at the playhead (or cursor) in the parameter's unit, and as a number.
     pub readout: String,
+    /// Where the readout was painted (zero: hidden, too narrow beside the mode control).
+    pub readout_rect: R4,
     pub value: f32,
     /// The marker on the curve at the playhead (or cursor).
     pub marker: [f32; 2],
@@ -1066,7 +1068,15 @@ fn lane_header(
             let _ = app.set_automation_mode(t.id, m);
         }
     }
-    p.text(line2.right_center(), Align2::RIGHT_CENTER, &row.readout, crate::theme::mono(ui.ctx(), 10.5), TOKENS.text);
+    // The readout sits right-aligned after the mode control and never over it: where the room left
+    // is narrower than the readout (a narrow header, a deeply indented lane), it is not drawn.
+    let left = if first { line2.min.x + 66.0 + 4.0 } else { line2.min.x };
+    let galley = p.layout_no_wrap(row.readout.clone(), crate::theme::mono(ui.ctx(), 10.5), TOKENS.text);
+    let at = Rect::from_min_size(pos2(line2.max.x - galley.size().x, line2.center().y - galley.size().y / 2.0), galley.size());
+    if at.min.x >= left {
+        p.with_clip_rect(Rect::from_min_max(pos2(left, line2.min.y), line2.max).intersect(list)).galley(at.min, galley, TOKENS.text);
+        row.readout_rect = r4(at);
+    }
     lane_height::handle(app, ui, t, lane, list, r, row);
 }
 

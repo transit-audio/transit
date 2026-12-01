@@ -199,7 +199,8 @@ fn top_fill(shapes: &[(Rect, Shape)], x: i32, y: i32, ppp: f32) -> Option<Color3
 /// lanes included). Every physical pixel of its column, from the top of its header (or of the
 /// list, when the header is scrolled above it) to the bottom of `last`, shows exactly: the group's
 /// own stripe at full strength in the group's own row (header, handle strip, lanes), and beside
-/// every member row the dimmed bar over that row's header fill. The pixel just below shows neither.
+/// every member row the dimmed bar over that row's header fill. The pixel just below is fully known
+/// to the model and shows neither.
 fn assert_bracket(r: &Rig, g: TrackId, level: usize, last: TrackId, what: &str) {
     let ppp = r.ctx.pixels_per_point();
     let shapes = flat(&r.shapes);
@@ -233,9 +234,12 @@ fn assert_bracket(r: &Rig, g: TrackId, level: usize, last: TrackId, what: &str) 
     let shown = shown_at(&shapes, x, bottom, ppp);
     let tip = top_fill(&shapes, x, bottom, ppp);
     let bar = [full, dim, over(TOKENS.header, dim), over(TOKENS.header_selected, dim)];
+    // The pixel below must be fully known, as every pixel inside: a shape the model cannot
+    // evaluate there (a rounded or stroked extension, say) fails rather than passes.
+    let known = shown.unwrap_or_else(|| panic!("{what} at {ppp}x: row {bottom} below the bracket depends on a shape the model cannot evaluate"));
     assert!(
-        !bar.iter().any(|b| shown == Some(*b) || tip == Some(*b)),
-        "{what} at {ppp}x: the bar ends at the last member's bottom edge, but row {bottom} shows {shown:?} (top fill {tip:?})"
+        !bar.iter().any(|b| known == *b || tip == Some(*b)),
+        "{what} at {ppp}x: the bar ends at the last member's bottom edge, but row {bottom} shows {known:?} (top fill {tip:?})"
     );
 }
 
@@ -327,6 +331,20 @@ fn nested(zoom: f32) -> (Rig, TrackId, TrackId, TrackId) {
     r.frames(3);
     assert_eq!((r.row(d).depth, r.row(inner).depth), (2, 1));
     (r, outer, inner, d)
+}
+
+/// Three levels: `nested`, with D a group too, holding audio track E.
+fn nested3(zoom: f32) -> (Rig, TrackId, TrackId, TrackId, TrackId) {
+    let (mut r, outer, inner, d) = nested(zoom);
+    let e = r.track("audio", "E", [0x8e, 0x74, 0xd6]);
+    let mut s = r.app.engine.session().clone();
+    s.track_mut(d).unwrap().kind = TrackKind::Folder;
+    s.track_mut(e).unwrap().folder = Some(d);
+    let at = s.track_index(d).unwrap() + 1;
+    let moved = s.tracks.remove(s.track_index(e).unwrap());
+    s.tracks.insert(at, moved);
+    r.app.engine.replace_session(s);
+    (r, outer, inner, d, e)
 }
 
 fn wav() -> Vec<u8> {
@@ -479,16 +497,7 @@ fn each_level_of_nested_groups_has_an_unbroken_bar() {
 #[test]
 fn nested_bars_run_beside_open_lanes_and_never_cover_a_lane_header() {
     for zoom in crate::layout_gate::SCALES {
-        // Three levels: D becomes a group too, holding audio track E.
-        let (mut r, outer, inner, d) = nested(zoom);
-        let e = r.track("audio", "E", [0x8e, 0x74, 0xd6]);
-        let mut s = r.app.engine.session().clone();
-        s.track_mut(d).unwrap().kind = TrackKind::Folder;
-        s.track_mut(e).unwrap().folder = Some(d);
-        let at = s.track_index(d).unwrap() + 1;
-        let moved = s.tracks.remove(s.track_index(e).unwrap());
-        s.tracks.insert(at, moved);
-        r.app.engine.replace_session(s);
+        let (mut r, outer, inner, d, e) = nested3(zoom);
         take_lanes(&mut r, e);
         for t in [e, d, inner] {
             r.app.toggle_automation(t);
@@ -536,5 +545,41 @@ fn the_drop_feedback_of_a_header_drag_is_whole_over_group_bars() {
         let (from, to) = (r.name_at(r.id("A")), pos2(z[0] + 60.0, z[1] + 3.0));
         r.hold_drag(from, to);
         assert_drop_feedback_whole(&r, "the gap after the nested group");
+    }
+}
+
+#[test]
+fn the_automation_readout_never_overlaps_the_mode_control_at_the_narrowest_header() {
+    let rect = |r: [f32; 4]| Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]));
+    for zoom in crate::layout_gate::SCALES {
+        let (mut r, outer, inner, d, e) = nested3(zoom);
+        r.app.ui.header_width = 160.0;
+        for t in [outer, inner, d, e] {
+            r.app.toggle_automation(t);
+        }
+        r.frames(3);
+        assert_eq!(r.app.arrange.layout.track_list[2] - r.app.arrange.layout.track_list[0], 160.0, "the narrowest header");
+        let shapes = flat(&r.shapes);
+        let mut shown = Vec::new();
+        for (depth, t) in [outer, inner, d, e].into_iter().enumerate() {
+            let lane = r.app.auto.layout.lanes.iter().find(|l| l.track == t.0 && l.mode != [0.0; 4]).expect("the track's first lane");
+            let (mode, readout) = (rect(lane.mode), rect(lane.readout_rect));
+            assert!(!lane.readout.is_empty(), "depth {depth}: a readout to place");
+            if readout.is_positive() {
+                assert!(!readout.intersects(mode), "{zoom}x depth {depth}: readout {readout:?} over the mode control {mode:?}");
+                shown.push(depth);
+            }
+            // No text but the mode's own label is painted on the mode control (its click target).
+            for (clip, s) in &shapes {
+                if let Shape::Text(text) = s {
+                    let painted = s.visual_bounding_rect().intersect(*clip);
+                    if painted.is_positive() && painted.intersects(mode) {
+                        assert_eq!(text.galley.text(), lane.mode_text, "{zoom}x depth {depth}: text painted on the mode control {mode:?}");
+                    }
+                }
+            }
+        }
+        // Depths 0 and 1 have room for the volume readout at 160 points; deeper lanes hide it.
+        assert_eq!(shown, [0, 1], "{zoom}x: the depths that show their readout at the narrowest header");
     }
 }
