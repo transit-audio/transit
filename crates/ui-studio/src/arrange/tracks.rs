@@ -16,7 +16,7 @@ pub(super) fn track_header(
         super::compact_header::show(app, ui, t, r, list, selected, row);
         return;
     }
-    let list = list.intersect(Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - 4.0)));
+    let list = list.intersect(Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - super::track_height::HANDLE_H)));
     let p = ui.painter().with_clip_rect(list);
     let bg = if selected { TOKENS.header_selected } else { TOKENS.header };
     p.rect_filled(r.shrink2(vec2(0.0, 0.5)), 0.0, bg);
@@ -33,17 +33,7 @@ pub(super) fn track_header(
     row.color_bar = if t.inactive { TOKENS.ink_ghost } else { theme::rgb(t.color) };
     p.rect_filled(Rect::from_min_size(pos2(r.min.x + indent, r.min.y), vec2(5.0, r.height())), 0.0, row.color_bar);
     p.line_segment([pos2(r.min.x, r.max.y), pos2(r.max.x, r.max.y)], Stroke::new(1.0, TOKENS.line));
-    // Each ancestor group's bar runs down the left edge, from the group's own header through its
-    // last visible member: full row height, no gap, drawn over the row separator. Dimmed so the
-    // member's own stripe stays primary.
-    {
-        let s = app.engine.session();
-        let bars = crate::groups::group_bars(r, &crate::groups::ancestors(s, t));
-        for (bar, color) in &bars {
-            p.rect_filled(*bar, 0.0, theme::rgb(*color).gamma_multiply(crate::groups::BAR_DIM));
-            row.group_bars.push(r4(*bar));
-        }
-    }
+    // The ancestor groups' bars are painted once every row is down (`group_brackets`).
     let name_rect = Rect::from_min_max(pos2(tx + 12.0, r.min.y + 4.0), pos2(r.max.x - 114.0, r.min.y + 20.0));
     row.name_rect = r4(Rect::from_min_max(pos2(name_rect.min.x - 4.0, name_rect.min.y - 2.0), pos2(name_rect.max.x, name_rect.max.y + 2.0)));
     p.with_clip_rect(name_rect.intersect(list)).text(
@@ -344,6 +334,46 @@ fn midi_output_chip(
     Some(resp)
 }
 
+/// Each group's bracket down the left edge of the track list (#60): from the group's own header
+/// through its last visible member, one unbroken bar per nesting level. A header paints its
+/// content clear of its height handle (the bottom `HANDLE_H`), and a member's automation and take
+/// lanes have headers of their own, so the bars are painted here, after every row and lane header,
+/// over each row's whole stack: a member's bar (dimmed, so its own stripe stays primary) runs its
+/// full stack height, and a group's own stripe runs on through its handle strip and its lanes when
+/// a member of it is the next row. Where the header's fill does not reach (its handle strip, its
+/// lanes, the half point at its top), the row's fill goes under the bar first, so a dimmed bar
+/// keeps one shade down the whole bracket.
+pub(super) fn group_brackets(ui: &Ui, s: &Session, list: Rect, rows: &mut [TrackRow], selected: impl Fn(TrackId) -> bool) {
+    use crate::groups::{BAR_DIM, BAR_W, INDENT};
+    let p = ui.painter().with_clip_rect(list);
+    for i in 0..rows.len() {
+        let row = &rows[i];
+        let Some(t) = s.track(TrackId(row.id)) else { continue };
+        let top = row.header[1];
+        let bottom = top + row.stack_height.max(row.height);
+        if bottom < list.min.y || top > list.max.y {
+            continue;
+        }
+        let content = row.header[3] - super::track_height::HANDLE_H;
+        let fill = if selected(t.id) { TOKENS.header_selected } else { TOKENS.header };
+        let below = |x: f32| Rect::from_min_max(pos2(x, content), pos2(x + BAR_W, bottom));
+        let opens = rows.get(i + 1).is_some_and(|n| n.id != row.id && crate::groups::within(s, TrackId(n.id), t.id));
+        if t.is_folder() && opens {
+            let x = row.header[0] + row.depth as f32 * INDENT;
+            p.rect_filled(below(x), 0.0, fill);
+            p.rect_filled(below(x), 0.0, row.color_bar);
+        }
+        let stack = Rect::from_min_max(pos2(row.header[0], top), pos2(row.header[2], bottom));
+        let bars = crate::groups::group_bars(stack, &crate::groups::ancestors(s, t));
+        for (bar, color) in &bars {
+            p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.max.x, top + 0.5)), 0.0, fill);
+            p.rect_filled(below(bar.min.x), 0.0, fill);
+            p.rect_filled(*bar, 0.0, theme::rgb(*color).gamma_multiply(BAR_DIM));
+        }
+        rows[i].group_bars.extend(bars.iter().map(|(bar, _)| r4(*bar)));
+    }
+}
+
 /// A group's disclosure chevron: collapses or expands its members (view state only).
 pub(super) fn disclosure(app: &mut StudioApp, ui: &mut Ui, t: &Track, b: Rect, list: Rect, row: &mut TrackRow) {
     row.disclosure = r4(b);
@@ -551,3 +581,7 @@ fn meter_pos(lin: f32) -> f32 {
     let db = 20.0 * lin.log10();
     ((db + 60.0) / 60.0).clamp(0.0, 1.0)
 }
+
+#[cfg(test)]
+#[path = "group_bar_tests.rs"]
+mod group_bar_tests;

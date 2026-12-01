@@ -510,6 +510,7 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     takes(app, ui, &s, map, tl, list, &rows, &geo, &layout);
     let vscroll = app.arrange.vscroll;
     crate::automation::lanes(app, ui, &s, map, tl, list, &rows, &geo, vscroll);
+    tracks::group_brackets(ui, &s, list, &mut layout.tracks, |t| selected_tracks.contains(&t) || focus == Some(t));
     let strip = Rect::from_min_max(ruler.min, pos2(ruler.max.x, ruler.min.y + crate::loopbar::STRIP_H));
     crate::loopbar::strip(app, ui, &s, map, strip);
     layout.loop_strip = r4(strip);

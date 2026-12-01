@@ -244,8 +244,11 @@ pub(super) fn anchor(app: &mut StudioApp, rows: &[&Track], geo: &RowGeo, tl: Rec
     }
 }
 
+/// The height handle along a header's bottom edge (points); the header's content stays clear of it.
+pub(super) const HANDLE_H: f32 = 4.0;
+
 pub(super) fn handle(app: &StudioApp, ui: &mut Ui, r: Rect, list: Rect, row: &mut TrackRow) {
-    let h = Rect::from_min_max(pos2(r.min.x, r.max.y - 4.0), r.max).intersect(list);
+    let h = Rect::from_min_max(pos2(r.min.x, r.max.y - HANDLE_H), r.max).intersect(list);
     if !h.is_positive() {
         return;
     }

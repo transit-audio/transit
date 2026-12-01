@@ -4,7 +4,7 @@ use super::*;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: Rect, selected: bool, row: &mut TrackRow) {
-    let content = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - 4.0));
+    let content = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - super::track_height::HANDLE_H));
     let clip = content.intersect(list);
     let p = ui.painter().with_clip_rect(clip);
     p.rect_filled(r, 0.0, if selected { TOKENS.header_selected } else { TOKENS.header });
