@@ -1,0 +1,6 @@
+<!-- transit-index
+status: Open, stated limit (#730)
+follow-up: Accepted: the playback-start rule of the monitoring gate (`crates/mix/src/monitor_gate.rs`) sends a track that rested on its input straight to its clips, so they sound at full level from their first sample, and it cannot see what changed the target within one block. Toggle monitoring a moment before or after starting the transport to hear the ramp.
+-->
+
+Monitoring switch ramp (#730): turning Audio > Monitor Armed Tracks or a track's Input Monitoring on or off, or arming or disarming a track while Monitor Armed Tracks is on, crossfades the track between its live input and its clips (or silence while stopped) over 5 ms. When Play, or the start of a recording from a stop, falls in the same audio block (one device buffer) as a switch that leaves a track no longer hearing its input, that track switches from its input to its clips in one sample instead of ramping: the gate cannot tell whether the switch or the transport start caused the change, and a transport start on a track that was fully on its input goes to its clips at once by design. A switch that turns monitoring on in that block still ramps, and so does any switch in a block without a transport start.
