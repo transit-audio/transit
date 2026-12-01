@@ -30,7 +30,7 @@ pub(super) fn track_header(
     let tri = if t.is_folder() { 14.0 } else { 0.0 };
     let tx = r.min.x + indent + tri;
     // The color bar goes to `ink.ghost` while the track is inactive (#326).
-    row.color_bar = if t.inactive { TOKENS.ink_ghost } else { theme::rgb(t.color) };
+    row.color_bar = stripe_color(t);
     p.rect_filled(Rect::from_min_size(pos2(r.min.x + indent, r.min.y), vec2(5.0, r.height())), 0.0, row.color_bar);
     p.line_segment([pos2(r.min.x, r.max.y), pos2(r.max.x, r.max.y)], Stroke::new(1.0, TOKENS.line));
     // The ancestor groups' bars are painted once every row is down (`group_brackets`).
@@ -334,40 +334,55 @@ fn midi_output_chip(
     Some(resp)
 }
 
+/// A track's own color stripe: its color, or `ink.ghost` while it is inactive (#326).
+pub(super) fn stripe_color(t: &Track) -> Color32 {
+    if t.inactive { TOKENS.ink_ghost } else { theme::rgb(t.color) }
+}
+
 /// Each group's bracket down the left edge of the track list (#60): from the group's own header
 /// through its last visible member, one unbroken bar per nesting level. A header paints its
 /// content clear of its height handle (the bottom `HANDLE_H`), and a member's automation and take
 /// lanes have headers of their own, so the bars are painted here, after every row and lane header,
 /// over each row's whole stack: a member's bar (dimmed, so its own stripe stays primary) runs its
 /// full stack height, and a group's own stripe runs on through its handle strip and its lanes when
-/// a member of it is the next row. Where the header's fill does not reach (its handle strip, its
-/// lanes, the half point at its top), the row's fill goes under the bar first, so a dimmed bar
-/// keeps one shade down the whole bracket.
-pub(super) fn group_brackets(ui: &Ui, s: &Session, list: Rect, rows: &mut [TrackRow], selected: impl Fn(TrackId) -> bool) {
+/// a member of it is the next row. The row's header fill goes under each dimmed bar first, so the
+/// bar keeps one shade down the whole bracket whatever lies beneath it (the handle strip, a lane,
+/// an inactive member's hatch). Lane headers are indented by their track's depth, so no bar
+/// reaches their content. `tracks` are the rows' tracks, in the same order as `rows`.
+pub(super) fn group_brackets(ui: &Ui, s: &Session, list: Rect, tracks: &[&Track], rows: &mut [TrackRow], selected: impl Fn(TrackId) -> bool) {
     use crate::groups::{BAR_DIM, BAR_W, INDENT};
     let p = ui.painter().with_clip_rect(list);
-    for i in 0..rows.len() {
+    let mut by_id: Option<std::collections::HashMap<TrackId, &Track>> = None;
+    for i in 0..rows.len().min(tracks.len()) {
         let row = &rows[i];
-        let Some(t) = s.track(TrackId(row.id)) else { continue };
         let top = row.header[1];
         let bottom = top + row.stack_height.max(row.height);
         if bottom < list.min.y || top > list.max.y {
             continue;
         }
-        let content = row.header[3] - super::track_height::HANDLE_H;
+        let t = tracks[i];
         let fill = if selected(t.id) { TOKENS.header_selected } else { TOKENS.header };
-        let below = |x: f32| Rect::from_min_max(pos2(x, content), pos2(x + BAR_W, bottom));
-        let opens = rows.get(i + 1).is_some_and(|n| n.id != row.id && crate::groups::within(s, TrackId(n.id), t.id));
-        if t.is_folder() && opens {
+        if t.is_folder() && rows.get(i + 1).is_some_and(|n| n.folder == Some(row.id)) {
             let x = row.header[0] + row.depth as f32 * INDENT;
-            p.rect_filled(below(x), 0.0, fill);
-            p.rect_filled(below(x), 0.0, row.color_bar);
+            let ext = Rect::from_min_max(pos2(x, row.header[3] - super::track_height::HANDLE_H), pos2(x + BAR_W, bottom));
+            p.rect_filled(ext, 0.0, fill);
+            p.rect_filled(ext, 0.0, stripe_color(t));
         }
+        if row.folder.is_none() {
+            continue;
+        }
+        let by_id = by_id.get_or_insert_with(|| s.tracks.iter().map(|x| (x.id, x)).collect());
+        let mut groups = Vec::new();
+        let mut cur = row.folder.map(TrackId);
+        while let Some(g) = cur.and_then(|g| by_id.get(&g)).filter(|_| groups.len() < 16) {
+            groups.push(*g);
+            cur = g.folder.filter(|f| *f != g.id);
+        }
+        groups.reverse();
         let stack = Rect::from_min_max(pos2(row.header[0], top), pos2(row.header[2], bottom));
-        let bars = crate::groups::group_bars(stack, &crate::groups::ancestors(s, t));
+        let bars = crate::groups::group_bars(stack, &groups);
         for (bar, color) in &bars {
-            p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.max.x, top + 0.5)), 0.0, fill);
-            p.rect_filled(below(bar.min.x), 0.0, fill);
+            p.rect_filled(*bar, 0.0, fill);
             p.rect_filled(*bar, 0.0, theme::rgb(*color).gamma_multiply(BAR_DIM));
         }
         rows[i].group_bars.extend(bars.iter().map(|(bar, _)| r4(*bar)));

@@ -682,11 +682,14 @@ pub(crate) fn lanes(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl:
             continue;
         }
         let mut y = tl.min.y + geo.tops[i] - vscroll + geo.main[i] + geo.take_count[i] as f32 * geo.take[i];
+        // Indented by the track's group depth, as its header is, so the group bars beside the lane
+        // (`arrange::tracks::group_brackets`) never cover it.
+        let indent = crate::groups::depth(s, t) as f32 * crate::groups::INDENT;
         for (k, v) in views.iter().enumerate() {
             let h = geo.automation[i][k];
             let Some(lane) = Lane::parse(&v.lane) else { continue };
             let area = Rect::from_min_max(pos2(tl.min.x, y), pos2(tl.max.x, y + h));
-            let header = Rect::from_min_max(pos2(list.min.x + 12.0, y), pos2(list.max.x - 4.0, y + h));
+            let header = Rect::from_min_max(pos2(list.min.x + 12.0 + indent, y), pos2(list.max.x - 4.0, y + h));
             let mut row = LaneRow {
                 track: t.id.0,
                 lane: v.lane.clone(),

@@ -13,7 +13,7 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         row.hatch_header = crate::widgets::hatch::paint(&p, r);
     }
     let x = r.min.x + row.depth as f32 * crate::groups::INDENT;
-    row.color_bar = if t.inactive { TOKENS.ink_ghost } else { theme::rgb(t.color) };
+    row.color_bar = super::tracks::stripe_color(t);
     p.rect_filled(Rect::from_min_max(pos2(x, r.min.y), pos2(x + 5.0, r.max.y)), 0.0, row.color_bar);
     let mut right = r.max.x - 8.0;
     if r.height() >= 24.0 {

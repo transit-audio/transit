@@ -504,13 +504,14 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
         grid_overlay::paint(ui.painter(), tl, &grid, Some(&bodies));
     }
     group_summaries(app, ui, &s, map, tl, &mut layout);
-    header_drag(app, ui, &s, &mut layout);
     crate::keys::lane_hints(app, ui, tl, &layout.tracks);
     timeline_input(app, ui, &s, map, tl, &rows, &geo, &layout);
     takes(app, ui, &s, map, tl, list, &rows, &geo, &layout);
     let vscroll = app.arrange.vscroll;
     crate::automation::lanes(app, ui, &s, map, tl, list, &rows, &geo, vscroll);
-    tracks::group_brackets(ui, &s, list, &mut layout.tracks, |t| selected_tracks.contains(&t) || focus == Some(t));
+    tracks::group_brackets(ui, &s, list, &rows, &mut layout.tracks, |t| selected_tracks.contains(&t) || focus == Some(t));
+    // The drop feedback of a header drag goes over the group bars, so neither part of it is lost.
+    header_drag(app, ui, &s, &mut layout);
     let strip = Rect::from_min_max(ruler.min, pos2(ruler.max.x, ruler.min.y + crate::loopbar::STRIP_H));
     crate::loopbar::strip(app, ui, &s, map, strip);
     layout.loop_strip = r4(strip);

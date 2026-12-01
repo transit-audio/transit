@@ -132,7 +132,9 @@ fn lane(
     }
     // In the track list: the label (click: this take plays everywhere) and the lane menu.
     let lp = ui.painter().with_clip_rect(list);
-    let hl = Rect::from_min_max(pos2(list.min.x + 20.0, ly + 1.0), pos2(list.max.x - 6.0, ly + height - 1.0));
+    // Indented by the track's group depth, as its header is, so the group bars beside the lane never cover it.
+    let indent = crate::groups::depth(&s, t) as f32 * crate::groups::INDENT;
+    let hl = Rect::from_min_max(pos2(list.min.x + 20.0 + indent, ly + 1.0), pos2(list.max.x - 6.0, ly + height - 1.0));
     let menu = Rect::from_min_size(pos2(hl.max.x - 22.0, hl.min.y + 1.0), vec2(22.0, hl.height() - 2.0));
     let label = Rect::from_min_max(hl.min, pos2(menu.min.x - 4.0, hl.max.y));
     let hresp = ui.interact(label.intersect(list), ui.id().with(("take_label", t.id.0, number)), Sense::click());
