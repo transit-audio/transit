@@ -114,8 +114,30 @@ fn features_session() -> Session {
     add_rack(&mut s);
     add_v070_features(&mut s, audio[1]);
     add_v073_features(&mut s);
+    add_v076_features(&mut s, src, inst);
     add_v074_features(&mut s);
     s
+}
+
+/// What v0.7.6 serializes that v0.7.5 did not: an audio clip played at half speed whose start was
+/// trimmed, so it keeps a nonzero anchor (ADR 0056 decision 5, #554, the `clip_anchor` need); and an
+/// instrument track that takes MIDI from the Synth track with Listen off (ADR 0065, the `midi_routes`
+/// need). It holds no hosted MIDI effect (the `hosted_midi_effects` need): no menu makes one in this
+/// release, and `crates/model/tests/hosted_midi_effects.rs` pins that no corpus session holds one.
+fn add_v076_features(s: &mut Session, src: transit_engine::model::SourceId, synth: transit_engine::model::TrackId) {
+    let beat = s.sample_rate.samples(0.5);
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Stretched"));
+    let cid = s.new_clip_id();
+    let mut clip = Clip::audio(cid, "Stretched", src, 0, beat * 8, 4800);
+    clip.stretch = 2.0;
+    clip.trim_start_to(beat * 8 + 1200);
+    assert_ne!(clip.anchor(), 0, "a start trim at half speed keeps an anchor");
+    transit_engine::edit::place_clip(s, track, clip);
+    let routed = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Routed"));
+    if let Some(t) = s.track_mut(routed) {
+        t.instrument = Some(Insert::new(transit_model::DEFAULT_INSTRUMENT));
+        t.midi_from = Some(transit_engine::model::MidiFrom { track: synth, listen: false });
+    }
 }
 
 /// What v0.7.4 serializes that v0.7.3 did not (#753): a built-in instrument stores its whole parameter
