@@ -23,6 +23,7 @@ mod delivery_tests;
 #[cfg(test)]
 mod error_status_tests;
 pub mod lifecycle;
+pub mod player_port;
 mod plugin_state;
 pub(crate) mod reconnect;
 mod recording;
