@@ -17,14 +17,16 @@ mod observe;
 mod phase;
 mod reducer;
 mod requests;
+mod types;
 
 pub use matrix::{Col, Op, Refusal, Row, header, row};
 pub use phase::{AfterStop, CancelReason, Observation, ParkEnd, PassObservation, RenderJob, RenderOutcome, StopReason, TransportPhase, state_text};
-pub use reducer::{
-    DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Speed,
-    StartCommand, StartGroup, Step, Tracked, cell, next,
-};
+pub use reducer::{cell, next};
 pub(crate) use requests::{Classified, PassMeta, RequestMeta};
+pub use types::{
+    DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Speed,
+    StartCommand, StartGroup, Step, Tracked,
+};
 
 #[cfg(test)]
 mod closure_tests;
