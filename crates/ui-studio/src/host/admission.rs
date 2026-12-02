@@ -1,7 +1,7 @@
 //! The admission boundary (ADR 0062 section 7, slice S2c): every transport change reaches the
 //! host through [`StudioApp::admit`], inside the change and before its caller's next guard, in one
-//! order: supersede, drain the Player's receipts, refresh what is playing, run the effects the
-//! receipts queued, then apply the requests in order. The requests keep today's meanings. Also the
+//! order: supersede (the reset generation moves here), classify the Player's receipts, refresh
+//! playing and position, run the effects the receipts queued, then apply the requests in order. The requests keep today's meanings. Also the
 //! reset generation that the readers which looked for a queued `ResetSession` read instead.
 
 use super::transport::prime_disk;
@@ -141,10 +141,19 @@ impl StudioApp {
         }
         self.admission.active = true;
         self.supersede(&cause);
-        // 2. Drain the receipts and frontiers; their release effects run with fresh observations.
-        self.poll_player();
-        // 3 and 4. Refresh playing and position, and read the current ticket's stage.
-        self.refresh_playback();
+        // 2. Classify the receipts and frontiers; what they release is queued, not run.
+        let released = self.drain_receipts();
+        // 3. Refresh playing and position from the Player.
+        let ended = self.refresh_playback();
+        // 4. Run the queued effects with the refreshed observation: a completed Stop parks at the
+        // refreshed position, a playback that ended by itself completes as the step's readback
+        // completes it, and a record start that failed at the end of its count-in is collected
+        // (the legacy start-failure signal; the ticket's stage drives this from S2d).
+        self.run_released(released, self.engine.transport.playing);
+        if ended && !released.stopped && self.player_requests.stop.is_none() {
+            self.complete_stop();
+        }
+        self.collect_start_failure();
         // 5. Apply. What the drain released above is not the command's.
         let _ = self.admission.take_accounting();
         self.apply_cause(cause);
@@ -153,9 +162,12 @@ impl StudioApp {
     }
 
     /// Admission step 1: a Reset, Stop or Pause disables a pending Resume restart and discards
-    /// the commands it deferred before any receipt can release them.
+    /// the commands it deferred before any receipt can release them; each `ResetSession`
+    /// increments the reset generation.
     fn supersede(&mut self, cause: &Cause) {
-        let reset = self.engine.transport_requests.contains(&TransportRequest::ResetSession);
+        let resets = self.engine.transport_requests.iter().filter(|r| matches!(r, TransportRequest::ResetSession)).count();
+        self.admission.reset_generation += resets as u64;
+        let reset = resets > 0;
         let stop = matches!(cause, Cause::Stop)
             || self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
         if reset || stop {
@@ -250,11 +262,10 @@ impl StudioApp {
         self.admission.active = false;
     }
 
-    /// Admission steps 3 and 4: playing and position from the Player, a playback that ended by
-    /// itself completed as the step's readback completes it, and a record start that failed at
-    /// the end of its count-in collected.
-    fn refresh_playback(&mut self) {
-        let Some(p) = &self.player else { return };
+    /// Admission step 3: playing and position from the Player, published. True when the
+    /// playback ended by itself since the last publication.
+    fn refresh_playback(&mut self) -> bool {
+        let Some(p) = &self.player else { return false };
         let playing = p.is_playing();
         let ended = self.engine.transport.playing && !playing;
         if ended {
@@ -262,10 +273,7 @@ impl StudioApp {
         }
         self.engine.transport.playing = playing;
         self.engine.transport.position = p.position();
-        if ended && self.player_requests.stop.is_none() {
-            self.complete_stop();
-        }
-        self.collect_start_failure();
+        ended
     }
 
     /// A record start that failed at the end of its count-in: nothing is recording, so the take
@@ -285,7 +293,6 @@ impl StudioApp {
         while let Some(r) = reqs.pop_front() {
             match r {
                 TransportRequest::ResetSession => {
-                    self.admission.reset_generation += 1;
                     self.midi_transport.retained = 0;
                     self.midi_transport.take_locate = None;
                     self.midi_transport.deferred.clear();

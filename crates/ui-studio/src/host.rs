@@ -88,10 +88,24 @@ impl StudioApp {
         ShutDown { clean, autosaved }
     }
 
-    /// Drain the Player's notices (until a poll returns fewer than its buffer holds), then its
-    /// acknowledgment frontiers, then run what they release with fresh observations.
+    /// The step's receipts (H1): drain them, then run what they released with playing and
+    /// position read from the Player at that moment, as before.
     pub(crate) fn poll_player(&mut self) {
-        let Some(p) = &self.player else { return };
+        let released = self.drain_receipts();
+        if let Some(p) = &self.player {
+            let (playing, position) = (p.is_playing(), p.position());
+            if released.stopped && !playing {
+                self.engine.transport.position = position;
+            }
+            self.run_released(released, playing);
+        }
+    }
+
+    /// Classify the Player's notices (until a poll returns fewer than its buffer holds), then its
+    /// acknowledgment frontiers: each receipt retires its request and today's text rules apply;
+    /// what they release is returned, not run (ADR 0062 section 7, step 2).
+    pub(crate) fn drain_receipts(&mut self) -> Released {
+        let Some(p) = &self.player else { return Released::default() };
         let mut collect = false;
         loop {
             let polled = p.poll_notices(&mut self.player_requests.notices);
@@ -109,8 +123,15 @@ impl StudioApp {
             .player_requests
             .result(&mut self.status, p.recovery_progress())
             .is_some_and(|frontiers| self.player_requests.recovery(frontiers, &mut self.status));
-        if stopped && !p.is_playing() {
-            self.engine.transport.position = p.position();
+        Released { stopped, collect }
+    }
+
+    /// Run what the receipts released, with `playing` observed after them and the position
+    /// already published: a completed Stop parks the transport, a refused start's take is
+    /// collected, and the latched start moves the planned take.
+    pub(crate) fn run_released(&mut self, released: Released, playing: bool) {
+        let Released { stopped, collect } = released;
+        if stopped && !playing {
             self.complete_stop();
         }
         if collect && self.finalizing() {
@@ -158,6 +179,15 @@ impl StudioApp {
             }
         }
     }
+}
+
+/// What a drain of the Player's receipts released, run after the refresh (ADR 0062 section 7).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Released {
+    /// The tracked Stop retired.
+    stopped: bool,
+    /// A refused start needs its armed take collected.
+    collect: bool,
 }
 
 /// Instant attack, ~26 dB/s release for `level`. The hold line rises instantly, stays

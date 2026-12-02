@@ -447,3 +447,25 @@ fn a_replacement_that_reopens_the_player_forgets_the_old_players_requests() {
     assert!(app.player_requests.locate.is_none() && !app.player_requests.pending(), "the new Player's requests retire");
     assert!(app.take_plan.is_none() && !app.is_playing(), "{}", app.status);
 }
+
+/// Section 7's order: a Stop frontier classified in the drain (step 2) acts after the refresh
+/// (step 3): the park completion keeps the position the refresh read, not the one published
+/// before the admission.
+#[test]
+fn a_receipt_classified_before_the_refresh_acts_on_the_refreshed_position() {
+    let mut app = app();
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, 40, |a| a.is_playing() && a.player.as_ref().unwrap().position() > 4_096);
+    app.run("transport.stop", json!({})).unwrap();
+    // The audio side applies the Stop and reaches its frontier with no host step between.
+    for _ in 0..20 {
+        app.player.as_ref().unwrap().step_device_free();
+    }
+    let stopped_at = app.player.as_ref().unwrap().position();
+    assert!(!app.player.as_ref().unwrap().is_playing() && app.midi_stop_pending() && stopped_at > 0);
+    // What was published before this admission is stale.
+    app.engine.transport.position = 0;
+    app.run("event.all_notes_off", json!({})).unwrap();
+    assert!(!app.midi_stop_pending(), "the frontier was classified");
+    assert_eq!(app.midi_transport.retained, stopped_at, "the park completion read the refreshed position");
+}
