@@ -291,3 +291,123 @@ fn the_pointer_blockers_are_never_tab_stops() {
         assert!(seen > 0, "Tab moves the focus at all");
     }
 }
+
+/// Typed text no longer than `n` characters cleared, then `text` typed, in the focused field.
+fn retype(p: &mut Pane, text: &str) {
+    for _ in 0..8 {
+        key(&mut p.app, "Backspace");
+        p.frames(1);
+    }
+    typed(&mut p.app, text);
+    p.frames(3);
+}
+
+fn has_text(shapes: &[egui::epaint::ClippedShape], needle: &str) -> bool {
+    shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(x) if x.galley.job.text.contains(needle)))
+}
+
+fn external_pane(ppp: f32) -> Pane {
+    let mut app = app();
+    app.engine.set_io_map(transit_model::IoMap::for_device("test", "test", 4, 4));
+    let t = new_track(&mut app, json!({"kind": "instrument"}));
+    app.set_external_instrument(t).unwrap();
+    add_gains(&mut app, t, 10);
+    Pane::show(app, t, ppp)
+}
+
+fn manual_ms(p: &Pane) -> Option<f32> {
+    p.app.engine.session().track(p.t).unwrap().external_instrument().and_then(|e| e.manual_ms())
+}
+
+/// A draft typed into the External Instrument's Latency field, then scrolled wholly out of the
+/// lane (the card's right part still in view): Enter commits nothing, nothing has focus, and
+/// scrolled back the field shows the old value. Partly visible, the field types and commits.
+#[test]
+fn an_external_latency_draft_scrolled_out_of_the_lane_is_cancelled_not_committed() {
+    for ppp in SCALES {
+        let mut p = external_pane(ppp);
+        let field = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().external_latency;
+        let card = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().rect;
+        let f = field(&p);
+        click(&mut p.app, mid(f));
+        p.frames(3);
+        assert!(p.focused(), "the Latency field takes the focus at {ppp}");
+        retype(&mut p, "12.5");
+        // Wholly left of the lane, the card's right part still in it.
+        let x = p.scroll() + f[2] - p.lane()[0] + 10.0;
+        p.scroll_to(x);
+        let (lane, f, c) = (p.lane(), field(&p), card(&p));
+        assert!(f[2] < lane[0] && c[2] > lane[0], "the field {f:?} is out, the card {c:?} still in {lane:?}");
+        key(&mut p.app, "Enter");
+        p.frames(3);
+        assert_eq!(manual_ms(&p), None, "Enter commits nothing");
+        assert!(!p.focused(), "nothing has focus");
+        p.scroll_to(0.0);
+        let shapes = p.shapes();
+        assert!(!has_text(&shapes, "12.5"), "scrolled back, the field shows the old value");
+        // Partly visible, it types and commits.
+        p.straddle_left(field(&p));
+        let f = field(&p);
+        cut_by(p.lane(), f, p.lane()[0]);
+        click(&mut p.app, (f[2] - 6.0, (f[1] + f[3]) / 2.0));
+        p.frames(3);
+        assert!(p.focused());
+        retype(&mut p, "7");
+        key(&mut p.app, "Enter");
+        p.frames(3);
+        assert_eq!(manual_ms(&p), Some(7.0), "a partly visible field commits at {ppp}");
+    }
+}
+
+/// The same for a MIDI effect's value field (Velocity's Scale).
+#[test]
+fn a_midi_effect_value_typed_and_scrolled_out_of_the_lane_is_cancelled_not_committed() {
+    for ppp in SCALES {
+        let mut app = app();
+        let t = new_track(&mut app, json!({"kind": "instrument"}));
+        app.add_midi_effect(t, "midi_velocity").unwrap();
+        add_gains(&mut app, t, 10);
+        let mut p = Pane::show(app, t, ppp);
+        // Start with the MIDI card a little scrolled in, so the field can leave the lane while
+        // the card's right part stays.
+        let field = |p: &Pane| p.app.mixer.devices.midi_fx.as_ref().unwrap().rows[0].params.iter().find(|(id, _, _)| id == "scale").unwrap().2;
+        let scale = |p: &Pane| p.app.engine.session().track(p.t).unwrap().midi_effects[0].params.get("scale").copied().unwrap_or(100.0);
+        let f = field(&p);
+        click(&mut p.app, mid(f));
+        p.frames(3);
+        assert!(p.focused(), "the field takes the focus at {ppp}");
+        retype(&mut p, "50");
+        let x = p.scroll() + f[2] - p.lane()[0] + 4.0;
+        p.scroll_to(x);
+        let (lane, f) = (p.lane(), field(&p));
+        assert!(f[2] < lane[0], "the field {f:?} is out of {lane:?}");
+        key(&mut p.app, "Enter");
+        p.frames(3);
+        assert_eq!(scale(&p), 100.0, "Enter commits nothing");
+        assert!(!p.focused(), "nothing has focus");
+        p.scroll_to(0.0);
+        let shapes = p.shapes();
+        let f = field(&p);
+        let in_field: Vec<String> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(x)
+                    if s.shape.visual_bounding_rect().intersects(egui::Rect::from_min_max(egui::pos2(f[0], f[1]), egui::pos2(f[2], f[3]))) =>
+                {
+                    Some(x.galley.job.text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(in_field.concat(), "100 %", "scrolled back, the field shows the old value");
+        p.straddle_left(field(&p));
+        let f = field(&p);
+        click(&mut p.app, (f[2] - 6.0, (f[1] + f[3]) / 2.0));
+        p.frames(3);
+        assert!(p.focused());
+        retype(&mut p, "50");
+        key(&mut p.app, "Enter");
+        p.frames(3);
+        assert_eq!(scale(&p), 50.0, "a partly visible field commits at {ppp}");
+    }
+}

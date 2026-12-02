@@ -239,7 +239,12 @@ fn param_control(
                 Unit::Semitones => " st",
                 _ => "",
             };
-            let resp = ui.put(field, egui::DragValue::new(&mut v).range(pi.min..=pi.max).speed(0.25).max_decimals(0).suffix(suffix));
+            // Typed text is a draft until Enter or a click elsewhere (the value-field rule); Escape, or
+            // the Devices row when the field scrolls out of view, cancels it.
+            let resp = ui.put(
+                field,
+                egui::DragValue::new(&mut v).range(pi.min..=pi.max).speed(0.25).max_decimals(0).suffix(suffix).update_while_editing(false),
+            );
             if resp.changed() && v.to_bits() != stored.to_bits() {
                 app.set_midi_effect_param(t, index, pi.id, v);
             }

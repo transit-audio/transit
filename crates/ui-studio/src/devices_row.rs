@@ -255,6 +255,7 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     app.mixer.device_scroll.insert(tid, scroll);
     layout.scroll = scroll;
     layout.content_width = content_w;
+    let escaped = guard_typing(app, ui, tid, area, lane, scroll);
     let pc = p.with_clip_rect(lane);
     let mut x = lane.min.x - scroll;
     for (item, size) in items {
@@ -319,6 +320,10 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
             app.mixer.edit = None;
         }
     }
+    // The Escape handed to a hidden field reaches nothing drawn after the row.
+    if escaped {
+        ui.ctx().input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Escape, .. })));
+    }
     // The scroll bar in the pane's lower padding, while the row is wider than the lane, and the
     // wheel anywhere over the row (right of the track tab): a horizontal wheel or trackpad
     // gesture or Shift and the wheel always, over any control; a plain vertical wheel unless a
@@ -343,6 +348,40 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     }
     app.mixer.device_scroll.insert(tid, offset.clamp(0.0, max));
     app.mixer.devices = layout;
+}
+
+/// A field being typed into in the row whose rect, at this frame's scroll, lies wholly outside the
+/// lane is cancelled, not committed (ADR 0057 14.7): this frame's keys and text are taken from it
+/// and replaced by one Escape, its own cancel path (a `DragValue` drops its text on Escape, a send
+/// readout's field cancels), a draft kept in egui's temp data under the widget's id is dropped (the
+/// External Instrument's Latency field), and the focus is surrendered. A field partly in the lane
+/// keeps working. The focused widget belongs to the row when it is on the pane's layer with its
+/// center inside the pane's height; its rect is the one it was last drawn with, moved by the
+/// scroll since. Returns whether the Escape was handed out (the caller removes it after the row).
+fn guard_typing(app: &StudioApp, ui: &Ui, tid: TrackId, area: Rect, lane: Rect, scroll: f32) -> bool {
+    let Some(id) = ui.memory(|m| m.focused()) else { return false };
+    let Some(r) = ui.ctx().read_response(id) else { return false };
+    if r.layer_id != ui.layer_id() || !(area.min.y..=area.max.y).contains(&r.rect.center().y) {
+        return false;
+    }
+    let drawn_at = if app.mixer.devices.track == Some(tid.0) { app.mixer.devices.scroll } else { scroll };
+    if r.rect.translate(vec2(drawn_at - scroll, 0.0)).intersects(lane) {
+        return false;
+    }
+    ui.ctx().input_mut(|i| {
+        i.events
+            .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut));
+        i.events.push(egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    ui.ctx().data_mut(|d| d.remove::<String>(id));
+    ui.ctx().memory_mut(|m| m.surrender_focus(id));
+    true
 }
 
 /// The device drag in progress, if any: the drop indicator while the pointer moves, the row
