@@ -49,6 +49,10 @@ pub(crate) struct Admission {
     /// A reset whose Stop could not be submitted yet: the replacement session is not published
     /// until a Stop is submitted or the old Player is retired.
     pub(crate) reset_preparation_pending: bool,
+    /// The runtime number of the current Player: advanced at each actual retirement of a Player
+    /// (a replacement's old Player dropped, shutdown), so what was drained from a retired Player is
+    /// recognized as stale wherever it is delivered (ADR 0062 section 4, the ledger contract).
+    pub(crate) player_runtime: u64,
     /// An admission is running: one a transition makes (a second Stop's Return to Zero) leaves its
     /// requests to it, applied inside that transition without draining again.
     active: bool,
@@ -233,6 +237,7 @@ impl StudioApp {
                 }
             }
             Cause::OldPlayerRetired => {
+                self.admission.player_runtime = self.admission.player_runtime.wrapping_add(1);
                 self.player_requests.reset();
                 // Nothing of the old Player's reset is left to submit.
                 self.admission.reset_preparation_pending = false;
@@ -240,6 +245,7 @@ impl StudioApp {
             Cause::Shutdown => {
                 self.close_input();
                 self.player = None;
+                self.admission.player_runtime = self.admission.player_runtime.wrapping_add(1);
             }
         }
     }

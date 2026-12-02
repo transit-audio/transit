@@ -109,7 +109,9 @@ impl StudioApp {
     /// acknowledgment frontiers: each receipt retires its request and today's text rules apply;
     /// what they release is returned, not run (ADR 0062 section 7, step 2).
     pub(crate) fn drain_receipts(&mut self) -> Released {
-        let Some(p) = &self.player else { return Released::default() };
+        // What is drained carries the runtime of the Player it came from (ADR 0062 section 4).
+        let runtime = self.admission.player_runtime;
+        let Some(p) = &self.player else { return Released { runtime, ..Released::default() } };
         let mut collect = false;
         loop {
             let polled = p.poll_notices(&mut self.player_requests.notices);
@@ -127,14 +129,17 @@ impl StudioApp {
             .player_requests
             .result(&mut self.status, p.recovery_progress())
             .is_some_and(|frontiers| self.player_requests.recovery(frontiers, &mut self.status));
-        Released { stopped, collect }
+        Released { stopped, collect, runtime }
     }
 
     /// Run what the receipts released, with `playing` observed after them and the position
     /// already published: a completed Stop parks the transport, a refused start's take is
     /// collected, and the latched start moves the planned take.
     pub(crate) fn run_released(&mut self, released: Released, playing: bool) {
-        let Released { stopped, collect } = released;
+        // Checked again at delivery: what a retired Player's drain released acts on nothing.
+        let current = released.runtime == self.admission.player_runtime;
+        let Released { stopped, collect, .. } = released;
+        let (stopped, collect) = (stopped && current, collect && current);
         if stopped && !playing {
             self.complete_stop();
         }
@@ -192,6 +197,8 @@ pub(crate) struct Released {
     stopped: bool,
     /// A refused start needs its armed take collected.
     collect: bool,
+    /// The runtime of the Player it was drained from (`Admission::player_runtime`).
+    runtime: u64,
 }
 
 /// Instant attack, ~26 dB/s release for `level`. The hold line rises instantly, stays

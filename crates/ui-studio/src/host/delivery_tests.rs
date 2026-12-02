@@ -118,3 +118,34 @@ fn several_held_receipts_are_released_in_their_order() {
         .collect();
     assert_eq!(delivered, submitted, "in the order the Player produced them");
 }
+
+/// Staging (b): what the host drained from a Player carries that Player's runtime and is checked
+/// again where it is delivered. A Stop's completion drained from the old Player and delivered
+/// after the Player was replaced parks nothing; the same delivery without a replacement parks.
+#[test]
+fn an_old_players_drained_completion_delivered_after_the_replacement_is_dropped() {
+    for replaced in [false, true] {
+        let mut app = app();
+        app.run("transport.play", json!({})).unwrap();
+        until(&mut app, 40, |a| a.is_playing() && !a.play_pending());
+        // The Stop's frontier is held so the drain below is the one that sees it.
+        app.player.as_ref().unwrap().hold_frontiers(true).unwrap();
+        app.run("transport.stop", json!({})).unwrap();
+        for _ in 0..10 {
+            app.player.as_ref().unwrap().step_device_free();
+        }
+        app.player.as_ref().unwrap().hold_frontiers(false).unwrap();
+        let released = app.drain_receipts();
+        assert!(released.stopped, "the drain saw the Stop complete");
+        if replaced {
+            let new = transit_playback::Player::prepare_device_free(app.engine.session_arc()).unwrap();
+            app.player = Some(new);
+            let _ = app.admit(crate::host::Cause::OldPlayerRetired);
+        }
+        app.engine.transport.position = 1_234;
+        app.midi_transport.retained = 0;
+        app.run_released(released, false);
+        let parked = app.midi_transport.retained == 1_234;
+        assert_eq!(parked, !replaced, "replaced: {replaced}");
+    }
+}
