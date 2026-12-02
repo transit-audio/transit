@@ -424,8 +424,8 @@ pub struct MixerState {
     pub hscroll: f32,
     pub layout: MixerLayout,
     pub devices: DevicesLayout,
-    /// The device being dragged in the chain (see `devices::chain`).
-    pub(crate) device_drag: Option<crate::devices::DeviceDrag>,
+    /// The device being dragged in the chain (see `devices_row::chain`).
+    pub(crate) device_drag: Option<crate::devices_row::DeviceDrag>,
     /// Built-in plug-ins (from `engine.plugins`), read once.
     pub(crate) builtin: Option<Vec<PluginEntry>>,
     /// Display names of hosted plug-ins by id, filled from the scan caches as cards need them.

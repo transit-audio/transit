@@ -13,9 +13,9 @@ pub fn panes(app: &mut StudioApp, ui: &mut Ui) {
     app.mixer.devices.visible = app.ui.show_devices;
     if app.ui.show_devices {
         egui::Panel::bottom("devices")
-            .exact_size(crate::devices::pane_height(app).max(crate::midi_fx_panel::pane_height(app)))
+            .exact_size(crate::devices_row::pane_height(app).max(crate::midi_fx_panel::pane_height(app)))
             .frame(egui::Frame::NONE.fill(TOKENS.panel))
-            .show(ui, |ui| crate::devices::chain(app, ui));
+            .show(ui, |ui| crate::devices_row::chain(app, ui));
     }
     app.mixer.layout.visible = app.ui.show_mixer || app.ui.mixer_full;
     if app.ui.show_mixer && !app.ui.mixer_full {

@@ -316,8 +316,8 @@ fn the_devices_row_is_as_tall_as_its_tallest_card_and_shrinks_back_without_the_e
     let low = height(&t);
     // The row is its card plus the lane padding: it grows by exactly what the card asks beyond the
     // stock card, and the stock row is the old one (the panel's own line takes a point).
-    assert_eq!(high - low, CARD_H - (crate::devices::PANE_H - 16.0), "the External Instrument's card sets the row ({high} vs {low})");
-    assert!((crate::devices::PANE_H - 2.0..=crate::devices::PANE_H).contains(&low), "stock cards keep the row of old: {low}");
+    assert_eq!(high - low, CARD_H - (crate::devices_row::PANE_H - 16.0), "the External Instrument's card sets the row ({high} vs {low})");
+    assert!((crate::devices_row::PANE_H - 2.0..=crate::devices_row::PANE_H).contains(&low), "stock cards keep the row of old: {low}");
 }
 
 /// Review of 652509f3, must-fix 2: a result waiting for Keep belongs to the input, output and rate

@@ -186,8 +186,10 @@ fn a_rack_with_midi_effects_shows_both_cards_effects_first() {
         .max(crate::rack_panel::card_height(t.app.engine.session(), track))
         .max(116.0)
         + 16.0;
-    assert!((crate::devices::pane_height(&t.app) - need).abs() < 0.5, "{} covers both cards ({need})", crate::devices::pane_height(&t.app));
-    assert!(fx.rect[3] - fx.rect[1] <= crate::devices::pane_height(&t.app) && card.rect[3] - card.rect[1] <= crate::devices::pane_height(&t.app));
+    assert!((crate::devices_row::pane_height(&t.app) - need).abs() < 0.5, "{} covers both cards ({need})", crate::devices_row::pane_height(&t.app));
+    assert!(
+        fx.rect[3] - fx.rect[1] <= crate::devices_row::pane_height(&t.app) && card.rect[3] - card.rect[1] <= crate::devices_row::pane_height(&t.app)
+    );
 }
 
 /// #260: the eight macro cells are at least as big as the knob widget's own cell (dial plus label), so

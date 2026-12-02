@@ -675,7 +675,7 @@ fn both_panes_at_1000x544_keep_two_rows_when_the_floors_allow_else_the_mixer_is_
     frames_at(&mut app, &ctx, 4, &mut time, 1000.0, 544.0);
     assert!(app.mixer.layout.visible && app.mixer.devices.visible, "both panes drawn");
     let devices = h(app.mixer.devices.area);
-    let want = crate::devices::pane_height(&app).max(crate::midi_fx_panel::pane_height(&app));
+    let want = crate::devices_row::pane_height(&app).max(crate::midi_fx_panel::pane_height(&app));
     assert!((devices - want).abs() < 1.01, "the Devices pane keeps its height: {devices} vs {want}");
     let list = h(app.arrange.layout.track_list);
     let floor = min_pane_height();

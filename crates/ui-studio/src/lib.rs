@@ -28,6 +28,7 @@ pub mod debug_log;
 pub mod device_editor;
 pub mod device_window;
 pub mod devices;
+pub mod devices_row;
 pub mod diagnostics;
 pub mod drops;
 pub mod edit_tools;
