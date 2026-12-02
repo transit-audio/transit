@@ -104,3 +104,32 @@ fn the_host_predicates_follow_the_phase() {
     start.start(1);
     assert!(!sync_allowed(&TransportPhase::StartPending, &start, false));
 }
+
+/// Owed by S1 (#739): a Resume whose Stop has retired while its record-off has not still reads as
+/// stopping to resume: the Stop frontier only schedules the Resume check, the check does not hold
+/// while the record-off is tracked, and the pass stays record-engaged and finalizing.
+#[test]
+fn a_resume_whose_stop_retired_before_its_record_off_still_reads_as_stopping_to_resume() {
+    use crate::host::lifecycle::{Effect, Event, Facts, RecordPrep, RecordStart, next};
+    let resume = TransportPhase::StopPending { then: AfterStop::Resume(48_000) };
+    let mut requests = Ledger::<u64>::default();
+    requests.stop(1);
+    requests.record_off(2);
+    // The Stop's frontier arrives first; the record-off's receipt has not.
+    assert!(requests.frontiers(1, 0).stops);
+    let facts = Facts { tracked: requests.tracked(), position: 10, cursor: 10, ..Facts::default() };
+    let frontier = next(&resume, &Event::StopFrontier, &facts);
+    assert_eq!(frontier.phase, resume);
+    assert_eq!(frontier.effects, vec![Effect::ResumeCheck]);
+    let start = RecordStart { ticket: ticket(), from: Some(48_000), count_in: None };
+    let check = next(&resume, &Event::ResumeCheck(RecordPrep::Ready(start)), &facts);
+    assert_eq!((check.phase, check.effects.len()), (resume, 0), "no Record start while the record-off is tracked");
+    let c = capabilities(&resume, &requests, Beside::default());
+    assert!(c.record_engaged && c.finalizing && c.work_outstanding && !c.exclusive_ok);
+    // Its receipt retires it; the check then holds and submits the full Record start at the target.
+    assert_eq!(requests.receipt(2), super::super::ledger::Retired::RecordOff);
+    let facts = Facts { tracked: requests.tracked(), ..facts };
+    let check = next(&resume, &Event::ResumeCheck(RecordPrep::Ready(start)), &facts);
+    assert_eq!(check.effects, vec![Effect::SubmitRecord(start)]);
+    assert!(matches!(check.phase, TransportPhase::RecordPending { from: Some(48_000), .. }));
+}
