@@ -227,6 +227,10 @@ pub struct StudioApp {
     /// MIDI transport buttons a test hands to the next feed as if the Player published them.
     #[cfg(test)]
     test_midi_buttons: Vec<transit_playback::ButtonEvent>,
+    /// Faults the runtime just before the next record-off is submitted (a fault between a Stop
+    /// and its record-off).
+    #[cfg(test)]
+    test_fault_before_record_off: bool,
     /// Input capture, opened on first record.
     pub recorder: Option<transit_playback::record::Recorder>,
     /// Synthetic recorder output for tests that must not open an input device.
@@ -425,6 +429,8 @@ impl StudioApp {
             test_editor_edits: Vec::new(),
             #[cfg(test)]
             test_midi_buttons: Vec::new(),
+            #[cfg(test)]
+            test_fault_before_record_off: false,
             take_cache: takes::TakeCache::default(),
             recorder: None,
             #[cfg(test)]

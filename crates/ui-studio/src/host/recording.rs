@@ -399,12 +399,22 @@ impl StudioApp {
         if self.player.is_none() {
             self.engine.transport.recording = false;
         }
-        if let Some(p) = &self.player
-            && let Some(sequence) = self.player_requests.result(&mut self.status, p.set_recording(false))
+        #[cfg(test)]
+        if std::mem::take(&mut self.test_fault_before_record_off)
+            && let Some(p) = &self.player
         {
-            self.player_requests.recording = Some(sequence);
-            self.player_requests.meta.record_off = Some(sequence);
-            self.admission.note_submitted();
+            p.fault_runtime();
+        }
+        if let Some(p) = &self.player {
+            match self.player_requests.result(&mut self.status, p.set_recording(false)) {
+                Some(sequence) => {
+                    self.player_requests.recording = Some(sequence);
+                    self.player_requests.meta.record_off = Some(sequence);
+                    self.admission.note_submitted();
+                }
+                // The take is still finalized below; the command answers the refusal.
+                None => self.admission.note_refused(&self.status),
+            }
         }
         let plan = self.take_plan.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.

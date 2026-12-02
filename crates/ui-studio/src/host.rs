@@ -65,7 +65,9 @@ impl StudioApp {
             self.finish_recording();
         }
         if let Some(p) = &self.player {
-            self.player_requests.result(&mut self.status, p.close_input(&mut self.recorder));
+            if self.player_requests.result(&mut self.status, p.close_input(&mut self.recorder)).is_none() {
+                self.admission.note_refused(&self.status);
+            }
         } else {
             self.recorder = None;
         }

@@ -573,3 +573,17 @@ fn requests_queued_outside_an_entry_are_admitted_by_the_step() {
     step(&mut app);
     assert_eq!(app.admission.reset_generation, generation + 1);
 }
+
+/// B13: a Stop that is submitted, followed by a record-off the faulted runtime refuses, answers
+/// the refusal; the Stop's effects stay (the take is finalized).
+#[test]
+fn a_stop_whose_record_off_is_refused_answers_the_refusal() {
+    let (mut app, _dir) = armed();
+    app.run("transport.record", json!({})).unwrap();
+    until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
+    app.test_fault_before_record_off = true;
+    let refused = app.run("transport.stop", json!({})).unwrap_err();
+    assert!(!refused.is_empty());
+    assert!(app.take_plan.is_none(), "the pass is finalized all the same");
+    assert!(!app.test_fault_before_record_off, "the record-off was reached after the Stop");
+}

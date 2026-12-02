@@ -35,10 +35,12 @@ impl StudioApp {
         let limit = self.ui.low_latency.then_some(self.ui.low_latency_limit_ms);
         if let Err(e) = p.set_low_latency(limit) {
             self.status = format!("Low Latency: {e:?}");
+            self.admission.note_refused(&self.status);
             return false;
         }
         if let Err(e) = p.set_monitor_armed(self.ui.monitor_armed) {
             self.status = format!("Monitor Armed Tracks: {e:?}");
+            self.admission.note_refused(&self.status);
             return false;
         }
         self.low_latency.pending = true;
@@ -46,6 +48,7 @@ impl StudioApp {
         if matches!(result, Err(transit_playback::PlayerError::NeedsReopen { .. })) {
             if let Err(error) = self.reconnect_with_player(false) {
                 self.player_requests.fail(&mut self.status, error);
+                self.admission.note_refused(&self.status);
                 return false;
             }
             // A device that opens again here clears a reopen that gave up (or is pending), as
@@ -61,6 +64,8 @@ impl StudioApp {
             return false;
         }
         if self.player_requests.result(&mut self.status, result).is_none() {
+            // A publication the Player refused: inside an admission, the command's refusal.
+            self.admission.note_refused(&self.status);
             return false;
         }
         self.low_latency.published = self.low_latency.revision;
