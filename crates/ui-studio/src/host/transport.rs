@@ -14,6 +14,7 @@ impl StudioApp {
             return;
         }
         if !self.sync_player_session() {
+            self.refuse_while_updating();
             return;
         }
         if let Some(p) = &self.player {
@@ -32,6 +33,13 @@ impl StudioApp {
             self.engine.transport.position = from;
         }
         self.admission.note_submitted();
+    }
+
+    /// A start refused because the audio side has not taken the current session yet (a reset
+    /// still preparing, a reopen pending): said, and the command's refusal.
+    pub(crate) fn refuse_while_updating(&mut self) {
+        self.status = super::plugin_state::STILL_UPDATING.into();
+        self.admission.note_refused(super::plugin_state::STILL_UPDATING);
     }
 
     pub(crate) fn stop_play(&mut self) {

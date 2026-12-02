@@ -469,3 +469,50 @@ fn a_receipt_classified_before_the_refresh_acts_on_the_refreshed_position() {
     assert!(!app.midi_stop_pending(), "the frontier was classified");
     assert_eq!(app.midi_transport.retained, stopped_at, "the park completion read the refreshed position");
 }
+
+/// B13: a session replacement whose Stop the Player refuses still replaces the session, and the
+/// command answers the refusal.
+#[test]
+fn a_reset_whose_stop_is_refused_answers_the_refusal() {
+    let mut app = app();
+    app.run("track.new", json!({"kind": "midi", "name": "Old"})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, 20, StudioApp::is_playing);
+    app.player.as_ref().unwrap().fault_runtime();
+    let refused = app.run("session.new", json!({})).unwrap_err();
+    assert!(!refused.is_empty());
+    assert!(app.engine.session().track_by_name("Old").is_none(), "the session is replaced all the same");
+}
+
+/// B13: Play and Record refused because the audio side has not taken the session yet (a reset
+/// whose Stop could not be submitted) answer the refusal; Record's cleanup does not make it a
+/// success.
+#[test]
+fn starts_refused_while_the_session_updates_answer_the_refusal() {
+    let (mut app, _dir) = armed();
+    app.admission.reset_preparation_pending = true;
+    assert_eq!(app.run("transport.play", json!({})).unwrap_err(), crate::host::plugin_state::STILL_UPDATING);
+    assert!(!app.play_pending());
+    assert_eq!(app.run("transport.record", json!({})).unwrap_err(), crate::host::plugin_state::STILL_UPDATING);
+    assert!(app.take_plan.is_none());
+}
+
+/// B13: Record while a take-safe locate waits to resume goes through the admission: the resume
+/// is disabled, the Record is consumed, and the command answers with its disposition.
+#[test]
+fn record_during_a_take_safe_locate_is_admitted_and_answers() {
+    let (mut app, _dir) = armed();
+    app.run("transport.record", json!({})).unwrap();
+    until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
+    app.run("transport.locate", json!({"at": 96_000})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    assert_eq!(app.midi_transport.deferred.len(), 1);
+    let reply = app.run("transport.record", json!({})).unwrap();
+    assert_eq!(reply["transport"], "no_effect");
+    assert_eq!(app.midi_transport.take_locate, None, "the resume is disabled");
+    assert!(app.midi_transport.deferred.is_empty(), "its deferred commands are discarded");
+    for _ in 0..40 {
+        step(&mut app);
+    }
+    assert!(app.take_plan.is_none() && !app.is_playing(), "nothing restarts: {}", app.status);
+}

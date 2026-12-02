@@ -174,6 +174,16 @@ impl StudioApp {
             self.midi_transport.take_locate = None;
             self.midi_transport.deferred.clear();
         }
+        // A Record while a take-safe locate waits to resume: the resume is disabled and its
+        // deferred commands discarded, and the Record is consumed here, never started.
+        if self.midi_transport.take_locate.is_some()
+            && let Some(at) = self.engine.transport_requests.iter().position(|r| *r == TransportRequest::Record)
+        {
+            self.engine.transport_requests.remove(at);
+            self.midi_transport.take_locate = None;
+            self.midi_transport.deferred.clear();
+            self.midi_transport.waiting.clear();
+        }
     }
 
     /// Admission step 5 for `cause`. While a take-safe locate waits to resume the pass, commands
@@ -303,14 +313,22 @@ impl StudioApp {
                         self.player_requests.meta.stop_required(lifecycle::StopReason::Reset, tracked);
                         // Normal speed is stored before Stop is sent, as `stop_play` does.
                         p.set_speed(1.0);
-                        if let Some(sequence) = self.player_requests.result(&mut self.status, p.stop()) {
-                            self.player_requests.stop = Some(sequence);
-                            self.admission.reset_preparation_pending = false;
-                            self.admission.note_submitted();
+                        match self.player_requests.result(&mut self.status, p.stop()) {
+                            Some(sequence) => {
+                                self.player_requests.stop = Some(sequence);
+                                self.admission.reset_preparation_pending = false;
+                                self.admission.note_submitted();
+                            }
+                            // The session stays replaced; the command answers the refusal.
+                            None => self.admission.note_refused(&self.status),
                         }
-                        if let Some(sequence) = self.player_requests.result(&mut self.status, p.set_recording(false)) {
-                            self.player_requests.recording = Some(sequence);
-                            self.player_requests.meta.record_off = Some(sequence);
+                        match self.player_requests.result(&mut self.status, p.set_recording(false)) {
+                            Some(sequence) => {
+                                self.player_requests.recording = Some(sequence);
+                                self.player_requests.meta.record_off = Some(sequence);
+                                self.admission.note_submitted();
+                            }
+                            None => self.admission.note_refused(&self.status),
                         }
                     }
                     self.sim = None;
@@ -339,9 +357,14 @@ impl StudioApp {
                     prime_disk(self.engine.session(), self.engine.transport.position);
                     if self.sync_player_session()
                         && let Some(p) = &self.player
-                        && let Some(sequence) = self.player_requests.result(&mut self.status, p.locate(self.engine.transport.position))
                     {
-                        self.player_requests.locate = Some(sequence);
+                        match self.player_requests.result(&mut self.status, p.locate(self.engine.transport.position)) {
+                            Some(sequence) => {
+                                self.player_requests.locate = Some(sequence);
+                                self.admission.note_submitted();
+                            }
+                            None => self.admission.note_refused(&self.status),
+                        }
                     }
                 }
                 TransportRequest::Play => {

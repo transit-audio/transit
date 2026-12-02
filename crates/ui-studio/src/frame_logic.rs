@@ -26,11 +26,6 @@ impl StudioApp {
             self.midi_transport.deferred.clear();
             self.midi_transport.waiting.clear();
         }
-        if id == "transport.record" && self.midi_transport.take_locate.take().is_some() {
-            self.midi_transport.deferred.clear();
-            self.midi_transport.waiting.clear();
-            return Ok(json!({}));
-        }
         if matches!(id, "edit.undo" | "edit.redo")
             && let Some(reason) = self.history_disabled_reason()
         {

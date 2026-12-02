@@ -137,6 +137,7 @@ impl StudioApp {
             return;
         }
         if !self.sync_player_session() {
+            self.refuse_while_updating();
             self.finish_recording();
             return;
         }
