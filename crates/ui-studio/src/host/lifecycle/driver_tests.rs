@@ -34,6 +34,8 @@ struct FakePort {
     script: VecDeque<Submitted<u64>>,
     render_stops: Vec<Submitted<u64>>,
     calls: Vec<Call>,
+    /// The ledger at each host call: the effect, the tracked requests, the owed Stop.
+    snapshots: Vec<(Effect, crate::host::lifecycle::Tracked, Option<Duration>)>,
 }
 
 impl FakePort {
@@ -70,6 +72,7 @@ impl Port<u64> for FakePort {
 
     fn host(&mut self, effect: Effect, requests: &Ledger<u64>) -> Vec<Submitted<u64>> {
         self.calls.push(Call::Host(effect, requests.idle()));
+        self.snapshots.push((effect, requests.tracked(), requests.owed_since()));
         if matches!(effect, Effect::CancelRender(_) | Effect::TrackRenderObligations) { std::mem::take(&mut self.render_stops) } else { Vec::new() }
     }
 
@@ -105,7 +108,7 @@ fn latch() -> Point {
 
 /// Admit `event` with observation `o` and apply it.
 fn admit(l: &mut L, port: &mut FakePort, event: Event, o: Observed) -> Applied<&'static str> {
-    let step = l.next(&event, o);
+    let step = l.next(&cmd(event), o);
     l.apply(step, None, Duration::ZERO, port)
 }
 
@@ -113,6 +116,11 @@ fn admit(l: &mut L, port: &mut FakePort, event: Event, o: Observed) -> Applied<&
 fn deliver(l: &mut L, port: &mut FakePort, tagged: Tagged<Event>, o: Observed) -> Applied<&'static str> {
     let step = l.deliver(&tagged, o).expect("current runtime");
     l.apply(step, None, Duration::ZERO, port)
+}
+
+/// A host event (commands, observations, timers): the only kind `next` takes.
+fn cmd(event: Event) -> HostEvent {
+    HostEvent::new(event).expect("a host event, not one drained from a Player")
 }
 
 fn playing() -> Observed {
@@ -133,7 +141,7 @@ fn play_a_then_record_retires_a_without_a_phase_change() {
     let rp = l.phase;
     assert!(matches!(rp, TransportPhase::RecordPending { .. }), "{rp:?}");
     let receipt = l.receipt(0, a, ReceiptKind::Applied).unwrap();
-    assert_eq!(receipt.event, Event::PlayApplied(PlayOf::Group { current: true }));
+    assert_eq!(receipt.event(), Event::PlayApplied(PlayOf::Group { current: true }));
     assert_eq!(l.requests.tracked().starts, 0, "retired before the reducer runs");
     deliver(&mut l, &mut port, receipt, Observed::default());
     assert_eq!(l.phase, rp);
@@ -155,7 +163,7 @@ fn a_stage_before_the_record_receipt_moves_the_phase_and_started_never_regresses
     assert!(matches!(l.phase, TransportPhase::Recording { count_in: Some(_), .. }), "B10: the plan rides in the phase: {:?}", l.phase);
     assert!(l.requests.record_tracked(t), "Started does not retire Record");
     let receipt = l.receipt(0, record, ReceiptKind::Applied).unwrap();
-    assert_eq!(receipt.event, Event::RecordAdmitted(t));
+    assert_eq!(receipt.event(), Event::RecordAdmitted(t));
     let before = l.phase;
     deliver(&mut l, &mut port, receipt, playing());
     assert_eq!(l.phase, before);
@@ -207,7 +215,7 @@ fn a_refused_stop_out_of_a_pass_stays_owed_and_finalization_still_runs() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.phase = recording();
     port.script.push_back(Submitted::Refused);
-    let step = l.next(&Event::Stop, playing());
+    let step = l.next(&cmd(Event::Stop), playing());
     let applied = l.apply(step, None, Duration::from_millis(5), &mut port);
     assert_eq!(applied.refused, vec![Submission::Stop]);
     assert_eq!(l.requests.owed_since(), Some(Duration::from_millis(5)));
@@ -288,7 +296,7 @@ fn a_fault_retires_every_request_and_faulted_submissions_create_nothing() {
         assert!(l.requests.idle(), "{event:?}: no fact, no owed Stop");
         admit(&mut l, &mut port, Event::PlayerFaulted, Observed::default());
     }
-    assert_eq!(l.next(&Event::Play, Observed::default()).result, Err(Refusal::Faulted));
+    assert_eq!(l.next(&cmd(Event::Play), Observed::default()).result, Err(Refusal::Faulted));
 }
 
 #[test]
@@ -297,21 +305,22 @@ fn the_deadline_calls_fault_runtime_before_cleanup() {
     admit(&mut l, &mut port, Event::Play, Observed::default());
     let first = Duration::from_millis(100);
     port.script.push_back(Submitted::Refused);
-    let stop = l.next(&Event::Stop, Observed::default());
+    let stop = l.next(&cmd(Event::Stop), Observed::default());
     l.apply(stop, None, first, &mut port);
     assert_eq!(l.phase, PARK);
     assert_eq!(l.requests.owed_since(), Some(first));
     port.script.push_back(Submitted::Refused);
-    let retry = l.next(&Event::OwedStop { now: first + Duration::from_secs(1) }, Observed::default());
+    let retry = l.next(&cmd(Event::OwedStop { now: first + Duration::from_secs(1) }), Observed::default());
     l.apply(retry, None, first + Duration::from_secs(1), &mut port);
     assert_eq!(l.requests.owed_since(), Some(first), "the earliest unsent deadline is kept");
     // At the deadline playback may still read as playing (the next audio callback stops it).
     let at = first + OWED_STOP_DEADLINE;
-    let deadline = l.next(&Event::OwedStop { now: at }, playing());
+    let deadline = l.next(&cmd(Event::OwedStop { now: at }), playing());
     l.apply(deadline, None, at, &mut port);
-    // fault_runtime() ran while the facts were still there; the retirement ran after it.
+    // fault_runtime() ran while the facts were still there; the retirement ran after it (its host
+    // part sees the facts it retires, the ledger is empty right after).
     let fault = port.position(&Call::Host(Effect::FaultRuntime, false));
-    let retire = port.position(&Call::Host(Effect::RetireAll, true));
+    let retire = port.position(&Call::Host(Effect::RetireAll, false));
     assert!(fault < retire, "{:?}", port.calls);
     assert!(l.faulted && l.requests.idle());
     assert_eq!(l.phase, TransportPhase::Stopped);
@@ -325,10 +334,33 @@ fn a_render_cancel_runs_before_the_retirement_that_covers_its_stops() {
     port.render_stops = vec![Submitted::Tracked(42), Submitted::Refused];
     admit(&mut l, &mut port, Event::PlayerFaulted, Observed::default());
     let cancel = port.position(&Call::Host(Effect::CancelRender(CancelReason::Fault), true));
-    let retire = port.position(&Call::Host(Effect::RetireAll, true));
+    let retire = port.position(&Call::Host(Effect::RetireAll, false));
     assert!(cancel < retire);
-    assert!(l.requests.idle(), "the cancel's Stop and owed Stop are retired, neither tracked nor owed");
+    // Between them the cancel's Stops were booked: one tracked, one owed; the retirement then
+    // covered them.
+    let (_, tracked, owed) = port.snapshots.iter().find(|(e, ..)| *e == Effect::RetireAll).copied().unwrap();
+    assert_eq!((tracked.render_stops, owed), (1, Some(Duration::ZERO)));
+    assert!(l.requests.idle(), "neither tracked nor owed after the retirement");
     assert_eq!(l.phase, TransportPhase::Stopped);
+}
+
+#[test]
+fn a_faulted_render_stop_from_a_cancel_or_a_poll_requests_r13() {
+    for event in [Event::RenderCancel(CancelReason::Dialog), Event::RenderPoll] {
+        let (mut l, mut port) = (L::default(), FakePort::default());
+        l.selectors = crate::host::lifecycle::Selectors::FINAL;
+        l.phase = TransportPhase::Rendering { job: RenderJob::Live };
+        port.render_stops = vec![Submitted::Tracked(7), Submitted::Faulted, Submitted::Refused];
+        let applied = admit(&mut l, &mut port, event, Observed::default());
+        assert!(applied.faulted, "{event:?}: the host feeds R13 next");
+        assert_eq!(l.phase, TransportPhase::Rendering { job: RenderJob::Live }, "{event:?}: the phase the transition began in");
+        // The bookkeeping of the other returned Stops is kept; the Faulted one is no fact.
+        assert_eq!(l.requests.tracked().render_stops, 1, "{event:?}");
+        assert_eq!(l.requests.owed_since(), Some(Duration::ZERO), "{event:?}");
+        admit(&mut l, &mut port, Event::PlayerFaulted, Observed::default());
+        assert!(l.faulted && l.requests.idle());
+        assert_eq!(l.phase, TransportPhase::Stopped);
+    }
 }
 
 #[test]
@@ -337,7 +369,7 @@ fn a_successful_retry_tracks_the_stop_and_clears_the_obligation() {
     admit(&mut l, &mut port, Event::Play, Observed::default());
     port.script.push_back(Submitted::Refused);
     admit(&mut l, &mut port, Event::Stop, Observed::default());
-    let retry = l.next(&Event::OwedStop { now: Duration::from_millis(10) }, Observed::default());
+    let retry = l.next(&cmd(Event::OwedStop { now: Duration::from_millis(10) }), Observed::default());
     l.apply(retry, None, Duration::from_millis(10), &mut port);
     assert_eq!(l.requests.owed_since(), None);
     assert_eq!(l.requests.tracked().stops, 1);
@@ -368,7 +400,7 @@ fn an_event_built_before_a_replacement_is_not_delivered_after_it() {
     admit(&mut l, &mut port, Event::Play, Observed::default());
     admit(&mut l, &mut port, Event::Play, Observed::default());
     let queued = l.receipt(0, port.last(), ReceiptKind::Applied).unwrap();
-    assert_eq!(queued.event, Event::PlayApplied(PlayOf::Group { current: true }));
+    assert_eq!(queued.event(), Event::PlayApplied(PlayOf::Group { current: true }));
     l.player_retired();
     admit(&mut l, &mut port, Event::OldPlayerRetired, Observed::default());
     let mut new_port = FakePort::default();
@@ -390,7 +422,7 @@ fn a_compatibility_start_joins_the_group_of_a_tracked_play() {
     let applied = admit(&mut l, &mut port, Event::PlayExact(500), Observed::default());
     assert_eq!(applied.step.result, Ok(Disposition::Submitted));
     assert_eq!(l.requests.group().members, 2);
-    assert_eq!(l.receipt(0, a, ReceiptKind::Applied).map(|t| t.event), Some(Event::PlayApplied(PlayOf::Group { current: true })));
+    assert_eq!(l.receipt(0, a, ReceiptKind::Applied).map(|t| t.event()), Some(Event::PlayApplied(PlayOf::Group { current: true })));
 }
 
 #[test]
@@ -452,12 +484,12 @@ fn resume_retargets_defers_up_to_thirty_two_and_record_discards_them() {
     assert_eq!(l.phase, TransportPhase::StopPending { then: AfterStop::Resume(96_000) }, "D10: retargeted directly");
     assert_eq!(port.submitted(), submitted);
     for _ in 0..DEFERRED_LIMIT {
-        let step = l.next(&Event::Play, Observed::default());
+        let step = l.next(&cmd(Event::Play), Observed::default());
         assert_eq!(step.result, Ok(Disposition::Deferred));
         l.apply(step, Some("play"), Duration::ZERO, &mut port);
     }
     assert_eq!(l.deferred.len(), DEFERRED_LIMIT);
-    assert_eq!(l.next(&Event::Play, Observed::default()).result, Err(Refusal::DeferredFull));
+    assert_eq!(l.next(&cmd(Event::Play), Observed::default()).result, Err(Refusal::DeferredFull));
     let applied = admit(&mut l, &mut port, Event::Record(RecordPrep::NoArmedTrack), Observed::default());
     assert_eq!(l.phase, PARK);
     assert!(l.deferred.is_empty() && applied.released.is_empty());
@@ -473,4 +505,61 @@ fn a_record_off_is_tracked_separately_from_the_record() {
     assert!(port.calls.contains(&Call::Finish { faulted: false }));
     let tracked = l.requests.tracked();
     assert!(tracked.record && tracked.record_off && tracked.stops == 1);
+}
+
+/// Refusal destinations (the record per cell): the Resume's restart refused at submission (H2)
+/// completes the Resume: Stopped, the deferred commands released, the preparation cleaned up.
+/// Distinct from a refused preparation, which the reducer's own H2 cell handles.
+#[test]
+fn a_resume_restart_refused_at_submission_completes_the_resume() {
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    l.phase = TransportPhase::StopPending { then: AfterStop::Resume(48_000) };
+    for c in ["locate", "play"] {
+        l.deferred.defer(c, 0).unwrap();
+    }
+    port.script.push_back(Submitted::Refused);
+    let start = RecordStart { ticket: ticket(), from: Some(48_000), count_in: None };
+    let applied = admit(&mut l, &mut port, Event::ResumeCheck(RecordPrep::Ready(start)), Observed::default());
+    assert_eq!(l.phase, TransportPhase::Stopped);
+    assert_eq!(applied.released, vec!["locate", "play"]);
+    assert!(l.deferred.is_empty());
+    assert!(port.calls.contains(&Call::RecordRefused));
+    assert!(!l.requests.record_tracked(start.ticket));
+}
+
+/// Refusal destinations: a Record punched in from Playing keeps Playing; a compatibility start in
+/// a clock wait keeps the clock wait (the phase the transition began in).
+#[test]
+fn a_refused_punch_or_compatibility_start_keeps_the_phase_it_began_in() {
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    l.phase = TransportPhase::Playing;
+    port.script.push_back(Submitted::Refused);
+    admit(&mut l, &mut port, Event::Record(RecordPrep::Ready(RecordStart { ticket: ticket(), from: None, count_in: None })), playing());
+    assert_eq!(l.phase, TransportPhase::Playing);
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    let wait = TransportPhase::WaitingForClock { ticket: ticket(), from: Some(0), count_in: None };
+    l.phase = wait;
+    port.script.push_back(Submitted::Refused);
+    let applied = admit(&mut l, &mut port, Event::Play, Observed::default());
+    assert_eq!(applied.refused, vec![Submission::Start(StartCommand::Play)]);
+    assert_eq!(l.phase, wait);
+    assert_eq!(l.requests.group().members, 0);
+}
+
+#[test]
+fn drained_events_are_refused_as_host_events() {
+    let t = ticket();
+    for event in [
+        Event::PlayApplied(PlayOf::Group { current: true }),
+        Event::StopFrontier,
+        Event::StageCancelled(t),
+        Event::RecordAdmitted(t),
+        Event::SessionRejected,
+    ] {
+        assert_eq!(HostEvent::new(event), None, "{event:?}");
+    }
+    assert!(HostEvent::new(Event::Stop).is_some() && HostEvent::new(Event::ResumeCheck(RecordPrep::NoArmedTrack)).is_some());
+    // The test-only constructor reaches delivery, which checks the runtime.
+    let l = L::default();
+    assert!(l.deliver(&Tagged::for_test(l.requests.runtime() + 1, Event::StopFrontier), Observed::default()).is_none());
 }

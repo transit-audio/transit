@@ -17,21 +17,25 @@
 //!   [`Port::finish_pass`], [`Port::admit_held`]);
 //! - **a failed submission creates no fact** (record section 6): only [`Submitted::Tracked`]
 //!   reaches the ledger. A Stop refused without faulting is owed (W1) and the transition goes on
-//!   (finalization still runs). A Start or Record refused without faulting keeps the phase the
-//!   transition began in and applies nothing after it ("Any other error keeps the phase and shows
-//!   the error"); a refused Record's prepared resources are cleaned up ([`Port::record_refused`]);
+//!   (finalization still runs). A Start or Record refused without faulting applies nothing after
+//!   it and goes where the record says for its cell (below, refusal destinations); a refused
+//!   Record's prepared resources are cleaned up ([`Port::record_refused`]);
 //!   effects before it stay applied (no rollback). A `Faulted` refusal creates neither a fact nor
 //!   an owed Stop (E-4), keeps the phase the transition began in and ends the application with
 //!   [`Applied::faulted`] set: the host feeds R13 next, whose cleanup finalizes the pass;
 //! - **retirement on fault, replacement and shutdown**: `RetireAll` from the reducer (R13, V3,
 //!   V4b) and [`Lifecycle::player_retired`] (the ledger's new runtime) empty the ledger, the held
 //!   start and the deferred commands.
+//! - **refusal destinations** (a submission refused without faulting), from the record per cell:
+//!   a Start (C1 to C4, C9, the compatibility starts) or a render Play keeps the phase the
+//!   transition began in; a Record from S, SP or P (C7) keeps it too and cleans up its preparation;
+//!   the Resume's restart (H2) completes the Resume: Stopped, deferred commands released.
 //!
 //! Unused by the app until the activation commit.
 
 use super::held::{Deferred, HeldStart};
 use super::ledger::{Ledger, Retired};
-use super::phase::TransportPhase;
+use super::phase::{AfterStop, TransportPhase};
 use super::types::{Effect, Event, Facts, Held, PlayOf, RecordStart, Selectors, Speed, StartCommand, Step};
 use std::time::Duration;
 use transit_playback::record::start::{Point, StartFailure, Ticket};
@@ -84,8 +88,60 @@ pub trait Port<S> {
 /// An event with the runtime it was drained under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tagged<T> {
-    pub runtime: u64,
-    pub event: T,
+    runtime: u64,
+    event: T,
+}
+
+impl<T: Copy> Tagged<T> {
+    /// The runtime the event was drained under.
+    pub fn runtime(&self) -> u64 {
+        self.runtime
+    }
+
+    /// The event, read only: it reaches the reducer through [`Lifecycle::deliver`] alone.
+    pub fn event(&self) -> T {
+        self.event
+    }
+
+    /// Test only: an event as if drained under `runtime`.
+    #[cfg(test)]
+    pub(crate) fn for_test(runtime: u64, event: T) -> Self {
+        Self { runtime, event }
+    }
+}
+
+/// An event that is not drained from a Player (a command, an observation, a timer, a device or
+/// host event): the only kind [`Lifecycle::next`] takes. Receipts, frontiers, stages and session
+/// notices are refused here and reach the reducer through [`Lifecycle::deliver`] with their
+/// runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostEvent(Event);
+
+impl HostEvent {
+    /// `None` for an event drained from a Player.
+    pub fn new(event: Event) -> Option<Self> {
+        let drained = matches!(
+            event,
+            Event::PlayApplied(_)
+                | Event::PlayRefused(_)
+                | Event::RecordAdmitted(_)
+                | Event::RecordStarted { .. }
+                | Event::RecordRefused { .. }
+                | Event::StopFrontier
+                | Event::RecordOffApplied
+                | Event::RecordOffRefused
+                | Event::LocateOrLoopReceipt { .. }
+                | Event::ReleaseFrontier
+                | Event::SessionRejected
+                | Event::UntrackedRefusal
+                | Event::StageCountingIn(_)
+                | Event::StageWaiting(_)
+                | Event::StageStarted { .. }
+                | Event::StageFailed { .. }
+                | Event::StageCancelled(_)
+        );
+        (!drained).then_some(Self(event))
+    }
 }
 
 /// The lifecycle's state.
@@ -175,14 +231,18 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
     }
 
     /// The step for a command or host event (not drained from a Player) with the current facts.
-    pub fn next(&self, event: &Event, o: Observed) -> Step {
+    pub fn next(&self, event: &HostEvent, o: Observed) -> Step {
+        self.step(&event.0, o)
+    }
+
+    fn step(&self, event: &Event, o: Observed) -> Step {
         super::next(&self.phase, event, &self.facts(o))
     }
 
     /// The step for an event drained from a Player, or `None` when it was drained under another
     /// runtime (a retired Player's): checked again at delivery, however long it was queued.
     pub fn deliver(&self, tagged: &Tagged<Event>, o: Observed) -> Option<Step> {
-        (tagged.runtime == self.requests.runtime()).then(|| self.next(&tagged.event, o))
+        (tagged.runtime == self.requests.runtime()).then(|| self.step(&tagged.event, o))
     }
 
     /// Apply `step` in order, each effect completing before the next. `command` is the host
@@ -219,7 +279,16 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                             }
                             Submission::Record(start) => {
                                 port.record_refused(start);
-                                self.phase = began;
+                                if let TransportPhase::StopPending { then: AfterStop::Resume(_) } = began {
+                                    // H2: the Resume's restart refused locally completes the Resume:
+                                    // Stopped, the finished take preserved, the reason shown (the
+                                    // host's refusal text), the deferred commands released (section
+                                    // 10; tables A H2).
+                                    self.phase = TransportPhase::Stopped;
+                                    out.released.extend(self.deferred.release(self.reset_generation));
+                                } else {
+                                    self.phase = began;
+                                }
                                 return out;
                             }
                             Submission::RecordOff | Submission::Locate(_) | Submission::Release | Submission::SetLoop => {}
@@ -248,10 +317,12 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                 Effect::CloseGroup => self.requests.close_group(),
                 Effect::GroupApplied => self.requests.group_applied(),
                 Effect::RetireAll => {
+                    // The host's part (finalizing prepared resources) sees the facts it retires;
+                    // then every fact, the held start and the deferred commands are retired.
+                    port.host(effect, &self.requests);
                     self.requests.retire_all();
                     self.held.drop_held();
                     self.deferred.discard();
-                    port.host(effect, &self.requests);
                 }
                 Effect::SetFaulted => self.faulted = true,
                 Effect::ClearFaulted => self.faulted = false,
@@ -274,12 +345,20 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                     }
                 }
                 Effect::CancelRender(_) | Effect::TrackRenderObligations => {
+                    // Every returned Stop is booked first (a Faulted one creates no fact and is not
+                    // owed); a fault among them then ends the application, for R13.
+                    let mut faulted = false;
                     for stop in port.host(effect, &self.requests) {
                         match stop {
                             Submitted::Tracked(s) => self.requests.render_stop(s),
                             Submitted::Refused => self.requests.owe_stop(now),
-                            Submitted::Faulted => {}
+                            Submitted::Faulted => faulted = true,
                         }
+                    }
+                    if faulted {
+                        out.faulted = true;
+                        self.phase = began;
+                        return out;
                     }
                 }
                 other => {
