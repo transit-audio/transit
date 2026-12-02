@@ -6,9 +6,15 @@
 //!   record-off `FinishPass` submits, Locate, release, SetLoop, render Play); a Stop and a retried
 //!   owed Stop are tracked, or owed from [`Applied::now`] when [`Applied::refuse_stops`] says the
 //!   Player refuses them without faulting; the group effects and `RetireAll` apply to the ledger;
+//! - **the fault** (record sections 3 and 4): `FaultRuntime` and `SetFaulted` put the helper in a
+//!   faulted state and retire nothing themselves (the retirement is R13's own `RetireAll`, which
+//!   the reducer emits after them); while faulted, a submission panics naming the effect (cleanup
+//!   submits no new tracked work), and `FinishPass` finalizes without tracking a record-off (a
+//!   cleanup call on a faulted runtime fails and creates no fact). Only `ClearFaulted`, which the
+//!   reducer emits when the old Player is retired and a new one installed (V4b), ends it;
 //! - **no ledger meaning** (positions, speed, held and deferred bookkeeping that submits nothing,
-//!   messages, outcomes, flags, the Resume check's scheduling, `FaultRuntime`, a refused render
-//!   Play's disposal): nothing;
+//!   messages, outcomes, MIDI ingress flags, the Resume check's scheduling, a refused render Play's
+//!   disposal): nothing;
 //! - **needs host context the helper does not have** (the render's obligations and cancel, the
 //!   held start's nested admission, the deferred commands' release, Return to Zero's nested
 //!   Locate, the Reset continuation): the helper panics naming the effect, never ignores it.
@@ -24,11 +30,14 @@ pub(super) struct Applied {
     pub(super) refuse_stops: bool,
     /// The monotonic time an owed Stop is first owed at.
     pub(super) now: Duration,
+    /// The runtime faulted (`FaultRuntime`, `SetFaulted`) and no new Player was installed since
+    /// (`ClearFaulted`).
+    pub(super) faulted: bool,
 }
 
 impl Default for Applied {
     fn default() -> Self {
-        Self { ledger: Ledger::default(), next_sequence: 1, refuse_stops: false, now: Duration::ZERO }
+        Self { ledger: Ledger::default(), next_sequence: 1, refuse_stops: false, now: Duration::ZERO, faulted: false }
     }
 }
 
@@ -43,6 +52,20 @@ impl Applied {
     pub(super) fn apply(&mut self, effects: &[Effect]) -> Vec<u64> {
         let mut submitted = Vec::new();
         for effect in effects {
+            let submission = matches!(
+                effect,
+                Effect::SubmitStart(_)
+                    | Effect::SubmitRecord(_)
+                    | Effect::SubmitStop
+                    | Effect::RetryOwedStop
+                    | Effect::SubmitLocate(_)
+                    | Effect::SubmitRelease
+                    | Effect::SubmitSetLoop
+                    | Effect::SubmitRenderPlay
+            );
+            if self.faulted && submission {
+                panic!("effects_testing: {effect:?} after a fault: a faulted runtime takes no new tracked work");
+            }
             match *effect {
                 Effect::SubmitStart(_) => {
                     let s = self.submit();
@@ -54,11 +77,14 @@ impl Applied {
                     self.ledger.record(s, start.ticket);
                     submitted.push(s);
                 }
-                // `finish_recording` submits the record-off (with a Player).
+                // `finish_recording` submits the record-off (with a Player); on a faulted runtime
+                // that cleanup call fails and creates no fact.
                 Effect::FinishPass => {
-                    let s = self.submit();
-                    self.ledger.record_off(s);
-                    submitted.push(s);
+                    if !self.faulted {
+                        let s = self.submit();
+                        self.ledger.record_off(s);
+                        submitted.push(s);
+                    }
                 }
                 Effect::SubmitStop | Effect::RetryOwedStop => {
                     if self.refuse_stops {
@@ -93,6 +119,8 @@ impl Applied {
                 Effect::CloseGroup => self.ledger.close_group(),
                 Effect::GroupApplied => self.ledger.group_applied(),
                 Effect::RetireAll => self.ledger.retire_all(),
+                Effect::FaultRuntime | Effect::SetFaulted => self.faulted = true,
+                Effect::ClearFaulted => self.faulted = false,
                 // No ledger meaning.
                 Effect::SetSpeed(_)
                 | Effect::SetRetained(_)
@@ -106,9 +134,6 @@ impl Applied {
                 | Effect::KeepWantedLoop
                 | Effect::DisposeRenderWithoutStop
                 | Effect::ResumeCheck
-                | Effect::SetFaulted
-                | Effect::ClearFaulted
-                | Effect::FaultRuntime
                 | Effect::CancelOffers
                 | Effect::SetRecovering
                 | Effect::LogAdopted
@@ -220,5 +245,48 @@ mod tests {
         assert_eq!((a.ledger.group().members, a.ledger.tracked().starts), (0, 2));
         a.apply(&[Effect::RetireAll]);
         assert!(a.ledger.idle());
+    }
+
+    /// Section 4: after the runtime faults, cleanup submits no new tracked work.
+    #[test]
+    #[should_panic(expected = "SubmitStop after a fault")]
+    fn a_submission_after_fault_runtime_panics() {
+        Applied::default().apply(&[Effect::FaultRuntime, Effect::SubmitStop]);
+    }
+
+    /// The owed-Stop deadline end to end: the reducer emits `fault_runtime()`, then R13's own
+    /// retirement; applied, every fact and the owed Stop are retired and the helper stays faulted
+    /// (a later submission panics) until a new Player is installed (V4b's `ClearFaulted`).
+    #[test]
+    fn the_deadline_faults_then_retires_and_takes_no_new_work_until_a_new_player() {
+        use crate::host::lifecycle::StartCommand;
+        let mut a = Applied { refuse_stops: true, ..Applied::default() };
+        let stop = next(&TransportPhase::Playing, &Event::Stop, &Facts::default());
+        a.apply(&stop.effects);
+        a.refuse_stops = false;
+        a.apply(&[Effect::SubmitLocate(5)]);
+        assert!(a.ledger.owed_since().is_some() && a.ledger.tracked().locates == 1);
+        let facts = Facts { tracked: a.ledger.tracked(), owed_stop_since: a.ledger.owed_since(), ..Facts::default() };
+        let deadline = next(&stop.phase, &Event::OwedStop { now: OWED_STOP_DEADLINE }, &facts);
+        // The reducer itself emits the retirement after the fault.
+        let fault = deadline.effects.iter().position(|e| *e == Effect::FaultRuntime).unwrap();
+        let retire = deadline.effects.iter().position(|e| *e == Effect::RetireAll).unwrap();
+        assert!(fault < retire, "{:?}", deadline.effects);
+        assert_eq!(deadline.phase, TransportPhase::Stopped);
+        a.apply(&deadline.effects);
+        assert!(a.faulted && a.ledger.idle());
+        // A finalization while faulted tracks no record-off.
+        assert!(a.apply(&[Effect::FinishPass]).is_empty() && a.ledger.idle());
+        let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut copy = Applied { faulted: true, ..Applied::default() };
+            copy.apply(&[Effect::SubmitStart(StartCommand::Play)]);
+        }));
+        assert!(late.is_err(), "a start after the fault must not be tracked");
+        // The new Player (V4b) clears the fault.
+        let new_player = next(&TransportPhase::Stopped, &Event::OldPlayerRetired, &Facts { faulted: true, ..Facts::default() });
+        assert!(new_player.effects.contains(&Effect::ClearFaulted));
+        a.apply(&new_player.effects);
+        assert!(!a.faulted);
+        assert_eq!(a.apply(&[Effect::SubmitStart(StartCommand::Play)]).len(), 1);
     }
 }
