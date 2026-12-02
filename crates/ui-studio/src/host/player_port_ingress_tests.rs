@@ -130,16 +130,18 @@ fn ingress_pass(through_port: bool) -> (Vec<(u8, i64, i64)>, usize, usize) {
 
 /// Real ingress on both paths: the note played before the Stop is captured; once the Stop is
 /// applied (a block processed after its submission) a note played is not captured; and the
-/// finalized take holds exactly the same notes on the legacy path and the port. (Owed at the
-/// activation's gates: a note admitted after the Stop's submission but before its application
-/// inside one callback.)
+/// finalized take holds the same notes on the legacy path and the port. The two runs are separate
+/// apps fed by the fake backend's real MIDI thread, so where a note lands within the blocks
+/// (its start and length in ticks) depends on when that thread delivers it: the takes are compared
+/// by their notes' pitches and count, not by exact positions. (Owed at the activation's gates: a
+/// note admitted after the Stop's submission but before its application inside one callback.)
 #[test]
 fn real_midi_before_and_after_the_stop_is_applied_is_kept_the_same_on_both_paths() {
     let (legacy, legacy_before, legacy_after) = ingress_pass(false);
     let (port, port_before, port_after) = ingress_pass(true);
     assert_eq!(legacy_after, legacy_before, "legacy: nothing captured after the Stop was applied");
     assert_eq!(port_after, port_before, "port: nothing captured after the Stop was applied");
-    let pitches: Vec<_> = legacy.iter().map(|n| n.0).collect();
-    assert_eq!(pitches, vec![60], "the note before the Stop is placed, the one after its application is not");
-    assert_eq!(port, legacy, "identical placed notes on both paths");
+    let pitches = |notes: &[(u8, i64, i64)]| notes.iter().map(|n| n.0).collect::<Vec<_>>();
+    assert_eq!(pitches(&legacy), vec![60], "legacy: the note before the Stop is placed, the one after its application is not");
+    assert_eq!(pitches(&port), pitches(&legacy), "the same notes on both paths");
 }
