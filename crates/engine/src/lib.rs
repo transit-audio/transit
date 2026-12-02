@@ -6,6 +6,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod autosave;
+pub mod capabilities;
 pub mod catalog;
 pub mod catalog_more;
 pub mod clip_group_file;
@@ -38,6 +39,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use transit_model::{Clip, Session, TrackId, ZoomState};
 use transit_time::Samples;
 
+pub use capabilities::Capabilities;
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use transit_model as model;
 
@@ -191,6 +193,8 @@ pub struct Engine {
     pub clipboard: Clipboard,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
+    /// The capabilities a host attached (ADR 0062 section 8); `None`: computed from `transport`.
+    pub capabilities: Option<Capabilities>,
     /// Command journal (id, params) for macro recording / agents.
     pub journal: Vec<(String, Value)>,
     /// Path of the session file, if saved.
@@ -304,6 +308,7 @@ impl Engine {
             clipboard: Clipboard::default(),
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
+            capabilities: None,
             journal: Vec::new(),
             path: None,
             revision: 1,
@@ -431,7 +436,7 @@ impl Engine {
         if self.io.input_device.is_empty() {
             return Err(cmd::bad(id, NO_INPUT_IDENTITY));
         }
-        if self.transport.playing || self.transport.recording {
+        if !self.capabilities().exclusive_ok {
             return Err(cmd::bad(id, "stop the transport before measuring"));
         }
         Ok((out, back))
@@ -819,7 +824,7 @@ impl Engine {
     /// Whether command `id` must wait for the take being recorded: nothing may replace the
     /// session or quit under it.
     pub fn blocked_while_recording(&self, id: &str) -> bool {
-        self.transport.recording && matches!(id, "session.new" | "session.open" | "session.close" | "session.revert" | "app.quit")
+        self.capabilities().record_engaged && matches!(id, "session.new" | "session.open" | "session.close" | "session.revert" | "app.quit")
     }
 
     /// Run a command by id. Never panics: escaped panics become `EngineError::Internal` and the

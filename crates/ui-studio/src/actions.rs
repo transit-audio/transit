@@ -8,11 +8,11 @@ use transit_time::{Range, Samples};
 
 impl StudioApp {
     pub(crate) fn width_change_disabled_reason(&self) -> Option<&'static str> {
-        self.engine.transport.recording.then_some("Stop recording before changing a track's channel width.")
+        self.record_engaged_flag().then_some("Stop recording before changing a track's channel width.")
     }
 
     pub(crate) fn history_disabled_reason(&self) -> Option<&'static str> {
-        self.engine.transport.recording.then_some("Stop recording before using Undo or Redo.")
+        self.record_engaged_flag().then_some("Stop recording before using Undo or Redo.")
     }
 
     /// Preflight the input before changing either the width or the route. The menu uses the

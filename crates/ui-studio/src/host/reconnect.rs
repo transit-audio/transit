@@ -30,7 +30,7 @@ impl StudioApp {
             // panel): the output is silent until the device is reopened.
             OutputTrouble::ResetRequested => (transit_playback::RESET_REQUESTED_TEXT.to_string(), "Use Audio › Reconnect Device."),
         };
-        let (recording, playing) = (self.recording_active(), self.engine.transport.playing);
+        let (recording, playing) = (self.record_engaged(), self.engine.transport.playing);
         // A driver that asked to be reset is reopened by the app (`step_reopen`); a take in
         // progress ends here and is kept, never spliced onto the reopened stream.
         if let Some(cause) = p.reopen_cause() {
@@ -55,7 +55,7 @@ impl StudioApp {
 
     /// Stop recording, keeping the take, when the input device or the disk fails.
     pub(crate) fn watch_input(&mut self) {
-        let recording = self.recording_active();
+        let recording = self.record_engaged();
         let Some(r) = &mut self.recorder else { return };
         let Some(trouble) = r.trouble() else {
             let lost = r.lost_ms();
@@ -142,7 +142,7 @@ impl StudioApp {
     /// progress ends and is kept (`stop_play`), and since its faulted runtime acknowledges nothing
     /// the transport stops here, and the requests it refused are not shown as the user's errors.
     fn stop_for_reopen(&mut self) {
-        if self.recording_active() || self.engine.transport.playing {
+        if self.transport_active_for_reopen() {
             self.stop_play();
         }
         self.complete_stop();
@@ -161,7 +161,7 @@ impl StudioApp {
         if let Some(cause) = self.player.as_ref().and_then(Player::reopen_cause)
             && self.reopen.trouble(cause, now)
         {
-            let (recording, playing) = (self.recording_active(), self.is_playing());
+            let (recording, playing) = (self.record_engaged(), self.is_playing());
             self.stop_for_reopen();
             self.status = reopen_note(&self.reopen, recording, playing);
         }
@@ -173,7 +173,7 @@ impl StudioApp {
         if blocked {
             return;
         }
-        if self.recording_active() {
+        if self.record_engaged() {
             // A take started since (on a runtime that took no work): it ends before the device goes.
             self.stop_for_reopen();
         }
@@ -227,7 +227,7 @@ impl StudioApp {
         preserve: bool,
         open: impl FnOnce(std::sync::Arc<transit_model::Session>, &transit_playback::AudioConfig) -> Player,
     ) -> Result<bool, String> {
-        if self.recording_active() {
+        if self.record_engaged() {
             return Err(crate::audio_devices::REFUSED_RECORDING.into());
         }
         if self.player.is_none() && self.audio_devices.fake.is_none() {

@@ -148,7 +148,7 @@ impl StudioApp {
             self.tracks_selected_by_header = false;
         }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
-        if replacing && self.recording_active() {
+        if replacing && self.record_engaged() {
             self.stop_play();
             self.close_autosave();
         }
@@ -264,7 +264,7 @@ impl StudioApp {
         }
         // Show virtual devices filters the JACK Input list only: it reopens nothing.
         let audio_changed = transit_playback::AudioConfig { jack_show_virtual: self.ui.audio.jack_show_virtual, ..ns.audio.clone() } != self.ui.audio;
-        if audio_changed && self.recording_active() {
+        if audio_changed && self.record_engaged() {
             return Err(audio_devices::REFUSED_RECORDING.into());
         }
         if let Some(pace) = pace {
@@ -385,7 +385,7 @@ impl StudioApp {
         // A plug-in being made is created one frame after it is announced; come back for it.
         let loading = self.player.as_ref().is_some_and(Player::any_loading);
         ctx.request_repaint_after_secs(
-            if editors || plugin_requests || loading || self.player_requests.pending() { 0.03 } else { 1.0 } + ctx.input(|i| i.predicted_dt),
+            if editors || plugin_requests || loading || self.work_outstanding() { 0.03 } else { 1.0 } + ctx.input(|i| i.predicted_dt),
         );
         self.player_requests.show_error(&mut self.status);
         control::collect_screenshots(self, ctx);
@@ -578,7 +578,7 @@ impl StudioApp {
         arrange::track_height::boundaries(self, &ctx);
         help::panel(self, &ctx); // last, so it sees the control hovered in this frame
         crate::chrome::focus_ring(&ctx); // over everything, around the widget the keyboard focused
-        if self.is_playing() || self.engine.transport.recording {
+        if self.transport_active() {
             ctx.request_repaint_after(std::time::Duration::from_millis(1000 / 30));
         } else if self.main_meter.level[0] > 0.0001 {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));

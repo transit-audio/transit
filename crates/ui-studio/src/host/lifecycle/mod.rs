@@ -11,6 +11,7 @@
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
+mod capabilities;
 mod matrix;
 mod observe;
 mod phase;

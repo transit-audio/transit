@@ -48,7 +48,7 @@ impl StudioApp {
                 self.player_requests.recording = None;
                 self.status = "Stop pending".into();
             }
-            if self.recording_active() {
+            if self.finalizing() {
                 self.finish_recording();
             }
             return;
@@ -58,7 +58,7 @@ impl StudioApp {
 
     pub(super) fn complete_stop(&mut self) {
         self.midi_transport.retained = self.engine.transport.position;
-        if self.recording_active() {
+        if self.finalizing() {
             self.finish_recording();
         }
         self.sim = None;
@@ -129,7 +129,7 @@ impl StudioApp {
     /// if the transport is still running.
     fn retarget_loop(&mut self) {
         let want = self.wanted_loop();
-        if want == self.loop_seen || self.recording_active() {
+        if want == self.loop_seen || self.record_engaged() {
             return;
         }
         self.loop_seen = want;

@@ -41,7 +41,7 @@ impl StudioApp {
         let Some(dir) = self.autosave_dir.clone() else { return };
         let now = Instant::now();
         let last = *self.last_autosave.get_or_insert(now);
-        if self.engine.transport.recording {
+        if self.record_engaged_flag() {
             return;
         }
         if now.duration_since(last) >= INTERVAL {
@@ -81,7 +81,7 @@ impl StudioApp {
     /// with no change, while Play, Locate or Record is pending or the audio side has not applied
     /// the current document. A plug-in left out keeps its stored state and is read next time.
     pub(crate) fn read_states_timed(&mut self) -> Result<(), String> {
-        let action_pending = self.player_requests.play.is_some() || self.player_requests.locate.is_some() || self.player_requests.recording.is_some();
+        let action_pending = !self.sync_allowed();
         if action_pending || !self.sync_player_session() {
             return Err(STILL_UPDATING.into());
         }

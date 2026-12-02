@@ -203,7 +203,7 @@ impl StudioApp {
         if self.audio_devices.fake_probe.is_some() {
             return measure_blocker(true, true, false);
         }
-        measure_blocker(live, duplex, self.is_playing())
+        measure_blocker(live, duplex, self.exclusive_blocked_by_playback())
     }
 
     /// Put a hardware insert on `t`'s chain: after the last device, like any other.

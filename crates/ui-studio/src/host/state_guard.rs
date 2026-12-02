@@ -261,7 +261,7 @@ impl StudioApp {
     fn wait_for_plan(&mut self) {
         // While Play, Locate or Record is pending the frame loop publishes nothing, and the capture
         // refuses for that: the wait must not publish or poll around it (round 3, F1).
-        if self.player_requests.play.is_some() || self.player_requests.locate.is_some() || self.player_requests.recording.is_some() {
+        if !self.sync_allowed() {
             return;
         }
         let Some(p) = &self.player else { return };

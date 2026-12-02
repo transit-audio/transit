@@ -507,7 +507,7 @@ impl StudioApp {
         if !self.draft_is_open(draft) {
             return Some("Apply the changes first: Measure times the driver as it is open.");
         }
-        if self.is_playing() {
+        if self.exclusive_blocked_by_playback() {
             return Some("Stop the transport to measure.");
         }
         None
@@ -537,7 +537,7 @@ impl StudioApp {
     /// first; refused while recording (the take would be cut), leaving `ui.audio` as it was.
     pub fn apply_audio(&mut self, cfg: AudioConfig) -> Result<(), String> {
         validate(&cfg)?;
-        if self.recording_active() {
+        if self.record_engaged() {
             self.status = REFUSED_RECORDING.into();
             return Err(REFUSED_RECORDING.into());
         }
@@ -601,7 +601,7 @@ impl StudioApp {
 
     /// The window's Reconnect: reopen the same choices (a device came back, a driver changed).
     pub fn reconnect_audio_devices(&mut self) {
-        if self.recording_active() {
+        if self.record_engaged() {
             self.status = REFUSED_RECORDING.into();
             return;
         }

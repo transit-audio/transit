@@ -161,7 +161,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let systems = app.audio_devices.systems.clone().unwrap_or_default();
     let mut draft = app.audio_devices.draft.clone();
     let mut lay = AudioDevicesLayout { open: true, systems: systems.iter().map(|s| s.name.clone()).collect(), ..Default::default() };
-    let recording = app.recording_active();
+    let recording = app.record_engaged();
     let panel_open = app.audio_devices.panel.is_some();
     // The silent device (`--null-audio`) is a player, but it offers nothing to switch.
     let audio_on = (app.player.is_some() && !app.null_audio) || app.audio_devices.fake.is_some();

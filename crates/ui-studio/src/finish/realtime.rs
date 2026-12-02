@@ -136,7 +136,7 @@ impl StudioApp {
         let c = Conditions {
             live: player.is_some(),
             duplex: player.is_some_and(transit_playback::Player::duplex),
-            playing: self.is_playing() || self.engine.transport.recording,
+            playing: self.exclusive_blocked(),
             measuring: self.external_measure.running.is_some()
                 || self.audio_devices.measuring.is_some()
                 || player.is_some_and(|p| p.external_measure_running() || p.hardware_probe_running() || p.loop_calibration_running()),

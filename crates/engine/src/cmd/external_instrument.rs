@@ -42,7 +42,7 @@ pub fn specs() -> Vec<CommandSpec> {
 pub fn measure_blocker(e: &Engine, t: transit_model::TrackId) -> std::result::Result<(), String> {
     let track = e.session().track(t).ok_or_else(|| format!("no track {}", t.0))?;
     let device = track.external_instrument().ok_or("This track has no External Instrument.")?;
-    if e.transport.playing || e.transport.recording {
+    if !e.capabilities().exclusive_ok {
         return Err("Stop the transport to measure.".into());
     }
     if track.mixer.record_arm {

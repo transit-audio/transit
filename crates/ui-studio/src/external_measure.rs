@@ -252,7 +252,7 @@ impl StudioApp {
         let c = Conditions {
             live: self.player.as_ref().is_some_and(|p| !p.silent),
             duplex: self.player.as_ref().is_some_and(|p| p.duplex()),
-            playing: self.is_playing() || self.engine.transport.recording,
+            playing: self.exclusive_blocked(),
             armed: track.mixer.record_arm,
             port,
             ret,

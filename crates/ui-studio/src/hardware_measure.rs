@@ -200,7 +200,7 @@ impl StudioApp {
             return Ok(pending);
         }
         let player = self.player.as_ref().filter(|p| !p.silent).ok_or("measuring needs a live audio device")?;
-        if player.is_playing() {
+        if self.exclusive_blocked_by_playback() {
             return Err("stop the transport before measuring".into());
         }
         match kind {

@@ -112,7 +112,7 @@ fn stem_blocker(e: &Engine, t: &transit_model::Track, uncompensated: bool) -> st
 /// `uncompensated: true`. `stems: true` also writes each return to its own file.
 pub fn realtime_plan(e: &Engine, p: &Value) -> Result<RealtimePlan> {
     let path = PathBuf::from(str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?);
-    if e.transport.playing || e.transport.recording {
+    if !e.capabilities().exclusive_ok {
         return Err(bad(ID, "Stop the transport to render in real time."));
     }
     if str_param(p, "source").map(str::trim).is_some_and(|s| !s.is_empty() && !s.eq_ignore_ascii_case("main")) {

@@ -59,7 +59,7 @@ impl StudioApp {
     /// keeps an input it opened with the output (ASIO) and closes any other. Must run before the
     /// player is dropped (E5).
     pub fn close_input(&mut self) {
-        if self.recording_active() {
+        if self.finalizing() {
             self.finish_recording();
         }
         if let Some(p) = &self.player {
@@ -105,7 +105,7 @@ impl StudioApp {
             self.engine.transport.position = p.position();
             self.complete_stop();
         }
-        if collect && self.recording_active() {
+        if collect && self.finalizing() {
             self.finish_recording();
         }
         if let Some(point) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start)

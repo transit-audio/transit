@@ -15,7 +15,7 @@ use transit_model::TrackId;
 impl StudioApp {
     /// Run a session-replacing command or Quit, asking to save unsaved changes first.
     pub fn run_or_ask(&mut self, id: &str, params: Value) {
-        if self.engine.transport.recording && matches!(id, "session.new" | "session.open" | "app.quit") {
+        if self.record_engaged_flag() && matches!(id, "session.new" | "session.open" | "app.quit") {
             self.stop_play();
         }
         if matches!(id, "session.new" | "session.open" | "app.quit") && self.unsaved_changes() {
@@ -399,7 +399,7 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                         ui.close();
                     }
                     let b = ui.add_enabled(
-                        !app.engine.transport.recording && (app.player.is_some() || app.audio_devices.fake.is_some()),
+                        !app.record_engaged_flag() && (app.player.is_some() || app.audio_devices.fake.is_some()),
                         crate::chrome::MenuRow::new("Reconnect Device"),
                     );
                     audio_items.push(crate::mixer::MenuItem::at(ui, "Reconnect Device".into(), String::new(), b.rect));

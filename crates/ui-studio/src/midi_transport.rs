@@ -201,7 +201,7 @@ impl StudioApp {
                 player.cancel_midi_buttons();
             }
             self.midi_transport.waiting.clear();
-            if !self.midi_stop_pending() && !self.recording_active() {
+            if self.exclusive_ok_after_recovery() {
                 self.midi_transport.recovering = false;
             }
             return;
@@ -213,12 +213,8 @@ impl StudioApp {
             return;
         }
         let mut previous: BTreeMap<(String, u64), (Action, bool)> = BTreeMap::new();
-        let mut running = self.is_playing()
-            || self.play_pending()
-            || self.count_in_state().is_some()
-            || self.sim_count_in.is_some()
-            || self.midi_transport.take_locate.is_some();
-        let mut recording = self.recording_active() || self.midi_transport.take_locate.is_some();
+        let mut running = self.running_for_buttons();
+        let mut recording = self.record_engaged_for_buttons();
         let mut events = ordered.into_iter();
         while let Some(event) = events.next() {
             if self.midi_stop_pending() {
@@ -268,7 +264,7 @@ impl StudioApp {
             // Apply each accepted request on control immediately. This includes Record's ordinary
             // arming/count-in/pre-roll/interlock path and updates pending state within this batch.
             self.handle_transport(0.0);
-            if command == "transport.record" && !was_recording && !refused && !self.recording_active() {
+            if command == "transport.record" && !was_recording && !refused && !self.record_engaged() {
                 continue;
             }
             match action {
@@ -277,11 +273,11 @@ impl StudioApp {
                     recording = false;
                 }
                 Action::Play | Action::Continue => {
-                    running = self.is_playing() || self.play_pending();
+                    running = self.running_after_start();
                 }
                 Action::Strobe | Action::Record => {
-                    recording = self.recording_active();
-                    running = self.is_playing() || self.play_pending() || self.sim_count_in.is_some();
+                    recording = self.record_engaged();
+                    running = self.running_after_record();
                 }
                 _ => {}
             }

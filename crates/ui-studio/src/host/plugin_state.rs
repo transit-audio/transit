@@ -72,7 +72,7 @@ impl StudioApp {
     /// (`mix.insert_state`), so saves, bounces and autosaves include it.
     pub fn capture_plugin_states(&mut self) -> Result<(), String> {
         // Saving must not supersede the prerequisite of an admitted Play/Locate.
-        let action_pending = self.player_requests.play.is_some() || self.player_requests.locate.is_some() || self.player_requests.recording.is_some();
+        let action_pending = !self.sync_allowed();
         let changed = self.player.as_ref().is_some_and(|p| !p.has_requested_session(&self.engine.session_arc()));
         if (action_pending && changed) || !self.sync_player_session() {
             return Err(STILL_UPDATING.into());

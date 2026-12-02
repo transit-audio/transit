@@ -110,11 +110,12 @@ impl StudioApp {
     /// launch, unless the user quit with Quit; a take still recording is finished and always stays.
     /// True when an autosave was written now.
     pub fn close_autosave(&mut self) -> bool {
-        let recording = self.recording_active();
-        if recording {
+        // Captured before the Stop: a take still under way or still to finalize stays protected.
+        let protect_take = self.record_engaged() || self.finalizing();
+        if self.record_engaged() {
             self.stop_play();
         }
-        let keep = self.engine.is_dirty() && (recording || !self.quit_requested);
+        let keep = self.engine.is_dirty() && (protect_take || !self.quit_requested);
         // A journal still held stays on disk with the autosave that names it, or goes with it.
         if let Some(mut held) = self.placed_journal.take() {
             if keep {
@@ -150,7 +151,7 @@ impl StudioApp {
 
     /// Replace the open session with unsaved work an earlier run left behind.
     pub fn recover(&mut self, left: &transit_engine::autosave::Leftover) {
-        if self.recording_active() {
+        if self.record_engaged() {
             self.status = "Stop recording before recovering other work.".into();
             return;
         }

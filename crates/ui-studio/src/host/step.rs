@@ -54,7 +54,7 @@ impl StudioApp {
     /// outstanding, autosave, and the live input a session needs.
     pub(crate) fn step_host_after(&mut self, held: bool, now: f64) {
         crate::automation::write_pass(self, held, now);
-        if self.player_requests.play.is_none() && self.player_requests.locate.is_none() && self.player_requests.recording.is_none() {
+        if self.sync_allowed() {
             self.sync_io();
             self.sync_player_session();
             self.poll_low_latency();
