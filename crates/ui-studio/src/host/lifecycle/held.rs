@@ -53,26 +53,26 @@ impl<C> Default for Deferred<C> {
 }
 
 impl<C> Deferred<C> {
-    /// Defer `command`: the one checked insertion every caller uses (section 4: "Every command
-    /// insertion, including the remainder of a drain after a take-locate ..., uses the same checked
-    /// 32-entry insertion").
-    pub fn defer(&mut self, command: C, generation: u64) -> Result<(), DeferredFull> {
+    /// Defer `command`: the one checked insertion (section 4: "Every command insertion, including
+    /// the remainder of a drain after a take-locate ..., uses the same checked 32-entry
+    /// insertion"). A refused command comes back with the refusal, for its reply.
+    pub fn defer(&mut self, command: C, generation: u64) -> Result<(), (DeferredFull, C)> {
         if self.commands.len() >= DEFERRED_LIMIT {
-            return Err(DeferredFull);
+            return Err((DeferredFull, command));
         }
         self.commands.push((command, generation));
         Ok(())
     }
 
-    /// Defer every command of `rest` in order; the first that does not fit is refused and it and
-    /// the ones after it are returned.
+    /// Defer every command of `rest` in order through [`Deferred::defer`]; the first refused and
+    /// every one after it are returned, in order, for their replies.
     pub fn defer_all(&mut self, rest: impl IntoIterator<Item = C>, generation: u64) -> Vec<C> {
         let mut refused = Vec::new();
         for command in rest {
-            if !refused.is_empty() || self.commands.len() >= DEFERRED_LIMIT {
+            if !refused.is_empty() {
                 refused.push(command);
-            } else {
-                self.commands.push((command, generation));
+            } else if let Err((DeferredFull, command)) = self.defer(command, generation) {
+                refused.push(command);
             }
         }
         refused
@@ -122,7 +122,7 @@ mod tests {
         for i in 0..DEFERRED_LIMIT {
             d.defer(i, 0).unwrap();
         }
-        assert_eq!(d.defer(99, 0), Err(DeferredFull));
+        assert_eq!(d.defer(99, 0), Err((DeferredFull, 99)));
         assert_eq!(d.len(), DEFERRED_LIMIT);
         assert_eq!(d.release(0), (0..DEFERRED_LIMIT).collect::<Vec<_>>());
         assert!(d.is_empty());
