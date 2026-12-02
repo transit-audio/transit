@@ -262,6 +262,8 @@ impl StudioApp {
             let session = self.engine.session_arc();
             let note = crate::audio_connection::replace(&mut self.player, &mut self.recorder, || open(session, &cfg))?;
             self.player_requests.reset();
+            // The old Player is retired: nothing of its reset is left to submit.
+            self.admission.reset_preparation_pending = false;
             note
         };
         // Audio Devices shows it on every reopen path (Apply rebuilds the notes with it again).

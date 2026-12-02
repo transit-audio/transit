@@ -12,8 +12,9 @@ impl StudioApp {
             self.last_rev = self.engine.revision;
             return true;
         };
-        // ResetSession must first stop/close old-document transport and input.
-        if self.engine.transport_requests.contains(&TransportRequest::ResetSession) {
+        // ResetSession must first stop/close old-document transport and input: a reset not yet
+        // admitted, or one whose Stop could not be submitted (ADR 0062 section 7).
+        if self.engine.transport_requests.contains(&TransportRequest::ResetSession) || self.admission.reset_preparation_pending {
             return false;
         }
         // A Player whose driver asked to be reset is about to be replaced (`step_reopen`), with
@@ -181,9 +182,17 @@ impl StudioApp {
     /// Calls `Player::idle`, which hosted editors need every frame (E7). A plug-in that said its
     /// own state changed marks the session modified (issue #574).
     pub(crate) fn apply_editor_edits(&mut self) {
-        let discard = self.restore_pending || self.engine.transport_requests.contains(&TransportRequest::ResetSession);
+        // After a reset the first successful drain drops what the old document's editors still
+        // report (`Player::idle` returns untagged edits); `restore_pending` rejects meanwhile.
+        let stale = self.admission.editor_generation != self.admission.reset_generation;
+        let discard = self.restore_pending || stale || self.engine.transport_requests.contains(&TransportRequest::ResetSession);
         let Some(p) = &self.player else { return };
         let Some(edits) = self.player_requests.result(&mut self.status, p.idle()) else { return };
+        #[cfg(test)]
+        let edits = [edits, std::mem::take(&mut self.test_editor_edits)].concat();
+        if stale {
+            self.admission.editor_generation = self.admission.reset_generation;
+        }
         // Taken even when discarded: a notice from the document being replaced is not the next one's.
         let state_changed = p.take_plugin_state_changed();
         if discard {

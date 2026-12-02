@@ -112,6 +112,7 @@ impl StudioApp {
         self.sim_laps = 0;
         // The loop this pass records under; Cycle edits made while it runs wait for its end (#81).
         self.take_cycle = self.wanted_loop();
+        self.admission.pass_generation = self.admission.reset_generation;
         self.take_plan = Some(transit_engine::io::Recording {
             start: self.record_start,
             pass,

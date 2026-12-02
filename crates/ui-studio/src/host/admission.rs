@@ -1,7 +1,26 @@
-//! Applying the queued transport requests in order (ADR 0062 section 7, step 5).
+//! Applying the queued transport requests in order (ADR 0062 section 7, step 5), and the reset
+//! generation that the readers which looked for a queued `ResetSession` read instead.
 
 use super::transport::prime_disk;
 use super::*;
+
+/// What the host keeps across admissions (ADR 0062 section 7).
+#[derive(Default)]
+pub(crate) struct Admission {
+    /// Counts the session replacements applied: each `ResetSession` increments it once.
+    pub(crate) reset_generation: u64,
+    /// The generation the plug-in editors' edits were last drained in: the first successful drain
+    /// after a reset drops what the old document's editors still report.
+    pub(crate) editor_generation: u64,
+    /// The generation `copied` was made in.
+    pub(crate) copied_generation: u64,
+    /// The generation the pass under way was planned in: a pass of an older generation belongs to
+    /// a replaced document.
+    pub(crate) pass_generation: u64,
+    /// A reset whose Stop could not be submitted yet: the replacement session is not published
+    /// until a Stop is submitted or the old Player is retired.
+    pub(crate) reset_preparation_pending: bool,
+}
 
 impl StudioApp {
     /// Apply the queued transport requests in order, each seeing the effects of those before it.
@@ -10,10 +29,12 @@ impl StudioApp {
         while let Some(r) = reqs.pop_front() {
             match r {
                 TransportRequest::ResetSession => {
+                    self.admission.reset_generation += 1;
                     self.midi_transport.retained = 0;
                     self.midi_transport.take_locate = None;
                     self.midi_transport.deferred.clear();
                     self.restore_pending = true;
+                    self.admission.reset_preparation_pending = self.player.is_some();
                     if let Some(p) = &self.player {
                         let tracked = self.player_requests.stop.is_some();
                         self.player_requests.meta.stop_required(lifecycle::StopReason::Reset, tracked);
@@ -21,6 +42,7 @@ impl StudioApp {
                         p.set_speed(1.0);
                         if let Some(sequence) = self.player_requests.result(&mut self.status, p.stop()) {
                             self.player_requests.stop = Some(sequence);
+                            self.admission.reset_preparation_pending = false;
                         }
                         if let Some(sequence) = self.player_requests.result(&mut self.status, p.set_recording(false)) {
                             self.player_requests.recording = Some(sequence);
@@ -33,7 +55,10 @@ impl StudioApp {
                     self.input_failure = None;
                     self.punch = None;
                     self.arrange.gesture = None;
-                    self.copied.clear();
+                    // Copies made before this reset are the old document's.
+                    if self.admission.copied_generation < self.admission.reset_generation {
+                        self.copied.clear();
+                    }
                     self.meters.clear();
                     self.main_meter = MeterDisplay::default();
                     // The Player's last snapshot is keyed by the old document's track ids, which

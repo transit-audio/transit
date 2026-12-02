@@ -526,6 +526,7 @@ impl StudioApp {
         };
         let r = self.run(if cut { "edit.cut" } else { "edit.copy" }, json!({"tracks": tracks, "start": range.start, "end": range.end}))?;
         self.copied = if cut { Vec::new() } else { tracks.iter().map(|t| (TrackId(*t), range)).collect() };
+        self.admission.copied_generation = self.admission.reset_generation;
         Ok(r)
     }
 
@@ -533,9 +534,11 @@ impl StudioApp {
     /// Never onto the copied clips themselves: Paste there would silently replace the original
     /// (UX gap 2026-10-18, plan 06), so it is refused with a hint.
     pub fn paste_at_cursor(&mut self) -> Result<Value, String> {
-        // A session replaced since the last frame: the copied ranges are the old document's, and
-        // the frame that clears them (`TransportRequest::ResetSession`) has not run yet (#479).
-        if self.engine.transport_requests.contains(&transit_engine::TransportRequest::ResetSession) {
+        // A session replaced since the copy: the copied ranges are the old document's, whether the
+        // reset was admitted (a newer reset generation) or is still queued (#479).
+        if self.admission.copied_generation < self.admission.reset_generation
+            || self.engine.transport_requests.contains(&transit_engine::TransportRequest::ResetSession)
+        {
             self.copied.clear();
         }
         let at = self.cursor();

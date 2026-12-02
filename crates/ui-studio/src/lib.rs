@@ -219,6 +219,11 @@ pub struct StudioApp {
     pub(crate) take_cache: takes::TakeCache,
     pub player: Option<Player>,
     player_requests: host::PlayerRequests,
+    /// What the host keeps across admissions: the reset generation and its barriers (ADR 0062).
+    pub(crate) admission: host::Admission,
+    /// Editor edits a test hands to the next drain as if `Player::idle` returned them.
+    #[cfg(test)]
+    test_editor_edits: Vec<transit_playback::EditorEdit>,
     /// Input capture, opened on first record.
     pub recorder: Option<transit_playback::record::Recorder>,
     /// Synthetic recorder output for tests that must not open an input device.
@@ -412,6 +417,9 @@ impl StudioApp {
             engine,
             player,
             player_requests: host::PlayerRequests::default(),
+            admission: host::Admission::default(),
+            #[cfg(test)]
+            test_editor_edits: Vec::new(),
             take_cache: takes::TakeCache::default(),
             recorder: None,
             #[cfg(test)]

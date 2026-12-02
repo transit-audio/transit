@@ -43,6 +43,8 @@ impl StudioApp {
             p.set_speed(1.0);
             let stopped = self.player_requests.result(&mut self.status, p.stop());
             if let Some(sequence) = stopped {
+                // A Stop is submitted: a reset waiting for one may publish its session.
+                self.admission.reset_preparation_pending = false;
                 self.player_requests.stop = Some(sequence);
                 self.player_requests.play = None;
                 self.player_requests.recording = None;
