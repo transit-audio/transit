@@ -221,14 +221,24 @@ impl StudioApp {
     /// slot is taken but an earlier one is free, the device goes there and the status line says so.
     pub fn add_device(&mut self, t: TrackId, plugin: &str) -> Result<Value, String> {
         let ins = self.engine.session().track(t).map(|tr| tr.mixer.inserts.clone()).unwrap_or_default();
+        let before: Vec<u64> = ins.iter().flatten().map(|i| i.uid.get()).collect();
         let next = ins.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
-        if next < ins.len() {
-            return self.run("mix.insert", json!({"track": t.0, "slot": next, "plugin": plugin}));
-        }
-        let r = self.run("mix.insert", json!({"track": t.0, "plugin": plugin}));
-        if r.is_ok() {
-            self.status =
-                "The last device slot is in use, so the new device went into a free slot earlier in the chain (ten slots, plan 06 L1).".into();
+        let r = if next < ins.len() {
+            self.run("mix.insert", json!({"track": t.0, "slot": next, "plugin": plugin}))
+        } else {
+            let r = self.run("mix.insert", json!({"track": t.0, "plugin": plugin}));
+            if r.is_ok() {
+                self.status =
+                    "The last device slot is in use, so the new device went into a free slot earlier in the chain (ten slots, plan 06 L1).".into();
+            }
+            r
+        };
+        // The Devices row scrolls the new device into view (ADR 0057 14.7).
+        if r.is_ok()
+            && let Some(uid) =
+                self.engine.session().track(t).and_then(|tr| tr.mixer.inserts.iter().flatten().map(|i| i.uid.get()).find(|u| !before.contains(u)))
+        {
+            self.reveal_device(t, crate::devices_row::Reveal::Insert(uid));
         }
         r
     }
@@ -309,7 +319,11 @@ impl StudioApp {
         }
         self.ui.plugin_windows.retain(|k| *k != key);
         self.editors.retain(|e| e.key != key);
-        self.run("mix.instrument", json!({"track": t.0, "plugin": plugin}))
+        let r = self.run("mix.instrument", json!({"track": t.0, "plugin": plugin}));
+        if r.is_ok() {
+            self.reveal_device(t, crate::devices_row::Reveal::Instrument);
+        }
+        r
     }
 
     /// "+ FX Channel" (mixer button, Track menu, arrange quick-add): a new FX channel and its

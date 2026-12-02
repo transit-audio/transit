@@ -123,7 +123,11 @@ impl StudioApp {
         self.ui.plugin_windows.retain(|k| *k != key);
         self.editors.retain(|e| e.key != key);
         let ret = self.engine.io_map().paths_of(IoDirection::Input).next().map(|p| p.name.clone()).unwrap_or_default();
-        self.run("instrument.external", json!({"track": t.0, "return": ret}))
+        let r = self.run("instrument.external", json!({"track": t.0, "return": ret}));
+        if r.is_ok() {
+            self.reveal_device(t, crate::devices_row::Reveal::Instrument);
+        }
+        r
     }
 
     /// Change one or more of the device's fields (`return`, `gain_db`, `manual_ms`).

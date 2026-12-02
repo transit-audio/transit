@@ -1,12 +1,21 @@
 //! The device row of the Devices pane (moved from `devices.rs`): the pane's height, the row of
 //! cards right of the track tab (the MIDI effects group, a rack's card, the instrument, the
 //! inserts, "+", the sends), the drag that reorders the inserts and its drop math.
+//!
+//! The row scrolls sideways when it is wider than the lane (ADR 0057 14.7, decided by the
+//! maintainer on 2026-12-02): a horizontal wheel or trackpad gesture anywhere over the row, Shift
+//! and the wheel, or a vertical wheel unless a part that scrolls vertically itself takes it first;
+//! a floating scroll bar in the pane's lower padding while the row overflows; and, while a device
+//! is dragged by its title, near the lane's edge. The device just added, moved or copied, or
+//! whose editor was opened from its card, is scrolled into view by the least movement that shows
+//! it whole ([`reveal_offset`]). Cards outside the lane are neither drawn nor hit-tested. The
+//! offset is per track, view state in memory (`MixerState::device_scroll`), not in the session.
 
 use crate::StudioApp;
 use crate::arrange::r4;
 use crate::devices::{add_device_menu, card};
 use crate::icons::Icon;
-use crate::mixer::DevicesLayout;
+use crate::mixer::{DeviceCard, DevicesLayout};
 use crate::theme::{self, TOKENS};
 use egui::{Align2, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
 use transit_model::{Insert, TrackId, TrackKind};
@@ -80,6 +89,74 @@ pub(crate) fn pane_height(app: &StudioApp) -> f32 {
     instrument.into_iter().chain(midi_fx).chain(rack).chain(inserts).fold(STOCK_H, f32::max) + 2.0 * LANE_PAD
 }
 
+/// The gap between two items of the row; the arrow between two devices sits in its middle.
+const GAP: f32 = 14.0;
+/// The "+" button's width.
+const ADD_W: f32 = 40.0;
+/// The gap before the sends.
+const SENDS_GAP: f32 = 24.0;
+/// A column of the sends section.
+const SENDS_COL_W: f32 = 230.0;
+const SENDS_ROW_H: f32 = 18.0;
+/// While a device is dragged, the row scrolls with the pointer this close to the lane's edge
+/// (and past it), by up to this much per frame (the arrangement's marquee uses the same).
+const EDGE: f32 = 24.0;
+const MAX_STEP: f32 = 24.0;
+
+/// A card the row scrolls into view once it is laid out: the device just added, moved or copied,
+/// or whose editor was opened from its card (ADR 0057 14.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reveal {
+    /// The instrument card.
+    Instrument,
+    /// The insert with this `Insert.uid`, wherever it now is.
+    Insert(u64),
+    /// The MIDI effects group.
+    MidiFx,
+}
+
+/// The scroll offset that shows the item at `x0` (row coordinates) of width `w` whole in a view of
+/// `view` scrolled to `scroll`, by the least movement: unchanged when it is already whole, else its
+/// left or right edge at the view's edge; its left edge when it is wider than the view.
+pub(crate) fn reveal_offset(scroll: f32, x0: f32, w: f32, view: f32) -> f32 {
+    if w >= view || x0 < scroll {
+        x0
+    } else if x0 + w > scroll + view {
+        x0 + w - view
+    } else {
+        scroll
+    }
+}
+
+/// The sends section's rows per column in `lane`.
+fn sends_per_col(lane: Rect) -> usize {
+    (((lane.max.y - (lane.min.y + 16.0)) / SENDS_ROW_H).floor() as usize).max(1)
+}
+
+/// The sends section's width in `lane`: its rows (the sends, then "+ Send" while a slot is free)
+/// in columns.
+fn sends_width(t: &transit_model::Track, lane: Rect) -> f32 {
+    let used = t.mixer.sends.iter().flatten().count();
+    let rows = used + usize::from(used < t.mixer.sends.len());
+    let cols = rows.div_ceil(sends_per_col(lane)).max(1);
+    cols as f32 * (SENDS_COL_W + 10.0) - 10.0
+}
+
+/// What the row holds, left to right, after the track tab.
+enum Item {
+    MidiFx,
+    Rack,
+    /// The instrument (`None`) or the insert in that slot.
+    Card(Option<usize>),
+}
+
+impl StudioApp {
+    /// Asks the Devices row to scroll `what` on track `t` into view the next time it is laid out.
+    pub(crate) fn reveal_device(&mut self, t: TrackId, what: Reveal) {
+        self.mixer.device_reveal = Some((t, what));
+    }
+}
+
 pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     let area = ui.max_rect();
     let p = ui.painter().clone();
@@ -93,81 +170,144 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     let s = app.engine.session_arc();
     let Some(t) = s.track(tid) else { return };
     layout.track = Some(tid.0);
-    // Track tab on the left: color and name.
+    // Track tab on the left: color and name. It stays put while the row scrolls.
     let tab = Rect::from_min_max(area.min, pos2(area.min.x + 120.0, area.max.y));
     p.rect_filled(tab, 0.0, TOKENS.panel_raised);
     p.rect_filled(Rect::from_min_size(tab.min, vec2(5.0, tab.height())), 0.0, theme::rgb(t.color));
     p.with_clip_rect(tab).text(pos2(tab.min.x + 12.0, tab.min.y + 16.0), Align2::LEFT_CENTER, &t.name, FontId::proportional(13.0), TOKENS.text);
     let used = t.mixer.inserts.iter().filter(|i| i.is_some()).count();
-    let lane = Rect::from_min_max(pos2(tab.max.x + 8.0, area.min.y + 8.0), pos2(area.max.x - 8.0, area.max.y - 8.0));
-    let mut x = lane.min.x;
-    // MIDI effects come first, in their own group, then a rack's own card (its macros and its
-    // members' zones, ADR 0034) or the instrument, then the inserts (#201, ADR 0036).
+    let lane = Rect::from_min_max(pos2(tab.max.x + 8.0, area.min.y + LANE_PAD), pos2(area.max.x - 8.0, area.max.y - LANE_PAD));
+    layout.lane = r4(lane);
+    // The row's items, left to right: MIDI effects first, in their own group, then a rack's own
+    // card (its macros and its members' zones, ADR 0034) or the instrument (an instrument track's
+    // comes first, even when it has none yet: "Choose…"), then the inserts (#201, ADR 0036).
+    let mut items: Vec<(Item, egui::Vec2)> = Vec::new();
     if crate::midi_fx_panel::shows(t) {
-        let r = Rect::from_min_size(
-            pos2(x, lane.min.y),
-            vec2(crate::midi_fx_panel::CARD_W, crate::midi_fx_panel::card_height(&app.ui.midi_fx_sections, t).max(STOCK_H)),
-        );
-        layout.midi_fx = Some(crate::midi_fx_panel::card(app, ui, &p, lane, t, r, &mut layout.menu));
-        crate::icons::paint(&p.with_clip_rect(lane), pos2(r.max.x + 7.0, r.center().y), Icon::ChevronRight, 14.0, TOKENS.text_dim);
-        x += r.width() + 14.0;
+        let h = crate::midi_fx_panel::card_height(&app.ui.midi_fx_sections, t).max(STOCK_H);
+        items.push((Item::MidiFx, vec2(crate::midi_fx_panel::CARD_W, h)));
     }
     if t.is_rack() {
-        let r = Rect::from_min_size(pos2(x, lane.min.y), vec2(crate::rack_panel::CARD_W, crate::rack_panel::card_height(&s, t)));
-        layout.rack = Some(crate::rack_panel::card(app, ui, &p, lane, t, r));
-        crate::icons::paint(&p.with_clip_rect(lane), pos2(r.max.x + 7.0, r.center().y), Icon::ChevronRight, 14.0, TOKENS.text_dim);
-        x += r.width() + 14.0;
+        items.push((Item::Rack, vec2(crate::rack_panel::CARD_W, crate::rack_panel::card_height(&s, t))));
     }
-    // An instrument track's instrument comes first, even when it has none yet ("Choose…").
-    let mut cards: Vec<(Option<usize>, Option<Insert>)> = Vec::new();
     if t.kind == TrackKind::Instrument {
-        cards.push((None, t.instrument.clone()));
+        items.push((Item::Card(None), card_size(None, t.instrument.as_ref())));
     }
     for (slot, ins) in t.mixer.inserts.iter().enumerate() {
         if let Some(i) = ins {
-            cards.push((Some(slot), Some(i.clone())));
+            items.push((Item::Card(Some(slot)), card_size(Some(slot), Some(i))));
         }
     }
-    for (slot, ins) in cards {
-        let size = card_size(slot, ins.as_ref());
+    let sends = crate::mixer::takes_sends(t.kind).then(|| sends_width(t, lane));
+    // The row scrolls sideways when it is wider than the lane (ADR 0057 14.7): the offset is per
+    // track, view state in memory.
+    let content_w = items.iter().map(|(_, size)| size.x + GAP).sum::<f32>() + ADD_W + sends.map_or(0.0, |w| SENDS_GAP + w);
+    let max = (content_w - lane.width()).max(0.0);
+    let mut scroll = app.mixer.device_scroll.get(&tid).copied().unwrap_or(0.0);
+    if let Some((rt, what)) = app.mixer.device_reveal {
+        if rt != tid {
+            app.mixer.device_reveal = None;
+        } else {
+            let mut x0 = 0.0;
+            for (item, size) in &items {
+                let hit = match (item, what) {
+                    (Item::MidiFx, Reveal::MidiFx) | (Item::Card(None), Reveal::Instrument) => true,
+                    (Item::Card(Some(slot)), Reveal::Insert(uid)) => t.mixer.inserts[*slot].as_ref().is_some_and(|i| i.uid.get() == uid),
+                    _ => false,
+                };
+                if hit {
+                    scroll = reveal_offset(scroll, x0, size.x, lane.width());
+                    app.mixer.device_reveal = None;
+                    break;
+                }
+                x0 += size.x + GAP;
+            }
+        }
+    }
+    let scroll = scroll.clamp(0.0, max);
+    app.mixer.device_scroll.insert(tid, scroll);
+    layout.scroll = scroll;
+    layout.content_width = content_w;
+    let pc = p.with_clip_rect(lane);
+    let mut x = lane.min.x - scroll;
+    for (item, size) in items {
         let r = Rect::from_min_size(pos2(x, lane.min.y), size);
-        if r.min.x < lane.max.x {
-            let c = card(app, ui, &p, lane, tid, slot, ins.as_ref(), r, &mut layout.menu);
-            layout.cards.push(c);
+        // A card outside the lane is neither drawn nor hit-tested (ADR 0057 14.7).
+        let shown = r.intersects(lane);
+        match item {
+            Item::MidiFx if shown => layout.midi_fx = Some(crate::midi_fx_panel::card(app, ui, &p, lane, t, r, &mut layout.menu)),
+            Item::MidiFx => layout.midi_fx = Some(crate::midi_fx_panel::MidiFxLayout { rect: r4(r), ..Default::default() }),
+            Item::Rack if shown => layout.rack = Some(crate::rack_panel::card(app, ui, &p, lane, t, r)),
+            Item::Rack => layout.rack = Some(crate::rack_panel::RackLayout { rect: r4(r), ..Default::default() }),
+            Item::Card(slot) if shown => {
+                let ins = slot.map_or(t.instrument.as_ref(), |k| t.mixer.inserts[k].as_ref());
+                let mut c = card(app, ui, &p, lane, tid, slot, ins, r, &mut layout.menu);
+                c.visible = true;
+                layout.cards.push(c);
+            }
+            Item::Card(slot) => {
+                let ins = slot.map_or(t.instrument.as_ref(), |k| t.mixer.inserts[k].as_ref());
+                let plugin = ins.map(|i| i.plugin.clone()).unwrap_or_default();
+                let name = if plugin.is_empty() { String::new() } else { app.plugin_name(&plugin, slot.is_none()) };
+                let bypass = ins.is_some_and(|i| i.bypass);
+                layout.cards.push(DeviceCard { slot, plugin, name, bypass, rect: r4(r), ..DeviceCard::default() });
+            }
         }
         // An arrow between devices: the signal flows left to right.
-        let ax = r.max.x + 7.0;
-        crate::icons::paint(&p.with_clip_rect(lane), pos2(ax, r.center().y), Icon::ChevronRight, 14.0, TOKENS.text_dim);
-        x += size.x + 14.0;
+        crate::icons::paint(&pc, pos2(r.max.x + GAP / 2.0, r.center().y), Icon::ChevronRight, 14.0, TOKENS.text_dim);
+        x += size.x + GAP;
     }
     drag_devices(app, ui, &p, lane, tid, &mut layout);
     crate::hardware_ui::picker(app, ui.ctx());
     // "+": add a device.
-    let add = Rect::from_min_size(pos2(x, lane.min.y), vec2(40.0, lane.height()));
+    let add = Rect::from_min_size(pos2(x, lane.min.y), vec2(ADD_W, lane.height()));
     layout.add = r4(add);
-    let full = used >= t.mixer.inserts.len();
-    let resp = ui.interact(add.intersect(lane), ui.id().with(("add_device", tid.0)), Sense::click());
-    crate::help::hover(ui, &resp, crate::help::Id::DeviceChainAdd);
-    let pc = p.with_clip_rect(lane);
-    pc.rect_filled(add, crate::theme::RADIUS, if resp.hovered() && !full { TOKENS.button_hover } else { TOKENS.button });
-    crate::icons::paint(&pc, add.center(), Icon::Plus, 20.0, if full { TOKENS.text_dim } else { TOKENS.text });
-    let resp = resp.on_hover_text(if full { "All ten device slots are in use" } else { "Add an effect" });
-    if !full {
-        add_device_menu(app, &resp, tid, &mut layout.menu);
+    if add.intersects(lane) {
+        let full = used >= t.mixer.inserts.len();
+        let resp = ui.interact(add.intersect(lane), ui.id().with(("add_device", tid.0)), Sense::click());
+        crate::help::hover(ui, &resp, crate::help::Id::DeviceChainAdd);
+        pc.rect_filled(add, crate::theme::RADIUS, if resp.hovered() && !full { TOKENS.button_hover } else { TOKENS.button });
+        crate::icons::paint(&pc, add.center(), Icon::Plus, 20.0, if full { TOKENS.text_dim } else { TOKENS.text });
+        let resp = resp.on_hover_text(if full { "All ten device slots are in use" } else { "Add an effect" });
+        if !full {
+            add_device_menu(app, &resp, tid, &mut layout.menu);
+        }
     }
     // Sends of the focused track, after the chain.
-    if crate::mixer::takes_sends(t.kind) {
-        let sx = add.max.x + 24.0;
-        if sx < lane.max.x {
+    if let Some(w) = sends {
+        let sx = add.max.x + SENDS_GAP;
+        if sx < lane.max.x && sx + w > lane.min.x {
             sends_section(app, ui, &p, &s, t, sx, lane, &mut layout);
         }
     }
+    // The scroll bar in the pane's lower padding, while the row is wider than the lane, and the
+    // wheel anywhere over the row (right of the track tab): a horizontal wheel or trackpad
+    // gesture, Shift and the wheel, or a vertical wheel, unless a part that scrolls vertically
+    // itself took it first.
+    let band = Rect::from_min_max(pos2(lane.min.x, lane.max.y), pos2(lane.max.x, area.max.y));
+    let mut offset = app.mixer.device_scroll.get(&tid).copied().unwrap_or(scroll);
+    layout.bar = crate::mixer::scrollbar::h_bar(ui, ui.id().with(("devices_bar", tid.0)), lane, band, content_w, max, &mut offset);
+    let row = Rect::from_min_max(pos2(tab.max.x, area.min.y), area.max);
+    if max > 0.0
+        && app.mixer.device_drag.is_none()
+        && !app.mixer.wheel_taken
+        && ui.input(|i| i.pointer.hover_pos()).is_some_and(|pos| row.contains(pos))
+        && ui.rect_contains_pointer(row)
+    {
+        let d = ui.input(|i| i.smooth_scroll_delta);
+        let d = if d.x.abs() > d.y.abs() { d.x } else { d.y };
+        if d.abs() > 0.1 {
+            offset = (offset - d).clamp(0.0, max);
+            app.mixer.wheel_taken = true;
+        }
+    }
+    app.mixer.device_scroll.insert(tid, offset.clamp(0.0, max));
     app.mixer.devices = layout;
 }
 
-/// The device drag in progress, if any: the drop indicator while the pointer moves, and on
-/// release one `mix.insert_move` (or `mix.insert_copy` with Alt held) unless the drop changes
-/// nothing.
+/// The device drag in progress, if any: the drop indicator while the pointer moves, the row
+/// scrolling while the pointer is near the lane's edge, and on release one `mix.insert_move` (or
+/// `mix.insert_copy` with Alt held) unless the drop changes nothing. The drop math reads the
+/// cards' scrolled centers, those scrolled out of the lane included.
 fn drag_devices(app: &mut StudioApp, ui: &Ui, p: &egui::Painter, lane: Rect, tid: TrackId, layout: &mut DevicesLayout) {
     let Some(d) = app.mixer.device_drag else { return };
     let inserts: Vec<(usize, Rect)> =
@@ -190,16 +330,34 @@ fn drag_devices(app: &mut StudioApp, ui: &Ui, p: &egui::Painter, lane: Rect, tid
     let target = drop_target(&occ, d.slot, pos, alt, slots);
     if released {
         app.mixer.device_drag = None;
-        if let Some(to) = target {
-            let _ = app.reorder_device(tid, d.slot, to, alt);
+        if let Some(to) = target
+            && app.reorder_device(tid, d.slot, to, alt).is_ok()
+            && let Some(uid) = app.engine.session().track(tid).and_then(|t| t.mixer.inserts.get(to).cloned().flatten()).map(|i| i.uid.get())
+        {
+            app.reveal_device(tid, Reveal::Insert(uid));
         }
         return;
     }
     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    // Near the lane's edge (or past it) the row scrolls toward the pointer.
+    let step = |over: f32| (over / EDGE * MAX_STEP).clamp(1.0, MAX_STEP);
+    let by = if ptr.x < lane.min.x + EDGE {
+        -step(lane.min.x + EDGE - ptr.x)
+    } else if ptr.x > lane.max.x - EDGE {
+        step(ptr.x - (lane.max.x - EDGE))
+    } else {
+        0.0
+    };
+    if by != 0.0 {
+        let max = (layout.content_width - lane.width()).max(0.0);
+        let now = app.mixer.device_scroll.get(&tid).copied().unwrap_or(0.0);
+        app.mixer.device_scroll.insert(tid, (now + by).clamp(0.0, max));
+        ui.ctx().request_repaint();
+    }
     if target.is_some() {
         let x = match inserts.get(pos) {
-            Some((_, r)) => r.min.x - 7.0,
-            None => inserts.last().map_or(lane.min.x, |(_, r)| r.max.x + 7.0),
+            Some((_, r)) => r.min.x - GAP / 2.0,
+            None => inserts.last().map_or(lane.min.x, |(_, r)| r.max.x + GAP / 2.0),
         };
         layout.drop_x = Some(x);
         p.with_clip_rect(lane).line_segment([pos2(x, lane.min.y), pos2(x, lane.max.y)], Stroke::new(3.0, TOKENS.accent));
@@ -218,14 +376,16 @@ fn sends_section(
     lane: Rect,
     layout: &mut DevicesLayout,
 ) {
-    const COL_W: f32 = 230.0;
-    const ROW_H: f32 = 18.0;
     let pc = p.with_clip_rect(lane);
     pc.text(pos2(x, lane.min.y + 6.0), Align2::LEFT_CENTER, "Sends", FontId::proportional(10.5), TOKENS.text_dim);
     let top = lane.min.y + 16.0;
-    let per_col = (((lane.max.y - top) / ROW_H).floor() as usize).max(1);
-    let at =
-        |i: usize| Rect::from_min_size(pos2(x + (i / per_col) as f32 * (COL_W + 10.0), top + (i % per_col) as f32 * ROW_H), vec2(COL_W, ROW_H - 2.0));
+    let per_col = sends_per_col(lane);
+    let at = |i: usize| {
+        Rect::from_min_size(
+            pos2(x + (i / per_col) as f32 * (SENDS_COL_W + 10.0), top + (i % per_col) as f32 * SENDS_ROW_H),
+            vec2(SENDS_COL_W, SENDS_ROW_H - 2.0),
+        )
+    };
     let mut i = 0;
     let mut menu = std::mem::take(&mut layout.menu);
     for (slot, snd) in t.mixer.sends.iter().enumerate() {

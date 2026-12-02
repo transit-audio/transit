@@ -147,7 +147,11 @@ pub fn name_of(plugin: &str) -> String {
 impl StudioApp {
     /// Adds built-in MIDI effect `plugin` at the end of `t`'s chain (one undo step).
     pub fn add_midi_effect(&mut self, t: TrackId, plugin: &str) -> Result<serde_json::Value, String> {
-        self.run("mix.midi_effect", json!({"track": t.0, "plugin": plugin}))
+        let r = self.run("mix.midi_effect", json!({"track": t.0, "plugin": plugin}));
+        if r.is_ok() {
+            self.reveal_device(t, crate::devices_row::Reveal::MidiFx);
+        }
+        r
     }
 
     /// Writes one MIDI effect parameter: a drag is merged into one undo step.

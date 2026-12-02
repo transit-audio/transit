@@ -440,11 +440,23 @@ fn card_body(
     } else {
         format!("Edit {name}: open its window")
     };
-    if resp.on_hover_text(tip).clicked() && enabled {
+    let opened = if resp.on_hover_text(tip).clicked() && enabled {
         app.toggle_editor((t, key_slot));
+        !open
     } else if title_double && enabled {
         // Opens the editor, or raises the one already open (#173).
         app.show_editor((t, key_slot));
+        true
+    } else {
+        false
+    };
+    // The card whose editor was opened from it is scrolled into view (ADR 0057 14.7).
+    if opened {
+        let what = match (slot, ins) {
+            (Some(_), Some(i)) => crate::devices_row::Reveal::Insert(i.uid.get()),
+            _ => crate::devices_row::Reveal::Instrument,
+        };
+        app.reveal_device(t, what);
     }
     c.editor_button = r4(eb);
     c.editor_open = open;

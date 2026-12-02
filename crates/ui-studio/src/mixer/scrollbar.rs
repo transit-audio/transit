@@ -67,20 +67,31 @@ pub struct LaneBar {
 /// strips fit (`max` is 0). `lane` is the scrolling lane alone: the pinned main bus and
 /// "+ FX Channel" lie outside it, so they are outside the track.
 pub(super) fn lane_bar(app: &mut StudioApp, ui: &mut Ui, lane: Rect, content_w: f32, max: f32) -> Option<LaneBar> {
+    let band = Rect::from_min_max(pos2(lane.min.x, lane.max.y - chrome::SCROLL_HOVER), lane.max);
+    let mut offset = app.mixer.hscroll;
+    let bar = h_bar(ui, ui.id().with("lane_bar"), lane, band, content_w, max, &mut offset);
+    app.mixer.hscroll = offset;
+    bar
+}
+
+/// A horizontal floating bar for a view spanning `view`'s x range that shows `content_w` with
+/// `max` to scroll: the handle travels in `band` (along its bottom edge) and is dragged from it,
+/// moving `offset`. Hit and painted; `None` while the content fits (`max` is 0). Shared by the
+/// mixer's strips lane and the Devices row.
+pub(crate) fn h_bar(ui: &mut Ui, id: egui::Id, view: Rect, band: Rect, content_w: f32, max: f32, offset: &mut f32) -> Option<LaneBar> {
     if max <= 0.0 {
         return None;
     }
-    let bar = Rect::from_min_max(pos2(lane.min.x, lane.max.y - chrome::SCROLL_HOVER), lane.max);
-    let resp = ui.interact(bar, ui.id().with("lane_bar"), Sense::drag());
-    let (track, handle) = handle_len(lane.width(), content_w);
+    let resp = ui.interact(band, id, Sense::drag());
+    let (track, handle) = handle_len(view.width(), content_w);
     if resp.dragged() {
-        app.mixer.hscroll = dragged_offset(app.mixer.hscroll, resp.drag_delta().x, max, track, handle);
+        *offset = dragged_offset(*offset, resp.drag_delta().x, max, track, handle);
     }
     let (hovered, dragging) = (resp.hovered() || resp.dragged(), resp.dragged());
-    let left = lane.min.x + handle_start(track, handle, app.mixer.hscroll, max);
+    let left = view.min.x + handle_start(track, handle, *offset, max);
     let width = thickness(hovered, dragging);
-    let thumb = Rect::from_min_max(pos2(left, lane.max.y - width), pos2(left + handle, lane.max.y));
+    let thumb = Rect::from_min_max(pos2(left, band.max.y - width), pos2(left + handle, band.max.y));
     let color = ink(hovered, dragging);
-    paint(&ui.painter().with_clip_rect(lane), hovered.then_some(bar), thumb, color);
-    Some(LaneBar { track: r4(bar), thumb: r4(thumb), thumb_width: width, thumb_color: color })
+    paint(&ui.painter().with_clip_rect(band), hovered.then_some(band), thumb, color);
+    Some(LaneBar { track: r4(band), thumb: r4(thumb), thumb_width: width, thumb_color: color })
 }

@@ -382,6 +382,9 @@ pub struct DeviceCard {
     pub external_measure_text: String,
     /// Why Measure is off ("" when it can run).
     pub external_measure_blocked: String,
+    /// The card is inside the Devices lane, drawn and hit-tested; a card scrolled out of the lane
+    /// keeps only its slot, plug-in, name, bypass and rect (ADR 0057 14.7).
+    pub visible: bool,
 }
 
 /// Last frame's device chain geometry.
@@ -390,6 +393,13 @@ pub struct DevicesLayout {
     pub visible: bool,
     pub track: Option<u64>,
     pub area: R4,
+    /// The lane the row scrolls in (right of the track tab, inside the padding).
+    pub lane: R4,
+    /// How far the row is scrolled sideways, and its whole width (ADR 0057 14.7).
+    pub scroll: f32,
+    pub content_width: f32,
+    /// The row's floating scroll bar in the pane's lower padding, while the row overflows.
+    pub bar: Option<scrollbar::LaneBar>,
     /// An instrument track's MIDI effects (#201): their group card ahead of the instrument.
     pub midi_fx: Option<crate::midi_fx_panel::MidiFxLayout>,
     pub cards: Vec<DeviceCard>,
@@ -424,6 +434,12 @@ pub struct MixerState {
     pub hscroll: f32,
     pub layout: MixerLayout,
     pub devices: DevicesLayout,
+    /// How far the Devices row of each track is scrolled sideways (view state in memory, ADR 0057
+    /// 14.7).
+    pub(crate) device_scroll: std::collections::HashMap<TrackId, f32>,
+    /// A card the Devices row scrolls into view the next time it is laid out (see
+    /// `devices_row::Reveal`).
+    pub(crate) device_reveal: Option<(TrackId, crate::devices_row::Reveal)>,
     /// The device being dragged in the chain (see `devices_row::chain`).
     pub(crate) device_drag: Option<crate::devices_row::DeviceDrag>,
     /// Built-in plug-ins (from `engine.plugins`), read once.
@@ -447,7 +463,7 @@ pub struct MixerState {
     /// The control under the pointer as last drawn (Delete resets it).
     pub hover: Option<Target>,
     /// A control took the wheel this frame, so the strips don't scroll.
-    wheel_taken: bool,
+    pub(crate) wheel_taken: bool,
     /// How far each overflowing section's rows are scrolled (points), by track and section.
     pub(crate) overflow: std::collections::HashMap<(u64, OverflowSection), f32>,
     /// The key dropdown's tap choice while an insert has no key yet: pre-fader when true.
