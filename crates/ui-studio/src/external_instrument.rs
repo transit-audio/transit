@@ -137,6 +137,27 @@ impl StudioApp {
     }
 }
 
+/// Where the card keeps its Latency draft (the text typed, not yet applied), under the Devices
+/// row's Ui `ui`.
+fn latency_draft_id(ui: &Ui, t: TrackId) -> egui::Id {
+    ui.id().with(("ext_latency", t.0))
+}
+
+/// Where the card keeps its Gain draft (the value dragged or typed, not yet applied).
+fn gain_draft_id(ui: &Ui, t: TrackId) -> egui::Id {
+    ui.id().with(("ext_gain", t.0))
+}
+
+/// Discards the card's drafts on track `t`: called by the Devices row when the card is scrolled
+/// wholly out of the lane and not drawn, so a draft typed before can never be applied.
+pub(crate) fn discard_drafts(ui: &Ui, t: TrackId) {
+    let (latency, gain) = (latency_draft_id(ui, t), gain_draft_id(ui, t));
+    ui.data_mut(|d| {
+        d.remove::<String>(latency);
+        d.remove::<f32>(gain);
+    });
+}
+
 /// The card's width and height: it asks for the rows below and never less than the width at which
 /// the Latency field and the Measure button sit side by side (the Devices row follows the tallest
 /// card, issue #96).
@@ -276,27 +297,21 @@ pub(crate) fn card(
     // Latency set by hand, in ms; empty clears it. Measure sits beside it.
     say("Latency", rows.latency_label, TOKENS.text_dim);
     let field = rows.latency;
-    let id = ui.id().with(("ext_latency", t.0));
-    // A typed field of the Devices row (`devices_row::typed_field`): not drawn while wholly outside
-    // the lane, and its draft (kept under `id`) dropped when an edit ends that way.
-    let l = crate::devices_row::typed_field(
-        ui,
-        id,
-        field,
-        lane,
-        |ui| ui.data_mut(|d| d.remove::<String>(id)),
-        |ui| {
-            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| manual_text(e));
-            let l = ui.put(field, egui::TextEdit::singleline(&mut text).hint_text("Set manually\u{2026} ms").font(font.clone()));
-            if l.changed() {
-                ui.data_mut(|d| d.insert_temp(id, text));
-            }
-            l
-        },
-    );
-    if let Some(l) = l {
+    let id = latency_draft_id(ui, t);
+    // Wholly outside the Devices lane the field is not drawn (it loses the focus) and its draft is
+    // discarded (`devices_row::outside_lane`); it is drawn in a child with its own id, so its id
+    // never depends on what was drawn before it.
+    if crate::devices_row::outside_lane(field, lane) {
+        ui.data_mut(|d| d.remove::<String>(id));
+    } else {
+        let mut fu = crate::devices_row::widget_ui(ui, id.with("field"), field);
+        let mut text = fu.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| manual_text(e));
+        let l = fu.put(field, egui::TextEdit::singleline(&mut text).id(id.with("edit")).hint_text("Set manually\u{2026} ms").font(font.clone()));
+        if l.changed() {
+            fu.data_mut(|d| d.insert_temp(id, text));
+        }
         if l.lost_focus()
-            && let Some(text) = ui.data_mut(|d| d.remove_temp::<String>(id))
+            && let Some(text) = fu.data_mut(|d| d.remove_temp::<String>(id))
         {
             match parse_manual(&text) {
                 Some(v) if v.as_f64().map(|x| x as f32) != e.manual_ms() => change = Some(json!({"manual_ms": v})),
@@ -312,35 +327,22 @@ pub(crate) fn card(
     // Gain on the return: edited locally, one command when the drag or typing ends.
     say("Gain", rows.gain_label, TOKENS.text_dim);
     let field = rows.gain;
-    let id = ui.id().with(("ext_gain", t.0));
-    let mut gain = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| e.gain_db());
-    // Typed text is a draft until Enter or a click elsewhere; Escape cancels it. A typed field of
-    // the Devices row (`devices_row::typed_field`): not drawn while wholly outside the lane, a drag's
-    // value (kept under `id`) dropped and the typed text never applied when an edit ends that way.
-    let g = crate::devices_row::typed_field(
-        ui,
-        id,
-        field,
-        lane,
-        |ui| ui.data_mut(|d| d.remove::<f32>(id)),
-        |ui| {
-            ui.put(
-                field,
-                egui::DragValue::new(&mut gain)
-                    .range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1)
-                    .speed(0.1)
-                    .fixed_decimals(1)
-                    .suffix(" dB")
-                    .update_while_editing(false),
-            )
-        },
-    );
-    if let Some(g) = g {
+    let id = gain_draft_id(ui, t);
+    // The value being dragged or typed is a draft, one command when the drag or the typing ends.
+    // Wholly outside the Devices lane the field is not drawn and the draft is discarded; its own
+    // child id keeps its focus, text and drag when a field or card before it is skipped.
+    if crate::devices_row::outside_lane(field, lane) {
+        ui.data_mut(|d| d.remove::<f32>(id));
+    } else {
+        let mut fu = crate::devices_row::widget_ui(ui, id.with("field"), field);
+        let mut gain = fu.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| e.gain_db());
+        let g =
+            fu.put(field, egui::DragValue::new(&mut gain).range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1).speed(0.1).fixed_decimals(1).suffix(" dB"));
         if g.changed() {
-            ui.data_mut(|d| d.insert_temp(id, gain));
+            fu.data_mut(|d| d.insert_temp(id, gain));
         }
-        if (g.drag_stopped() || g.lost_focus()) && ui.data(|d| d.get_temp::<f32>(id)).is_some() {
-            ui.data_mut(|d| d.remove::<f32>(id));
+        if (g.drag_stopped() || g.lost_focus()) && fu.data(|d| d.get_temp::<f32>(id)).is_some() {
+            fu.data_mut(|d| d.remove::<f32>(id));
             if (gain - e.gain_db()).abs() > f32::EPSILON {
                 change = Some(json!({"gain_db": gain}));
             }

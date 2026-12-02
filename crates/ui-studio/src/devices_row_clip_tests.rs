@@ -319,88 +319,72 @@ fn manual_ms(p: &Pane) -> Option<f32> {
     p.app.engine.session().track(p.t).unwrap().external_instrument().and_then(|e| e.manual_ms())
 }
 
-/// One frame with the row at `x`.
+/// Frames with the row at `x`.
 fn at_scroll(p: &mut Pane, x: f32, frames: usize) {
     p.app.mixer.device_scroll.insert(p.t, x);
     p.frames(frames);
 }
 
-/// Asserts `check` in the frame the row moves to `out`, in the very next frame with the row back
-/// at `back` (inside egui's two-pass focus-loss window, where a kept text could be applied), in
-/// several frames after, and again across a longer stay out and back: a draft that left the lane
-/// is never applied.
-fn never_applied(p: &mut Pane, out: f32, back: f32, what: &str, check: &dyn Fn(&Pane) -> bool) {
-    at_scroll(p, out, 1);
-    assert!(check(p), "{what}: the frame the field leaves");
+fn pass(p: &Pane) -> u64 {
+    p.ctx.cumulative_pass_nr()
+}
+
+/// The hidden-field rule, with the focused field typed into while visible: the departure frame
+/// (the row moved to `out`, `event` delivered in that same frame), then the row back at `back` in
+/// the very next pass, inside egui's two-pass lost-focus window (the passes are counted), then
+/// later frames. `check` holds at each step, and nothing has focus once the field has left.
+fn depart_and_return(p: &mut Pane, out: f32, back: f32, event: Vec<Event>, what: &str, check: &dyn Fn(&Pane) -> bool) {
+    let visible = pass(p);
+    p.app.mixer.device_scroll.insert(p.t, out);
+    p.app.synthetic.extend(event);
+    p.frames(1);
+    let departure = pass(p);
+    assert_eq!(departure, visible + 1, "{what}: one pass, the first with the field out");
+    assert!(p.app.synthetic.is_empty(), "{what}: the event was delivered in the departure frame");
+    assert!(check(p), "{what}: the departure frame");
+    assert!(!p.focused(), "{what}: the field has lost the focus");
     at_scroll(p, back, 1);
-    assert!(check(p), "{what}: the next frame, back in view");
+    assert_eq!(pass(p), departure + 1, "{what}: back in the very next pass");
+    assert!(check(p), "{what}: the next pass, back in view");
     p.frames(5);
-    assert!(check(p), "{what}: frames after it is back");
-    assert!(!p.focused(), "{what}: nothing has focus");
-    at_scroll(p, out, 5);
-    assert!(check(p), "{what}: frames out");
-    at_scroll(p, back, 1);
-    assert!(check(p), "{what}: back again");
-    p.frames(5);
-    assert!(check(p), "{what}: frames after that");
+    assert!(check(p), "{what}: later frames");
     assert!(!p.focused(), "{what}: still nothing has focus");
+}
+
+fn enter() -> Vec<Event> {
+    let key = |pressed| Event::Key { key: egui::Key::Enter, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+    vec![key(true), key(false)]
+}
+
+fn ext_card(p: &Pane) -> crate::mixer::DeviceCard {
+    p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().clone()
 }
 
 fn ext_gain(p: &Pane) -> f32 {
     p.app.engine.session().track(p.t).unwrap().external_instrument().map_or(f32::NAN, |e| e.gain_db())
 }
 
-/// External Instrument Gain (a `DragValue`): a typed value, the field scrolled wholly out with a
-/// sliver of its card still drawn and back at once: the gain never changes and no command runs.
+/// External Instrument Latency (an app-held draft): typed while visible, the field scrolled wholly
+/// out (its card still drawn) with Enter pressed in that frame, back in the next pass: nothing is
+/// applied, and back in view the field shows the old value.
 #[test]
-fn an_external_gain_typed_and_scrolled_out_is_never_applied() {
+fn an_external_latency_draft_is_discarded_when_the_field_leaves_the_lane() {
     for ppp in SCALES {
         let mut p = external_pane(ppp);
-        let field = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().external_gain;
-        let card = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().rect;
-        let f = field(&p);
-        click(&mut p.app, mid(f));
-        p.frames(3);
-        assert!(p.focused(), "the Gain field takes the focus at {ppp}");
-        retype(&mut p, "6");
-        let undo = undo_len(&mut p.app);
-        let out = p.scroll() + f[2] - p.lane()[0] + 4.0;
-        at_scroll(&mut p, out, 1);
-        let (lane, f2, c) = (p.lane(), field(&p), card(&p));
-        assert!(f2[2] < lane[0] && c[2] > lane[0], "the field {f2:?} is out, a sliver of the card {c:?} is in {lane:?}");
-        never_applied(&mut p, out, 0.0, "gain", &|p| ext_gain(p) == 0.0);
-        assert_eq!(undo_len(&mut p.app), undo, "no instrument.external command ran at {ppp}");
-    }
-}
-
-/// A draft typed into the External Instrument's Latency field (an app-side draft), scrolled wholly
-/// out of the lane (a sliver of its card still drawn) and back: Enter while out and every frame
-/// after apply nothing, and back in view the field shows the old value. Partly visible, the field
-/// types and commits.
-#[test]
-fn an_external_latency_draft_scrolled_out_of_the_lane_is_never_applied() {
-    for ppp in SCALES {
-        let mut p = external_pane(ppp);
-        let field = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().external_latency;
-        let f = field(&p);
+        let f = ext_card(&p).external_latency;
         click(&mut p.app, mid(f));
         p.frames(3);
         assert!(p.focused(), "the Latency field takes the focus at {ppp}");
         retype(&mut p, "12.5");
         let out = p.scroll() + f[2] - p.lane()[0] + 10.0;
-        at_scroll(&mut p, out, 1);
-        assert!(field(&p)[2] < p.lane()[0], "the field is out");
-        key(&mut p.app, "Enter");
-        never_applied(&mut p, out, 0.0, "latency", &|p| manual_ms(p).is_none());
-        let shapes = p.shapes();
-        assert!(!has_text(&shapes, "12.5"), "back in view, the field shows the old value");
+        depart_and_return(&mut p, out, 0.0, enter(), "latency", &|p| manual_ms(p).is_none());
+        assert!(!has_text(&p.shapes(), "12.5"), "back in view, the field shows the old value at {ppp}");
         // Partly visible, it types and commits.
-        p.straddle_left(field(&p));
-        let f = field(&p);
+        p.straddle_left(ext_card(&p).external_latency);
+        let f = ext_card(&p).external_latency;
         cut_by(p.lane(), f, p.lane()[0]);
         click(&mut p.app, (f[2] - 6.0, (f[1] + f[3]) / 2.0));
         p.frames(3);
-        assert!(p.focused());
         retype(&mut p, "7");
         key(&mut p.app, "Enter");
         p.frames(3);
@@ -408,56 +392,157 @@ fn an_external_latency_draft_scrolled_out_of_the_lane_is_never_applied() {
     }
 }
 
-/// The same for a MIDI effect's value field (Velocity's Scale, a `DragValue`).
+/// External Instrument Gain (an app-held draft: one command when the typing ends): typed while
+/// visible, scrolled wholly out with Enter in that frame, back in the next pass: the gain stays
+/// what it was and no command runs.
 #[test]
-fn a_midi_effect_value_typed_and_scrolled_out_of_the_lane_is_never_applied() {
+fn an_external_gain_draft_is_discarded_when_the_field_leaves_the_lane() {
     for ppp in SCALES {
-        let mut app = app();
-        let t = new_track(&mut app, json!({"kind": "instrument"}));
-        app.add_midi_effect(t, "midi_velocity").unwrap();
-        add_gains(&mut app, t, 10);
-        let mut p = Pane::show(app, t, ppp);
-        let field = |p: &Pane| p.app.mixer.devices.midi_fx.as_ref().unwrap().rows[0].params.iter().find(|(id, _, _)| id == "scale").unwrap().2;
-        let scale = |p: &Pane| p.app.engine.session().track(p.t).unwrap().midi_effects[0].params.get("scale").copied().unwrap_or(100.0);
-        let f = field(&p);
+        let mut p = external_pane(ppp);
+        let f = ext_card(&p).external_gain;
+        click(&mut p.app, mid(f));
+        p.frames(3);
+        assert!(p.focused(), "the Gain field takes the focus at {ppp}");
+        retype(&mut p, "6");
+        let undo = undo_len(&mut p.app);
+        // Wholly out, a sliver of its card still drawn.
+        let out = p.scroll() + f[2] - p.lane()[0] + 4.0;
+        depart_and_return(&mut p, out, 0.0, enter(), "gain", &|p| ext_gain(p) == 0.0);
+        assert_eq!(undo_len(&mut p.app), undo, "no instrument.external command ran at {ppp}");
+    }
+}
+
+fn midi_pane(ppp: f32, external: bool) -> Pane {
+    let mut app = app();
+    app.engine.set_io_map(transit_model::IoMap::for_device("test", "test", 4, 4));
+    let t = new_track(&mut app, json!({"kind": "instrument"}));
+    if external {
+        app.set_external_instrument(t).unwrap();
+    }
+    app.add_midi_effect(t, "midi_velocity").unwrap();
+    add_gains(&mut app, t, 10);
+    Pane::show(app, t, ppp)
+}
+
+fn scale_field(p: &Pane) -> [f32; 4] {
+    p.app.mixer.devices.midi_fx.as_ref().unwrap().rows[0].params.iter().find(|(id, _, _)| id == "scale").unwrap().2
+}
+
+fn scale(p: &Pane) -> f32 {
+    p.app.engine.session().track(p.t).unwrap().midi_effects[0].params.get("scale").copied().unwrap_or(100.0)
+}
+
+/// A MIDI effect's value field applies as you type, as before: what was typed while visible is
+/// applied, and a digit typed in the frame the field leaves the lane reaches nothing.
+#[test]
+fn a_midi_effect_value_keeps_what_was_typed_and_takes_no_keys_once_out() {
+    for ppp in SCALES {
+        let mut p = midi_pane(ppp, false);
+        let f = scale_field(&p);
         click(&mut p.app, mid(f));
         p.frames(3);
         assert!(p.focused(), "the field takes the focus at {ppp}");
         retype(&mut p, "50");
+        assert_eq!(scale(&p), 50.0, "typing applies as you type");
         let out = p.scroll() + f[2] - p.lane()[0] + 4.0;
-        at_scroll(&mut p, out, 1);
-        assert!(field(&p)[2] < p.lane()[0], "the field is out");
+        depart_and_return(&mut p, out, 0.0, vec![Event::Text("7".into())], "scale", &|p| scale(p) == 50.0);
+    }
+}
+
+/// The value being typed into External Gain keeps its focus, text and cursor when the Latency
+/// field before it scrolls wholly out while Gain stays partly visible.
+#[test]
+fn gain_keeps_its_edit_when_the_latency_field_before_it_scrolls_out() {
+    for ppp in SCALES {
+        let mut p = external_pane(ppp);
+        let g = ext_card(&p).external_gain;
+        click(&mut p.app, mid(g));
+        p.frames(3);
+        retype(&mut p, "1");
+        let focus = p.ctx.memory(|m| m.focused());
+        assert!(focus.is_some(), "Gain is being typed into at {ppp}");
+        let c = ext_card(&p);
+        let x = p.scroll() + c.rect[0] - p.lane()[0] + 200.0;
+        at_scroll(&mut p, x, 2);
+        let (lane, c) = (p.lane(), ext_card(&p));
+        assert!(
+            c.external_latency[2] < lane[0] && c.external_gain[2] > lane[0],
+            "Latency {:?} is out, Gain {:?} partly in {lane:?}",
+            c.external_latency,
+            c.external_gain
+        );
+        assert_eq!(p.ctx.memory(|m| m.focused()), focus, "Gain keeps the focus");
+        typed(&mut p.app, "2");
+        p.frames(2);
         key(&mut p.app, "Enter");
-        never_applied(&mut p, out, 0.0, "scale", &|p| scale(p) == 100.0);
-        let shapes = p.shapes();
-        let f = field(&p);
-        let in_field: Vec<String> = shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Text(x)
-                    if s.shape.visual_bounding_rect().intersects(egui::Rect::from_min_max(egui::pos2(f[0], f[1]), egui::pos2(f[2], f[3]))) =>
-                {
-                    Some(x.galley.job.text.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(in_field.concat(), "100 %", "back in view, the field shows the old value");
-        // A new edit starts from the value, not from the old draft.
+        p.frames(3);
+        assert_eq!(ext_gain(&p), 12.0, "the text and its cursor were kept: 1 then 2 at {ppp}");
+    }
+}
+
+/// A drag on External Gain carries on when the Latency field before it scrolls wholly out.
+#[test]
+fn a_gain_drag_carries_on_when_the_latency_field_before_it_scrolls_out() {
+    for ppp in SCALES {
+        let mut p = external_pane(ppp);
+        let g = ext_card(&p).external_gain;
+        let from = (g[2] - 10.0, (g[1] + g[3]) / 2.0);
+        hold_drag(&mut p.app, &p.ctx, &mut p.time, from, (from.0 + 10.0, from.1), Modifiers::NONE);
+        let dragged = p.ctx.dragged_id();
+        assert!(dragged.is_some(), "a drag on Gain at {ppp}");
+        let c = ext_card(&p);
+        let x = p.scroll() + c.rect[0] - p.lane()[0] + 200.0;
+        at_scroll(&mut p, x, 2);
+        assert!(ext_card(&p).external_latency[2] < p.lane()[0], "Latency is out");
+        assert_eq!(p.ctx.dragged_id(), dragged, "the drag is the same widget's");
+        for k in 1..=6 {
+            p.app.synthetic.push(Event::PointerMoved(egui::pos2(from.0 + 10.0 + 5.0 * k as f32, from.1)));
+        }
+        play_queue(&mut p.app, &p.ctx, &mut p.time);
+        release_at(&mut p.app, &p.ctx, &mut p.time, (from.0 + 40.0, from.1), Modifiers::NONE);
+        assert!(ext_gain(&p) > 2.5, "the drag went on past the scroll: {} at {ppp}", ext_gain(&p));
+    }
+}
+
+/// The value being typed into External Gain keeps its edit when the whole MIDI effect card before
+/// it scrolls out (and is not drawn).
+#[test]
+fn gain_keeps_its_edit_when_a_whole_card_before_it_scrolls_out() {
+    for ppp in SCALES {
+        let mut p = midi_pane(ppp, true);
+        let g = ext_card(&p).external_gain;
+        click(&mut p.app, mid(g));
+        p.frames(3);
+        retype(&mut p, "1");
+        let focus = p.ctx.memory(|m| m.focused());
+        assert!(focus.is_some());
+        let fx = p.app.mixer.devices.midi_fx.as_ref().unwrap().rect;
+        let x = p.scroll() + fx[2] - p.lane()[0] + 30.0;
+        at_scroll(&mut p, x, 2);
+        let fx = p.app.mixer.devices.midi_fx.as_ref().unwrap().rect;
+        assert!(fx[2] < p.lane()[0] && ext_card(&p).external_gain[2] > p.lane()[0], "the MIDI card is out, Gain in");
+        assert_eq!(p.ctx.memory(|m| m.focused()), focus, "Gain keeps the focus at {ppp}");
+        typed(&mut p.app, "2");
+        p.frames(2);
+        key(&mut p.app, "Enter");
+        p.frames(3);
+        assert_eq!(ext_gain(&p), 12.0, "the text was kept at {ppp}");
+    }
+}
+
+/// A Latency draft whose whole card scrolls out (not drawn) is discarded by the row: back in view
+/// in the next pass, nothing is applied and the field shows the old value.
+#[test]
+fn a_latency_draft_whose_card_scrolls_wholly_out_is_discarded() {
+    for ppp in SCALES {
+        let mut p = external_pane(ppp);
+        let f = ext_card(&p).external_latency;
         click(&mut p.app, mid(f));
         p.frames(3);
-        key(&mut p.app, "Enter");
-        p.frames(3);
-        assert_eq!(scale(&p), 100.0, "a new edit does not bring the old draft back");
-        p.straddle_left(field(&p));
-        let f = field(&p);
-        click(&mut p.app, (f[2] - 6.0, (f[1] + f[3]) / 2.0));
-        p.frames(3);
-        assert!(p.focused());
-        retype(&mut p, "50");
-        key(&mut p.app, "Enter");
-        p.frames(3);
-        assert_eq!(scale(&p), 50.0, "a partly visible field commits at {ppp}");
+        retype(&mut p, "12.5");
+        let out = p.scroll() + ext_card(&p).rect[2] - p.lane()[0] + 10.0;
+        depart_and_return(&mut p, out, 0.0, Vec::new(), "latency, card out", &|p| manual_ms(p).is_none());
+        assert!(!has_text(&p.shapes(), "12.5"), "back in view, the field shows the old value at {ppp}");
     }
 }
 
@@ -541,45 +626,5 @@ fn a_mixer_gain_being_typed_survives_a_shorter_window_and_the_devices_pane_openi
             }
             assert_eq!(volume(&p), -6.0, "{case}: Enter commits the Mixer's value at {ppp}");
         }
-    }
-}
-
-/// The card itself scrolled out (not drawn at all) for a frame while its Gain is being typed, then
-/// back at once: the edit ended with the frame the field was not drawn in, so nothing is applied.
-#[test]
-fn an_external_gain_whose_card_scrolls_wholly_out_is_never_applied() {
-    for ppp in SCALES {
-        let mut p = external_pane(ppp);
-        let card = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().clone();
-        let f = card(&p).external_gain;
-        click(&mut p.app, mid(f));
-        p.frames(3);
-        assert!(p.focused(), "the Gain field takes the focus at {ppp}");
-        retype(&mut p, "6");
-        let out = p.scroll() + card(&p).rect[2] - p.lane()[0] + 10.0;
-        at_scroll(&mut p, out, 1);
-        assert!(!card(&p).visible, "the whole card is out");
-        never_applied(&mut p, out, 0.0, "gain, card out", &|p| ext_gain(p) == 0.0);
-    }
-}
-
-/// The same with the Latency field's draft: its card scrolled wholly out (not drawn) and back,
-/// the draft is dropped, Enter applies nothing and the field shows the old value.
-#[test]
-fn an_external_latency_draft_whose_card_scrolls_wholly_out_is_dropped() {
-    for ppp in SCALES {
-        let mut p = external_pane(ppp);
-        let card = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().clone();
-        let f = card(&p).external_latency;
-        click(&mut p.app, mid(f));
-        p.frames(3);
-        assert!(p.focused(), "the Latency field takes the focus at {ppp}");
-        retype(&mut p, "12.5");
-        let out = p.scroll() + card(&p).rect[2] - p.lane()[0] + 10.0;
-        at_scroll(&mut p, out, 1);
-        assert!(!card(&p).visible, "the whole card is out");
-        never_applied(&mut p, out, 0.0, "latency, card out", &|p| manual_ms(p).is_none());
-        let shapes = p.shapes();
-        assert!(!has_text(&shapes, "12.5"), "back in view, the field shows the old value at {ppp}");
     }
 }

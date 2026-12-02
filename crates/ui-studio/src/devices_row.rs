@@ -191,7 +191,7 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     // widget partly scrolled under the track tab or past the right edge keeps its geometry and is
     // cropped, in paint and in input alike (egui intersects every widget's hit rect with its Ui's
     // clip). The track tab, the scroll bar in the padding and the wheel use the pane's own Ui.
-    let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(("devices_row", tid.0)));
+    let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id(egui::Id::new(("devices_row", tid.0))));
     row_ui.set_clip_rect(lane.intersect(ui.clip_rect()));
     // The track tab with the gap after it, and the gap at the right end, take the pointer
     // themselves (and do nothing with it), so egui's touch tolerance never hands a click or drag
@@ -274,6 +274,10 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
             }
             Item::Card(slot) => {
                 let ins = slot.map_or(t.instrument.as_ref(), |k| t.mixer.inserts[k].as_ref());
+                // A card not drawn discards the drafts it keeps (`devices_row::outside_lane`).
+                if slot.is_none() && ins.and_then(Insert::external_instrument).is_some() {
+                    crate::external_instrument::discard_drafts(&row_ui, tid);
+                }
                 let plugin = ins.map(|i| i.plugin.clone()).unwrap_or_default();
                 let name = if plugin.is_empty() { String::new() } else { app.plugin_name(&plugin, slot.is_none()) };
                 let bypass = ins.is_some_and(|i| i.bypass);
@@ -345,61 +349,23 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     app.mixer.devices = layout;
 }
 
-/// Whether a field drawn at `field` lies wholly outside the Devices lane `lane`.
+/// Whether a field drawn at `field` lies wholly outside the Devices lane `lane`. A field of the
+/// row that can be typed into is not drawn in a frame where this holds, so it loses the keyboard
+/// focus and takes no more keys. A draft the app keeps for it, not yet applied (the External
+/// Instrument's Latency and Gain, a send's typed value), is discarded by that field's own code.
+/// Number fields that apply as you type (a MIDI effect's values) keep what was typed while
+/// visible, as before.
 pub(crate) fn outside_lane(field: Rect, lane: Rect) -> bool {
     !field.intersects(lane)
 }
 
-/// The edit session of one typed field in the row (see [`typed_field`]).
-#[derive(Clone, Copy, Default)]
-struct FieldSession {
-    /// The session number, part of the field's widget id.
-    n: u64,
-    /// The field had the keyboard focus when it was last drawn.
-    editing: bool,
-    /// The egui pass it was last drawn in.
-    drawn: u64,
-}
-
-/// THE RULE for every field in the Devices row that can be typed into (ADR 0057 14.7): draw it
-/// through this function. In a frame where `field` lies wholly outside the lane the field is not
-/// instantiated, so egui drops its keyboard focus and never applies its text; and an edit in
-/// progress that was not drawn in the previous pass (hidden, or its card scrolled out) has ended:
-/// `discard` drops the draft the field's own code keeps (an app-side draft), and the field's widget
-/// id moves to a new session. The new id matters for egui's `DragValue`: it keeps its typed text
-/// in a private per-id edit state, which it commits when the widget is drawn again within two
-/// passes of losing the focus and otherwise keeps for the next edit, and that state cannot be
-/// removed from outside egui; under a new id the old text can never be applied. A field partly in
-/// the lane is drawn and keeps working. `key` is the field's stable id (also the key of its
-/// session); `draw` draws the field into a child Ui whose rect is `field`. Nothing here reads the
-/// global focus, other panes or the frame's input.
-pub(crate) fn typed_field(
-    ui: &mut Ui,
-    key: egui::Id,
-    field: Rect,
-    lane: Rect,
-    discard: impl FnOnce(&mut Ui),
-    draw: impl FnOnce(&mut Ui) -> egui::Response,
-) -> Option<egui::Response> {
-    let pass = ui.ctx().cumulative_pass_nr();
-    let mut s = ui.data(|d| d.get_temp::<FieldSession>(key)).unwrap_or_default();
-    let hidden = outside_lane(field, lane);
-    if s.editing && (hidden || s.drawn + 1 != pass) {
-        s.n += 1;
-        s.editing = false;
-        discard(ui);
-    }
-    let out = if hidden {
-        None
-    } else {
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field).id_salt((key, s.n)));
-        let r = draw(&mut child);
-        s.editing = r.has_focus();
-        s.drawn = pass;
-        Some(r)
-    };
-    ui.data_mut(|d| d.insert_temp(key, s));
-    out
+/// A child Ui at `rect` with the explicit id `id`, for one widget of the row that egui would
+/// otherwise give an automatic id. egui derives automatic ids from the parent's running count of
+/// children, so a widget's id (its focus, a text edit's cursor, a drag in progress) would change
+/// whenever a card or a field before it is skipped because it is scrolled out of the lane; inside
+/// this child, ids derive from `id` alone.
+pub(crate) fn widget_ui(ui: &mut Ui, id: egui::Id, rect: Rect) -> Ui {
+    ui.new_child(egui::UiBuilder::new().max_rect(rect).id(id))
 }
 
 /// The device drag in progress, if any: the drop indicator while the pointer moves, the row

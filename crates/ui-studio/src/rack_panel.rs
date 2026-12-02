@@ -176,7 +176,9 @@ fn macro_knob(
     cell: Rect,
 ) {
     // The cell keeps its geometry; the parent's clip (the Devices lane) crops it in paint and input.
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell));
+    // Its own id keeps the knob's when something before it is skipped (`devices_row::widget_ui`).
+    let cell_id = ui.id().with(("rack_macro_cell", rack.0, i));
+    let mut child = crate::devices_row::widget_ui(ui, cell_id, cell);
     child.set_clip_rect(child.clip_rect().intersect(lane));
     child.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let k = crate::widgets::param_knob::show(&mut child, egui::Id::new(("rack_macro", rack.0, i)), name, &MACRO_INFO, value, app.ui.middle_c);

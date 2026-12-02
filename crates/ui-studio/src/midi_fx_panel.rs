@@ -208,7 +208,9 @@ fn param_control(
     }
     Some(match pi.unit {
         Unit::Choice => {
-            let resp = ui.put(field, egui::Button::new(egui::RichText::new(crate::middle_c::param_text(pi, stored, app.ui.middle_c)).size(10.5)));
+            let fid = field_id(ui, t, index, pi);
+            let mut fu = crate::devices_row::widget_ui(ui, fid, field);
+            let resp = fu.put(field, egui::Button::new(egui::RichText::new(crate::middle_c::param_text(pi, stored, app.ui.middle_c)).size(10.5)));
             let names = crate::middle_c::choice_texts(pi, app.ui.middle_c);
             let mut picked = None;
             crate::chrome::popup_menu(&resp, true).width(130.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -234,7 +236,9 @@ fn param_control(
         // A toggle (value fields returned above).
         _ => {
             let on = stored >= 0.5;
-            let resp = ui.put(field, egui::Button::new(egui::RichText::new(if on { "On" } else { "Off" }).size(10.5)).selected(on));
+            let fid = field_id(ui, t, index, pi);
+            let mut fu = crate::devices_row::widget_ui(ui, fid, field);
+            let resp = fu.put(field, egui::Button::new(egui::RichText::new(if on { "On" } else { "Off" }).size(10.5)).selected(on));
             if resp.clicked() {
                 app.set_midi_effect_param(t, index, pi.id, if on { 0.0 } else { 1.0 });
                 app.engine.end_merge();
@@ -244,9 +248,9 @@ fn param_control(
     })
 }
 
-/// A parameter's value field: a typed field of the Devices row (`devices_row::typed_field`), not
-/// drawn while wholly outside the lane. Typed text is a draft until Enter or a click elsewhere (the
-/// value-field rule); Escape cancels it, and so does the field leaving the lane.
+/// A parameter's value field: it applies as you type, as before. Wholly outside the Devices lane
+/// it is not drawn (it loses the focus and keeps what was applied); it is drawn in a child with
+/// its own id, so its id never depends on what was drawn before it.
 #[allow(clippy::too_many_arguments)]
 fn value_field(
     app: &mut StudioApp,
@@ -258,23 +262,18 @@ fn value_field(
     pi: &'static ParamInfo,
     stored: f32,
 ) -> Option<egui::Response> {
+    if crate::devices_row::outside_lane(field, lane) {
+        return None;
+    }
     let mut v = stored;
     let suffix = match pi.unit {
         Unit::Percent => " %",
         Unit::Semitones => " st",
         _ => "",
     };
-    let key = ui.id().with(("midi_fx_field", t.0, index, pi.id));
-    let resp = crate::devices_row::typed_field(
-        ui,
-        key,
-        field,
-        lane,
-        |_| {},
-        |ui| {
-            ui.put(field, egui::DragValue::new(&mut v).range(pi.min..=pi.max).speed(0.25).max_decimals(0).suffix(suffix).update_while_editing(false))
-        },
-    )?;
+    let fid = field_id(ui, t, index, pi);
+    let mut fu = crate::devices_row::widget_ui(ui, fid, field);
+    let resp = fu.put(field, egui::DragValue::new(&mut v).range(pi.min..=pi.max).speed(0.25).max_decimals(0).suffix(suffix));
     if resp.changed() && v.to_bits() != stored.to_bits() {
         app.set_midi_effect_param(t, index, pi.id, v);
     }
@@ -282,6 +281,12 @@ fn value_field(
         app.engine.end_merge();
     }
     Some(resp)
+}
+
+/// The explicit id of parameter `pi`'s control on MIDI effect `index` of `t` (see
+/// `devices_row::widget_ui`).
+fn field_id(ui: &Ui, t: TrackId, index: usize, pi: &ParamInfo) -> egui::Id {
+    ui.id().with(("midi_fx_field", t.0, index, pi.id))
 }
 
 /// Draws the group card for `t` at `r`; returns its layout.
