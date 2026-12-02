@@ -95,15 +95,8 @@ impl StudioApp {
     /// Adapted from `SoundApp::play_from_selection`: play from the cursor; with Cycle on and a
     /// selection, loop the selection (the engine's loop range is the selection, plan 06 L6).
     pub fn play_from_cursor(&mut self) {
-        if let Some(sel) = self.wanted_loop() {
-            self.start_play(sel.start, None, Some(sel));
-        } else {
-            let s = self.engine.session();
-            let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
-            let at = self.cursor();
-            // Pre-roll may start in the pre-count zone and never before it (ADR 0052 decision 5).
-            self.start_play(crate::at_or_after_start(s, at - preroll), None, None);
-        }
+        let (from, end, looped) = self.cursor_start();
+        self.start_play(from, end, looped);
     }
 
     /// Move a running playhead (a click on the ruler or the timeline while playing).

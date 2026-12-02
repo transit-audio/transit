@@ -68,3 +68,28 @@ pub(crate) fn release(p: &Player) -> Result<Sequence, PlayerError> {
 pub(crate) fn set_loop(p: &Player, looped: Option<Range>) -> Result<Sequence, PlayerError> {
     p.set_loop(looped)
 }
+
+/// Where the starts begin, one implementation each (moved unchanged from `play_from_cursor` and
+/// the `PlaySelection` request).
+impl crate::StudioApp {
+    /// Play from the cursor: with Cycle on and a selection, loop the selection; otherwise from the
+    /// cursor with pre-roll. Callers: `play_from_cursor`.
+    pub(crate) fn cursor_start(&self) -> (Samples, Option<Samples>, Option<Range>) {
+        if let Some(sel) = self.wanted_loop() {
+            (sel.start, None, Some(sel))
+        } else {
+            let s = self.engine.session();
+            let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
+            let at = self.cursor();
+            // Pre-roll may start in the pre-count zone and never before it (ADR 0052 decision 5).
+            (crate::at_or_after_start(s, at - preroll), None, None)
+        }
+    }
+
+    /// Play the stored selection, read from the session start (ADR 0052 decision 7). Callers: the
+    /// `PlaySelection` request.
+    pub(crate) fn selection_start(&self) -> (Samples, Option<Samples>, Option<Range>) {
+        let sel = transit_engine::zone_read::selection(self.engine.session());
+        (sel.start, Some(sel.end.max(sel.start + 1)), None)
+    }
+}
