@@ -325,19 +325,24 @@ fn at_scroll(p: &mut Pane, x: f32, frames: usize) {
     p.frames(frames);
 }
 
-/// Asserts `check` in the frame the row moves to `out`, in several frames after, right after the
-/// row moves back to `back` (within egui's two-pass focus-loss window) and several frames after
-/// that: a draft that left the lane is never applied.
+/// Asserts `check` in the frame the row moves to `out`, in the very next frame with the row back
+/// at `back` (inside egui's two-pass focus-loss window, where a kept text could be applied), in
+/// several frames after, and again across a longer stay out and back: a draft that left the lane
+/// is never applied.
 fn never_applied(p: &mut Pane, out: f32, back: f32, what: &str, check: &dyn Fn(&Pane) -> bool) {
     at_scroll(p, out, 1);
     assert!(check(p), "{what}: the frame the field leaves");
-    p.frames(5);
-    assert!(check(p), "{what}: frames after");
-    assert!(!p.focused(), "{what}: nothing has focus");
     at_scroll(p, back, 1);
-    assert!(check(p), "{what}: the frame it is back");
+    assert!(check(p), "{what}: the next frame, back in view");
     p.frames(5);
     assert!(check(p), "{what}: frames after it is back");
+    assert!(!p.focused(), "{what}: nothing has focus");
+    at_scroll(p, out, 5);
+    assert!(check(p), "{what}: frames out");
+    at_scroll(p, back, 1);
+    assert!(check(p), "{what}: back again");
+    p.frames(5);
+    assert!(check(p), "{what}: frames after that");
     assert!(!p.focused(), "{what}: still nothing has focus");
 }
 
