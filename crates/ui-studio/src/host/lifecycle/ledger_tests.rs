@@ -18,12 +18,12 @@ fn a_receipt_retires_only_its_own_fact() {
     // Play A, then Record: Record is tracked beside A; A's receipt retires A alone.
     l.start(1);
     l.record(2, t);
-    assert_eq!(l.receipt(1), Retired::Start { current: true });
+    assert_eq!(l.receipt(0, 1), Retired::Start { current: true });
     assert!(l.record_tracked(t));
     assert_eq!(l.tracked().starts, 0);
-    assert_eq!(l.receipt(2), Retired::Record(t));
+    assert_eq!(l.receipt(0, 2), Retired::Record(t));
     // A receipt with no live fact has no lifecycle effect, also a second time.
-    assert_eq!(l.receipt(2), Retired::Nothing);
+    assert_eq!(l.receipt(0, 2), Retired::Nothing);
     assert!(l.idle());
 }
 
@@ -37,8 +37,8 @@ fn a_record_off_never_takes_a_tracked_records_place() {
     l.record_off(6);
     let tracked = l.tracked();
     assert!(tracked.record && tracked.record_off);
-    assert_eq!(l.receipt(5), Retired::Record(t));
-    assert_eq!(l.receipt(6), Retired::RecordOff);
+    assert_eq!(l.receipt(0, 5), Retired::Record(t));
+    assert_eq!(l.receipt(0, 6), Retired::RecordOff);
     assert!(l.idle());
 }
 
@@ -55,8 +55,8 @@ fn a_closed_group_lends_the_next_neither_members_nor_its_applied_bit() {
     l.new_group();
     l.start(3);
     assert_eq!(l.group(), StartGroup { members: 1, applied: false });
-    assert_eq!(l.receipt(1), Retired::Start { current: false });
-    assert_eq!(l.receipt(3), Retired::Start { current: true });
+    assert_eq!(l.receipt(0, 1), Retired::Start { current: false });
+    assert_eq!(l.receipt(0, 3), Retired::Start { current: true });
     assert_eq!(l.group(), StartGroup { members: 0, applied: false });
     assert_eq!(l.tracked().starts, 1);
 }
@@ -68,13 +68,13 @@ fn frontiers_retire_every_stop_and_release_up_to_them() {
     l.stop(7);
     l.render_stop(9);
     l.release(4);
-    let r = l.frontiers(7, 0);
+    let r = l.frontiers(0, 7, 0);
     assert_eq!(r, FrontierRetired { stops: true, release: false });
     let t = l.tracked();
     assert_eq!((t.stops, t.render_stops, t.release), (0, 1, true));
     // A frontier that reaches nothing new retires nothing.
-    assert_eq!(l.frontiers(7, 0), FrontierRetired::default());
-    assert_eq!(l.frontiers(9, 4), FrontierRetired { stops: true, release: true });
+    assert_eq!(l.frontiers(0, 7, 0), FrontierRetired::default());
+    assert_eq!(l.frontiers(0, 9, 4), FrontierRetired { stops: true, release: true });
     assert!(l.idle());
 }
 
@@ -101,11 +101,11 @@ fn only_a_tickets_own_terminal_stage_retires_its_record() {
     let mut l = Ledger::<u64>::default();
     l.record(1, older);
     l.record(2, t);
-    assert!(l.terminal_stage(older));
+    assert!(l.terminal_stage(0, older));
     assert!(!l.record_tracked(older) && l.record_tracked(t));
     // The older Record's later refusal receipt finds nothing.
-    assert_eq!(l.receipt(1), Retired::Nothing);
-    assert!(!l.terminal_stage(older));
+    assert_eq!(l.receipt(0, 1), Retired::Nothing);
+    assert!(!l.terminal_stage(0, older));
 }
 
 #[test]
@@ -114,10 +114,10 @@ fn every_locate_is_tracked_separately() {
     l.locate(1);
     l.locate(2);
     assert_eq!(l.tracked().locates, 2);
-    assert_eq!(l.receipt(1), Retired::Locate);
+    assert_eq!(l.receipt(0, 1), Retired::Locate);
     assert_eq!(l.tracked().locates, 1);
     assert!(l.sync_blocked());
-    assert_eq!(l.receipt(2), Retired::Locate);
+    assert_eq!(l.receipt(0, 2), Retired::Locate);
     assert!(!l.sync_blocked());
 }
 
@@ -151,4 +151,79 @@ fn stop_and_release_do_not_block_session_sync() {
     assert!(!l.sync_blocked());
     l.record_off(4);
     assert!(l.sync_blocked());
+}
+
+/// Sequences are Player-local: after the old Player's retirement the new Player's lane numbers
+/// its requests from the start again. A receipt, frontier or stage drained from the old Player
+/// (applied late, say from an effect queued before the replacement) retires nothing of the new.
+#[test]
+fn an_old_players_receipts_never_retire_the_new_players_facts() {
+    let (t, _) = tickets();
+    let mut l = Ledger::<u64>::default();
+    l.start(1);
+    l.stop(2);
+    l.record(3, t);
+    let old = l.runtime();
+    l.retire_runtime();
+    assert!(l.idle());
+    assert_ne!(l.runtime(), old);
+    // The new Player reuses the same sequences.
+    l.start(1);
+    l.stop(2);
+    l.record(3, t);
+    let before = l.clone();
+    assert_eq!(l.receipt(old, 1), Retired::Nothing);
+    assert_eq!(l.frontiers(old, 2, 2), FrontierRetired::default());
+    assert!(!l.terminal_stage(old, t));
+    assert_eq!(l, before, "nothing of the new Player retired");
+    // The new Player's own receipts and frontiers retire as usual.
+    let new = l.runtime();
+    assert_eq!(l.receipt(new, 1), Retired::Start { current: true });
+    assert!(l.frontiers(new, 2, 0).stops);
+    assert!(l.terminal_stage(new, t));
+    assert!(l.idle());
+}
+
+/// A fault retires every fact on the same Player: its runtime number stays, so its own later
+/// receipts are still recognized (and find nothing).
+#[test]
+fn a_fault_retires_every_fact_and_keeps_the_runtime() {
+    let mut l = Ledger::<u64>::default();
+    l.start(1);
+    let runtime = l.runtime();
+    l.retire_all();
+    assert_eq!(l.runtime(), runtime);
+    assert_eq!(l.receipt(runtime, 1), Retired::Nothing);
+    l.start(2);
+    assert_eq!(l.receipt(runtime, 2), Retired::Start { current: true });
+}
+
+/// A reset generation change on the same Player is not request retirement: a session replaced
+/// while requests are tracked submits its Stop (C12) and retires nothing; each old request still
+/// retires on its own receipt or frontier, on the same runtime.
+#[test]
+fn a_reset_on_the_same_player_keeps_every_request_fact() {
+    use crate::host::lifecycle::{Effect, Event, Facts, TransportPhase, next};
+    let (t, _) = tickets();
+    let mut l = Ledger::<u64>::default();
+    l.start(1);
+    l.locate(2);
+    l.record(3, t);
+    l.record_off(4);
+    let runtime = l.runtime();
+    let facts = Facts { tracked: l.tracked(), group: l.group(), reset_generation: 1, ..Facts::default() };
+    let reset = next(&TransportPhase::Playing, &Event::ResetSession, &facts);
+    assert!(!reset.effects.contains(&Effect::RetireAll), "{:?}", reset.effects);
+    assert!(reset.effects.contains(&Effect::SubmitStop));
+    // The host applies the reset: its Stop is tracked; nothing is retired, the runtime stays.
+    l.stop(5);
+    assert_eq!(l.runtime(), runtime);
+    let t2 = l.tracked();
+    assert_eq!((t2.starts, t2.locates, t2.record, t2.record_off, t2.stops), (1, 1, true, true, 1));
+    assert_eq!(l.receipt(runtime, 3), Retired::Record(t));
+    assert_eq!(l.receipt(runtime, 2), Retired::Locate);
+    assert_eq!(l.receipt(runtime, 1), Retired::Start { current: true });
+    assert_eq!(l.receipt(runtime, 4), Retired::RecordOff);
+    assert!(l.frontiers(runtime, 5, 0).stops);
+    assert!(l.idle());
 }

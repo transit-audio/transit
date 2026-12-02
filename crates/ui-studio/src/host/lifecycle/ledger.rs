@@ -8,6 +8,19 @@
 //! uses `transit_playback::action_lane::Sequence`. Retirement is independent of the phase: the
 //! ledger says which fact a receipt retired, and the matrix (`super::next`) says what that changes.
 //! Unused by the app until the activation commit of slice S2d.
+//!
+//! Two adapter contracts, both tested here:
+//! - **Sequences are Player-local.** Each Player's action lane numbers its requests from zero, so a
+//!   sequence means nothing without the Player it came from. The ledger keeps a runtime number:
+//!   the host reads it ([`Ledger::runtime`]) when it drains a Player and passes it back with every
+//!   receipt, frontier and stage it applies, including those it queued for after the refresh. At
+//!   the old Player's actual retirement the host calls [`Ledger::retire_runtime`], which retires
+//!   every fact and moves to a new runtime number, so an old Player's drained notice, queued effect
+//!   or frontier can never retire a fact of the new Player, even with an equal sequence.
+//! - **A reset generation is not request retirement.** A session replaced on the same Player
+//!   changes the host's reset generation (held and deferred work, copies and editor edits), never
+//!   the ledger: every request fact stays tracked until its own receipt, frontier or stage, a
+//!   fault, or the Player's retirement. Nothing here reads the reset generation.
 
 use super::types::{OWED_STOP_DEADLINE, StartGroup, Tracked};
 use std::time::Duration;
@@ -16,6 +29,9 @@ use transit_playback::record::start::Ticket;
 /// The tracked requests and the owed Stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ledger<S> {
+    /// The runtime number of the Player whose requests these are; moved by
+    /// [`Ledger::retire_runtime`].
+    runtime: u64,
     /// The current start group's tracked members and its `applied` bit.
     members: Vec<S>,
     applied: bool,
@@ -38,6 +54,7 @@ pub struct Ledger<S> {
 impl<S> Default for Ledger<S> {
     fn default() -> Self {
         Self {
+            runtime: 0,
             members: Vec::new(),
             applied: false,
             closed: Vec::new(),
@@ -160,8 +177,17 @@ impl<S: Copy + Ord> Ledger<S> {
         self.owed_since.is_some_and(|since| now.saturating_sub(since) >= OWED_STOP_DEADLINE)
     }
 
-    /// Retire the fact an action receipt with sequence `s` acknowledges.
-    pub fn receipt(&mut self, s: S) -> Retired {
+    /// The runtime number the host tags what it drains from the current Player with.
+    pub fn runtime(&self) -> u64 {
+        self.runtime
+    }
+
+    /// Retire the fact an action receipt with sequence `s`, drained from the Player of `runtime`,
+    /// acknowledges. A receipt of another runtime (a retired Player's) retires nothing.
+    pub fn receipt(&mut self, runtime: u64, s: S) -> Retired {
+        if runtime != self.runtime {
+            return Retired::Nothing;
+        }
         if take(&mut self.members, &s) {
             return Retired::Start { current: true };
         }
@@ -187,16 +213,23 @@ impl<S: Copy + Ord> Ledger<S> {
         Retired::Nothing
     }
 
-    /// A Failed or Cancelled stage of `ticket` retires its Record early; true when one was tracked.
-    pub fn terminal_stage(&mut self, ticket: Ticket) -> bool {
+    /// A Failed or Cancelled stage of `ticket`, read from the Player of `runtime`, retires its
+    /// Record early; true when one was tracked.
+    pub fn terminal_stage(&mut self, runtime: u64, ticket: Ticket) -> bool {
+        if runtime != self.runtime {
+            return false;
+        }
         let before = self.records.len();
         self.records.retain(|(_, t)| *t != ticket);
         self.records.len() != before
     }
 
-    /// The acknowledgment frontiers (stop, release) retire every Stop and release at or before
-    /// them.
-    pub fn frontiers(&mut self, stop: S, release: S) -> FrontierRetired {
+    /// The acknowledgment frontiers (stop, release) of the Player of `runtime` retire every Stop
+    /// and release at or before them. Another runtime's frontiers retire nothing.
+    pub fn frontiers(&mut self, runtime: u64, stop: S, release: S) -> FrontierRetired {
+        if runtime != self.runtime {
+            return FrontierRetired::default();
+        }
         let (stops, renders, releases) = (self.stops.len(), self.render_stops.len(), self.releases.len());
         self.stops.retain(|s| *s > stop);
         self.render_stops.retain(|s| *s > stop);
@@ -204,10 +237,16 @@ impl<S: Copy + Ord> Ledger<S> {
         FrontierRetired { stops: self.stops.len() != stops || self.render_stops.len() != renders, release: self.releases.len() != releases }
     }
 
-    /// A fault, the old Player's retirement or shutdown: every fact and the owed Stop retired,
-    /// every group closed.
+    /// A fault or shutdown: every fact and the owed Stop retired, every group closed. The Player
+    /// (and so the runtime number) stays.
     pub fn retire_all(&mut self) {
-        *self = Self::default();
+        *self = Self { runtime: self.runtime, ..Self::default() };
+    }
+
+    /// The old Player's actual retirement: every fact retired and a new runtime number, so nothing
+    /// drained from the old Player can act on the new one's requests.
+    pub fn retire_runtime(&mut self) {
+        *self = Self { runtime: self.runtime.wrapping_add(1), ..Self::default() };
     }
 
     /// The tracked requests, counted, as the matrix reads them.

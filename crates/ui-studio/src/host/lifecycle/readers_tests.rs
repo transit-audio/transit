@@ -84,7 +84,7 @@ fn a_tracked_record_off_keeps_finalizing_and_exclusive_ok_false() {
     l.record_off(1);
     let c = capabilities(&TransportPhase::Stopped, &l, Beside::default());
     assert!(c.finalizing && c.work_outstanding && !c.exclusive_ok);
-    assert_eq!(l.receipt(1), super::super::ledger::Retired::RecordOff);
+    assert_eq!(l.receipt(0, 1), super::super::ledger::Retired::RecordOff);
     let c = capabilities(&TransportPhase::Stopped, &l, Beside::default());
     assert!(!c.finalizing && !c.work_outstanding && c.exclusive_ok);
 }
@@ -116,7 +116,7 @@ fn a_resume_whose_stop_retired_before_its_record_off_still_reads_as_stopping_to_
     requests.stop(1);
     requests.record_off(2);
     // The Stop's frontier arrives first; the record-off's receipt has not.
-    assert!(requests.frontiers(1, 0).stops);
+    assert!(requests.frontiers(0, 1, 0).stops);
     let facts = Facts { tracked: requests.tracked(), position: 10, cursor: 10, ..Facts::default() };
     let frontier = next(&resume, &Event::StopFrontier, &facts);
     assert_eq!(frontier.phase, resume);
@@ -127,7 +127,7 @@ fn a_resume_whose_stop_retired_before_its_record_off_still_reads_as_stopping_to_
     let c = capabilities(&resume, &requests, Beside::default());
     assert!(c.record_engaged && c.finalizing && c.work_outstanding && !c.exclusive_ok);
     // Its receipt retires it; the check then holds and submits the full Record start at the target.
-    assert_eq!(requests.receipt(2), super::super::ledger::Retired::RecordOff);
+    assert_eq!(requests.receipt(0, 2), super::super::ledger::Retired::RecordOff);
     let facts = Facts { tracked: requests.tracked(), ..facts };
     let check = next(&resume, &Event::ResumeCheck(RecordPrep::Ready(start)), &facts);
     assert_eq!(check.effects, vec![Effect::SubmitRecord(start)]);
