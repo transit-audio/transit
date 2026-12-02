@@ -213,7 +213,7 @@ fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
     t.app.test_approximate_start = approximate;
     t.app.test_approximate_at_finish = at_finish;
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     t.app.start_play(96_000, None, None);
     t.stop(1);
     assert_eq!(t.app.engine.session().track(track).unwrap().clips().len(), 1);
@@ -264,7 +264,7 @@ fn recording_stop(count: u32) {
         count_in: None,
     });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     t.app.start_play(96_000, None, None);
     let before = t.app.engine.undo_history();
     t.stop(count);
@@ -398,7 +398,7 @@ fn record_pressed_mid_loop_while_cycling_stacks_an_audio_take_per_lap_issue_567(
     let plan = t.app.take_plan.clone().expect("a pass is planned");
     assert_eq!((plan.start, plan.pass, plan.cycle), (56_000, None, Some(cycle)), "the plan keeps the loop the pass records under");
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     t.stop(1);
     let tr = t.app.engine.session().track(track).unwrap();
     let mut laps: Vec<(i64, i64, i64)> = tr.playlists.iter().flat_map(|p| p.clips.iter().map(|c| (c.source_offset(), c.start, c.length))).collect();
@@ -419,7 +419,7 @@ fn stop_laps(t: &mut T, track: TrackId, take: &TakeFile, pass: i64) {
     t.app.record_start = 0;
     t.app.take_plan = Some(transit_engine::io::Recording { pass: Some(pass), rate: 48_000, ..transit_engine::io::Recording::new(0) });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     t.app.start_play(4, None, None);
     t.stop(1);
 }
@@ -464,11 +464,11 @@ fn cycle_recording_ends_at_its_lap_limit_with_every_lap_a_take_issue_522() {
     let start = transit_playback::record::start::Point { host_ns: 0, output_frame: 10_000, position };
     t.app.finished_test_midi = Some(transit_playback::MidiTake { tracks: vec![keys], start: Some(start), events, dropped: 0, device_rate: 48_000 });
     let mut frames = 0;
-    while t.app.recording_active() && frames < 200 {
+    while t.app.record_engaged() && frames < 200 {
         t.frames(1);
         frames += 1;
     }
-    assert!(!t.app.recording_active() && !t.app.is_playing(), "the recording ended by itself after {frames} frames");
+    assert!(!t.app.record_engaged() && !t.app.is_playing(), "the recording ended by itself after {frames} frames");
     // A frame moves the simulated transport on by 800 samples, so a lap is 20 frames: the third
     // wrap is seen in the 61st frame, and the recording ends then, not a lap later.
     assert_eq!(frames, 61, "it ended at the first check after the third lap");
@@ -488,7 +488,7 @@ fn cycle_recording_ends_at_its_lap_limit_with_every_lap_a_take_issue_522() {
     // Record again at once: the new pass counts its laps from the start, so it runs on.
     t.app.begin_pass(Vec::new());
     t.frames(30);
-    assert!(t.app.recording_active() && t.app.is_playing(), "{}", t.app.status);
+    assert!(t.app.record_engaged() && t.app.is_playing(), "{}", t.app.status);
     t.stop(1);
     assert_eq!(laps(&t.app, audio).len(), 3, "the earlier takes stay");
 }
@@ -521,7 +521,7 @@ fn more_short_laps_than_the_message_list_holds_are_counted_exactly() {
     t.app.record_start = 0;
     t.app.take_plan = Some(transit_engine::io::Recording { pass: Some(15_950), rate: 48_000, ..transit_engine::io::Recording::new(0) });
     t.app.finished_test_takes = Some((tracks.iter().map(|tr| (*tr, take.0.to_path_buf())).collect(), None));
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     t.app.start_play(4, None, None);
     t.stop(1);
     let held = t.app.engine.messages.iter().filter(|m| m.starts_with(transit_engine::take_laps::SHORT_LAP_NOTE)).count();

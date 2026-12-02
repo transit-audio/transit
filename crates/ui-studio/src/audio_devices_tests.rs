@@ -186,7 +186,7 @@ fn ui_set_audio_reopens_the_devices_too() {
 fn apply_while_recording_is_refused() {
     let mut t = T::new();
     t.open_window();
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     let want = AudioConfig { input: Some(SCARLETT_IN.into()), ..Default::default() };
     assert_eq!(t.app.apply_audio(want), Err(REFUSED_RECORDING.to_string()));
     assert_eq!(t.app.status, REFUSED_RECORDING);
@@ -582,7 +582,7 @@ fn reopened_input_is_connected_to_monitor() {
 #[test]
 fn reconnect_menu_and_direct_call_refuse_recording() {
     let mut t = T::new();
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     t.app.reconnect_audio();
     assert_eq!(t.app.status, REFUSED_RECORDING);
     assert!(t.app.engine.transport.recording);
@@ -594,7 +594,7 @@ fn reconnect_menu_and_direct_call_refuse_recording() {
     assert!(t.reopened().is_empty());
     assert!(t.app.engine.transport.recording);
     // The same menu works when the take has stopped.
-    t.app.engine.transport.recording = false;
+    crate::host::testing::set_guard_recording(&mut t.app, false);
     t.frames(2);
     if !t.app.arrange.bar_menu.iter().any(|m| m.label == "Reconnect Device") {
         let bar = serde_json::to_value(&t.app.arrange.bar_menu).unwrap();
@@ -1125,7 +1125,7 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         end: None,
         count_in: None,
     });
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     let note = |frame, message| transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false };
     let events = vec![
         note(1_000, transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE }),
@@ -1144,7 +1144,7 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
     assert_eq!(audio_clips.len(), 1, "the audio take is kept");
     assert_eq!(audio_clips[0].length, 1024, "up to the request: none of the blocks after it");
     run(&mut t, &driver, 30);
-    assert!(!t.app.recording_active());
+    assert!(crate::host::testing::nothing_records(&t.app));
     assert_eq!(driver.opens().len(), 4, "then the device reopened");
     assert_eq!(t.app.engine.session().track(track).unwrap().clips().len(), 1, "and nothing was spliced onto the take");
     assert_eq!(t.app.reopen.reopened(), 1);
@@ -1434,7 +1434,7 @@ fn the_recording_refusal_line_reads_text() {
     let mut app = crate::tests::app();
     let ctx = egui::Context::default();
     let mut time = 0.0;
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     app.open_audio_devices();
     crate::tests::frames(&mut app, &ctx, 4, &mut time);
     let shapes = crate::tests::frame_shapes(&mut app, &ctx, &mut time);

@@ -375,7 +375,7 @@ mod midi {
             end: None,
             count_in: None,
         });
-        t.app.engine.transport.recording = true;
+        crate::host::testing::set_guard_recording(&mut t.app, true);
         t.app.start_play(4 * BEAT, None, None);
         t.app.finished_test_midi = Some(MidiTake { tracks: vec![m], start: Some(start), events, dropped: 0, device_rate: 48_000 });
         t.app.stop_play();

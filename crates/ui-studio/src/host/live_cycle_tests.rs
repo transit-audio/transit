@@ -308,7 +308,7 @@ mod lap_clock {
         let latched = app.record_clock.unwrap();
         // To just past the fourth wrap, a frame after each block.
         run_until(&mut app, 400, |a| completed(a) >= 4);
-        assert!(app.recording_active(), "{}", app.status);
+        assert!(app.record_engaged(), "{}", app.status);
         let before = app.player.as_ref().unwrap().position();
         stall(&mut app, 188);
         assert!(app.player.as_ref().unwrap().position() > before, "the playhead came back ahead: no backward step to see");
@@ -333,7 +333,7 @@ mod lap_clock {
         assert_eq!(app.player.as_ref().unwrap().position(), at, "the same position three laps later");
         frame(&mut app);
         assert_eq!(completed(&app), laps + 3);
-        assert!(app.recording_active(), "below the limit it records on");
+        assert!(app.record_engaged(), "below the limit it records on");
     }
 
     /// Record pressed while the loop plays, halfway in (#567): the first lap runs from the latch
@@ -371,7 +371,7 @@ mod lap_clock {
         let refused = app.run("transport.record", json!({})).unwrap_err();
         assert_eq!(refused, crate::host::recording::record_speed_refusal(0.5), "refused at once (B13)");
         step(&mut app);
-        assert!(app.take_plan.is_none() && !app.recording_active(), "nothing records");
+        assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app), "nothing records");
         assert!(!app.player.as_ref().unwrap().midi_recording_prepared(), "nothing was armed");
         assert_eq!(app.status, crate::host::recording::record_speed_refusal(0.5));
         assert_eq!(app.status, "Cannot record at half speed: recording runs at normal speed only. Press Stop, then Record.");
@@ -384,7 +384,7 @@ mod lap_clock {
     fn half_speed_is_refused_while_a_recording_is_pending_or_under_way() {
         let (mut app, _dir) = armed(5);
         app.start_recording();
-        assert!(app.recording_active() && app.record_clock.is_none(), "pending: not latched yet");
+        assert!(app.record_engaged() && app.record_clock.is_none(), "pending: not latched yet");
         let refused = app.run("transport.half_speed", json!({})).unwrap_err();
         assert_eq!(refused, crate::host::recording::HALF_SPEED_WHILE_RECORDING, "refused at once (B13)");
         step(&mut app);
@@ -396,7 +396,7 @@ mod lap_clock {
         step(&mut app);
         assert_eq!(app.player.as_ref().unwrap().speed(), 1.0, "under way");
         assert_eq!(app.status, crate::host::recording::HALF_SPEED_WHILE_RECORDING);
-        assert!(app.recording_active() && app.take_plan.is_some(), "the pass goes on");
+        assert!(app.record_engaged() && app.take_plan.is_some(), "the pass goes on");
     }
 
     /// A held start the player refuses because the transport was not at normal speed reads the
@@ -407,10 +407,10 @@ mod lap_clock {
         let want = "Recording could not start: the transport was not at normal speed.";
         let (mut app, _dir) = armed(5);
         app.start_recording();
-        assert!(app.recording_active(), "{}", app.status);
+        assert!(app.record_engaged(), "{}", app.status);
         app.player.as_ref().unwrap().report_start_failure(StartFailure::Speed);
         step(&mut app);
-        assert!(app.take_plan.is_none() && !app.recording_active(), "nothing records");
+        assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app), "nothing records");
         assert_eq!(app.status, want, "at the end of a count-in");
         assert_eq!(crate::host::refusal_text(Outcome::Applied, Some(ActionResult::RecordingSpeed)), want, "as a refused action");
     }

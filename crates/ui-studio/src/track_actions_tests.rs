@@ -311,7 +311,7 @@ fn change_width_refuses_recording_without_an_edit() {
         let mut app = app();
         let r = app.add_audio_track(from);
         let t = new_audio(&mut app, r);
-        app.engine.transport.recording = true;
+        crate::host::testing::set_guard_recording(&mut app, true);
         let before = app.engine.session_arc();
         let steps = app.engine.undo_history().len();
         let error = app.run("track.change_width", json!({"tracks": [t.0], "format": to})).unwrap_err();
@@ -320,7 +320,7 @@ fn change_width_refuses_recording_without_an_edit() {
         assert!(std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()));
         assert!(app.engine.transport.recording);
         assert_eq!(app.engine.undo_history().len(), steps);
-        app.engine.transport.recording = false;
+        crate::host::testing::set_guard_recording(&mut app, false);
         app.run("track.change_width", json!({"tracks": [t.0], "format": to})).unwrap();
         assert_eq!(app.engine.undo_history().len(), steps + 1);
     }
@@ -357,7 +357,7 @@ fn width_menu_explains_why_recording_disables_it() {
     let mut app = app();
     let r = app.add_audio_track("stereo");
     let t = new_audio(&mut app, r);
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     let ctx = egui::Context::default();
     ctx.all_styles_mut(|style| style.interaction.tooltip_delay = 0.0);
     let mut at = egui::Pos2::ZERO;

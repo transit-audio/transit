@@ -187,10 +187,10 @@ fn use_the_current_ports_shows_only_on_a_mismatch_and_works_only_while_stopped()
     assert_eq!(control_text(&t, "io_ports_changed"), jack_inputs::PORTS_CHANGED);
     assert_eq!(control_text(&t, "io_ports_detail"), "Paths read: output_FL, output_FR. Open now: output_FR, output_FL.");
     assert!(control_text(&t, "io_unavailable:In 1-2").contains("ports changed"), "{}", control_text(&t, "io_unavailable:In 1-2"));
-    t.app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut t.app, true);
     t.click(mid(t.control_rect("io_use_ports")));
     assert!(t.app.engine.io_map().ports_mismatch(), "disabled while recording");
-    t.app.engine.transport.recording = false;
+    crate::host::testing::set_guard_recording(&mut t.app, false);
     t.click(mid(t.control_rect("io_use_ports")));
     assert!(!t.app.engine.io_map().ports_mismatch());
     assert!(t.app.engine.io_map().available_input("In 1-2").is_some());

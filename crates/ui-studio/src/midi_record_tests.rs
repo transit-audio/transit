@@ -22,7 +22,7 @@ const LATCH: u64 = 10_000;
 fn transport_locate_finalizes_the_pass_before_restart_failure_and_keeps_the_take() {
     let (mut app, track) = app();
     app.record_start = 0;
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     app.start_play(BEAT, None, None);
     app.finished_test_midi = Some(pass(track, Some(0), vec![on(LATCH, track, 60), off(LATCH + 12_000, track, 60)]));
     // Admitted at once (ADR 0062 section 7): the pass is finalized when the command returns.
@@ -30,7 +30,7 @@ fn transport_locate_finalizes_the_pass_before_restart_failure_and_keeps_the_take
     assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 1);
     assert_eq!(app.midi_transport.take_locate, Some(4 * BEAT));
     app.handle_transport(0.0);
-    assert!(!app.recording_active() && !app.is_playing());
+    assert!(crate::host::testing::nothing_records(&app) && !app.is_playing());
     assert_eq!(app.status, "Cannot record: no audio device is open to record MIDI");
     assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 1);
 }
@@ -106,7 +106,7 @@ fn record_counted(app: &mut StudioApp, start: i64, count_in: i64, pass_len: Opti
         end: None,
         count_in: Some(count_in),
     });
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(app, true);
     app.start_play(stop, None, None);
     app.finished_test_midi = Some(take);
     app.stop_play();
@@ -134,7 +134,7 @@ fn two_played_notes_become_one_clip_at_the_latch_with_their_ticks_and_one_undo_s
     assert_eq!(app.engine.undo_history().len(), before + 1);
     assert_eq!(app.engine.undo_history().last().map(String::as_str), Some("Record"));
     assert!(app.status.starts_with("Recorded 1 MIDI clip (2 notes)"), "{}", app.status);
-    assert!(app.take_plan.is_none() && !app.recording_active());
+    assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app));
     // The new clip is selected, ready to edit.
     assert_eq!(app.engine.session().edit.selected_clips, vec![clips[0].id]);
     app.run("edit.undo", json!({})).unwrap();
@@ -307,7 +307,7 @@ fn the_lane_shows_a_growing_recording_clip_with_the_notes_played_so_far_until_st
         end: None,
         count_in: None,
     });
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     app.start_play(4 * BEAT, None, None);
     app.finished_test_midi = Some(pass(t, Some(0), events));
     frames(&mut app, 3);
@@ -352,7 +352,7 @@ fn journaled_pass(app: &mut StudioApp, t: TrackId, journal: &std::path::Path) {
         end: None,
         count_in: None,
     });
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(app, true);
     app.start_play(4 * BEAT, None, None);
     app.finished_test_midi = Some(pass(t, Some(0), events));
     app.update_midi_live();
@@ -529,7 +529,7 @@ fn cycling(app: &mut StudioApp, at: i64) {
         end: None,
         count_in: None,
     });
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(app, true);
     app.start_play(at, None, None);
 }
 
@@ -630,7 +630,7 @@ fn record_with_cycle_on_loops_and_stacks_a_take_per_lap_until_stop() {
         app.engine.transport.position = at;
         app.update_midi_live();
         app.handle_transport(0.016);
-        assert!(app.recording_active(), "still recording at {at}");
+        assert!(app.record_engaged(), "still recording at {at}");
         assert!(app.take_plan.is_some());
     }
     // One note in each of the three laps.
@@ -642,7 +642,7 @@ fn record_with_cycle_on_loops_and_stacks_a_take_per_lap_until_stop() {
     }
     app.finished_test_midi = Some(pass(t, Some(4 * BEAT), events));
     app.stop_play();
-    assert!(!app.recording_active(), "Stop ends the pass");
+    assert!(!app.record_engaged(), "Stop ends the pass");
     let tr = app.engine.session().track(t).unwrap().clone();
     assert_eq!(tr.playlists.len(), 3, "three laps, three takes");
     for p in &tr.playlists {
@@ -669,10 +669,10 @@ fn record_with_cycle_off_is_one_open_ended_pass_until_stop() {
         app.engine.transport.position = at;
         app.update_midi_live();
         app.handle_transport(0.016);
-        assert!(app.recording_active(), "still recording at {at}");
+        assert!(app.record_engaged(), "still recording at {at}");
     }
     app.stop_play();
-    assert!(!app.recording_active());
+    assert!(!app.record_engaged());
 }
 
 #[test]
@@ -701,7 +701,7 @@ fn controller_only_capture_reaches_the_clip_through_host_stop_and_is_undoable() 
         ]
     );
     assert_eq!(app.engine.undo_history().len(), before + 1);
-    assert!(app.take_plan.is_none() && !app.recording_active());
+    assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app));
     app.run("edit.undo", json!({})).unwrap();
     assert!(app.engine.session().track(t).unwrap().clips().is_empty());
     app.run("edit.redo", json!({})).unwrap();
@@ -749,7 +749,7 @@ fn recovery_of_a_looped_pass_past_the_lap_limit_keeps_every_lap() {
         midi_journal: Some(journal.clone()),
         ..transit_engine::io::Recording::new(0)
     });
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     app.start_play(i64::try_from(last - LATCH).unwrap() + 3, None, None);
     app.finished_test_midi = Some(pass(t, Some(0), events));
     app.update_midi_live();

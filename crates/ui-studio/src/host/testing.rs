@@ -6,6 +6,22 @@
 use crate::{Services, StudioApp};
 use std::time::Duration;
 
+/// What the interface's guards read as a recording under way, set by a guard test (ADR 0062
+/// section 8, the tests-that-change row for the interface test files that set the flag). Today
+/// this is the engine's recording flag; slice S2d's activation sets the phase through the
+/// lifecycle here instead, so the call sites stay.
+pub(crate) fn set_guard_recording(app: &mut StudioApp, on: bool) {
+    app.engine.transport.recording = on;
+}
+
+/// "Nothing records" for a test: no pass under way and no take still to place (ADR 0062, the
+/// tests-that-change row for the `recording_active()` test call sites). A test that asks whether
+/// a pass is under way reads `record_engaged()`, and one that asks whether a take is still to
+/// place reads `finalizing()`.
+pub(crate) fn nothing_records(app: &StudioApp) -> bool {
+    !app.record_engaged() && !app.finalizing()
+}
+
 /// A host step's frame interval on the stepped clock.
 pub(crate) const FRAME: Duration = Duration::from_nanos(16_666_667);
 

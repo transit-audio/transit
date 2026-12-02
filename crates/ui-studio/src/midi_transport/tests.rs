@@ -151,7 +151,7 @@ fn record_refusal_uses_device_text_lifetime_and_arrival_rate_limit() {
     a.dispatch_midi_buttons(vec![event(&mmc(6), 0)]);
     assert_eq!(a.record_hint(), Some("Record from Controller: no armed track"));
     assert_eq!(a.status, "Record from Controller: no armed track");
-    assert!(!a.recording_active());
+    assert!(crate::host::testing::nothing_records(&a));
     a.last_frame = Some(13.999);
     assert!(a.record_hint().is_some());
     a.last_frame = Some(14.0);
@@ -161,13 +161,13 @@ fn record_refusal_uses_device_text_lifetime_and_arrival_rate_limit() {
     assert_eq!(state.line("Controller", 999_999_999, "suppressed".into()), None);
     assert_eq!(state.line("Controller", 1_000_000_000, "next".into()), Some("next".into()));
     assert!(state.line("Other", 0, "independent".into()).is_some());
-    a.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut a, true);
     a.engine.transport.playing = true;
     a.sim = Some((99, None, None));
     a.dispatch_midi_buttons(vec![event(&mmc(6), 2_000_000_000)]);
-    assert!(a.recording_active(), "Strobe cannot toggle off a take");
+    assert!(a.record_engaged(), "Strobe cannot toggle off a take");
     a.dispatch_midi_buttons(vec![event(&mmc(7), 3_000_000_000)]);
-    assert!(!a.recording_active() && !a.is_playing(), "Exit ends and stops");
+    assert!(!a.record_engaged() && !a.is_playing(), "Exit ends and stops");
 }
 
 #[test]
@@ -250,7 +250,7 @@ fn record_preparation_failure_is_not_overwritten_by_success_text() {
     a.run("mix.record_arm", json!({"tracks":[track], "value":true})).unwrap();
     a.dispatch_midi_buttons(vec![event(&mmc(6), 0)]);
     assert_eq!(a.status, "Cannot record: no audio device is open to record MIDI");
-    assert!(!a.recording_active());
+    assert!(crate::host::testing::nothing_records(&a));
 }
 
 #[test]
@@ -326,7 +326,7 @@ fn record_strobe_uses_the_same_armed_count_in_and_pre_roll_plan_as_ui_record() {
                 ui.run("transport.record", json!({})).unwrap();
                 ui.handle_transport(0.0);
                 button.dispatch_midi_buttons(vec![event(&mmc(6), 0)]);
-                assert!(button.recording_active(), "{}", button.status);
+                assert!(button.record_engaged(), "{}", button.status);
                 assert_eq!(button.record_start, ui.record_start);
                 assert_eq!(button.count_in_plan.map(|p| p.frames), ui.count_in_plan.map(|p| p.frames));
                 assert_eq!(button.take_plan.as_ref().map(|p| (p.start, p.pass)), ui.take_plan.as_ref().map(|p| (p.start, p.pass)));

@@ -61,7 +61,7 @@ fn plan(start: i64, pass: Option<i64>, count_in: i64) -> transit_engine::io::Rec
 pub(crate) fn record(app: &mut StudioApp, start: i64, count_in: i64, pass_len: Option<i64>, stop: i64, take: MidiTake) {
     app.record_start = start;
     app.take_plan = Some(plan(start, pass_len, count_in));
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(app, true);
     app.start_play(stop, None, None);
     app.finished_test_midi = Some(take);
     app.stop_play();

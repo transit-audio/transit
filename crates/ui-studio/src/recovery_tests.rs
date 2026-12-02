@@ -149,7 +149,7 @@ fn quitting_while_recording_keeps_the_take_for_the_next_launch() {
     let root = dir.join("Autosave");
     let mut app = launch(&root);
     app.run("track.new", json!({"name": "Vocal"})).unwrap();
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     assert!(app.run("app.quit", json!({})).is_err(), "Quit waits for the take on the run path");
     app.quit_requested = true;
     app.close_autosave();

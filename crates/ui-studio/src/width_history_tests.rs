@@ -206,7 +206,7 @@ fn history_setup(redo: bool) -> (StudioApp, TrackId) {
         app.run("edit.undo", json!({})).unwrap();
     }
     app.tracks_selected_by_header = true;
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     (app, t)
 }
 
@@ -231,7 +231,7 @@ fn history_commands_and_control_refuse_recording_without_mutation() {
         assert_eq!(capture_inputs(&app), writer_inputs);
         assert!(app.engine.transport.recording);
         assert!(app.tracks_selected_by_header);
-        app.engine.transport.recording = false;
+        crate::host::testing::set_guard_recording(&mut app, false);
         app.run(command, json!({})).unwrap();
         let tr = app.engine.session().track(t).unwrap();
         assert_eq!(tr.format, if redo { ChannelFormat::Stereo } else { ChannelFormat::Mono });
@@ -318,7 +318,7 @@ fn history_menu_is_disabled_with_a_reason_and_recovers_after_recording() {
     for redo in [false, true] {
         let (mut app, _) = history_setup(redo);
         disabled_tooltip(&mut app, HISTORY_REASON, |app, ui| crate::menus::history_item(app, ui, redo));
-        app.engine.transport.recording = false;
+        crate::host::testing::set_guard_recording(&mut app, false);
         let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             assert!(crate::menus::history_item(&mut app, ui, redo).enabled());
         });

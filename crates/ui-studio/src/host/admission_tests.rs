@@ -339,7 +339,7 @@ fn a_stale_recording_flag_after_a_reset_is_never_a_pass_to_resume() {
     app.handle_transport(0.0);
     assert!(app.midi_stop_pending(), "the reset's Stop is pending");
     // The ended Record's late receipt.
-    app.engine.transport.recording = true;
+    crate::host::testing::set_guard_recording(&mut app, true);
     app.run("transport.locate", json!({"at": 48_000})).unwrap();
     app.handle_transport(0.0);
     assert_eq!(app.midi_transport.take_locate, None, "not take-safe: the pass belonged to the old document");

@@ -460,7 +460,7 @@ fn space_during_the_count_in_stops_it_without_a_take_and_space_again_plays_plain
     request(&mut t, TogglePlay);
     assert!(t.app.count_in_state().is_none());
     assert!(!t.app.is_playing(), "Space during the count-in stops; it does not play unarmed");
-    assert!(t.app.take_plan.is_none() && !t.app.recording_active(), "no take, recorder released");
+    assert!(t.app.take_plan.is_none() && crate::host::testing::nothing_records(&t.app), "no take, recorder released");
     assert!(t.app.recorder.as_ref().is_none_or(|r| !r.has_pending_take()));
     assert_ne!(t.app.status, "Recording");
     assert_ne!(t.app.status, "Count-in");
@@ -470,7 +470,7 @@ fn space_during_the_count_in_stops_it_without_a_take_and_space_again_plays_plain
     // Space again is plain play.
     request(&mut t, TogglePlay);
     assert!(t.app.is_playing());
-    assert!(t.app.take_plan.is_none() && !t.app.recording_active());
+    assert!(t.app.take_plan.is_none() && crate::host::testing::nothing_records(&t.app));
     t.app.stop_play();
 }
 
@@ -486,7 +486,7 @@ fn half_speed_and_play_selection_during_the_count_in_cancel_it_too() {
         let name = format!("{which:?}");
         request(&mut t, which);
         assert!(t.app.count_in_state().is_none() && !t.app.is_playing(), "{name}");
-        assert!(t.app.take_plan.is_none() && !t.app.recording_active(), "{name}");
+        assert!(t.app.take_plan.is_none() && crate::host::testing::nothing_records(&t.app), "{name}");
     }
 }
 
@@ -523,10 +523,10 @@ fn a_failed_start_after_the_count_in_releases_the_take_and_says_why() {
         count_in: None,
     });
     app.status = "Recording".into();
-    assert!(app.recording_active());
+    assert!(app.record_engaged());
     app.player.as_ref().unwrap().report_start_failure(transit_playback::StartFailure::Clock);
     app.handle_transport(0.0);
-    assert!(app.take_plan.is_none() && !app.recording_active());
+    assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app));
     assert!(app.status.starts_with("Recording could not start: "), "{}", app.status);
     assert!(app.status.contains("clock"), "{}", app.status);
     // Reported once.
