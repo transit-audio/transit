@@ -64,12 +64,13 @@ pub enum Submission {
 }
 
 /// What a submission returned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Submitted<S> {
     /// It returned a sequence: a tracked fact from now on.
     Tracked(S),
-    /// Refused without faulting (`Busy`, sequence exhaustion, another error): no fact.
-    Refused,
+    /// Refused without faulting (`Busy`, sequence exhaustion, another error): no fact. It carries
+    /// the refusal's text, to show (section 6) and for the command's result (section 7).
+    Refused(String),
     /// Refused with `PlayerError::Faulted`: no fact, nothing owed. Outside a retirement R13
     /// follows; inside one the retirement completes first.
     Faulted,
@@ -198,9 +199,12 @@ pub struct Observed {
 pub struct Applied<C> {
     /// Commands released from the deferred list, in order, for the host to admit.
     pub released: Vec<C>,
-    /// Submissions refused without faulting, in order (the text is the host's; a refused Start or
-    /// Record is the command's refusal).
+    /// Submissions refused without faulting, in order (a refused Start or Record is the
+    /// command's refusal).
     pub refused: Vec<Submission>,
+    /// The first refusal's text (section 7: the command answers the first constituent refusal);
+    /// later refusals never replace it.
+    pub first_refusal: Option<String>,
     /// R13 is required next. Outside a retirement: a submission was refused with `Faulted`, and
     /// nothing after it was applied (the phase is the one the transition began in). Inside a
     /// retirement that does not fault (V3, V4b): a cleanup call came back `Faulted`, the
@@ -275,7 +279,8 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
     /// Apply `step` in order, each effect completing before the next. Private: a step is applied
     /// only by [`Lifecycle::admit`] and [`Lifecycle::deliver`], right where it is decided.
     fn apply(&mut self, step: Step, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
-        let mut out = Applied { released: Vec::new(), refused: Vec::new(), faulted: false, overflow: Vec::new(), step: step.clone() };
+        let mut out =
+            Applied { released: Vec::new(), refused: Vec::new(), first_refusal: None, faulted: false, overflow: Vec::new(), step: step.clone() };
         if step.result.is_err() {
             return out;
         }
@@ -304,8 +309,9 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             if let Some(submission) = submission {
                 match port.submit(submission) {
                     Submitted::Tracked(s) => self.track(submission, s),
-                    Submitted::Refused => {
+                    Submitted::Refused(text) => {
                         out.refused.push(submission);
+                        out.first_refusal.get_or_insert(text);
                         match submission {
                             Submission::Stop => self.requests.owe_stop(now),
                             Submission::Start(_) | Submission::RenderPlay => {
@@ -341,7 +347,10 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             match effect {
                 Effect::FinishPass => match port.finish_pass(self.faulted) {
                     Some(Submitted::Tracked(s)) if !self.faulted => self.requests.record_off(s),
-                    Some(Submitted::Refused) => out.refused.push(Submission::RecordOff),
+                    Some(Submitted::Refused(text)) => {
+                        out.refused.push(Submission::RecordOff);
+                        out.first_refusal.get_or_insert(text);
+                    }
                     Some(Submitted::Faulted) if retirement => out.faulted |= !fault_path && !self.faulted,
                     Some(Submitted::Faulted) if !self.faulted => {
                         out.faulted = true;
@@ -389,7 +398,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                     for stop in port.host(effect, &self.requests) {
                         match stop {
                             Submitted::Tracked(s) => self.requests.render_stop(s),
-                            Submitted::Refused => self.requests.owe_stop(now),
+                            Submitted::Refused(_) => self.requests.owe_stop(now),
                             Submitted::Faulted => faulted = true,
                         }
                     }

@@ -53,6 +53,10 @@ pub(crate) struct Admission {
     /// (a replacement's old Player dropped, shutdown), so what was drained from a retired Player is
     /// recognized as stale wherever it is delivered (ADR 0062 section 4, the ledger contract).
     pub(crate) player_runtime: u64,
+    /// The Player error the last session publication refused with (`sync_player_session`), kept
+    /// so a start refused by its preconditions keeps the error's fault classification. Read only
+    /// by `start_preconditions_typed`.
+    pub(crate) publication_error: Option<transit_playback::PlayerError>,
     /// An admission is running: one a transition makes (a second Stop's Return to Zero) leaves its
     /// requests to it, applied inside that transition without draining again.
     active: bool,

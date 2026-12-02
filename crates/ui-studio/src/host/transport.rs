@@ -46,6 +46,15 @@ impl StudioApp {
         true
     }
 
+    /// [`StudioApp::start_preconditions`] with the refusal typed: `Err(Some(error))` when a session
+    /// publication refused with a Player error (its fault classification kept), `Err(None)` for
+    /// the other refusals (a reopen, the session still updating); the refusal's text is on the
+    /// status line either way, as before. Callers: the lifecycle's Player port.
+    pub(crate) fn start_preconditions_typed(&mut self) -> Result<(), Option<transit_playback::PlayerError>> {
+        self.admission.publication_error = None;
+        if self.start_preconditions() { Ok(()) } else { Err(self.admission.publication_error.take()) }
+    }
+
     /// A start refused because the audio side has not taken the current session yet (a reset
     /// still preparing, a reopen pending): said, and the command's refusal.
     pub(crate) fn refuse_while_updating(&mut self) {

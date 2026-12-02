@@ -66,7 +66,7 @@ impl FakePort {
 impl Port<u64> for FakePort {
     fn submit(&mut self, submission: Submission) -> Submitted<u64> {
         let answer = self.answer();
-        self.calls.push(Call::Submit(submission, answer));
+        self.calls.push(Call::Submit(submission, answer.clone()));
         answer
     }
 
@@ -79,7 +79,7 @@ impl Port<u64> for FakePort {
     fn finish_pass(&mut self, faulted: bool) -> Option<Submitted<u64>> {
         self.calls.push(Call::Finish { faulted });
         let answer = self.answer();
-        self.calls.push(Call::Submit(Submission::RecordOff, answer));
+        self.calls.push(Call::Submit(Submission::RecordOff, answer.clone()));
         Some(answer)
     }
 
@@ -212,7 +212,7 @@ fn a_pass_ending_stop_is_submitted_before_finalization_and_its_record_off() {
 fn a_refused_stop_out_of_a_pass_stays_owed_and_finalization_still_runs() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.phase = recording();
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let step = l.next(&cmd(Event::Stop), playing());
     let applied = l.apply(step, None, Duration::from_millis(5), &mut port);
     assert_eq!(applied.refused, vec![Submission::Stop]);
@@ -241,14 +241,14 @@ fn a_faulted_stop_out_of_a_pass_enters_r13_cleanup_without_new_facts() {
 #[test]
 fn a_locally_refused_start_keeps_the_phase_and_applies_nothing_after_it() {
     let (mut l, mut port) = (L::default(), FakePort::default());
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let applied = admit(&mut l, &mut port, Event::Play, Observed::default());
     assert_eq!(applied.refused, vec![Submission::Start(StartCommand::Play)]);
     assert_eq!(l.phase, TransportPhase::Stopped, "no StartPending without a request that could resolve it");
     assert_eq!(l.requests.group().members, 0);
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.phase = TransportPhase::Playing;
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     admit(&mut l, &mut port, Event::PlayExact(700), playing());
     assert_eq!(l.phase, TransportPhase::Playing);
     assert!(!port.hosts().contains(&Effect::SetRetained(700)), "a refused cell writes no retained position");
@@ -258,7 +258,7 @@ fn a_locally_refused_start_keeps_the_phase_and_applies_nothing_after_it() {
 fn a_locally_refused_record_keeps_the_phase_and_cleans_up_its_preparation() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     let t = ticket();
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let applied =
         admit(&mut l, &mut port, Event::Record(RecordPrep::Ready(RecordStart { ticket: t, from: Some(0), count_in: None })), Observed::default());
     assert!(matches!(applied.refused[..], [Submission::Record(_)]));
@@ -271,7 +271,7 @@ fn a_locally_refused_record_keeps_the_phase_and_cleans_up_its_preparation() {
 fn a_multi_request_command_keeps_its_first_request_when_the_second_is_refused() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     admit(&mut l, &mut port, Event::Locate(48_000), Observed::default());
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let applied = admit(&mut l, &mut port, Event::Play, Observed { cursor: 48_000, ..Observed::default() });
     assert_eq!(applied.refused, vec![Submission::Start(StartCommand::Play)]);
     assert!(port.hosts().contains(&Effect::SetCursor(48_000)) && port.hosts().contains(&Effect::SetRetained(48_000)));
@@ -302,12 +302,12 @@ fn the_deadline_calls_fault_runtime_before_cleanup() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     admit(&mut l, &mut port, Event::Play, Observed::default());
     let first = Duration::from_millis(100);
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let stop = l.next(&cmd(Event::Stop), Observed::default());
     l.apply(stop, None, first, &mut port);
     assert_eq!(l.phase, PARK);
     assert_eq!(l.requests.owed_since(), Some(first));
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let retry = l.next(&cmd(Event::OwedStop { now: first + Duration::from_secs(1) }), Observed::default());
     l.apply(retry, None, first + Duration::from_secs(1), &mut port);
     assert_eq!(l.requests.owed_since(), Some(first), "the earliest unsent deadline is kept");
@@ -329,7 +329,7 @@ fn a_render_cancel_runs_before_the_retirement_that_covers_its_stops() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.selectors = crate::host::lifecycle::Selectors::FINAL;
     l.phase = TransportPhase::Rendering { job: RenderJob::Live };
-    port.render_stops = vec![Submitted::Tracked(42), Submitted::Refused];
+    port.render_stops = vec![Submitted::Tracked(42), Submitted::Refused("refused".into())];
     admit(&mut l, &mut port, Event::PlayerFaulted, Observed::default());
     let cancel = port.position(&Call::Host(Effect::CancelRender(CancelReason::Fault), true));
     let retire = port.position(&Call::Host(Effect::RetireAll, false));
@@ -348,7 +348,7 @@ fn a_faulted_render_stop_from_a_cancel_or_a_poll_requests_r13() {
         let (mut l, mut port) = (L::default(), FakePort::default());
         l.selectors = crate::host::lifecycle::Selectors::FINAL;
         l.phase = TransportPhase::Rendering { job: RenderJob::Live };
-        port.render_stops = vec![Submitted::Tracked(7), Submitted::Faulted, Submitted::Refused];
+        port.render_stops = vec![Submitted::Tracked(7), Submitted::Faulted, Submitted::Refused("refused".into())];
         let applied = admit(&mut l, &mut port, event, Observed::default());
         assert!(applied.faulted, "{event:?}: the host feeds R13 next");
         assert_eq!(l.phase, TransportPhase::Rendering { job: RenderJob::Live }, "{event:?}: the phase the transition began in");
@@ -365,7 +365,7 @@ fn a_faulted_render_stop_from_a_cancel_or_a_poll_requests_r13() {
 fn a_successful_retry_tracks_the_stop_and_clears_the_obligation() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     admit(&mut l, &mut port, Event::Play, Observed::default());
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     admit(&mut l, &mut port, Event::Stop, Observed::default());
     let retry = l.next(&cmd(Event::OwedStop { now: Duration::from_millis(10) }), Observed::default());
     l.apply(retry, None, Duration::from_millis(10), &mut port);
@@ -515,7 +515,7 @@ fn a_resume_restart_refused_at_submission_completes_the_resume() {
     for c in ["locate", "play"] {
         l.deferred.defer(c, 0).unwrap();
     }
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let start = RecordStart { ticket: ticket(), from: Some(48_000), count_in: None };
     let applied = admit(&mut l, &mut port, Event::ResumeCheck(RecordPrep::Ready(start)), Observed::default());
     assert_eq!(l.phase, TransportPhase::Stopped);
@@ -531,13 +531,13 @@ fn a_resume_restart_refused_at_submission_completes_the_resume() {
 fn a_refused_punch_or_compatibility_start_keeps_the_phase_it_began_in() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.phase = TransportPhase::Playing;
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     admit(&mut l, &mut port, Event::Record(RecordPrep::Ready(RecordStart { ticket: ticket(), from: None, count_in: None })), playing());
     assert_eq!(l.phase, TransportPhase::Playing);
     let (mut l, mut port) = (L::default(), FakePort::default());
     let wait = TransportPhase::WaitingForClock { ticket: ticket(), from: Some(0), count_in: None };
     l.phase = wait;
-    port.script.push_back(Submitted::Refused);
+    port.script.push_back(Submitted::Refused("refused".into()));
     let applied = admit(&mut l, &mut port, Event::Play, Observed::default());
     assert_eq!(applied.refused, vec![Submission::Start(StartCommand::Play)]);
     assert_eq!(l.phase, wait);
@@ -615,4 +615,17 @@ fn a_driver_reset_completes_and_then_requests_r13_after_a_faulted_cancel_stop() 
     assert!(applied.faulted, "the Faulted cleanup call requests R13 afterwards");
     assert!(l.requests.idle() && !l.faulted);
     assert_eq!(l.phase, TransportPhase::Stopped);
+}
+
+/// Section 7: the command answers its first constituent refusal; a later refusal in the same
+/// transition never replaces it (a Stop refused, then the finalization's record-off refused).
+#[test]
+fn the_first_refusal_text_survives_a_later_refusal() {
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    l.phase = recording();
+    port.script.push_back(Submitted::Refused("first: the Stop".into()));
+    port.script.push_back(Submitted::Refused("second: the record-off".into()));
+    let applied = admit(&mut l, &mut port, Event::Stop, playing());
+    assert_eq!(applied.refused, vec![Submission::Stop, Submission::RecordOff]);
+    assert_eq!(applied.first_refusal.as_deref(), Some("first: the Stop"));
 }

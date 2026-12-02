@@ -34,11 +34,13 @@ impl StudioApp {
         }
         let limit = self.ui.low_latency.then_some(self.ui.low_latency_limit_ms);
         if let Err(e) = p.set_low_latency(limit) {
+            self.admission.publication_error = Some(e);
             self.status = format!("Low Latency: {e:?}");
             self.admission.note_refused(&self.status);
             return false;
         }
         if let Err(e) = p.set_monitor_armed(self.ui.monitor_armed) {
+            self.admission.publication_error = Some(e);
             self.status = format!("Monitor Armed Tracks: {e:?}");
             self.admission.note_refused(&self.status);
             return false;
@@ -62,6 +64,9 @@ impl StudioApp {
                 return true;
             }
             return false;
+        }
+        if let Err(e) = &result {
+            self.admission.publication_error = Some(*e);
         }
         if self.player_requests.result(&mut self.status, result).is_none() {
             // A publication the Player refused: inside an admission, the command's refusal.

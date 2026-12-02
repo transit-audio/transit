@@ -8,9 +8,10 @@
 //! tracked; `Faulted` is Faulted; every other variant (`Busy`, `SessionBackpressure`,
 //! `SessionPending`, `Action(_)` (the lane's backpressure and full queues), `Source(_)`,
 //! `NoSession`, `SequenceExhausted`, `NeedsReopen`, `NoPreparedRecording`, `RecordingActive`,
-//! `InvalidNote`, `NoInstrument`) is a refusal without a fault. A start refused by its
-//! preconditions (a device reopen, the session still updating) is a refusal too, with today's text
-//! and refusal note.
+//! `InvalidNote`, `NoInstrument`) is a refusal without a fault, carrying the error's text. A start
+//! refused by its preconditions is a refusal with the text they wrote (a device reopen, the session
+//! still updating), unless a session publication inside them refused with `Faulted`: that is
+//! Faulted (the precondition result is typed, `start_preconditions_typed`).
 //!
 //! The four retained recording-data reads (the round-5 inventory) are read only through the app's
 //! current recorder and Player, so only under the current runtime: `queue_autosave`'s latch (called
@@ -25,6 +26,11 @@ use transit_engine::TransportRequest;
 use transit_playback::PlayerError;
 use transit_playback::action_lane::Sequence;
 use transit_playback::realtime_render::RenderReport;
+
+/// The refusal of a submission with no Player open.
+const NO_PLAYER: &str = "No audio device is open.";
+/// Record is never a Play-family start (an internal mismatch, never shown in practice).
+const NOT_A_START: &str = "The transport could not start that.";
 
 /// The app as the lifecycle's Player port.
 pub struct PlayerPort<'a> {
@@ -49,7 +55,7 @@ fn map(result: Result<Sequence, PlayerError>) -> Submitted<Sequence> {
     match result {
         Ok(sequence) => Submitted::Tracked(sequence),
         Err(PlayerError::Faulted) => Submitted::Faulted,
-        Err(_) => Submitted::Refused,
+        Err(error) => Submitted::Refused(error.to_string()),
     }
 }
 
@@ -58,7 +64,7 @@ fn map(result: Result<Sequence, PlayerError>) -> Submitted<Sequence> {
 fn render_stops(report: &RenderReport) -> Vec<Submitted<Sequence>> {
     let mut stops: Vec<_> = report.stops.submitted.iter().copied().map(Submitted::Tracked).collect();
     if report.stops.owed {
-        stops.push(Submitted::Refused);
+        stops.push(Submitted::Refused("The audio engine could not take the render's Stop yet.".into()));
     }
     stops
 }
@@ -67,22 +73,25 @@ impl Port<Sequence> for PlayerPort<'_> {
     fn submit(&mut self, submission: Submission) -> Submitted<Sequence> {
         let app = &mut *self.app;
         if let Submission::Start(start) = submission {
-            if !app.start_preconditions() {
-                return Submitted::Refused;
+            match app.start_preconditions_typed() {
+                Ok(()) => {}
+                Err(Some(PlayerError::Faulted)) => return Submitted::Faulted,
+                // The refusal's text is the one the preconditions wrote, as before.
+                Err(_) => return Submitted::Refused(app.status.clone()),
             }
             let (from, end, looped) = match start {
                 StartCommand::Play | StartCommand::TogglePlay | StartCommand::HalfSpeed => app.cursor_start(),
                 StartCommand::PlayExact(at) => (at, None, app.wanted_loop()),
                 StartCommand::PlaySelection => app.selection_start(),
                 // Record is never a Play-family submission.
-                StartCommand::Record => return Submitted::Refused,
+                StartCommand::Record => return Submitted::Refused(NOT_A_START.into()),
             };
-            let Some(p) = &app.player else { return Submitted::Refused };
+            let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
             return map(submit::play(p, app.engine.session(), from, end, looped));
         }
-        let Some(p) = &app.player else { return Submitted::Refused };
+        let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
         match submission {
-            Submission::Start(_) => Submitted::Refused,
+            Submission::Start(_) => Submitted::Refused(NOT_A_START.into()),
             Submission::Record(RecordStart { from, count_in, .. }) => {
                 // As `begin_pass` and `plan_recording` submit it: no end; a stopped start loops the
                 // range Play loops (none without Cycle), a punch none.
@@ -90,7 +99,7 @@ impl Port<Sequence> for PlayerPort<'_> {
                 let midi_only = app.take_plan.as_ref().is_some_and(|plan| plan.takes.is_empty()) && p.midi_recording_prepared();
                 match submit::record(p, app.recorder.as_ref(), midi_only, from, None, looped, count_in) {
                     Some(result) => map(result),
-                    None => Submitted::Refused,
+                    None => Submitted::Refused(PlayerError::NoPreparedRecording.to_string()),
                 }
             }
             Submission::RecordOff => map(submit::record_off(p)),
@@ -102,7 +111,7 @@ impl Port<Sequence> for PlayerPort<'_> {
             Submission::Release => map(submit::release(p)),
             Submission::SetLoop => map(submit::set_loop(p, app.wanted_loop())),
             // The render starts through its own orchestration until it is a phase (S2e).
-            Submission::RenderPlay => Submitted::Refused,
+            Submission::RenderPlay => Submitted::Refused("The real-time render is started by its own command.".into()),
         }
     }
 
