@@ -255,7 +255,6 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     app.mixer.device_scroll.insert(tid, scroll);
     layout.scroll = scroll;
     layout.content_width = content_w;
-    let escaped = guard_typing(app, ui, tid, area, lane, scroll);
     let pc = p.with_clip_rect(lane);
     let mut x = lane.min.x - scroll;
     for (item, size) in items {
@@ -320,10 +319,6 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
             app.mixer.edit = None;
         }
     }
-    // The Escape handed to a hidden field reaches nothing drawn after the row.
-    if escaped {
-        ui.ctx().input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Escape, .. })));
-    }
     // The scroll bar in the pane's lower padding, while the row is wider than the lane, and the
     // wheel anywhere over the row (right of the track tab): a horizontal wheel or trackpad
     // gesture or Shift and the wheel always, over any control; a plain vertical wheel unless a
@@ -350,38 +345,61 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     app.mixer.devices = layout;
 }
 
-/// A field being typed into in the row whose rect, at this frame's scroll, lies wholly outside the
-/// lane is cancelled, not committed (ADR 0057 14.7): this frame's keys and text are taken from it
-/// and replaced by one Escape, its own cancel path (a `DragValue` drops its text on Escape, a send
-/// readout's field cancels), a draft kept in egui's temp data under the widget's id is dropped (the
-/// External Instrument's Latency field), and the focus is surrendered. A field partly in the lane
-/// keeps working. The focused widget belongs to the row when it is on the pane's layer with its
-/// center inside the pane's height; its rect is the one it was last drawn with, moved by the
-/// scroll since. Returns whether the Escape was handed out (the caller removes it after the row).
-fn guard_typing(app: &StudioApp, ui: &Ui, tid: TrackId, area: Rect, lane: Rect, scroll: f32) -> bool {
-    let Some(id) = ui.memory(|m| m.focused()) else { return false };
-    let Some(r) = ui.ctx().read_response(id) else { return false };
-    if r.layer_id != ui.layer_id() || !(area.min.y..=area.max.y).contains(&r.rect.center().y) {
-        return false;
+/// Whether a field drawn at `field` lies wholly outside the Devices lane `lane`.
+pub(crate) fn outside_lane(field: Rect, lane: Rect) -> bool {
+    !field.intersects(lane)
+}
+
+/// The edit session of one typed field in the row (see [`typed_field`]).
+#[derive(Clone, Copy, Default)]
+struct FieldSession {
+    /// The session number, part of the field's widget id.
+    n: u64,
+    /// The field had the keyboard focus when it was last drawn.
+    editing: bool,
+    /// The egui pass it was last drawn in.
+    drawn: u64,
+}
+
+/// THE RULE for every field in the Devices row that can be typed into (ADR 0057 14.7): draw it
+/// through this function. In a frame where `field` lies wholly outside the lane the field is not
+/// instantiated, so egui drops its keyboard focus and never applies its text; and an edit in
+/// progress that was not drawn in the previous pass (hidden, or its card scrolled out) has ended:
+/// `discard` drops the draft the field's own code keeps (an app-side draft), and the field's widget
+/// id moves to a new session. The new id matters for egui's `DragValue`: it keeps its typed text
+/// in a private per-id edit state, which it commits when the widget is drawn again within two
+/// passes of losing the focus and otherwise keeps for the next edit, and that state cannot be
+/// removed from outside egui; under a new id the old text can never be applied. A field partly in
+/// the lane is drawn and keeps working. `key` is the field's stable id (also the key of its
+/// session); `draw` draws the field into a child Ui whose rect is `field`. Nothing here reads the
+/// global focus, other panes or the frame's input.
+pub(crate) fn typed_field(
+    ui: &mut Ui,
+    key: egui::Id,
+    field: Rect,
+    lane: Rect,
+    discard: impl FnOnce(&mut Ui),
+    draw: impl FnOnce(&mut Ui) -> egui::Response,
+) -> Option<egui::Response> {
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut s = ui.data(|d| d.get_temp::<FieldSession>(key)).unwrap_or_default();
+    let hidden = outside_lane(field, lane);
+    if s.editing && (hidden || s.drawn + 1 != pass) {
+        s.n += 1;
+        s.editing = false;
+        discard(ui);
     }
-    let drawn_at = if app.mixer.devices.track == Some(tid.0) { app.mixer.devices.scroll } else { scroll };
-    if r.rect.translate(vec2(drawn_at - scroll, 0.0)).intersects(lane) {
-        return false;
-    }
-    ui.ctx().input_mut(|i| {
-        i.events
-            .retain(|e| !matches!(e, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Copy | egui::Event::Cut));
-        i.events.push(egui::Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-    });
-    ui.ctx().data_mut(|d| d.remove::<String>(id));
-    ui.ctx().memory_mut(|m| m.surrender_focus(id));
-    true
+    let out = if hidden {
+        None
+    } else {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field).id_salt((key, s.n)));
+        let r = draw(&mut child);
+        s.editing = r.has_focus();
+        s.drawn = pass;
+        Some(r)
+    };
+    ui.data_mut(|d| d.insert_temp(key, s));
+    out
 }
 
 /// The device drag in progress, if any: the drop indicator while the pointer moves, the row

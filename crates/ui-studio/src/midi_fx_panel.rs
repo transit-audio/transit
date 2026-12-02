@@ -186,19 +186,27 @@ impl StudioApp {
     }
 }
 
-/// One parameter's control in `field`; returns the response for the help hover.
+/// One parameter's control in `field`, unless it lies wholly outside the Devices `lane`; returns
+/// the response for the help hover.
 #[allow(clippy::too_many_arguments)]
 fn param_control(
     app: &mut StudioApp,
     ui: &mut Ui,
     field: Rect,
+    lane: Rect,
     t: TrackId,
     index: usize,
     pi: &'static ParamInfo,
     stored: f32,
     menu: &mut Vec<MenuItem>,
-) -> egui::Response {
-    match pi.unit {
+) -> Option<egui::Response> {
+    if pi.unit != Unit::Choice && pi.unit != Unit::Toggle {
+        return value_field(app, ui, field, lane, t, index, pi, stored);
+    }
+    if crate::devices_row::outside_lane(field, lane) {
+        return None;
+    }
+    Some(match pi.unit {
         Unit::Choice => {
             let resp = ui.put(field, egui::Button::new(egui::RichText::new(crate::middle_c::param_text(pi, stored, app.ui.middle_c)).size(10.5)));
             let names = crate::middle_c::choice_texts(pi, app.ui.middle_c);
@@ -232,28 +240,48 @@ fn param_control(
             }
             resp
         }
-        _ => {
-            let mut v = stored;
-            let suffix = match pi.unit {
-                Unit::Percent => " %",
-                Unit::Semitones => " st",
-                _ => "",
-            };
-            // Typed text is a draft until Enter or a click elsewhere (the value-field rule); Escape, or
-            // the Devices row when the field scrolls out of view, cancels it.
-            let resp = ui.put(
-                field,
-                egui::DragValue::new(&mut v).range(pi.min..=pi.max).speed(0.25).max_decimals(0).suffix(suffix).update_while_editing(false),
-            );
-            if resp.changed() && v.to_bits() != stored.to_bits() {
-                app.set_midi_effect_param(t, index, pi.id, v);
-            }
-            if resp.drag_stopped() || resp.lost_focus() {
-                app.engine.end_merge();
-            }
-            resp
-        }
+        _ => unreachable!("value fields are drawn by value_field"),
+    })
+}
+
+/// A parameter's value field: a typed field of the Devices row (`devices_row::typed_field`), not
+/// drawn while wholly outside the lane. Typed text is a draft until Enter or a click elsewhere (the
+/// value-field rule); Escape cancels it, and so does the field leaving the lane.
+#[allow(clippy::too_many_arguments)]
+fn value_field(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    field: Rect,
+    lane: Rect,
+    t: TrackId,
+    index: usize,
+    pi: &'static ParamInfo,
+    stored: f32,
+) -> Option<egui::Response> {
+    let mut v = stored;
+    let suffix = match pi.unit {
+        Unit::Percent => " %",
+        Unit::Semitones => " st",
+        _ => "",
+    };
+    let key = ui.id().with(("midi_fx_field", t.0, index, pi.id));
+    let resp = crate::devices_row::typed_field(
+        ui,
+        key,
+        field,
+        lane,
+        |_| {},
+        |ui| {
+            ui.put(field, egui::DragValue::new(&mut v).range(pi.min..=pi.max).speed(0.25).max_decimals(0).suffix(suffix).update_while_editing(false))
+        },
+    )?;
+    if resp.changed() && v.to_bits() != stored.to_bits() {
+        app.set_midi_effect_param(t, index, pi.id, v);
     }
+    if resp.drag_stopped() || resp.lost_focus() {
+        app.engine.end_merge();
+    }
+    Some(resp)
 }
 
 /// Draws the group card for `t` at `r`; returns its layout.
@@ -411,8 +439,7 @@ pub fn card(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, lane: Rect, t: 
                     let w = if pi.unit == Unit::Choice { 92.0 } else { 64.0 };
                     let field = Rect::from_min_max(pos2(pr.max.x - w, pr.min.y + 1.0), pos2(pr.max.x, pr.max.y - 1.0));
                     let stored = fx.params.get(pi.id).copied().unwrap_or(pi.default);
-                    if field.intersects(lane) {
-                        let resp = param_control(app, ui, field, tid, i, pi, stored, menu);
+                    if let Some(resp) = param_control(app, ui, field, lane, tid, i, pi, stored, menu) {
                         crate::help::hover(ui, &resp, param_help(&fx.plugin, pi.id));
                     }
                     out.params.push((pi.id.to_string(), stored, r4(field)));

@@ -277,23 +277,35 @@ pub(crate) fn card(
     say("Latency", rows.latency_label, TOKENS.text_dim);
     let field = rows.latency;
     let id = ui.id().with(("ext_latency", t.0));
-    let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| manual_text(e));
-    // The field keeps its geometry; the Devices row's clip crops it in paint and input.
-    // The field's id is its draft's key, so the Devices row can drop the draft of a field scrolled
-    // out of view (`devices_row::guard_typing`).
-    let l = ui.put(field, egui::TextEdit::singleline(&mut text).id(id).hint_text("Set manually\u{2026} ms").font(font.clone()));
-    if l.changed() {
-        ui.data_mut(|d| d.insert_temp(id, text.clone()));
-    }
-    if l.lost_focus() && ui.data(|d| d.get_temp::<String>(id)).is_some() {
-        ui.data_mut(|d| d.remove::<String>(id));
-        match parse_manual(&text) {
-            Some(v) if v.as_f64().map(|x| x as f32) != e.manual_ms() => change = Some(json!({"manual_ms": v})),
-            Some(_) => {}
-            None => app.status = format!("Latency must be a number of ms in 0..{MAX_EXTERNAL_LATENCY_MS}, or empty"),
+    // A typed field of the Devices row (`devices_row::typed_field`): not drawn while wholly outside
+    // the lane, and its draft (kept under `id`) dropped when an edit ends that way.
+    let l = crate::devices_row::typed_field(
+        ui,
+        id,
+        field,
+        lane,
+        |ui| ui.data_mut(|d| d.remove::<String>(id)),
+        |ui| {
+            let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| manual_text(e));
+            let l = ui.put(field, egui::TextEdit::singleline(&mut text).hint_text("Set manually\u{2026} ms").font(font.clone()));
+            if l.changed() {
+                ui.data_mut(|d| d.insert_temp(id, text));
+            }
+            l
+        },
+    );
+    if let Some(l) = l {
+        if l.lost_focus()
+            && let Some(text) = ui.data_mut(|d| d.remove_temp::<String>(id))
+        {
+            match parse_manual(&text) {
+                Some(v) if v.as_f64().map(|x| x as f32) != e.manual_ms() => change = Some(json!({"manual_ms": v})),
+                Some(_) => {}
+                None => app.status = format!("Latency must be a number of ms in 0..{MAX_EXTERNAL_LATENCY_MS}, or empty"),
+            }
         }
+        l.on_hover_text("The synth's latency in ms: from the note to its sound on the return. Notes are not sent early; the rest of the mix waits.");
     }
-    l.on_hover_text("The synth's latency in ms: from the note to its sound on the return. Notes are not sent early; the rest of the mix waits.");
     c.external_latency = crate::arrange::r4(field);
     let set = matches!(output, MidiOutput::External { .. }) && !e.ret.is_empty();
     measure_button(app, ui, pc, clip, t, &rows, &font, set, c);
@@ -302,27 +314,39 @@ pub(crate) fn card(
     let field = rows.gain;
     let id = ui.id().with(("ext_gain", t.0));
     let mut gain = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| e.gain_db());
-    // Typed text is a draft until Enter or a click elsewhere; Escape, or the Devices row when the
-    // field scrolls out of view, cancels it.
-    let g = ui.put(
+    // Typed text is a draft until Enter or a click elsewhere; Escape cancels it. A typed field of
+    // the Devices row (`devices_row::typed_field`): not drawn while wholly outside the lane, a drag's
+    // value (kept under `id`) dropped and the typed text never applied when an edit ends that way.
+    let g = crate::devices_row::typed_field(
+        ui,
+        id,
         field,
-        egui::DragValue::new(&mut gain)
-            .range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1)
-            .speed(0.1)
-            .fixed_decimals(1)
-            .suffix(" dB")
-            .update_while_editing(false),
+        lane,
+        |ui| ui.data_mut(|d| d.remove::<f32>(id)),
+        |ui| {
+            ui.put(
+                field,
+                egui::DragValue::new(&mut gain)
+                    .range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1)
+                    .speed(0.1)
+                    .fixed_decimals(1)
+                    .suffix(" dB")
+                    .update_while_editing(false),
+            )
+        },
     );
-    if g.changed() {
-        ui.data_mut(|d| d.insert_temp(id, gain));
-    }
-    if (g.drag_stopped() || g.lost_focus()) && ui.data(|d| d.get_temp::<f32>(id)).is_some() {
-        ui.data_mut(|d| d.remove::<f32>(id));
-        if (gain - e.gain_db()).abs() > f32::EPSILON {
-            change = Some(json!({"gain_db": gain}));
+    if let Some(g) = g {
+        if g.changed() {
+            ui.data_mut(|d| d.insert_temp(id, gain));
         }
+        if (g.drag_stopped() || g.lost_focus()) && ui.data(|d| d.get_temp::<f32>(id)).is_some() {
+            ui.data_mut(|d| d.remove::<f32>(id));
+            if (gain - e.gain_db()).abs() > f32::EPSILON {
+                change = Some(json!({"gain_db": gain}));
+            }
+        }
+        g.on_hover_text("Gain on the return, before the inserts");
     }
-    g.on_hover_text("Gain on the return, before the inserts");
     c.external_gain = crate::arrange::r4(field);
     // The state: a result line under Latency, or a refusal or notice in the status row.
     let live = app.external_live();

@@ -81,9 +81,9 @@ pub(super) struct Readout {
 pub(super) fn readout(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, ro: Readout) {
     let id = ui.id().with(("readout", ro.target.salt(), ro.salt));
     if app.mixer.edit.as_ref().is_some_and(|e| e.target == ro.target && e.salt == ro.salt) {
-        // In the Devices row, a field scrolled wholly out of the lane stops taking keys: the edit is
-        // cancelled. The Mixer keeps its draft as before.
-        if app.mixer.in_devices_row && !ro.draw.intersects(clip) {
+        // A typed field of the Devices row (the rule of `devices_row::typed_field`): wholly outside
+        // the lane it is not drawn and its draft (the edit) is dropped. The Mixer keeps its draft.
+        if app.mixer.in_devices_row && crate::devices_row::outside_lane(ro.draw, clip) {
             app.mixer.edit = None;
             return;
         }
