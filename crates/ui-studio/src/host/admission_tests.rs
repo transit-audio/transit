@@ -274,9 +274,9 @@ fn recording_with_a_saved_session() -> (StudioApp, transit_test_support::TestDir
     (app, dir, path)
 }
 
-/// D3: a session replaced while a take-safe locate waits to resume the pass disables the resume
-/// before any receipt can release it: the pass is never restarted on the new document (it was,
-/// when the Stop and the record-off had retired before the frame that applied the replacement).
+/// D3, the synchronous supersession: a session replaced while a take-safe locate waits to resume
+/// the pass disables the resume in the replacement's own admission, before any receipt or step
+/// can release it.
 #[test]
 fn a_reset_disables_a_resume_restart() {
     let (mut app, _dir, path) = recording_with_a_saved_session();
@@ -303,12 +303,14 @@ fn a_reset_disables_a_resume_restart() {
     assert!(!app.is_playing());
 }
 
-/// D3, the test owed to S2c: a Locate during a reset's pending Stop does not become a take-safe
-/// locate, so the pass is not resumed on the new session. The Record a reset ended can still be
-/// acknowledged after the reset (it was applied before the reset's Stop): its receipt raises the
-/// recording flag until the record-off's receipt clears it. That receipt is stood in for here.
+/// D3, defensive-state coverage for the test owed to S2c: a Locate during a reset's pending Stop
+/// is not a take-safe locate even when the recording flag still reads raised, because the pass
+/// belongs to the replaced document (the reset generation). The flag is set by hand: in this
+/// sequence no real receipt raises it (the reset's record-off replaced the tracked Record, and
+/// only the tracked request's receipt moves the flag), so this pins the generation rule, not a
+/// reachable interleaving. The reachable D3 evidence is the next test.
 #[test]
-fn a_locate_during_a_resets_pending_stop_does_not_resume_the_pass() {
+fn a_stale_recording_flag_after_a_reset_is_never_a_pass_to_resume() {
     let (mut app, _dir) = armed();
     let path = _dir.join("Armed.transit").to_string_lossy().into_owned();
     let mut saved = Err(String::new());
@@ -515,4 +517,34 @@ fn record_during_a_take_safe_locate_is_admitted_and_answers() {
         step(&mut app);
     }
     assert!(app.take_plan.is_none() && !app.is_playing(), "nothing restarts: {}", app.status);
+}
+
+/// D3, reachable: a session opened while a take-safe locate waits to resume, after its Stop and
+/// record-off retired, used to attempt the resume on the new document in the next frame's step
+/// (the new document has no armed track, so the attempt said "No track is record-enabled" on the
+/// status line and set the Record hint). Now the replacement disables the resume first.
+#[test]
+fn a_reset_during_a_take_safe_locate_never_attempts_the_resume_on_the_new_document() {
+    let (mut app, _dir, path) = recording_with_a_saved_session();
+    app.run("transport.locate", json!({"at": 96_000})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(app.midi_transport.take_locate, Some(96_000));
+    for _ in 0..40 {
+        if !app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active() {
+            break;
+        }
+        app.player.as_ref().unwrap().step_device_free();
+        app.poll_player();
+    }
+    assert!(!app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active(), "{}", app.status);
+    app.record_hint = None;
+    app.run("session.open", json!({"path": path})).unwrap();
+    // The frame's transport step.
+    app.handle_transport(0.0);
+    for _ in 0..10 {
+        step(&mut app);
+    }
+    assert_eq!(app.midi_transport.take_locate, None);
+    assert!(app.record_hint.is_none(), "no Record was attempted on the new document: {}", app.status);
+    assert!(!app.status.contains("record-enabled"), "{}", app.status);
 }
