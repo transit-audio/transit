@@ -186,6 +186,8 @@ impl StudioApp {
         // the Player admission API already applies the same-device guard before dispatch.
         player.configure_midi_buttons(self.ui.midi_transport.clone(), Vec::new());
         let (lost, events) = player.take_midi_buttons();
+        #[cfg(test)]
+        let events = [events, std::mem::take(&mut self.test_midi_buttons)].concat();
         player.retain_midi_buttons(&mut self.midi_transport.waiting);
         if lost {
             self.midi_transport_loss();

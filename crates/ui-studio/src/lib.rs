@@ -224,6 +224,9 @@ pub struct StudioApp {
     /// Editor edits a test hands to the next drain as if `Player::idle` returned them.
     #[cfg(test)]
     test_editor_edits: Vec<transit_playback::EditorEdit>,
+    /// MIDI transport buttons a test hands to the next feed as if the Player published them.
+    #[cfg(test)]
+    test_midi_buttons: Vec<transit_playback::ButtonEvent>,
     /// Input capture, opened on first record.
     pub recorder: Option<transit_playback::record::Recorder>,
     /// Synthetic recorder output for tests that must not open an input device.
@@ -420,6 +423,8 @@ impl StudioApp {
             admission: host::Admission::default(),
             #[cfg(test)]
             test_editor_edits: Vec::new(),
+            #[cfg(test)]
+            test_midi_buttons: Vec::new(),
             take_cache: takes::TakeCache::default(),
             recorder: None,
             #[cfg(test)]

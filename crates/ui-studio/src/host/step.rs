@@ -1,5 +1,5 @@
 //! The device-free step (ADR 0062 section 2, slice S2b): the transport part of `logic()` with no
-//! window argument, in `logic`'s order (record section 10: receipts, the recording clock and lap
+//! window argument, in `logic`'s order (record section 10: MIDI transport buttons, receipts, the recording clock and lap
 //! limit, device trouble, the render poll, the transport, then the write pass, session sync,
 //! autosave and input). `logic` runs the same blocks in the same order, with its window work
 //! between them, so a step here is what a frame does to the transport.
@@ -14,6 +14,8 @@ impl StudioApp {
     pub fn step_host(&mut self, frame_now: f64, dt: f64, mono_now: Duration) {
         let _ = mono_now;
         self.admission_frame_boundary();
+        // As `logic` runs them after its control drain: MIDI transport buttons before the step (D7).
+        self.midi_transport_feed();
         self.step_host_receipts();
         self.step_host_clock();
         self.step_host_devices();

@@ -340,3 +340,33 @@ fn a_locate_during_a_resets_pending_stop_does_not_resume_the_pass() {
     assert!(app.take_plan.is_none(), "nothing records on the new session");
     assert_eq!(app.record_start, before);
 }
+
+/// D7: a MIDI Locate received in the frame a cycle recording reaches its lap limit is applied
+/// first, right after the control drain and before the step, as a take-safe locate: the lap limit
+/// then finds no pass to stop, and the pass resumes at the locate. (Buttons used to run in the
+/// drawing pass, after the lap limit had already stopped the transport.)
+#[test]
+fn a_midi_locate_before_a_lap_limit_resumes_the_pass() {
+    const LOOP: i64 = 38_400;
+    let (mut app, _dir) = armed();
+    app.run("transport.loop", json!({"start": LOOP, "end": 2 * LOOP})).unwrap();
+    app.run("options.loop_playback", json!({"value": true})).unwrap();
+    app.test_lap_limit = Some(2);
+    app.ui.midi_transport.entry("Controller".into()).or_default().transport_buttons = true;
+    app.run("transport.record", json!({})).unwrap();
+    until(&mut app, 400, |a| a.record_clock.is_some() && a.engine.transport.recording);
+    // One lap and a little more with a step after each block, then the second lap's end goes by
+    // between two steps.
+    until(&mut app, 400, |a| a.record_clock.is_some_and(|c| c.reach - c.start >= LOOP + 512));
+    for _ in 0..80 {
+        app.player.as_ref().unwrap().step_device_free();
+    }
+    // Song Position Pointer to 1920 ticks: 48,000 samples at 120 bpm.
+    let mut raw = transit_midi_io::TransportEnvelope { bytes: [0; 13], len: 3, host_arrival_ns: 1, seq: 1 };
+    raw.bytes[..3].copy_from_slice(&[0xf2, 8, 0]);
+    app.test_midi_buttons.push(transit_playback::ButtonEvent { device: "Controller".into(), generation: 1, raw });
+    step(&mut app);
+    assert_eq!(app.midi_transport.take_locate, Some(48_000), "the Locate was applied before the lap limit");
+    assert!(!app.status.contains("ended at its limit"), "the lap limit found no pass to stop: {}", app.status);
+    until(&mut app, 400, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 48_000) && a.engine.transport.recording);
+}

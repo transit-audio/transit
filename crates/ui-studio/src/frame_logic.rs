@@ -349,6 +349,9 @@ impl StudioApp {
         let dt = self.last_frame.replace(now).map_or(1.0 / 60.0, |t| (now - t) as f32).clamp(0.0, 0.25);
         self.frame_ms = self.frame_ms * 0.9 + dt * 1000.0 * 0.1;
         control::drain(self, ctx);
+        // MIDI transport buttons apply right after the control drain, before the step, through
+        // the same admission (ADR 0062 D7).
+        self.midi_transport_feed();
         // A dialog asked for since the last frame holds this one from here on (#770).
         self.sync_modal(ctx);
         let plugin_requests = service_plugin_requests();
@@ -550,7 +553,6 @@ impl StudioApp {
         if let Some(delay) = self.midi_learn_feed(ctx.input(|i| i.time)) {
             ctx.request_repaint_after(delay);
         }
-        self.midi_transport_feed();
         if self.player.is_some() {
             ctx.request_repaint_after(midi_learn::IDLE_POLL);
         }
