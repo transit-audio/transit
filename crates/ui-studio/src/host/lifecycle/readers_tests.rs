@@ -113,14 +113,14 @@ fn a_resume_whose_stop_retired_before_its_record_off_still_reads_as_stopping_to_
     use super::super::effects_testing::Applied;
     use crate::host::lifecycle::{Effect, Event, Facts, RecordPrep, RecordStart, next};
     let resume = TransportPhase::StopPending { then: AfterStop::Resume(48_000) };
-    // A take-safe locate during a recording, from the reducer's own effects: the pass is finished
-    // (its record-off submitted), then the Stop.
+    // A take-safe locate during a recording, from the reducer's own effects: Stop first, then the
+    // pass finalization with its record-off (tables A legend, `!`).
     let latch = Point { host_ns: 1, output_frame: 2, position: Position { sample: 3, fraction: 0, denominator: 1 } };
     let recording = TransportPhase::Recording { latch, count_in: None };
     let locate = next(&recording, &Event::Locate(48_000), &Facts::default());
     assert_eq!(locate.phase, resume);
     let mut applied = Applied::default();
-    let [record_off, stop] = applied.apply(&locate.effects)[..] else { panic!("{:?}", locate.effects) };
+    let [stop, record_off] = applied.apply(&locate.effects)[..] else { panic!("{:?}", locate.effects) };
     let requests = &mut applied.ledger;
     // The Stop's frontier arrives first; the record-off's receipt has not.
     assert!(requests.frontiers(0, stop, 0).stops);

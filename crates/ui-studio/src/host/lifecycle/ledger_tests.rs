@@ -201,8 +201,8 @@ fn a_fault_retires_every_fact_and_keeps_the_runtime() {
 /// A reset generation change on the same Player is not request retirement. Driven from the
 /// reducer's own effects, applied in order: Play A (StartPending), Record while A is pending
 /// (RecordPending, A's group stays current), then the session is replaced (C12 in RecordPending:
-/// the pass is finished, which submits its record-off, the reset's Stop is submitted, and the Stop
-/// closes the current start group). Closing a group is not retiring its requests: A stays tracked
+/// the reset's Stop is submitted first, then the pass is finished, which submits its record-off,
+/// and the Stop closes the current start group). Closing a group is not retiring its requests: A stays tracked
 /// as a closed group's member, the Record and record-off stay tracked, the runtime stays, and each
 /// request retires on its own receipt or frontier.
 #[test]
@@ -224,7 +224,7 @@ fn a_reset_on_the_same_player_keeps_every_request_fact() {
     assert_eq!(reset.phase, TransportPhase::StopPending { then: crate::host::lifecycle::AfterStop::Reset });
     assert!(!reset.effects.contains(&Effect::RetireAll), "{:?}", reset.effects);
     assert!(reset.effects.contains(&Effect::CloseGroup), "{:?}", reset.effects);
-    let [record_off, stop] = a.apply(&reset.effects)[..] else { panic!("{:?}", reset.effects) };
+    let [stop, record_off] = a.apply(&reset.effects)[..] else { panic!("{:?}", reset.effects) };
     let l = &mut a.ledger;
     assert_eq!(l.runtime(), runtime);
     let tracked = l.tracked();

@@ -65,6 +65,16 @@ pub fn next(phase: &TransportPhase, event: &Event, facts: &Facts) -> Step {
     match result {
         Err(refusal) => Step { phase: *phase, effects: Vec::new(), result: Err(refusal) },
         Ok(_) => {
+            // Stop first (tables A legend, `!`): for a pass-ending transition that requests Stop,
+            // the Stop submission is attempted first and the pass finalization (with its
+            // record-off) follows it.
+            if let (Some(finish), Some(stop)) =
+                (run.effects.iter().position(|e| *e == Effect::FinishPass), run.effects.iter().position(|e| *e == Effect::SubmitStop))
+                && finish < stop
+            {
+                let effect = run.effects.remove(finish);
+                run.effects.insert(stop, effect);
+            }
             let normal = Effect::SetSpeed(Speed::Normal);
             if facts.selectors.speed_invariant {
                 let left_start_or_play = matches!(phase, TransportPhase::StartPending | TransportPhase::Playing)

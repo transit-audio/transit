@@ -366,3 +366,27 @@ fn every_reachable_configuration_follows_its_selectors() {
         }
     }
 }
+
+/// The Stop-first ruling (tables A legend, `!`): in every cell of the grid, in every reachable
+/// configuration and fact variant, a transition that both submits a Stop and finishes the pass
+/// submits the Stop first, with the finalization right after it.
+#[test]
+fn every_pass_ending_stop_submits_the_stop_before_finalizing() {
+    let mut cells = 0;
+    for (name, selectors) in REACHABLE {
+        for row in Row::ALL {
+            for col in Col::ALL {
+                for base in fact_variants(row_facts(row)) {
+                    let step = next(&column_phase(col, row), &row_event(row, col), &Facts { selectors, ..base });
+                    let stop = step.effects.iter().position(|e| *e == Effect::SubmitStop);
+                    let finish = step.effects.iter().position(|e| *e == Effect::FinishPass);
+                    if let (Some(stop), Some(finish)) = (stop, finish) {
+                        assert_eq!(finish, stop + 1, "{name} {row:?} {col:?}: {:?}", step.effects);
+                        cells += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(cells > 0);
+}
