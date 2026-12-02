@@ -1,0 +1,68 @@
+//! The capabilities' answers with a host (ADR 0062 section 8) and the host-only predicates, from
+//! the phase and the tracked requests. Plain functions over plain data; the interface's accessors
+//! (`capabilities.rs`) answer from these once the activation commit of slice S2d attaches them.
+
+use super::ledger::Ledger;
+use super::phase::{AfterStop, TransportPhase};
+use transit_engine::Capabilities;
+
+/// What the capabilities read besides the phase and the requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Beside {
+    /// A take plan, a recorder take pending, or a MIDI pass prepared (a tracked record-off is
+    /// read from the requests).
+    pub take_resources: bool,
+    /// Park's held start.
+    pub held: bool,
+    /// Resume's deferred commands.
+    pub deferred: usize,
+    pub faulted: bool,
+    /// A real-time render is running: the Rendering phase, or until S2e the render-running
+    /// interlock.
+    pub render: bool,
+}
+
+/// `record_engaged`: RecordPending, CountIn, WaitingForClock, Recording, StopPending Resume.
+pub fn record_engaged(phase: &TransportPhase) -> bool {
+    matches!(
+        phase,
+        TransportPhase::RecordPending { .. }
+            | TransportPhase::CountIn { .. }
+            | TransportPhase::WaitingForClock { .. }
+            | TransportPhase::Recording { .. }
+            | TransportPhase::StopPending { then: AfterStop::Resume(_) }
+    )
+}
+
+/// The four capabilities with a host (record section 8).
+pub fn capabilities<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>, beside: Beside) -> Capabilities {
+    let finalizing = beside.take_resources || requests.tracked().record_off;
+    let work_outstanding = !requests.idle() || beside.held || beside.deferred > 0;
+    let render = beside.render || matches!(phase, TransportPhase::Rendering { .. });
+    Capabilities {
+        record_engaged: record_engaged(phase),
+        finalizing,
+        work_outstanding,
+        exclusive_ok: *phase == TransportPhase::Stopped && !work_outstanding && !finalizing && !beside.faulted && !render,
+    }
+}
+
+/// `running()`: not Stopped and not StopPending Park or Reset.
+pub fn running(phase: &TransportPhase) -> bool {
+    !matches!(phase, TransportPhase::Stopped | TransportPhase::StopPending { then: AfterStop::Park { .. } | AfterStop::Reset })
+}
+
+/// `transport_active()`: not Stopped.
+pub fn transport_active(phase: &TransportPhase) -> bool {
+    *phase != TransportPhase::Stopped
+}
+
+/// `sync_allowed()`: no start, Locate, Record or record-off tracked, no owed Stop, no render in
+/// progress. Stop and release do not block.
+pub fn sync_allowed<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>, render: bool) -> bool {
+    !requests.sync_blocked() && !render && !matches!(phase, TransportPhase::Rendering { .. })
+}
+
+#[cfg(test)]
+#[path = "readers_tests.rs"]
+mod readers_tests;
