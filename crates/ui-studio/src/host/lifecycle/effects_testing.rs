@@ -1,19 +1,34 @@
-//! Test only: applies a reducer step's effects to a request ledger in order, as the host will,
-//! so a test that names a sequence of transitions cannot hand-pick a subset of what the reducer
-//! emitted. Every effect that submits a request tracks it under the next sequence; group effects
-//! and retirement apply to the ledger; effects with no ledger meaning are ignored.
+//! Test only: applies a reducer step's effects to a request ledger in order, as the host will.
+//!
+//! Every effect kind is classified, with no catch-all, so a new effect does not compile until it
+//! is classified here:
+//! - **modeled**: each submission is tracked under the next sequence (Start, Record, the
+//!   record-off `FinishPass` submits, Locate, release, SetLoop, render Play); a Stop and a retried
+//!   owed Stop are tracked, or owed from [`Applied::now`] when [`Applied::refuse_stops`] says the
+//!   Player refuses them without faulting; the group effects and `RetireAll` apply to the ledger;
+//! - **no ledger meaning** (positions, speed, held and deferred bookkeeping that submits nothing,
+//!   messages, outcomes, flags, the Resume check's scheduling, `FaultRuntime`, a refused render
+//!   Play's disposal): nothing;
+//! - **needs host context the helper does not have** (the render's obligations and cancel, the
+//!   held start's nested admission, the deferred commands' release, Return to Zero's nested
+//!   Locate, the Reset continuation): the helper panics naming the effect, never ignores it.
 
 use super::{Effect, Ledger};
+use std::time::Duration;
 
 /// The ledger and the next sequence the device would give a submitted request.
 pub(super) struct Applied {
     pub(super) ledger: Ledger<u64>,
     pub(super) next_sequence: u64,
+    /// The Player refuses Stop submissions without faulting (`Busy`): they are owed instead.
+    pub(super) refuse_stops: bool,
+    /// The monotonic time an owed Stop is first owed at.
+    pub(super) now: Duration,
 }
 
 impl Default for Applied {
     fn default() -> Self {
-        Self { ledger: Ledger::default(), next_sequence: 1 }
+        Self { ledger: Ledger::default(), next_sequence: 1, refuse_stops: false, now: Duration::ZERO }
     }
 }
 
@@ -24,7 +39,7 @@ impl Applied {
         s
     }
 
-    /// Apply `effects` in order; returns the sequences the submissions took, in order.
+    /// Apply `effects` in order; returns the sequences the tracked submissions took, in order.
     pub(super) fn apply(&mut self, effects: &[Effect]) -> Vec<u64> {
         let mut submitted = Vec::new();
         for effect in effects {
@@ -45,10 +60,14 @@ impl Applied {
                     self.ledger.record_off(s);
                     submitted.push(s);
                 }
-                Effect::SubmitStop => {
-                    let s = self.submit();
-                    self.ledger.stop(s);
-                    submitted.push(s);
+                Effect::SubmitStop | Effect::RetryOwedStop => {
+                    if self.refuse_stops {
+                        self.ledger.owe_stop(self.now);
+                    } else {
+                        let s = self.submit();
+                        self.ledger.stop(s);
+                        submitted.push(s);
+                    }
                 }
                 Effect::SubmitLocate(_) => {
                     let s = self.submit();
@@ -74,9 +93,87 @@ impl Applied {
                 Effect::CloseGroup => self.ledger.close_group(),
                 Effect::GroupApplied => self.ledger.group_applied(),
                 Effect::RetireAll => self.ledger.retire_all(),
-                _ => {}
+                // No ledger meaning.
+                Effect::SetSpeed(_)
+                | Effect::SetRetained(_)
+                | Effect::SetCursor(_)
+                | Effect::SetPosition(_)
+                | Effect::Hold(_)
+                | Effect::DropHeld
+                | Effect::Defer
+                | Effect::DiscardDeferred
+                | Effect::MarkLoopSeen
+                | Effect::KeepWantedLoop
+                | Effect::DisposeRenderWithoutStop
+                | Effect::ResumeCheck
+                | Effect::SetFaulted
+                | Effect::ClearFaulted
+                | Effect::FaultRuntime
+                | Effect::CancelOffers
+                | Effect::SetRecovering
+                | Effect::LogAdopted
+                | Effect::Message(_)
+                | Effect::Outcome(_) => {}
+                // Host context the helper does not have.
+                Effect::TrackRenderObligations
+                | Effect::CancelRender(_)
+                | Effect::AdmitHeld
+                | Effect::ReleaseDeferred
+                | Effect::ReturnToZero
+                | Effect::ResetContinuation => {
+                    panic!(
+                        "effects_testing cannot apply {effect:?}: it needs host context (a render report, a nested admission or released commands)"
+                    )
+                }
             }
         }
         submitted
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::host::lifecycle::{AfterStop, Event, Facts, OWED_STOP_DEADLINE, ParkEnd, TransportPhase, next};
+
+    const PARK: TransportPhase = TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } };
+
+    /// Section 4: an owed Stop retried before its deadline; sent, it is tracked and the obligation
+    /// cleared; refused again, the obligation stays with its first stamp.
+    #[test]
+    fn a_retried_owed_stop_is_tracked_when_sent_and_keeps_its_first_stamp_when_refused() {
+        let first = Duration::from_millis(100);
+        let retry_at = first + OWED_STOP_DEADLINE / 2;
+        for refused in [false, true] {
+            let mut a = Applied { refuse_stops: true, now: first, ..Applied::default() };
+            // A Stop the Player refused without faulting: owed from `first`.
+            let stop = next(&TransportPhase::Playing, &Event::Stop, &Facts::default());
+            assert_eq!(a.apply(&stop.effects), Vec::<u64>::new());
+            assert_eq!(a.ledger.owed_since(), Some(first));
+            // W1 before the deadline: a retry.
+            let facts = Facts { tracked: a.ledger.tracked(), owed_stop_since: a.ledger.owed_since(), ..Facts::default() };
+            let retry = next(&stop.phase, &Event::OwedStop { now: retry_at }, &facts);
+            assert_eq!((retry.phase, retry.effects.clone()), (PARK, vec![Effect::RetryOwedStop]));
+            a.refuse_stops = refused;
+            a.now = retry_at;
+            let sent = a.apply(&retry.effects);
+            if refused {
+                assert!(sent.is_empty());
+                assert_eq!(a.ledger.owed_since(), Some(first), "the earliest unsent deadline is kept");
+                assert_eq!(a.ledger.tracked().stops, 0);
+            } else {
+                assert_eq!(sent.len(), 1);
+                assert_eq!(a.ledger.owed_since(), None, "the submission satisfies the obligation");
+                assert_eq!(a.ledger.tracked().stops, 1);
+            }
+        }
+    }
+
+    /// An effect the helper cannot model is never ignored.
+    #[test]
+    #[should_panic(expected = "TrackRenderObligations")]
+    fn an_effect_needing_host_context_panics() {
+        Applied::default().apply(&[Effect::TrackRenderObligations]);
     }
 }
