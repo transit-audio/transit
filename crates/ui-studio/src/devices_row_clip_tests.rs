@@ -628,3 +628,55 @@ fn a_mixer_gain_being_typed_survives_a_shorter_window_and_the_devices_pane_openi
         }
     }
 }
+
+/// "+ Send" keeps its identity while the row scrolls: its menu, opened with the button in view,
+/// stays open and attached after a scroll of a few points, and a pick adds the send.
+#[test]
+fn the_add_send_menu_stays_attached_while_the_row_scrolls() {
+    for ppp in SCALES {
+        let mut p = send_pane(ppp);
+        p.app.run("mix.send_remove", json!({"track": p.t.0, "slot": 0})).ok();
+        p.frames(3);
+        let end = p.max();
+        p.scroll_to(end);
+        let add = p.app.mixer.devices.add_send;
+        assert!(add[0] >= p.lane()[0] && add[2] <= p.lane()[2], "+ Send is in view: {add:?}");
+        click(&mut p.app, mid(add));
+        p.frames(4);
+        let open = |p: &Pane| p.app.mixer.devices.menu.iter().find(|m| m.value == crate::mixer::NEW_FX).cloned();
+        assert!(open(&p).is_some(), "the menu opened at {ppp}");
+        p.scroll_to(end - 6.0);
+        let item = open(&p).expect("the menu stays open after a scroll of a few points");
+        let add2 = p.app.mixer.devices.add_send;
+        assert!((add2[0] - add[0] - 6.0).abs() < 0.5, "the button moved with the row");
+        let sends = |p: &Pane| p.app.engine.session().track(p.t).unwrap().mixer.sends.iter().flatten().count();
+        let before = sends(&p);
+        click(&mut p.app, mid(item.rect));
+        p.frames(4);
+        assert_eq!(sends(&p), before + 1, "the pick adds the send at {ppp}");
+    }
+}
+
+/// Decided (2026-12-02): the hidden-draft rule is about visibility, whatever the cause. A Gain
+/// draft whose field a narrower window puts wholly outside the lane, without any scroll, is
+/// discarded: back at the wide window nothing is applied.
+#[test]
+fn a_gain_draft_put_outside_the_lane_by_a_narrower_window_is_discarded() {
+    for ppp in SCALES {
+        let mut p = external_pane(ppp);
+        let f = ext_card(&p).external_gain;
+        click(&mut p.app, mid(f));
+        p.frames(3);
+        retype(&mut p, "6");
+        assert_eq!(p.scroll(), 0.0);
+        let narrow = f[0] - 40.0;
+        frame_at(&mut p, narrow, 800.0);
+        assert!(ext_card(&p).external_gain[0] > p.lane()[2], "the narrower window puts Gain wholly outside the lane at {ppp}");
+        assert_eq!(p.scroll(), 0.0, "without any scroll");
+        assert!(!p.focused(), "the field has lost the focus");
+        frame_at(&mut p, 1400.0, 800.0);
+        assert_eq!(ext_gain(&p), 0.0, "back at the wide window, the next pass applies nothing");
+        p.frames(5);
+        assert_eq!(ext_gain(&p), 0.0, "later frames apply nothing at {ppp}");
+    }
+}

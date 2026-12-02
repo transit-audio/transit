@@ -349,8 +349,9 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     app.mixer.devices = layout;
 }
 
-/// Whether a field drawn at `field` lies wholly outside the Devices lane `lane`. A field of the
-/// row that can be typed into is not drawn in a frame where this holds, so it loses the keyboard
+/// Whether a field drawn at `field` lies wholly outside the Devices lane `lane`, whether by
+/// scrolling or by a narrower window. A field of the row that can be typed into is not drawn in a
+/// frame where this holds, so it loses the keyboard
 /// focus and takes no more keys. A draft the app keeps for it, not yet applied (the External
 /// Instrument's Latency and Gain, a send's typed value), is discarded by that field's own code.
 /// Number fields that apply as you type (a MIDI effect's values) keep what was typed while

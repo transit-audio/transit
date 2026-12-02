@@ -298,8 +298,8 @@ pub(crate) fn card(
     say("Latency", rows.latency_label, TOKENS.text_dim);
     let field = rows.latency;
     let id = latency_draft_id(ui, t);
-    // Wholly outside the Devices lane the field is not drawn (it loses the focus) and its draft is
-    // discarded (`devices_row::outside_lane`); it is drawn in a child with its own id, so its id
+    // Wholly outside the Devices lane (by scrolling or a narrower window) the field is not drawn
+    // (it loses the focus) and its draft is discarded (`devices_row::outside_lane`); it is drawn in a child with its own id, so its id
     // never depends on what was drawn before it.
     if crate::devices_row::outside_lane(field, lane) {
         ui.data_mut(|d| d.remove::<String>(id));
@@ -329,7 +329,8 @@ pub(crate) fn card(
     let field = rows.gain;
     let id = gain_draft_id(ui, t);
     // The value being dragged or typed is a draft, one command when the drag or the typing ends.
-    // Wholly outside the Devices lane the field is not drawn and the draft is discarded; its own
+    // Wholly outside the Devices lane (by scrolling or a narrower window) the field is not drawn
+    // and the draft is discarded; its own
     // child id keeps its focus, text and drag when a field or card before it is skipped.
     if crate::devices_row::outside_lane(field, lane) {
         ui.data_mut(|d| d.remove::<f32>(id));

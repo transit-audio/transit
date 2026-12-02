@@ -252,7 +252,9 @@ pub(crate) fn send_row(
 
 /// "+ Send": the busses a send from `t` can go to, then "New FX Channel…". Returns its rect.
 pub(crate) fn add_send_row(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, r: Rect, clip: Rect, menu: &mut Vec<MenuItem>) -> R4 {
-    let resp = ui.interact(r.intersect(clip), ui.id().with(("add_send", t.id.0, r.min.x as i32)), Sense::click());
+    // A stable id (track, and which block: the Devices row here), never a screen position: the
+    // row scrolls, and an open menu stays attached to its button.
+    let resp = ui.interact(r.intersect(clip), ui.id().with(("add_send", "devices_row", t.id.0)), Sense::click());
     let p = ui.painter().with_clip_rect(clip);
     if resp.hovered() {
         p.rect_filled(r, crate::theme::RADIUS_SM, TOKENS.button_hover);
@@ -499,7 +501,8 @@ fn add_send(
         // Every slot in use: the pinned row keeps the count alone.
         return hidden.map(|n| super::overflow::paint_count(&p, r, n));
     }
-    let resp = ui.interact(r.intersect(clip), ui.id().with(("add_send", t.id.0, r.min.x as i32)), Sense::click());
+    // A stable id per strip (its track), never a screen position: the strips scroll sideways.
+    let resp = ui.interact(r.intersect(clip), ui.id().with(("add_send", "strip", t.id.0)), Sense::click());
     let count = match hidden {
         Some(n) => {
             super::inserts::add_row_left(&p, r, "+ Send", resp.hovered());

@@ -81,7 +81,7 @@ pub(super) struct Readout {
 pub(super) fn readout(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, ro: Readout) {
     let id = ui.id().with(("readout", ro.target.salt(), ro.salt));
     if app.mixer.edit.as_ref().is_some_and(|e| e.target == ro.target && e.salt == ro.salt) {
-        // In the Devices row, wholly outside the lane the field is not drawn and its draft (the
+        // In the Devices row, wholly outside the lane (by scrolling or a narrower window) the field is not drawn and its draft (the
         // edit) is discarded (`devices_row::outside_lane`). The Mixer keeps its draft.
         if app.mixer.in_devices_row && crate::devices_row::outside_lane(ro.draw, clip) {
             app.mixer.edit = None;
