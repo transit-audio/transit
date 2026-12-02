@@ -8,7 +8,7 @@ use serde_json::json;
 
 /// Clear the selected binding and its metadata, preserving its absolute trigger note.
 fn clear(app: &mut StudioApp, dev: Dev, index: u8) {
-    let Ok(state) = app.engine.execute("mix.sampler_state", &json!({"track": dev.key.0.0})) else { return };
+    let Ok(state) = app.execute("mix.sampler_state", &json!({"track": dev.key.0.0})) else { return };
     let Some(pad) = state["pads"].as_array().and_then(|pads| pads.get(usize::from(index))) else { return };
     // Nothing to clear (no zone, no name, no choke group, mute and solo off): no step at all.
     let unset = pad["zone"].is_null() && pad["name"].is_null() && pad["choke"] == 0 && pad["mute"] == false && pad["solo"] == false;

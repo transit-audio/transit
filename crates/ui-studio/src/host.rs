@@ -16,7 +16,7 @@
 //! state are left out. The automation write pass is in [`crate::automation::write_pass`] (slice 7).
 
 mod admission;
-pub(crate) use admission::Admission;
+pub(crate) use admission::{Admission, Cause};
 mod autosave;
 #[cfg(test)]
 mod error_status_tests;
@@ -89,14 +89,21 @@ impl StudioApp {
         ShutDown { clean, autosaved }
     }
 
+    /// Drain the Player's notices (until a poll returns fewer than its buffer holds), then its
+    /// acknowledgment frontiers, then run what they release with fresh observations.
     pub(crate) fn poll_player(&mut self) {
         let Some(p) = &self.player else { return };
-        let polled = p.poll_notices(&mut self.player_requests.notices);
-        let count = self.player_requests.result(&mut self.status, polled);
         let mut collect = false;
-        for index in 0..count.unwrap_or(0).min(self.player_requests.notices.len()) {
-            if let Some(notice) = self.player_requests.notices.get_mut(index).and_then(Option::take) {
-                collect |= self.player_requests.notice(notice, &mut self.status, &mut self.engine.transport.recording);
+        loop {
+            let polled = p.poll_notices(&mut self.player_requests.notices);
+            let count = self.player_requests.result(&mut self.status, polled).unwrap_or(0);
+            for index in 0..count.min(self.player_requests.notices.len()) {
+                if let Some(notice) = self.player_requests.notices.get_mut(index).and_then(Option::take) {
+                    collect |= self.player_requests.notice(notice, &mut self.status, &mut self.engine.transport.recording);
+                }
+            }
+            if count < self.player_requests.notices.len() {
+                break;
             }
         }
         let stopped = self

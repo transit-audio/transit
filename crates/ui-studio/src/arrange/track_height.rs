@@ -63,7 +63,7 @@ impl StudioApp {
             return;
         }
         let tracks: Vec<_> = gesture.originals.iter().map(|(id, _)| id.0).collect();
-        if let Err(error) = self.engine.execute("track.height", &json!({"tracks": tracks, "height": gesture.points})) {
+        if let Err(error) = self.execute("track.height", &json!({"tracks": tracks, "height": gesture.points})) {
             self.status = error.to_string();
             log::warn!("track.height: {error}");
         }
@@ -80,12 +80,27 @@ impl StudioApp {
     /// Direct UI dispatch sites retain their existing error and merge handling.
     pub(crate) fn execute_ui(&mut self, id: &str, params: &serde_json::Value) -> transit_engine::Result<serde_json::Value> {
         self.before_height_command(id);
-        self.engine.execute(id, params)
+        self.execute(id, params)
     }
 
     pub(crate) fn execute_ui_merged(&mut self, id: &str, params: &serde_json::Value, key: &str) -> transit_engine::Result<serde_json::Value> {
         self.before_height_command(id);
-        self.engine.execute_merged(id, params, key)
+        self.execute_merged(id, params, key)
+    }
+
+    /// `Engine::execute`, then what the command queued for the transport is admitted (ADR 0062
+    /// section 7). No height preview is committed here.
+    pub(crate) fn execute(&mut self, id: &str, params: &serde_json::Value) -> transit_engine::Result<serde_json::Value> {
+        let result = self.engine.execute(id, params);
+        let _ = self.admit(crate::host::Cause::Commands);
+        result
+    }
+
+    /// `Engine::execute_merged`, then the admission, as [`Self::execute`].
+    pub(crate) fn execute_merged(&mut self, id: &str, params: &serde_json::Value, key: &str) -> transit_engine::Result<serde_json::Value> {
+        let result = self.engine.execute_merged(id, params, key);
+        let _ = self.admit(crate::host::Cause::Commands);
+        result
     }
 }
 

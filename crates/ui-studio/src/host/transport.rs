@@ -164,18 +164,13 @@ impl StudioApp {
         self.push_metronome_level();
         self.push_monitor();
         // The count-in is over (or was cancelled): the status line says what happens next.
-        if let Some(failure) = self.player.as_ref().and_then(Player::take_start_failure)
-            && self.recording_active()
-        {
-            // The count-in ended but Record could not start: nothing is recording, so release the
-            // take and the recorder arm, and say why.
-            self.finish_recording();
-            self.status = super::start_failure_text(failure);
-        }
+        self.collect_start_failure();
         if self.status == "Count-in" && self.count_in_state().is_none() && self.sim_count_in.is_none() {
             self.status = if self.recording_active() { "Recording".into() } else { String::new() };
         }
-        self.apply_queued_requests();
+        // Requests queued outside an entry (a resumed pass releases the ones it deferred) are
+        // admitted here.
+        let _ = self.admit(super::Cause::Commands);
         self.retarget_loop();
         // Read back the position.
         if let Some(p) = &self.player {

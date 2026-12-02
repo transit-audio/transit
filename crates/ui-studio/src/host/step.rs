@@ -13,6 +13,7 @@ impl StudioApp {
     /// block reads yet (the owed-Stop deadline arrives in slice S2d). No pointer is down.
     pub fn step_host(&mut self, frame_now: f64, dt: f64, mono_now: Duration) {
         let _ = mono_now;
+        self.admission_frame_boundary();
         self.step_host_receipts();
         self.step_host_clock();
         self.step_host_devices();

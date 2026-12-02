@@ -196,7 +196,7 @@ pub(crate) fn tick(app: &mut StudioApp, dev: Dev, v: &mut SlicesView, l: &Loop, 
     d.polled_at = now;
     d.polled_revision = Some(app.engine.revision);
     d.polls += 1;
-    let read = app.engine.execute("mix.sampler_slice_candidate", &json!({"track": dev.key.0.0}));
+    let read = app.execute("mix.sampler_slice_candidate", &json!({"track": dev.key.0.0}));
     d.candidate = read.ok().and_then(|r| serde_json::from_value::<Option<Candidate>>(r["candidate"].clone()).ok().flatten());
 }
 

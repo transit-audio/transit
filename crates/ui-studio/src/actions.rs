@@ -441,12 +441,11 @@ impl StudioApp {
             }
         }
         self.commit_height_preview();
-        let e = &mut self.engine;
         for (id, slot) in &sends {
-            e.execute_merged("mix.send_remove", &json!({"track": id, "slot": slot}), key).map_err(fail)?;
+            self.execute_merged("mix.send_remove", &json!({"track": id, "slot": slot}), key).map_err(fail)?;
         }
-        let r = e.execute_merged("track.delete", &json!({"tracks": [t.0]}), key).map_err(fail)?;
-        e.execute_merged("mix.remove_bus", &json!({"bus": bus.0}), key).map_err(fail)?;
+        let r = self.execute_merged("track.delete", &json!({"tracks": [t.0]}), key).map_err(fail)?;
+        self.execute_merged("mix.remove_bus", &json!({"bus": bus.0}), key).map_err(fail)?;
         let note = match sends.len() {
             0 => format!("Removed {name}"),
             1 => format!("Removed {name} and its send"),

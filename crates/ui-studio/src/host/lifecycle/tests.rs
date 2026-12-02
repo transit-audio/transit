@@ -239,12 +239,12 @@ fn derived_phase_agrees_with_todays_text_and_flags_for_play_and_stop() {
     let mut seen = Vec::new();
     app.run("transport.play", json!({})).unwrap();
     run_until(&mut app, &mut seen, 20, is("Playing"));
+    // Admitted at once (ADR 0062 section 7): the Stop is pending when the command returns.
     app.run("transport.stop", json!({})).unwrap();
-    step(&mut app);
     assert_eq!(name(agreed(&app)), "StopPending Park");
     assert_eq!(app.status, "Stop pending");
     run_until(&mut app, &mut seen, 20, is("Stopped"));
-    assert_eq!(seen, ["Stopped", "StartPending", "Playing", "StopPending Park", "Stopped"]);
+    assert_eq!(seen, ["StartPending", "Playing", "StopPending Park", "Stopped"]);
     assert_eq!(app.status, "Stopped");
 }
 
@@ -260,7 +260,7 @@ fn derived_phase_agrees_with_todays_text_and_flags_through_a_count_in() {
     assert!(matches!(phase, TransportPhase::Recording { count_in: Some(c), .. } if c.frames > 0), "{phase:?}");
     app.run("transport.stop", json!({})).unwrap();
     run_until(&mut app, &mut seen, 20, |a| is("Stopped")(a) && a.player_requests.recording.is_none());
-    assert_eq!(seen, ["Stopped", "RecordPending", "CountIn", "Recording", "StopPending Park", "Stopped"]);
+    assert_eq!(seen, ["RecordPending", "CountIn", "Recording", "StopPending Park", "Stopped"]);
 }
 
 #[test]
@@ -272,8 +272,7 @@ fn derived_phase_agrees_with_todays_text_and_flags_without_a_count_in() {
     app.run("transport.stop", json!({})).unwrap();
     // A record-off still tracked after the Stop completed is no pass: the phase is Stopped.
     run_until(&mut app, &mut seen, 20, is("Stopped"));
-    assert_eq!(seen.first(), Some(&"Stopped"));
-    assert_eq!(seen[1], "RecordPending");
+    assert_eq!(seen.first(), Some(&"RecordPending"));
     assert_eq!(&seen[seen.len() - 3..], ["Recording", "StopPending Park", "Stopped"]);
     assert!(seen.iter().all(|n| *n != "CountIn"), "{seen:?}");
 }
@@ -306,7 +305,7 @@ fn derived_phase_agrees_with_todays_text_and_flags_when_the_session_is_replaced(
     app.handle_transport(0.0);
     assert_eq!(name(agreed(&app)), "StopPending Reset");
     run_until(&mut app, &mut seen, 20, is("Stopped"));
-    assert_eq!(seen, ["Stopped", "StartPending", "Playing", "StopPending Reset", "Stopped"]);
+    assert_eq!(seen, ["StartPending", "Playing", "StopPending Reset", "Stopped"]);
 }
 
 #[test]

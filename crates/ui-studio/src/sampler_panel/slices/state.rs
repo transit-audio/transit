@@ -225,7 +225,7 @@ impl Snapshot {
         }
         self.revision = Some((revision, at));
         self.reads += 1;
-        match app.engine.execute("mix.sampler_slice_state", &json!({"track": track.0, "at": at})) {
+        match app.execute("mix.sampler_slice_state", &json!({"track": track.0, "at": at})) {
             Ok(v) => match serde_json::from_value::<Option<Loop>>(v["loop"].clone()) {
                 Ok(data) => {
                     self.data = data;

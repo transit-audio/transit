@@ -162,7 +162,7 @@ impl StudioApp {
         } else {
             self.engine.execute(id, &params)
         };
-        match result {
+        let result = match result {
             Ok(v) => {
                 if replacing {
                     // Collapsed groups and open take lanes belong to the session that was open.
@@ -210,7 +210,10 @@ impl StudioApp {
                 log::warn!("{id}: {e}");
                 Err(e.to_string())
             }
-        }
+        };
+        // What the command queued for the transport is admitted now (ADR 0062 section 7).
+        let _ = self.admit(crate::host::Cause::Commands);
+        result
     }
 
     /// The status line for what the engine posted since [`Engine::message_pushes`] said `mark`
@@ -321,6 +324,7 @@ impl StudioApp {
         if ctx.current_pass_index() > 0 {
             return;
         }
+        self.admission_frame_boundary();
         if self.theme_applied != Some(self.ui.appearance) {
             theme::apply(ctx, self.ui.appearance);
             self.theme_applied = Some(self.ui.appearance);

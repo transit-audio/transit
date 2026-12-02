@@ -96,12 +96,12 @@ fn previews(app: &mut StudioApp, dev: Dev, v: &mut SlicesView) {
             p["root"] = json!(r);
         }
         u.previews += 1;
-        let plan = app.engine.execute("mix.sampler_slices_to_pads", &p).unwrap_or_else(|e| json!({"ok": false, "reason": edit::words(&e)}));
+        let plan = app.execute("mix.sampler_slices_to_pads", &p).unwrap_or_else(|e| json!({"ok": false, "reason": edit::words(&e)}));
         u.pads = Some((key, plan));
     }
     if u.midi.as_ref().is_none_or(|(k, _)| *k != key) {
         u.previews += 1;
-        let answer = app.engine.execute("mix.slice_to_midi", &midi_params(track, v.at, u, true)).map_err(|e| edit::words(&e));
+        let answer = app.execute("mix.slice_to_midi", &midi_params(track, v.at, u, true)).map_err(|e| edit::words(&e));
         u.midi = Some((key, answer));
     }
 }

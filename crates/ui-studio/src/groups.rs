@@ -406,22 +406,21 @@ impl StudioApp {
         // Members stay where they were: the session order without the group tracks.
         let order: Vec<TrackId> = s.tracks.iter().map(|t| t.id).filter(|t| !groups.contains(t)).collect();
         self.commit_height_preview();
-        let e = &mut self.engine;
         if !members.is_empty() {
             let list: Vec<u64> = members.iter().rev().map(|t| t.0).collect();
-            e.execute_merged("track.remove_from_folder", &json!({"tracks": list}), key)?;
+            self.execute_merged("track.remove_from_folder", &json!({"tracks": list}), key)?;
         }
         let ids: Vec<u64> = groups.iter().map(|t| t.0).collect();
-        let r = e.execute_merged("track.delete", &json!({"tracks": ids}), key)?;
+        let r = self.execute_merged("track.delete", &json!({"tracks": ids}), key)?;
         let mut rerouted = Vec::new();
         for b in &busses {
-            let (l, f, n) = e.session().bus_usage(*b);
+            let (l, f, n) = self.engine.session().bus_usage(*b);
             if l.is_empty() && f.is_empty() && n.is_empty() {
-                e.execute_merged("mix.remove_bus", &json!({"bus": b.0}), key)?;
+                self.execute_merged("mix.remove_bus", &json!({"bus": b.0}), key)?;
             } else if !f.is_empty() {
                 let list: Vec<u64> = f.iter().map(|t| t.0).collect();
-                e.execute_merged("track.output", &json!({"tracks": list, "output": "main"}), key)?;
-                rerouted.extend(f.iter().filter_map(|t| e.session().track(*t).map(|t| t.name.clone())));
+                self.execute_merged("track.output", &json!({"tracks": list, "output": "main"}), key)?;
+                rerouted.extend(f.iter().filter_map(|t| self.engine.session().track(*t).map(|t| t.name.clone())));
             }
         }
         self.reorder(&order, key)?;

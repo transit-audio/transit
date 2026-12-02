@@ -1,8 +1,18 @@
-//! Applying the queued transport requests in order (ADR 0062 section 7, step 5), and the reset
-//! generation that the readers which looked for a queued `ResetSession` read instead.
+//! The admission boundary (ADR 0062 section 7, slice S2c): every transport change reaches the
+//! host through [`StudioApp::admit`], inside the change and before its caller's next guard, in one
+//! order: supersede, drain the Player's receipts, refresh what is playing, run the effects the
+//! receipts queued, then apply the requests in order. The requests keep today's meanings. Also the
+//! reset generation that the readers which looked for a queued `ResetSession` read instead.
 
 use super::transport::prime_disk;
 use super::*;
+use lifecycle::Disposition;
+
+/// What reaches the host through [`StudioApp::admit`].
+pub(crate) enum Cause {
+    /// The transport requests the engine commands just queued.
+    Commands,
+}
 
 /// What the host keeps across admissions (ADR 0062 section 7).
 #[derive(Default)]
@@ -20,9 +30,86 @@ pub(crate) struct Admission {
     /// A reset whose Stop could not be submitted yet: the replacement session is not published
     /// until a Stop is submitted or the old Player is retired.
     pub(crate) reset_preparation_pending: bool,
+    /// An admission is running: one a transition makes (a second Stop's Return to Zero) leaves its
+    /// requests to it, applied inside that transition without draining again.
+    active: bool,
 }
 
 impl StudioApp {
+    /// The one entry for a transport change, synchronous: what it did is decided before this
+    /// returns.
+    pub(crate) fn admit(&mut self, cause: Cause) -> Result<Disposition, String> {
+        if self.admission.active {
+            return Ok(Disposition::NoEffect);
+        }
+        if matches!(cause, Cause::Commands) && self.engine.transport_requests.is_empty() {
+            return Ok(Disposition::NoEffect);
+        }
+        self.admission.active = true;
+        // 1. Supersede: a Reset, Stop or Pause disables a pending Resume restart and discards the
+        // commands it deferred before any receipt can release them.
+        let reset = self.engine.transport_requests.contains(&TransportRequest::ResetSession);
+        let stop = self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
+        if reset || stop {
+            self.midi_transport.take_locate = None;
+            self.midi_transport.deferred.clear();
+        }
+        // 2. Drain the receipts and frontiers; their release effects run with fresh observations.
+        self.poll_player();
+        // 3 and 4. Refresh playing and position, and read the current ticket's stage.
+        self.refresh_playback();
+        // 5. Apply the requests in order. While a take-safe locate waits to resume the pass, they
+        // wait for it, as before.
+        let mut disposition = Disposition::NoEffect;
+        match cause {
+            Cause::Commands if self.midi_transport.take_locate.is_some() => {
+                let queued = std::mem::take(&mut self.engine.transport_requests);
+                if !queued.is_empty() {
+                    disposition = Disposition::Deferred;
+                }
+                self.midi_transport.deferred.extend(queued);
+            }
+            Cause::Commands => self.apply_queued_requests(),
+        }
+        self.admission.active = false;
+        Ok(disposition)
+    }
+
+    /// A frame begins outside every admission: one a panic left unfinished (`guarded` catches
+    /// it) must not hold back the next frame's admissions.
+    pub(crate) fn admission_frame_boundary(&mut self) {
+        self.admission.active = false;
+    }
+
+    /// Admission steps 3 and 4: playing and position from the Player, a playback that ended by
+    /// itself completed as the step's readback completes it, and a record start that failed at
+    /// the end of its count-in collected.
+    fn refresh_playback(&mut self) {
+        let Some(p) = &self.player else { return };
+        let playing = p.is_playing();
+        let ended = self.engine.transport.playing && !playing;
+        if ended {
+            p.set_speed(1.0);
+        }
+        self.engine.transport.playing = playing;
+        self.engine.transport.position = p.position();
+        if ended && self.player_requests.stop.is_none() {
+            self.complete_stop();
+        }
+        self.collect_start_failure();
+    }
+
+    /// A record start that failed at the end of its count-in: nothing is recording, so the take
+    /// and the recorder arm are released, and the reason is said.
+    pub(crate) fn collect_start_failure(&mut self) {
+        if let Some(failure) = self.player.as_ref().and_then(Player::take_start_failure)
+            && self.recording_active()
+        {
+            self.finish_recording();
+            self.status = super::start_failure_text(failure);
+        }
+    }
+
     /// Apply the queued transport requests in order, each seeing the effects of those before it.
     pub(crate) fn apply_queued_requests(&mut self) {
         let mut reqs: std::collections::VecDeque<TransportRequest> = std::mem::take(&mut self.engine.transport_requests).into();

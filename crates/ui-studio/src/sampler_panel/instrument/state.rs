@@ -175,7 +175,7 @@ impl Snapshot {
         }
         self.revision = Some(revision);
         self.reads += 1;
-        let read = app.engine.execute("mix.sampler_state", &json!({"track": track.0})).map_err(|e| super::super::slices::edit::words(&e));
+        let read = app.execute("mix.sampler_state", &json!({"track": track.0})).map_err(|e| super::super::slices::edit::words(&e));
         match read.and_then(|v| serde_json::from_value::<State>(v).map_err(|e| e.to_string())) {
             Ok(s) => {
                 self.data = Some(s);

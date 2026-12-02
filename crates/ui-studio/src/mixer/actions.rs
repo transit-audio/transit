@@ -340,17 +340,16 @@ impl StudioApp {
         self.engine.end_merge();
         let r = (|| {
             self.commit_height_preview();
-            let e = &mut self.engine;
-            e.execute_merged("mix.new_bus", &json!({"name": name}), &key)?;
-            let r = e.execute_merged("track.new", &json!({"kind": "aux", "format": "stereo", "name": name}), &key)?;
+            self.execute_merged("mix.new_bus", &json!({"name": name}), &key)?;
+            let r = self.execute_merged("track.new", &json!({"kind": "aux", "format": "stereo", "name": name}), &key)?;
             let id = r.get("tracks").and_then(|t| t.get(0)).and_then(Value::as_u64).unwrap_or(0);
-            e.execute_merged("track.input", &json!({"tracks": [id], "input": name}), &key)?;
+            self.execute_merged("track.input", &json!({"tracks": [id], "input": name}), &key)?;
             if let Some(f) = from {
                 let mut p = json!({"track": f.0, "bus": name, "level_db": level_db});
                 if let Some(slot) = slot {
                     p["slot"] = json!(slot);
                 }
-                e.execute_merged("mix.send", &p, &key)?;
+                self.execute_merged("mix.send", &p, &key)?;
             }
             Ok::<u64, transit_engine::EngineError>(id)
         })();

@@ -25,8 +25,8 @@ fn transport_locate_finalizes_the_pass_before_restart_failure_and_keeps_the_take
     app.engine.transport.recording = true;
     app.start_play(BEAT, None, None);
     app.finished_test_midi = Some(pass(track, Some(0), vec![on(LATCH, track, 60), off(LATCH + 12_000, track, 60)]));
+    // Admitted at once (ADR 0062 section 7): the pass is finalized when the command returns.
     app.run("transport.locate", json!({"at": 4 * BEAT})).unwrap();
-    app.handle_transport(0.0);
     assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 1);
     assert_eq!(app.midi_transport.take_locate, Some(4 * BEAT));
     app.handle_transport(0.0);
