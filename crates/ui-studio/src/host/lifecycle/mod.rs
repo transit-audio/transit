@@ -15,6 +15,7 @@
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
 mod capabilities;
+mod driver;
 mod held;
 mod ledger;
 mod matrix;
@@ -25,6 +26,7 @@ mod reducer;
 mod requests;
 mod types;
 
+pub use driver::{Applied, Lifecycle, Observed, Port, ReceiptKind, Stage, Submission, Submitted};
 pub use held::{Deferred, DeferredFull, HeldStart};
 pub use ledger::{FrontierRetired, Ledger, Retired};
 pub use matrix::{Col, Op, Refusal, Row, header, row};
