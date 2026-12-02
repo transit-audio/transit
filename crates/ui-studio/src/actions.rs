@@ -176,15 +176,18 @@ impl StudioApp {
         if track.is_some() {
             self.ui.focus_track = track;
         }
-        self.set_cursor(at, track);
-        self.locate_playing(at);
+        // The same admission as a Locate (ADR 0062 B14); the cursor keeps the clicked track.
+        if self.admit(crate::host::Cause::Locate(at)).is_ok() {
+            self.set_cursor(at, track);
+        }
     }
 
-    /// Click on the ruler: the cursor moves (and a running playhead), the selection stays.
+    /// Click on the ruler: the cursor moves (and a running playhead), the selection stays. The
+    /// same admission as a Locate (ADR 0062 B14): during a pass a take-safe locate, refused while a
+    /// real-time render runs.
     pub fn click_ruler(&mut self, at: Samples) {
         let at = crate::at_or_after_start(self.engine.session(), at);
-        self.set_cursor(at, None);
-        self.locate_playing(at);
+        let _ = self.admit(crate::host::Cause::Locate(at));
     }
 
     /// Move `clips` by `by` samples, the first one's track to `to_track` when given.

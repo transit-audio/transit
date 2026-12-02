@@ -16,6 +16,7 @@ mod consolidated;
 pub use consolidated::ConsolidatedJob;
 /// File > Bounce in real time through the live device (ADR 0027).
 mod realtime;
+pub(crate) use realtime::REFUSED_TRANSPORT as REALTIME_REFUSED_TRANSPORT;
 pub use realtime::{Conditions as RealtimeConditions, RealtimeState, Rendering, device_blocker as realtime_device_blocker};
 
 /// What a name being typed renames.

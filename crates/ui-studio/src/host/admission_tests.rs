@@ -153,3 +153,104 @@ fn recovery_admits_its_reset() {
     assert!(app.midi_stop_pending());
     assert!(matches!(app.transport_phase(), crate::host::lifecycle::TransportPhase::StopPending { then: crate::host::lifecycle::AfterStop::Reset }));
 }
+
+/// A real-time render running (its job faked: only the interlock is read here).
+fn rendering(app: &mut StudioApp) {
+    app.finish.realtime.running = Some(crate::finish::Rendering {
+        path: std::path::PathBuf::from("render.wav"),
+        stems: Vec::new(),
+        range: Range::new(0, 96_000),
+        tracks: Vec::new(),
+        uncompensated: Vec::new(),
+    });
+}
+
+#[test]
+fn admission_refreshes_playing_before_deciding() {
+    let mut app = app();
+    app.engine.session_mut().edit.selection = Range::new(0, 48_000);
+    app.run("transport.play_selection", json!({})).unwrap();
+    until(&mut app, 40, |a| a.engine.transport.playing);
+    // The playback ends by itself between two host steps: the published flag still says playing.
+    for _ in 0..200 {
+        if !app.player.as_ref().unwrap().is_playing() {
+            break;
+        }
+        app.player.as_ref().unwrap().step_device_free();
+    }
+    assert!(!app.player.as_ref().unwrap().is_playing() && app.engine.transport.playing, "stale before the admission");
+    // Toggle is decided on the refreshed transport: it starts playback, it does not send a Stop.
+    assert_eq!(app.run("transport.toggle", json!({})).unwrap()["transport"], "submitted");
+    assert!(!app.engine.transport.playing, "refreshed before deciding");
+    assert!(app.play_pending() && !app.midi_stop_pending());
+}
+
+#[test]
+fn ruler_locate_admits_synchronously() {
+    let mut app = app();
+    app.click_ruler(48_000);
+    assert_eq!((app.cursor(), app.engine.transport.position), (48_000, 48_000), "stopped: cursor and position");
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, 20, StudioApp::is_playing);
+    app.click_ruler(96_000);
+    assert!(app.player_requests.locate.is_some(), "the playhead's Locate is tracked when the click returns");
+    assert_eq!(app.cursor(), 96_000);
+    until(&mut app, 20, |a| a.player_requests.locate.is_none());
+    assert!(app.player.as_ref().unwrap().position() >= 96_000);
+}
+
+/// B14: a ruler or empty-space click outside a pass updates the retained position, as a Locate
+/// does (it used to move only the cursor and the playhead).
+#[test]
+fn a_ruler_click_outside_a_pass_updates_the_retained_position() {
+    let mut app = app();
+    app.click_ruler(48_000);
+    assert_eq!(app.midi_transport.retained, 48_000, "stopped");
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, 20, StudioApp::is_playing);
+    app.click_empty(None, 96_000);
+    assert_eq!(app.midi_transport.retained, 96_000, "playing, empty space below the lanes");
+}
+
+/// B14: a click while a start is pending moves the cursor and sends the Player no Locate, so the
+/// pending start is not moved.
+#[test]
+fn a_ruler_click_while_start_pending_sends_no_player_locate() {
+    let mut app = app();
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, 20, |a| a.is_playing() && !a.play_pending());
+    app.run("transport.play", json!({"from": 48_000})).unwrap();
+    assert!(app.play_pending() && app.is_playing(), "a start pending over playback");
+    app.click_ruler(144_000);
+    assert!(app.player_requests.locate.is_none(), "no Player Locate");
+    assert!(app.play_pending(), "the start stays pending");
+    assert_eq!(app.cursor(), 144_000);
+}
+
+/// B14: a click while a real-time render runs is refused with the render's text; the cursor stays.
+#[test]
+fn a_ruler_click_during_a_render_is_refused() {
+    let mut app = app();
+    app.set_cursor(24_000, None);
+    rendering(&mut app);
+    app.click_ruler(96_000);
+    assert_eq!(app.status, crate::finish::REALTIME_REFUSED_TRANSPORT);
+    assert_eq!(app.cursor(), 24_000, "the cursor stays");
+    assert!(app.player_requests.locate.is_none());
+    app.click_empty(None, 72_000);
+    assert_eq!(app.cursor(), 24_000);
+}
+
+/// B14: a click during a pass is a take-safe locate: the pass is finalized and resumed at the
+/// click (it used to locate the recording playhead under the take).
+#[test]
+fn a_ruler_click_during_a_pass_is_take_safe() {
+    let (mut app, _dir) = armed();
+    app.run("transport.record", json!({})).unwrap();
+    until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
+    app.click_ruler(96_000);
+    assert_eq!(app.midi_transport.take_locate, Some(96_000), "the pass resumes at the click");
+    assert!(app.take_plan.is_none(), "the pass is finalized at once");
+    assert!(app.player_requests.locate.is_none(), "no Locate under the take");
+    until(&mut app, 400, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 96_000) && a.engine.transport.recording);
+}

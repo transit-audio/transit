@@ -12,6 +12,9 @@ use lifecycle::Disposition;
 pub(crate) enum Cause {
     /// The transport requests the engine commands just queued.
     Commands,
+    /// A click on the ruler or on empty timeline space: a Locate to `at` (B14). The click keeps
+    /// its own cursor and selection handling.
+    Locate(Samples),
     /// A Stop the host requires: before a session replacement or a quit while a pass is under
     /// way, when the autosave closes, and before a Player replacement.
     Stop,
@@ -133,6 +136,18 @@ impl StudioApp {
             }
             Cause::Commands => self.apply_queued_requests(),
             Cause::Stop => self.stop_play(),
+            // A running real-time render owns the transport (Tn).
+            Cause::Locate(_) if self.finish.realtime.running.is_some() => {
+                self.status = crate::finish::REALTIME_REFUSED_TRANSPORT.into();
+                self.admission.note_refused(crate::finish::REALTIME_REFUSED_TRANSPORT);
+            }
+            Cause::Locate(at) if self.midi_transport.take_locate.is_some() => {
+                self.midi_transport.deferred.push(TransportRequest::Locate(at));
+                self.admission.deferred = true;
+            }
+            Cause::Locate(at) => {
+                self.apply_locate(at, true);
+            }
             Cause::RenderStart(p) => match self.start_realtime(&p) {
                 Ok(reply) => {
                     self.admission.render_reply = Some(reply);
@@ -168,6 +183,26 @@ impl StudioApp {
     /// The reply of the real-time render the last [`Cause::RenderStart`] started.
     pub(crate) fn take_render_reply(&mut self) -> serde_json::Value {
         self.admission.render_reply.take().unwrap_or_default()
+    }
+
+    /// A Locate to `at`: during a pass a take-safe locate (the pass is finalized and resumed at
+    /// `at`; true, and the rest of the command waits for it), otherwise the cursor, the retained
+    /// position and a running playhead move. A `click` (ruler or empty space, B14) while a start
+    /// is pending sends the Player no Locate: the start is not moved.
+    fn apply_locate(&mut self, at: Samples, click: bool) -> bool {
+        self.midi_transport.retained = at;
+        if self.recording_active() {
+            self.midi_transport.take_locate = Some(at);
+            self.stop_play_for(lifecycle::StopReason::Locate);
+            return true;
+        }
+        // Adapted: a locate command (Return to Zero, `transport.locate`) also moves the cursor.
+        self.set_cursor(at, None);
+        if !(click && self.player_requests.play.is_some()) {
+            self.locate_playing(at);
+        }
+        self.engine.transport.position = at;
+        false
     }
 
     /// A frame begins outside every admission: one a panic left unfinished (`guarded` catches
@@ -309,19 +344,12 @@ impl StudioApp {
                     }
                 }
                 TransportRequest::Locate(at) => {
-                    self.midi_transport.retained = at;
-                    if self.recording_active() {
-                        self.midi_transport.take_locate = Some(at);
-                        self.stop_play_for(lifecycle::StopReason::Locate);
+                    if self.apply_locate(at, false) {
                         // The rest of the command waits for the resumed pass.
                         self.admission.deferred |= !reqs.is_empty();
                         self.midi_transport.deferred.extend(reqs);
                         break;
                     }
-                    // Adapted: a locate command (Return to Zero, `transport.locate`) also moves the cursor.
-                    self.set_cursor(at, None);
-                    self.locate_playing(at);
-                    self.engine.transport.position = at;
                 }
                 TransportRequest::PlaySelection => {
                     if self.count_in_state().is_some() {
