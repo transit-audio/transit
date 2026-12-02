@@ -249,10 +249,18 @@ fn a_ruler_click_during_a_pass_is_take_safe() {
     app.run("transport.record", json!({})).unwrap();
     until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
     app.click_ruler(96_000);
+    assert_eq!(app.cursor(), 96_000, "the cursor moves with the click");
     assert_eq!(app.midi_transport.take_locate, Some(96_000), "the pass resumes at the click");
+    // A click while the resume waits: its Locate waits too, the cursor moves at once.
+    app.click_ruler(120_000);
+    assert_eq!(app.cursor(), 120_000);
+    assert_eq!(app.midi_transport.deferred, [transit_engine::TransportRequest::Locate(120_000)]);
+    app.click_empty(None, 132_000);
+    assert_eq!(app.cursor(), 132_000, "the empty-space click agrees");
     assert!(app.take_plan.is_none(), "the pass is finalized at once");
     assert!(app.player_requests.locate.is_none(), "no Locate under the take");
-    until(&mut app, 400, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 96_000) && a.engine.transport.recording);
+    // The waiting Locates follow the resume: the pass resumes at the last click.
+    until(&mut app, 800, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 132_000) && a.engine.transport.recording);
 }
 
 /// An armed session saved to a scratch file, recording until it latched.

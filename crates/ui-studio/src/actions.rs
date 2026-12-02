@@ -187,7 +187,10 @@ impl StudioApp {
     /// real-time render runs.
     pub fn click_ruler(&mut self, at: Samples) {
         let at = crate::at_or_after_start(self.engine.session(), at);
-        let _ = self.admit(crate::host::Cause::Locate(at));
+        // The click keeps its own cursor handling (record section 7), as the empty-space click.
+        if self.admit(crate::host::Cause::Locate(at)).is_ok() {
+            self.set_cursor(at, None);
+        }
     }
 
     /// Move `clips` by `by` samples, the first one's track to `to_track` when given.
