@@ -363,7 +363,7 @@ fn io_map_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         // The I/O paths page's Use the current ports (amendment for #431, rule 5): only while the
         // transport is stopped, and only when the open virtual input's ports differ.
         "use_current_ports" => {
-            if e.transport.playing || e.transport.recording {
+            if !e.capabilities().exclusive_ok {
                 return Err(bad(id, crate::USE_PORTS_STOPPED));
             }
             if !io.ports_mismatch() {
