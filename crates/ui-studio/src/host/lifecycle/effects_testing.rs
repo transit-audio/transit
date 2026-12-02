@@ -8,7 +8,8 @@
 //!   Player refuses them without faulting; the group effects and `RetireAll` apply to the ledger;
 //! - **the fault** (record sections 3 and 4): `FaultRuntime` and `SetFaulted` put the helper in a
 //!   faulted state and retire nothing themselves (the retirement is R13's own `RetireAll`, which
-//!   the reducer emits after them); while faulted, a submission panics naming the effect (cleanup
+//!   the reducer emits after `FaultRuntime` and before `SetFaulted`: the deadline path is
+//!   `FaultRuntime`, `RetireAll`, `SetFaulted`, and an ordinary R13 is `RetireAll`, `SetFaulted`); while faulted, a submission panics naming the effect (cleanup
 //!   submits no new tracked work), and `FinishPass` finalizes without tracking a record-off (a
 //!   cleanup call on a faulted runtime fails and creates no fact). Only `ClearFaulted`, which the
 //!   reducer emits when the old Player is retired and a new one installed (V4b), ends it;
