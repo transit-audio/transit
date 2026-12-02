@@ -51,6 +51,16 @@ Newline-delimited JSON over TCP on `127.0.0.1`. One request per line, one reply 
 
 Errors: `{"id": 1, "ok": false, "error": "bad parameters for `mix.volume`: no track named `Nope`"}`.
 
+**Transport commands answer at once** ([ADR 0062](adr/0062-session-host.md) section 7): a command
+that moves the transport (`transport.*`, `edit.play_timeline`, a locate, a session replacement) is
+admitted before its reply, and its result gains `"transport"`: `"submitted"` (it reached the audio
+engine), `"deferred"` (it waits for a take-safe locate to resume the pass), `"held"` or
+`"no_effect"`. A refused request fails the command with the refusal's text (for example Record
+with no armed track, or Half-Speed Playback while recording); requests before it in the same
+command stay applied. `"deferred"` and `"held"` describe the command when it was admitted: a
+later Stop or session replacement can still cancel it, and no second reply is sent. An MCP `batch`
+stops at the first refused transport command unless `keep_going` is set.
+
 ## Methods
 
 | Method | Params | What it does |

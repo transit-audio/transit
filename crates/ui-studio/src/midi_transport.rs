@@ -257,7 +257,8 @@ impl StudioApp {
             self.midi_transport.dispatching = true;
             let result = self.run(command, params);
             self.midi_transport.dispatching = false;
-            if result.is_err() {
+            // An unarmed Record is refused; it keeps its own line below. Other refusals end here.
+            if result.is_err() && !refused {
                 continue;
             }
             let was_recording = recording;

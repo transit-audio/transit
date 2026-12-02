@@ -33,6 +33,48 @@ pub(crate) struct Admission {
     /// An admission is running: one a transition makes (a second Stop's Return to Zero) leaves its
     /// requests to it, applied inside that transition without draining again.
     active: bool,
+    /// What the admission's requests did so far (section 7, results): a request reached the
+    /// transport (the Player, or the simulated transport without one), waits deferred, or was
+    /// refused with this text (the first refusal).
+    submitted: bool,
+    deferred: bool,
+    refusal: Option<String>,
+}
+
+impl Admission {
+    /// A request reached the transport.
+    pub(crate) fn note_submitted(&mut self) {
+        self.submitted = true;
+    }
+
+    /// A request was refused with `text` (also on the status line, as before). The first refusal
+    /// is the command's.
+    pub(crate) fn note_refused(&mut self, text: &str) {
+        self.refusal.get_or_insert_with(|| text.to_owned());
+    }
+
+    /// The command's result from its requests: `Err` if any was refused (the requests before it
+    /// stay applied), else `Deferred` if any waits, else `Submitted` if any reached the transport,
+    /// else `NoEffect`.
+    fn result(&mut self) -> Result<Disposition, String> {
+        let (submitted, deferred) = (std::mem::take(&mut self.submitted), std::mem::take(&mut self.deferred));
+        match self.refusal.take() {
+            Some(text) => Err(text),
+            None if deferred => Ok(Disposition::Deferred),
+            None if submitted => Ok(Disposition::Submitted),
+            None => Ok(Disposition::NoEffect),
+        }
+    }
+}
+
+/// The `"transport"` field of a command's reply.
+pub(crate) fn reply(disposition: Disposition) -> &'static str {
+    match disposition {
+        Disposition::Submitted => "submitted",
+        Disposition::Held => "held",
+        Disposition::Deferred => "deferred",
+        Disposition::NoEffect => "no_effect",
+    }
 }
 
 impl StudioApp {
@@ -59,20 +101,18 @@ impl StudioApp {
         // 3 and 4. Refresh playing and position, and read the current ticket's stage.
         self.refresh_playback();
         // 5. Apply the requests in order. While a take-safe locate waits to resume the pass, they
-        // wait for it, as before.
-        let mut disposition = Disposition::NoEffect;
+        // wait for it, as before. What the drain released above is not the command's.
+        (self.admission.submitted, self.admission.deferred, self.admission.refusal) = (false, false, None);
         match cause {
             Cause::Commands if self.midi_transport.take_locate.is_some() => {
                 let queued = std::mem::take(&mut self.engine.transport_requests);
-                if !queued.is_empty() {
-                    disposition = Disposition::Deferred;
-                }
+                self.admission.deferred |= !queued.is_empty();
                 self.midi_transport.deferred.extend(queued);
             }
             Cause::Commands => self.apply_queued_requests(),
         }
         self.admission.active = false;
-        Ok(disposition)
+        self.admission.result()
     }
 
     /// A frame begins outside every admission: one a panic left unfinished (`guarded` catches
@@ -130,6 +170,7 @@ impl StudioApp {
                         if let Some(sequence) = self.player_requests.result(&mut self.status, p.stop()) {
                             self.player_requests.stop = Some(sequence);
                             self.admission.reset_preparation_pending = false;
+                            self.admission.note_submitted();
                         }
                         if let Some(sequence) = self.player_requests.result(&mut self.status, p.set_recording(false)) {
                             self.player_requests.recording = Some(sequence);
@@ -217,6 +258,8 @@ impl StudioApp {
                     if self.recording_active() {
                         self.midi_transport.take_locate = Some(at);
                         self.stop_play_for(lifecycle::StopReason::Locate);
+                        // The rest of the command waits for the resumed pass.
+                        self.admission.deferred |= !reqs.is_empty();
                         self.midi_transport.deferred.extend(reqs);
                         break;
                     }
@@ -241,6 +284,7 @@ impl StudioApp {
                     } else if self.recording_active() {
                         // Recording runs at normal speed only (#522): the speed stays as it is.
                         self.status = super::recording::HALF_SPEED_WHILE_RECORDING.into();
+                        self.admission.note_refused(super::recording::HALF_SPEED_WHILE_RECORDING);
                     } else {
                         if let Some(p) = &self.player {
                             p.set_speed(0.5);
@@ -255,12 +299,20 @@ impl StudioApp {
                         if let Some(sequence) = self.player_requests.result(&mut self.status, p.all_notes_off()) {
                             self.player_requests.release = Some(sequence);
                             self.status = "All MIDI notes off pending".into();
+                            self.admission.note_submitted();
+                        } else {
+                            self.admission.note_refused(&self.status);
                         }
                     } else {
                         self.status = "All MIDI notes off".into();
+                        self.admission.note_submitted();
                     }
                 }
             }
         }
     }
 }
+
+#[cfg(test)]
+#[path = "admission_tests.rs"]
+mod admission_tests;

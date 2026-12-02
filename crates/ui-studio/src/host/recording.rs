@@ -11,6 +11,7 @@ impl StudioApp {
         if let Some(speed) = self.player.as_ref().map(Player::speed).filter(|s| *s != 1.0) {
             self.status = record_speed_refusal(speed);
             log::warn!("recording: {}", self.status);
+            self.admission.note_refused(&self.status);
             return;
         }
         if self.midi_transport.resume_record_at.is_none() {
@@ -25,6 +26,7 @@ impl StudioApp {
             };
             self.status = why.into();
             self.record_hint = Some((self.last_frame.unwrap_or_default(), why.into()));
+            self.admission.note_refused(why);
             return;
         }
         if self.audio_armed() {
@@ -34,6 +36,7 @@ impl StudioApp {
             Ok(takes) => takes,
             Err(err) => {
                 self.status = format!("Cannot record: {err}");
+                self.admission.note_refused(&self.status);
                 return;
             }
         };
@@ -128,7 +131,12 @@ impl StudioApp {
             // (ADR 0052 decision 8); a pass without one carries `Some(0)`.
             count_in: Some(count_in.filter(|_| play.is_some()).map_or(0, |c| c.frames)),
         });
-        if self.refuse_for_reopen() || !self.sync_player_session() {
+        if self.refuse_for_reopen() {
+            self.admission.note_refused(&self.status);
+            self.finish_recording();
+            return;
+        }
+        if !self.sync_player_session() {
             self.finish_recording();
             return;
         }
@@ -146,9 +154,11 @@ impl StudioApp {
                 return;
             };
             let Some(sequence) = self.player_requests.result(&mut self.status, started) else {
+                self.admission.note_refused(&self.status);
                 self.finish_recording();
                 return;
             };
+            self.admission.note_submitted();
             self.player_requests.recording = Some(sequence);
             // The record start's ticket-owned reader, for the transport phase (ADR 0062 slice S1).
             let reader =
@@ -166,6 +176,7 @@ impl StudioApp {
                     self.sim_count_in = Some((plan.frames, (from, end, looped)));
                     self.count_in_plan = Some(plan);
                     self.status = "Count-in".into();
+                    self.admission.note_submitted();
                 }
                 None => self.start_play(from, end, looped),
             }
@@ -392,6 +403,7 @@ impl StudioApp {
         {
             self.player_requests.recording = Some(sequence);
             self.player_requests.meta.record_off = Some(sequence);
+            self.admission.note_submitted();
         }
         let plan = self.take_plan.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.

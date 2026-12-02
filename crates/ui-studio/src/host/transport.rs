@@ -10,6 +10,7 @@ impl StudioApp {
     pub(crate) fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
         self.clear_clip_latches();
         if self.refuse_for_reopen() {
+            self.admission.note_refused(&self.status);
             return;
         }
         if !self.sync_player_session() {
@@ -18,7 +19,10 @@ impl StudioApp {
         if let Some(p) = &self.player {
             // Disk-backed clips under the playhead are read before the transport moves (ADR 0035).
             prime_disk(self.engine.session(), from);
-            let Some(sequence) = self.player_requests.result(&mut self.status, p.play(from, end, looped)) else { return };
+            let Some(sequence) = self.player_requests.result(&mut self.status, p.play(from, end, looped)) else {
+                self.admission.note_refused(&self.status);
+                return;
+            };
             self.player_requests.play = Some(sequence);
             self.player_requests.meta.play_start = Some((sequence, from));
             self.status = "Play pending".into();
@@ -27,6 +31,7 @@ impl StudioApp {
             self.engine.transport.playing = true;
             self.engine.transport.position = from;
         }
+        self.admission.note_submitted();
     }
 
     pub(crate) fn stop_play(&mut self) {
@@ -45,16 +50,20 @@ impl StudioApp {
             if let Some(sequence) = stopped {
                 // A Stop is submitted: a reset waiting for one may publish its session.
                 self.admission.reset_preparation_pending = false;
+                self.admission.note_submitted();
                 self.player_requests.stop = Some(sequence);
                 self.player_requests.play = None;
                 self.player_requests.recording = None;
                 self.status = "Stop pending".into();
+            } else {
+                self.admission.note_refused(&self.status);
             }
             if self.finalizing() {
                 self.finish_recording();
             }
             return;
         }
+        self.admission.note_submitted();
         self.complete_stop();
     }
 
@@ -96,13 +105,18 @@ impl StudioApp {
             return;
         }
         prime_disk(self.engine.session(), at);
-        if let Some(p) = &self.player
-            && let Some(sequence) = self.player_requests.result(&mut self.status, p.locate(at))
-        {
-            self.player_requests.locate = Some(sequence);
+        if let Some(p) = &self.player {
+            match self.player_requests.result(&mut self.status, p.locate(at)) {
+                Some(sequence) => {
+                    self.player_requests.locate = Some(sequence);
+                    self.admission.note_submitted();
+                }
+                None => self.admission.note_refused(&self.status),
+            }
         }
         if let Some(sim) = &mut self.sim {
             sim.0 = at;
+            self.admission.note_submitted();
         }
         if self.player.is_none() {
             self.engine.transport.position = at;

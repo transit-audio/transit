@@ -211,9 +211,20 @@ impl StudioApp {
                 Err(e.to_string())
             }
         };
-        // What the command queued for the transport is admitted now (ADR 0062 section 7).
-        let _ = self.admit(crate::host::Cause::Commands);
-        result
+        // What the command queued for the transport is admitted now (ADR 0062 section 7): a
+        // refused request fails the command, and a transport command's reply says what happened.
+        let queued = !self.engine.transport_requests.is_empty();
+        let admitted = self.admit(crate::host::Cause::Commands);
+        match (result, admitted) {
+            (Ok(mut v), Ok(disposition)) => {
+                if queued && let Some(reply) = v.as_object_mut() {
+                    reply.insert("transport".into(), crate::host::reply(disposition).into());
+                }
+                Ok(v)
+            }
+            (Ok(_), Err(refusal)) => Err(refusal),
+            (Err(e), _) => Err(e),
+        }
     }
 
     /// The status line for what the engine posted since [`Engine::message_pushes`] said `mark`

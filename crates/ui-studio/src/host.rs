@@ -16,7 +16,7 @@
 //! state are left out. The automation write pass is in [`crate::automation::write_pass`] (slice 7).
 
 mod admission;
-pub(crate) use admission::{Admission, Cause};
+pub(crate) use admission::{Admission, Cause, reply};
 mod autosave;
 #[cfg(test)]
 mod error_status_tests;
