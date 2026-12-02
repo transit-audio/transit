@@ -370,3 +370,52 @@ fn a_midi_locate_before_a_lap_limit_resumes_the_pass() {
     assert!(!app.status.contains("ended at its limit"), "the lap limit found no pass to stop: {}", app.status);
     until(&mut app, 400, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 48_000) && a.engine.transport.recording);
 }
+
+/// The reset generation: copies made after a session replacement belong to the new document, so
+/// the first paste does not forget them (it used to, while the replacement waited for a frame).
+#[test]
+fn copies_made_after_a_reset_survive_the_first_paste() {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    app.run("session.new", json!({})).unwrap();
+    let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+    app.run("midi.new_clip", json!({"tracks": [t.0], "start": 0, "end": 96_000})).unwrap();
+    let id = app.engine.session().track(t).unwrap().clips()[0].id.0;
+    app.run("edit.select", json!({"clips": [id]})).unwrap();
+    app.copy_selected(false).unwrap();
+    assert!(!app.copied.is_empty());
+    app.set_cursor(0, Some(t));
+    let refused = app.paste_at_cursor().unwrap_err();
+    assert!(refused.starts_with("Paste would land on the copied clip"), "{refused}");
+}
+
+/// The reset generation: what the old document's plug-in editors still report after a session
+/// replacement is drained and dropped once; edits after that are the new document's.
+#[test]
+fn old_editor_edits_are_dropped_after_a_reset() {
+    let dir = transit_test_support::TestDir::new("admission-editor-edits");
+    let path = dir.join("Eq.transit").to_string_lossy().into_owned();
+    let mut app = app();
+    let t = TrackId(app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().unwrap());
+    app.add_device(t, "eq_7band").unwrap();
+    let mut saved = Err(String::new());
+    for _ in 0..20 {
+        step(&mut app);
+        saved = app.run("session.save_as", json!({"path": path}));
+        if saved.is_ok() {
+            break;
+        }
+    }
+    saved.unwrap();
+    let gain =
+        |app: &StudioApp| app.engine.session().track(t).and_then(|tr| tr.mixer.inserts[0].as_ref()).and_then(|i| i.params.get("mid_gain").copied());
+    let before = gain(&app);
+    app.run("session.open", json!({"path": path})).unwrap();
+    // An edit the old editor made before the replacement, reported after it.
+    app.test_editor_edits.push((t, 0, "mid_gain".into(), 6.0));
+    app.apply_editor_edits();
+    assert_eq!(gain(&app), before, "the old document's edit is dropped");
+    // The barrier is passed: the new document's edits are taken.
+    app.test_editor_edits.push((t, 0, "mid_gain".into(), 6.0));
+    app.apply_editor_edits();
+    assert_eq!(gain(&app), Some(6.0));
+}
