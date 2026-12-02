@@ -15,6 +15,7 @@
 //! (plan 06, L6); the stop-time insertion and scroll edits that read `transit-ui-egui`'s view
 //! state are left out. The automation write pass is in [`crate::automation::write_pass`] (slice 7).
 
+mod admission;
 mod autosave;
 #[cfg(test)]
 mod error_status_tests;
