@@ -895,6 +895,8 @@ mod arrange_marquee_tests;
 #[cfg(test)]
 mod devices_chain_tests;
 #[cfg(test)]
+mod devices_row_clip_tests;
+#[cfg(test)]
 mod devices_row_tests;
 #[cfg(test)]
 mod devices_sidechain_tests;

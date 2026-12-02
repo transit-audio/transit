@@ -3,7 +3,9 @@
 //! the wheel, a horizontal gesture and the floating scroll bar in the pane's lower padding; a
 //! device drag near the lane's edge scrolls; the device just added or moved is scrolled into view;
 //! cards outside the lane are neither drawn nor hit-tested; the track tab stays put; the offset is
-//! per track. Every case runs at 1.0 and at 1.5 pixels per point (the reference display scale).
+//! per track. Every interface case runs at 1.0 and at 1.5 pixels per point (the reference display
+//! scale); `reveal_offset` is a pure unit test. The clipping of partly visible widgets and the
+//! wheel over the sends are in `devices_row_clip_tests.rs`.
 
 use crate::devices_row::{Reveal, reveal_offset};
 use crate::tests::*;
@@ -171,6 +173,14 @@ fn dragging_the_scroll_bar_reaches_the_last_insert() {
         let bar = r.layout().bar.unwrap();
         assert_eq!(bar.thumb_width, chrome::SCROLL_REST);
         let from = mid(bar.thumb);
+        // 40 points of handle travel move the row by 40 × max / (track - handle).
+        let (track, handle) = crate::mixer::scrollbar::handle_len(lane[2] - lane[0], r.app.mixer.devices.content_width);
+        let part = (from.0 + 40.0, from.1);
+        hold_drag(&mut r.app, &r.ctx, &mut r.time, from, part, Modifiers::NONE);
+        release_at(&mut r.app, &r.ctx, &mut r.time, part, Modifiers::NONE);
+        let want = 40.0 * r.max() / (track - handle);
+        assert!((r.layout().scroll - want).abs() < 0.5, "a 40-point drag scrolls {} (wanted {want}) at {ppp}", r.layout().scroll);
+        let from = mid(r.layout().bar.unwrap().thumb);
         let to = (lane[2] + 40.0, from.1);
         hold_drag(&mut r.app, &r.ctx, &mut r.time, from, to, Modifiers::NONE);
         assert_eq!(r.layout().bar.unwrap().thumb_width, chrome::SCROLL_HOVER, "dragging widens the handle");
@@ -252,11 +262,10 @@ fn no_hit_target_outside_the_visible_lane() {
         click(&mut r.app, mid(pb));
         r.frames(3);
         assert!(!r.app.engine.session().track(r.t).unwrap().mixer.inserts[0].as_ref().unwrap().bypass, "a click outside the lane does nothing");
-        // Every recorded control of a drawn card lies inside its card.
-        for c in r.inserts().iter().filter(|c| c.visible) {
-            for b in [c.bypass_button, c.remove_button, c.editor_button, c.drag_handle] {
-                assert!(inside(c.rect, b), "control {b:?} leaves card {:?}", c.rect);
-            }
+        // Every drawn card overlaps the lane; every card that does not is not drawn.
+        for c in r.inserts() {
+            let overlaps = c.rect[2] > lane[0] && c.rect[0] < lane[2];
+            assert_eq!(c.visible, overlaps, "card {:?} against the lane {lane:?}", c.rect);
         }
     }
 }
@@ -293,21 +302,174 @@ fn a_reorder_drag_near_the_lanes_edge_scrolls_the_row() {
 /// The offset is per track, kept while another track is focused.
 #[test]
 fn the_offset_is_per_track() {
-    let mut r = Rig::new(1.0, 10);
-    let other = r.app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
-    r.app.focus(r.t);
-    r.app.mixer.device_scroll.insert(r.t, 300.0);
-    r.frames(3);
-    assert_eq!(r.layout().scroll, 300.0);
-    r.app.focus(other);
-    r.frames(3);
-    assert_eq!(r.layout().scroll, 0.0, "the other track's row is not scrolled");
-    r.app.focus(r.t);
-    r.frames(3);
-    assert_eq!(r.layout().scroll, 300.0, "the first track's offset is kept");
-    // A request for another track is dropped, not applied here.
-    r.app.reveal_device(other, Reveal::Instrument);
-    r.frames(2);
-    assert!(r.app.mixer.device_reveal.is_none());
-    assert_eq!(r.layout().scroll, 300.0);
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 10);
+        let other = r.app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        r.app.focus(r.t);
+        r.app.mixer.device_scroll.insert(r.t, 300.0);
+        r.frames(3);
+        assert_eq!(r.layout().scroll, 300.0);
+        r.app.focus(other);
+        r.frames(3);
+        assert_eq!(r.layout().scroll, 0.0, "the other track's row is not scrolled");
+        r.app.focus(r.t);
+        r.frames(3);
+        assert_eq!(r.layout().scroll, 300.0, "the first track's offset is kept");
+        // A request for another track is dropped, not applied here.
+        r.app.reveal_device(other, Reveal::Instrument);
+        r.frames(2);
+        assert!(r.app.mixer.device_reveal.is_none());
+        assert_eq!(r.layout().scroll, 300.0);
+    }
+}
+
+/// Dragging a device's title to the lane's left edge scrolls the row back, and the drop moves the
+/// device to the front of the chain, which is scrolled into view.
+#[test]
+fn a_reorder_drag_at_the_left_edge_scrolls_back_and_the_moved_device_is_revealed() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 10);
+        let lane = r.lane();
+        let end = r.max();
+        r.app.mixer.device_scroll.insert(r.t, end);
+        r.frames(3);
+        let last = r.inserts().last().unwrap().clone();
+        let uid = r.app.engine.session().track(r.t).unwrap().mixer.inserts[9].as_ref().unwrap().uid.get();
+        let from = mid(last.drag_handle);
+        let edge = (lane[0] + 4.0, from.1);
+        hold_drag(&mut r.app, &r.ctx, &mut r.time, from, edge, Modifiers::NONE);
+        for _ in 0..240 {
+            if r.layout().scroll == 0.0 {
+                break;
+            }
+            r.app.synthetic.push(Event::PointerMoved(egui::pos2(edge.0, edge.1)));
+            r.frames(1);
+        }
+        assert_eq!(r.layout().scroll, 0.0, "the drag at the left edge scrolls back to the start at {ppp}");
+        release_at(&mut r.app, &r.ctx, &mut r.time, edge, Modifiers::NONE);
+        r.frames(3);
+        let ins = r.app.engine.session().track(r.t).unwrap().mixer.inserts.clone();
+        assert_eq!(ins[0].as_ref().map(|i| i.uid.get()), Some(uid), "the device moved to the front");
+        let moved = r.inserts()[0].clone();
+        assert!(moved.visible && in_lane(lane, moved.rect), "and is in view: {:?}", moved.rect);
+    }
+}
+
+/// An Alt-drag copy dropped at the end of a long chain is scrolled into view.
+#[test]
+fn an_alt_copy_is_scrolled_into_view() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 9);
+        let lane = r.lane();
+        let before: Vec<u64> = r.app.engine.session().track(r.t).unwrap().mixer.inserts.iter().flatten().map(|i| i.uid.get()).collect();
+        let from = mid(r.inserts()[0].drag_handle);
+        let edge = (lane[2] - 4.0, from.1);
+        hold_drag(&mut r.app, &r.ctx, &mut r.time, from, edge, Modifiers::ALT);
+        for _ in 0..240 {
+            if (r.layout().scroll - r.max()).abs() < 0.5 {
+                break;
+            }
+            r.app.synthetic.push(Event::PointerMoved(egui::pos2(edge.0, edge.1)));
+            r.frames(1);
+        }
+        release_at(&mut r.app, &r.ctx, &mut r.time, edge, Modifiers::ALT);
+        r.frames(3);
+        let ins = r.app.engine.session().track(r.t).unwrap().mixer.inserts.clone();
+        let copy = ins[9].as_ref().map(|i| i.uid.get()).expect("the copy lands at the end");
+        assert!(!before.contains(&copy), "a new device");
+        let card = r.inserts().last().unwrap().clone();
+        assert_eq!(card.slot, Some(9));
+        assert!(card.visible && in_lane(lane, card.rect), "the copy is in view at {ppp}: {:?}", card.rect);
+    }
+}
+
+/// After scrolling to the end, "+" is in the lane and opens its menu.
+#[test]
+fn plus_works_after_scrolling() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 9);
+        let lane = r.lane();
+        let end = r.max();
+        r.app.mixer.device_scroll.insert(r.t, end);
+        r.frames(3);
+        let add = r.layout().add;
+        assert!(in_lane(lane, add), "\"+\" is whole in the lane: {add:?}");
+        click(&mut r.app, mid(add));
+        r.frames(6);
+        assert!(r.layout().menu.iter().any(|m| m.value == "gain"), "the + menu opened at {ppp}");
+    }
+}
+
+/// A hardware insert added through the picker's path is scrolled into view.
+#[test]
+fn a_hardware_insert_added_from_the_picker_is_scrolled_into_view() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 9);
+        r.app.engine.set_io_map(transit_model::IoMap::for_device("test", "test", 4, 4));
+        r.app.add_hardware_device(r.t, "Out 3-4", "In 3-4").unwrap();
+        r.frames(3);
+        let lane = r.lane();
+        let last = r.inserts().last().unwrap().clone();
+        assert_eq!(last.name, "Hardware Insert");
+        assert!(last.visible && in_lane(lane, last.rect), "the hardware insert is whole in the lane at {ppp}: {:?}", last.rect);
+        assert!(r.layout().scroll > 0.0);
+    }
+}
+
+/// A replaced session starts with its rows unscrolled, even for a track with the same id.
+#[test]
+fn a_replaced_session_starts_unscrolled() {
+    for ppp in SCALES {
+        let mut r = Rig::new(ppp, 10);
+        r.app.mixer.device_scroll.insert(r.t, 300.0);
+        r.app.reveal_device(r.t, Reveal::Instrument);
+        r.app.run("session.new", json!({})).unwrap();
+        assert!(r.app.mixer.device_scroll.is_empty() && r.app.mixer.device_reveal.is_none(), "the replace forgets the offsets");
+        let t = r.app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        assert_eq!(t, r.t, "the new session's track has the old id");
+        for _ in 0..10 {
+            r.app.run("mix.insert", json!({"track": t.0, "plugin": "gain"})).unwrap();
+        }
+        r.app.focus(t);
+        r.frames(4);
+        assert!(r.max() > 0.0, "an overflowing chain");
+        assert_eq!(r.layout().scroll, 0.0, "it starts unscrolled at {ppp}");
+    }
+}
+
+/// Whether the row's edge scroll asked for the next frame during one frame (the app's other
+/// parts ask for frames too, so this reads the row's own requests).
+fn repaint_now(r: &mut Rig) -> bool {
+    let before = r.app.mixer.edge_repaints;
+    r.frames(1);
+    r.app.mixer.edge_repaints > before
+}
+
+/// A drag held at the lane's edge asks for frames only while the row moves: not once it is at
+/// its end, and never for a row that fits.
+#[test]
+fn an_edge_drag_repaints_only_while_the_row_moves() {
+    for ppp in SCALES {
+        for n in [10, 2] {
+            let mut r = Rig::new(ppp, n);
+            let lane = r.lane();
+            let from = mid(r.inserts()[0].drag_handle);
+            let edge = (lane[2] - 4.0, from.1);
+            hold_drag(&mut r.app, &r.ctx, &mut r.time, from, edge, Modifiers::NONE);
+            if n == 10 {
+                let before = r.layout().scroll;
+                assert!(repaint_now(&mut r), "a moving row asks for the next frame");
+                assert!(r.app.mixer.device_scroll[&r.t] > before);
+                for _ in 0..240 {
+                    if (r.layout().scroll - r.max()).abs() < 0.5 {
+                        break;
+                    }
+                    r.frames(1);
+                }
+            }
+            r.frames(2);
+            assert!(!repaint_now(&mut r), "no repaint at the end or for a row that fits ({n} inserts, {ppp})");
+            release_at(&mut r.app, &r.ctx, &mut r.time, edge, Modifiers::NONE);
+        }
+    }
 }

@@ -125,7 +125,7 @@ pub fn card(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, lane: Rect, t: 
     for i in 0..RACK_MACROS {
         let cell = Rect::from_min_size(pos2(r.min.x + 6.0 + (i % 4) as f32 * KNOB_W, top + (i / 4) as f32 * KNOB_H), vec2(KNOB_W, KNOB_H));
         out.macros.push(r4(cell));
-        if cell.min.x >= lane.max.x {
+        if !cell.intersects(lane) {
             continue;
         }
         let value = rack.macros.get(i).map_or(0.0, |m| m.value);
@@ -175,7 +175,9 @@ fn macro_knob(
     mapped: bool,
     cell: Rect,
 ) {
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell.intersect(lane)));
+    // The cell keeps its geometry; the parent's clip (the Devices lane) crops it in paint and input.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell));
+    child.set_clip_rect(child.clip_rect().intersect(lane));
     child.spacing_mut().item_spacing = vec2(0.0, 0.0);
     let k = crate::widgets::param_knob::show(&mut child, egui::Id::new(("rack_macro", rack.0, i)), name, &MACRO_INFO, value, app.ui.middle_c);
     crate::help::hover(ui, &k.response, crate::help::Id::DeviceChainRackMacro);

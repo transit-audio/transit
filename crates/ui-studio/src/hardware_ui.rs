@@ -216,7 +216,16 @@ impl StudioApp {
         {
             p.insert("slot".into(), json!(next));
         }
-        self.run("mix.insert", params)
+        let before: Vec<u64> = ins.iter().flatten().map(|i| i.uid.get()).collect();
+        let r = self.run("mix.insert", params);
+        // The Devices row scrolls the new insert into view (ADR 0057 14.7).
+        if r.is_ok()
+            && let Some(uid) =
+                self.engine.session().track(t).and_then(|tr| tr.mixer.inserts.iter().flatten().map(|i| i.uid.get()).find(|u| !before.contains(u)))
+        {
+            self.reveal_device(t, crate::devices_row::Reveal::Insert(uid));
+        }
+        r
     }
 }
 

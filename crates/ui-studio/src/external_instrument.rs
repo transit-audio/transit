@@ -278,7 +278,8 @@ pub(crate) fn card(
     let field = rows.latency;
     let id = ui.id().with(("ext_latency", t.0));
     let mut text = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| manual_text(e));
-    let l = ui.put(field.intersect(clip), egui::TextEdit::singleline(&mut text).hint_text("Set manually\u{2026} ms").font(font.clone()));
+    // The field keeps its geometry; the Devices row's clip crops it in paint and input.
+    let l = ui.put(field, egui::TextEdit::singleline(&mut text).hint_text("Set manually\u{2026} ms").font(font.clone()));
     if l.changed() {
         ui.data_mut(|d| d.insert_temp(id, text.clone()));
     }
@@ -299,10 +300,7 @@ pub(crate) fn card(
     let field = rows.gain;
     let id = ui.id().with(("ext_gain", t.0));
     let mut gain = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| e.gain_db());
-    let g = ui.put(
-        field.intersect(clip),
-        egui::DragValue::new(&mut gain).range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1).speed(0.1).fixed_decimals(1).suffix(" dB"),
-    );
+    let g = ui.put(field, egui::DragValue::new(&mut gain).range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1).speed(0.1).fixed_decimals(1).suffix(" dB"));
     if g.changed() {
         ui.data_mut(|d| d.insert_temp(id, gain));
     }

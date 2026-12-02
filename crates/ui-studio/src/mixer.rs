@@ -464,6 +464,12 @@ pub struct MixerState {
     pub hover: Option<Target>,
     /// A control took the wheel this frame, so the strips don't scroll.
     pub(crate) wheel_taken: bool,
+    /// While the Devices row draws its sends: their controls leave a horizontal or Shift wheel to
+    /// the row (ADR 0057 14.7).
+    pub(crate) in_devices_row: bool,
+    /// How many frames the Devices row's edge scroll asked for (tests).
+    #[cfg(test)]
+    pub(crate) edge_repaints: u32,
     /// How far each overflowing section's rows are scrolled (points), by track and section.
     pub(crate) overflow: std::collections::HashMap<(u64, OverflowSection), f32>,
     /// The key dropdown's tap choice while an insert has no key yet: pre-fader when true.

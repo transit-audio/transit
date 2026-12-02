@@ -81,6 +81,11 @@ pub(super) struct Readout {
 pub(super) fn readout(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, ro: Readout) {
     let id = ui.id().with(("readout", ro.target.salt(), ro.salt));
     if app.mixer.edit.as_ref().is_some_and(|e| e.target == ro.target && e.salt == ro.salt) {
+        // A field scrolled wholly out of view stops taking keys: the edit is cancelled.
+        if !ro.draw.intersects(clip) {
+            app.mixer.edit = None;
+            return;
+        }
         edit_field(app, ui, ro.draw, id.with("edit"), ro.font);
         return;
     }
@@ -171,11 +176,17 @@ pub(super) fn control(app: &mut StudioApp, ui: &Ui, resp: &egui::Response, t: Ta
         }
     }
     if resp.hovered() && app.mixer.gesture.is_none() {
+        let in_row = app.mixer.in_devices_row;
         let (notches, shift) = ui.input(|i| {
             let mut n = 0.0;
             let mut shift = false;
             for e in &i.events {
                 if let egui::Event::MouseWheel { unit, delta, modifiers, .. } = e {
+                    // In the Devices row a horizontal gesture or Shift and the wheel scrolls the
+                    // row, never the value (ADR 0057 14.7, decided 2026-12-02).
+                    if in_row && (modifiers.shift || delta.x.abs() > delta.y.abs()) {
+                        continue;
+                    }
                     let d = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
                     n += match unit {
                         egui::MouseWheelUnit::Point => d / 50.0,

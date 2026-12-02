@@ -151,6 +151,13 @@ enum Item {
 }
 
 impl StudioApp {
+    /// Forgets every track's Devices row offset and a pending reveal: track ids belong to the
+    /// session, so a replaced session starts with its rows unscrolled.
+    pub(crate) fn reset_device_row_view(&mut self) {
+        self.mixer.device_scroll.clear();
+        self.mixer.device_reveal = None;
+    }
+
     /// Asks the Devices row to scroll `what` on track `t` into view the next time it is laid out.
     pub(crate) fn reveal_device(&mut self, t: TrackId, what: Reveal) {
         self.mixer.device_reveal = Some((t, what));
@@ -178,6 +185,23 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     let used = t.mixer.inserts.iter().filter(|i| i.is_some()).count();
     let lane = Rect::from_min_max(pos2(tab.max.x + 8.0, area.min.y + LANE_PAD), pos2(area.max.x - 8.0, area.max.y - LANE_PAD));
     layout.lane = r4(lane);
+    // Everything in the row is drawn and hit-tested through this child, clipped to the lane: a
+    // widget partly scrolled under the track tab or past the right edge keeps its geometry and is
+    // cropped, in paint and in input alike (egui intersects every widget's hit rect with its Ui's
+    // clip). The track tab, the scroll bar in the padding and the wheel use the pane's own Ui.
+    let mut row_ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt(("devices_row", tid.0)));
+    row_ui.set_clip_rect(lane.intersect(ui.clip_rect()));
+    // The track tab with the gap after it, and the gap at the right end, take the pointer
+    // themselves (and do nothing with it), so egui's touch tolerance never hands a click or drag
+    // just outside the lane to a widget cut by the lane's edge.
+    for (k, side) in [Rect::from_min_max(area.min, pos2(lane.min.x, area.max.y)), Rect::from_min_max(pos2(lane.max.x, area.min.y), area.max)]
+        .into_iter()
+        .enumerate()
+    {
+        let _ = ui.interact(side, ui.id().with(("devices_row_edge", tid.0, k)), Sense::click_and_drag());
+    }
+    // A deleted track's offset is dropped.
+    app.mixer.device_scroll.retain(|id, _| s.track(*id).is_some());
     // The row's items, left to right: MIDI effects first, in their own group, then a rack's own
     // card (its macros and its members' zones, ADR 0034) or the instrument (an instrument track's
     // comes first, even when it has none yet: "Choose…"), then the inserts (#201, ADR 0036).
@@ -234,13 +258,13 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
         // A card outside the lane is neither drawn nor hit-tested (ADR 0057 14.7).
         let shown = r.intersects(lane);
         match item {
-            Item::MidiFx if shown => layout.midi_fx = Some(crate::midi_fx_panel::card(app, ui, &p, lane, t, r, &mut layout.menu)),
+            Item::MidiFx if shown => layout.midi_fx = Some(crate::midi_fx_panel::card(app, &mut row_ui, &p, lane, t, r, &mut layout.menu)),
             Item::MidiFx => layout.midi_fx = Some(crate::midi_fx_panel::MidiFxLayout { rect: r4(r), ..Default::default() }),
-            Item::Rack if shown => layout.rack = Some(crate::rack_panel::card(app, ui, &p, lane, t, r)),
+            Item::Rack if shown => layout.rack = Some(crate::rack_panel::card(app, &mut row_ui, &p, lane, t, r)),
             Item::Rack => layout.rack = Some(crate::rack_panel::RackLayout { rect: r4(r), ..Default::default() }),
             Item::Card(slot) if shown => {
                 let ins = slot.map_or(t.instrument.as_ref(), |k| t.mixer.inserts[k].as_ref());
-                let mut c = card(app, ui, &p, lane, tid, slot, ins, r, &mut layout.menu);
+                let mut c = card(app, &mut row_ui, &p, lane, tid, slot, ins, r, &mut layout.menu);
                 c.visible = true;
                 layout.cards.push(c);
             }
@@ -263,8 +287,8 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     layout.add = r4(add);
     if add.intersects(lane) {
         let full = used >= t.mixer.inserts.len();
-        let resp = ui.interact(add.intersect(lane), ui.id().with(("add_device", tid.0)), Sense::click());
-        crate::help::hover(ui, &resp, crate::help::Id::DeviceChainAdd);
+        let resp = row_ui.interact(add.intersect(lane), row_ui.id().with(("add_device", tid.0)), Sense::click());
+        crate::help::hover(&row_ui, &resp, crate::help::Id::DeviceChainAdd);
         pc.rect_filled(add, crate::theme::RADIUS, if resp.hovered() && !full { TOKENS.button_hover } else { TOKENS.button });
         crate::icons::paint(&pc, add.center(), Icon::Plus, 20.0, if full { TOKENS.text_dim } else { TOKENS.text });
         let resp = resp.on_hover_text(if full { "All ten device slots are in use" } else { "Add an effect" });
@@ -276,26 +300,39 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
     if let Some(w) = sends {
         let sx = add.max.x + SENDS_GAP;
         if sx < lane.max.x && sx + w > lane.min.x {
-            sends_section(app, ui, &p, &s, t, sx, lane, &mut layout);
+            // The sends' controls give a horizontal or Shift wheel to the row (decided 2026-12-02).
+            app.mixer.in_devices_row = true;
+            sends_section(app, &mut row_ui, &p, &s, t, sx, lane, &mut layout);
+            app.mixer.in_devices_row = false;
+        } else if app
+            .mixer
+            .edit
+            .as_ref()
+            .is_some_and(|e| e.salt == 1 && matches!(e.target, crate::fine::Target::Send(x, _) | crate::fine::Target::SendPan(x, _) if x == tid))
+        {
+            // A send value being typed whose section scrolled wholly out of view stops taking
+            // keys: the edit is cancelled, as an edited readout scrolled out of its clip is.
+            app.mixer.edit = None;
         }
     }
     // The scroll bar in the pane's lower padding, while the row is wider than the lane, and the
     // wheel anywhere over the row (right of the track tab): a horizontal wheel or trackpad
-    // gesture, Shift and the wheel, or a vertical wheel, unless a part that scrolls vertically
-    // itself took it first.
+    // gesture or Shift and the wheel always, over any control; a plain vertical wheel unless a
+    // control that takes the wheel (a send's level or pan) took it first.
     let band = Rect::from_min_max(pos2(lane.min.x, lane.max.y), pos2(lane.max.x, area.max.y));
     let mut offset = app.mixer.device_scroll.get(&tid).copied().unwrap_or(scroll);
     layout.bar = crate::mixer::scrollbar::h_bar(ui, ui.id().with(("devices_bar", tid.0)), lane, band, content_w, max, &mut offset);
     let row = Rect::from_min_max(pos2(tab.max.x, area.min.y), area.max);
     if max > 0.0
         && app.mixer.device_drag.is_none()
-        && !app.mixer.wheel_taken
         && ui.input(|i| i.pointer.hover_pos()).is_some_and(|pos| row.contains(pos))
         && ui.rect_contains_pointer(row)
     {
+        // egui turns Shift and the wheel into a horizontal delta.
         let d = ui.input(|i| i.smooth_scroll_delta);
-        let d = if d.x.abs() > d.y.abs() { d.x } else { d.y };
-        if d.abs() > 0.1 {
+        let sideways = d.x.abs() > d.y.abs();
+        let d = if sideways { d.x } else { d.y };
+        if d.abs() > 0.1 && (sideways || !app.mixer.wheel_taken) {
             offset = (offset - d).clamp(0.0, max);
             app.mixer.wheel_taken = true;
         }
@@ -351,8 +388,16 @@ fn drag_devices(app: &mut StudioApp, ui: &Ui, p: &egui::Painter, lane: Rect, tid
     if by != 0.0 {
         let max = (layout.content_width - lane.width()).max(0.0);
         let now = app.mixer.device_scroll.get(&tid).copied().unwrap_or(0.0);
-        app.mixer.device_scroll.insert(tid, (now + by).clamp(0.0, max));
-        ui.ctx().request_repaint();
+        let next = (now + by).clamp(0.0, max);
+        // Only a moving row asks for the next frame: not at its end, not when it fits.
+        if next != now {
+            app.mixer.device_scroll.insert(tid, next);
+            ui.ctx().request_repaint();
+            #[cfg(test)]
+            {
+                app.mixer.edge_repaints += 1;
+            }
+        }
     }
     if target.is_some() {
         let x = match inserts.get(pos) {

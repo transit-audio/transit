@@ -165,6 +165,7 @@ impl StudioApp {
                     self.reset_take_lanes_for_session();
                     self.ui.auto_shown.clear();
                     self.ui.auto_lanes.clear();
+                    self.reset_device_row_view();
                     self.auto.selection.clear();
                     self.auto.highlight = None;
                     self.finish.rename = None;
