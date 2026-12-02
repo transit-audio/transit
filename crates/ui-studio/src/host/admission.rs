@@ -74,12 +74,30 @@ impl Admission {
         self.refusal.get_or_insert_with(|| text.to_owned());
     }
 
+    /// Takes what the requests did so far, leaving none.
+    fn take_accounting(&mut self) -> (bool, bool, Option<String>) {
+        (std::mem::take(&mut self.submitted), std::mem::take(&mut self.deferred), self.refusal.take())
+    }
+
+    /// Adds what other requests did (a refusal already noted stays the first).
+    fn add(&mut self, (submitted, deferred, refusal): (bool, bool, Option<String>)) {
+        self.submitted |= submitted;
+        self.deferred |= deferred;
+        if let Some(text) = refusal {
+            self.note_refused(&text);
+        }
+    }
+
     /// The command's result from its requests: `Err` if any was refused (the requests before it
     /// stay applied), else `Deferred` if any waits, else `Submitted` if any reached the transport,
     /// else `NoEffect`.
     fn result(&mut self) -> Result<Disposition, String> {
-        let (submitted, deferred) = (std::mem::take(&mut self.submitted), std::mem::take(&mut self.deferred));
-        match self.refusal.take() {
+        Self::outcome(self.take_accounting())
+    }
+
+    /// The result of what requests did: (submitted, deferred, first refusal).
+    fn outcome((submitted, deferred, refusal): (bool, bool, Option<String>)) -> Result<Disposition, String> {
+        match refusal {
             Some(text) => Err(text),
             None if deferred => Ok(Disposition::Deferred),
             None if submitted => Ok(Disposition::Submitted),
@@ -102,18 +120,41 @@ impl StudioApp {
     /// The one entry for a transport change, synchronous: what it did is decided before this
     /// returns.
     pub(crate) fn admit(&mut self, cause: Cause) -> Result<Disposition, String> {
-        if self.admission.active {
-            return Ok(Disposition::NoEffect);
-        }
         if matches!(cause, Cause::Commands) && self.engine.transport_requests.is_empty() {
             return Ok(Disposition::NoEffect);
         }
         if matches!(cause, Cause::RenderCancel) && self.finish.realtime.running.is_none() {
             return Ok(Disposition::NoEffect);
         }
+        if self.admission.active {
+            // A cause a transition makes (a second Stop's Return to Zero, the Player replaced while
+            // a reset publishes its session) is applied inside the running admission, without
+            // draining again; what it did also counts for the running one.
+            let outer = self.admission.take_accounting();
+            self.supersede(&cause);
+            self.apply_cause(cause);
+            let inner = self.admission.take_accounting();
+            let nested = Admission::outcome(inner.clone());
+            self.admission.add(outer);
+            self.admission.add(inner);
+            return nested;
+        }
         self.admission.active = true;
-        // 1. Supersede: a Reset, Stop or Pause disables a pending Resume restart and discards the
-        // commands it deferred before any receipt can release them.
+        self.supersede(&cause);
+        // 2. Drain the receipts and frontiers; their release effects run with fresh observations.
+        self.poll_player();
+        // 3 and 4. Refresh playing and position, and read the current ticket's stage.
+        self.refresh_playback();
+        // 5. Apply. What the drain released above is not the command's.
+        let _ = self.admission.take_accounting();
+        self.apply_cause(cause);
+        self.admission.active = false;
+        self.admission.result()
+    }
+
+    /// Admission step 1: a Reset, Stop or Pause disables a pending Resume restart and discards
+    /// the commands it deferred before any receipt can release them.
+    fn supersede(&mut self, cause: &Cause) {
         let reset = self.engine.transport_requests.contains(&TransportRequest::ResetSession);
         let stop = matches!(cause, Cause::Stop)
             || self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
@@ -121,13 +162,11 @@ impl StudioApp {
             self.midi_transport.take_locate = None;
             self.midi_transport.deferred.clear();
         }
-        // 2. Drain the receipts and frontiers; their release effects run with fresh observations.
-        self.poll_player();
-        // 3 and 4. Refresh playing and position, and read the current ticket's stage.
-        self.refresh_playback();
-        // 5. Apply the requests in order. While a take-safe locate waits to resume the pass, they
-        // wait for it, as before. What the drain released above is not the command's.
-        (self.admission.submitted, self.admission.deferred, self.admission.refusal) = (false, false, None);
+    }
+
+    /// Admission step 5 for `cause`. While a take-safe locate waits to resume the pass, commands
+    /// wait for it, as before.
+    fn apply_cause(&mut self, cause: Cause) {
         match cause {
             Cause::Commands if self.midi_transport.take_locate.is_some() => {
                 let queued = std::mem::take(&mut self.engine.transport_requests);
@@ -176,8 +215,6 @@ impl StudioApp {
                 self.player = None;
             }
         }
-        self.admission.active = false;
-        self.admission.result()
     }
 
     /// The reply of the real-time render the last [`Cause::RenderStart`] started.

@@ -419,3 +419,31 @@ fn old_editor_edits_are_dropped_after_a_reset() {
     app.apply_editor_edits();
     assert_eq!(gain(&app), Some(6.0));
 }
+
+/// A session replacement whose publication needs the device reopened (another sample rate)
+/// retires the old Player inside the reset's admission: none of the old Player's requests (the
+/// reset's Stop and record-off, the Record before them) stays tracked against the new Player,
+/// whose sequences start again.
+#[test]
+fn a_replacement_that_reopens_the_player_forgets_the_old_players_requests() {
+    let dir = transit_test_support::TestDir::new("admission-reopen");
+    let path = dir.join("Rate.transit").to_string_lossy().into_owned();
+    let mut other = Engine::default();
+    other.session_mut().sample_rate = transit_time::SampleRate::new(44_100).unwrap();
+    other.execute("session.save_as", &json!({"path": path})).unwrap();
+    let (mut app, _dir) = armed();
+    app.reopen_with = Some(Box::new(|session, _| transit_playback::Player::prepare_device_free(session).unwrap()));
+    // A Record pending (tracked) when the session is replaced.
+    app.run("transport.record", json!({})).unwrap();
+    assert!(app.player_requests.recording.is_some());
+    app.run("session.open", json!({"path": path})).unwrap();
+    assert_eq!(app.player.as_ref().unwrap().device_rate, 44_100, "the Player was replaced at the new rate");
+    assert!(!app.midi_stop_pending(), "the old Player's Stop is not tracked");
+    assert!(app.player_requests.recording.is_none() && app.player_requests.play.is_none());
+    // The reset's Locate to the new session's start went to the new Player; its receipt retires it.
+    for _ in 0..10 {
+        step(&mut app);
+    }
+    assert!(app.player_requests.locate.is_none() && !app.player_requests.pending(), "the new Player's requests retire");
+    assert!(app.take_plan.is_none() && !app.is_playing(), "{}", app.status);
+}
