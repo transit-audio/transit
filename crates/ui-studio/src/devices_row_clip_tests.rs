@@ -562,3 +562,24 @@ fn an_external_gain_whose_card_scrolls_wholly_out_is_never_applied() {
         never_applied(&mut p, out, 0.0, "gain, card out", &|p| ext_gain(p) == 0.0);
     }
 }
+
+/// The same with the Latency field's draft: its card scrolled wholly out (not drawn) and back,
+/// the draft is dropped, Enter applies nothing and the field shows the old value.
+#[test]
+fn an_external_latency_draft_whose_card_scrolls_wholly_out_is_dropped() {
+    for ppp in SCALES {
+        let mut p = external_pane(ppp);
+        let card = |p: &Pane| p.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).unwrap().clone();
+        let f = card(&p).external_latency;
+        click(&mut p.app, mid(f));
+        p.frames(3);
+        assert!(p.focused(), "the Latency field takes the focus at {ppp}");
+        retype(&mut p, "12.5");
+        let out = p.scroll() + card(&p).rect[2] - p.lane()[0] + 10.0;
+        at_scroll(&mut p, out, 1);
+        assert!(!card(&p).visible, "the whole card is out");
+        never_applied(&mut p, out, 0.0, "latency, card out", &|p| manual_ms(p).is_none());
+        let shapes = p.shapes();
+        assert!(!has_text(&shapes, "12.5"), "back in view, the field shows the old value at {ppp}");
+    }
+}
