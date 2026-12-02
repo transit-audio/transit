@@ -121,3 +121,31 @@ fn ctrl_wheel_over_a_send_level_in_an_overflowing_box_edits_the_send_and_does_no
     assert!(s.sends[0].level_db < 0.0, "Ctrl+wheel nudged the send: {}", s.sends[0].level_db);
     assert_eq!(app.mixer.hscroll, 0.0, "the mixer did not scroll");
 }
+
+/// ADR 0057 K2a review round 2: a send level being typed in a strip keeps its draft when the
+/// wheel scrolls its row out of the sends box, as before; only a Devices-row readout's edit ends
+/// when it leaves its clip.
+#[test]
+fn a_strip_send_being_typed_keeps_its_draft_when_its_row_scrolls_out_of_the_box() {
+    let (mut app, ctx, mut time, t) = rig(0, 4);
+    frames(&mut app, &ctx, 60, &mut time);
+    let at = mid(strip(&app, t).sends[0].readout_rect);
+    click_with(&mut app, at, json!({"count": 2}));
+    frames(&mut app, &ctx, 12, &mut time);
+    assert!(app.mixer.edit.is_some(), "a double-click types a value");
+    // Wheel the box to its end (and no further: past it the wheel would scroll the mixer).
+    for _ in 0..12 {
+        let s = strip(&app, t);
+        let ov = s.sends_overflow.clone().unwrap();
+        if ov.offset >= ov.max {
+            break;
+        }
+        wheel(&mut app, ((ov.view[0] + ov.view[2]) / 2.0, ov.view[3] - 4.0), -10.0);
+        frames(&mut app, &ctx, 8, &mut time);
+    }
+    let s = strip(&app, t);
+    let ov = s.sends_overflow.clone().unwrap();
+    assert!(ov.offset > 0.0, "the box scrolled: {ov:?}");
+    assert!(s.sends[0].readout_rect[3] <= ov.view[1], "the edited row left the box's view: {:?} {:?}", s.sends[0].readout_rect, ov.view);
+    assert!(app.mixer.edit.is_some(), "the draft is kept, as before");
+}

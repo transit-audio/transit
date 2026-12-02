@@ -3,8 +3,10 @@
 //! inserts, "+", the sends), the drag that reorders the inserts and its drop math.
 //!
 //! The row scrolls sideways when it is wider than the lane (ADR 0057 14.7, decided by the
-//! maintainer on 2026-12-02): a horizontal wheel or trackpad gesture anywhere over the row, Shift
-//! and the wheel, or a vertical wheel unless a part that scrolls vertically itself takes it first;
+//! maintainer on 2026-12-02): a horizontal wheel or trackpad gesture and Shift and the wheel
+//! anywhere over the row, over any control included; a plain vertical wheel too, except over a
+//! control that takes the wheel itself (a send's level and pan readouts keep adjusting their value)
+//! or a part that scrolls vertically itself (none in the row yet);
 //! a floating scroll bar in the pane's lower padding while the row overflows; and, while a device
 //! is dragged by its title, near the lane's edge. The device just added, moved or copied, or
 //! whose editor was opened from its card, is scrolled into view by the least movement that shows
@@ -198,10 +200,12 @@ pub fn chain(app: &mut StudioApp, ui: &mut Ui) {
         .into_iter()
         .enumerate()
     {
-        let _ = ui.interact(side, ui.id().with(("devices_row_edge", tid.0, k)), Sense::click_and_drag());
+        // Pointer only: `Sense::click_and_drag()` is also focusable, which would add Tab stops.
+        let _ = ui.interact(side, ui.id().with(("devices_row_edge", tid.0, k)), Sense::CLICK | Sense::DRAG);
     }
-    // A deleted track's offset is dropped.
-    app.mixer.device_scroll.retain(|id, _| s.track(*id).is_some());
+    // A deleted track's offset is dropped (whenever the pane draws a focused track).
+    let live: std::collections::HashSet<TrackId> = s.tracks.iter().map(|x| x.id).collect();
+    app.mixer.device_scroll.retain(|id, _| live.contains(id));
     // The row's items, left to right: MIDI effects first, in their own group, then a rack's own
     // card (its macros and its members' zones, ADR 0034) or the instrument (an instrument track's
     // comes first, even when it has none yet: "Choose…"), then the inserts (#201, ADR 0036).

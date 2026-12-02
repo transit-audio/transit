@@ -241,27 +241,53 @@ fn over_a_send_readout_the_vertical_wheel_adjusts_it_and_a_sideways_or_shift_whe
     for ppp in SCALES {
         let mut p = send_pane(ppp);
         // The sends are at the row's end.
-        p.scroll_to(p.max());
-        let r = readout(&p);
-        assert!(r[0] >= p.lane()[0] && r[2] <= p.lane()[2], "the readout is in the lane");
-        let at = egui::pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+        // Each gesture starts from the row's end, the pointer re-aimed at the readout as drawn.
         let wheel = |p: &mut Pane, delta: egui::Vec2, m: Modifiers| {
+            p.scroll_to(p.max());
+            let r = readout(p);
+            assert!(r[0] >= p.lane()[0] && r[2] <= p.lane()[2], "the readout is in the lane");
+            let at = egui::pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
             p.app.synthetic.push(Event::PointerMoved(at));
             p.app.synthetic.push(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta, modifiers: m, phase: egui::TouchPhase::Move });
             play_queue(&mut p.app, &p.ctx, &mut p.time);
             p.frames(30);
         };
-        let (db, x) = (send_db(&p), p.scroll());
+        let end = p.max();
+        let db = send_db(&p);
         wheel(&mut p, egui::vec2(0.0, 50.0), Modifiers::NONE);
         assert_ne!(send_db(&p), db, "a vertical wheel adjusts the send at {ppp}");
-        assert_eq!(p.scroll(), x, "and does not scroll the row");
-        let (db, x) = (send_db(&p), p.scroll());
+        assert_eq!(p.scroll(), end, "and does not scroll the row");
+        let db = send_db(&p);
         wheel(&mut p, egui::vec2(50.0, 0.0), Modifiers::NONE);
         assert_eq!(send_db(&p), db, "a horizontal gesture leaves the send");
-        assert!(p.scroll() < x, "and scrolls the row");
-        let (db, x) = (send_db(&p), p.scroll());
+        assert!(p.scroll() < end, "and scrolls the row");
+        let db = send_db(&p);
         wheel(&mut p, egui::vec2(0.0, 50.0), Modifiers::SHIFT);
         assert_eq!(send_db(&p), db, "Shift and the wheel leave the send");
-        assert!(p.scroll() < x, "and scroll the row");
+        assert!(p.scroll() < end, "and scroll the row");
+    }
+}
+
+/// The track tab's and the right gap's pointer blockers take no keyboard focus: Tab through the
+/// whole interface never lands on either (they sense clicks and drags, not focus).
+#[test]
+fn the_pointer_blockers_are_never_tab_stops() {
+    for ppp in SCALES {
+        let mut p = send_pane(ppp);
+        let (lane, area) = (p.lane(), p.app.mixer.devices.area);
+        let left = egui::Rect::from_min_max(egui::pos2(area[0], area[1]), egui::pos2(lane[0], area[3]));
+        let right = egui::Rect::from_min_max(egui::pos2(lane[2], area[1]), egui::pos2(area[2], area[3]));
+        let mut seen = 0;
+        for _ in 0..300 {
+            key(&mut p.app, "Tab");
+            p.frames(1);
+            if let Some(id) = p.ctx.memory(|m| m.focused()) {
+                seen += 1;
+                if let Some(r) = p.ctx.read_response(id) {
+                    assert!(r.rect != left && r.rect != right, "Tab focused a pointer blocker at {ppp}: {:?}", r.rect);
+                }
+            }
+        }
+        assert!(seen > 0, "Tab moves the focus at all");
     }
 }
