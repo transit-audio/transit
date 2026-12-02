@@ -25,8 +25,12 @@
 //!   it and goes where the record says for its cell (below, refusal destinations); a refused
 //!   Record's prepared resources are cleaned up ([`Port::record_refused`]);
 //!   effects before it stay applied (no rollback). A `Faulted` refusal creates neither a fact nor
-//!   an owed Stop (E-4), keeps the phase the transition began in and ends the application with
-//!   [`Applied::faulted`] set: the host feeds R13 next, whose cleanup finalizes the pass;
+//!   an owed Stop (E-4), in two cases. Outside a retirement it ends the application in the phase
+//!   the transition began in, with [`Applied::faulted`] set: R13 is required next, and its cleanup
+//!   finalizes the pass. Inside a retirement (a step that includes `RetireAll`: R13, the owed-Stop
+//!   deadline's fault path, V3, V4b) a Faulted cleanup call does not abort: the retirement
+//!   completes, and when the retirement does not itself fault (V3, V4b) [`Applied::faulted`] then
+//!   means R13 is required afterward;
 //! - **retirement on fault, replacement and shutdown**: `RetireAll` from the reducer (R13, V3,
 //!   V4b) and [`Lifecycle::player_retired`] (the ledger's new runtime) empty the ledger, the held
 //!   start and the deferred commands.
@@ -66,7 +70,8 @@ pub enum Submitted<S> {
     Tracked(S),
     /// Refused without faulting (`Busy`, sequence exhaustion, another error): no fact.
     Refused,
-    /// Refused with `PlayerError::Faulted`: no fact, nothing owed; R13 follows.
+    /// Refused with `PlayerError::Faulted`: no fact, nothing owed. Outside a retirement R13
+    /// follows; inside one the retirement completes first.
     Faulted,
 }
 
@@ -196,7 +201,11 @@ pub struct Applied<C> {
     /// Submissions refused without faulting, in order (the text is the host's; a refused Start or
     /// Record is the command's refusal).
     pub refused: Vec<Submission>,
-    /// A submission was refused with `Faulted`: nothing after it was applied; the host feeds R13.
+    /// R13 is required next. Outside a retirement: a submission was refused with `Faulted`, and
+    /// nothing after it was applied (the phase is the one the transition began in). Inside a
+    /// retirement that does not fault (V3, V4b): a cleanup call came back `Faulted`, the
+    /// retirement was nevertheless completed, and R13 is required afterward. An R13 application
+    /// never sets it.
     pub faulted: bool,
     /// A command the deferred list refused (the reducer refuses the 33rd before it emits `Defer`,
     /// so this stays empty; kept so nothing is lost silently).
@@ -374,7 +383,8 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                 }
                 Effect::CancelRender(_) | Effect::TrackRenderObligations => {
                     // Every returned Stop is booked first (a Faulted one creates no fact and is not
-                    // owed); a fault among them then ends the application, for R13.
+                    // owed). A fault among them ends the application outside a retirement (R13
+                    // required); inside one the retirement goes on and covers what was booked.
                     let mut faulted = false;
                     for stop in port.host(effect, &self.requests) {
                         match stop {
