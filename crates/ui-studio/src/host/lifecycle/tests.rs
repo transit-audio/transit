@@ -297,8 +297,7 @@ fn derived_phase_agrees_with_todays_text_and_flags_when_the_session_is_replaced(
     let mut seen = Vec::new();
     app.run("transport.play", json!({})).unwrap();
     run_until(&mut app, &mut seen, 20, is("Playing"));
-    app.engine.execute("session.new", &json!({})).unwrap();
-    app.handle_transport(0.0);
+    app.run("session.new", json!({})).unwrap();
     assert_eq!(name(agreed(&app)), "StopPending Reset");
     // A Stop pressed while the replaced session's Stop is pending keeps it a Reset.
     app.run("transport.stop", json!({})).unwrap();

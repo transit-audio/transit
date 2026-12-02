@@ -556,3 +556,20 @@ fn a_reset_during_a_take_safe_locate_never_attempts_the_resume_on_the_new_docume
     assert!(app.record_hint.is_none(), "no Record was attempted on the new document: {}", app.status);
     assert!(!app.status.contains("record-enabled"), "{}", app.status);
 }
+
+/// The supported fallback: requests queued outside an entry (engine code that queues without a
+/// command, a test that pushes them) are admitted by the next step, in the old loop's place.
+#[test]
+fn requests_queued_outside_an_entry_are_admitted_by_the_step() {
+    let mut app = app();
+    app.engine.transport_requests.push(transit_engine::TransportRequest::Play);
+    assert!(!app.play_pending(), "nothing is admitted without an entry");
+    step(&mut app);
+    assert!(app.engine.transport_requests.is_empty());
+    assert!(app.play_pending() || app.is_playing());
+    // A session replacement executed on the engine directly is a reset the next step admits.
+    let generation = app.admission.reset_generation;
+    app.engine.execute("session.new", &json!({})).unwrap();
+    step(&mut app);
+    assert_eq!(app.admission.reset_generation, generation + 1);
+}

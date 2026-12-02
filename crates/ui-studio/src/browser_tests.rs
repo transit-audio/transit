@@ -845,7 +845,7 @@ fn a_new_session_while_importing_stops_the_import() {
     t.app.imports.pace = Some(1_000_000);
     let audio = t.track(TrackKind::Audio);
     drop_on_lane(&mut t, "loop 90.wav", audio);
-    t.app.engine.execute("session.new", &json!({})).unwrap();
+    t.app.run("session.new", json!({})).unwrap();
     t.frames(12);
     assert!(!t.app.imports.active());
     assert_eq!(t.app.status, "The import of loop 90.wav stopped: the session changed");

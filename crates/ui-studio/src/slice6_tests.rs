@@ -438,8 +438,11 @@ fn stop_during_the_count_in_cancels_it_without_playing() {
     assert_eq!(t.app.cursor(), 10 * 48_000);
 }
 
+/// `request` as a command queues it, admitted through the entry (ADR 0062 section 7), then a
+/// frame's transport step.
 fn request(t: &mut T, request: transit_engine::TransportRequest) {
     t.app.engine.transport_requests.push(request);
+    let _ = t.app.admit(crate::host::Cause::Commands);
     t.app.handle_transport(0.0);
 }
 

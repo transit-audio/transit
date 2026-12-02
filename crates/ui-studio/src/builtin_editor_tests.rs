@@ -562,8 +562,8 @@ fn an_instrument_preset_name_survives_session_save_load_and_undo_restores_the_pr
     let dir = temp_config("instrument-session");
     let path = dir.join("preset.transit");
     t.app.engine.execute("session.save_as", &json!({"path": path, "replace": true})).unwrap();
-    t.app.engine.execute("session.new", &json!({})).unwrap();
-    t.app.engine.execute("session.open", &json!({"path": path})).unwrap();
+    t.app.run("session.new", json!({})).unwrap();
+    t.app.run("session.open", json!({"path": path})).unwrap();
     t.frames(3);
     let loaded = t.app.builtin_at(key).unwrap();
     assert_eq!(loaded.preset, "Analog Bass");
