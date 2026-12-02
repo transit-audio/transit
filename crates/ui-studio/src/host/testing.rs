@@ -14,6 +14,20 @@ pub(crate) fn set_guard_recording(app: &mut StudioApp, on: bool) {
     app.engine.transport.recording = on;
 }
 
+/// What the interface's guards read as the transport running, set by a guard test (the same
+/// tests-that-change row: the real-time render's guard test). Today this is the engine's playing
+/// flag; slice S2d's activation sets the phase through the lifecycle here instead.
+pub(crate) fn set_guard_playing(app: &mut StudioApp, on: bool) {
+    app.engine.transport.playing = on;
+}
+
+/// A Play request outstanding, set by a guard test (the tests-that-change row for the pending Play
+/// set directly). Today this fills the legacy Play request slot; slice S2d's activation tracks a
+/// start in the lifecycle's ledger here instead.
+pub(crate) fn set_play_pending(app: &mut StudioApp, on: bool) {
+    app.player_requests.play = on.then(transit_playback::action_lane::Sequence::default);
+}
+
 /// "Nothing records" for a test: no pass under way and no take still to place (ADR 0062, the
 /// tests-that-change row for the `recording_active()` test call sites). A test that asks whether
 /// a pass is under way reads `record_engaged()`, and one that asks whether a take is still to

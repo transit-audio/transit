@@ -153,9 +153,9 @@ fn each_refusal_is_shown_before_starting() {
     t.fake().measuring = true;
     assert_eq!(blocked(&mut t), "A measurement is running: wait for it or cancel it.");
     t.fake().measuring = false;
-    t.app.engine.transport.playing = true;
+    crate::host::testing::set_guard_playing(&mut t.app, true);
     assert_eq!(blocked(&mut t), "Stop the transport to render in real time.");
-    t.app.engine.transport.playing = false;
+    crate::host::testing::set_guard_playing(&mut t.app, false);
     t.app.run("instrument.external", json!({"track": t.track.0, "manual_ms": null})).unwrap();
     assert_eq!(blocked(&mut t), "Model D is not measured: measure it, or render uncompensated (its notes land late by the round trip)");
     // Accepting "uncompensated" lifts it.

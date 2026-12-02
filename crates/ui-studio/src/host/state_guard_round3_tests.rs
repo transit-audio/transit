@@ -28,10 +28,10 @@ fn the_plan_wait_publishes_nothing_while_play_is_pending() {
     r.app.state_guard.plan_wait = Duration::from_millis(20);
     let t = r.t;
     r.app.run("mix.mute", json!({"track": t.0})).unwrap();
-    r.app.player_requests.play = Some(transit_playback::action_lane::Sequence::default());
+    crate::host::testing::set_play_pending(&mut r.app, true);
     assert!(r.app.remove_device(t, 0).is_err(), "refused while Play is pending");
     let published = r.app.player.as_ref().unwrap().has_requested_session(&r.app.engine.session_arc());
-    r.app.player_requests.play = None;
+    crate::host::testing::set_play_pending(&mut r.app, false);
     assert!(!published, "the wait published the document around the pending Play");
     assert!(r.app.engine.session().track(t).unwrap().mixer.inserts[0].is_some(), "the plug-in stays");
 }
