@@ -292,3 +292,32 @@ fn a_refused_publication_carries_the_legacy_command_results_text() {
     assert_eq!(port_text, legacy_text);
     assert_ne!(port_text, super::super::plugin_state::STILL_UPDATING, "not the status line's last sentence");
 }
+
+/// The nested reopen's String error: a session whose sample rate changed needs a Player reopen
+/// (`NeedsReopen`), and while a recording runs the nested replacement's preflight refuses it
+/// (`REFUSED_RECORDING`) before anything is opened. The port's refusal text equals the legacy
+/// command result's text for the same failure, and it is a refusal, not Faulted.
+#[test]
+fn a_nested_reopen_refused_by_the_recording_preflight_carries_the_legacy_text() {
+    let setup = || {
+        let dir = transit_test_support::TestDir::new("port-reopen");
+        let mut app = app();
+        app.autosave_dir = Some(dir.join("Autosave"));
+        let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+        app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
+        app.engine.session_mut().sample_rate = transit_time::SampleRate::new(44_100).unwrap();
+        (app, dir)
+    };
+    let (mut legacy, _legacy_dir) = setup();
+    legacy.admission.clear_accounting_for_test();
+    let (from, end, looped) = legacy.cursor_start();
+    legacy.start_play(from, end, looped);
+    let legacy_text = legacy.admission.refusal_for_test().expect("the legacy start was refused").to_owned();
+    let (mut app, _dir) = setup();
+    let mut port = PlayerPort::new(&mut app);
+    let result = port.submit(Submission::Start(StartCommand::Play));
+    assert_eq!(result, Submitted::Refused(legacy_text.clone()), "the same first diagnostic, not Faulted");
+    assert!(legacy_text.contains(crate::audio_devices::REFUSED_RECORDING), "{legacy_text}");
+}

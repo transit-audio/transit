@@ -192,5 +192,8 @@ impl Port<Sequence> for PlayerPort<'_> {
 }
 
 #[cfg(test)]
+#[path = "player_port_ingress_tests.rs"]
+mod player_port_ingress_tests;
+#[cfg(test)]
 #[path = "player_port_tests.rs"]
 mod player_port_tests;
