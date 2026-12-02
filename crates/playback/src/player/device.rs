@@ -514,6 +514,14 @@ impl Player {
     pub fn midi_capture_decided(&self) -> u64 {
         self.capture.try_borrow().ok().and_then(|capture| capture.as_ref().map(crate::midi_capture::Capture::decided)).unwrap_or(0)
     }
+    /// Tests: end the current record-start ticket as `Failed(failure)`, standing in for the audio
+    /// thread's refusal on a device-free Player (ADR 0062: the ticket's `Failed` through a test
+    /// hook replaces the untagged start-failure seam at S2d). False when there is no live ticket.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn fail_record_start_for_test(&self, failure: super::audio::StartFailure) -> bool {
+        self.record_start.try_borrow().ok().and_then(|control| control.as_ref().map(|c| c.fail_for_test(failure))).unwrap_or(false)
+    }
     fn cancel_record_start(&self) -> Result<(), PlayerError> {
         if let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref() {
             control.cancel();

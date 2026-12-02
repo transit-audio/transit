@@ -117,3 +117,26 @@ fn stage_exhaustion_is_refused() {
     control.next = u64::MAX - 7;
     assert!(control.prepare().is_none());
 }
+
+/// The test hook that stands in for the audio thread's refusal (ADR 0062 S2d: a ticket `Failed`
+/// through a test hook replaces the untagged start-failure seam): it fails only a live ticket,
+/// keeps the reason, and never overwrites a terminal stage.
+#[test]
+fn the_test_failure_hook_fails_only_a_live_ticket() {
+    let (mut control, mut audio) = pair(EngineEpoch(1));
+    assert!(!control.fail_for_test(StartFailure::Clock), "no ticket yet");
+    let counting = control.prepare().unwrap();
+    assert!(audio.counting_in(counting.ticket()));
+    assert!(control.fail_for_test(StartFailure::Clock));
+    assert_eq!(counting.status(), Status::Failed(StartFailure::Clock));
+    assert!(!control.fail_for_test(StartFailure::Speed), "terminal: the reason stays");
+    assert_eq!(counting.status(), Status::Failed(StartFailure::Clock));
+    let cancelled = control.prepare().unwrap();
+    cancelled.cancel();
+    assert!(!control.fail_for_test(StartFailure::Speed));
+    assert_eq!(cancelled.status(), Status::Cancelled);
+    let started = control.prepare().unwrap();
+    assert!(audio.start(started.ticket(), point(4)));
+    assert!(!control.fail_for_test(StartFailure::Speed));
+    assert_eq!(started.status(), Status::Started(point(4)));
+}

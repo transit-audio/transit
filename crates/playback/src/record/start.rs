@@ -210,6 +210,19 @@ impl Control {
         let ticket = Ticket { engine: self.shared.engine, sequence: self.shared.state.load(Ordering::Acquire) & !FLAGS };
         cancel(&self.shared, ticket);
     }
+
+    /// Tests: end the current ticket as Failed with `failure`, as the audio thread's refusal does
+    /// (its code stored first, then one compare-and-swap from the non-terminal state read). False
+    /// when the ticket is already terminal or a stage advance won the race.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn fail_for_test(&self, failure: StartFailure) -> bool {
+        let current = self.shared.state.load(Ordering::Acquire);
+        if rank(current & FLAGS).is_none() {
+            return false;
+        }
+        self.shared.failure.store(failure as u8, Ordering::Release);
+        self.shared.state.compare_exchange(current, (current & !FLAGS) | FAILED, Ordering::Release, Ordering::Relaxed).is_ok()
+    }
 }
 
 impl Publisher {
