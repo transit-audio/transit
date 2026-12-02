@@ -19,6 +19,8 @@ mod admission;
 pub(crate) use admission::{Admission, Cause, reply};
 mod autosave;
 #[cfg(test)]
+mod delivery_tests;
+#[cfg(test)]
 mod error_status_tests;
 pub mod lifecycle;
 mod plugin_state;

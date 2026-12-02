@@ -99,6 +99,8 @@ impl Player {
             state: None,
             #[cfg(feature = "test-hooks")]
             test_output: RefCell::new(None),
+            #[cfg(feature = "test-hooks")]
+            delivery: RefCell::default(),
             stream: None,
             input: RefCell::new(HeldInput::No),
             clock: RefCell::new(None),

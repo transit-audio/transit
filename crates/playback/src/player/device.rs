@@ -85,6 +85,8 @@ pub struct Player {
     state: Option<Anchor<Audio>>,
     #[cfg(feature = "test-hooks")]
     test_output: RefCell<Option<DeviceOutput>>,
+    #[cfg(feature = "test-hooks")]
+    delivery: RefCell<drain::DeliveryHold>,
     stream: Option<Box<dyn ab::Stream>>,
     input: RefCell<HeldInput>,
     clock: RefCell<Option<device_clock::MaintainedClock>>,
@@ -563,14 +565,6 @@ impl Player {
             }),
             if velocity == 0 { action_lane::NoteKind::Off } else { action_lane::NoteKind::On },
         )
-    }
-    /// Stop / All Notes Off acknowledgments are monotonic frontiers. An admitted
-    /// urgent request is applied only once its corresponding frontier reaches it.
-    pub fn recovery_progress(&self) -> Result<(action_lane::Sequence, action_lane::Sequence), PlayerError> {
-        Ok(self.owner()?.recovery_progress())
-    }
-    pub fn poll_notices(&self, out: &mut [Option<PlayerNotice>]) -> Result<usize, PlayerError> {
-        Ok(self.owner()?.poll_notices(out))
     }
     pub fn service(&self) -> Result<ServiceReport, PlayerError> {
         let mut owner = self.owner()?;
@@ -1396,6 +1390,7 @@ mod rate_tests {
     }
 }
 mod calibrate;
+mod drain;
 mod external_measure;
 mod fault_api;
 mod links_api;
