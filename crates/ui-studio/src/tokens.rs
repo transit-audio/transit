@@ -1110,3 +1110,8 @@ pub mod compressor {
 /// the slice bench. The numbers, and the color names, font roles and labels as the design writes
 /// them. Checked both ways by the drift test.
 pub mod sampler;
+
+/// The Devices pane's card row (`deviceChain` in tokens.json, ADR 0057 14.1): the card and pane
+/// heights, the card anatomy, the folded strip, the MIDI FX spine and the "+" slot. Checked both
+/// ways by the drift test.
+pub mod device_chain;

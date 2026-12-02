@@ -758,3 +758,24 @@ fn string_leaves(value: &Value, prefix: &str, out: &mut Vec<(String, String)>) {
         _ => {}
     }
 }
+
+/// The device row (`deviceChain` in tokens.json): every number equals its constant and neither
+/// side has a path the other lacks; the pane is the card and its padding above and below.
+#[test]
+fn the_device_chain_matches_tokens_json_both_ways() {
+    use tokens::device_chain as dc;
+    let v = json();
+    let d = at(&v, "deviceChain");
+    let mut leaves = Vec::new();
+    number_leaves(d, "", &mut leaves);
+    let in_json: BTreeSet<&str> = leaves.iter().map(|(p, _)| p.as_str()).collect();
+    let in_rust: BTreeSet<&str> = dc::METRICS.iter().map(|(p, _)| *p).collect();
+    assert_eq!(in_json, in_rust, "deviceChain paths differ between tokens.json and Rust");
+    for (path, x) in dc::METRICS {
+        assert_eq!(num(d, path), *x, "deviceChain/{path}");
+    }
+    assert_eq!(dc::PANE_HEIGHT, dc::CARD_HEIGHT + 2.0 * dc::LANE_PAD, "the pane is the card and the lane padding");
+    // A section column of five rows fits the body under the header (ADR 0057 14.1: 16 + 4 × 28 + 22 = 150 of 156).
+    let body = dc::CARD_HEIGHT - dc::HEADER_HEIGHT - dc::BODY_PADDING[0] - dc::BODY_PADDING[2];
+    assert!(16.0 + (dc::MAX_ROWS - 1.0) * dc::ROW_PITCH + 22.0 <= body, "five rows fit the body ({body})");
+}

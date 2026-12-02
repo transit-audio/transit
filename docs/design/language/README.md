@@ -395,6 +395,12 @@ A pattern for a region that cannot take input right now: hatch means "can't take
 - **Never:** a disabled-but-editable section (it dims to 40 percent), a muted track, a single small control (ghost it instead). Track headers and lanes hatch at every height down to ADR 0044's 24 px floor (a 24 px row still shows three stripes at the 8 px pitch); `minSize` (16 px on the short side) only keeps slivers from being hatched.
 - In code `widgets/hatch.rs` (`hatch::paint`, a `HatchLayout` with the lines it drew). Its first uses are the inactive track and the device card of a plug-in that does not answer; frozen lanes, unavailable insert slots and the editor's space past a clip's end move to it in their migrations (today a frozen lane is tinted `signal` at 12 percent, and the piano roll dims past the clip's end with `overlay`).
 
+## Device chain (the Devices pane)
+
+The Devices pane under the arrangement shows the focused track's device chain as one row of cards (ADR 0057 14.1 and 14.7).
+
+- **Tokens** (`deviceChain` in `tokens.json`, `tokens::device_chain` in code): `cardHeight` 200, the one height of every device card in the pane, whatever its type; `paneHeight` 216, the card and `lanePad` 8 above and below it, so the pane never grows with its content; `headerHeight` 22; `bodyPadding` [6, 10, 10, 10]; `blockGap` 14; `rowPitch` 28 and `maxRows` 5 for a section column of 22-point controls; `foldedWidth` 28; `groupSpineWidth` 18 (the MIDI FX spine); `addSlotWidth` 28 (the MIDI effects group's "+" slot); `wellRadius` 6; `listRowHeight` 20; `nextPeriodAlpha` 0.5; and the blocks of the MIDI device panels (`chord`, `arp`, `humanize`). The card height, the pane height, the spine and the slot were decided by the maintainer on 2026-12-02; the others are the panel design hand-off's values, to be confirmed with the panel images. Layout tests read the tokens, never a literal.
+
 ## Device anatomy
 
 - **A · Title bar.** Track / device, centred preset browser (prev, field, next, save), output meter, bypass, menu, close. Identical on every device.
