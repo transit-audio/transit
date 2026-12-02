@@ -79,8 +79,7 @@ impl StudioApp {
     /// ([`transit_engine::emergency`]).
     pub fn shut_down(&mut self) -> ShutDown {
         let autosaved = self.close_autosave();
-        self.close_input();
-        self.player = None;
+        let _ = self.admit(admission::Cause::Shutdown);
         let clean = transit_engine::shutdown_plugin_hosts();
         // With the streams closed, the native ASIO host releases its driver on its own thread
         // before the process ends (#363); a no-op when it never started. Last: a driver call it is

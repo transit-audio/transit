@@ -16,7 +16,7 @@ impl StudioApp {
     /// Run a session-replacing command or Quit, asking to save unsaved changes first.
     pub fn run_or_ask(&mut self, id: &str, params: Value) {
         if self.record_engaged_flag() && matches!(id, "session.new" | "session.open" | "app.quit") {
-            self.stop_play();
+            let _ = self.admit(crate::host::Cause::Stop);
         }
         if matches!(id, "session.new" | "session.open" | "app.quit") && self.unsaved_changes() {
             self.dialog = Some(Dialog::SaveChanges { then: (id.into(), params) });

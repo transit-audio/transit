@@ -127,3 +127,29 @@ fn a_command_during_a_take_safe_locate_is_deferred() {
     assert_eq!(reply["transport"], "deferred");
     assert_eq!(app.midi_transport.deferred, [transit_engine::TransportRequest::Locate(144_000)]);
 }
+
+#[test]
+fn recovery_admits_its_reset() {
+    let dir = transit_test_support::TestDir::new("admission-recovery");
+    let root = dir.join("Autosave");
+    let mut first = StudioApp::new(Engine::default(), None, Services::default());
+    first.autosave_dir = Some(root.clone());
+    first.run("track.new", json!({"name": "Vocal"})).unwrap();
+    first.close_autosave();
+    drop(first);
+    let mut app = app();
+    app.autosave_dir = Some(root.clone());
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, 20, StudioApp::is_playing);
+    let left = transit_engine::autosave::leftovers(&root);
+    assert_eq!(left.len(), 1);
+    let generation = app.admission.reset_generation;
+    app.recover(&left[0]);
+    // The recovered session's reset is admitted before `recover` returns: nothing waits for a
+    // frame, and the old playback's Stop is pending as a reset's.
+    assert!(app.engine.session().track_by_name("Vocal").is_some());
+    assert!(app.engine.transport_requests.is_empty());
+    assert_eq!(app.admission.reset_generation, generation + 1);
+    assert!(app.midi_stop_pending());
+    assert!(matches!(app.transport_phase(), crate::host::lifecycle::TransportPhase::StopPending { then: crate::host::lifecycle::AfterStop::Reset }));
+}

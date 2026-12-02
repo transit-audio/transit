@@ -149,7 +149,7 @@ impl StudioApp {
         }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         if replacing && self.record_engaged() {
-            self.stop_play();
+            let _ = self.admit(crate::host::Cause::Stop);
             self.close_autosave();
         }
         // What a save says (a take that could not be moved onto its copy, a frozen recording's

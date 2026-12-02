@@ -113,7 +113,7 @@ impl StudioApp {
         // Captured before the Stop: a take still under way or still to finalize stays protected.
         let protect_take = self.record_engaged() || self.finalizing();
         if self.record_engaged() {
-            self.stop_play();
+            let _ = self.admit(super::Cause::Stop);
         }
         let keep = self.engine.is_dirty() && (protect_take || !self.quit_requested);
         // A journal still held stays on disk with the autosave that names it, or goes with it.
@@ -158,7 +158,10 @@ impl StudioApp {
         self.close_autosave();
         // What the engine says while it places the interrupted pass; its lap notes end the line.
         let said = self.lap_mark();
-        match transit_engine::autosave::recover(&mut self.engine, left) {
+        let recovered = transit_engine::autosave::recover(&mut self.engine, left);
+        // The recovered session's reset is admitted now (ADR 0062 section 7).
+        let _ = self.admit(super::Cause::Commands);
+        match recovered {
             Ok(missing) => {
                 let midi = transit_engine::autosave::recover_midi(&mut self.engine, left);
                 // A journal that can't be used (damaged, not ours) was deleted or is left alone: either

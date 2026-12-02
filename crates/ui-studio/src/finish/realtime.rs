@@ -163,7 +163,7 @@ impl StudioApp {
     pub(crate) fn realtime_intercept(&mut self, id: &str, p: &Value) -> Option<Result<Value, String>> {
         if self.finish.realtime.running.is_some() && id == "event.all_notes_off" {
             // A panic cancels the render (release, partial files removed), then runs as usual.
-            self.cancel_realtime();
+            let _ = self.admit(crate::host::Cause::RenderCancel);
             self.finish.realtime.ended = Some(CANCELLED_PANIC.into());
             self.status = CANCELLED_PANIC.into();
             if matches!(self.dialog, Some(crate::Dialog::Bounce)) {
@@ -178,7 +178,7 @@ impl StudioApp {
         let realtime =
             id == "file.bounce_mix" && transit_engine::cmd::realtime_plan_mode(p).is_ok_and(|m| m == transit_engine::cmd::RenderMode::Realtime);
         realtime.then(|| {
-            let r = self.start_realtime(p);
+            let r = self.admit(crate::host::Cause::RenderStart(p.clone())).map(|_| self.take_render_reply());
             if let Err(why) = &r {
                 self.status.clone_from(why);
             }
@@ -187,7 +187,7 @@ impl StudioApp {
     }
 
     /// Start `p` on the live Player and return at once.
-    fn start_realtime(&mut self, p: &Value) -> Result<Value, String> {
+    pub(crate) fn start_realtime(&mut self, p: &Value) -> Result<Value, String> {
         if self.finish.realtime.running.is_some() {
             return Err("A real-time render is already running.".into());
         }

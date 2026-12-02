@@ -262,9 +262,8 @@ impl StudioApp {
                 continue;
             }
             let was_recording = recording;
-            // Apply each accepted request on control immediately. This includes Record's ordinary
-            // arming/count-in/pre-roll/interlock path and updates pending state within this batch.
-            self.handle_transport(0.0);
+            // `run` admitted the request before it returned (Record's arming, count-in, pre-roll
+            // and interlock path included), so the batch's bookkeeping below sees it.
             if command == "transport.record" && !was_recording && !refused && !self.record_engaged() {
                 continue;
             }

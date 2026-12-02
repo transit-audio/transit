@@ -12,6 +12,22 @@ use lifecycle::Disposition;
 pub(crate) enum Cause {
     /// The transport requests the engine commands just queued.
     Commands,
+    /// A Stop the host requires: before a session replacement or a quit while a pass is under
+    /// way, when the autosave closes, and before a Player replacement.
+    Stop,
+    /// A real-time render (`file.bounce_mix` in real time) with its parameters.
+    RenderStart(serde_json::Value),
+    /// The running real-time render cancelled (its dialog, All Notes Off, an export cancelled,
+    /// quit).
+    RenderCancel,
+    /// The first Player installed (the launch open).
+    Install(Box<Player>),
+    /// A Player replacement asked for: refused while a pass is under way (Td).
+    ReplaceRequested,
+    /// The old Player was dropped for a new one: what was tracked on it is gone.
+    OldPlayerRetired,
+    /// The app quits: the take is finished, the input returned, the Player dropped.
+    Shutdown,
 }
 
 /// What the host keeps across admissions (ADR 0062 section 7).
@@ -39,6 +55,8 @@ pub(crate) struct Admission {
     submitted: bool,
     deferred: bool,
     refusal: Option<String>,
+    /// A started real-time render's reply.
+    render_reply: Option<serde_json::Value>,
 }
 
 impl Admission {
@@ -87,11 +105,15 @@ impl StudioApp {
         if matches!(cause, Cause::Commands) && self.engine.transport_requests.is_empty() {
             return Ok(Disposition::NoEffect);
         }
+        if matches!(cause, Cause::RenderCancel) && self.finish.realtime.running.is_none() {
+            return Ok(Disposition::NoEffect);
+        }
         self.admission.active = true;
         // 1. Supersede: a Reset, Stop or Pause disables a pending Resume restart and discards the
         // commands it deferred before any receipt can release them.
         let reset = self.engine.transport_requests.contains(&TransportRequest::ResetSession);
-        let stop = self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
+        let stop = matches!(cause, Cause::Stop)
+            || self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
         if reset || stop {
             self.midi_transport.take_locate = None;
             self.midi_transport.deferred.clear();
@@ -110,9 +132,42 @@ impl StudioApp {
                 self.midi_transport.deferred.extend(queued);
             }
             Cause::Commands => self.apply_queued_requests(),
+            Cause::Stop => self.stop_play(),
+            Cause::RenderStart(p) => match self.start_realtime(&p) {
+                Ok(reply) => {
+                    self.admission.render_reply = Some(reply);
+                    self.admission.note_submitted();
+                }
+                Err(why) => self.admission.note_refused(&why),
+            },
+            Cause::RenderCancel => {
+                // The cancel's Stops and result are tracked once the render is a phase (S2e).
+                let _ = self.cancel_realtime();
+                self.admission.note_submitted();
+            }
+            Cause::Install(player) => self.player = Some(*player),
+            Cause::ReplaceRequested => {
+                if self.record_engaged() {
+                    self.admission.note_refused(crate::audio_devices::REFUSED_RECORDING);
+                }
+            }
+            Cause::OldPlayerRetired => {
+                self.player_requests.reset();
+                // Nothing of the old Player's reset is left to submit.
+                self.admission.reset_preparation_pending = false;
+            }
+            Cause::Shutdown => {
+                self.close_input();
+                self.player = None;
+            }
         }
         self.admission.active = false;
         self.admission.result()
+    }
+
+    /// The reply of the real-time render the last [`Cause::RenderStart`] started.
+    pub(crate) fn take_render_reply(&mut self) -> serde_json::Value {
+        self.admission.render_reply.take().unwrap_or_default()
     }
 
     /// A frame begins outside every admission: one a panic left unfinished (`guarded` catches

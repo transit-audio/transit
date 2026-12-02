@@ -297,7 +297,7 @@ pub fn refuses(app: &mut StudioApp, id: &str) -> bool {
         return false;
     }
     if id == "app.quit" {
-        app.cancel_realtime();
+        let _ = app.admit(crate::host::Cause::RenderCancel);
         app.finish.job = None;
         app.finish.path_job = None;
         app.finish.consolidated_job = None;
@@ -689,7 +689,7 @@ impl StudioApp {
         if self.finish.job.take().is_some() || self.finish.path_job.take().is_some() || self.finish.consolidated_job.is_some() {
             self.status = "Export cancelled".into();
         }
-        self.cancel_realtime();
+        let _ = self.admit(crate::host::Cause::RenderCancel);
         self.finish.bounce_form = None;
         self.finish.replace = Replace::No;
         self.finish.external_question = None;

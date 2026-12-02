@@ -227,9 +227,7 @@ impl StudioApp {
         preserve: bool,
         open: impl FnOnce(std::sync::Arc<transit_model::Session>, &transit_playback::AudioConfig) -> Player,
     ) -> Result<bool, String> {
-        if self.record_engaged() {
-            return Err(crate::audio_devices::REFUSED_RECORDING.into());
-        }
+        self.admit(super::Cause::ReplaceRequested)?;
         if self.player.is_none() && self.audio_devices.fake.is_none() {
             return Ok(true);
         }
@@ -238,7 +236,7 @@ impl StudioApp {
         self.cancel_measure(crate::hardware_measure::CANCELLED_REOPEN);
         self.cancel_external_measure(crate::external_measure::CANCELLED_REOPEN);
         if self.is_playing() {
-            self.stop_play();
+            let _ = self.admit(super::Cause::Stop);
         }
         // A device reopen closes native editors deliberately; they remain wanted. Give the new
         // instances a fresh loading deadline instead of treating their missing windows as user closes.
@@ -261,9 +259,7 @@ impl StudioApp {
         } else {
             let session = self.engine.session_arc();
             let note = crate::audio_connection::replace(&mut self.player, &mut self.recorder, || open(session, &cfg))?;
-            self.player_requests.reset();
-            // The old Player is retired: nothing of its reset is left to submit.
-            self.admission.reset_preparation_pending = false;
+            let _ = self.admit(super::Cause::OldPlayerRetired);
             note
         };
         // Audio Devices shows it on every reopen path (Apply rebuilds the notes with it again).

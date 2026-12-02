@@ -133,7 +133,7 @@ pub fn advance_open(app: &mut StudioApp, ctx: &egui::Context) {
         None => crate::host::reconnect::open_player(app.null_audio, session, &cfg, &app.ui.monitor_settings()),
     };
     app.splash.failed = player.silent.then(|| player.initial_error().unwrap_or("no device").to_string());
-    app.player = Some(player);
+    let _ = app.admit(crate::host::Cause::Install(Box::new(player)));
     ctx.request_repaint();
 }
 
