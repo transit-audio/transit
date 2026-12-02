@@ -1,0 +1,258 @@
+//! Request ownership (ADR 0062 section 4): every Player request the host submits is a tracked fact
+//! until its own receipt, its frontier, an early terminal stage (Record only), a fault or the old
+//! Player's retirement retires it; and the owed Stop, a Stop the Player refused without faulting,
+//! with the monotonic time it was first owed. Each request is tracked separately: a record-off
+//! never takes a Record's place, and every Stop and Locate is its own fact.
+//!
+//! Plain data, generic over the request's sequence so it is tested without a Player; the host
+//! uses `transit_playback::action_lane::Sequence`. Retirement is independent of the phase: the
+//! ledger says which fact a receipt retired, and the matrix (`super::next`) says what that changes.
+//! Unused by the app until the activation commit of slice S2d.
+
+use super::types::{OWED_STOP_DEADLINE, StartGroup, Tracked};
+use std::time::Duration;
+use transit_playback::record::start::Ticket;
+
+/// The tracked requests and the owed Stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ledger<S> {
+    /// The current start group's tracked members and its `applied` bit.
+    members: Vec<S>,
+    applied: bool,
+    /// Members of closed groups still tracked: they retire on their receipts and lend the current
+    /// group nothing.
+    closed: Vec<S>,
+    /// Record requests, each with its ticket (an older pass's Record can still be tracked).
+    records: Vec<(S, Ticket)>,
+    record_offs: Vec<S>,
+    stops: Vec<S>,
+    locates: Vec<S>,
+    releases: Vec<S>,
+    set_loops: Vec<S>,
+    render_play: Option<S>,
+    render_stops: Vec<S>,
+    /// When the owed Stop was first owed; repeated stop requirements keep the earliest.
+    owed_since: Option<Duration>,
+}
+
+impl<S> Default for Ledger<S> {
+    fn default() -> Self {
+        Self {
+            members: Vec::new(),
+            applied: false,
+            closed: Vec::new(),
+            records: Vec::new(),
+            record_offs: Vec::new(),
+            stops: Vec::new(),
+            locates: Vec::new(),
+            releases: Vec::new(),
+            set_loops: Vec::new(),
+            render_play: None,
+            render_stops: Vec::new(),
+            owed_since: None,
+        }
+    }
+}
+
+/// Which fact an action receipt retired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retired {
+    /// A Play-family start; `current` when it was a member of the current group.
+    Start {
+        current: bool,
+    },
+    /// A Record, with its ticket.
+    Record(Ticket),
+    RecordOff,
+    Locate,
+    SetLoop,
+    RenderPlay,
+    /// No live fact: the receipt has no lifecycle effect (its refusal text is still shown once).
+    Nothing,
+}
+
+/// What the acknowledgment frontiers retired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrontierRetired {
+    /// At least one Stop (ordinary or the render's) retired.
+    pub stops: bool,
+    /// At least one release retired.
+    pub release: bool,
+}
+
+/// Remove `s` from `v`; true when it was there.
+fn take<S: PartialEq>(v: &mut Vec<S>, s: &S) -> bool {
+    match v.iter().position(|x| x == s) {
+        Some(i) => {
+            v.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
+impl<S: Copy + Ord> Ledger<S> {
+    /// A Play-family start joins the current group.
+    pub fn start(&mut self, s: S) {
+        self.members.push(s);
+    }
+
+    /// The current group is closed: its members stay tracked, its `applied` bit is dropped.
+    pub fn close_group(&mut self) {
+        self.closed.append(&mut self.members);
+        self.applied = false;
+    }
+
+    /// A new current group (the old one closed first).
+    pub fn new_group(&mut self) {
+        self.close_group();
+    }
+
+    /// R1 in StartPending: a member of the current group applied.
+    pub fn group_applied(&mut self) {
+        self.applied = true;
+    }
+
+    pub fn record(&mut self, s: S, ticket: Ticket) {
+        self.records.push((s, ticket));
+    }
+
+    pub fn record_off(&mut self, s: S) {
+        self.record_offs.push(s);
+    }
+
+    pub fn locate(&mut self, s: S) {
+        self.locates.push(s);
+    }
+
+    pub fn release(&mut self, s: S) {
+        self.releases.push(s);
+    }
+
+    pub fn set_loop(&mut self, s: S) {
+        self.set_loops.push(s);
+    }
+
+    pub fn render_play(&mut self, s: S) {
+        self.render_play = Some(s);
+    }
+
+    /// A submitted Stop is tracked; it satisfies the coalesced owed Stop.
+    pub fn stop(&mut self, s: S) {
+        self.stops.push(s);
+        self.owed_since = None;
+    }
+
+    /// A render Stop is tracked; it satisfies the coalesced owed Stop.
+    pub fn render_stop(&mut self, s: S) {
+        self.render_stops.push(s);
+        self.owed_since = None;
+    }
+
+    /// A Stop the Player refused without faulting is owed from `now`; an earlier unsent deadline
+    /// is kept.
+    pub fn owe_stop(&mut self, now: Duration) {
+        self.owed_since.get_or_insert(now);
+    }
+
+    /// The owed Stop's deadline has passed at `now` (checked before a retry).
+    pub fn owed_deadline_passed(&self, now: Duration) -> bool {
+        self.owed_since.is_some_and(|since| now.saturating_sub(since) >= OWED_STOP_DEADLINE)
+    }
+
+    /// Retire the fact an action receipt with sequence `s` acknowledges.
+    pub fn receipt(&mut self, s: S) -> Retired {
+        if take(&mut self.members, &s) {
+            return Retired::Start { current: true };
+        }
+        if take(&mut self.closed, &s) {
+            return Retired::Start { current: false };
+        }
+        if let Some(i) = self.records.iter().position(|(x, _)| *x == s) {
+            return Retired::Record(self.records.remove(i).1);
+        }
+        if take(&mut self.record_offs, &s) {
+            return Retired::RecordOff;
+        }
+        if take(&mut self.locates, &s) {
+            return Retired::Locate;
+        }
+        if take(&mut self.set_loops, &s) {
+            return Retired::SetLoop;
+        }
+        if self.render_play == Some(s) {
+            self.render_play = None;
+            return Retired::RenderPlay;
+        }
+        Retired::Nothing
+    }
+
+    /// A Failed or Cancelled stage of `ticket` retires its Record early; true when one was tracked.
+    pub fn terminal_stage(&mut self, ticket: Ticket) -> bool {
+        let before = self.records.len();
+        self.records.retain(|(_, t)| *t != ticket);
+        self.records.len() != before
+    }
+
+    /// The acknowledgment frontiers (stop, release) retire every Stop and release at or before
+    /// them.
+    pub fn frontiers(&mut self, stop: S, release: S) -> FrontierRetired {
+        let (stops, renders, releases) = (self.stops.len(), self.render_stops.len(), self.releases.len());
+        self.stops.retain(|s| *s > stop);
+        self.render_stops.retain(|s| *s > stop);
+        self.releases.retain(|s| *s > release);
+        FrontierRetired { stops: self.stops.len() != stops || self.render_stops.len() != renders, release: self.releases.len() != releases }
+    }
+
+    /// A fault, the old Player's retirement or shutdown: every fact and the owed Stop retired,
+    /// every group closed.
+    pub fn retire_all(&mut self) {
+        *self = Self::default();
+    }
+
+    /// The tracked requests, counted, as the matrix reads them.
+    pub fn tracked(&self) -> Tracked {
+        let n = |v: &Vec<S>| u32::try_from(v.len()).unwrap_or(u32::MAX);
+        Tracked {
+            starts: n(&self.members).saturating_add(n(&self.closed)),
+            record: !self.records.is_empty(),
+            record_off: !self.record_offs.is_empty(),
+            stops: n(&self.stops),
+            locates: n(&self.locates),
+            release: !self.releases.is_empty(),
+            set_loop: !self.set_loops.is_empty(),
+            render_play: self.render_play.is_some(),
+            render_stops: n(&self.render_stops),
+        }
+    }
+
+    /// The current start group.
+    pub fn group(&self) -> StartGroup {
+        StartGroup { members: u32::try_from(self.members.len()).unwrap_or(u32::MAX), applied: self.applied }
+    }
+
+    pub fn owed_since(&self) -> Option<Duration> {
+        self.owed_since
+    }
+
+    /// A Record of `ticket` is tracked.
+    pub fn record_tracked(&self, ticket: Ticket) -> bool {
+        self.records.iter().any(|(_, t)| *t == ticket)
+    }
+
+    /// Nothing is tracked and no Stop is owed.
+    pub fn idle(&self) -> bool {
+        self.tracked().none() && self.owed_since.is_none()
+    }
+
+    /// What `sync_allowed()` reads from the requests (record section 8): no start, Locate, Record
+    /// or record-off tracked and no owed Stop. Stop and release do not block.
+    pub fn sync_blocked(&self) -> bool {
+        let t = self.tracked();
+        t.starts > 0 || t.locates > 0 || t.record || t.record_off || self.owed_since.is_some()
+    }
+}
+
+#[cfg(test)]
+#[path = "ledger_tests.rs"]
+mod ledger_tests;

@@ -8,10 +8,14 @@
 //! record's appendix (tables.md section A), written as a literal table. Unused by the app until
 //! slice S2d.
 //!
+//! Slice S2d groundwork: the request ledger (section 4), plain data, unused until the activation
+//! commit.
+//!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
 mod capabilities;
+mod ledger;
 mod matrix;
 mod observe;
 mod phase;
@@ -19,6 +23,7 @@ mod reducer;
 mod requests;
 mod types;
 
+pub use ledger::{FrontierRetired, Ledger, Retired};
 pub use matrix::{Col, Op, Refusal, Row, header, row};
 pub use phase::{AfterStop, CancelReason, Observation, ParkEnd, PassObservation, RenderJob, RenderOutcome, StopReason, TransportPhase, state_text};
 pub use reducer::{cell, next};
