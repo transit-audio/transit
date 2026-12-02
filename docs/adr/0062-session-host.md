@@ -142,6 +142,8 @@ The matrix is [tables.md](0062/tables.md), section A; it is total for this recor
 
 **Results.** A command returns `Ok(disposition)` or `Err(refusal)`. From its requests in order: `Err` if any was refused (the first refusal's text; earlier requests stay applied); else `Held` or `Deferred` if any was; else `Submitted` if a Player request was submitted; else `NoEffect`. The refusal text also goes to the status line, as today. Transport commands' replies gain `"transport": "submitted" | "held" | "deferred" | "no_effect"`. Held and Deferred describe admission at reply time, not guaranteed eventual execution; supersession or cancellation produces no second reply.
 
+In S2c, failure of `open_input` or `set_input` in `ensure_input` after a session replacement’s nested Player reopen is an explicit exception: this input setup is not a constituent request of the replacement, so it retains the existing “No audio input: …” diagnostic without failing the replacement; a later Record that requires the input refuses on its own. This exception does not exclude a refused `set_io` submission from the admission’s result.
+
 | Caller that depended on a queued `Ok` | Edit |
 |---|---|
 | control channel (`control.rs:102-104`) and MCP connected to the desktop app | none in code: `Err` already becomes `{"ok": false, "error": ...}`; the MCP `batch` tool (`crates/automation/src/mcp.rs:135-155`) stops at the first `Err` unless `keep_going`, so a refused transport command now stops a batch; `docs/control-protocol.md` says so. The engine-only `Headless` backend still clears transport requests (`crates/automation/src/lib.rs:52-54`) until the deferred headless record |
