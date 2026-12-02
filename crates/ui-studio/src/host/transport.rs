@@ -8,13 +8,7 @@ impl StudioApp {
         self.midi_transport.take_locate == Some(at) || (self.player_requests.locate.is_some() && self.midi_transport.retained == at)
     }
     pub(crate) fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
-        self.clear_clip_latches();
-        if self.refuse_for_reopen() {
-            self.admission.note_refused(&self.status);
-            return;
-        }
-        if !self.sync_player_session() {
-            self.refuse_while_updating();
+        if !self.start_preconditions() {
             return;
         }
         if let Some(p) = &self.player {
@@ -33,6 +27,23 @@ impl StudioApp {
             self.engine.transport.position = from;
         }
         self.admission.note_submitted();
+    }
+
+    /// What every start needs before it is submitted (moved unchanged from `start_play`): the clip
+    /// latches cleared, then refused during a device reopen, or while the audio side has not taken
+    /// the current session; each refusal with today's text and the command's refusal note. True
+    /// when the start may be submitted. Callers: `start_play`.
+    pub(crate) fn start_preconditions(&mut self) -> bool {
+        self.clear_clip_latches();
+        if self.refuse_for_reopen() {
+            self.admission.note_refused(&self.status);
+            return false;
+        }
+        if !self.sync_player_session() {
+            self.refuse_while_updating();
+            return false;
+        }
+        true
     }
 
     /// A start refused because the audio side has not taken the current session yet (a reset
