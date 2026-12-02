@@ -3,7 +3,8 @@
 //! FX spine and the group's "+" slot, and the per-device blocks the MIDI device panels use. The
 //! card height, the pane height, the spine and the slot were decided by the maintainer on
 //! 2026-12-02; the rest are the panel design hand-off's values, to be confirmed with the panel
-//! images. Every layout test reads these constants. Checked both ways by the drift test.
+//! images. The drift test checks these definitions against tokens.json; the existing card layouts
+//! and their tests have not yet migrated to these tokens.
 
 /// Every device card's height, whatever its type.
 pub const CARD_HEIGHT: f32 = 200.0;
