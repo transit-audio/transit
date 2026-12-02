@@ -74,6 +74,11 @@ impl Admission {
         self.refusal.get_or_insert_with(|| text.to_owned());
     }
 
+    /// An admission is running.
+    pub(crate) fn admitting(&self) -> bool {
+        self.active
+    }
+
     /// Takes what the requests did so far, leaving none.
     fn take_accounting(&mut self) -> (bool, bool, Option<String>) {
         (std::mem::take(&mut self.submitted), std::mem::take(&mut self.deferred), self.refusal.take())

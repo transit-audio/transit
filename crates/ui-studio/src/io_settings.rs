@@ -151,12 +151,22 @@ impl StudioApp {
         let map = self.engine.io_map().clone();
         let Some(player) = self.io_player() else { return };
         let keep = !player.null_device();
-        if player.set_io(map.clone()).is_ok() {
-            if keep {
-                remember(&mut self.ui.io_maps, &map);
-                remember_inputs_of(&mut self.ui.input_maps, &map);
+        match player.set_io(map.clone()) {
+            Ok(_) => {
+                if keep {
+                    remember(&mut self.ui.io_maps, &map);
+                    remember_inputs_of(&mut self.ui.input_maps, &map);
+                }
+                self.io_pushed = self.engine.io_revision();
             }
-            self.io_pushed = self.engine.io_revision();
+            // Retried on the next push, as before. Inside an admission (a real-time render's
+            // start, a Record's input) it is also the command's refusal (ADR 0062 section 7).
+            Err(e) if self.admission.admitting() => {
+                let why = format!("The audio engine did not take the input and output table: {e}");
+                self.status.clone_from(&why);
+                self.admission.note_refused(&why);
+            }
+            Err(_) => {}
         }
     }
 

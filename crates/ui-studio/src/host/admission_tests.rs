@@ -587,3 +587,34 @@ fn a_stop_whose_record_off_is_refused_answers_the_refusal() {
     assert!(app.take_plan.is_none(), "the pass is finalized all the same");
     assert!(!app.test_fault_before_record_off, "the record-off was reached after the Stop");
 }
+
+/// B13: a refused input and output table while a real-time render starts is the command's
+/// refusal; the render that then starts (a later request that succeeds) neither hides nor
+/// replaces it, and stays started.
+#[test]
+fn a_refused_io_table_during_a_render_start_answers_the_refusal() {
+    let dir = transit_test_support::TestDir::new("admission-render-io");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A Player on a fake JACK-like backend: not the silent runtime, so the table goes to it.
+    use transit_audio_backend as ab;
+    let client = ab::fake::FakeBackend::new(ab::Format::new(48_000, 2, ab::SampleFormat::F32)).named("JACK", "Headset").with_capture(2, true);
+    let cfg = transit_playback::AudioConfig { system: Some("JACK".into()), output: Some("Headset".into()), ..Default::default() };
+    let engine = Engine::default();
+    let player = transit_playback::Player::open_fake_native_jack(engine.session_arc(), &cfg, &client).unwrap();
+    let mut app = StudioApp::new(engine, Some(player), Services::default());
+    assert!(!app.player.as_ref().unwrap().silent);
+    app.engine.set_io_map(transit_model::IoMap::for_device("ASIO", "Focusrite USB ASIO", 2, 2));
+    let t = TrackId(app.run("track.new", json!({"kind": "instrument", "name": "Model D"})).unwrap()["tracks"][0].as_u64().unwrap());
+    app.run("instrument.external", json!({"track": t.0, "port": {"backend": "winmm", "name": "MODEL D"}, "return": "In 1", "manual_ms": 20.0}))
+        .unwrap();
+    app.run("midi.new_clip", json!({"tracks": [t.0], "start": 0, "end": 192_000})).unwrap();
+    app.finish.realtime.fake = Some(crate::finish::FakeRender::default());
+    // The table changed since it was last passed on, and the runtime refuses it.
+    app.engine.set_io_map(transit_model::IoMap::for_device("ASIO", "Focusrite USB ASIO", 2, 4));
+    app.player.as_ref().unwrap().fault_runtime();
+    let path = dir.join("mix.wav").to_string_lossy().into_owned();
+    let refused = app.run("file.bounce_mix", json!({"path": path, "mode": "realtime"})).unwrap_err();
+    assert!(refused.starts_with("The audio engine did not take the input and output table"), "{refused}");
+    assert!(app.finish.realtime.running.is_some(), "the render that started stays started");
+    assert_eq!(app.finish.realtime.fake.as_ref().unwrap().started.len(), 1);
+}
