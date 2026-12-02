@@ -26,7 +26,7 @@ mod reducer;
 mod requests;
 mod types;
 
-pub use driver::{Applied, Lifecycle, Observed, Port, ReceiptKind, Stage, Submission, Submitted};
+pub use driver::{Applied, Lifecycle, Observed, Port, ReceiptKind, Stage, Submission, Submitted, Tagged};
 pub use held::{Deferred, DeferredFull, HeldStart};
 pub use ledger::{FrontierRetired, Ledger, Retired};
 pub use matrix::{Col, Op, Refusal, Row, header, row};
