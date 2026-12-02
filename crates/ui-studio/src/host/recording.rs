@@ -399,17 +399,7 @@ impl StudioApp {
     }
 
     pub(super) fn finish_recording(&mut self) {
-        self.observe_recording();
-        self.midi_live = None;
-        if self.player.is_none() {
-            self.engine.transport.recording = false;
-        }
-        #[cfg(test)]
-        if std::mem::take(&mut self.test_fault_before_record_off)
-            && let Some(p) = &self.player
-        {
-            p.fault_runtime();
-        }
+        self.end_pass_capture();
         if let Some(p) = &self.player {
             match self.player_requests.result(&mut self.status, super::submit::record_off(p)) {
                 Some(sequence) => {
@@ -421,6 +411,30 @@ impl StudioApp {
                 None => self.admission.note_refused(&self.status),
             }
         }
+        self.place_pass();
+    }
+
+    /// The pass's capture ends on the host side (moved unchanged from `finish_recording`): the clock
+    /// observed a last time, the live MIDI drawing dropped, the simulated recording flag cleared.
+    /// Callers: `finish_recording`.
+    pub(super) fn end_pass_capture(&mut self) {
+        self.observe_recording();
+        self.midi_live = None;
+        if self.player.is_none() {
+            self.engine.transport.recording = false;
+        }
+        #[cfg(test)]
+        if std::mem::take(&mut self.test_fault_before_record_off)
+            && let Some(p) = &self.player
+        {
+            p.fault_runtime();
+        }
+    }
+
+    /// The pass's take is finalized and placed (moved unchanged from `finish_recording`, after its
+    /// record-off): the recorder's take finished, the MIDI pass collected, the clips placed and
+    /// reported, the journal handed on. Callers: `finish_recording`.
+    pub(super) fn place_pass(&mut self) {
         let plan = self.take_plan.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
