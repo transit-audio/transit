@@ -6,13 +6,23 @@ impl StudioApp {
     /// which in this UI is usually a clicked clip. With Cycle on, it loop-records
     /// the cycle range, one take per lap, until Stop.
     pub(crate) fn start_recording(&mut self) {
+        if let Some(takes) = self.prepare_pass() {
+            self.begin_pass(takes);
+        }
+    }
+
+    /// Prepare a recording pass (moved unchanged from `start_recording`): refused at half speed,
+    /// with no armed track, or when arming fails, each with today's text and the command's
+    /// refusal; otherwise the input is taken, the recorder armed (its record-start ticket
+    /// prepared) and the takes returned. Callers: `start_recording`.
+    pub(crate) fn prepare_pass(&mut self) -> Option<Vec<transit_engine::io::Take>> {
         // Recording runs at normal speed only: the take is placed and its laps counted at 1x
         // (#522). Refused before anything is armed; the speed is never changed for the user.
         if let Some(speed) = self.player.as_ref().map(Player::speed).filter(|s| *s != 1.0) {
             self.status = record_speed_refusal(speed);
             log::warn!("recording: {}", self.status);
             self.admission.note_refused(&self.status);
-            return;
+            return None;
         }
         if self.midi_transport.resume_record_at.is_none() {
             self.midi_transport.record_pass_pushes = None;
@@ -27,7 +37,7 @@ impl StudioApp {
             self.status = why.into();
             self.record_hint = Some((self.last_frame.unwrap_or_default(), why.into()));
             self.admission.note_refused(why);
-            return;
+            return None;
         }
         if self.audio_armed() {
             self.ensure_input();
@@ -37,12 +47,12 @@ impl StudioApp {
             Err(err) => {
                 self.status = format!("Cannot record: {err}");
                 self.admission.note_refused(&self.status);
-                return;
+                return None;
             }
         };
         self.lost_shown = 0;
         self.engine.transport.recording = self.player.is_none();
-        self.begin_pass(takes);
+        Some(takes)
     }
 
     /// Start the recording pass for `takes`: on the fly at the playhead when already playing, else
