@@ -1,0 +1,151 @@
+//! Held and deferred work, bounded (ADR 0062 section 4, U-3): Park holds at most one start, and a
+//! newer start replaces it; Resume defers at most [`DEFERRED_LIMIT`] commands in order, and one
+//! more is refused. Each entry is stamped with the reset generation current when it was held or
+//! deferred, so work of an older generation is dropped rather than released (section 7, step 4).
+//! A Stop, Reset, fault or the old Player's retirement empties both.
+//!
+//! Plain data, generic over the host's command type. Unused by the app until the activation.
+
+use super::types::{DEFERRED_LIMIT, Held};
+
+/// Park's one held start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HeldStart {
+    held: Option<Held>,
+}
+
+impl HeldStart {
+    /// Hold `start`, replacing any held one (the replaced caller was already answered).
+    pub fn hold(&mut self, start: Held) {
+        self.held = Some(start);
+    }
+
+    /// Drop the held start.
+    pub fn drop_held(&mut self) {
+        self.held = None;
+    }
+
+    /// Take the held start for admission at Park completion, if it belongs to `generation`; one of
+    /// an older reset generation is dropped and `None` returned.
+    pub fn take_current(&mut self, generation: u64) -> Option<Held> {
+        self.held.take().filter(|h| h.generation == generation)
+    }
+
+    pub fn get(&self) -> Option<Held> {
+        self.held
+    }
+}
+
+/// The 33rd deferred command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeferredFull;
+
+/// Resume's deferred commands, in order, each with its reset generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deferred<C> {
+    commands: Vec<(C, u64)>,
+}
+
+impl<C> Default for Deferred<C> {
+    fn default() -> Self {
+        Self { commands: Vec::new() }
+    }
+}
+
+impl<C> Deferred<C> {
+    /// Defer `command`: the one checked insertion every caller uses (section 4: "Every command
+    /// insertion, including the remainder of a drain after a take-locate ..., uses the same checked
+    /// 32-entry insertion").
+    pub fn defer(&mut self, command: C, generation: u64) -> Result<(), DeferredFull> {
+        if self.commands.len() >= DEFERRED_LIMIT {
+            return Err(DeferredFull);
+        }
+        self.commands.push((command, generation));
+        Ok(())
+    }
+
+    /// Defer every command of `rest` in order; the first that does not fit is refused and it and
+    /// the ones after it are returned.
+    pub fn defer_all(&mut self, rest: impl IntoIterator<Item = C>, generation: u64) -> Vec<C> {
+        let mut refused = Vec::new();
+        for command in rest {
+            if !refused.is_empty() || self.commands.len() >= DEFERRED_LIMIT {
+                refused.push(command);
+            } else {
+                self.commands.push((command, generation));
+            }
+        }
+        refused
+    }
+
+    /// Discard every deferred command.
+    pub fn discard(&mut self) {
+        self.commands.clear();
+    }
+
+    /// Release the deferred commands of `generation`, in order; older ones are dropped.
+    pub fn release(&mut self, generation: u64) -> Vec<C> {
+        std::mem::take(&mut self.commands).into_iter().filter(|(_, g)| *g == generation).map(|(c, _)| c).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.commands.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commands.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::host::lifecycle::StartCommand;
+
+    #[test]
+    fn a_newer_start_replaces_the_held_one_and_an_older_generation_is_dropped() {
+        let mut h = HeldStart::default();
+        h.hold(Held { start: StartCommand::Play, generation: 1 });
+        h.hold(Held { start: StartCommand::Record, generation: 1 });
+        assert_eq!(h.get(), Some(Held { start: StartCommand::Record, generation: 1 }));
+        assert_eq!(h.take_current(1), Some(Held { start: StartCommand::Record, generation: 1 }));
+        assert_eq!(h.get(), None);
+        h.hold(Held { start: StartCommand::Play, generation: 1 });
+        assert_eq!(h.take_current(2), None, "held work of an older reset generation is dropped");
+        assert_eq!(h.get(), None);
+    }
+
+    #[test]
+    fn the_thirty_third_deferred_command_is_refused() {
+        let mut d = Deferred::default();
+        for i in 0..DEFERRED_LIMIT {
+            d.defer(i, 0).unwrap();
+        }
+        assert_eq!(d.defer(99, 0), Err(DeferredFull));
+        assert_eq!(d.len(), DEFERRED_LIMIT);
+        assert_eq!(d.release(0), (0..DEFERRED_LIMIT).collect::<Vec<_>>());
+        assert!(d.is_empty());
+    }
+
+    #[test]
+    fn a_drain_remainder_uses_the_same_bound() {
+        let mut d = Deferred::default();
+        for i in 0..30 {
+            d.defer(i, 0).unwrap();
+        }
+        assert_eq!(d.defer_all([30, 31, 32, 33], 0), vec![32, 33]);
+        assert_eq!(d.len(), DEFERRED_LIMIT);
+    }
+
+    #[test]
+    fn release_drops_commands_of_an_older_generation_and_discard_empties() {
+        let mut d = Deferred::default();
+        d.defer("old", 1).unwrap();
+        d.defer("new", 2).unwrap();
+        assert_eq!(d.release(2), vec!["new"]);
+        d.defer("x", 2).unwrap();
+        d.discard();
+        assert!(d.is_empty());
+    }
+}

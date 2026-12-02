@@ -15,6 +15,7 @@
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
 mod capabilities;
+mod held;
 mod ledger;
 mod matrix;
 mod observe;
@@ -24,6 +25,7 @@ mod reducer;
 mod requests;
 mod types;
 
+pub use held::{Deferred, DeferredFull, HeldStart};
 pub use ledger::{FrontierRetired, Ledger, Retired};
 pub use matrix::{Col, Op, Refusal, Row, header, row};
 pub use phase::{AfterStop, CancelReason, Observation, ParkEnd, PassObservation, RenderJob, RenderOutcome, StopReason, TransportPhase, state_text};
