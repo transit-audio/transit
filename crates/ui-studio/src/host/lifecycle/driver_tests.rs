@@ -108,14 +108,12 @@ fn latch() -> Point {
 
 /// Admit `event` with observation `o` and apply it.
 fn admit(l: &mut L, port: &mut FakePort, event: Event, o: Observed) -> Applied<&'static str> {
-    let step = l.next(&cmd(event), o);
-    l.apply(step, None, Duration::ZERO, port)
+    l.admit(cmd(event), o, None, Duration::ZERO, port)
 }
 
 /// Deliver a drained event and apply it.
 fn deliver(l: &mut L, port: &mut FakePort, tagged: Tagged<Event>, o: Observed) -> Applied<&'static str> {
-    let step = l.deliver(&tagged, o).expect("current runtime");
-    l.apply(step, None, Duration::ZERO, port)
+    l.deliver(tagged, o, Duration::ZERO, port).expect("current runtime")
 }
 
 /// A host event (commands, observations, timers): the only kind `next` takes.
@@ -405,7 +403,7 @@ fn an_event_built_before_a_replacement_is_not_delivered_after_it() {
     admit(&mut l, &mut port, Event::OldPlayerRetired, Observed::default());
     let mut new_port = FakePort::default();
     admit(&mut l, &mut new_port, Event::Play, Observed::default());
-    assert_eq!(l.deliver(&queued, Observed::default()), None, "rejected at delivery");
+    assert_eq!(l.deliver(queued, Observed::default(), Duration::ZERO, &mut new_port), None, "rejected at delivery: nothing applied");
     assert!(!l.requests.group().applied, "the new group's applied bit is untouched");
     let refused = l.receipt(l.requests.runtime(), new_port.last(), ReceiptKind::Refused).unwrap();
     deliver(&mut l, &mut new_port, refused, Observed::default());
@@ -560,6 +558,61 @@ fn drained_events_are_refused_as_host_events() {
     }
     assert!(HostEvent::new(Event::Stop).is_some() && HostEvent::new(Event::ResumeCheck(RecordPrep::NoArmedTrack)).is_some());
     // The test-only constructor reaches delivery, which checks the runtime.
-    let l = L::default();
-    assert!(l.deliver(&Tagged::for_test(l.requests.runtime() + 1, Event::StopFrontier), Observed::default()).is_none());
+    let mut l = L::default();
+    let stale = Tagged::for_test(l.requests.runtime() + 1, Event::StopFrontier);
+    assert!(l.deliver(stale, Observed::default(), Duration::ZERO, &mut FakePort::default()).is_none());
+}
+
+/// R13 from Rendering with the render live: the cancel's Stop comes back Faulted (a faulted Player
+/// refuses it), and the fault cleanup still completes: every fact, the held start and the
+/// deferred commands retired, `faulted` set, Stopped.
+#[test]
+fn r13_completes_despite_a_faulted_cancel_stop() {
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    l.selectors = crate::host::lifecycle::Selectors::FINAL;
+    l.phase = TransportPhase::Rendering { job: RenderJob::Live };
+    l.requests.locate(9);
+    l.held.hold(Held { start: StartCommand::Play, generation: 0 });
+    l.deferred.defer("play", 0).unwrap();
+    port.render_stops = vec![Submitted::Faulted, Submitted::Tracked(11)];
+    let applied = admit(&mut l, &mut port, Event::PlayerFaulted, Observed::default());
+    assert!(!applied.faulted, "already the fault path: nothing more to request");
+    assert!(l.faulted && l.requests.idle() && l.held.get().is_none() && l.deferred.is_empty());
+    assert_eq!(l.phase, TransportPhase::Stopped);
+    assert!(port.hosts().contains(&Effect::RetireAll));
+}
+
+/// The owed-Stop deadline with a render live: fault_runtime(), the render's cancel (whose Stop
+/// comes back Faulted), then the retirement, all completed.
+#[test]
+fn the_deadline_with_a_live_render_completes_its_fault_cleanup() {
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    l.selectors = crate::host::lifecycle::Selectors::FINAL;
+    l.phase = TransportPhase::Rendering { job: RenderJob::Live };
+    l.requests.owe_stop(Duration::ZERO);
+    port.render_stops = vec![Submitted::Faulted];
+    let step = l.next(&cmd(Event::OwedStop { now: OWED_STOP_DEADLINE }), Observed::default());
+    let applied = l.apply(step, None, OWED_STOP_DEADLINE, &mut port);
+    assert!(!applied.faulted);
+    let fault = port.position(&Call::Host(Effect::FaultRuntime, false));
+    let cancel = port.calls.iter().position(|c| matches!(c, Call::Host(Effect::CancelRender(_), _))).unwrap();
+    let retire = port.calls.iter().position(|c| matches!(c, Call::Host(Effect::RetireAll, _))).unwrap();
+    assert!(fault < cancel && cancel < retire, "{:?}", port.calls);
+    assert!(l.faulted && l.requests.idle());
+    assert_eq!(l.phase, TransportPhase::Stopped);
+}
+
+/// A driver reset (V3) in Rendering whose cancel Stop comes back Faulted: the retirement completes
+/// (V3 does not fault), and R13 is requested once it is done.
+#[test]
+fn a_driver_reset_completes_and_then_requests_r13_after_a_faulted_cancel_stop() {
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    l.selectors = crate::host::lifecycle::Selectors::FINAL;
+    l.phase = TransportPhase::Rendering { job: RenderJob::Live };
+    l.requests.locate(9);
+    port.render_stops = vec![Submitted::Faulted];
+    let applied = admit(&mut l, &mut port, Event::DriverReset, Observed::default());
+    assert!(applied.faulted, "the Faulted cleanup call requests R13 afterwards");
+    assert!(l.requests.idle() && !l.faulted);
+    assert_eq!(l.phase, TransportPhase::Stopped);
 }

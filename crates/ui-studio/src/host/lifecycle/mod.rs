@@ -32,7 +32,11 @@ pub use ledger::{FrontierRetired, Ledger, Retired};
 pub use matrix::{Col, Op, Refusal, Row, header, row};
 pub use phase::{AfterStop, CancelReason, Observation, ParkEnd, PassObservation, RenderJob, RenderOutcome, StopReason, TransportPhase, state_text};
 pub use readers::{Beside, capabilities, record_engaged, running, sync_allowed, transport_active};
-pub use reducer::{cell, next};
+// The raw reducer is the lifecycle's own: outside this module a transition is made only by
+// `Lifecycle::admit` (host events) and `Lifecycle::deliver` (drained events, runtime-checked).
+#[cfg(test)]
+use reducer::cell;
+use reducer::next;
 pub(crate) use requests::{Classified, PassMeta, RequestMeta};
 pub use types::{
     DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Selectors, Speed,

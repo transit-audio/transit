@@ -9,9 +9,13 @@
 //!   receipts preamble of tables A);
 //! - **stale work rejected, at drain and again at delivery**: they take the runtime the work was
 //!   drained under and return nothing for another runtime; what they return is a [`Tagged`]
-//!   event carrying that runtime through every queue, and [`Lifecycle::deliver`] checks it again
-//!   before the reducer sees it (the ledger contract: queued work never takes the runtime current
-//!   when it is applied);
+//!   event carrying that runtime through every queue (its fields private, made only here), and
+//!   [`Lifecycle::deliver`] checks it again and decides and applies it in the same call, so no
+//!   decision made from it can be queued across a replacement. Host events go through
+//!   [`Lifecycle::admit`] with a [`HostEvent`], which refuses every drained kind; the raw reducer
+//!   and the step application are private to the lifecycle module. So a drained event, or a
+//!   decision made from one, acts only on the runtime it came from, with no caller discipline (the
+//!   ledger contract: queued work never takes the runtime current when it is applied);
 //! - **one ordered execution**: [`Lifecycle::apply`] executes `Step::effects` front to back and
 //!   each effect completes before the next begins, host effects included ([`Port::host`],
 //!   [`Port::finish_pass`], [`Port::admit_held`]);
@@ -98,7 +102,8 @@ impl<T: Copy> Tagged<T> {
         self.runtime
     }
 
-    /// The event, read only: it reaches the reducer through [`Lifecycle::deliver`] alone.
+    /// The event, read only: it can act only through [`Lifecycle::deliver`] (the raw reducer and
+    /// the step application are private to the lifecycle module).
     pub fn event(&self) -> T {
         self.event
     }
@@ -239,19 +244,40 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
         super::next(&self.phase, event, &self.facts(o))
     }
 
-    /// The step for an event drained from a Player, or `None` when it was drained under another
-    /// runtime (a retired Player's): checked again at delivery, however long it was queued.
-    pub fn deliver(&self, tagged: &Tagged<Event>, o: Observed) -> Option<Step> {
-        (tagged.runtime == self.requests.runtime()).then(|| self.step(&tagged.event, o))
+    /// Admit a host event: decide and apply it in one call. `command` is the host command it
+    /// admits (deferred when the step defers it); `now` stamps an owed Stop.
+    pub fn admit(&mut self, event: HostEvent, o: Observed, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
+        let step = self.step(&event.0, o);
+        self.apply(step, command, now, port)
     }
 
-    /// Apply `step` in order, each effect completing before the next. `command` is the host
-    /// command the step admitted (deferred when the step defers it); `now` stamps an owed Stop.
-    pub fn apply(&mut self, step: Step, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
+    /// Deliver an event drained from a Player: checked against the current runtime, then decided
+    /// and applied in the same call, so no decision made from it can outlive a replacement. `None`
+    /// (nothing applied) when it was drained under another runtime (a retired Player's), however
+    /// long it was queued.
+    pub fn deliver(&mut self, tagged: Tagged<Event>, o: Observed, now: Duration, port: &mut impl Port<S>) -> Option<Applied<C>> {
+        if tagged.runtime != self.requests.runtime() {
+            return None;
+        }
+        let step = self.step(&tagged.event, o);
+        Some(self.apply(step, None, now, port))
+    }
+
+    /// Apply `step` in order, each effect completing before the next. Private: a step is applied
+    /// only by [`Lifecycle::admit`] and [`Lifecycle::deliver`], right where it is decided.
+    fn apply(&mut self, step: Step, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
         let mut out = Applied { released: Vec::new(), refused: Vec::new(), faulted: false, overflow: Vec::new(), step: step.clone() };
         if step.result.is_err() {
             return out;
         }
+        // A retirement (R13, the owed-Stop deadline's fault path, V3, V4b) completes despite a
+        // Faulted submission among its cleanup calls (section 4: "cleanup calls that fail create
+        // no facts"; section 11: "R13 and V3 cancel the render first and then retire every fact,
+        // including what the cancel returned"). Outside one, a Faulted refusal ends the application
+        // and requests R13. A Faulted refusal inside a retirement that does not fault (V3, V4b)
+        // still requests R13 once it is done.
+        let retirement = step.effects.contains(&Effect::RetireAll);
+        let fault_path = step.effects.contains(&Effect::SetFaulted);
         let began = self.phase;
         self.phase = step.phase;
         let mut command = command;
@@ -294,6 +320,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                             Submission::RecordOff | Submission::Locate(_) | Submission::Release | Submission::SetLoop => {}
                         }
                     }
+                    Submitted::Faulted if retirement => out.faulted |= !fault_path,
                     Submitted::Faulted => {
                         out.faulted = true;
                         self.phase = began;
@@ -306,6 +333,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                 Effect::FinishPass => match port.finish_pass(self.faulted) {
                     Some(Submitted::Tracked(s)) if !self.faulted => self.requests.record_off(s),
                     Some(Submitted::Refused) => out.refused.push(Submission::RecordOff),
+                    Some(Submitted::Faulted) if retirement => out.faulted |= !fault_path && !self.faulted,
                     Some(Submitted::Faulted) if !self.faulted => {
                         out.faulted = true;
                         self.phase = began;
@@ -355,7 +383,9 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
                             Submitted::Faulted => faulted = true,
                         }
                     }
-                    if faulted {
+                    if faulted && retirement {
+                        out.faulted |= !fault_path;
+                    } else if faulted {
                         out.faulted = true;
                         self.phase = began;
                         return out;
