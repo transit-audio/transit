@@ -19,8 +19,8 @@ impl StudioApp {
         }
         if let Some(p) = &self.player {
             // Disk-backed clips under the playhead are read before the transport moves (ADR 0035).
-            prime_disk(self.engine.session(), from);
-            let Some(sequence) = self.player_requests.result(&mut self.status, p.play(from, end, looped)) else {
+            let Some(sequence) = self.player_requests.result(&mut self.status, super::submit::play(p, self.engine.session(), from, end, looped))
+            else {
                 self.admission.note_refused(&self.status);
                 return;
             };
@@ -53,8 +53,7 @@ impl StudioApp {
             let tracked = self.player_requests.stop.is_some();
             self.player_requests.meta.stop_required(reason, tracked);
             // Half-speed is a separate command. Stop must not leave that rate for the next Play.
-            p.set_speed(1.0);
-            let stopped = self.player_requests.result(&mut self.status, p.stop());
+            let stopped = self.player_requests.result(&mut self.status, super::submit::stop(p));
             if let Some(sequence) = stopped {
                 // A Stop is submitted: a reset waiting for one may publish its session.
                 self.admission.reset_preparation_pending = false;
@@ -114,7 +113,7 @@ impl StudioApp {
         }
         prime_disk(self.engine.session(), at);
         if let Some(p) = &self.player {
-            match self.player_requests.result(&mut self.status, p.locate(at)) {
+            match self.player_requests.result(&mut self.status, super::submit::locate(p, at)) {
                 Some(sequence) => {
                     self.player_requests.locate = Some(sequence);
                     self.admission.note_submitted();
@@ -161,7 +160,7 @@ impl StudioApp {
             return;
         }
         if let Some(p) = &self.player {
-            let _ = self.player_requests.result(&mut self.status, p.set_loop(want));
+            let _ = self.player_requests.result(&mut self.status, super::submit::set_loop(p, want));
         } else if let Some(sim) = &mut self.sim {
             sim.2 = want;
         }

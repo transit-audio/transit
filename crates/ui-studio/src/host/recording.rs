@@ -145,12 +145,7 @@ impl StudioApp {
             let (from, end, looped) = play.map_or((None, None, None), |(from, end, looped)| (Some(from), end, looped));
             let _ = p.take_start_failure();
             let midi_only = self.take_plan.as_ref().is_some_and(|plan| plan.takes.is_empty()) && p.midi_recording_prepared();
-            let started = if midi_only {
-                // MIDI only: the latch is the capture pass's own.
-                p.record_midi_with_count_in(from, end, looped, count_in)
-            } else if let Some(recorder) = self.recorder.as_ref() {
-                p.record_with_count_in(recorder, from, end, looped, count_in)
-            } else {
+            let Some(started) = super::submit::record(p, self.recorder.as_ref(), midi_only, from, end, looped, count_in) else {
                 self.finish_recording();
                 return;
             };
@@ -406,7 +401,7 @@ impl StudioApp {
             p.fault_runtime();
         }
         if let Some(p) = &self.player {
-            match self.player_requests.result(&mut self.status, p.set_recording(false)) {
+            match self.player_requests.result(&mut self.status, super::submit::record_off(p)) {
                 Some(sequence) => {
                     self.player_requests.recording = Some(sequence);
                     self.player_requests.meta.record_off = Some(sequence);

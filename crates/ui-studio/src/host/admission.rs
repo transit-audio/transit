@@ -323,8 +323,7 @@ impl StudioApp {
                         let tracked = self.player_requests.stop.is_some();
                         self.player_requests.meta.stop_required(lifecycle::StopReason::Reset, tracked);
                         // Normal speed is stored before Stop is sent, as `stop_play` does.
-                        p.set_speed(1.0);
-                        match self.player_requests.result(&mut self.status, p.stop()) {
+                        match self.player_requests.result(&mut self.status, super::submit::stop(p)) {
                             Some(sequence) => {
                                 self.player_requests.stop = Some(sequence);
                                 self.admission.reset_preparation_pending = false;
@@ -333,7 +332,7 @@ impl StudioApp {
                             // The session stays replaced; the command answers the refusal.
                             None => self.admission.note_refused(&self.status),
                         }
-                        match self.player_requests.result(&mut self.status, p.set_recording(false)) {
+                        match self.player_requests.result(&mut self.status, super::submit::record_off(p)) {
                             Some(sequence) => {
                                 self.player_requests.recording = Some(sequence);
                                 self.player_requests.meta.record_off = Some(sequence);
@@ -369,7 +368,7 @@ impl StudioApp {
                     if self.sync_player_session()
                         && let Some(p) = &self.player
                     {
-                        match self.player_requests.result(&mut self.status, p.locate(self.engine.transport.position)) {
+                        match self.player_requests.result(&mut self.status, super::submit::locate(p, self.engine.transport.position)) {
                             Some(sequence) => {
                                 self.player_requests.locate = Some(sequence);
                                 self.admission.note_submitted();
@@ -459,7 +458,7 @@ impl StudioApp {
                 TransportRequest::AllNotesOff => {
                     self.live_clear();
                     if let Some(p) = &self.player {
-                        if let Some(sequence) = self.player_requests.result(&mut self.status, p.all_notes_off()) {
+                        if let Some(sequence) = self.player_requests.result(&mut self.status, super::submit::release(p)) {
                             self.player_requests.release = Some(sequence);
                             self.status = "All MIDI notes off pending".into();
                             self.admission.note_submitted();
