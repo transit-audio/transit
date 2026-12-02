@@ -65,14 +65,21 @@ fn placed_notes(app: &StudioApp) -> Vec<(u8, i64, i64)> {
 }
 
 /// After the Stop's submission: one block (which applies the Stop on the audio thread), then a
-/// note played through the port, then blocks for the MIDI thread to deliver it.
+/// note played through the port, then blocks until the audio thread has decided the capture of
+/// both of its messages (the count is taken after the decision and any push, at the same point
+/// in the audio thread's MIDI service where the capture gate is), so finalization never runs
+/// before the note reached that decision.
 fn after_stop(port: FakeInputPort) -> impl FnOnce(&mut StudioApp) {
     move |app: &mut StudioApp| {
         let p = app.player.as_ref().unwrap();
         p.step_device_free();
-        port.deliver(0, &[0x90, 62, 100]);
-        port.deliver(0, &[0x80, 62, 0]);
-        for _ in 0..20 {
+        let decided = p.midi_capture_decided();
+        assert!(port.deliver(0, &[0x90, 62, 100]), "the fake port is connected for the note-on after the Stop");
+        assert!(port.deliver(0, &[0x80, 62, 0]), "the fake port is connected for the note-off after the Stop");
+        // timing: stall-bound ten seconds catches a stuck MIDI thread; success always requires both decisions
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while p.midi_capture_decided() < decided + 2 {
+            assert!(Instant::now() < deadline, "the audio thread did not decide the capture of the note played after the Stop");
             p.step_device_free();
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -129,7 +136,8 @@ fn ingress_pass(through_port: bool) -> (Vec<(u8, i64, i64)>, usize, usize) {
 }
 
 /// Real ingress on both paths: the note played before the Stop is captured; once the Stop is
-/// applied (a block processed after its submission) a note played is not captured; and the
+/// applied (a block processed after its submission) a note played reaches the audio thread's
+/// capture decision before finalization (waited for, by count) and is not captured; and the
 /// finalized take holds the same notes on the legacy path and the port. The two runs are separate
 /// apps fed by the fake backend's real MIDI thread, so where a note lands within the blocks
 /// (its start and length in ticks) depends on when that thread delivers it: the takes are compared

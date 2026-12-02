@@ -507,6 +507,13 @@ impl Player {
             capture.inject(event);
         }
     }
+    /// Tests: live MIDI events whose capture the audio thread has decided (captured or not) since
+    /// the player was prepared; an event counted here that was captured is already in the take.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn midi_capture_decided(&self) -> u64 {
+        self.capture.try_borrow().ok().and_then(|capture| capture.as_ref().map(crate::midi_capture::Capture::decided)).unwrap_or(0)
+    }
     fn cancel_record_start(&self) -> Result<(), PlayerError> {
         if let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref() {
             control.cancel();

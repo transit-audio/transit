@@ -1018,6 +1018,10 @@ impl Audio {
                     approximate: result == ActionResult::MidiBufferedApproximate,
                 });
             }
+            #[cfg(feature = "test-hooks")]
+            if let Some(capture) = capture {
+                capture.note_decided();
+            }
             result
         });
         self.faulted |= report.faulted;

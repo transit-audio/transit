@@ -54,6 +54,10 @@ struct Counters {
     dropped: AtomicU64,
     /// Events the audio side has committed, for the UI's provisional notes.
     committed: AtomicU64,
+    /// Tests: live events whose capture the audio thread has decided (captured or not), counted
+    /// after the decision and its push. Only with `test-hooks`: a normal build has no field.
+    #[cfg(feature = "test-hooks")]
+    decided: AtomicU64,
 }
 
 /// The audio thread's producer. All operations are bounded and allocation free.
@@ -116,6 +120,13 @@ impl Sink {
     /// not). Bounded and allocation free.
     pub fn mark_overrun(&mut self, mark: OverrunMark) -> bool {
         self.marks.push(mark).is_ok()
+    }
+
+    /// Tests: the audio thread has decided one live event's capture (after any push), so a test
+    /// can wait for an event to reach that decision. One atomic add, allocation and lock free.
+    #[cfg(feature = "test-hooks")]
+    pub fn note_decided(&self) {
+        self.counters.decided.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -185,6 +196,13 @@ impl Capture {
     /// The pass's overrun marks, taken.
     pub fn take_marks(&mut self) -> Vec<OverrunMark> {
         std::mem::take(&mut self.marks)
+    }
+
+    /// Tests: live events whose capture the audio thread has decided since the player was
+    /// prepared. Read with Acquire: an event pushed before its count is then in the queue.
+    #[cfg(feature = "test-hooks")]
+    pub fn decided(&self) -> u64 {
+        self.counters.decided.load(Ordering::Acquire)
     }
 
     /// Stand in for the audio thread in device-free tests.
