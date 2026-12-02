@@ -254,3 +254,89 @@ fn a_ruler_click_during_a_pass_is_take_safe() {
     assert!(app.player_requests.locate.is_none(), "no Locate under the take");
     until(&mut app, 400, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 96_000) && a.engine.transport.recording);
 }
+
+/// An armed session saved to a scratch file, recording until it latched.
+fn recording_with_a_saved_session() -> (StudioApp, transit_test_support::TestDir, String) {
+    let (mut app, dir) = armed();
+    let path = dir.join("Armed.transit").to_string_lossy().into_owned();
+    // The save waits until the audio side has applied the document.
+    let mut saved = Err(String::new());
+    for _ in 0..20 {
+        step(&mut app);
+        saved = app.run("session.save_as", json!({"path": path}));
+        if saved.is_ok() {
+            break;
+        }
+    }
+    saved.unwrap();
+    app.run("transport.record", json!({})).unwrap();
+    until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
+    (app, dir, path)
+}
+
+/// D3: a session replaced while a take-safe locate waits to resume the pass disables the resume
+/// before any receipt can release it: the pass is never restarted on the new document (it was,
+/// when the Stop and the record-off had retired before the frame that applied the replacement).
+#[test]
+fn a_reset_disables_a_resume_restart() {
+    let (mut app, _dir, path) = recording_with_a_saved_session();
+    let before = app.record_start;
+    app.run("transport.locate", json!({"at": 96_000})).unwrap();
+    assert_eq!(app.midi_transport.take_locate, Some(96_000));
+    // Blocks and receipts only, until the Stop and the record-off retired: the resume is due.
+    for _ in 0..40 {
+        if !app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active() {
+            break;
+        }
+        app.player.as_ref().unwrap().step_device_free();
+        app.poll_player();
+    }
+    assert!(!app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active(), "{}", app.status);
+    app.run("session.open", json!({"path": path})).unwrap();
+    assert_eq!(app.midi_transport.take_locate, None, "the resume is disabled at once");
+    for _ in 0..40 {
+        step(&mut app);
+    }
+    assert_eq!(app.midi_transport.take_locate, None);
+    assert!(app.take_plan.is_none() && !app.recording_active(), "nothing records on the new document");
+    assert_eq!(app.record_start, before, "no resumed pass was ever planned");
+    assert!(!app.is_playing());
+}
+
+/// D3, the test owed to S2c: a Locate during a reset's pending Stop does not become a take-safe
+/// locate, so the pass is not resumed on the new session. The Record a reset ended can still be
+/// acknowledged after the reset (it was applied before the reset's Stop): its receipt raises the
+/// recording flag until the record-off's receipt clears it. That receipt is stood in for here.
+#[test]
+fn a_locate_during_a_resets_pending_stop_does_not_resume_the_pass() {
+    let (mut app, _dir) = armed();
+    let path = _dir.join("Armed.transit").to_string_lossy().into_owned();
+    let mut saved = Err(String::new());
+    for _ in 0..20 {
+        step(&mut app);
+        saved = app.run("session.save_as", json!({"path": path}));
+        if saved.is_ok() {
+            break;
+        }
+    }
+    saved.unwrap();
+    // Record pending: the engine allows a replacement until the recording flag is raised.
+    app.run("transport.record", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert!(app.take_plan.is_some() && !app.engine.transport.recording);
+    let before = app.record_start;
+    app.run("session.open", json!({"path": path})).unwrap();
+    app.handle_transport(0.0);
+    assert!(app.midi_stop_pending(), "the reset's Stop is pending");
+    // The ended Record's late receipt.
+    app.engine.transport.recording = true;
+    app.run("transport.locate", json!({"at": 48_000})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(app.midi_transport.take_locate, None, "not take-safe: the pass belonged to the old document");
+    for _ in 0..60 {
+        step(&mut app);
+    }
+    assert_eq!(app.midi_transport.take_locate, None);
+    assert!(app.take_plan.is_none(), "nothing records on the new session");
+    assert_eq!(app.record_start, before);
+}

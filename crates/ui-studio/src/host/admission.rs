@@ -185,13 +185,15 @@ impl StudioApp {
         self.admission.render_reply.take().unwrap_or_default()
     }
 
-    /// A Locate to `at`: during a pass a take-safe locate (the pass is finalized and resumed at
+    /// A Locate to `at`: during a pass of the current reset generation a take-safe locate (the pass is finalized and resumed at
     /// `at`; true, and the rest of the command waits for it), otherwise the cursor, the retained
     /// position and a running playhead move. A `click` (ruler or empty space, B14) while a start
     /// is pending sends the Player no Locate: the start is not moved.
     fn apply_locate(&mut self, at: Samples, click: bool) -> bool {
         self.midi_transport.retained = at;
-        if self.recording_active() {
+        // Only a pass of the current document is resumed: one a session replacement has since
+        // ended belongs to the replaced document (D3).
+        if self.recording_active() && self.admission.pass_generation == self.admission.reset_generation {
             self.midi_transport.take_locate = Some(at);
             self.stop_play_for(lifecycle::StopReason::Locate);
             return true;
