@@ -170,10 +170,55 @@ mod tests {
         }
     }
 
-    /// An effect the helper cannot model is never ignored.
+    /// No effect the helper cannot model is ignored: each one panics, naming itself.
     #[test]
-    #[should_panic(expected = "TrackRenderObligations")]
-    fn an_effect_needing_host_context_panics() {
-        Applied::default().apply(&[Effect::TrackRenderObligations]);
+    fn every_effect_needing_host_context_panics() {
+        use crate::host::lifecycle::CancelReason;
+        for effect in [
+            Effect::TrackRenderObligations,
+            Effect::CancelRender(CancelReason::Dialog),
+            Effect::AdmitHeld,
+            Effect::ReleaseDeferred,
+            Effect::ReturnToZero,
+            Effect::ResetContinuation,
+        ] {
+            let panicked = std::panic::catch_unwind(|| Applied::default().apply(&[effect]));
+            let message = panicked.expect_err("panics").downcast::<String>().map(|m| *m).unwrap_or_default();
+            assert!(message.contains(&format!("{effect:?}")), "{effect:?}: {message}");
+        }
+    }
+
+    /// Every modeled effect changes the ledger: none is silently a no-op.
+    #[test]
+    fn every_modeled_effect_changes_the_ledger() {
+        use crate::host::lifecycle::{RecordStart, StartCommand};
+        let (mut control, _publisher) = transit_playback::record::start::pair(transit_mix::EngineEpoch::FIRST);
+        let ticket = control.prepare().unwrap().ticket();
+        let record = RecordStart { ticket, from: None, count_in: None };
+        for effect in [
+            Effect::SubmitStart(StartCommand::Play),
+            Effect::SubmitRecord(record),
+            Effect::FinishPass,
+            Effect::SubmitStop,
+            Effect::RetryOwedStop,
+            Effect::SubmitLocate(1),
+            Effect::SubmitRelease,
+            Effect::SubmitSetLoop,
+            Effect::SubmitRenderPlay,
+        ] {
+            let mut a = Applied::default();
+            a.apply(&[effect]);
+            assert!(!a.ledger.idle(), "{effect:?} tracked nothing");
+        }
+        // The group effects and retirement.
+        let mut a = Applied::default();
+        a.apply(&[Effect::SubmitStart(StartCommand::Play), Effect::GroupApplied]);
+        assert!(a.ledger.group().applied);
+        a.apply(&[Effect::CloseGroup]);
+        assert_eq!(a.ledger.group().members, 0);
+        a.apply(&[Effect::SubmitStart(StartCommand::Play), Effect::NewGroup]);
+        assert_eq!((a.ledger.group().members, a.ledger.tracked().starts), (0, 2));
+        a.apply(&[Effect::RetireAll]);
+        assert!(a.ledger.idle());
     }
 }
