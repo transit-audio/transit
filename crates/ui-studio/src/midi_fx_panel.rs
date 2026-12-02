@@ -231,7 +231,8 @@ fn param_control(
             }
             resp
         }
-        Unit::Toggle => {
+        // A toggle (value fields returned above).
+        _ => {
             let on = stored >= 0.5;
             let resp = ui.put(field, egui::Button::new(egui::RichText::new(if on { "On" } else { "Off" }).size(10.5)).selected(on));
             if resp.clicked() {
@@ -240,7 +241,6 @@ fn param_control(
             }
             resp
         }
-        _ => unreachable!("value fields are drawn by value_field"),
     })
 }
 
