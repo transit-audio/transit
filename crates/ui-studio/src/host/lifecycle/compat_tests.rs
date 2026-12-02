@@ -233,49 +233,30 @@ fn each_selector_changes_only_its_own_cells() {
 /// group's `applied` bit is kept.
 #[test]
 fn a_compatibility_start_joins_the_group_a_tracked_play_is_in() {
+    use super::effects_testing::Applied;
     let t = ticket();
-    let mut requests = Ledger::<u64>::default();
-    let mut f = facts(Selectors::S2D);
-    let apply = |requests: &mut Ledger<u64>, effects: &[Effect], next_sequence: &mut u64| {
-        for e in effects {
-            match e {
-                Effect::SubmitStart(_) => {
-                    requests.start(*next_sequence);
-                    *next_sequence += 1;
-                }
-                Effect::SubmitRecord(s) => {
-                    requests.record(*next_sequence, s.ticket);
-                    *next_sequence += 1;
-                }
-                Effect::NewGroup => requests.new_group(),
-                Effect::CloseGroup => requests.close_group(),
-                Effect::GroupApplied => requests.group_applied(),
-                _ => {}
-            }
-        }
-    };
-    let mut sequence = 1;
-    // Play A from stopped: StartPending, A (sequence 1) in a new group.
-    let a = step(TransportPhase::Stopped, Event::Play, f);
-    apply(&mut requests, &a.effects, &mut sequence);
-    assert_eq!(a.phase, TransportPhase::StartPending);
+    let mut a = Applied::default();
+    let f = |a: &Applied| Facts { group: a.ledger.group(), tracked: a.ledger.tracked(), ..facts(Selectors::S2D) };
+    // Play A from stopped: StartPending, A in a new group.
+    let play = step(TransportPhase::Stopped, Event::Play, f(&a));
+    let [first] = a.apply(&play.effects)[..] else { panic!("{:?}", play.effects) };
+    assert_eq!(play.phase, TransportPhase::StartPending);
     // Record while A is pending: RecordPending, the group stays tracked.
-    f.group = requests.group();
     let start = RecordStart { ticket: t, from: Some(0), count_in: None };
-    let r = step(a.phase, Event::Record(RecordPrep::Ready(start)), f);
-    apply(&mut requests, &r.effects, &mut sequence);
+    let r = step(play.phase, Event::Record(RecordPrep::Ready(start)), f(&a));
+    a.apply(&r.effects);
     assert!(matches!(r.phase, TransportPhase::RecordPending { .. }), "{:?}", r.phase);
-    assert_eq!(requests.group().members, 1);
+    assert_eq!(a.ledger.group().members, 1);
     // PlayExact B under pass_guards=false: submitted, the pass phase kept, B joins A's group.
-    f.group = requests.group();
-    let b = step(r.phase, Event::PlayExact(500), f);
-    apply(&mut requests, &b.effects, &mut sequence);
+    let b = step(r.phase, Event::PlayExact(500), f(&a));
+    let [second] = a.apply(&b.effects)[..] else { panic!("{:?}", b.effects) };
     assert_eq!(b.phase, r.phase);
     assert_eq!(b.effects, vec![Effect::SubmitStart(StartCommand::PlayExact(500)), Effect::SetRetained(500)]);
-    assert_eq!(requests.group().members, 2);
+    assert_eq!(a.ledger.group().members, 2);
     // A's receipt is a current-group member's, not a closed group's.
-    assert_eq!(requests.receipt(requests.runtime(), 1), Retired::Start { current: true });
-    assert_eq!(requests.receipt(requests.runtime(), 3), Retired::Start { current: true });
+    let runtime = a.ledger.runtime();
+    assert_eq!(a.ledger.receipt(runtime, first), Retired::Start { current: true });
+    assert_eq!(a.ledger.receipt(runtime, second), Retired::Start { current: true });
 }
 
 /// The selector configurations that can exist on main (record, Slices): S2d sets none; S2e sets

@@ -16,11 +16,18 @@
 //!   receipt, frontier and stage it applies, including those it queued for after the refresh. At
 //!   the old Player's actual retirement the host calls [`Ledger::retire_runtime`], which retires
 //!   every fact and moves to a new runtime number, so an old Player's drained notice, queued effect
-//!   or frontier can never retire a fact of the new Player, even with an equal sequence.
+//!   or frontier can never retire a fact of the new Player, even with an equal sequence. The
+//!   contract the host's adapter must meet for that to hold: the originating runtime is preserved
+//!   through every drain and every queued effect; stale work is rejected before it reaches the
+//!   lifecycle (the reducer never sees it); the number advances at the old Player's actual
+//!   retirement, never earlier or later; and queued work never takes the runtime current at the
+//!   time it is applied, only the one it was drained under.
 //! - **A reset generation is not request retirement.** A session replaced on the same Player
 //!   changes the host's reset generation (held and deferred work, copies and editor edits), never
 //!   the ledger: every request fact stays tracked until its own receipt, frontier or stage, a
-//!   fault, or the Player's retirement. Nothing here reads the reset generation.
+//!   fault, or the Player's retirement. Nothing here reads the reset generation. The reset's Stop
+//!   does close the current start group, as every Stop does; closing a group retires none of its
+//!   members.
 
 use super::types::{OWED_STOP_DEADLINE, StartGroup, Tracked};
 use std::time::Duration;

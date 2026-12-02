@@ -198,32 +198,41 @@ fn a_fault_retires_every_fact_and_keeps_the_runtime() {
     assert_eq!(l.receipt(runtime, 2), Retired::Start { current: true });
 }
 
-/// A reset generation change on the same Player is not request retirement: a session replaced
-/// while requests are tracked submits its Stop (C12) and retires nothing; each old request still
-/// retires on its own receipt or frontier, on the same runtime.
+/// A reset generation change on the same Player is not request retirement. Driven from the
+/// reducer's own effects, applied in order: Play A (StartPending), Record while A is pending
+/// (RecordPending, A's group stays current), then the session is replaced (C12 in RecordPending:
+/// the pass is finished, which submits its record-off, the reset's Stop is submitted, and the Stop
+/// closes the current start group). Closing a group is not retiring its requests: A stays tracked
+/// as a closed group's member, the Record and record-off stay tracked, the runtime stays, and each
+/// request retires on its own receipt or frontier.
 #[test]
 fn a_reset_on_the_same_player_keeps_every_request_fact() {
-    use crate::host::lifecycle::{Effect, Event, Facts, TransportPhase, next};
+    use super::super::effects_testing::Applied;
+    use crate::host::lifecycle::{Effect, Event, Facts, RecordPrep, RecordStart, StartGroup, TransportPhase, next};
     let (t, _) = tickets();
-    let mut l = Ledger::<u64>::default();
-    l.start(1);
-    l.locate(2);
-    l.record(3, t);
-    l.record_off(4);
-    let runtime = l.runtime();
-    let facts = Facts { tracked: l.tracked(), group: l.group(), reset_generation: 1, ..Facts::default() };
-    let reset = next(&TransportPhase::Playing, &Event::ResetSession, &facts);
+    let mut a = Applied::default();
+    let facts = |a: &Applied| Facts { tracked: a.ledger.tracked(), group: a.ledger.group(), reset_generation: 1, ..Facts::default() };
+    let play = next(&TransportPhase::Stopped, &Event::Play, &facts(&a));
+    let [start] = a.apply(&play.effects)[..] else { panic!("{:?}", play.effects) };
+    let prep = RecordPrep::Ready(RecordStart { ticket: t, from: Some(0), count_in: None });
+    let record = next(&play.phase, &Event::Record(prep), &facts(&a));
+    let [rec] = a.apply(&record.effects)[..] else { panic!("{:?}", record.effects) };
+    assert!(matches!(record.phase, TransportPhase::RecordPending { .. }));
+    assert_eq!(a.ledger.group(), StartGroup { members: 1, applied: false });
+    let runtime = a.ledger.runtime();
+    let reset = next(&record.phase, &Event::ResetSession, &facts(&a));
+    assert_eq!(reset.phase, TransportPhase::StopPending { then: crate::host::lifecycle::AfterStop::Reset });
     assert!(!reset.effects.contains(&Effect::RetireAll), "{:?}", reset.effects);
-    assert!(reset.effects.contains(&Effect::SubmitStop));
-    // The host applies the reset: its Stop is tracked; nothing is retired, the runtime stays.
-    l.stop(5);
+    assert!(reset.effects.contains(&Effect::CloseGroup), "{:?}", reset.effects);
+    let [record_off, stop] = a.apply(&reset.effects)[..] else { panic!("{:?}", reset.effects) };
+    let l = &mut a.ledger;
     assert_eq!(l.runtime(), runtime);
-    let t2 = l.tracked();
-    assert_eq!((t2.starts, t2.locates, t2.record, t2.record_off, t2.stops), (1, 1, true, true, 1));
-    assert_eq!(l.receipt(runtime, 3), Retired::Record(t));
-    assert_eq!(l.receipt(runtime, 2), Retired::Locate);
-    assert_eq!(l.receipt(runtime, 1), Retired::Start { current: true });
-    assert_eq!(l.receipt(runtime, 4), Retired::RecordOff);
-    assert!(l.frontiers(runtime, 5, 0).stops);
+    let tracked = l.tracked();
+    assert_eq!((tracked.starts, tracked.record, tracked.record_off, tracked.stops), (1, true, true, 1));
+    assert_eq!(l.group(), StartGroup::default(), "the Stop closed the current group");
+    assert_eq!(l.receipt(runtime, rec), Retired::Record(t));
+    assert_eq!(l.receipt(runtime, start), Retired::Start { current: false }, "a closed group's member, still tracked until its receipt");
+    assert_eq!(l.receipt(runtime, record_off), Retired::RecordOff);
+    assert!(l.frontiers(runtime, stop, 0).stops);
     assert!(l.idle());
 }

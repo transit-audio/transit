@@ -40,6 +40,8 @@ mod closure_tests;
 #[cfg(test)]
 mod compat_tests;
 #[cfg(test)]
+mod effects_testing;
+#[cfg(test)]
 mod grid_tests;
 #[cfg(test)]
 mod matrix_tests;
