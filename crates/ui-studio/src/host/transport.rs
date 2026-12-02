@@ -1,5 +1,13 @@
 use super::*;
 
+/// A start refused by its preconditions: the text the legacy command result keeps, and the Player
+/// error a session publication refused with (its fault classification).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreconditionRefusal {
+    pub(crate) text: String,
+    pub(crate) error: Option<transit_playback::PlayerError>,
+}
+
 impl StudioApp {
     pub(crate) fn midi_stop_pending(&self) -> bool {
         self.player_requests.stop.is_some()
@@ -46,13 +54,19 @@ impl StudioApp {
         true
     }
 
-    /// [`StudioApp::start_preconditions`] with the refusal typed: `Err(Some(error))` when a session
-    /// publication refused with a Player error (its fault classification kept), `Err(None)` for
-    /// the other refusals (a reopen, the session still updating); the refusal's text is on the
-    /// status line either way, as before. Callers: the lifecycle's Player port.
-    pub(crate) fn start_preconditions_typed(&mut self) -> Result<(), Option<transit_playback::PlayerError>> {
+    /// [`StudioApp::start_preconditions`] with the refusal typed: its text is the first refusal the
+    /// preconditions noted for the command, exactly what the legacy command result keeps (for
+    /// example "Low Latency: ...", a publication's error, a failed reopen's text), not whatever the
+    /// status line shows last (the still-updating sentence can overwrite it there); `error` is the
+    /// Player error a session publication refused with, its fault classification kept. Callers: the
+    /// lifecycle's Player port.
+    pub(crate) fn start_preconditions_typed(&mut self) -> Result<(), PreconditionRefusal> {
         self.admission.publication_error = None;
-        if self.start_preconditions() { Ok(()) } else { Err(self.admission.publication_error.take()) }
+        self.admission.noted_during = Some(None);
+        let ok = self.start_preconditions();
+        let noted = self.admission.noted_during.take().flatten();
+        let error = self.admission.publication_error.take();
+        if ok { Ok(()) } else { Err(PreconditionRefusal { text: noted.unwrap_or_else(|| self.status.clone()), error }) }
     }
 
     /// A start refused because the audio side has not taken the current session yet (a reset
@@ -84,6 +98,11 @@ impl StudioApp {
                 self.status = "Stop pending".into();
             } else {
                 self.admission.note_refused(&self.status);
+            }
+            // Test only: what runs between the Stop's submission and the pass's finalization.
+            #[cfg(test)]
+            if let Some(hook) = self.test_before_finish.take() {
+                hook(self);
             }
             if self.finalizing() {
                 self.finish_recording();

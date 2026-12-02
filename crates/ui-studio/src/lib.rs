@@ -232,6 +232,9 @@ pub struct StudioApp {
     /// and its record-off).
     #[cfg(test)]
     test_fault_before_record_off: bool,
+    /// Runs once in the legacy Stop path between the Stop's submission and the finalization.
+    #[cfg(test)]
+    test_before_finish: Option<Box<dyn FnOnce(&mut StudioApp)>>,
     /// Input capture, opened on first record.
     pub recorder: Option<transit_playback::record::Recorder>,
     /// Synthetic recorder output for tests that must not open an input device.
@@ -432,6 +435,8 @@ impl StudioApp {
             test_midi_buttons: Vec::new(),
             #[cfg(test)]
             test_fault_before_record_off: false,
+            #[cfg(test)]
+            test_before_finish: None,
             take_cache: takes::TakeCache::default(),
             recorder: None,
             #[cfg(test)]

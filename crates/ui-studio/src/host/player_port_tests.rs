@@ -201,9 +201,11 @@ fn placed_notes(app: &StudioApp) -> Vec<(u8, i64, i64)> {
     notes
 }
 
-/// One MIDI pass with capture injected before the Stop, between the Stop and the finalization
-/// (with an audio block processed in between) and after it, ended either by the legacy Stop
-/// (`transport.stop`: Stop and finalization in one call) or by the port in the Stop-first order.
+/// One MIDI pass with capture injected before the Stop, between the Stop's submission and the
+/// finalization (with one device-free audio block processed there), and after the finalization,
+/// ended either by the legacy Stop (`transport.stop`, with the same events and block run at the
+/// same point through its test hook, after the Stop's submission and before `finish_recording`) or
+/// by the port (Stop submitted, the same events and block, then `finish_pass`).
 fn midi_pass(through_port: bool) -> Vec<(u8, i64, i64)> {
     let dir = transit_test_support::TestDir::new("port-midi");
     let mut app = app();
@@ -218,7 +220,7 @@ fn midi_pass(through_port: bool) -> Vec<(u8, i64, i64)> {
     for _ in 0..8 {
         step(&mut app);
     }
-    let between = |app: &StudioApp| {
+    let between = move |app: &mut StudioApp| {
         let p = app.player.as_ref().unwrap();
         p.inject_midi_capture(on(latch + 3_000, t, 62));
         p.inject_midi_capture(off(latch + 3_500, t, 62));
@@ -230,29 +232,63 @@ fn midi_pass(through_port: bool) -> Vec<(u8, i64, i64)> {
         between(port.app);
         tracked(port.finish_pass(false).unwrap());
     } else {
+        app.test_before_finish = Some(Box::new(between));
         app.run("transport.stop", json!({})).unwrap();
-        between(&app);
+        assert!(app.test_before_finish.is_none(), "the hook ran in the legacy Stop path");
     }
     app.player.as_ref().unwrap().inject_midi_capture(on(latch + 9_000, t, 64));
     app.player.as_ref().unwrap().inject_midi_capture(off(latch + 9_500, t, 64));
     placed_notes(&app)
 }
 
-/// What the Stop-first port retains compared with the legacy Stop, for capture before the Stop,
-/// between the Stop's submission and the finalization (an audio block processed in between), and
-/// after the finalization. Before: the same notes on both paths. After: neither keeps them. Between:
-/// only the port has such an interval (the legacy Stop finalizes in the same call), and the port
-/// keeps what was captured in it; the legacy path, with the same events injected right after its
-/// call, does not. This pins the difference for a ruling (see the note); it does not claim the two
-/// paths are equal. (Injection stands in for the audio thread's capture, which it bypasses; audio
-/// content needs an input signal the device-free Player lacks and is owed at the activation's
-/// gates.)
+/// The legacy Stop and the Stop-first port run the same sequence (Stop submitted, the capture's
+/// end, the record-off, the placement); with the same capture and the same audio block at the
+/// same point between the Stop's submission and the finalization, they place identical notes:
+/// the notes before the Stop and in that interval, never the one captured after the finalization.
+/// (Injection bypasses the audio thread's capture gate: real admission before and after the Stop
+/// is applied is a separate question, see the note.)
 #[test]
-fn the_stop_first_port_keeps_midi_captured_between_the_stop_and_the_finalization() {
+fn legacy_and_port_keep_the_same_capture_before_finalization() {
     let legacy = midi_pass(false);
     let port = midi_pass(true);
-    let pitches = |notes: &[(u8, i64, i64)]| notes.iter().map(|n| n.0).collect::<Vec<_>>();
-    assert_eq!(pitches(&legacy), vec![60], "legacy: only the capture before its Stop");
-    assert_eq!(pitches(&port), vec![60, 62], "port: before, and between the Stop and the finalization");
-    assert_eq!(port.first(), legacy.first(), "the note before the Stop is placed identically");
+    assert_eq!(port, legacy, "identical placed notes on both paths");
+    let pitches: Vec<_> = legacy.iter().map(|n| n.0).collect();
+    assert_eq!(pitches, vec![60, 62], "the note in the interval is kept; the one after the finalization is not");
+}
+
+/// A session publication refused without a fault inside the Start preconditions: the port's
+/// refusal text is the legacy command result's text for the same failure (the first diagnostic the
+/// command keeps), not the still-updating sentence the status line shows last.
+#[test]
+fn a_refused_publication_carries_the_legacy_command_results_text() {
+    // Session changes published without collecting their results until the Player's bounded
+    // session-request queue refuses one (backpressure); one more change is then pending.
+    let setup = || {
+        let mut app = app();
+        let mut refused = false;
+        for _ in 0..200 {
+            app.run("track.new", json!({"kind": "midi"})).unwrap();
+            if !app.sync_player_session() {
+                refused = true;
+                break;
+            }
+        }
+        assert!(refused, "the session-request queue refuses once full");
+        app.run("track.new", json!({"kind": "midi"})).unwrap();
+        app
+    };
+    // The legacy start, run at the same point (no drain in between, as the port is called): its
+    // command result answers the first refusal noted, while the status line ends on the
+    // still-updating sentence.
+    let mut legacy = setup();
+    legacy.admission.clear_accounting_for_test();
+    let (from, end, looped) = legacy.cursor_start();
+    legacy.start_play(from, end, looped);
+    let legacy_text = legacy.admission.refusal_for_test().expect("the legacy start was refused").to_owned();
+    assert_eq!(legacy.status, super::super::plugin_state::STILL_UPDATING, "the status line's last sentence");
+    let mut app = setup();
+    let mut port = PlayerPort::new(&mut app);
+    let Submitted::Refused(port_text) = port.submit(Submission::Start(StartCommand::Play)) else { panic!("refused") };
+    assert_eq!(port_text, legacy_text);
+    assert_ne!(port_text, super::super::plugin_state::STILL_UPDATING, "not the status line's last sentence");
 }

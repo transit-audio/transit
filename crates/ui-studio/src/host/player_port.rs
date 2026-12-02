@@ -75,9 +75,9 @@ impl Port<Sequence> for PlayerPort<'_> {
         if let Submission::Start(start) = submission {
             match app.start_preconditions_typed() {
                 Ok(()) => {}
-                Err(Some(PlayerError::Faulted)) => return Submitted::Faulted,
-                // The refusal's text is the one the preconditions wrote, as before.
-                Err(_) => return Submitted::Refused(app.status.clone()),
+                Err(refusal) if refusal.error == Some(PlayerError::Faulted) => return Submitted::Faulted,
+                // The first diagnostic the legacy command result keeps.
+                Err(refusal) => return Submitted::Refused(refusal.text),
             }
             let (from, end, looped) = match start {
                 StartCommand::Play | StartCommand::TogglePlay | StartCommand::HalfSpeed => app.cursor_start(),

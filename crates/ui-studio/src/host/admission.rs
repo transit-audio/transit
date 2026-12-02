@@ -57,6 +57,9 @@ pub(crate) struct Admission {
     /// so a start refused by its preconditions keeps the error's fault classification. Read only
     /// by `start_preconditions_typed`.
     pub(crate) publication_error: Option<transit_playback::PlayerError>,
+    /// While `start_preconditions_typed` runs: the first refusal text noted for the command (what
+    /// the legacy command result keeps), whatever the status line shows afterward.
+    pub(crate) noted_during: Option<Option<String>>,
     /// An admission is running: one a transition makes (a second Stop's Return to Zero) leaves its
     /// requests to it, applied inside that transition without draining again.
     active: bool,
@@ -80,6 +83,21 @@ impl Admission {
     /// is the command's.
     pub(crate) fn note_refused(&mut self, text: &str) {
         self.refusal.get_or_insert_with(|| text.to_owned());
+        if let Some(first @ None) = &mut self.noted_during {
+            *first = Some(text.to_owned());
+        }
+    }
+
+    /// Test only: the first refusal noted for the command so far (what its result will answer).
+    #[cfg(test)]
+    pub(crate) fn refusal_for_test(&self) -> Option<&str> {
+        self.refusal.as_deref()
+    }
+
+    /// Test only: start a command's accounting afresh, as an admission's step 5 does.
+    #[cfg(test)]
+    pub(crate) fn clear_accounting_for_test(&mut self) {
+        let _ = self.take_accounting();
     }
 
     /// An admission is running.
