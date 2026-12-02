@@ -20,7 +20,7 @@ use super::*;
 use std::collections::{HashSet, VecDeque};
 use std::time::Duration;
 use transit_playback::CountIn;
-use transit_playback::record::start::{Point, Ticket};
+use transit_playback::record::start::{Point, StartFailure, Ticket};
 use transit_playback::timeline_map::Position;
 
 const PLAN: CountIn = CountIn { frames: 96_000, beat: 24_000, per_bar: 4 };
@@ -143,6 +143,7 @@ fn facts(a: &Abs, env: Env) -> Facts {
         faulted: a.faulted,
         finalizing: env.finalizing,
         reopen_pending: env.reopen,
+        selectors: Selectors::FINAL,
     }
 }
 
@@ -247,7 +248,7 @@ fn events(a: &Abs, t: Ticket, older: Ticket) -> Vec<(Event, Abs)> {
         push(Event::StageWaiting(ticket), *a);
         push(Event::StageStarted { ticket, latch: point() }, *a);
         let terminal = if ticket == t { Abs { record: false, continuation: false, ..*a } } else { Abs { record: false, ..*a } };
-        push(Event::StageFailed(ticket), terminal);
+        push(Event::StageFailed { ticket, failure: StartFailure::Clock }, terminal);
         push(Event::StageCancelled(ticket), terminal);
     }
     // Stop frontiers: reaching the newest Stop (every Stop and render Stop retired), or an older

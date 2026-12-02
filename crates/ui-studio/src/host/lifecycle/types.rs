@@ -5,7 +5,7 @@ use super::matrix::{Refusal, Row};
 use super::phase::{CancelReason, RenderOutcome, TransportPhase};
 use std::time::Duration;
 use transit_playback::CountIn;
-use transit_playback::record::start::{Point, Ticket};
+use transit_playback::record::start::{Point, StartFailure, Ticket};
 use transit_time::Samples;
 
 /// Resume defers at most this many commands; one more is refused (record section 4, U-3).
@@ -115,7 +115,11 @@ pub enum Event {
         ticket: Ticket,
         latch: Point,
     },
-    StageFailed(Ticket),
+    /// The stage's `Failed(failure)`: the failure text comes from it (Tf).
+    StageFailed {
+        ticket: Ticket,
+        failure: StartFailure,
+    },
     StageCancelled(Ticket),
     StoppedByItself,
     PlaybackObserved,
@@ -173,7 +177,7 @@ impl Event {
             Event::StageCountingIn(_) => Row::O1,
             Event::StageWaiting(_) => Row::O2,
             Event::StageStarted { .. } => Row::O3,
-            Event::StageFailed(_) => Row::O4,
+            Event::StageFailed { .. } => Row::O4,
             Event::StageCancelled(_) => Row::O5,
             Event::StoppedByItself => Row::O6,
             Event::PlaybackObserved => Row::O7,
@@ -213,7 +217,7 @@ impl Event {
             | Event::StageCountingIn(t)
             | Event::StageWaiting(t)
             | Event::StageStarted { ticket: t, .. }
-            | Event::StageFailed(t)
+            | Event::StageFailed { ticket: t, .. }
             | Event::StageCancelled(t) => Some(t),
             _ => None,
         }
@@ -321,6 +325,43 @@ pub struct Facts {
     pub finalizing: bool,
     /// A device reopen is pending (refusal Tr).
     pub reopen_pending: bool,
+    /// Which final cells are active (the record's Slices, S2d's activation).
+    pub selectors: Selectors,
+}
+
+/// The four compatibility selectors of the record (Slices, S2d's activation): each false keeps
+/// today's behavior by its literal compatibility rule until its slice sets it. [`Selectors::FINAL`]
+/// is the literal matrix (every selector set); the default, so a table test reads the final cells.
+/// [`Selectors::S2D`] is what slice S2d runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selectors {
+    /// False until S2e: WaitingForClock's Play and Toggle use today's observed-playing and
+    /// pending-start conditions, a permitted Play tracked while the pass phase is kept;
+    /// PlayExact in RP, CI, W, R and PlaySelection in RP, W, R submit a tracked Play while the pass
+    /// phase is kept (PlaySelection still cancels in CI).
+    pub pass_guards: bool,
+    /// False until S2g: today's speed changes (normal speed set with every Stop, at a natural end
+    /// and half speed by HalfSpeed); the phase and speed invariant is not enforced.
+    pub speed_invariant: bool,
+    /// False until S2g: a stopped Pause enters StopPending Park with `end` AtCursor and submits
+    /// its Stop (owed by W1 if refused); it completes by R6.
+    pub pause_noop: bool,
+    /// False until S2e: the render-running interlock is kept outside the phase; the render rows
+    /// have no effect.
+    pub render_as_phase: bool,
+}
+
+impl Selectors {
+    /// The literal matrix: every final cell.
+    pub const FINAL: Selectors = Selectors { pass_guards: true, speed_invariant: true, pause_noop: true, render_as_phase: true };
+    /// Slice S2d: every selector false.
+    pub const S2D: Selectors = Selectors { pass_guards: false, speed_invariant: false, pause_noop: false, render_as_phase: false };
+}
+
+impl Default for Selectors {
+    fn default() -> Self {
+        Selectors::FINAL
+    }
 }
 
 impl Facts {
@@ -345,8 +386,8 @@ pub enum Outcome {
 pub enum Message {
     /// Tp, once per request identity.
     PlayerRefusal,
-    /// Tf, once per ticket.
-    StageFailure,
+    /// Tf, once per ticket: the stage's own failure.
+    StageFailure(StartFailure),
     Fault,
     OutputTrouble,
     InputTrouble,

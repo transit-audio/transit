@@ -33,7 +33,7 @@
 use super::*;
 use std::time::Duration;
 use transit_playback::CountIn;
-use transit_playback::record::start::{Point, Ticket};
+use transit_playback::record::start::{Point, StartFailure, Ticket};
 use transit_playback::timeline_map::Position;
 
 const PLAN: CountIn = CountIn { frames: 96_000, beat: 24_000, per_bar: 4 };
@@ -57,7 +57,7 @@ const PARK: TransportPhase = TransportPhase::StopPending { then: AfterStop::Park
 const RETIRED: RenderJob = RenderJob::Retired { result: Some(RenderOutcome::Completed), reason: None, then_reset: false };
 
 /// The phase each column is pinned in; RND is a retired job for the rows that settle it.
-fn column_phase(col: Col, row: Row) -> TransportPhase {
+pub(super) fn column_phase(col: Col, row: Row) -> TransportPhase {
     let (t, _) = tickets();
     match col {
         Col::S => TransportPhase::Stopped,
@@ -76,7 +76,7 @@ fn column_phase(col: Col, row: Row) -> TransportPhase {
 }
 
 /// The event each row is pinned with (the render's Play in RND for R1 and R2).
-fn row_event(row: Row, col: Col) -> Event {
+pub(super) fn row_event(row: Row, col: Col) -> Event {
     let (t, _) = tickets();
     let play_of = if col == Col::Rnd { PlayOf::Render } else { PlayOf::Group { current: true } };
     match row {
@@ -109,7 +109,7 @@ fn row_event(row: Row, col: Col) -> Event {
         Row::O1 => Event::StageCountingIn(t),
         Row::O2 => Event::StageWaiting(t),
         Row::O3 => Event::StageStarted { ticket: t, latch: point() },
-        Row::O4 => Event::StageFailed(t),
+        Row::O4 => Event::StageFailed { ticket: t, failure: StartFailure::Clock },
         Row::O5 => Event::StageCancelled(t),
         Row::O6 => Event::StoppedByItself,
         Row::O7 => Event::PlaybackObserved,
@@ -133,7 +133,7 @@ fn row_event(row: Row, col: Col) -> Event {
 }
 
 /// The facts each row is pinned with: nothing tracked, normal speed; an owed Stop for W1.
-fn row_facts(row: Row) -> Facts {
+pub(super) fn row_facts(row: Row) -> Facts {
     let owed_stop_since = (row == Row::W1).then_some(Duration::ZERO);
     Facts { owed_stop_since, position: 70, cursor: 40, ..Facts::default() }
 }
@@ -209,7 +209,7 @@ fn token(effect: &Effect) -> String {
         Effect::SetRecovering => "recovering".into(),
         Effect::LogAdopted => "logged".into(),
         Effect::Message(Message::PlayerRefusal) => "Tp".into(),
-        Effect::Message(Message::StageFailure) => "Tf".into(),
+        Effect::Message(Message::StageFailure(_)) => "Tf".into(),
         Effect::Message(Message::LapLimit) => "note".into(),
         Effect::Message(_) => "msg".into(),
         Effect::Outcome(Outcome::Playing) => "\"Playing\"".into(),

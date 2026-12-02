@@ -52,14 +52,29 @@ pub fn cell(row: Row, col: Col) -> &'static [Op] {
 /// phase and event has a cell, and a refusal keeps the phase.
 pub fn next(phase: &TransportPhase, event: &Event, facts: &Facts) -> Step {
     let mut run = Run { col: Col::of(phase), phase: *phase, effects: Vec::new(), event, facts };
-    let result = if run.holds() { run.row_ops(event.row()) } else { Ok(false) };
+    let result = if !run.holds() {
+        Ok(false)
+    } else if let Some(compat) = run.compat() {
+        compat
+    } else {
+        run.row_ops(event.row())
+    };
     match result {
         Err(refusal) => Step { phase: *phase, effects: Vec::new(), result: Err(refusal) },
         Ok(_) => {
-            let left_start_or_play = matches!(phase, TransportPhase::StartPending | TransportPhase::Playing)
-                && !matches!(run.phase, TransportPhase::StartPending | TransportPhase::Playing);
-            if left_start_or_play && !run.effects.contains(&Effect::SetSpeed(Speed::Normal)) {
-                run.effects.insert(0, Effect::SetSpeed(Speed::Normal));
+            let normal = Effect::SetSpeed(Speed::Normal);
+            if facts.selectors.speed_invariant {
+                let left_start_or_play = matches!(phase, TransportPhase::StartPending | TransportPhase::Playing)
+                    && !matches!(run.phase, TransportPhase::StartPending | TransportPhase::Playing);
+                if left_start_or_play && !run.effects.contains(&normal) {
+                    run.effects.insert(0, normal);
+                }
+            } else if let Some(stop) = run.effects.iter().position(|e| *e == Effect::SubmitStop)
+                && !run.effects.contains(&normal)
+            {
+                // `speed_invariant=false`: today's speed changes, among them normal speed stored
+                // before every Stop is sent (`stop_play`, the reset's Stop).
+                run.effects.insert(stop, normal);
             }
             let has = |f: fn(&Effect) -> bool| run.effects.iter().any(f);
             let disposition = if has(|e| matches!(e, Effect::Hold(_))) {
@@ -164,6 +179,53 @@ impl Run<'_> {
             if !self.op(op)? {
                 return Ok(false);
             }
+        }
+        Ok(true)
+    }
+
+    /// The compatibility cells of the selectors that are false (the record's Slices, S2d's
+    /// activation, and the legend of tables.md section A); `None` where the final cell applies.
+    fn compat(&mut self) -> Option<Result<bool, Refusal>> {
+        let f = self.facts;
+        let s = f.selectors;
+        if !s.render_as_phase && matches!(self.event.row(), Row::E1 | Row::E2 | Row::E3a | Row::E3 | Row::E5) {
+            // The render-running interlock stays outside the phase until S2e.
+            return Some(Ok(true));
+        }
+        if !s.pause_noop && self.col == Col::S && *self.event == Event::Pause {
+            // "stopped Pause enters StopPending Park with end=AtCursor, submits Stop or owes it
+            // under W1, and completes under R6".
+            self.stop_into(AfterStop::Park { end: ParkEnd::AtCursor });
+            return Some(Ok(true));
+        }
+        if s.pass_guards {
+            return None;
+        }
+        // Today's observed-playing and pending-start conditions (a tracked member of the current
+        // group is a pending start).
+        let running = f.playing || f.group.members > 0;
+        match (*self.event, self.col) {
+            (Event::Play, Col::W) => Some(if running { Ok(true) } else { self.compat_play() }),
+            (Event::TogglePlay, Col::W) if !running => Some(self.compat_play()),
+            (Event::PlayExact(at), Col::Rp | Col::Ci | Col::W | Col::R) => Some(self.compat_play().inspect(|_| self.push(Effect::SetRetained(at)))),
+            (Event::PlaySelection, Col::Rp | Col::W | Col::R) => Some(self.compat_play()),
+            _ => None,
+        }
+    }
+
+    /// `pass_guards=false`: the start is submitted as a tracked Play in a new group while the pass
+    /// phase and its resources stay owned; the cancellation stage it causes finalizes the pass.
+    fn compat_play(&mut self) -> Result<bool, Refusal> {
+        self.start_allowed()?;
+        if self.facts.reopen_pending {
+            return Err(Refusal::Tr);
+        }
+        if let Some(start) = self.event.start() {
+            if self.facts.group.members > 0 {
+                self.push(Effect::CloseGroup);
+            }
+            self.push(Effect::NewGroup);
+            self.push(Effect::SubmitStart(start));
         }
         Ok(true)
     }
@@ -346,7 +408,10 @@ impl Run<'_> {
                         self.phase = TransportPhase::Playing;
                     } else {
                         self.phase = TransportPhase::Stopped;
-                        self.push(Effect::SetSpeed(Speed::Normal));
+                        // B7: today a refused Play leaves the speed as it is.
+                        if f.selectors.speed_invariant {
+                            self.push(Effect::SetSpeed(Speed::Normal));
+                        }
                     }
                 }
             }
@@ -359,7 +424,11 @@ impl Run<'_> {
                 }
             }
             Op::Tp => self.push(Effect::Message(Message::PlayerRefusal)),
-            Op::Tf => self.push(Effect::Message(Message::StageFailure)),
+            Op::Tf => {
+                if let Event::StageFailed { failure, .. } = *self.event {
+                    self.push(Effect::Message(Message::StageFailure(failure)));
+                }
+            }
             Op::Admitted => match self.phase {
                 TransportPhase::RecordPending { ticket, from: Some(from), count_in: Some(plan) } => {
                     self.phase = TransportPhase::CountIn { ticket, from, plan };

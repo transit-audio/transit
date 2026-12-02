@@ -9,7 +9,7 @@ use super::*;
 use std::collections::HashSet;
 use std::time::Duration;
 use transit_playback::CountIn;
-use transit_playback::record::start::{Point, Ticket};
+use transit_playback::record::start::{Point, StartFailure, Ticket};
 use transit_playback::timeline_map::Position;
 
 const PLAN: CountIn = CountIn { frames: 96_000, beat: 24_000, per_bar: 4 };
@@ -319,8 +319,8 @@ fn events(t: Ticket, older: Ticket) -> Vec<Event> {
         Event::StageCountingIn(older),
         Event::StageWaiting(t),
         Event::StageStarted { ticket: t, latch: point() },
-        Event::StageFailed(t),
-        Event::StageFailed(older),
+        Event::StageFailed { ticket: t, failure: StartFailure::Clock },
+        Event::StageFailed { ticket: older, failure: StartFailure::Clock },
         Event::StageCancelled(t),
         Event::StoppedByItself,
         Event::PlaybackObserved,
@@ -402,6 +402,7 @@ fn worlds(phase: &TransportPhase) -> Vec<Facts> {
                                                         faulted,
                                                         finalizing: false,
                                                         reopen_pending: false,
+                                                        selectors: Selectors::FINAL,
                                                     };
                                                     out.push(facts);
                                                 }
@@ -562,7 +563,11 @@ fn a_failed_record_with_an_outstanding_start_waits_for_the_group() {
     let rp = TransportPhase::RecordPending { ticket: t, from: Some(0), count_in: None };
     let outstanding =
         Facts { tracked: Tracked { starts: 1, ..Tracked::default() }, group: StartGroup { members: 1, applied: true }, ..Facts::default() };
-    for failure in [Event::StageCancelled(t), Event::StageFailed(t), Event::RecordRefused { ticket: t, retired_by_stage: false }] {
+    for failure in [
+        Event::StageCancelled(t),
+        Event::StageFailed { ticket: t, failure: StartFailure::Clock },
+        Event::RecordRefused { ticket: t, retired_by_stage: false },
+    ] {
         let failed = run(rp, failure, outstanding);
         assert_eq!(failed.phase, TransportPhase::StartPending, "{failure:?}: the outstanding start decides");
         assert!(failed.effects.contains(&Effect::FinishPass), "{failure:?}");
