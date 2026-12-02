@@ -87,5 +87,34 @@ fn a_resume_step_with_the_stop_retired_and_the_record_off_held_reads_as_stopping
     }
     app.player.as_ref().unwrap().hold_notices(false);
     until(&mut app, 40, |a| a.midi_transport.take_locate.is_none());
-    assert!(app.take_plan.is_some(), "the pass resumed at the target");
+    assert_eq!(app.take_plan.as_ref().map(|plan| plan.start), Some(96_000), "the pass resumed at the target");
+    assert_eq!(app.record_start, 96_000);
+}
+
+/// Several distinguishable receipts held back reach the host in the order the Player produced
+/// them once released, read straight from the device-free Player's drain.
+#[test]
+fn several_held_receipts_are_released_in_their_order() {
+    use transit_playback::PlayerNotice;
+    let engine = Engine::default();
+    let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
+    player.step_device_free();
+    player.hold_notices(true);
+    let submitted = [player.play(0, None, None).unwrap(), player.locate(48_000).unwrap(), player.locate(96_000).unwrap()];
+    let mut buffer = [None; 64];
+    for _ in 0..10 {
+        player.step_device_free();
+        assert_eq!(player.poll_notices(&mut buffer).unwrap(), 0, "held");
+    }
+    player.hold_notices(false);
+    let count = player.poll_notices(&mut buffer).unwrap();
+    let delivered: Vec<_> = buffer
+        .iter()
+        .take(count)
+        .filter_map(|n| match n {
+            Some(PlayerNotice::Action(r)) => Some(r.sequence),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(delivered, submitted, "in the order the Player produced them");
 }

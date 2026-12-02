@@ -1,8 +1,10 @@
 //! The Player's receipts and acknowledgment frontiers as the host drains them (moved from
-//! `device.rs` unchanged), and, with the `test-hooks` feature only, a delivery seam that holds
-//! either back and releases it, so a host test can deliver a Stop's frontier before a record-off's
-//! receipt (or the reverse) deterministically (ADR 0062 S2d). The seam runs on the main thread
-//! only: the audio path is untouched.
+//! `device.rs`; with `test-hooks` off they behave exactly as before, though the text gained the
+//! hook branches), and, with the `test-hooks` feature only, a delivery seam that holds either back
+//! and releases it, so a host test can deliver a Stop's frontier before a record-off's receipt (or
+//! the reverse) deterministically (ADR 0062 S2d). The seam runs on the main thread only: the audio
+//! path is untouched. Enabling `test-hooks` explicitly compiles the seam into a non-test library
+//! build too (it is off by default; only test builds of dependent crates turn it on).
 
 use super::{Player, PlayerError, PlayerNotice};
 use crate::action_lane;
