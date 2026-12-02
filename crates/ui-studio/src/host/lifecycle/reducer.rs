@@ -20,8 +20,11 @@
 //!   whole precondition.
 //! - Render result feedback: the host feeds a writer result a cancel returned through E3 before
 //!   it allows E5 or another admission (record section 11).
-//! - A transition out of StartPending or Playing into any other phase sets speed Normal (record
-//!   section 3, the matrix legend): [`next`] adds `SetSpeed(Normal)` first when the cell did not.
+//! - With `speed_invariant=true` (the final cells), a transition out of StartPending or Playing
+//!   into any other phase sets speed Normal (record section 3, the matrix legend): [`next`] adds
+//!   `SetSpeed(Normal)` first when the cell did not. With `speed_invariant=false` (until S2g)
+//!   today's speed changes are kept instead: normal speed before every submitted Stop and at a
+//!   natural end (O6), half speed by HalfSpeed; a refused Play and a fault leave the speed alone.
 //!
 //! The effect interface the host applies (slices S2c and S2d):
 //! - Each effect appears at most once in a step: a second occurrence of an equal effect is
@@ -213,18 +216,16 @@ impl Run<'_> {
         }
     }
 
-    /// `pass_guards=false`: the start is submitted as a tracked Play in a new group while the pass
-    /// phase and its resources stay owned; the cancellation stage it causes finalizes the pass.
+    /// `pass_guards=false`: the start is submitted as a tracked Play that joins the current start
+    /// group (record section 4: Play-family requests join it, only a Stop closes it; its members
+    /// and `applied` bit are kept) while the pass phase and its resources stay owned; the
+    /// cancellation stage it causes finalizes the pass.
     fn compat_play(&mut self) -> Result<bool, Refusal> {
         self.start_allowed()?;
         if self.facts.reopen_pending {
             return Err(Refusal::Tr);
         }
         if let Some(start) = self.event.start() {
-            if self.facts.group.members > 0 {
-                self.push(Effect::CloseGroup);
-            }
-            self.push(Effect::NewGroup);
             self.push(Effect::SubmitStart(start));
         }
         Ok(true)

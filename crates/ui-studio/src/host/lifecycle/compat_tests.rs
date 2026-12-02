@@ -47,12 +47,12 @@ fn pass_guards_off_keeps_todays_play_and_toggle_in_a_clock_wait() {
     let w = pass(Col::W, t);
     let off = facts(Selectors::S2D);
     // Stopped clock wait, nothing pending: today's Play and Toggle start playback (D1 until S2e);
-    // the Play is tracked in a new group and the pass phase is kept.
+    // the Play joins the current group and the pass phase is kept.
     for event in [Event::Play, Event::TogglePlay] {
         let s = step(w, event, off);
         let start = if event == Event::Play { StartCommand::Play } else { StartCommand::TogglePlay };
         assert_eq!(s.phase, w, "{event:?}");
-        assert_eq!(s.effects, vec![Effect::NewGroup, Effect::SubmitStart(start)], "{event:?}");
+        assert_eq!(s.effects, vec![Effect::SubmitStart(start)], "{event:?}");
         assert_eq!(s.result, Ok(Disposition::Submitted));
     }
     // A pending start or observed playback: Play has no effect, Toggle stops the pass as the
@@ -80,7 +80,7 @@ fn pass_guards_off_play_exact_and_play_selection_keep_the_pass() {
         let phase = pass(col, t);
         let s = step(phase, Event::PlayExact(500), off);
         assert_eq!(s.phase, phase, "{col:?}");
-        assert_eq!(s.effects, vec![Effect::NewGroup, Effect::SubmitStart(StartCommand::PlayExact(500)), Effect::SetRetained(500)], "{col:?}");
+        assert_eq!(s.effects, vec![Effect::SubmitStart(StartCommand::PlayExact(500)), Effect::SetRetained(500)], "{col:?}");
         let s = step(phase, Event::PlaySelection, off);
         if col == Col::Ci {
             // PlaySelection still cancels a count-in.
@@ -88,15 +88,19 @@ fn pass_guards_off_play_exact_and_play_selection_keep_the_pass() {
             assert!(s.effects.contains(&Effect::FinishPass));
         } else {
             assert_eq!(s.phase, phase, "{col:?}");
-            assert_eq!(s.effects, vec![Effect::NewGroup, Effect::SubmitStart(StartCommand::PlaySelection)], "{col:?}");
+            assert_eq!(s.effects, vec![Effect::SubmitStart(StartCommand::PlaySelection)], "{col:?}");
         }
     }
-    // A member of the current group: the group is closed before the new one opens.
+    // A member of the current group: the start joins it; no group is closed or opened.
     let pending = Facts { group: StartGroup { members: 1, applied: true }, ..off };
     let s = step(pass(Col::R, t), Event::PlayExact(500), pending);
-    assert_eq!(s.effects[..2], [Effect::CloseGroup, Effect::NewGroup]);
-    // Every start refuses while faulted; a reopen refuses with Tr.
-    assert_eq!(step(pass(Col::W, t), Event::PlayExact(500), Facts { faulted: true, ..off }).result, Err(Refusal::Faulted));
+    assert!(!s.effects.iter().any(|e| matches!(e, Effect::CloseGroup | Effect::NewGroup)), "{:?}", s.effects);
+    // Every start refuses while faulted; a reopen refuses with Tr. A refused PlayExact writes no
+    // retained position (section 9: refused cells do not write retained).
+    let faulted = step(pass(Col::W, t), Event::PlayExact(500), Facts { faulted: true, ..off });
+    assert_eq!((faulted.result, faulted.effects), (Err(Refusal::Faulted), vec![]));
+    let reopen = step(pass(Col::R, t), Event::PlayExact(500), Facts { reopen_pending: true, ..off });
+    assert_eq!((reopen.result, reopen.effects), (Err(Refusal::Tr), vec![]));
     assert_eq!(step(pass(Col::W, t), Event::PlaySelection, Facts { reopen_pending: true, ..off }).result, Err(Refusal::Tr));
     // The final cells: ignored, except PlayExact in a count-in, which cancels (D2).
     let on = facts(Selectors::FINAL);
@@ -221,5 +225,163 @@ fn each_selector_changes_only_its_own_cells() {
     // Every selector is live somewhere in the grid.
     for (name, _) in cases {
         assert!(changed.get(name).copied().unwrap_or(0) > 0, "{name} changed nothing");
+    }
+}
+
+/// Review regression (section 4): Play A, then Record, then PlayExact B while A is still tracked.
+/// B joins A's group; A stays a current member, so its receipt is classified current and the
+/// group's `applied` bit is kept.
+#[test]
+fn a_compatibility_start_joins_the_group_a_tracked_play_is_in() {
+    let t = ticket();
+    let mut requests = Ledger::<u64>::default();
+    let mut f = facts(Selectors::S2D);
+    let apply = |requests: &mut Ledger<u64>, effects: &[Effect], next_sequence: &mut u64| {
+        for e in effects {
+            match e {
+                Effect::SubmitStart(_) => {
+                    requests.start(*next_sequence);
+                    *next_sequence += 1;
+                }
+                Effect::SubmitRecord(s) => {
+                    requests.record(*next_sequence, s.ticket);
+                    *next_sequence += 1;
+                }
+                Effect::NewGroup => requests.new_group(),
+                Effect::CloseGroup => requests.close_group(),
+                Effect::GroupApplied => requests.group_applied(),
+                _ => {}
+            }
+        }
+    };
+    let mut sequence = 1;
+    // Play A from stopped: StartPending, A (sequence 1) in a new group.
+    let a = step(TransportPhase::Stopped, Event::Play, f);
+    apply(&mut requests, &a.effects, &mut sequence);
+    assert_eq!(a.phase, TransportPhase::StartPending);
+    // Record while A is pending: RecordPending, the group stays tracked.
+    f.group = requests.group();
+    let start = RecordStart { ticket: t, from: Some(0), count_in: None };
+    let r = step(a.phase, Event::Record(RecordPrep::Ready(start)), f);
+    apply(&mut requests, &r.effects, &mut sequence);
+    assert!(matches!(r.phase, TransportPhase::RecordPending { .. }), "{:?}", r.phase);
+    assert_eq!(requests.group().members, 1);
+    // PlayExact B under pass_guards=false: submitted, the pass phase kept, B joins A's group.
+    f.group = requests.group();
+    let b = step(r.phase, Event::PlayExact(500), f);
+    apply(&mut requests, &b.effects, &mut sequence);
+    assert_eq!(b.phase, r.phase);
+    assert_eq!(b.effects, vec![Effect::SubmitStart(StartCommand::PlayExact(500)), Effect::SetRetained(500)]);
+    assert_eq!(requests.group().members, 2);
+    // A's receipt is a current-group member's, not a closed group's.
+    assert_eq!(requests.receipt(requests.runtime(), 1), Retired::Start { current: true });
+    assert_eq!(requests.receipt(requests.runtime(), 3), Retired::Start { current: true });
+}
+
+/// The selector configurations that can exist on main (record, Slices): S2d sets none; S2e sets
+/// `pass_guards` and `render_as_phase`; S2g sets `speed_invariant` and `pause_noop`; S2f sets
+/// none. S2e and S2g both follow S2d in either order, so main can hold S2D, S2D plus S2e, S2D
+/// plus S2g, and FINAL (S2f leaves whichever of these it lands on unchanged).
+const REACHABLE: [(&str, Selectors); 4] = [
+    ("S2D", Selectors::S2D),
+    ("S2e", Selectors { pass_guards: true, render_as_phase: true, ..Selectors::S2D }),
+    ("S2g", Selectors { speed_invariant: true, pause_noop: true, ..Selectors::S2D }),
+    ("FINAL", Selectors::FINAL),
+];
+
+/// Fact combinations the start cells read: observed playback, a pending start (with and without
+/// `applied`), half speed.
+fn fact_variants(base: Facts) -> Vec<Facts> {
+    let mut out = Vec::new();
+    for playing in [false, true] {
+        for (members, applied) in [(0, false), (0, true), (1, false), (1, true)] {
+            for speed in [Speed::Normal, Speed::Half] {
+                out.push(Facts { playing, group: StartGroup { members, applied }, speed, ..base });
+            }
+        }
+    }
+    out
+}
+
+/// In each reachable configuration, every cell of the grid under every fact variant is: the final
+/// cell where its selector is set; the literal compatibility rule where it is not; and, with
+/// `speed_invariant=false`, the final cell's phase and result with today's speed effects (normal
+/// speed exactly before a submitted Stop, at a natural end in Playing, half speed by HalfSpeed,
+/// and nowhere else).
+#[test]
+fn every_reachable_configuration_follows_its_selectors() {
+    let normal = Effect::SetSpeed(Speed::Normal);
+    for (name, selectors) in REACHABLE {
+        for row in Row::ALL {
+            for col in Col::ALL {
+                let phase = column_phase(col, row);
+                let event = row_event(row, col);
+                for base in fact_variants(row_facts(row)) {
+                    let final_step = next(&phase, &event, &Facts { selectors: Selectors::FINAL, ..base });
+                    let got = next(&phase, &event, &Facts { selectors, ..base });
+                    let at = format!("{name} {row:?} {col:?} {base:?}");
+                    let running = base.playing || base.group.members > 0;
+                    // The literal compatibility cells of the selectors that are off.
+                    let pass_cell = !selectors.pass_guards
+                        && match (row, col) {
+                            (Row::C1, Col::W) => true,
+                            (Row::C4, Col::W) => !running,
+                            (Row::C2, Col::Rp | Col::Ci | Col::W | Col::R) => true,
+                            (Row::C3, Col::Rp | Col::W | Col::R) => true,
+                            _ => false,
+                        };
+                    if pass_cell {
+                        assert_eq!(got.phase, phase, "{at}: the pass phase is kept");
+                        let want = match event {
+                            Event::Play if running => vec![],
+                            Event::PlayExact(at) => vec![Effect::SubmitStart(StartCommand::PlayExact(at)), Effect::SetRetained(at)],
+                            Event::Play => vec![Effect::SubmitStart(StartCommand::Play)],
+                            Event::TogglePlay => vec![Effect::SubmitStart(StartCommand::TogglePlay)],
+                            Event::PlaySelection => vec![Effect::SubmitStart(StartCommand::PlaySelection)],
+                            _ => panic!("{at}"),
+                        };
+                        let disposition = if want.is_empty() { Disposition::NoEffect } else { Disposition::Submitted };
+                        assert_eq!((got.effects, got.result), (want, Ok(disposition)), "{at}");
+                        continue;
+                    }
+                    if !selectors.render_as_phase && matches!(row, Row::E1 | Row::E2 | Row::E3a | Row::E3 | Row::E5) {
+                        assert_eq!((got.phase, got.effects, got.result), (phase, vec![], Ok(Disposition::NoEffect)), "{at}");
+                        continue;
+                    }
+                    // Pause in Stopped under pause_noop=false enters Park and submits its Stop; the
+                    // final cell is no effect. Otherwise the final cell's phase and result.
+                    if !selectors.pause_noop && (row, col) == (Row::C6, Col::S) {
+                        assert_eq!(got.phase, TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } }, "{at}");
+                        assert_eq!(got.result, Ok(Disposition::Submitted), "{at}");
+                        assert!(got.effects.contains(&Effect::SubmitStop), "{at}");
+                    } else {
+                        assert_eq!((got.phase, got.result), (final_step.phase, final_step.result), "{at}");
+                    }
+                    if selectors.speed_invariant {
+                        // Only S2g and FINAL set it, and both set pause_noop with it.
+                        assert!(selectors.pause_noop, "{at}");
+                        assert_eq!(got.effects, final_step.effects, "{at}");
+                        continue;
+                    }
+                    // speed_invariant=false: the effects are the final cell's (or the stopped
+                    // Pause's) apart from today's speed effects.
+                    let others = |e: &[Effect]| e.iter().copied().filter(|e| *e != normal).collect::<Vec<_>>();
+                    if selectors.pause_noop || (row, col) != (Row::C6, Col::S) {
+                        assert_eq!(others(&got.effects), others(&final_step.effects), "{at}");
+                    }
+                    let normals = got.effects.iter().filter(|e| **e == normal).count();
+                    match got.effects.iter().position(|e| *e == Effect::SubmitStop) {
+                        Some(stop) => {
+                            assert_eq!(normals, 1, "{at}");
+                            assert_eq!(got.effects.get(stop.wrapping_sub(1)), Some(&normal), "{at}: normal speed right before the Stop");
+                        }
+                        None => {
+                            let natural_end = row == Row::O6 && col == Col::P && got.phase == TransportPhase::Stopped;
+                            assert_eq!(normals, usize::from(natural_end), "{at}: {:?}", got.effects);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
