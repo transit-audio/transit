@@ -336,6 +336,8 @@ fn play(session: u32, device: u32, speed: u32, callbacks: &[usize], frames: usiz
         monitor_armed: AtomicBool::new(true),
         metro: crate::Metro::default(),
         monitor: Default::default(),
+        #[cfg(feature = "test-hooks")]
+        skip_actions: AtomicBool::new(false),
     });
     let target = RenderTarget { device: DeviceGeneration(1), sample_rate: session, max_block: 512, out_channels: 0, in_channels: 0 };
     let key = ClockKey { generation: 1, domain: 1, direction: Direction::Output };

@@ -918,6 +918,23 @@ impl Audio {
     }
 
     fn service_actions(&mut self, budget: &mut action_lane::Budget) {
+        // Tests only: this actions service applies nothing, as if every command submitted so far
+        // reached the lane just after it; the MIDI service below still runs (one atomic swap per
+        // call; this service runs several times per callback).
+        #[cfg(feature = "test-hooks")]
+        let skip = self.shared.skip_actions.swap(false, Ordering::AcqRel);
+        #[cfg(not(feature = "test-hooks"))]
+        let skip = false;
+        if !skip {
+            self.service_lanes(budget);
+        }
+        self.service_midi(budget);
+        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Relaxed);
+        self.publish_count_in();
+    }
+
+    /// The source and action lanes: revocations, then transport and note commands.
+    fn service_lanes(&mut self, budget: &mut action_lane::Budget) {
         let source_report = self.sources.service(budget, &mut self.plans, &mut |port, generation, live| {
             live.revoke_source(port, generation);
             Ok(())
@@ -951,9 +968,6 @@ impl Audio {
         });
         self.faulted |= report.faulted || self.transport.timeline_fault.is_some();
         self.converter_follows_starts();
-        self.service_midi(budget);
-        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Relaxed);
-        self.publish_count_in();
     }
 
     /// What the UI reads of the count-in: samples left, and the whole length.

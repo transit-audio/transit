@@ -2,10 +2,12 @@
 //! `device.rs`; with `test-hooks` off they behave exactly as before, though the text gained the
 //! hook branches), and, with the `test-hooks` feature only, a delivery seam that holds either back
 //! and releases it, so a host test can deliver a Stop's frontier before a record-off's receipt (or
-//! the reverse) deterministically (ADR 0062 S2d), and a seam that refuses `stop` with `Busy`, so
-//! a host test can owe a Stop. The seam runs on the main thread only: the audio
-//! path is untouched. Enabling `test-hooks` explicitly compiles the seam into a non-test library
-//! build too (it is off by default; only test builds of dependent crates turn it on).
+//! the reverse) deterministically (ADR 0062 S2d), seams that refuse calls with `Busy` (so a host
+//! test can owe a Stop), and one that skips an actions service of the audio thread. These seams
+//! run on the main thread only; the one exception, the skip, is a single atomic flag the audio
+//! thread swaps once per `service_actions` call (that service runs several times per callback).
+//! Enabling `test-hooks` explicitly compiles the seams into a non-test library build too (it is
+//! off by default; only test builds of dependent crates turn it on).
 
 use super::{Player, PlayerError, PlayerNotice};
 use crate::action_lane;
@@ -113,6 +115,15 @@ impl Player {
     /// order (one start's receipt before another's).
     pub fn release_notices_for_test(&self, n: usize) {
         self.delivery.borrow_mut().release += n;
+    }
+
+    /// Test seam: the audio thread's next actions service (the first of the next callback) applies
+    /// nothing, while that service's MIDI dispatch still runs; the one after it applies everything
+    /// waiting. A host test reproduces with it a command submitted after a callback's actions
+    /// service and before its MIDI service, as a real device's concurrent callback can see it. The
+    /// audio thread only swaps one atomic flag; a normal build has neither the flag nor the swap.
+    pub fn skip_actions_once_for_test(&self) {
+        self.shared.skip_actions.store(true, std::sync::atomic::Ordering::Release);
     }
 
     fn poll_held(&self, out: &mut [Option<PlayerNotice>]) -> Result<usize, PlayerError> {

@@ -101,6 +101,11 @@ struct Shared {
     metro: Metro,
     /// Mono, Dim, Ref, the monitor levels and the published loudness (#366).
     monitor: monitor_path::MonitorControls,
+    /// Tests only: the audio thread's next actions service applies nothing (one atomic swap at the
+    /// top of every `service_actions` call), as if every command submitted so far reached the lane
+    /// just after it.
+    #[cfg(feature = "test-hooks")]
+    skip_actions: AtomicBool,
 }
 
 /// The click's level and the record count-in, shared between Main and the audio thread. Plain

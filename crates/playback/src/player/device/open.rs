@@ -81,6 +81,8 @@ impl Player {
             monitor_armed: AtomicBool::new(true),
             metro: crate::Metro::default(),
             monitor: Default::default(),
+            #[cfg(feature = "test-hooks")]
+            skip_actions: AtomicBool::new(false),
         })
     }
 
