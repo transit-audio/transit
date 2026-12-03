@@ -74,6 +74,8 @@ pub mod sources;
 mod audio;
 pub use audio::{ActionResult, Command as PlayerCommand, CountIn, StartFailure};
 mod device;
+#[cfg(feature = "test-hooks")]
+pub use device::TestRefusal;
 pub use device::{MidiInputs, MidiTake, Player, PlayerNotice};
 
 pub const SESSION_REQUESTS: usize = 64;

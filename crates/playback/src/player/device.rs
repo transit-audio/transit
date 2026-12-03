@@ -356,6 +356,8 @@ impl Player {
     /// this was sent is routinely superseded by the edit's own, which must not cancel it. It still
     /// lands after any Play or Locate sent before it.
     pub fn set_loop(&self, looped: Option<Range>) -> Result<action_lane::Sequence, PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::SetLoop)?;
         self.owner()?.send_action(Command::SetLoop(looped), false)
     }
     pub fn locate(&self, at: Samples) -> Result<action_lane::Sequence, PlayerError> {
@@ -531,11 +533,15 @@ impl Player {
     pub fn set_recording(&self, on: bool) -> Result<action_lane::Sequence, PlayerError> {
         if !on {
             self.cancel_record_start()?;
+            #[cfg(feature = "test-hooks")]
+            self.test_refusal(drain::TestRefusal::RecordOff)?;
         }
         self.owner()?.send_action(Command::Recording(on), false)
     }
     pub fn stop(&self) -> Result<action_lane::Sequence, PlayerError> {
         self.cancel_record_start()?;
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::Stop)?;
         let mut owner = self.owner()?;
         if let Some(midi) = &*self.midi.try_borrow().map_err(|_| PlayerError::Busy)? {
             midi.cutoff(&mut owner)?;
@@ -544,6 +550,8 @@ impl Player {
         owner.stop()
     }
     pub fn all_notes_off(&self) -> Result<action_lane::Sequence, PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::Release)?;
         let mut owner = self.owner()?;
         if let Some(midi) = &*self.midi.try_borrow().map_err(|_| PlayerError::Busy)? {
             midi.cutoff(&mut owner)?;
@@ -862,6 +870,8 @@ impl Player {
         Ok(())
     }
     pub fn close_editors(&self) -> Result<(), PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::CloseEditors)?;
         self.owner()?.close_editors();
         self.shared.editors_open.store(false, Ordering::Relaxed);
         Ok(())
@@ -1406,6 +1416,8 @@ mod rate_tests {
 }
 mod calibrate;
 mod drain;
+#[cfg(feature = "test-hooks")]
+pub use drain::TestRefusal;
 mod external_measure;
 mod fault_api;
 mod links_api;

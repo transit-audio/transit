@@ -6,6 +6,8 @@ impl Player {
     }
     /// Set the preference for the next ordinary session publication, without touching capture.
     pub fn set_low_latency(&self, limit_ms: Option<f64>) -> Result<(), PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(super::drain::TestRefusal::LowLatency)?;
         self.owner()?.set_low_latency(limit_ms);
         Ok(())
     }
@@ -15,6 +17,8 @@ impl Player {
     /// session again after a change).
     pub fn set_monitor_armed(&self, on: bool) -> Result<(), PlayerError> {
         self.shared.monitor_armed.store(on, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(super::drain::TestRefusal::MonitorArmed)?;
         self.owner()?.set_monitor_armed(on);
         Ok(())
     }

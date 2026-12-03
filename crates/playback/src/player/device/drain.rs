@@ -2,7 +2,8 @@
 //! `device.rs`; with `test-hooks` off they behave exactly as before, though the text gained the
 //! hook branches), and, with the `test-hooks` feature only, a delivery seam that holds either back
 //! and releases it, so a host test can deliver a Stop's frontier before a record-off's receipt (or
-//! the reverse) deterministically (ADR 0062 S2d). The seam runs on the main thread only: the audio
+//! the reverse) deterministically (ADR 0062 S2d), and a seam that refuses `stop` with `Busy`, so
+//! a host test can owe a Stop. The seam runs on the main thread only: the audio
 //! path is untouched. Enabling `test-hooks` explicitly compiles the seam into a non-test library
 //! build too (it is off by default; only test builds of dependent crates turn it on).
 
@@ -38,6 +39,45 @@ pub(super) struct DeliveryHold {
     queue: std::collections::VecDeque<PlayerNotice>,
     /// The frontiers reported while they are held.
     frontiers: Option<(action_lane::Sequence, action_lane::Sequence)>,
+    /// The calls that refuse with `Busy`, as a borrowed owner refuses them (each after what the
+    /// real call does before it borrows the owner), so a host test can construct the refusal.
+    refused: [bool; TestRefusal::COUNT],
+    /// While receipts are held, how many of the held ones the next polls may still deliver.
+    release: usize,
+}
+
+/// A Player call a host test can make refuse with `Busy` (test-hooks only).
+#[cfg(feature = "test-hooks")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestRefusal {
+    Stop,
+    RecordOff,
+    Release,
+    SetLoop,
+    LowLatency,
+    MonitorArmed,
+    /// `close_editors`, the first close of a Player replacement (before the old Player is dropped).
+    CloseEditors,
+}
+
+#[cfg(feature = "test-hooks")]
+impl TestRefusal {
+    const COUNT: usize = 7;
+}
+
+#[cfg(feature = "test-hooks")]
+impl DeliveryHold {
+    pub(super) fn refuses(&self, call: TestRefusal) -> bool {
+        self.refused[call as usize]
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl Player {
+    /// `Err(Busy)` when a host test made `call` refuse.
+    pub(super) fn test_refusal(&self, call: TestRefusal) -> Result<(), PlayerError> {
+        if self.delivery.borrow().refuses(call) { Err(PlayerError::Busy) } else { Ok(()) }
+    }
 }
 
 #[cfg(feature = "test-hooks")]
@@ -58,6 +98,23 @@ impl Player {
         Ok(())
     }
 
+    /// Test seam: `stop` refuses with `Busy` (`true`), the non-faulting refusal a borrowed owner
+    /// gives, or submits again (`false`). Main thread only; the audio path is untouched.
+    pub fn refuse_stops_for_test(&self, refuse: bool) {
+        self.refuse_for_test(TestRefusal::Stop, refuse);
+    }
+
+    /// Test seam: `call` refuses with `Busy` (`true`) or works again (`false`). Main thread only.
+    pub fn refuse_for_test(&self, call: TestRefusal, refuse: bool) {
+        self.delivery.borrow_mut().refused[call as usize] = refuse;
+    }
+
+    /// Test seam: while receipts are held, let the next polls deliver `n` more of the held ones, in
+    /// order (one start's receipt before another's).
+    pub fn release_notices_for_test(&self, n: usize) {
+        self.delivery.borrow_mut().release += n;
+    }
+
     fn poll_held(&self, out: &mut [Option<PlayerNotice>]) -> Result<usize, PlayerError> {
         let mut owner = self.owner()?;
         let mut d = self.delivery.borrow_mut();
@@ -71,7 +128,17 @@ impl Player {
                     break;
                 }
             }
-            return Ok(0);
+            let mut count = 0;
+            for slot in out.iter_mut() {
+                if d.release == 0 {
+                    break;
+                }
+                let Some(notice) = d.queue.pop_front() else { break };
+                *slot = Some(notice);
+                d.release -= 1;
+                count += 1;
+            }
+            return Ok(count);
         }
         let mut count = 0;
         for slot in out.iter_mut() {
