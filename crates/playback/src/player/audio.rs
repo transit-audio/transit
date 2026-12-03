@@ -295,11 +295,14 @@ impl Transport {
             // never changes the requested speed. It is retried at each block boundary, as a start
             // waiting for the clock is, and fails when its second is up.
             if patience != Some(0) {
+                // The stage reports the wait (ADR 0062 section 6). A ticket Main already cancelled
+                // does not arm it (E-2): the start is refused here and nothing waits.
+                if !self.record_start.waiting(ticket) {
+                    return ActionResult::RecordingCancelled;
+                }
                 let now = self.timeline.next_output();
                 let deadline = patience.unwrap_or_else(|| now.saturating_add(self.wait_frames));
                 self.waiting = Some(Waiting { ticket, from, end, looped, deadline });
-                // The stage reports the wait (ADR 0062 section 6); the wait itself is as before.
-                self.record_start.waiting(ticket);
                 return ActionResult::Applied;
             }
             self.record_start.fail(ticket, StartFailure::of(ActionResult::RecordingSpeed));
@@ -337,11 +340,14 @@ impl Transport {
                     && patience != Some(0)
                 {
                     // The clock is warming up and this pass cannot be placed without it: keep the
-                    // start pending (the ticket stays armed) for up to a second, then fail.
+                    // start pending (the ticket stays armed) for up to a second, then fail. A
+                    // ticket Main already cancelled does not arm the wait (E-2).
+                    if !self.record_start.waiting(ticket) {
+                        return ActionResult::RecordingCancelled;
+                    }
                     let now = self.timeline.next_output();
                     let deadline = patience.unwrap_or_else(|| now.saturating_add(self.wait_frames));
                     self.waiting = Some(Waiting { ticket, from, end, looped, deadline });
-                    self.record_start.waiting(ticket);
                     return ActionResult::Applied;
                 }
                 // Failure at its source: Failed with the reason, Cancelled when there is none.
@@ -403,6 +409,12 @@ impl Transport {
             self.record_start.fail(ticket, StartFailure::of(ActionResult::RecordingClock(reason)));
             return ActionResult::RecordingClock(reason);
         }
+        // The stage reports the count-in (ADR 0062 section 6), published before anything moves: a
+        // ticket Main already cancelled (a Stop or Locate right after Record) is refused here, so
+        // it neither parks the transport nor sounds its count-in (E-2).
+        if !self.record_start.counting_in(ticket) {
+            return ActionResult::RecordingCancelled;
+        }
         self.end_count_in();
         let was_playing = self.playing;
         if let Err(error) = self.change(Some(from), false, None) {
@@ -417,9 +429,6 @@ impl Transport {
         self.loop_engaged = false;
         self.discard_pending = true;
         self.count_in = Some(Counting { ticket, from, end, looped, plan, left: plan.frames });
-        // The stage reports the count-in (ADR 0062 section 6). A ticket Main already cancelled
-        // keeps Cancelled and the count-in runs as before, its start then refused at the end.
-        self.record_start.counting_in(ticket);
         live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
         if was_playing {
             // Entered while playing it ends playback: Stop's mix reset, before the parked blocks

@@ -516,3 +516,72 @@ fn the_record_stage_follows_count_in_wait_start_fail_and_cancel() {
     assert!(audio.transport.count_in.is_none() && !audio.transport.recording);
     control.retire(audio.plans, audio.actions);
 }
+
+/// E-2 (ADR 0062, the S2b amendment, decided for S2d): a Record whose ticket Main cancelled before
+/// the audio thread applied it (a Stop or Locate right after Record) is refused when it is applied:
+/// the transport is not parked at the count-in's start and no count-in sounds. The same Record not
+/// cancelled parks there and clicks, as before.
+#[test]
+fn a_record_cancelled_before_it_is_applied_neither_parks_nor_clicks() {
+    // The normal start first: unaffected before and after.
+    for cancel in [false, true] {
+        let (mut control, mut audio, shared, start, reader) = counting(96_000, 1);
+        if cancel {
+            start.cancel();
+        }
+        let mut out = vec![0.0f32; 480 * 2];
+        let mut clicked = 0;
+        for _ in 0..20 {
+            fill(&mut audio, &mut out);
+            control.service(&mut make);
+            clicked += loud(&out);
+        }
+        if cancel {
+            assert_eq!(reader.status(), start::Status::Cancelled);
+            assert!(audio.transport.count_in.is_none(), "no count-in");
+            assert_eq!(shared.position.load(Ordering::Relaxed), 0, "not parked at the count-in's start");
+            assert_eq!(shared.metro.count_in_left.load(Ordering::Relaxed), 0);
+            assert_eq!(clicked, 0, "no click");
+        } else {
+            assert_eq!(reader.status(), start::Status::CountingIn);
+            assert_eq!(shared.position.load(Ordering::Relaxed), 96_000, "parked at the count-in's start");
+            assert!(clicked > 0, "the count-in clicks");
+        }
+        assert!(!audio.transport.playing && !audio.transport.recording);
+        control.retire(audio.plans, audio.actions);
+    }
+}
+
+/// E-2 on the clock-wait path: an audio pass with no device clock to place it by and no duplex
+/// input position waits for the clock. Cancelled by Main before it is applied, it does not arm
+/// the wait; not cancelled, it waits, as before.
+#[test]
+fn a_record_cancelled_before_it_is_applied_does_not_arm_the_clock_wait() {
+    // The normal start first: unaffected before and after.
+    for cancel in [false, true] {
+        let (mut control, mut audio, _shared) = fixture_session(48_000, Arc::new(Session::default()));
+        fill(&mut audio, &mut [0.0; 8]);
+        control.service(&mut make);
+        let (mut start, publisher) = start::pair(transit_mix::EngineEpoch(1));
+        audio.transport.record_start = publisher;
+        let reader = start.prepare().unwrap();
+        reader.mark_audio();
+        let command = Command::Record { ticket: reader.ticket(), from: Some(0), end: None, looped: None, count_in: None };
+        control.send_action(command, true).unwrap();
+        if cancel {
+            start.cancel();
+        }
+        let mut out = vec![0.0f32; 480 * 2];
+        fill(&mut audio, &mut out);
+        control.service(&mut make);
+        if cancel {
+            assert_eq!(reader.status(), start::Status::Cancelled);
+            assert!(audio.transport.waiting.is_none(), "the wait is not armed");
+        } else {
+            assert_eq!(reader.status(), start::Status::Waiting);
+            assert!(audio.transport.waiting.is_some(), "waiting for the clock");
+        }
+        assert!(!audio.transport.playing && !audio.transport.recording);
+        control.retire(audio.plans, audio.actions);
+    }
+}
