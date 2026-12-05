@@ -157,10 +157,16 @@ fn speed_invariant_off_keeps_todays_speed_changes() {
 fn the_render_rows_act_on_the_phase() {
     let on = facts(Selectors::S2E);
     let s = step(TransportPhase::Stopped, Event::RenderStart, on);
-    assert_eq!((s.phase, s.effects, s.result), (TransportPhase::Rendering { job: RenderJob::Live }, vec![Effect::SubmitRenderPlay], Ok(Disposition::Submitted)));
+    assert_eq!(
+        (s.phase, s.effects, s.result),
+        (TransportPhase::Rendering { job: RenderJob::Live }, vec![Effect::SubmitRenderPlay], Ok(Disposition::Submitted))
+    );
     let live = TransportPhase::Rendering { job: RenderJob::Live };
     let s = step(live, Event::RenderCancel(CancelReason::Dialog), on);
-    assert_eq!(s.phase, TransportPhase::Rendering { job: RenderJob::Retired { result: None, reason: Some(CancelReason::Dialog), then_reset: false } });
+    assert_eq!(
+        s.phase,
+        TransportPhase::Rendering { job: RenderJob::Retired { result: None, reason: Some(CancelReason::Dialog), then_reset: false } }
+    );
     assert_eq!(s.effects, vec![Effect::CancelRender(CancelReason::Dialog)]);
 }
 
