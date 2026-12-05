@@ -182,8 +182,8 @@ impl StatusLine {
         self.last_shown.as_ref()
     }
 
-    /// The line `text` was presented at `epoch` (the aging clock calls this when the presented
-    /// line changes and is not empty).
+    /// Keep the non-empty line `text` presented at `epoch`. The aging clock calls this when
+    /// the presented text changes or a `say_again` refresh requires a new timestamp.
     pub fn presented(&mut self, epoch: u64, text: String) {
         self.last_shown = Some((epoch, text));
     }
