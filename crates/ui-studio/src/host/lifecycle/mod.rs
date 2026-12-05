@@ -41,7 +41,7 @@ use reducer::cell;
 use reducer::next;
 pub use status_line::{MessageKind, Shows, StatusLine, StatusMessage, StatusState};
 pub use types::{
-    DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Selectors, Speed,
+    DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Speed,
     StartCommand, StartGroup, Step, Tracked,
 };
 

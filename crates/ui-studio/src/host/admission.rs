@@ -281,9 +281,8 @@ impl StudioApp {
     fn apply_cause(&mut self, cause: Cause) {
         match cause {
             Cause::Commands => self.apply_queued_requests(),
-            // A Stop the host requires keeps today's meaning (the cursor stays, no Return to
-            // Zero): the Pause row, whose stopped cell enters Park at the cursor and submits its
-            // Stop while `pause_noop` is false.
+            // A Stop the host requires keeps the cursor (no Return to Zero): the Pause row, whose
+            // stopped cell has no effect (D6, since S2g).
             Cause::Stop if self.player.is_some() => self.transport_event(Event::Pause, None),
             Cause::Stop => self.stop_play(),
             // With a Player the Rendering phase refuses the click (C13 in Rendering: Tn); without
@@ -346,6 +345,7 @@ impl StudioApp {
                 // Dropping the Player discharges every request and owed Stop.
                 self.lifecycle.player_retired();
                 self.lifecycle.phase = TransportPhase::Stopped;
+                self.lifecycle.speed = lifecycle::Speed::Normal;
                 self.publish_transport();
             }
         }
@@ -551,7 +551,11 @@ impl StudioApp {
                     self.status.set(super::recording::HALF_SPEED_WHILE_RECORDING);
                     self.admission.note_refused(super::recording::HALF_SPEED_WHILE_RECORDING);
                 } else {
-                    self.play_from_cursor();
+                    // Tables B: playing from the cursor at half speed (B7), restarted when playing.
+                    let (from, end, looped) = self.cursor_start();
+                    if self.start_sim(from, end, looped) {
+                        self.sim_speed = lifecycle::Speed::Half;
+                    }
                 }
             }
             TransportRequest::Scrub(at) => self.engine.transport.position = at,

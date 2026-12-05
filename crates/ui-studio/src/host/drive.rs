@@ -376,32 +376,32 @@ impl StudioApp {
         self.lifecycle.stage(runtime, ticket, stage)
     }
 
-    /// Admission step 3: refresh observed playing and publish position through
-    /// `publish_position`. True when playback ended since the last publication.
+    /// Admission step 3 and the step's readback (H5): sample the Player's playing and position
+    /// once, together, and publish them as the one pair every readout reads (B9). True when
+    /// playback ended since the last publication.
     pub(crate) fn refresh_playback(&mut self) -> bool {
         let Some(p) = &self.player else { return false };
-        let playing = p.is_playing();
+        let (playing, position) = (p.is_playing(), p.position());
         let ended = self.engine.transport.playing && !playing;
         if ended {
             p.set_speed(1.0);
         }
-        self.engine.transport.playing = playing;
-        self.publish_position();
+        self.publish_pair(playing, position);
         ended
     }
 
-    /// Publish the Player's position while playing and while stopped, except after a
-    /// session reset, when the new session's start is reported until playback starts.
-    /// At a natural end this reports the resting position immediately; main briefly
-    /// reported the cursor first (the accepted S2d readout difference).
-    /// Lifecycle decisions read `observed`, not this published field.
-    pub(crate) fn publish_position(&mut self) {
-        let Some(p) = &self.player else { return };
-        if p.is_playing() {
+    /// Publish one sampled pair: playing, and the Player's position while playing and while
+    /// stopped, except after a session reset, when the new session's start is reported until
+    /// playback starts. At a natural end this reports the resting position immediately; main
+    /// briefly reported the cursor first (the accepted S2d readout difference). Lifecycle
+    /// decisions read `observed`, not this published pair.
+    fn publish_pair(&mut self, playing: bool, position: Samples) {
+        self.engine.transport.playing = playing;
+        if playing {
             self.admission.reset_position = None;
-            self.engine.transport.position = p.position();
+            self.engine.transport.position = position;
         } else {
-            self.engine.transport.position = self.admission.reset_position.unwrap_or_else(|| p.position());
+            self.engine.transport.position = self.admission.reset_position.unwrap_or(position);
         }
     }
 
@@ -451,8 +451,9 @@ impl StudioApp {
         if !starts || self.lifecycle.faulted || self.reopen_pending() {
             return (Event::Record(lc::RecordPrep::Cannot), None);
         }
-        // Punch or stopped start from fresh playback (section 7, step 4; tables C).
-        let playing = self.observed().playing;
+        // Punch or stopped start from the playing this admission refreshed and published (section
+        // 7, step 4; tables C, B9).
+        let playing = self.is_playing();
         let (prep, text) = self.prepare_record(None, playing);
         (Event::Record(prep), text)
     }

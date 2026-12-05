@@ -661,6 +661,14 @@ impl StudioApp {
         json!({"open": open})
     }
 
+    /// The transport time the monitor stamps captured events with: the published playhead in
+    /// seconds while playback is published, from the one published playing and position pair every
+    /// readout reads (ADR 0062 B9).
+    pub(crate) fn monitor_transport_seconds(&self) -> Option<f64> {
+        let published = &self.engine.transport;
+        published.playing.then(|| published.position as f64 / f64::from(self.engine.session().sample_rate.hz()))
+    }
+
     /// Once a frame: switch the taps with the window and take what they hold.
     fn midi_monitor_feed(&mut self, now: f64) {
         self.midi_monitor.set_convention(self.ui.middle_c);
@@ -671,7 +679,7 @@ impl StudioApp {
             self.midi_monitor.refresh_ports(now, &|id| format!("track {id}"));
             return;
         };
-        let transport = player.is_playing().then(|| player.position() as f64 / f64::from(self.engine.session().sample_rate.hz()));
+        let transport = self.monitor_transport_seconds();
         let s = &mut self.midi_monitor;
         s.wall_clock_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().and_then(|d| u64::try_from(d.as_millis()).ok());
         // Every frame (two relaxed stores): an audio reconnect swaps in a Player whose monitor is off.

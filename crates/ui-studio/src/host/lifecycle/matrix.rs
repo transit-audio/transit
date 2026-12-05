@@ -8,9 +8,9 @@
 //! in an event name (O6, O7, E5, H2, W1) are checked by the reducer before the cell. The reducer
 //! ([`super::next`]) interprets the ops; nothing here reads facts.
 //!
-//! The cells are the final reducer (the compatibility selectors are slice S2d's). A transition
-//! out of StartPending or Playing sets speed Normal (the legend; applied by the reducer, not
-//! written in each cell).
+//! The cells are the final reducer (the compatibility selectors slice S2d introduced were removed
+//! by S2e and S2g). A transition out of StartPending or Playing sets speed Normal (the legend;
+//! applied by the reducer, not written in each cell).
 
 use super::phase::{AfterStop, TransportPhase};
 

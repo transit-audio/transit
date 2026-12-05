@@ -20,11 +20,12 @@
 //!   whole precondition.
 //! - Render result feedback: the host feeds a writer result a cancel returned through E3 before
 //!   it allows E5 or another admission (record section 11).
-//! - With `speed_invariant=true` (the final cells), a transition out of StartPending or Playing
-//!   into any other phase sets speed Normal (record section 3, the matrix legend): [`next`] adds
-//!   `SetSpeed(Normal)` first when the cell did not. With `speed_invariant=false` (until S2g)
-//!   today's speed changes are kept instead: normal speed before every submitted Stop and at a
-//!   natural end (O6), half speed by HalfSpeed; a refused Play and a fault leave the speed alone.
+//! - The speed invariant (B7, record section 3, the matrix legend): a transition out of
+//!   StartPending or Playing into any other phase sets speed Normal: [`next`] adds
+//!   `SetSpeed(Normal)` first when the cell did not. Only C9 (HalfSpeed) sets half speed, before
+//!   the start it submits, in a transition whose phase is StartPending. The cells are the final
+//!   ones: the compatibility selectors slice S2d introduced were removed in S2e (`pass_guards`,
+//!   `render_as_phase`) and S2g (`speed_invariant`, `pause_noop`).
 //!
 //! The effect interface the host applies (slices S2c and S2d):
 //! - Each effect appears at most once in a step: a second occurrence of an equal effect is
@@ -55,13 +56,7 @@ pub fn cell(row: Row, col: Col) -> &'static [Op] {
 /// phase and event has a cell, and a refusal keeps the phase.
 pub fn next(phase: &TransportPhase, event: &Event, facts: &Facts) -> Step {
     let mut run = Run { col: Col::of(phase), phase: *phase, effects: Vec::new(), event, facts };
-    let result = if !run.holds() {
-        Ok(false)
-    } else if let Some(compat) = run.compat() {
-        compat
-    } else {
-        run.row_ops(event.row())
-    };
+    let result = if run.holds() { run.row_ops(event.row()) } else { Ok(false) };
     match result {
         // A refusal keeps the phase and has no effect (record section 9: refused cells do not
         // write retained).
@@ -77,19 +72,12 @@ pub fn next(phase: &TransportPhase, event: &Event, facts: &Facts) -> Step {
                 let effect = run.effects.remove(finish);
                 run.effects.insert(stop, effect);
             }
+            // B7: leaving StartPending or Playing sets speed Normal first.
             let normal = Effect::SetSpeed(Speed::Normal);
-            if facts.selectors.speed_invariant {
-                let left_start_or_play = matches!(phase, TransportPhase::StartPending | TransportPhase::Playing)
-                    && !matches!(run.phase, TransportPhase::StartPending | TransportPhase::Playing);
-                if left_start_or_play && !run.effects.contains(&normal) {
-                    run.effects.insert(0, normal);
-                }
-            } else if let Some(stop) = run.effects.iter().position(|e| *e == Effect::SubmitStop)
-                && !run.effects.contains(&normal)
-            {
-                // `speed_invariant=false`: today's speed changes, among them normal speed stored
-                // before every Stop is sent (`stop_play`, the reset's Stop).
-                run.effects.insert(stop, normal);
+            let left_start_or_play = matches!(phase, TransportPhase::StartPending | TransportPhase::Playing)
+                && !matches!(run.phase, TransportPhase::StartPending | TransportPhase::Playing);
+            if left_start_or_play && !run.effects.contains(&normal) {
+                run.effects.insert(0, normal);
             }
             let has = |f: fn(&Effect) -> bool| run.effects.iter().any(f);
             let disposition = if has(|e| matches!(e, Effect::Hold(_))) {
@@ -196,18 +184,6 @@ impl Run<'_> {
             }
         }
         Ok(true)
-    }
-
-    /// The compatibility cells of the selectors that are false (the record's Slices, S2d's
-    /// activation, and the legend of tables.md section A); `None` where the final cell applies.
-    fn compat(&mut self) -> Option<Result<bool, Refusal>> {
-        if !self.facts.selectors.pause_noop && self.col == Col::S && *self.event == Event::Pause {
-            // "stopped Pause enters StopPending Park with end=AtCursor, submits Stop or owes it
-            // under W1, and completes under R6".
-            self.stop_into(AfterStop::Park { end: ParkEnd::AtCursor });
-            return Some(Ok(true));
-        }
-        None
     }
 
     /// Every start refuses while `faulted` (the matrix's global rule).
@@ -388,11 +364,9 @@ impl Run<'_> {
                     if f.group.applied || f.playing {
                         self.phase = TransportPhase::Playing;
                     } else {
+                        // R2: Stopped, speed Normal (B7).
                         self.phase = TransportPhase::Stopped;
-                        // B7: today a refused Play leaves the speed as it is.
-                        if f.selectors.speed_invariant {
-                            self.push(Effect::SetSpeed(Speed::Normal));
-                        }
+                        self.push(Effect::SetSpeed(Speed::Normal));
                     }
                 }
             }

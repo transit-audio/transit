@@ -39,6 +39,11 @@
 //!   a Start (C1 to C4, C9) or a render Play keeps the phase the
 //!   transition began in; a Record from S, SP or P (C7) keeps it too and cleans up its preparation;
 //!   the Resume's restart (H2) completes the Resume: Stopped, deferred commands released.
+//! - **the speed invariant** (B7, record section 3): half speed only in StartPending or Playing.
+//!   The reducer sets speed Normal on every transition out of those two phases; a step whose
+//!   application ends outside them with half speed still set (HalfSpeed from Stopped whose start
+//!   the Player refused, or refused with `Faulted`: its half speed was set before the submission
+//!   and the phase went back to Stopped) sets speed Normal there too, on the Player as well.
 //! - **continuation across a nested runtime replacement**: a transition installs its phase before
 //!   its effects, and a submission's preconditions can replace the Player inside the submission (a
 //!   session publication that needs the device reopened: V4a, the actual retirement and V4b run
@@ -53,7 +58,7 @@
 use super::held::{Deferred, HeldStart};
 use super::ledger::{Ledger, Retired};
 use super::phase::{AfterStop, TransportPhase};
-use super::types::{Effect, Event, Facts, Held, PlayOf, RecordStart, Selectors, Speed, StartCommand, Step};
+use super::types::{Effect, Event, Facts, Held, PlayOf, RecordStart, Speed, StartCommand, Step};
 use std::time::Duration;
 use transit_playback::CountIn;
 use transit_playback::record::start::{Point, StartFailure, Ticket};
@@ -219,7 +224,6 @@ pub struct Lifecycle<S, C> {
     pub faulted: bool,
     pub speed: Speed,
     pub reset_generation: u64,
-    pub selectors: Selectors,
 }
 
 impl<S, C> Default for Lifecycle<S, C> {
@@ -232,7 +236,6 @@ impl<S, C> Default for Lifecycle<S, C> {
             faulted: false,
             speed: Speed::Normal,
             reset_generation: 0,
-            selectors: Selectors::S2E,
         }
     }
 }
@@ -298,7 +301,6 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             faulted: self.faulted,
             finalizing: o.take_resources || self.requests.tracked().record_off,
             reopen_pending: o.reopen_pending,
-            selectors: self.selectors,
         }
     }
 
@@ -454,11 +456,22 @@ pub fn deliver_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, tagged: Tagged<Eve
     Some(apply(h, step, None, now))
 }
 
-/// Apply `step` in order, each effect completing before the next. Private: a step is applied only
-/// by [`admit_on`] and [`deliver_on`], right where it is decided. The lifecycle is read through
-/// the host at every effect, so what a nested admission inside an effect changed is what the next
-/// effect sees.
+/// Apply `step` in order, each effect completing before the next, then keep the speed invariant
+/// (B7, module notes). Private: a step is applied only by [`admit_on`] and [`deliver_on`], right
+/// where it is decided. The lifecycle is read through the host at every effect, so what a nested
+/// admission inside an effect changed is what the next effect sees.
 fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration) -> Applied<C> {
+    let out = apply_effects(h, step, command, now);
+    let l = h.lifecycle();
+    if l.speed == Speed::Half && !matches!(l.phase, TransportPhase::StartPending | TransportPhase::Playing) {
+        l.speed = Speed::Normal;
+        host_effect(h, Effect::SetSpeed(Speed::Normal));
+    }
+    out
+}
+
+/// The effects of `step`, in order (see [`apply`]).
+fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration) -> Applied<C> {
     let mut out =
         Applied { released: Vec::new(), refused: Vec::new(), first_refusal: None, faulted: false, overflow: Vec::new(), step: step.clone() };
     if step.result.is_err() {

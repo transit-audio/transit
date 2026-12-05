@@ -700,17 +700,14 @@ impl StudioApp {
         Ok(json!({"retried": 1}))
     }
 
+    /// Playback observed, as published (ADR 0062 B9): every readout reads the one published
+    /// playing and position pair (`engine.transport`), never the Player directly.
     pub fn is_playing(&self) -> bool {
-        self.player.as_ref().map_or(self.engine.transport.playing, Player::is_playing)
+        self.engine.transport.playing
     }
 
-    /// Current transport position: the playhead while playing, else the cursor.
+    /// Current transport position: the published playhead while playing, else the cursor (B9).
     pub fn position(&self) -> Samples {
-        if let Some(p) = &self.player
-            && p.is_playing()
-        {
-            return p.position();
-        }
         if self.engine.transport.playing { self.engine.transport.position } else { self.cursor() }
     }
 

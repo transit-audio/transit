@@ -259,14 +259,9 @@ impl StudioApp {
     /// H5: the readback, the natural end (O6), adoption (O7), the meters; the simulated
     /// transport's timers.
     fn readback(&mut self, dt: f32) {
-        if let Some(p) = &self.player {
-            let playing = p.is_playing();
-            let ended = self.engine.transport.playing && !playing;
-            if ended {
-                p.set_speed(1.0);
-            }
-            self.engine.transport.playing = playing;
-            self.publish_position();
+        if self.player.is_some() {
+            let ended = self.refresh_playback();
+            let playing = self.engine.transport.playing;
             let Some(p) = &self.player else { return };
             crate::debug_log::track_run_counts(&mut self.run_counts, p, playing);
             crate::debug_log::track_midi_outputs(&mut self.midi_out_connected, p);

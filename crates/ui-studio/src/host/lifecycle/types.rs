@@ -335,36 +335,6 @@ pub struct Facts {
     pub finalizing: bool,
     /// A device reopen is pending (refusal Tr).
     pub reopen_pending: bool,
-    /// Which final cells are active (the record's Slices, S2d's activation).
-    pub selectors: Selectors,
-}
-
-/// The compatibility selectors still open (the record's Slices, S2d's activation): each false
-/// keeps today's behavior by its literal compatibility rule until its slice sets it. S2e set
-/// `pass_guards` and `render_as_phase`, whose final cells now always apply. [`Selectors::FINAL`]
-/// is the literal matrix (every selector set); the default, so a table test reads the final cells.
-/// [`Selectors::S2E`] is what the app runs with since slice S2e.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Selectors {
-    /// False until S2g: today's speed changes (normal speed set with every Stop, at a natural end
-    /// and half speed by HalfSpeed); the phase and speed invariant is not enforced.
-    pub speed_invariant: bool,
-    /// False until S2g: a stopped Pause enters StopPending Park with `end` AtCursor and submits
-    /// its Stop (owed by W1 if refused); it completes by R6.
-    pub pause_noop: bool,
-}
-
-impl Selectors {
-    /// The literal matrix: every final cell.
-    pub const FINAL: Selectors = Selectors { speed_invariant: true, pause_noop: true };
-    /// Since slice S2e: the selectors S2g sets are still false.
-    pub const S2E: Selectors = Selectors { speed_invariant: false, pause_noop: false };
-}
-
-impl Default for Selectors {
-    fn default() -> Self {
-        Selectors::FINAL
-    }
 }
 
 impl Facts {

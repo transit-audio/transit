@@ -331,7 +331,6 @@ fn the_deadline_calls_fault_runtime_before_cleanup() {
 #[test]
 fn a_render_cancel_runs_before_the_retirement_that_covers_its_stops() {
     let (mut l, mut port) = (L::default(), FakePort::default());
-    l.selectors = crate::host::lifecycle::Selectors::FINAL;
     l.phase = TransportPhase::Rendering { job: RenderJob::Live };
     port.render_stops = vec![Submitted::Tracked(42), Submitted::Refused("refused".into())];
     admit(&mut l, &mut port, Event::PlayerFaulted, Observed::default());
@@ -350,7 +349,6 @@ fn a_render_cancel_runs_before_the_retirement_that_covers_its_stops() {
 fn a_faulted_render_stop_from_a_cancel_or_a_poll_requests_r13() {
     for event in [Event::RenderCancel(CancelReason::Dialog), Event::RenderPoll] {
         let (mut l, mut port) = (L::default(), FakePort::default());
-        l.selectors = crate::host::lifecycle::Selectors::FINAL;
         l.phase = TransportPhase::Rendering { job: RenderJob::Live };
         port.render_stops = vec![Submitted::Tracked(7), Submitted::Faulted, Submitted::Refused("refused".into())];
         let applied = admit(&mut l, &mut port, event, Observed::default());
@@ -417,7 +415,6 @@ fn an_event_built_before_a_replacement_is_not_delivered_after_it() {
 #[test]
 fn play_exact_during_a_pass_is_ignored_and_a_tracked_play_keeps_its_group() {
     let (mut l, mut port) = (L::default(), FakePort::default());
-    assert_eq!(l.selectors, crate::host::lifecycle::Selectors::S2E);
     admit(&mut l, &mut port, Event::Play, Observed::default());
     let a = port.last();
     admit(&mut l, &mut port, Event::Record(RecordPrep::Ready(RecordStart { ticket: ticket(), from: Some(0), count_in: None })), Observed::default());
@@ -568,7 +565,6 @@ fn drained_events_are_refused_as_host_events() {
 #[test]
 fn r13_completes_despite_a_faulted_cancel_stop() {
     let (mut l, mut port) = (L::default(), FakePort::default());
-    l.selectors = crate::host::lifecycle::Selectors::FINAL;
     l.phase = TransportPhase::Rendering { job: RenderJob::Live };
     l.requests.locate(9, 0);
     l.held.hold(Held { start: StartCommand::Play, generation: 0 });
@@ -586,7 +582,6 @@ fn r13_completes_despite_a_faulted_cancel_stop() {
 #[test]
 fn the_deadline_with_a_live_render_completes_its_fault_cleanup() {
     let (mut l, mut port) = (L::default(), FakePort::default());
-    l.selectors = crate::host::lifecycle::Selectors::FINAL;
     l.phase = TransportPhase::Rendering { job: RenderJob::Live };
     l.requests.owe_stop(Duration::ZERO);
     port.render_stops = vec![Submitted::Faulted];
@@ -606,7 +601,6 @@ fn the_deadline_with_a_live_render_completes_its_fault_cleanup() {
 #[test]
 fn a_driver_reset_completes_and_then_requests_r13_after_a_faulted_cancel_stop() {
     let (mut l, mut port) = (L::default(), FakePort::default());
-    l.selectors = crate::host::lifecycle::Selectors::FINAL;
     l.phase = TransportPhase::Rendering { job: RenderJob::Live };
     l.requests.locate(9, 0);
     port.render_stops = vec![Submitted::Faulted];

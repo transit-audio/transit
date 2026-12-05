@@ -6,14 +6,17 @@
 //!
 //! What it proves on every reachable state: D-5 (Playing holds no outstanding current-group
 //! start); Stopped's request side of section 3's invariant (unless faulted, nothing still capable
-//! of moving the transport, no Stop tracked or owed, no render request tracked); and a restricted
-//! playback assertion: a transition that enters Stopped from another phase, without a fault or a
-//! full retirement, does so with playback not observed. Every refusal keeps the phase with no
-//! effect.
+//! of moving the transport, no Stop tracked or owed, no render request tracked); section 3's
+//! speed invariant as the reducer states it (B7, slice S2g: half speed only in StartPending or
+//! Playing); and a restricted playback assertion: a transition that enters Stopped from another
+//! phase, without a fault or a full retirement, does so with playback not observed. Every refusal
+//! keeps the phase with no effect.
 //!
 //! What it does not establish: observed playback is not carried, so a resident Stopped (staying
 //! Stopped while playback is observed) and the readback after V3 or V4b are left to S2d's
-//! integration gate over complete admissions and steps; section 3's speed invariant is S2g's.
+//! integration gate over complete admissions and steps; a start the Player itself refuses is not
+//! modeled (the driver's speed rule for it is tested in `driver_tests`, and the integration gate
+//! checks the speed invariant on the device-free Player).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -143,7 +146,6 @@ fn facts(a: &Abs, env: Env) -> Facts {
         faulted: a.faulted,
         finalizing: env.finalizing,
         reopen_pending: env.reopen,
-        selectors: Selectors::FINAL,
     }
 }
 
@@ -454,6 +456,9 @@ fn step(phase: &TransportPhase, event: &Event, a: &Abs, env: Env, t: Ticket, nes
 fn check(phase: &TransportPhase, a: &Abs) -> Option<&'static str> {
     if *phase == TransportPhase::Playing && a.members > 0 {
         return Some("D-5: Playing holds an outstanding current-group start");
+    }
+    if a.half && !matches!(phase, TransportPhase::StartPending | TransportPhase::Playing) {
+        return Some("B7: half speed outside StartPending and Playing");
     }
     if *phase == TransportPhase::Stopped && !a.faulted {
         if a.current && a.members > 0 {

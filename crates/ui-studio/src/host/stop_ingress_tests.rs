@@ -146,7 +146,12 @@ fn stop_around(before: bool, skip: bool) -> Pass {
         a.player.as_ref().and_then(|p| p.midi_status().ok()).is_some_and(|s| s.open_inputs == 1 && s.routes == 1)
     });
     app.run("transport.record", json!({})).unwrap();
-    until(&mut app, &ctx, &mut time, "the pass latched", |a| a.is_playing() && a.player.as_ref().unwrap().midi_recording_latch().is_some());
+    // The Player's own state, not the published readout (B9: `is_playing()` follows at the next
+    // step), so the note is played in the block the test names.
+    until(&mut app, &ctx, &mut time, "the pass latched", |a| {
+        let p = a.player.as_ref().unwrap();
+        p.is_playing() && p.midi_recording_latch().is_some()
+    });
     play_into_lane(app.player.as_ref().unwrap(), &port, &[[0x90, 60, 100]]);
     until(&mut app, &ctx, &mut time, "the note-on of 60 is captured", |a| captured(a.player.as_ref().unwrap()) >= 1);
     for _ in 0..4 {

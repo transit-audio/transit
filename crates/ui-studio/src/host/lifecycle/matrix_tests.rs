@@ -402,7 +402,6 @@ fn worlds(phase: &TransportPhase) -> Vec<Facts> {
                                                         faulted,
                                                         finalizing: false,
                                                         reopen_pending: false,
-                                                        selectors: Selectors::FINAL,
                                                     };
                                                     out.push(facts);
                                                 }
