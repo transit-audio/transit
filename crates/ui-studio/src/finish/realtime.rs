@@ -11,9 +11,9 @@
 //! [`StudioApp::begin_realtime`]; each step polls it (E3a, its Stops tracked or owed) and feeds a
 //! collected result through E3; a cancel (E2, All Notes Off, a session replacement, device trouble,
 //! a fault) returns the Stops not reported before and a writer result already finished, which E3
-//! also receives. The retired render's description, reason and result are kept here
-//! ([`Retired`]) until the phase leaves Rendering, when its message is shown. Without a Player
-//! only the test fake renders, as before.
+//! also receives. The retired render's description, reason and result are kept here (`Retired`)
+//! until the phase leaves Rendering; its selected message is then retained for presentation at H3r.
+//! Without a Player only the test fake renders, as before.
 
 use crate::StudioApp;
 use crate::host::lifecycle::{CancelReason, RenderOutcome, TransportPhase};

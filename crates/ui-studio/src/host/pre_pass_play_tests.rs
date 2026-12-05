@@ -4,9 +4,9 @@
 //! placed once; bounded playback started before a punch Record ends the pass at its natural end,
 //! retaining the endpoint; a failed stage before the start's receipt finalizes the pass once.
 //!
-//! Commands, the delivery seams and the device-free Player only, so the same file builds on the
-//! base the slice changes (where the first script differs by design: the base ended the pass at the
-//! refusal of the newest start, S2d's `pass_guards=false` rule).
+//! Commands, the delivery seams and the device-free Player only. All three scripts preserve main's
+//! behavior and passed unchanged on 67c4935a; they cover reachable pre-pass starts, not the removed
+//! compatibility starts admitted during a pass.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::{Services, StudioApp};
@@ -144,10 +144,9 @@ fn bounded_playback_started_before_a_punch_record_ends_the_pass_at_its_natural_e
     assert_eq!(app.midi_transport.retained, 48_000, "the selection's endpoint is retained");
 }
 
-/// A Play submitted while stopped, its receipt held; a punch Record while it is pending; the pass's
-/// start stage fails before the Play's receipt: O4 ends the pass and finalizes it once, the Play
-/// still outstanding; the Play's late refusal then empties its group to Stopped and finalizes
-/// nothing again.
+/// A Play submitted while stopped, its receipt held; Record admitted before any audio block, with a
+/// count-in; the pass's start stage fails before the Play's receipt. O4 releases the prepared
+/// resources, and the later Play refusal leaves the transport stopped with no tracked requests.
 #[test]
 fn a_failed_stage_before_an_older_plays_receipt_finalizes_once() {
     let dir = transit_test_support::TestDir::new("pre-pass-failed-stage");
