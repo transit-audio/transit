@@ -749,7 +749,8 @@ impl Player {
                 log::warn!("audio output: {name} runs at another rate than the one prepared; reopening before any audio");
                 player.latch_rebuild();
             }
-            // A test enables a fake MIDI backend itself: no test reaches the system's MIDI ports (a
+            // A test enables a fake MIDI backend itself: no Player open in a test reaches the system's MIDI
+            // ports (a
             // session naming a real synth's port would otherwise open it and play it). This crate's
             // unit tests never start it; a scripted backend never does (`midi`, #777), in any crate.
             // Nor does the silent device's run (`--null-audio`): it is a diagnostic beside the user's
@@ -840,7 +841,8 @@ pub(super) enum SystemMidi {
     /// A real open: the system's MIDI ports run with the audio device.
     Start,
     /// A scripted backend (tests): the Player's MIDI side stays off until a test enables a fake.
-    /// Absent from a build without tests or the test hooks: there every open starts it.
+    /// Absent from a build without tests or the test hooks: there every open selects `Start`; the
+    /// null-system exclusion still applies.
     #[cfg(any(test, feature = "test-hooks"))]
     Never,
 }
