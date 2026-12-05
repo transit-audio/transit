@@ -60,8 +60,26 @@ fn map(app: &mut StudioApp, result: Result<Sequence, PlayerError>) -> Submitted<
     }
 }
 
+// Test only: the Stop submissions the ports on this thread were asked to make, counted before
+// any check or Player call, so a Stop the Player refuses (a faulted or reset runtime) or that has
+// no Player to go to is counted too.
+#[cfg(test)]
+thread_local! {
+    static STOP_ATTEMPTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Test only: how many Stop submissions the ports on this thread have attempted so far.
+#[cfg(test)]
+pub(crate) fn stop_attempts_for_test() -> u64 {
+    STOP_ATTEMPTS.with(std::cell::Cell::get)
+}
+
 impl Port<Sequence> for PlayerPort<'_> {
     fn submit(&mut self, submission: Submission) -> Submitted<Sequence> {
+        #[cfg(test)]
+        if submission == Submission::Stop {
+            STOP_ATTEMPTS.with(|n| n.set(n.get() + 1));
+        }
         let app = &mut *self.app;
         if let Submission::Start(start) = submission {
             match app.start_preconditions_typed() {

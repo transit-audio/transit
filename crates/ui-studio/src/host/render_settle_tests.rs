@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::lifecycle::{CancelReason, RenderJob, TransportPhase};
+use super::player_port::stop_attempts_for_test;
 use super::render_phase_tests::{DONE, fake, retired, rig, start, steps};
 use super::testing::DeviceFree;
 use crate::finish::REALTIME_REFUSED_TRANSPORT;
@@ -181,8 +182,9 @@ fn a_driver_reset_during_a_render_ends_the_step_with_the_renders_reopen_text() {
 }
 
 /// D8 then a session replacement during a live render, held so it cannot settle: the render is
-/// cancelled first and the Reset continuation recorded.
-fn replaced_while_rendering(t: &mut DeviceFree, dir: &transit_test_support::TestDir) {
+/// cancelled first and the Reset continuation recorded. Returns the port's Stop attempts so far
+/// (`stop_attempts_for_test`), the snapshot each exit compares against.
+fn replaced_while_rendering(t: &mut DeviceFree, dir: &transit_test_support::TestDir) -> u64 {
     start(t, dir).unwrap();
     steps(t, 3);
     t.app.player.as_ref().unwrap().hold_frontiers(true).unwrap();
@@ -190,6 +192,7 @@ fn replaced_while_rendering(t: &mut DeviceFree, dir: &transit_test_support::Test
     let _ = t.app.admit(super::Cause::Commands);
     assert_eq!(retired(t), Some((Some(CancelReason::SessionReplaced), true)));
     assert!(t.app.restore_pending && t.app.reset_stop_outstanding());
+    stop_attempts_for_test()
 }
 
 /// The device-free Player a reopen or a reconnect opens.
@@ -198,14 +201,18 @@ fn reopen_device_free(t: &mut DeviceFree) {
 }
 
 /// After an exit through a retirement: Stopped, nothing tracked or owed, and no Reset Stop for the
-/// retired runtime (the continuation is discharged, never run), over a few more steps too.
-fn discharged(t: &mut DeviceFree) {
+/// retired runtime (the continuation is discharged, never run), over a few more steps too. No
+/// Stop was even attempted since `stops_before` (the snapshot after the D8 cancellation): a Stop
+/// the dead runtime would refuse is counted at the port before the Player is called.
+fn discharged(t: &mut DeviceFree, stops_before: u64) {
     for _ in 0..3 {
+        assert_eq!(stop_attempts_for_test(), stops_before, "no Stop attempted after the D8 cancellation");
         assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped, "no StopPending Reset after the retirement");
         assert!(super::testing::requests_idle(&t.app), "{:?}", t.app.lifecycle.requests.tracked());
         assert!(!t.app.reset_stop_outstanding());
         t.step();
     }
+    assert_eq!(stop_attempts_for_test(), stops_before, "no Stop attempted after the D8 cancellation");
 }
 
 /// Steps until the replacement session reaches a Player (at most 20).
@@ -225,12 +232,12 @@ fn published(t: &mut DeviceFree) -> bool {
 #[test]
 fn d8_exit_through_r13_discharges_the_reset_and_publishes_on_the_next_player() {
     let (mut t, dir) = rig();
-    replaced_while_rendering(&mut t, &dir);
+    let stops = replaced_while_rendering(&mut t, &dir);
     t.app.player.as_ref().unwrap().fault_runtime();
     t.app.player_requests.faulted = true;
     t.step();
     assert!(t.app.lifecycle.faulted, "R13");
-    discharged(&mut t);
+    discharged(&mut t, stops);
     assert!(t.app.restore_pending, "the faulted runtime does not receive the replacement session");
     reopen_device_free(&mut t);
     t.app.reconnect_with_player(false).unwrap();
@@ -244,13 +251,13 @@ fn d8_exit_through_r13_discharges_the_reset_and_publishes_on_the_next_player() {
 #[test]
 fn d8_exit_through_v3_discharges_the_reset_and_publishes_on_the_reopened_player() {
     let (mut t, dir) = rig();
-    replaced_while_rendering(&mut t, &dir);
+    let stops = replaced_while_rendering(&mut t, &dir);
     t.app.player.as_mut().unwrap().silent = false;
     t.app.player.as_ref().unwrap().request_reset_for_test();
     t.step();
     assert!(!rendering(&t) && !t.app.lifecycle.faulted, "V3, without a fault");
     assert_eq!(t.app.status, crate::finish::REALTIME_CANCELLED_SESSION, "the render's message");
-    discharged(&mut t);
+    discharged(&mut t, stops);
     assert!(t.app.restore_pending, "the reset runtime does not receive the replacement session");
     reopen_device_free(&mut t);
     t.app.reconnect_with_player(false).unwrap();
@@ -265,11 +272,11 @@ fn d8_exit_through_v3_discharges_the_reset_and_publishes_on_the_reopened_player(
 #[test]
 fn d8_exit_through_v4b_discharges_the_reset_and_publishes_on_the_new_player() {
     let (mut t, dir) = rig();
-    replaced_while_rendering(&mut t, &dir);
+    let stops = replaced_while_rendering(&mut t, &dir);
     reopen_device_free(&mut t);
     t.app.reconnect_with_player(false).unwrap();
     assert!(!rendering(&t), "V4b retired the render");
-    discharged(&mut t);
+    discharged(&mut t, stops);
     assert!(published(&mut t), "the replacement session reached the new Player");
     assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
 }
