@@ -250,7 +250,7 @@ fn a_clock_wait_behind_queued_playback_ends_at_its_natural_end() {
             t.app.cursor(),
             t.app.engine.transport.recording,
             t.app.take_plan.is_some(),
-            t.app.status.clone(),
+            t.app.status.to_string(),
         );
         if trace.last() != Some(&s) {
             trace.push(s);
@@ -290,5 +290,5 @@ fn a_clock_wait_behind_queued_playback_ends_at_its_natural_end() {
         w(false, false, 49_024, false, "No audio clips placed"),
     ];
     assert_eq!((trace, start, positions), (want, (true, 49_024), vec![49_280, 49_536, 49_792]));
-    assert_eq!((clips, files, t.app.status.as_str()), (0, 0, "Stopped"));
+    assert_eq!((clips, files, t.app.status.shown()), (0, 0, "Stopped"));
 }

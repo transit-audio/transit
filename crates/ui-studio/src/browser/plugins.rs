@@ -15,31 +15,33 @@ impl StudioApp {
             Target::Track { track, .. } => track,
             Target::Below { .. } if instrument => return self.new_instrument_track(id, name),
             Target::Below { .. } => {
-                self.status = format!("Drop {name} on a track, a mixer strip or the device chain");
-                return Err(self.status.clone());
+                self.status.set(format!("Drop {name} on a track, a mixer strip or the device chain"));
+                return Err(self.status.last_text());
             }
             // Not offered for a plug-in (`drop_target`), kept refused here.
             Target::Pad { .. } | Target::SamplerWell { .. } | Target::KeyMap { .. } => {
-                self.status = format!("Drop {name} on a track, a mixer strip or the device chain");
-                return Err(self.status.clone());
+                self.status.set(format!("Drop {name} on a track, a mixer strip or the device chain"));
+                return Err(self.status.last_text());
             }
         };
         let Some(t) = self.engine.session().track(track).map(|t| (t.kind, t.name.clone())) else { return Err("no such track".into()) };
         if instrument {
             if t.0 != TrackKind::Instrument {
-                self.status = format!("{name} is an instrument: drop it on an instrument track (or below the tracks for a new one)");
-                return Err(self.status.clone());
+                self.status.set(format!("{name} is an instrument: drop it on an instrument track (or below the tracks for a new one)"));
+                return Err(self.status.last_text());
             }
             self.state_notice = None;
             self.set_instrument(track, id)?;
             // A plug-in its capture could not read is named after the result (issue #574).
             let said = format!("Loaded {name} on {}", t.1);
-            self.status = self.with_state_notice(said);
+            let said_text = self.with_state_notice(said);
+            self.status.set(said_text);
         } else {
-            let before = self.status.clone();
+            // A message the call wrote is compared by revision: a state change cannot suppress it.
+            let before = self.status.message_rev();
             self.add_device(track, id)?;
-            if self.status == before {
-                self.status = format!("Added {name} to {}", t.1);
+            if self.status.message_rev() == before {
+                self.status.set(format!("Added {name} to {}", t.1));
             }
         }
         self.ui.focus_track = Some(track);
@@ -49,8 +51,8 @@ impl StudioApp {
     /// Double-click on a plug-in: the same as a drop on the focused track.
     pub fn plugin_to_focus(&mut self, id: &str, name: &str, instrument: bool) -> Result<(), String> {
         let Some(track) = self.focus_track() else {
-            self.status = format!("Click a track first, then double-click {name}");
-            return Err(self.status.clone());
+            self.status.set(format!("Click a track first, then double-click {name}"));
+            return Err(self.status.last_text());
         };
         self.drop_plugin(id, name, instrument, Target::Track { track, at: None })
     }
@@ -69,7 +71,7 @@ impl StudioApp {
         match r {
             Ok(t) => {
                 let tn = self.engine.session().track(t).map_or_else(String::new, |t| t.name.clone());
-                self.status = format!("Loaded {name} on a new track, {tn}");
+                self.status.set(format!("Loaded {name} on a new track, {tn}"));
                 self.ui.focus_track = Some(t);
                 Ok(())
             }
@@ -77,8 +79,8 @@ impl StudioApp {
                 if !std::sync::Arc::ptr_eq(&before, &self.engine.session_arc()) {
                     self.engine.undo();
                 }
-                self.status = format!("{name}: {e}");
-                Err(self.status.clone())
+                self.status.set(format!("{name}: {e}"));
+                Err(self.status.last_text())
             }
         }
     }

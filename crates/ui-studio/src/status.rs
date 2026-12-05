@@ -1,16 +1,18 @@
 //! The status line's lifetime (#203): a message ages out after [`STATUS_SECS`] of the frame clock
 //! the UI already has, so a refused command's error does not sit in the bar until the next
-//! message. The last message is kept, with its time, for the Copy diagnostics report.
+//! message. Only the message ages (ADR 0062 section 12): the transport's state text is derived
+//! from the phase and stays while the phase lasts. The last line presented is kept, with its
+//! time, for the Copy diagnostics report ([`StatusLine::last_shown`]).
+
+use crate::host::lifecycle::StatusLine;
 
 /// How long a status message stays, seconds of the frame clock.
 pub const STATUS_SECS: f64 = 8.0;
 
 #[derive(Debug)]
 pub struct StatusAge {
-    /// The message the clock is counting, so a different text (a newer message) restarts it.
+    /// The line presented at the last tick, so a change is stamped for the report.
     seen: String,
-    since: f64,
-    last: Option<(u64, String)>,
     /// How long a message stays, seconds of the frame clock; `None` holds it until replaced.
     span: Option<f64>,
 }
@@ -18,13 +20,8 @@ pub struct StatusAge {
 impl Default for StatusAge {
     /// The app's: a message ages out after [`STATUS_SECS`].
     fn default() -> Self {
-        StatusAge { seen: String::new(), since: 0.0, last: None, span: Some(STATUS_SECS) }
+        StatusAge { seen: String::new(), span: Some(STATUS_SECS) }
     }
-}
-
-/// A message that states a transport wait, not an outcome: the transport code clears it itself.
-fn is_state(text: &str) -> bool {
-    text == "Count-in" || text.ends_with(" pending")
 }
 
 impl StatusAge {
@@ -36,39 +33,36 @@ impl StatusAge {
         StatusAge { span: None, ..Self::default() }
     }
 
-    /// A live progress writer calls this with every write of its text (#216): the next [`Self::tick`]
-    /// counts the message from its start even when the text is the same as the last poll's, so a
-    /// progress line that sits at one value ("Importing x… 0%") never ages out and blinks.
-    pub fn restart(&mut self) {
-        self.seen.clear();
-    }
-
-    /// Once a frame. `now` is the frame clock, `epoch` the wall time stamped on the kept message.
-    /// Returns the seconds until `status` is due to clear, when it is waiting to.
-    pub fn tick(&mut self, status: &mut String, now: f64, epoch: u64) -> Option<f64> {
-        if *status != self.seen {
-            self.seen.clone_from(status);
-            self.since = now;
-            if !status.is_empty() {
-                self.last = Some((epoch, status.clone()));
-            }
+    /// Once a frame. `now` is the frame clock, `epoch` the wall time stamped on the line kept for
+    /// the report. A message is counted from the first tick that sees it (a progress writer that
+    /// says its text again restarts it, [`StatusLine::say_again`], #216). Returns the seconds
+    /// until the message is due to clear, when one is waiting to.
+    pub fn tick(&mut self, line: &mut StatusLine, now: f64, epoch: u64) -> Option<f64> {
+        if let Some(m) = line.message_mut()
+            && m.since.is_none()
+        {
+            m.since = Some(now);
         }
+        self.present(line, epoch);
         let span = self.span?;
-        if status.is_empty() || is_state(status) {
-            return None;
-        }
-        let left = span - (now - self.since);
+        let since = line.message()?.since?;
+        let left = span - (now - since);
         if left <= 0.0 {
-            status.clear();
-            self.seen.clear();
+            line.clear();
+            self.present(line, epoch);
             return None;
         }
         Some(left)
     }
 
-    /// The last message shown and when it appeared (epoch seconds).
-    pub fn last(&self) -> Option<&(u64, String)> {
-        self.last.as_ref()
+    /// The presented line changed: kept for the report when it is not empty.
+    fn present(&mut self, line: &mut StatusLine, epoch: u64) {
+        if line.shown() != self.seen {
+            self.seen = line.shown().to_string();
+            if !self.seen.is_empty() {
+                line.presented(epoch, self.seen.clone());
+            }
+        }
     }
 }
 
@@ -76,15 +70,21 @@ impl StatusAge {
 mod tests {
     use super::*;
 
+    fn line(text: &str) -> StatusLine {
+        let mut line = StatusLine::default();
+        line.set(text);
+        line
+    }
+
     #[test]
     fn a_message_clears_after_the_span_of_frames() {
         let mut age = StatusAge::default();
-        let mut status = String::from("Command failed: no such port");
+        let mut status = line("Command failed: no such port");
         for frame in 0..=480 {
             age.tick(&mut status, f64::from(frame) / 60.0, 1000);
         }
         assert!(status.is_empty(), "8 s of 60 Hz frames clears it");
-        let mut again = String::from("x");
+        let mut again = line("x");
         let mut a = StatusAge::default();
         a.tick(&mut again, 0.0, 1);
         a.tick(&mut again, STATUS_SECS - 0.1, 1);
@@ -94,9 +94,9 @@ mod tests {
     #[test]
     fn a_newer_message_replaces_the_older_one_at_once_and_restarts_the_clock() {
         let mut age = StatusAge::default();
-        let mut status = String::from("first");
+        let mut status = line("first");
         age.tick(&mut status, 0.0, 10);
-        status = "second".into();
+        status.set("second");
         age.tick(&mut status, 7.9, 11);
         assert_eq!(status, "second", "the replacement shows at once");
         age.tick(&mut status, 9.0, 12);
@@ -108,22 +108,21 @@ mod tests {
     #[test]
     fn the_last_message_survives_the_clearing_with_its_time() {
         let mut age = StatusAge::default();
-        let mut status = String::from("midi.map: no such control");
+        let mut status = line("midi.map: no such control");
         age.tick(&mut status, 0.0, 1_700_000_000);
         age.tick(&mut status, 20.0, 1_700_000_020);
         assert!(status.is_empty());
-        assert_eq!(age.last(), Some(&(1_700_000_000, "midi.map: no such control".to_string())));
+        assert_eq!(status.last_shown(), Some(&(1_700_000_000, "midi.map: no such control".to_string())));
     }
 
     #[test]
     fn a_progress_text_rewritten_every_poll_never_clears_and_a_plain_message_still_does() {
         let mut age = StatusAge::default();
-        let mut status = String::new();
+        let mut status = StatusLine::default();
         // 10 s of 60 Hz frames, the progress writer polling every 0.1 s with the same text.
         for frame in 0..=600 {
             if frame % 6 == 0 {
-                status = "Importing loop 90.wav… 0%".into();
-                age.restart();
+                status.say_again("Importing loop 90.wav… 0%");
             }
             age.tick(&mut status, f64::from(frame) / 60.0, 1000);
             assert_eq!(status, "Importing loop 90.wav… 0%", "frame {frame}");
@@ -134,8 +133,8 @@ mod tests {
         assert!(!status.is_empty());
         age.tick(&mut status, stopped + STATUS_SECS + 0.1, 1002);
         assert!(status.is_empty());
-        // Without the restart, the same text clears at 8 s (the plain message).
-        let mut plain = String::from("Command failed: x");
+        // Said once (no `say_again`), the same text clears at 8 s (the plain message).
+        let mut plain = line("Command failed: x");
         let mut a = StatusAge::default();
         for frame in 0..=540 {
             a.tick(&mut plain, f64::from(frame) / 60.0, 1);
@@ -144,24 +143,30 @@ mod tests {
     }
 
     #[test]
-    fn transport_waits_stay_until_the_transport_code_clears_them() {
+    fn a_state_text_stays_and_a_message_above_it_ages_back_to_it() {
         let mut age = StatusAge::default();
         for text in ["Count-in", "Record pending"] {
-            let mut status = text.to_string();
+            let mut status = StatusLine::default();
+            status.transition(Some(text), None);
             age.tick(&mut status, 0.0, 1);
             age.tick(&mut status, 100.0, 2);
-            assert_eq!(status, text);
+            assert_eq!(status, text, "a state never ages");
+            status.set("Busy");
+            age.tick(&mut status, 101.0, 3);
+            assert_eq!(status, "Busy");
+            age.tick(&mut status, 101.0 + STATUS_SECS + 0.1, 4);
+            assert_eq!(status, text, "the message aged out; the state shows again");
         }
     }
 
     #[test]
     fn a_held_message_stays_until_replaced_and_is_still_kept_for_the_report() {
         let mut age = StatusAge::held();
-        let mut status = String::from("Added /tmp/x to Locations");
+        let mut status = line("Added /tmp/x to Locations");
         age.tick(&mut status, 0.0, 5);
         assert_eq!(age.tick(&mut status, 100.0, 6), None, "no clearing is scheduled");
         assert_eq!(status, "Added /tmp/x to Locations");
-        assert_eq!(age.last(), Some(&(5, "Added /tmp/x to Locations".to_string())));
+        assert_eq!(status.last_shown(), Some(&(5, "Added /tmp/x to Locations".to_string())));
     }
 
     #[test]

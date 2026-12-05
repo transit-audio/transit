@@ -37,7 +37,7 @@ fn a_clean_save_says_nothing_and_an_older_message_is_not_said_again() {
     let mut app = crate::tests::app();
     // Posted before the save (an earlier action's): the save is not the one that posted it.
     app.engine.warn("An older warning.");
-    app.status = "Earlier line".into();
+    app.status.set("Earlier line");
     save_as(&mut app, &dir, "one.transit");
     assert_eq!(app.status, "Earlier line", "nothing was posted by the save");
     // A later save and a later unrelated action do not bring it back either.

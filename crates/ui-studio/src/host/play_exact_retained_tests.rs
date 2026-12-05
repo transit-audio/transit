@@ -37,7 +37,7 @@ fn midi_continue(stamp: u64) -> transit_playback::ButtonEvent {
 type Seen = (bool, bool, i64, i64, bool, String);
 
 fn seen(app: &StudioApp) -> Seen {
-    (app.is_playing(), app.play_pending(), app.midi_transport.retained, app.cursor(), app.engine.transport.recording, app.status.clone())
+    (app.is_playing(), app.play_pending(), app.midi_transport.retained, app.cursor(), app.engine.transport.recording, app.status.to_string())
 }
 
 fn x(playing: bool, pending: bool, retained: i64, status: &str) -> Seen {

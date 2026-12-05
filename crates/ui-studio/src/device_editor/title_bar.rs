@@ -114,7 +114,7 @@ fn recall(app: &mut StudioApp, dev: Dev, names: &[(bool, String)], at: usize) {
     };
     match p {
         Ok(p) => app.apply_preset(dev.key, dev.info, name, &p),
-        Err(e) => app.status = format!("Preset: {e}"),
+        Err(e) => app.status.set(format!("Preset: {e}")),
     }
 }
 

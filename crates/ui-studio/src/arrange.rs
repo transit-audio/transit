@@ -1054,7 +1054,7 @@ fn commit_drag(
             let by = a - start;
             if by == 0 && dest == from {
                 if copy {
-                    app.status = "Ctrl-drag (Alt-drag) the clip somewhere else to copy it.".into();
+                    app.status.set("Ctrl-drag (Alt-drag) the clip somewhere else to copy it.");
                 }
                 return;
             }

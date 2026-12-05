@@ -35,7 +35,7 @@ fn clear(app: &mut StudioApp, dev: Dev, index: u8) {
                 app.engine.undo();
             }
             let text = error.to_string();
-            app.status = text.clone();
+            app.status.set(text.clone());
             view(app, dev.uid()).note = Some(text);
             return;
         }

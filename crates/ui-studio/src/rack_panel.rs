@@ -191,7 +191,7 @@ fn macro_knob(
     if let Some(v) = k.value {
         let key = format!("rack_macro:{}:{i}", rack.0);
         if let Err(e) = app.execute_ui_merged("rack.macro", &json!({"track": rack.0, "macro": i + 1, "value": v}), &key) {
-            app.status = e.to_string();
+            app.status.set(e.to_string());
         }
     }
     // A drag is one step; a double-click reset is a click, so it closes its own step at once.
@@ -223,7 +223,7 @@ fn macro_menu(app: &mut StudioApp, ui: &mut Ui, rack: TrackId, i: usize, control
                 let key = format!("rack_map:{}:{i}:{}:{}:{}", rack.0, m.track.0, m.slot, m.param);
                 let p = json!({"track": rack.0, "macro": i + 1, "member": m.track.0, "slot": slot, "param": m.param, "min": min, "max": max, "curve": curve});
                 if let Err(e) = app.execute_ui_merged("rack.macro_map", &p, &key) {
-                    app.status = e.to_string();
+                    app.status.set(e.to_string());
                 }
             }
             // A drag of a value is one step; a typed value, or the end of a drag, closes it.
@@ -335,7 +335,7 @@ fn zone_bar(
             let key = format!("rack_zone:{}:{}:{which}", rack.0, member.0);
             let args = json!({"track": rack.0, "member": member.0, which: {handle: v}});
             if let Err(e) = app.execute_ui_merged("rack.zone", &args, &key) {
-                app.status = e.to_string();
+                app.status.set(e.to_string());
             }
         }
     }

@@ -349,7 +349,7 @@ impl StudioApp {
             && end > cv.len
             && abs_end > s.tempo.samples_to_ticks(next, s.sample_rate)
         {
-            self.status = "Step entry stopped: the next clip starts here.".into();
+            self.status.set("Step entry stopped: the next clip starts here.");
             return;
         }
         let fixed = self.ui.keys.step_fixed.then_some(self.ui.keys.step_velocity.clamp(1, 127));
@@ -419,7 +419,7 @@ impl StudioApp {
         let idx = self.keys_sources(&last.notes);
         if !last.before.is_empty() {
             if idx.len() != last.notes.len() {
-                self.status = "Step back stopped: the tied notes have changed.".into();
+                self.status.set("Step back stopped: the tied notes have changed.");
                 return;
             }
             let key = self.keys_merge_key();

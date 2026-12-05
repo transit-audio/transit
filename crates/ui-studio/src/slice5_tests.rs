@@ -1033,14 +1033,14 @@ fn a_refused_command_error_leaves_the_status_bar_but_not_the_report() {
     let mut t = T::new();
     // The app's aging: the harness holds messages by default; this test frames deterministically.
     t.app.status_age = crate::status::StatusAge::default();
-    t.app.status = "Command failed: no such control".into();
+    t.app.status.set("Command failed: no such control");
     t.frames(30);
     assert_eq!(t.app.status, "Command failed: no such control", "half a second in, it still shows");
     t.frames(480);
     assert!(t.app.status.is_empty(), "eight seconds of frames clears it: {}", t.app.status);
     let kept = t.app.diagnostics_report(t.time).last_status;
     assert_eq!(kept.map(|(_, m)| m), Some("Command failed: no such control".to_string()));
-    t.app.status = "newer".into();
+    t.app.status.set("newer");
     t.frames(2);
     assert_eq!(t.app.status, "newer");
 }

@@ -115,7 +115,7 @@ impl StudioApp {
             return;
         }
         let Some(track) = self.focus_track() else {
-            self.status = "Select a track to bounce in place.".into();
+            self.status.set("Select a track to bounce in place.");
             return;
         };
         self.bounce_place.source_track = Some(track);
@@ -130,7 +130,7 @@ impl StudioApp {
         }
         let picked = self.selected_clips();
         let Some(first) = picked.first() else {
-            self.status = "Select a clip to bounce in place.".into();
+            self.status.set("Select a clip to bounce in place.");
             return;
         };
         self.bounce_place.source_track = Some(first.0);
@@ -203,7 +203,7 @@ impl StudioApp {
         for id in &sources {
             if self.engine.session().track(*id).is_some_and(|tr| tr.inactive) {
                 let why = transit_engine::io::inactive_source_refusal(&self.track_name(*id));
-                self.status = why.clone();
+                self.status.set(why.clone());
                 return Err(why);
             }
         }
@@ -217,13 +217,14 @@ impl StudioApp {
             let dest = TrackId(id);
             self.focus(dest);
             let what = if f.clips.is_empty() || sources.len() == 1 { name } else { format!("{} tracks", sources.len()) };
-            self.status = format!("Bounced {what} to {} (source {})", self.track_name(dest), f.source.status());
+            let mut said = format!("Bounced {what} to {} (source {})", self.track_name(dest), f.source.status());
             // The engine's notice when the part before bar 1 stops playing (ADR 0052 decision 10).
             if let Some(notice) = result["notice"].as_str() {
-                self.status = format!("{}. {notice}", self.status);
+                said.push_str(&format!(". {notice}"));
             }
+            self.status.set(said);
         } else {
-            self.status = format!("Nothing to bounce on {name}: it has no clips");
+            self.status.set(format!("Nothing to bounce on {name}: it has no clips"));
         }
         self.dialog = None;
         Ok(result)
@@ -425,7 +426,7 @@ fn bounce_form(app: &mut StudioApp, ctx: &egui::Context) {
     if cancel || !open {
         app.dialog = None;
     } else if go && let Err(why) = app.bounce_in_place() {
-        app.status = why;
+        app.status.set(why);
     }
 }
 

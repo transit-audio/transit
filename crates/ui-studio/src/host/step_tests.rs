@@ -26,7 +26,7 @@ fn seen(app: &StudioApp) -> Seen {
     let t = app.lifecycle.requests.tracked();
     Seen {
         phase: std::mem::discriminant(&app.transport_phase()),
-        status: app.status.clone(),
+        status: app.status.to_string(),
         playing: app.is_playing(),
         position: app.player.as_ref().unwrap().position(),
         recording: app.engine.transport.recording,

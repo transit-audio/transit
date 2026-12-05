@@ -159,7 +159,7 @@ fn a_jump_across_a_frozen_track_completes() {
     }
     let keep = r.app.engine.undo_history().len() - 3;
     let n = r.app.undo_to(keep);
-    assert_eq!((n, r.app.status.as_str()), (3, "Undid 3 steps"));
+    assert_eq!((n, r.app.status.shown()), (3, "Undid 3 steps"));
 }
 
 /// F5: the "not refreshed" notice is kept after a jump's status.

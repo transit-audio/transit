@@ -70,7 +70,7 @@ impl StudioApp {
             }
             if w.requested {
                 if now >= w.deadline {
-                    self.status = w.timed_out();
+                    self.status.set(w.timed_out());
                     closed.push(w.key);
                     continue;
                 }
@@ -79,12 +79,12 @@ impl StudioApp {
                 match p.open_editor(w.key.0, w.key.1) {
                     Ok(()) => w.requested = true,
                     Err(e) if !waiting_for_host(&e) => {
-                        self.status = format!("Plug-in editor: {e}");
+                        self.status.set(format!("Plug-in editor: {e}"));
                         closed.push(w.key);
                         continue;
                     }
                     Err(_) if now >= w.deadline => {
-                        self.status = w.timed_out();
+                        self.status.set(w.timed_out());
                         closed.push(w.key);
                         continue;
                     }

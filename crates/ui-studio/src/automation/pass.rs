@@ -284,13 +284,14 @@ pub(super) fn thin_after_pass(app: &mut StudioApp, tracks: &[TrackId], squash: b
             let _ = app.engine.squash_undo(n, "Write Automation");
         }
         if removed > 0 {
-            app.status = format!("Thinned the write pass: {removed} point{plural} removed");
+            app.status.set(format!("Thinned the write pass: {removed} point{plural} removed"));
         }
     } else if added > 0 {
-        app.status =
-            format!("Thinned the write pass as its own step (Thin), since the pass is no longer the newest step: {removed} point{plural} removed");
+        app.status.set(format!(
+            "Thinned the write pass as its own step (Thin), since the pass is no longer the newest step: {removed} point{plural} removed"
+        ));
     } else if removed > 0 {
-        app.status = format!("Thinned the write pass: {removed} point{plural} removed");
+        app.status.set(format!("Thinned the write pass: {removed} point{plural} removed"));
     }
 }
 
@@ -318,12 +319,12 @@ impl StudioApp {
         let any = s.track(t).is_some_and(|tr| tr.automation.iter().any(|l| removable(Some(l), None) > 0));
         drop(s);
         if !any {
-            self.status = "Nothing to thin".into();
+            self.status.set("Nothing to thin");
             return Ok(0);
         }
         let r = self.run("automation.thin", json!({"tracks": [t.0], "tolerance": THIN_TOLERANCE}))?;
         let n = r["removed"].as_u64().unwrap_or(0) as usize;
-        self.status = format!("Thinned the automation: {n} point{} removed", if n == 1 { "" } else { "s" });
+        self.status.set(format!("Thinned the automation: {n} point{} removed", if n == 1 { "" } else { "s" }));
         Ok(n)
     }
 }

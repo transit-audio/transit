@@ -228,8 +228,8 @@ impl StudioApp {
         } else {
             let r = self.run("mix.insert", json!({"track": t.0, "plugin": plugin}));
             if r.is_ok() {
-                self.status =
-                    "The last device slot is in use, so the new device went into a free slot earlier in the chain (ten slots, plan 06 L1).".into();
+                self.status
+                    .set("The last device slot is in use, so the new device went into a free slot earlier in the chain (ten slots, plan 06 L1).");
             }
             r
         };
@@ -300,7 +300,7 @@ impl StudioApp {
     /// Remove a device; its editor window closes first.
     pub fn remove_device(&mut self, t: TrackId, slot: usize) -> Result<Value, String> {
         if let Some(p) = &self.player {
-            self.player_requests.result(&mut self.status, p.close_editor(t, slot)).ok_or_else(|| self.status.clone())?;
+            self.player_requests.result(&mut self.status, p.close_editor(t, slot)).ok_or_else(|| self.status.last_text())?;
         }
         self.ui.plugin_windows.retain(|k| *k != (t, slot));
         self.run("mix.insert_remove", json!({"track": t.0, "slot": slot}))
@@ -315,7 +315,7 @@ impl StudioApp {
         }
         let key = (t, transit_mix::INSTRUMENT_SLOT);
         if let Some(p) = &self.player {
-            self.player_requests.result(&mut self.status, p.close_editor(key.0, key.1)).ok_or_else(|| self.status.clone())?;
+            self.player_requests.result(&mut self.status, p.close_editor(key.0, key.1)).ok_or_else(|| self.status.last_text())?;
         }
         self.ui.plugin_windows.retain(|k| *k != key);
         self.editors.retain(|e| e.key != key);
@@ -345,8 +345,8 @@ impl StudioApp {
             (1..).map(|i| format!("FX {i}")).find(|n| s.bus_by_name(n).is_none() && s.track_by_name(n).is_none()).unwrap_or_else(|| "FX".into());
         let slot = from.and_then(|f| s.track(f)).map(|t| (t.name.clone(), t.mixer.sends.iter().position(Option::is_none)));
         if let Some((track, None)) = &slot {
-            self.status = format!("New FX Channel: all ten sends of {track} are in use");
-            return Err(self.status.clone());
+            self.status.set(format!("New FX Channel: all ten sends of {track} are in use"));
+            return Err(self.status.last_text());
         }
         let slot = slot.and_then(|(_, s)| s);
         self.mixer.serial += 1;
@@ -370,7 +370,7 @@ impl StudioApp {
         self.engine.end_merge();
         match r {
             Ok(id) => {
-                self.status = format!("Added {name}{}", from.map_or(String::new(), |_| " with a send to it".into()));
+                self.status.set(format!("Added {name}{}", from.map_or(String::new(), |_| " with a send to it".into())));
                 Ok(TrackId(id))
             }
             Err(e) => {
@@ -378,8 +378,8 @@ impl StudioApp {
                 if !std::sync::Arc::ptr_eq(&s, &self.engine.session_arc()) {
                     self.engine.undo();
                 }
-                self.status = format!("New FX Channel: {e}");
-                Err(self.status.clone())
+                self.status.set(format!("New FX Channel: {e}"));
+                Err(self.status.last_text())
             }
         }
     }

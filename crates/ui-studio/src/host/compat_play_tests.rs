@@ -65,7 +65,7 @@ struct Trace(Vec<Seen>);
 
 impl Trace {
     fn see(&mut self, app: &StudioApp) {
-        let seen = (app.status.clone(), app.play_pending(), app.is_playing());
+        let seen = (app.status.to_string(), app.play_pending(), app.is_playing());
         if self.0.last() != Some(&seen) {
             self.0.push(seen);
         }

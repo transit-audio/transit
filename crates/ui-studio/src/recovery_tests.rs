@@ -256,7 +256,7 @@ fn recovered(name: &str, pass: &Pass, offsets: &[i64]) -> (String, usize) {
     left.midi_journal = Some(journal);
     let mut next = launch(&root);
     next.recover(&left);
-    let status = next.status.clone();
+    let status = next.status.to_string();
     let clips = next.engine.session().tracks.iter().map(|t| t.clips().len()).sum();
     let _ = std::fs::remove_dir_all(&dir);
     (status, clips)

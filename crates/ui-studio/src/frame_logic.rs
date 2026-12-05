@@ -28,7 +28,7 @@ impl StudioApp {
         if matches!(id, "edit.undo" | "edit.redo")
             && let Some(reason) = self.history_disabled_reason()
         {
-            self.status = reason.into();
+            self.status.set(reason);
             return Err(reason.into());
         }
         if matches!(id, "edit.undo" | "edit.redo") {
@@ -50,13 +50,12 @@ impl StudioApp {
             )
         {
             // Playback would bleed into the return the measurement is listening on.
-            self.status = if self.external_measure.running.is_some() {
+            self.status.set(if self.external_measure.running.is_some() {
                 crate::external_measure::REFUSED_TRANSPORT
             } else {
                 crate::hardware_measure::REFUSED_TRANSPORT
-            }
-            .into();
-            return Err(self.status.clone());
+            });
+            return Err(self.status.last_text());
         }
         // Cycle on makes a region where the playhead is, so the engine is told where that is.
         let mut params = params;
@@ -122,7 +121,7 @@ impl StudioApp {
             return self.retry_plugins(id, &params);
         }
         if finish::refuses(self, id) {
-            return Err(self.status.clone());
+            return Err(self.status.last_text());
         }
         if id.starts_with("session.save")
             || id.starts_with("file.bounce")
@@ -187,7 +186,7 @@ impl StudioApp {
                         | "clip.split_to_mono"
                 ) && let Some(notice) = v["notice"].as_str()
                 {
-                    self.status = notice.to_string();
+                    self.status.set(notice.to_string());
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
@@ -201,7 +200,7 @@ impl StudioApp {
                 Ok(v)
             }
             Err(e) => {
-                self.status = e.to_string();
+                self.status.set(e.to_string());
                 log::warn!("{id}: {e}");
                 Err(e.to_string())
             }
@@ -238,7 +237,8 @@ impl StudioApp {
     /// Show [`Self::save_notes_line`] in the status line; a save with nothing to say leaves it alone.
     pub(crate) fn say_save_notes(&mut self, mark: u64) {
         if let Some(line) = self.save_notes_line(mark) {
-            self.status = self.with_state_notice(line);
+            let said_text = self.with_state_notice(line);
+            self.status.set(said_text);
         }
     }
 

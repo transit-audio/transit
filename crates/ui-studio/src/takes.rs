@@ -64,7 +64,7 @@ impl StudioApp {
                 .rev()
                 .find(|m| m.ends_with(transit_engine::takes::migration::NOTE) || m.ends_with(transit_engine::takes::migration::NOTE_ONE))
         {
-            self.status.clone_from(note);
+            self.status.set(note);
         }
     }
 
@@ -114,14 +114,14 @@ impl StudioApp {
     }
 
     fn take_run(&mut self, id: &str, p: Value) -> Result<Value, String> {
-        self.run(id, p).inspect_err(|e| self.status.clone_from(e))
+        self.run(id, p).inspect_err(|e| self.status.set(e))
     }
 
     /// A take lane's clip was clicked: its take plays over the clip's range.
     pub fn choose_take_clip(&mut self, t: TrackId, clip: ClipId) -> Result<Value, String> {
         let r = self.take_run("takes.set_active", json!({"track": t.0, "clip": clip.0}))?;
         if let Some(n) = r["take"].as_u64() {
-            self.status = format!("Take {n} plays on {}", self.track_name(t));
+            self.status.set(format!("Take {n} plays on {}", self.track_name(t)));
         }
         Ok(r)
     }
@@ -129,7 +129,7 @@ impl StudioApp {
     /// A take lane's label was clicked: take `number` plays in every stack it is in.
     pub fn choose_take(&mut self, t: TrackId, number: u32) -> Result<Value, String> {
         let r = self.take_run("takes.set_active", json!({"track": t.0, "take": number}))?;
-        self.status = format!("Take {number} plays on {}", self.track_name(t));
+        self.status.set(format!("Take {number} plays on {}", self.track_name(t)));
         Ok(r)
     }
 
@@ -145,7 +145,7 @@ impl StudioApp {
             self.ui.takes_open.retain(|x| *x != t);
         }
         let n = r["removed"].as_u64().unwrap_or(0);
-        self.status = format!("Flattened the takes of {}: kept what plays, removed {n} clip{}", self.track_name(t), if n == 1 { "" } else { "s" });
+        self.status.set(format!("Flattened the takes of {}: kept what plays, removed {n} clip{}", self.track_name(t), if n == 1 { "" } else { "s" }));
         Ok(r)
     }
 
@@ -155,7 +155,7 @@ impl StudioApp {
         if !self.has_takes(t) {
             self.ui.takes_open.retain(|x| *x != t);
         }
-        self.status = format!("Deleted take {number} of {}", self.track_name(t));
+        self.status.set(format!("Deleted take {number} of {}", self.track_name(t)));
         Ok(r)
     }
 }

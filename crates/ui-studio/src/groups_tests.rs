@@ -559,7 +559,7 @@ fn reordering_sets_a_moved_status() {
     let moved = t.app.status.clone();
     assert_eq!(moved, "Moved C", "after a drag");
     t.click(t.header(t.c, 0.5), json!({}));
-    t.app.status = "Grouped 2 tracks".into();
+    t.app.status.set("Grouped 2 tracks");
     t.key("ArrowDown", json!({"alt": true}));
     assert!(t.app.status.starts_with("Moved"), "after Alt+Down: {}", t.app.status);
 }

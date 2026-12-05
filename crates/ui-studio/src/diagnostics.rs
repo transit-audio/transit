@@ -676,7 +676,7 @@ impl crate::StudioApp {
         });
         match spawned {
             Ok(_) => self.diag.pending = Some(rx),
-            Err(e) => self.status = format!("Diagnostics could not be collected: {e}"),
+            Err(e) => self.status.set(format!("Diagnostics could not be collected: {e}")),
         }
     }
 
@@ -693,7 +693,7 @@ impl crate::StudioApp {
             Err(std::sync::mpsc::TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(50)),
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.diag.pending = None;
-                self.status = "Diagnostics could not be collected.".into();
+                self.status.set("Diagnostics could not be collected.");
             }
         }
     }

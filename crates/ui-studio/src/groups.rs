@@ -202,8 +202,8 @@ impl StudioApp {
             if !std::sync::Arc::ptr_eq(&before, &self.engine.session_arc()) {
                 self.engine.undo();
             }
-            self.status = format!("{what}: {e}");
-            self.status.clone()
+            self.status.set(format!("{what}: {e}"));
+            self.status.last_text()
         })
     }
 
@@ -245,7 +245,7 @@ impl StudioApp {
         }
         self.ui.collapsed.retain(|x| *x != id);
         self.focus(id);
-        self.status = format!("Added {name}");
+        self.status.set(format!("Added {name}"));
         Ok(id)
     }
 
@@ -253,12 +253,12 @@ impl StudioApp {
     /// named "Group n" by the engine. Not the folder `Group Tracks` makes.
     pub fn edit_group(&mut self, tracks: &[TrackId]) -> Result<Value, String> {
         if tracks.is_empty() {
-            self.status = "Edit Group: select the tracks first".into();
-            return Err(self.status.clone());
+            self.status.set("Edit Group: select the tracks first");
+            return Err(self.status.last_text());
         }
         let list: Vec<u64> = tracks.iter().map(|t| t.0).collect();
         let r = self.run("track.group", json!({"tracks": list, "edit": true, "mix": true}))?;
-        self.status = format!("Edit group of {} track{}", list.len(), if list.len() == 1 { "" } else { "s" });
+        self.status.set(format!("Edit group of {} track{}", list.len(), if list.len() == 1 { "" } else { "s" }));
         Ok(r)
     }
 
@@ -271,20 +271,20 @@ impl StudioApp {
         let s = self.engine.session_arc();
         let ids: Vec<TrackId> = s.tracks.iter().filter(|t| tracks.contains(&t.id) && t.kind != TrackKind::Master).map(|t| t.id).collect();
         if ids.is_empty() {
-            self.status = "Group Tracks: select the tracks to group first".into();
-            return Err(self.status.clone());
+            self.status.set("Group Tracks: select the tracks to group first");
+            return Err(self.status.last_text());
         }
         let headers: Vec<TrackId> = ids.iter().copied().filter(|t| s.track(*t).is_some_and(Track::is_folder)).collect();
         if headers.len() > 1 {
-            self.status = "Groups are one level deep".into();
-            return Err(self.status.clone());
+            self.status.set("Groups are one level deep");
+            return Err(self.status.last_text());
         }
         if let Some(&g) = headers.first() {
             let join: Vec<u64> = ids.iter().filter(|t| **t != g && s.track(**t).is_some_and(|x| parent_of(&s, x) != Some(g))).map(|t| t.0).collect();
             let name = s.track(g).map_or_else(String::new, |t| t.name.clone());
             if join.is_empty() {
-                self.status = format!("{name}: select the tracks to add first");
-                return Err(self.status.clone());
+                self.status.set(format!("{name}: select the tracks to add first"));
+                return Err(self.status.last_text());
             }
             let n = join.len();
             self.composite("Group Tracks", |app, key| {
@@ -292,7 +292,7 @@ impl StudioApp {
                 app.normalize(key)
             })?;
             self.focus(g);
-            self.status = format!("Added {n} track{} to {name}", if n == 1 { "" } else { "s" });
+            self.status.set(format!("Added {n} track{} to {name}", if n == 1 { "" } else { "s" }));
             return Ok(g);
         }
         let nested: Vec<u64> = ids.iter().filter(|t| s.track(**t).and_then(|t| parent_of(&s, t)).is_some()).map(|t| t.0).collect();
@@ -309,7 +309,7 @@ impl StudioApp {
         })?;
         self.ui.collapsed.retain(|x| *x != folder);
         self.focus(folder);
-        self.status = format!("Grouped {n} track{} as {name}", if n == 1 { "" } else { "s" });
+        self.status.set(format!("Grouped {n} track{} as {name}", if n == 1 { "" } else { "s" }));
         Ok(folder)
     }
 
@@ -322,7 +322,7 @@ impl StudioApp {
         self.ui.collapsed.retain(|x| *x != rack);
         self.focus(rack);
         let name = self.engine.session().track(rack).map_or_else(String::new, |t| t.name.clone());
-        self.status = format!("Grouped {} track{} into {name}", list.len(), if list.len() == 1 { "" } else { "s" });
+        self.status.set(format!("Grouped {} track{} into {name}", list.len(), if list.len() == 1 { "" } else { "s" }));
         Ok(rack)
     }
 
@@ -353,8 +353,8 @@ impl StudioApp {
     pub fn ungroup_selected(&mut self) -> Result<Value, String> {
         let groups = self.ungroup_targets();
         if groups.is_empty() {
-            self.status = "Ungroup: select a group first".into();
-            return Err(self.status.clone());
+            self.status.set("Ungroup: select a group first");
+            return Err(self.status.last_text());
         }
         self.ungroup(&groups)
     }
@@ -383,7 +383,8 @@ impl StudioApp {
             self.ui.focus_track = Some(*first);
         }
         let said = format!("Ungrouped {name}{}", reroute_note(&rerouted));
-        self.status = self.with_state_notice(said);
+        let said_text = self.with_state_notice(said);
+        self.status.set(said_text);
         Ok(out)
     }
 
@@ -452,10 +453,10 @@ impl StudioApp {
             return Ok(false);
         }
         self.composite("Move Track", |app, key| app.reorder(&order, key))?;
-        self.status = match chosen.as_slice() {
+        self.status.set(match chosen.as_slice() {
             [one] => format!("Moved {}", s.track(*one).map_or("track", |t| t.name.as_str())),
             many => format!("Moved {} tracks", many.len()),
-        };
+        });
         Ok(true)
     }
 
@@ -516,7 +517,7 @@ impl StudioApp {
             }
             app.reorder(&order, key)
         })?;
-        self.status = format!("Moved {}", tr.name);
+        self.status.set(format!("Moved {}", tr.name));
         Ok(true)
     }
 

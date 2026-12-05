@@ -142,8 +142,8 @@ impl StudioApp {
         distinct.dedup();
         let frozen = distinct.len() > 1 && distinct.iter().any(|c| s.find_clip(*c).and_then(|(t, _)| s.track(t)).is_some_and(|t| t.freeze.is_some()));
         if frozen {
-            self.status = "Track is frozen; unfreeze to edit".into();
-            return Err(self.status.clone());
+            self.status.set("Track is frozen; unfreeze to edit");
+            return Err(self.status.last_text());
         }
         Ok(())
     }
@@ -211,7 +211,7 @@ impl StudioApp {
         self.keys.scroll -= by as f64;
         self.keys.click_tick = self.keys.click_tick.map(|t| t - by);
         if self.keys.step.on {
-            self.status = "Step entry off: another clip came to the front".into();
+            self.status.set("Step entry off: another clip came to the front");
         }
         self.keys.step = StepState::default();
         self.keys.cc.cancel();
@@ -232,8 +232,8 @@ impl StudioApp {
             match all.target(n.start) {
                 Some(part) => to.push((*n, part.clone())),
                 None => {
-                    self.status = "Outside the open clips: draw inside one of them".into();
-                    return Err(self.status.clone());
+                    self.status.set("Outside the open clips: draw inside one of them");
+                    return Err(self.status.last_text());
                 }
             }
         }

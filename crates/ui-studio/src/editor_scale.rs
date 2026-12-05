@@ -71,7 +71,7 @@ impl StudioApp {
             }
         });
         if let Err(e) = saved {
-            self.status = format!("The editor's scale is set, but it could not be saved: {e}");
+            self.status.set(format!("The editor's scale is set, but it could not be saved: {e}"));
         }
     }
 

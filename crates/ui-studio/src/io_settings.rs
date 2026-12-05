@@ -163,7 +163,7 @@ impl StudioApp {
             // start, a Record's input) it is also the command's refusal (ADR 0062 section 7).
             Err(e) if self.admission.admitting() => {
                 let why = format!("The audio engine did not take the input and output table: {e}");
-                self.status.clone_from(&why);
+                self.status.set(&why);
                 self.admission.note_refused(&why);
             }
             Err(_) => {}

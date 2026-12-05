@@ -525,7 +525,7 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, draw: Rect, id: egui::Id, font: 
                 Some(v) => {
                     let _ = app.set_value(e.target, v);
                 }
-                None => app.status = format!("\"{}\" is not a {}", e.text.trim(), if e.target.is_pan() { "pan position" } else { "level" }),
+                None => app.status.set(format!("\"{}\" is not a {}", e.text.trim(), if e.target.is_pan() { "pan position" } else { "level" })),
             }
             return;
         }

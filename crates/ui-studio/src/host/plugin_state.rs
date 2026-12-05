@@ -39,14 +39,14 @@ impl StudioApp {
         let limit = self.ui.low_latency.then_some(self.ui.low_latency_limit_ms);
         if let Err(e) = p.set_low_latency(limit) {
             self.admission.publication_error = Some(e);
-            self.status = format!("Low Latency: {e:?}");
-            self.admission.note_publication_refused(&self.status);
+            self.status.set(format!("Low Latency: {e:?}"));
+            self.admission.note_publication_refused(&self.status.last_text());
             return false;
         }
         if let Err(e) = p.set_monitor_armed(self.ui.monitor_armed) {
             self.admission.publication_error = Some(e);
-            self.status = format!("Monitor Armed Tracks: {e:?}");
-            self.admission.note_publication_refused(&self.status);
+            self.status.set(format!("Monitor Armed Tracks: {e:?}"));
+            self.admission.note_publication_refused(&self.status.last_text());
             return false;
         }
         self.low_latency.pending = true;
@@ -54,7 +54,7 @@ impl StudioApp {
         if matches!(result, Err(transit_playback::PlayerError::NeedsReopen { .. })) {
             if let Err(error) = self.reconnect_with_player(false) {
                 self.player_requests.fail(&mut self.status, error);
-                self.admission.note_publication_refused(&self.status);
+                self.admission.note_publication_refused(&self.status.last_text());
                 return false;
             }
             // A device that opens again here clears a reopen that gave up (or is pending), as
@@ -74,7 +74,7 @@ impl StudioApp {
         }
         if self.player_requests.result(&mut self.status, result).is_none() {
             // A publication the Player refused: inside an admission, the command's refusal.
-            self.admission.note_publication_refused(&self.status);
+            self.admission.note_publication_refused(&self.status.last_text());
             return false;
         }
         self.low_latency.published = self.low_latency.revision;
@@ -135,7 +135,7 @@ impl StudioApp {
     fn note_unrefreshed(&mut self, busy: Vec<String>) {
         self.state_notice = (!busy.is_empty()).then(|| format!("State of {} not refreshed; stored state kept", busy.join(", ")));
         if let Some(notice) = &self.state_notice {
-            self.status = notice.clone();
+            self.status.set(notice.clone());
         }
     }
 
@@ -151,7 +151,7 @@ impl StudioApp {
         let Some(player) = &self.player else { return Ok(true) };
         let states = player.capture_states_for_reopen(&self.engine.session_arc());
         let busy = player.take_unrefreshed_states();
-        let states = self.player_requests.result(&mut self.status, states).ok_or_else(|| self.status.clone())?;
+        let states = self.player_requests.result(&mut self.status, states).ok_or_else(|| self.status.last_text())?;
         let Some(states) = states else { return Ok(false) };
         self.store_plugin_states(Ok(states))?;
         self.note_unrefreshed(busy);
@@ -162,7 +162,7 @@ impl StudioApp {
         &mut self,
         states: Result<transit_playback::PluginStates, transit_playback::PlayerError>,
     ) -> Result<(), String> {
-        let states = self.player_requests.result(&mut self.status, states).ok_or_else(|| self.status.clone())?;
+        let states = self.player_requests.result(&mut self.status, states).ok_or_else(|| self.status.last_text())?;
         for (t, slot, data) in states {
             // A hosted plug-in's state that the session already holds is not stored again: the
             // document stays the one the player has confirmed, so a capture right after another
@@ -185,8 +185,8 @@ impl StudioApp {
             };
             let state = transit_model::b64::encode(&data);
             if let Err(e) = self.execute_ui("mix.insert_state", &json!({"track": t.0, "slot": slot, "state": state})) {
-                self.status = format!("Cannot store plugin state: {e}");
-                return Err(self.status.clone());
+                self.status.set(format!("Cannot store plugin state: {e}"));
+                return Err(self.status.last_text());
             }
         }
         Ok(())

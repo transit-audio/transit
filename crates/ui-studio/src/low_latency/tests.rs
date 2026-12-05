@@ -72,7 +72,7 @@ fn command_publishes_without_a_session_edit_and_query_reports_adopted_latency() 
     assert!(unknown["device"].is_null() && unknown["total"].is_null());
     assert_eq!(app.engine.path_latency.text(), "Path latency: unknown (device output latency unavailable)");
     app.player.as_mut().unwrap().output_latency = Some(std::time::Duration::from_micros(1500));
-    app.status = "later message".into();
+    app.status.set("later message");
     for _ in 0..3 {
         step(&mut app);
     }

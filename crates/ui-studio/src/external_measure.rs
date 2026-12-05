@@ -389,7 +389,7 @@ impl StudioApp {
             }
             Err(e) => Outcome { track: r.track, text: error_text(&e, &r.ret), keep: None, stored: false, keep_on: r.output.clone() },
         };
-        self.status.clone_from(&outcome.text);
+        self.status.set(&outcome.text);
         self.external_measure.outcome = Some(outcome);
     }
 
@@ -428,7 +428,7 @@ impl StudioApp {
             o.text.clone_from(&text);
             o.stored = true;
         }
-        self.status = text;
+        self.status.set(text);
         Ok(())
     }
 
@@ -474,7 +474,7 @@ impl StudioApp {
             _ => Err("`action` is start, cancel, keep or status".into()),
         };
         if let Err(why) = &result {
-            self.status.clone_from(why);
+            self.status.set(why);
         }
         result?;
         let progress = self.external_measure_progress();

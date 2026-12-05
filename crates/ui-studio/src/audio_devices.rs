@@ -365,7 +365,7 @@ impl StudioApp {
         }
         let Some(dir) = self.autosave_dir.as_deref().and_then(std::path::Path::parent) else { return };
         if let Err(e) = persist_audio(&dir.join("ui.json"), &self.ui) {
-            self.status = format!("Audio is running, but its settings could not be saved: {e}");
+            self.status.set(format!("Audio is running, but its settings could not be saved: {e}"));
         }
     }
 }
@@ -483,7 +483,7 @@ impl StudioApp {
         }
         let Some(dir) = self.autosave_dir.as_deref().and_then(std::path::Path::parent) else { return };
         if let Err(e) = persist_audio(&dir.join("ui.json"), &self.ui) {
-            self.status = format!("The calibration is in use, but the settings could not be saved: {e}");
+            self.status.set(format!("The calibration is in use, but the settings could not be saved: {e}"));
         }
     }
 
@@ -538,7 +538,7 @@ impl StudioApp {
     pub fn apply_audio(&mut self, cfg: AudioConfig) -> Result<(), String> {
         validate(&cfg)?;
         if self.record_engaged() {
-            self.status = REFUSED_RECORDING.into();
+            self.status.set(REFUSED_RECORDING);
             return Err(REFUSED_RECORDING.into());
         }
         let old = std::mem::replace(&mut self.ui.audio, cfg);
@@ -559,7 +559,7 @@ impl StudioApp {
         self.audio_devices.input_reported = None;
         if self.null_audio {
             self.audio_devices.notes.clear();
-            self.status = NULL_AUDIO_SAVED.into();
+            self.status.set(NULL_AUDIO_SAVED);
             return Ok(());
         }
         let (opened, captured) = if self.player.is_some() || self.audio_devices.fake.is_some() {
@@ -576,7 +576,7 @@ impl StudioApp {
             (self.opened(), captured)
         } else {
             self.audio_devices.notes.clear();
-            self.status = "Audio devices saved. Audio is off in this run (--no-audio); they open at the next start.".into();
+            self.status.set("Audio devices saved. Audio is off in this run (--no-audio); they open at the next start.");
             return Ok(());
         };
         let mut notes = fallback_notes(&cfg, self.audio_devices.systems.as_deref(), &opened);
@@ -586,15 +586,16 @@ impl StudioApp {
         notes.extend(calibration.clone());
         notes.extend(self.not_opened_note());
         let stopped = if was_playing { "Playback stopped to change devices. " } else { "" };
-        self.status = if notes.is_empty() {
+        let mut said = if notes.is_empty() {
             let name = opened.output.unwrap_or_else(|| "no audio device".into());
             format!("{stopped}Audio devices reopened: {name}.")
         } else {
             format!("{stopped}{}", jack_calibration::notes_status(&notes, calibration.as_ref()))
         };
         if !captured {
-            self.status.push_str(" Audio recovered from the document state; live plug-in state was unavailable after the audio fault.");
+            said.push_str(" Audio recovered from the document state; live plug-in state was unavailable after the audio fault.");
         }
+        self.status.set(said);
         self.audio_devices.notes = notes;
         Ok(())
     }
@@ -602,11 +603,11 @@ impl StudioApp {
     /// The window's Reconnect: reopen the same choices (a device came back, a driver changed).
     pub fn reconnect_audio_devices(&mut self) {
         if self.record_engaged() {
-            self.status = REFUSED_RECORDING.into();
+            self.status.set(REFUSED_RECORDING);
             return;
         }
         if self.audio_devices.panel.is_some() {
-            self.status = PANEL_OPEN_FIRST.into();
+            self.status.set(PANEL_OPEN_FIRST);
             return;
         }
         let _ = self.reopen_audio();
@@ -689,7 +690,7 @@ impl StudioApp {
             midi: self.diagnostics_midi(),
             open_asio_driver: self.running_native_asio(),
             strips: self.strip_names(),
-            last_status: self.status_age.last().cloned(),
+            last_status: self.status.last_shown().cloned(),
             plugin_host: self.plugin_host_lines(),
             deferred_services: transit_dsp::host_call::deferred(),
             note_view_dropped: Some(transit_mix::note_view_dropped_total()),
@@ -860,11 +861,11 @@ impl StudioApp {
         match devices::native_asio_control_panel(driver) {
             Ok(rx) => {
                 self.audio_devices.panel = Some(rx);
-                self.status = format!(
+                self.status.set(format!(
                     "“{driver}” driver settings are open. A driver that asks for a reset is reopened when they close; otherwise Reconnect after changing the buffer size or the rate."
-                );
+                ));
             }
-            Err(e) => self.status = format!("ASIO driver settings: {e}"),
+            Err(e) => self.status.set(format!("ASIO driver settings: {e}")),
         }
     }
 
@@ -874,15 +875,15 @@ impl StudioApp {
         match rx.try_recv() {
             Ok(Ok(())) => {
                 self.audio_devices.panel = None;
-                self.status = if self.reopen.pending() {
-                    "ASIO driver settings closed. The driver asked for a reset: reopening the device.".into()
+                self.status.set(if self.reopen.pending() {
+                    "ASIO driver settings closed. The driver asked for a reset: reopening the device."
                 } else {
-                    "ASIO driver settings closed. If you changed the buffer size or the rate, use Reconnect.".into()
-                };
+                    "ASIO driver settings closed. If you changed the buffer size or the rate, use Reconnect."
+                });
             }
             Ok(Err(e)) => {
                 self.audio_devices.panel = None;
-                self.status = format!("ASIO driver settings: {e}");
+                self.status.set(format!("ASIO driver settings: {e}"));
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => self.audio_devices.panel = None,
@@ -928,7 +929,7 @@ fn check(app: &mut StudioApp) {
     } else {
         format!("Input “{want}” is not available; recording from “{}”.", pair.1)
     };
-    app.status = format!("{note} {CHOOSE_ANOTHER}");
+    app.status.set(format!("{note} {CHOOSE_ANOTHER}"));
     app.audio_devices.notes.retain(|n| !n.starts_with("Input ") && !n.starts_with("On ASIO"));
     app.audio_devices.notes.push(note);
     app.audio_devices.input_reported = Some(pair);
@@ -960,7 +961,7 @@ pub(crate) fn startup_notes(app: &mut StudioApp) {
     notes.extend(calibration.clone());
     notes.extend(app.not_opened_note());
     if !notes.is_empty() {
-        app.status = jack_calibration::notes_status(&notes, calibration.as_ref());
+        app.status.set(jack_calibration::notes_status(&notes, calibration.as_ref()));
         app.audio_devices.notes = notes;
     }
 }

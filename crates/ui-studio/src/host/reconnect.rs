@@ -37,7 +37,7 @@ impl StudioApp {
             self.stop_for_reopen();
             let now = self.last_frame.unwrap_or_default();
             if self.reopen.trouble(cause, now) || recording || playing {
-                self.status = reopen_note(&self.reopen, recording, playing);
+                self.status.set(reopen_note(&self.reopen, recording, playing));
             }
             return;
         }
@@ -47,13 +47,13 @@ impl StudioApp {
         } else if recording || playing {
             self.stop_play();
         }
-        self.status = if recording {
+        self.status.set(if recording {
             format!("Recording stopped: {cause}. The take is kept up to there. {then}")
         } else if playing {
             format!("Playback stopped: {cause}. {then}")
         } else {
             format!("Audio output: {cause}. {then}")
-        };
+        });
     }
 
     /// Stop recording, keeping the take, when the input device or the disk fails.
@@ -68,7 +68,7 @@ impl StudioApp {
                     log::warn!("recording: input lost while recording: {}", r.loss_report().unwrap_or_else(|| format!("{lost} ms")));
                 }
                 self.lost_shown = lost;
-                self.status = format!("This take has lost {lost} ms of input so far; it keeps its timing with silence there.");
+                self.status.set(format!("This take has lost {lost} ms of input so far; it keeps its timing with silence there."));
             }
             return;
         };
@@ -95,7 +95,7 @@ impl StudioApp {
                     self.stop_for_reopen();
                     let now = self.last_frame.unwrap_or_default();
                     if self.reopen.trouble(cause, now) || recording {
-                        self.status = reopen_note(&self.reopen, recording, false);
+                        self.status.set(reopen_note(&self.reopen, recording, false));
                     }
                     return;
                 }
@@ -103,11 +103,11 @@ impl StudioApp {
             }
             Trouble::Disk(what) => (what, "Check the disk, then record again."),
         };
-        self.status = if recording {
+        self.status.set(if recording {
             format!("Recording stopped: {what}. The take is kept up to there. {then}")
         } else {
             format!("Audio input: {what}. {then}")
-        };
+        });
     }
 
     /// Reopen audio with editors closed before teardown. Never interrupt a recording.
@@ -117,10 +117,10 @@ impl StudioApp {
             Ok(captured) => {
                 self.reopen.reconnected();
                 if !captured {
-                    self.status = STATE_FROM_DOCUMENT.into();
+                    self.status.set(STATE_FROM_DOCUMENT);
                 }
                 if let Some(note) = self.audio_devices.link_note.clone() {
-                    self.status = note;
+                    self.status.set(note);
                 }
             }
             Err(error) => self.player_requests.fail(&mut self.status, error),
@@ -136,11 +136,11 @@ impl StudioApp {
             return false;
         }
         let what = self.reopen.cause().map_or("driver reset", ReopenCause::text);
-        self.status = if self.reopen.gave_up() {
+        self.status.set(if self.reopen.gave_up() {
             format!("The audio device did not reopen after the {what}. Use Audio › Reconnect Device.")
         } else {
             format!("The audio device is reopening after the {what}; try again in a moment.")
-        };
+        });
         true
     }
 
@@ -181,7 +181,7 @@ impl StudioApp {
         {
             let (recording, playing) = (self.record_engaged(), self.is_playing());
             self.stop_for_reopen();
-            self.status = reopen_note(&self.reopen, recording, playing);
+            self.status.set(reopen_note(&self.reopen, recording, playing));
         }
         // The backend is asked only once an attempt is due, not every frame.
         if !self.reopen.due(now, false) {
@@ -206,7 +206,7 @@ impl StudioApp {
             Ok(_) if player.is_some_and(|p| !p.silent && p.reopen_cause().is_some()) => REOPENED_AND_ASKED_AGAIN.to_owned(),
             Ok(_) => player.and_then(Player::initial_error).unwrap_or("it did not open").to_owned(),
         };
-        self.status = if opened {
+        let mut said = if opened {
             format!("“{name}” reopened after the {what}.")
         } else if self.reopen.gave_up() {
             format!(
@@ -217,14 +217,15 @@ impl StudioApp {
             format!("The device did not reopen after the {what} yet ({why}); trying again.")
         };
         if matches!(result, Ok(false)) {
-            self.status.push(' ');
-            self.status.push_str(STATE_FROM_DOCUMENT);
+            said.push(' ');
+            said.push_str(STATE_FROM_DOCUMENT);
         }
         // Only a restore on a reopened device says anything here.
         if let Some(note) = &self.audio_devices.link_note {
-            self.status.push(' ');
-            self.status.push_str(note);
+            said.push(' ');
+            said.push_str(note);
         }
+        self.status.set(said);
     }
 
     /// [`Self::reconnect_audio_using`] with the Player the app opens (in tests, the scripted one

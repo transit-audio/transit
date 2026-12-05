@@ -161,7 +161,8 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                     Some(notes) => format!("{saved}. {notes}"),
                     None => saved,
                 };
-                app.status = app.with_state_notice(status);
+                let said_text = app.with_state_notice(status);
+                app.status.set(said_text);
             }
         }
         Some(Act::GiveUp) => app.give_up_on_stuck_plugins(),
@@ -187,7 +188,7 @@ impl StudioApp {
         // The thread no longer counts as not responding: no "it has returned" message follows.
         self.host_wedged_shown = 0;
         let names: Vec<&str> = gave.plugins.iter().map(|n| &**n).collect();
-        self.status = if names.is_empty() {
+        self.status.set(if names.is_empty() {
             "No plug-in host thread is stuck now".into()
         } else {
             let others = gave.quarantined.saturating_sub(names.len());
@@ -200,7 +201,7 @@ impl StudioApp {
                 "Gave up on {}{with}: no more requests until transit restarts, their audio keeps playing and saves keep their stored state; new plug-ins load normally",
                 names.join(", ")
             )
-        };
+        });
     }
 }
 

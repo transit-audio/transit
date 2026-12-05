@@ -6,7 +6,7 @@ impl StudioApp {
     pub(crate) fn autosave_changes(&mut self) {
         self.poll_journal();
         if let Some(e) = self.autosaver.as_ref().and_then(transit_engine::autosave::Autosaver::failure) {
-            self.status = format!("Autosave failed: {e}");
+            self.status.set(format!("Autosave failed: {e}"));
         }
         if self.autosave_dir.is_none() || self.engine.revision == self.autosaved_rev {
             return;
@@ -91,7 +91,7 @@ impl StudioApp {
         let Some(w) = &self.autosaver else { return false };
         let written = w.flush();
         if let Err(e) = &written {
-            self.status = format!("Autosave failed: {e}");
+            self.status.set(format!("Autosave failed: {e}"));
         }
         written.is_ok()
     }
@@ -142,17 +142,17 @@ impl StudioApp {
         }
         self.panic_rev = self.engine.revision;
         let saved = self.engine.is_dirty() && self.write_autosave();
-        self.status = if saved {
-            "Internal error (see the log). Your changes were autosaved: save them, then restart.".into()
+        self.status.set(if saved {
+            "Internal error (see the log). Your changes were autosaved: save them, then restart."
         } else {
-            "Internal error (see the log). Restart to be safe.".into()
-        };
+            "Internal error (see the log). Restart to be safe."
+        });
     }
 
     /// Replace the open session with unsaved work an earlier run left behind.
     pub fn recover(&mut self, left: &transit_engine::autosave::Leftover) {
         if self.record_engaged() {
-            self.status = "Stop recording before recovering other work.".into();
+            self.status.set("Stop recording before recovering other work.");
             return;
         }
         self.close_autosave();
@@ -170,26 +170,27 @@ impl StudioApp {
                 if !retry && self.write_autosave() {
                     transit_engine::autosave::discard(left);
                 }
-                self.status = match missing.len() {
+                // The recovery's message, built here and said once (tables E).
+                let mut report = match missing.len() {
                     0 => format!("Recovered “{}”. Save it to keep the changes.", left.name),
                     n => recovered_with_missing(&left.name, n),
                 };
                 match midi {
                     Ok(done) => {
                         if !done.clips.is_empty() {
-                            self.status = format!("{} {}", self.status, recovered_clips(done.clips.len()));
+                            report = format!("{report} {}", recovered_clips(done.clips.len()));
                         }
                         // Notes played before the count-in started are not in the take: said, as a normal Stop says it.
                         if done.before_count_in > 0 {
-                            self.status =
-                                format!("{}; {}.", self.status.trim_end_matches('.'), super::recording::before_count_in_note(done.before_count_in));
+                            report = format!("{}; {}.", report.trim_end_matches('.'), super::recording::before_count_in_note(done.before_count_in));
                         }
                     }
-                    Err(e) => self.status = format!("{} The MIDI take couldn't be recovered: {e}", self.status),
+                    Err(e) => report = format!("{report} The MIDI take couldn't be recovered: {e}"),
                 }
-                self.report_lap_notes(said);
+                self.report_lap_notes(&mut report, said);
+                self.status.set(report);
             }
-            Err(e) => self.status = format!("Couldn't recover “{}”: {e}", left.name),
+            Err(e) => self.status.set(format!("Couldn't recover “{}”: {e}", left.name)),
         }
     }
 }

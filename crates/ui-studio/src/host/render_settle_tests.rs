@@ -106,7 +106,7 @@ fn a_cancels_text_never_contradicts_the_result_it_returned() {
             }
             t.step();
         }
-        assert_eq!((t.app.lifecycle.phase, t.app.status.as_str()), (TransportPhase::Stopped, want));
+        assert_eq!((t.app.lifecycle.phase, t.app.status.shown()), (TransportPhase::Stopped, want));
     }
 }
 

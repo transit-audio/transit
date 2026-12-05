@@ -61,7 +61,7 @@ fn command(app: &mut StudioApp, dev: Dev, folder: &str, preview: bool, replace: 
             Some(reply)
         }
         Err(error) => {
-            app.status = error.clone();
+            app.status.set(error.clone());
             view(app, dev.uid()).note = Some(error);
             None
         }

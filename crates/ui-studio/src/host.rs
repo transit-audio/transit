@@ -64,6 +64,7 @@ mod timed_read;
 mod transport;
 
 use crate::{MeterDisplay, StudioApp};
+use lifecycle::StatusLine;
 use serde_json::json;
 use transit_engine::TransportRequest;
 use transit_model::TrackId;
@@ -104,7 +105,7 @@ impl StudioApp {
         }
         if let Some(p) = &self.player {
             if self.player_requests.result(&mut self.status, p.close_input(&mut self.recorder)).is_none() {
-                self.admission.note_refused(&self.status);
+                self.admission.note_refused(&self.status.last_text());
             }
         } else {
             self.recorder = None;
@@ -331,17 +332,17 @@ impl Default for PlayerRequests {
 }
 
 impl PlayerRequests {
-    pub(crate) fn fail(&mut self, status: &mut String, message: String) {
+    pub(crate) fn fail(&mut self, status: &mut StatusLine, message: String) {
         log::warn!("{message}");
         let error = self.error.get_or_insert_with(String::new);
         if !error.is_empty() {
             error.push_str("; ");
         }
         error.push_str(&message);
-        status.clone_from(error);
+        status.set(error.as_str());
     }
 
-    pub(crate) fn result<T>(&mut self, status: &mut String, result: Result<T, transit_playback::PlayerError>) -> Option<T> {
+    pub(crate) fn result<T>(&mut self, status: &mut StatusLine, result: Result<T, transit_playback::PlayerError>) -> Option<T> {
         match result {
             Ok(value) => Some(value),
             Err(error) => {
@@ -359,9 +360,9 @@ impl PlayerRequests {
         self.error = None;
     }
 
-    pub(crate) fn show_error(&mut self, status: &mut String) {
+    pub(crate) fn show_error(&mut self, status: &mut StatusLine) {
         if let Some(error) = self.error.take() {
-            *status = error;
+            status.set(error);
         }
     }
 }

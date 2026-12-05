@@ -312,7 +312,7 @@ pub fn refuses(app: &mut StudioApp, id: &str) -> bool {
     }
     let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
     if replacing {
-        app.status = "Finish or cancel the export first".into();
+        app.status.set("Finish or cancel the export first");
     }
     replacing
 }
@@ -349,7 +349,7 @@ impl StudioApp {
             return true;
         }
         let Some(t) = self.focus_track() else {
-            self.status = "Select a track or a clip to rename.".into();
+            self.status.set("Select a track or a clip to rename.");
             return false;
         };
         let strip = self.mixer.layout.strips.iter().find(|x| x.track == t.0).map(|x| x.name_rect);
@@ -375,8 +375,8 @@ impl StudioApp {
             RenameTarget::Pad(t, pad) => crate::sampler_panel::shown_pad_name(self.engine.session(), t, pad),
         };
         if name.is_empty() {
-            self.status = "A name can't be empty; kept the old one.".into();
-            return Err(self.status.clone());
+            self.status.set("A name can't be empty; kept the old one.");
+            return Err(self.status.last_text());
         }
         if current.as_deref() == Some(name) {
             return Ok(json!({"unchanged": true}));
@@ -445,8 +445,8 @@ impl StudioApp {
             match f.range {
                 BounceRange::Selection if !bounce_range(s).is_empty() => (bounce_range(s).start, bounce_range(s).end),
                 BounceRange::Selection => {
-                    self.status = "Nothing is selected: pick a range, or export the whole song.".into();
-                    return Err(self.status.clone());
+                    self.status.set("Nothing is selected: pick a range, or export the whole song.");
+                    return Err(self.status.last_text());
                 }
                 // The whole song includes the pre-count zone (ADR 0052 decision 10).
                 BounceRange::Whole => (s.start(), s.content_end().max(1)),
@@ -456,9 +456,9 @@ impl StudioApp {
         // user chooses that (ADR 0020 decision 9), never silently.
         let left_out = if f.consolidated { transit_engine::cmd::external_in_consolidated(s) } else { transit_engine::cmd::external_in_render(s) };
         if !left_out.is_empty() && !f.without_external && !f.realtime {
-            self.status = format!("{}: render without it, or cancel", external_notice(&left_out));
+            self.status.set(format!("{}: render without it, or cancel", external_notice(&left_out)));
             self.finish.external_question = Some(left_out);
-            return Err(self.status.clone());
+            return Err(self.status.last_text());
         }
         if f.consolidated {
             return self.start_bounce_consolidated(&f);
@@ -468,14 +468,14 @@ impl StudioApp {
         }
         let mut path = std::path::PathBuf::from(f.path.trim());
         if f.path.trim().is_empty() || path.file_name().is_none() {
-            self.status = "Choose where to write the export.".into();
-            return Err(self.status.clone());
+            self.status.set("Choose where to write the export.");
+            return Err(self.status.last_text());
         }
         path = fit_extension(&path, &f.format);
         if path.exists() && self.finish.replace != Replace::Yes {
             self.finish.replace = Replace::Asking;
-            self.status = format!("{} exists", path.display());
-            return Err(self.status.clone());
+            self.status.set(format!("{} exists", path.display()));
+            return Err(self.status.last_text());
         }
         self.finish.replace = Replace::No;
         if f.realtime {
@@ -502,11 +502,12 @@ impl StudioApp {
                 self.finish.job = Some(job);
                 self.finish.bounce_form = None;
                 let status = format!("Exporting to {}…{}", path.display(), left_out_note(&self.engine));
-                self.status = self.with_state_notice(status);
+                let said_text = self.with_state_notice(status);
+                self.status.set(said_text);
                 Ok(())
             }
             Err(e) => {
-                self.status = e.to_string();
+                self.status.set(e.to_string());
                 Err(e.to_string())
             }
         }
@@ -516,8 +517,8 @@ impl StudioApp {
     fn start_bounce_consolidated(&mut self, f: &BounceForm) -> Result<(), String> {
         let dir = f.dir.trim();
         if dir.is_empty() {
-            self.status = "Choose a folder for the stems.".into();
-            return Err(self.status.clone());
+            self.status.set("Choose a folder for the stems.");
+            return Err(self.status.last_text());
         }
         let mut p = json!({"dir": dir, "format": f.format, "bit_depth": f.bit_depth});
         add_bitrate(&mut p, f);
@@ -528,8 +529,8 @@ impl StudioApp {
         match transit_engine::cmd::bounce_consolidated_job(&self.engine, &p) {
             Ok(job) if job.files().iter().any(|x| x.exists()) && self.finish.replace != Replace::Yes => {
                 self.finish.replace = Replace::Asking;
-                self.status = "Some stem or MIDI files exist".into();
-                Err(self.status.clone())
+                self.status.set("Some stem or MIDI files exist");
+                Err(self.status.last_text())
             }
             Ok(job) => match ConsolidatedJob::new(job) {
                 Ok(job) => {
@@ -538,18 +539,19 @@ impl StudioApp {
                         "Exporting consolidated tracks to {dir}...{}",
                         left_out_note_for(&transit_engine::cmd::external_in_consolidated(self.engine.session()))
                     );
-                    self.status = self.with_state_notice(status);
+                    let said_text = self.with_state_notice(status);
+                    self.status.set(said_text);
                     self.finish.consolidated_job = Some(job);
                     self.finish.bounce_form = None;
                     Ok(())
                 }
                 Err(e) => {
-                    self.status = e.clone();
+                    self.status.set(e.clone());
                     Err(e)
                 }
             },
             Err(e) => {
-                self.status = e.to_string();
+                self.status.set(e.to_string());
                 Err(e.to_string())
             }
         }
@@ -560,13 +562,13 @@ impl StudioApp {
     fn start_bounce_paths(&mut self, f: &BounceForm, start: i64, end: i64) -> Result<(), String> {
         let dir = f.dir.trim();
         if dir.is_empty() {
-            self.status = "Choose a folder for the stems.".into();
-            return Err(self.status.clone());
+            self.status.set("Choose a folder for the stems.");
+            return Err(self.status.last_text());
         }
         let picked: Vec<&str> = f.paths.iter().filter(|c| c.checked).map(|c| c.name.as_str()).collect();
         if picked.is_empty() {
-            self.status = "Check at least one output path.".into();
-            return Err(self.status.clone());
+            self.status.set("Check at least one output path.");
+            return Err(self.status.last_text());
         }
         let normalize = match (f.normalize, f.joint) {
             (false, _) => json!(false),
@@ -583,20 +585,21 @@ impl StudioApp {
         match transit_engine::cmd::bounce_paths_job(&self.engine, &p) {
             Ok(job) if job.files().iter().any(|x| x.exists()) && self.finish.replace != Replace::Yes => {
                 self.finish.replace = Replace::Asking;
-                self.status = "Some stem files exist".into();
-                Err(self.status.clone())
+                self.status.set("Some stem files exist");
+                Err(self.status.last_text())
             }
             Ok(job) => {
                 self.finish.replace = Replace::No;
                 let status = format!("Exporting {} stems to {dir}...{}", job.files().len(), left_out_note(&self.engine));
-                self.status = self.with_state_notice(status);
+                let said_text = self.with_state_notice(status);
+                self.status.set(said_text);
                 self.finish.path_job = Some(job);
                 self.finish.paths_request = Some(p);
                 self.finish.bounce_form = None;
                 Ok(())
             }
             Err(e) => {
-                self.status = e.to_string();
+                self.status.set(e.to_string());
                 Err(e.to_string())
             }
         }
@@ -653,14 +656,14 @@ impl StudioApp {
         let p = Self::realtime_params(f, path, start, end);
         self.run("file.bounce_mix", p)?;
         self.finish.bounce_form = None;
-        self.status = format!("Rendering in real time to {}\u{2026}", path.display());
+        self.status.set(format!("Rendering in real time to {}\u{2026}", path.display()));
         Ok(())
     }
 
     /// "Render in real time": the mix plays through the live device with its External Instruments.
     pub fn bounce_in_realtime(&mut self) -> Result<(), String> {
         if let Some(why) = self.form_realtime_blocker() {
-            self.status.clone_from(&why);
+            self.status.set(&why);
             return Err(why);
         }
         self.finish.external_question = None;
@@ -693,7 +696,7 @@ impl StudioApp {
             job.cancel();
         }
         if self.finish.job.take().is_some() || self.finish.path_job.take().is_some() || self.finish.consolidated_job.is_some() {
-            self.status = "Export cancelled".into();
+            self.status.set("Export cancelled");
         }
         let _ = self.admit(crate::host::Cause::RenderCancel);
         self.finish.bounce_form = None;
@@ -710,11 +713,11 @@ impl StudioApp {
         let frozen = self.engine.session().track(t).is_some_and(|x| x.freeze.is_some());
         if frozen {
             let r = self.run("track.unfreeze", json!({"tracks": [t.0]}))?;
-            self.status = format!("Unfroze {name}: its plug-ins are back");
+            self.status.set(format!("Unfroze {name}: its plug-ins are back"));
             return Ok(r);
         }
         let r = self.run("track.freeze", json!({"tracks": [t.0]}))?;
-        self.status = format!("Froze {name} to audio: its plug-ins are off (Unfreeze to edit)");
+        self.status.set(format!("Froze {name} to audio: its plug-ins are off (Unfreeze to edit)"));
         Ok(r)
     }
 
@@ -722,7 +725,7 @@ impl StudioApp {
     pub fn flatten_track(&mut self, t: TrackId) -> Result<Value, String> {
         let name = self.track_name(t);
         let r = self.run("track.flatten", json!({"tracks": [t.0]}))?;
-        self.status = format!("Flattened {name} to audio; its instrument and inserts are removed (Undo restores them)");
+        self.status.set(format!("Flattened {name} to audio; its instrument and inserts are removed (Undo restores them)"));
         Ok(r)
     }
 
@@ -830,7 +833,7 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
     let until = std::time::Instant::now() + std::time::Duration::from_millis(30);
     let path = job.path().to_string_lossy().into_owned();
     let secs = app.engine.session().sample_rate.seconds(job.range().len());
-    app.status = match job.step(|| std::time::Instant::now() < until) {
+    app.status.set(match job.step(|| std::time::Instant::now() < until) {
         Ok(None) => {
             ctx.request_repaint();
             return;
@@ -840,7 +843,7 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
             format!("Exported to {path} ({secs:.1} s, peak {:.1} dBFS)", done.peak_db)
         }
         Err(e) => e.to_string(),
-    };
+    });
     app.finish.job = None;
     if matches!(app.dialog, Some(Dialog::Bounce)) {
         app.dialog = None;
@@ -851,7 +854,7 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
 fn step_consolidated_bounce(app: &mut StudioApp, ctx: &egui::Context) {
     let Some(job) = &mut app.finish.consolidated_job else { return };
     let dir = job.dir().to_string_lossy().into_owned();
-    app.status = match job.poll() {
+    app.status.set(match job.poll() {
         None => {
             ctx.request_repaint();
             return;
@@ -866,7 +869,7 @@ fn step_consolidated_bounce(app: &mut StudioApp, ctx: &egui::Context) {
             status
         }
         Some(Err(e)) => e,
-    };
+    });
     app.finish.consolidated_job = None;
     if matches!(app.dialog, Some(Dialog::Bounce)) {
         app.dialog = None;
@@ -878,7 +881,7 @@ fn step_path_bounce(app: &mut StudioApp, ctx: &egui::Context) {
     let Some(job) = &mut app.finish.path_job else { return };
     let until = std::time::Instant::now() + std::time::Duration::from_millis(30);
     let dir = job.dir().to_string_lossy().into_owned();
-    app.status = match job.step(|| std::time::Instant::now() < until) {
+    app.status.set(match job.step(|| std::time::Instant::now() < until) {
         Ok(None) => {
             ctx.request_repaint();
             return;
@@ -890,7 +893,7 @@ fn step_path_bounce(app: &mut StudioApp, ctx: &egui::Context) {
             format!("Exported {} stems to {dir}{note}", done.stems.len())
         }
         Err(e) => e.to_string(),
-    };
+    });
     app.finish.path_job = None;
     if matches!(app.dialog, Some(Dialog::Bounce)) {
         app.dialog = None;
@@ -1235,7 +1238,7 @@ fn external_question(app: &mut StudioApp, ctx: &egui::Context, names: &[String])
         let _ = app.bounce_without_external();
     } else if no {
         app.finish.external_question = None;
-        app.status = "Export not started".into();
+        app.status.set("Export not started");
     }
 }
 
@@ -1267,7 +1270,7 @@ fn replace_question(app: &mut StudioApp, ctx: &egui::Context, f: &BounceForm) {
         let _ = app.start_bounce();
     } else if no {
         app.finish.replace = Replace::No;
-        app.status = "Export not started".into();
+        app.status.set("Export not started");
     }
 }
 

@@ -123,7 +123,7 @@ impl StudioApp {
             )
         };
         if let Err(e) = r {
-            self.status = e.to_string();
+            self.status.set(e.to_string());
         }
     }
 }

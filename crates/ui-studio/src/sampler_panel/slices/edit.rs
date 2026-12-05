@@ -37,7 +37,7 @@ pub(crate) fn send(app: &mut StudioApp, dev: Dev, v: &mut SlicesView, panel: Pan
         Ok(a) => (Some(a), None),
         Err(e) => {
             let text = words(&e);
-            app.status = text.clone();
+            app.status.set(text.clone());
             (None, Some(text))
         }
     };

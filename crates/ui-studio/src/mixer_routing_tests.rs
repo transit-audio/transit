@@ -241,7 +241,7 @@ fn a_send_target_click_retargets_and_a_right_click_has_pre_post_and_remove() {
 }
 
 fn status_of(app: &StudioApp) -> String {
-    app.status.clone()
+    app.status.to_string()
 }
 
 #[test]

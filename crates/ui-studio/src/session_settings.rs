@@ -36,7 +36,7 @@ fn automation(app: &mut StudioApp, ui: &mut egui::Ui) -> egui::Response {
     }
     if response.changed() {
         if let Err(e) = app.execute_ui_merged("setup.session", &json!({"touch_return_ms": ms}), "touch_return_ms") {
-            app.status = e.to_string();
+            app.status.set(e.to_string());
         }
         if !response.dragged() {
             app.engine.end_merge();

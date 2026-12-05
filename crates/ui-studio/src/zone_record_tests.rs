@@ -119,12 +119,12 @@ fn the_beat_pulse_follows_the_transport_in_the_zone() {
 #[test]
 fn audio_left_before_bar_1_is_said_on_the_status_line() {
     let mut app = app(None);
-    app.status = "Recorded 1 clip (2.0 s) on Audio 1".into();
+    let mut report = String::from("Recorded 1 clip (2.0 s) on Audio 1");
     let mark = app.lap_mark();
     app.engine.warn(transit_engine::io::before_bar_one_note(0.5, "Vox_01.wav"));
-    app.report_lap_notes(mark);
+    app.report_lap_notes(&mut report, mark);
     assert_eq!(
-        app.status,
+        report,
         "Recorded 1 clip (2.0 s) on Audio 1. Audio recorded before bar 1 is not in the clip (audio clips start at bar 1): its first 0.50 s stay in Vox_01.wav."
     );
 }
@@ -141,7 +141,8 @@ fn an_early_only_audio_take_does_not_say_recorded_nothing() {
     let mark = app.lap_mark();
     let plan = transit_engine::io::Recording::new(-960);
     assert!(app.place_takes(&plan, vec![(track, path)], -480, 1).is_empty());
-    app.report_lap_notes(mark);
-    assert!(app.status.starts_with("No audio clips placed. Audio recorded before bar 1"), "{}", app.status);
-    assert!(app.status.contains("stay in"));
+    let mut report = app.status.last_text();
+    app.report_lap_notes(&mut report, mark);
+    assert!(report.starts_with("No audio clips placed. Audio recorded before bar 1"), "{report}");
+    assert!(report.contains("stay in"));
 }

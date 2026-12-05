@@ -78,7 +78,7 @@ const LAST: i64 = 1 << 40;
 type Step = (bool, bool, i64, i64, bool, String);
 
 fn seen_step(app: &StudioApp) -> Step {
-    (app.is_playing(), app.play_pending(), app.midi_transport.retained, app.cursor(), app.engine.transport.recording, app.status.clone())
+    (app.is_playing(), app.play_pending(), app.midi_transport.retained, app.cursor(), app.engine.transport.recording, app.status.to_string())
 }
 
 /// Play Edit over 48000 to 50048 from stopped, stepped until it plays; then 32 Locates to 49792

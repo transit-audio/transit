@@ -136,16 +136,16 @@ pub(crate) fn route(app: &mut StudioApp, ctx: &egui::Context, offer: DropOffer) 
         if left > 0 {
             // Said first, so a session that fails to open replaces it with its own reason.
             let name = session.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            app.status = format!(
+            app.status.set(format!(
                 "{left} file{} dropped with {name} {} not imported; drop {} on the session once it is open",
                 if left == 1 { "" } else { "s" },
                 if left == 1 { "was" } else { "were" },
                 if left == 1 { "it" } else { "them" }
-            );
+            ));
         }
         open_path(app, &session.to_string_lossy());
         let asked = matches!(app.dialog, Some(crate::Dialog::SaveChanges { .. }));
-        app.builtin_editor.drops.left_out = (left > 0 && asked).then(|| app.status.clone());
+        app.builtin_editor.drops.left_out = (left > 0 && asked).then(|| app.status.last_text());
         return;
     }
     let (midi, audio): (Vec<PathBuf>, Vec<PathBuf>) = offer.paths.iter().cloned().partition(|p| is_midi(&p.to_string_lossy()));
@@ -193,7 +193,7 @@ fn is_midi(p: &str) -> bool {
 pub(crate) fn question_answered(app: &mut StudioApp, ran: bool) {
     if let Some(note) = app.builtin_editor.drops.left_out.take()
         && !ran
-        && app.status == note
+        && app.status.shown() == note
     {
         app.status.clear();
     }

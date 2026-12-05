@@ -367,7 +367,7 @@ pub(super) fn recall(app: &mut StudioApp, dev: Dev, file: &Path, step: bool) {
     }
     let uid = dev.uid();
     let refused = |app: &mut StudioApp, why: String| {
-        app.status = why.clone();
+        app.status.set(why.clone());
         view(app, uid).note = Some(why);
     };
     let reply = match reply {
@@ -382,7 +382,7 @@ pub(super) fn recall(app: &mut StudioApp, dev: Dev, file: &Path, step: bool) {
     let name = reply["kit"].as_str().unwrap_or_default().to_string();
     let notice = reply["notice"].as_str().unwrap_or_default().to_string();
     let missing = reply["missing"].as_array().is_some_and(|m| !m.is_empty());
-    app.status = notice.clone();
+    app.status.set(notice.clone());
     let v = view(app, uid);
     v.note = missing.then_some(notice);
     // Selection after a recall (UI state): the view, the bank and the selected pad stay.
@@ -413,7 +413,7 @@ fn save_as(app: &mut StudioApp, dev: Dev, name: &str) {
             view(app, dev.uid()).kit.confirm = Some((Confirm::Overwrite { file, name }, false));
         }
         Some(file) => save_to(app, dev, &file, false),
-        None => app.status = "Name the kit first.".to_string(),
+        None => app.status.set("Name the kit first.".to_string()),
     }
 }
 
@@ -429,7 +429,7 @@ fn save_to(app: &mut StudioApp, dev: Dev, file: &Path, replace: bool) {
             let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let mut words = vec![format!("Kit \"{name}\" saved.")];
             words.extend(r["notes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
-            app.status = words.join(" ");
+            app.status.set(words.join(" "));
             let patch = super::patch_at(app.engine.session(), dev.key);
             let label = dev.ins.preset.clone();
             let v = view(app, uid);
@@ -437,7 +437,7 @@ fn save_to(app: &mut StudioApp, dev: Dev, file: &Path, replace: bool) {
             v.kit.baseline = patch.map(|patch| Baseline { file: path, name, patch, label });
         }
         Err(e) => {
-            app.status = e.clone();
+            app.status.set(e.clone());
             view(app, uid).note = Some(e);
         }
     }
@@ -452,6 +452,6 @@ fn delete(app: &mut StudioApp, dev: Dev, file: &Path) {
                 kit.baseline = None;
             }
         }
-        Err(e) => app.status = format!("Kit: {e}"),
+        Err(e) => app.status.set(format!("Kit: {e}")),
     }
 }

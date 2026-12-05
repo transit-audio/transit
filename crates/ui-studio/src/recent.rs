@@ -72,7 +72,7 @@ impl StudioApp {
     /// question). A file that is gone says so and leaves the list.
     pub fn open_recent(&mut self, path: &Path) {
         if !path.exists() {
-            self.status = "File not found".into();
+            self.status.set("File not found");
             self.ui.forget_recent(path);
             return;
         }

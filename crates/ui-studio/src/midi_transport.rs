@@ -169,7 +169,7 @@ impl StudioApp {
         }
         self.cancel_midi_offers();
         self.set_midi_recovering();
-        self.status = crate::host::MIDI_TRANSPORT_LOST.into();
+        self.status.set(crate::host::MIDI_TRANSPORT_LOST);
     }
 
     /// V5's offers cancelled: the Player's published buttons and the ones waiting here.
@@ -304,7 +304,7 @@ impl StudioApp {
                 format!("Transport from {}: {}", event.device, action.label())
             };
             if let Some(line) = self.midi_transport.line(&event.device, event.raw.host_arrival_ns, text) {
-                self.status = line;
+                self.status.set(line);
             }
         }
     }

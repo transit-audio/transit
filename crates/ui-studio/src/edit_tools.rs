@@ -109,8 +109,8 @@ impl StudioApp {
     }
 
     fn refuse<T>(&mut self, what: &str, why: &str) -> Result<T, String> {
-        self.status = format!("{what}: {why}");
-        Err(self.status.clone())
+        self.status.set(format!("{what}: {why}"));
+        Err(self.status.last_text())
     }
 
     /// Run `steps` as one undo step; a failure undoes what ran and goes to the status line.
@@ -130,8 +130,8 @@ impl StudioApp {
             if !std::sync::Arc::ptr_eq(&before, &self.engine.session_arc()) {
                 self.engine.undo();
             }
-            self.status = format!("{what}: {e}");
-            return Err(self.status.clone());
+            self.status.set(format!("{what}: {e}"));
+            return Err(self.status.last_text());
         }
         Ok(())
     }
@@ -206,8 +206,8 @@ impl StudioApp {
             if !std::sync::Arc::ptr_eq(&before, &self.engine.session_arc()) {
                 self.engine.undo();
             }
-            self.status = format!("Join: {e}");
-            return Err(self.status.clone());
+            self.status.set(format!("Join: {e}"));
+            return Err(self.status.last_text());
         }
         let ids: Vec<u64> = plan.iter().flat_map(|(t, r)| self.clips_in(*t, *r)).map(|c| c.0).collect();
         if clips_selected && !ids.is_empty() {

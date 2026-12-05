@@ -567,7 +567,7 @@ fn the_seventeenth_clip_is_left_out_in_track_then_time_order_with_a_status_line(
 fn exactly_sixteen_clips_open_without_a_limit_status() {
     let (mut t, admitted, _) = seventeen_clips();
     t.app.run("edit.select", json!({"clips": admitted.iter().rev().map(|c| c.0).collect::<Vec<_>>()})).unwrap();
-    t.app.status = "Ready".into();
+    t.app.status.set("Ready");
     t.key("K", json!({"cmd": true, "alt": true}));
     let inspect = serde_json::to_value(&t.app.keys.layout).unwrap();
     assert_eq!(inspect["clips"].as_array().unwrap().len(), 16);

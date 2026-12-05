@@ -179,7 +179,7 @@ impl T {
         };
         self.app.place_takes(&plan, vec![(t, path)], start + i64::from(frames), 1);
         self.frames(3);
-        self.app.status.clone()
+        self.app.status.to_string()
     }
 }
 

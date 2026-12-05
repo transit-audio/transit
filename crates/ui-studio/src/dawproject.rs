@@ -18,10 +18,11 @@ impl StudioApp {
             let stems = v["stems"].as_u64().unwrap_or(0);
             let external: Vec<_> = v["left_out"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
             let note = if external.is_empty() { String::new() } else { format!("; External Instrument audio left out: {}", external.join(", ")) };
-            self.status = format!("Exported DAWproject to {path} ({stems} stems{note})");
+            let mut said = format!("Exported DAWproject to {path} ({stems} stems{note})");
             if let Some(notice) = v["notice"].as_str() {
-                self.status.push_str(&format!(". {notice}"));
+                said.push_str(&format!(". {notice}"));
             }
+            self.status.set(said);
         }
     }
 }

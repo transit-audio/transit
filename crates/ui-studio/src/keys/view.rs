@@ -674,7 +674,7 @@ fn note_inspector(app: &mut StudioApp, ui: &mut Ui, rect: Rect, layout: &mut Key
                     app.keys.selection = selection;
                 }
             }
-            _ => app.status = "Note length must be a positive whole number of ticks".into(),
+            _ => app.status.set("Note length must be a positive whole number of ticks"),
         }
     }
 }

@@ -11,6 +11,9 @@
 //! and deferred work, and the integration path (`driver`), attached to the app as the one
 //! authoritative lifecycle (`host/drive.rs`).
 //!
+//! Slice S2f: the status line (section 12), its state text derived from the phase and arbitrated
+//! once per transition (`status_line`).
+//!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
@@ -22,6 +25,7 @@ mod matrix;
 mod phase;
 mod readers;
 mod reducer;
+mod status_line;
 mod types;
 
 pub use driver::{Applied, Host, HostEvent, Lifecycle, Observed, Port, ReceiptKind, Stage, Submission, Submitted, Tagged, admit_on, deliver_on};
@@ -35,6 +39,7 @@ pub use readers::{Beside, capabilities, record_engaged, resume_ready, running, s
 #[cfg(test)]
 use reducer::cell;
 use reducer::next;
+pub use status_line::{MessageKind, Shows, StatusLine, StatusMessage, StatusState};
 pub use types::{
     DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Selectors, Speed,
     StartCommand, StartGroup, Step, Tracked,

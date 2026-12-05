@@ -266,7 +266,7 @@ impl StudioApp {
             return;
         }
         if let Some(doing) = self.plugin_header.busy(key) {
-            self.status = format!("{doing} Wait for it to finish.");
+            self.status.set(format!("{doing} Wait for it to finish."));
             return;
         }
         let plugin = ins.plugin.clone();
@@ -283,7 +283,7 @@ impl StudioApp {
             HeaderAction::Factory(_) => {}
             HeaderAction::Previous | HeaderAction::Next => {
                 if user.is_empty() {
-                    self.status = "No user presets yet: Save As… makes one".into();
+                    self.status.set("No user presets yet: Save As… makes one");
                     return;
                 }
                 let n = user.len();
@@ -305,14 +305,14 @@ impl StudioApp {
             HeaderAction::SaveAs => {
                 let base = if ins.preset.is_empty() || ins.preset == NO_PRESET { self.live_plugin_name(key, &plugin) } else { ins.preset.clone() };
                 let Some(default) = user_path(&base).or_else(|| user_path("Preset")) else {
-                    self.status = "Saving a preset needs the settings folder".into();
+                    self.status.set("Saving a preset needs the settings folder");
                     return;
                 };
                 if let Some(dir) = default.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
                 let Some(pick) = self.services.pick_save.as_ref() else {
-                    self.status = "Saving a preset needs a file dialog".into();
+                    self.status.set("Saving a preset needs a file dialog");
                     return;
                 };
                 if let Some(path) = pick(&default.to_string_lossy()) {
@@ -333,7 +333,7 @@ impl StudioApp {
                 if slot != transit_mix::INSTRUMENT_SLOT
                     && let Err(e) = self.toggle_bypass(t, slot)
                 {
-                    self.status = e;
+                    self.status.set(e);
                 }
             }
             HeaderAction::Reset => {
@@ -343,7 +343,7 @@ impl StudioApp {
                         let instance = self.instance_at(key);
                         self.plugin_header.ops.push(Op { key, uid: self.uid_at(key), plugin, instance, step: Step::Default { job } });
                     }
-                    Some(Err(e)) => self.status = format!("Reset: {e}"),
+                    Some(Err(e)) => self.status.set(format!("Reset: {e}")),
                     None => {}
                 }
             }
@@ -358,15 +358,15 @@ impl StudioApp {
                 if let Some(path) = current.and_then(|i| user.get(i)).and_then(|n| user_path(n)) {
                     let question = format!("Delete the preset \u{201c}{}\u{201d}? This cannot be undone.", ins.preset);
                     let Some(confirm) = self.services.confirm.as_ref() else {
-                        self.status = "Deleting a preset needs a confirmation dialog".into();
+                        self.status.set("Deleting a preset needs a confirmation dialog");
                         return;
                     };
                     if !confirm(&question) {
                         return;
                     }
                     match self.execute_ui("plugin.preset_delete", &json!({"path": path.to_string_lossy()})) {
-                        Ok(_) => self.status = format!("Deleted the preset \u{201c}{}\u{201d}", ins.preset),
-                        Err(e) => self.status = format!("Preset: {e}"),
+                        Ok(_) => self.status.set(format!("Deleted the preset \u{201c}{}\u{201d}", ins.preset)),
+                        Err(e) => self.status.set(format!("Preset: {e}")),
                     }
                     self.plugin_header.lists.remove(&plugin);
                 }
@@ -412,7 +412,7 @@ impl StudioApp {
         let ready = match self.plays_session(key) {
             Ok(ready) => ready,
             Err(e) => {
-                self.status = format!("Preset: {e}");
+                self.status.set(format!("Preset: {e}"));
                 return;
             }
         };
@@ -444,14 +444,14 @@ impl StudioApp {
             Start::Restore { state } => match p.begin_load_state(key.0, key.1, state) {
                 Ok(job) => Ok(Step::Restore { job }),
                 Err(e) => {
-                    self.status = format!("Could not give the plug-in its earlier state: {e}");
+                    self.status.set(format!("Could not give the plug-in its earlier state: {e}"));
                     return;
                 }
             },
         };
         match step {
             Ok(step) => self.plugin_header.ops.push(Op { key, uid, plugin, instance, step }),
-            Err(e) => self.status = format!("Preset: {e}"),
+            Err(e) => self.status.set(format!("Preset: {e}")),
         }
     }
 
@@ -471,13 +471,13 @@ impl StudioApp {
         match then {
             Then::Save(path, replace) => {
                 let Some(state) = state else {
-                    self.status = "The plug-in gave no state to save".into();
+                    self.status.set("The plug-in gave no state to save");
                     return;
                 };
                 let p = json!({"track": key.0.0, "slot": slot, "path": path.to_string_lossy(), "state": b64::encode(&state), "replace": replace});
                 match self.execute_ui("plugin.preset_save", &p) {
-                    Ok(r) => self.status = format!("Saved the preset \u{201c}{}\u{201d}", r["name"].as_str().unwrap_or("")),
-                    Err(e) => self.status = format!("Preset: {e}"),
+                    Ok(r) => self.status.set(format!("Saved the preset \u{201c}{}\u{201d}", r["name"].as_str().unwrap_or(""))),
+                    Err(e) => self.status.set(format!("Preset: {e}")),
                 }
                 self.plugin_header.lists.remove(&plugin);
             }
@@ -485,9 +485,9 @@ impl StudioApp {
                 Some(state) => {
                     let name = self.hosted_insert(key).map(|i| i.preset).filter(|n| n != NO_PRESET).unwrap_or_default();
                     self.plugin_header.clipboard = Some(Copied { plugin, state, name });
-                    self.status = "Copied the plug-in's state".into();
+                    self.status.set("Copied the plug-in's state");
                 }
-                None => self.status = "The plug-in gave no state to copy".into(),
+                None => self.status.set("The plug-in gave no state to copy"),
             },
             Then::Load(source) => {
                 // The live state goes into the session first, so undoing the load returns to it.
@@ -501,7 +501,7 @@ impl StudioApp {
                     Source::File(path) => match files::read(path, &plugin) {
                         Ok(state) => state,
                         Err(e) => {
-                            self.status = format!("Preset: {e}");
+                            self.status.set(format!("Preset: {e}"));
                             return;
                         }
                     },
@@ -516,7 +516,7 @@ impl StudioApp {
     /// step.
     fn load_done(&mut self, key: (TrackId, usize), values: Option<LoadedValues>, source: Source) {
         let Some(values) = values else {
-            self.status = "The plug-in refused the preset; it keeps its state".into();
+            self.status.set("The plug-in refused the preset; it keeps its state");
             return;
         };
         let slot = slot_json(key.1);
@@ -533,9 +533,13 @@ impl StudioApp {
         match r {
             Ok(_) => {
                 let name = self.hosted_insert(key).map(|i| i.preset).unwrap_or_default();
-                self.status = if name.is_empty() { "Loaded the plug-in's state".into() } else { format!("Loaded the preset \u{201c}{name}\u{201d}") };
+                self.status.set(if name.is_empty() {
+                    "Loaded the plug-in's state".into()
+                } else {
+                    format!("Loaded the preset \u{201c}{name}\u{201d}")
+                });
             }
-            Err(e) => self.status = format!("Preset: {e}"),
+            Err(e) => self.status.set(format!("Preset: {e}")),
         }
     }
 
@@ -563,19 +567,18 @@ impl StudioApp {
                         if matches!(start, Start::Restore { .. }) {
                             log::debug!("a live restore was waiting when its slot changed; dropped");
                         } else {
-                            self.status = SLOT_CHANGED.into();
+                            self.status.set(SLOT_CHANGED);
                         }
                     } else if let Err(e) = ready {
-                        self.status = format!("Preset: {e}");
+                        self.status.set(format!("Preset: {e}"));
                     } else if ready == Ok(true) {
                         self.begin_live(op);
                     } else if since.elapsed() > PLAYS_WITHIN {
-                        self.status = if matches!(start, Start::Restore { .. }) {
+                        self.status.set(if matches!(start, Start::Restore { .. }) {
                             "Plug-in state not restored: the audio session did not apply in time; undo again or reload the preset"
                         } else {
                             "The audio session is still updating; try again after it applies"
-                        }
-                        .into();
+                        });
                     } else {
                         self.plugin_header.ops.push(op);
                     }
@@ -586,28 +589,28 @@ impl StudioApp {
                         let holds = self.still_holds(key, &op);
                         let Step::Read { then, .. } = op.step else { continue };
                         if !matches!(then, Then::Copy) && !holds {
-                            self.status = SLOT_CHANGED.into();
+                            self.status.set(SLOT_CHANGED);
                             continue;
                         }
                         self.read_done(key, op.plugin, op.instance, state, then);
                     }
-                    JobPoll::Failed(e) => self.status = format!("Preset: {e}"),
+                    JobPoll::Failed(e) => self.status.set(format!("Preset: {e}")),
                 },
                 Step::Default { ref mut job } => match job.poll() {
                     JobPoll::Waiting => self.plugin_header.ops.push(op),
-                    JobPoll::Ready(Some(_)) if !self.still_holds(key, &op) => self.status = SLOT_CHANGED.into(),
+                    JobPoll::Ready(Some(_)) if !self.still_holds(key, &op) => self.status.set(SLOT_CHANGED),
                     JobPoll::Ready(Some(state)) => self.start_load(key, &op.plugin, Source::State { state, name: "Default".into() }),
-                    JobPoll::Ready(None) => self.status = "The plug-in has no default state to load".into(),
-                    JobPoll::Failed(e) => self.status = format!("Reset: {e}"),
+                    JobPoll::Ready(None) => self.status.set("The plug-in has no default state to load"),
+                    JobPoll::Failed(e) => self.status.set(format!("Reset: {e}")),
                 },
                 Step::Load { ref mut job, .. } => match job.poll() {
                     JobPoll::Waiting => self.plugin_header.ops.push(op),
-                    JobPoll::Ready(_) if !self.still_holds(key, &op) => self.status = SLOT_CHANGED.into(),
+                    JobPoll::Ready(_) if !self.still_holds(key, &op) => self.status.set(SLOT_CHANGED),
                     JobPoll::Ready(values) => {
                         let Step::Load { source, .. } = op.step else { continue };
                         self.load_done(key, values, source);
                     }
-                    JobPoll::Failed(e) => self.status = format!("Preset: {e}"),
+                    JobPoll::Failed(e) => self.status.set(format!("Preset: {e}")),
                 },
                 Step::Restore { ref mut job } => match job.poll() {
                     JobPoll::Waiting => self.plugin_header.ops.push(op),
@@ -622,8 +625,8 @@ impl StudioApp {
                             log::warn!("cannot store the plug-in's values after a restore: {e}");
                         }
                     }
-                    JobPoll::Ready(None) => self.status = "The plug-in refused its earlier state".into(),
-                    JobPoll::Failed(e) => self.status = format!("Could not give the plug-in its earlier state: {e}"),
+                    JobPoll::Ready(None) => self.status.set("The plug-in refused its earlier state"),
+                    JobPoll::Failed(e) => self.status.set(format!("Could not give the plug-in its earlier state: {e}")),
                 },
             }
         }
@@ -691,12 +694,12 @@ impl StudioApp {
         for l in loaded {
             self.ui.plugin_load_ms.insert(l.id, u64::try_from(l.total.as_millis()).unwrap_or(u64::MAX));
             if let Some(line) = loaded_status(l.name, l.total) {
-                self.status = line;
+                self.status.set(line);
             }
         }
         for o in opened {
             if let Some(line) = editor_opened_status(o.name, o.report.total()) {
-                self.status = line;
+                self.status.set(line);
             }
         }
     }

@@ -50,7 +50,7 @@ impl StudioApp {
     pub(crate) fn start_preconditions(&mut self) -> bool {
         self.clear_clip_latches();
         if self.refuse_for_reopen() {
-            self.admission.note_publication_refused(&self.status);
+            self.admission.note_publication_refused(&self.status.last_text());
             return false;
         }
         if !self.sync_player_session() {
@@ -74,7 +74,7 @@ impl StudioApp {
         self.admission.port_owned = owned;
         let noted = self.admission.noted_during.take().flatten();
         let error = self.admission.publication_error.take();
-        if ok { Ok(()) } else { Err(PreconditionRefusal { text: noted.unwrap_or_else(|| self.status.clone()), error }) }
+        if ok { Ok(()) } else { Err(PreconditionRefusal { text: noted.unwrap_or_else(|| self.status.last_text()), error }) }
     }
 
     /// The record start's preconditions, typed as the start's: refused during a device reopen, or
@@ -84,7 +84,7 @@ impl StudioApp {
         self.admission.noted_during = Some(None);
         let owned = std::mem::replace(&mut self.admission.port_owned, true);
         let ok = if self.refuse_for_reopen() {
-            self.admission.note_publication_refused(&self.status);
+            self.admission.note_publication_refused(&self.status.last_text());
             false
         } else if !self.sync_player_session() {
             self.refuse_while_updating();
@@ -95,13 +95,13 @@ impl StudioApp {
         self.admission.port_owned = owned;
         let noted = self.admission.noted_during.take().flatten();
         let error = self.admission.publication_error.take();
-        if ok { Ok(()) } else { Err(PreconditionRefusal { text: noted.unwrap_or_else(|| self.status.clone()), error }) }
+        if ok { Ok(()) } else { Err(PreconditionRefusal { text: noted.unwrap_or_else(|| self.status.last_text()), error }) }
     }
 
     /// A start refused because the audio side has not taken the current session yet (a reset
     /// still preparing, a reopen pending): said, and the command's refusal.
     pub(crate) fn refuse_while_updating(&mut self) {
-        self.status = super::plugin_state::STILL_UPDATING.into();
+        self.status.set(super::plugin_state::STILL_UPDATING);
         self.admission.note_publication_refused(super::plugin_state::STILL_UPDATING);
     }
 
@@ -127,7 +127,7 @@ impl StudioApp {
         self.sim = None;
         self.sim_count_in = None;
         self.sim_count_in_plan = None;
-        if self.status == "Count-in" || self.status == "Record pending" {
+        if self.status.shown() == "Count-in" || self.status.shown() == "Record pending" {
             self.status.clear();
         }
         self.engine.transport.playing = false;
@@ -245,7 +245,7 @@ impl StudioApp {
         self.admission.resume_refusal = text.clone();
         let applied = self.lifecycle_admit(Event::ResumeCheck(prep), None);
         if let Some(text) = text.filter(|_| applied.step.phase == TransportPhase::Stopped) {
-            self.status = text;
+            self.status.set(text);
         }
     }
 
@@ -278,13 +278,13 @@ impl StudioApp {
                 if m.plugin_failures.count != d.plugin_failures {
                     d.plugin_failures = m.plugin_failures.count;
                     if let Some(msg) = failed_plugin_status(self.engine.session(), *id, m.plugin_failures.last) {
-                        self.status = msg;
+                        self.status.set(msg);
                     }
                 }
                 if m.plugin_failures.errors != d.plugin_errors {
                     d.plugin_errors = m.plugin_failures.errors;
                     if let Some(msg) = plugin_error_status(self.engine.session(), *id, m.plugin_failures.error_slot) {
-                        self.status = msg;
+                        self.status.set(msg);
                     }
                 }
             }
@@ -308,7 +308,7 @@ impl StudioApp {
                     self.plan_take(takes, pass, play, count_in);
                     self.plan_recording(play, count_in);
                 }
-                Err((_, text)) => self.status = text,
+                Err((_, text)) => self.status.set(text),
             }
         } else if let Some((left, play)) = &mut self.sim_count_in {
             *left -= (f64::from(dt) * self.engine.session().sample_rate.as_f64()) as i64;
@@ -316,8 +316,8 @@ impl StudioApp {
                 let (from, end, looped) = *play;
                 self.sim_count_in = None;
                 self.start_play(from, end, looped);
-                if self.status == "Count-in" {
-                    self.status = if self.record_engaged() { "Recording".into() } else { String::new() };
+                if self.status.shown() == "Count-in" {
+                    self.status.set(if self.record_engaged() { "Recording".into() } else { String::new() });
                 }
             }
         } else if let Some((pos, end, looped)) = &mut self.sim {

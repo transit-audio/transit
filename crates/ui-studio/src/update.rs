@@ -85,14 +85,14 @@ impl StudioApp {
     /// Help > Check for Updates (and `help.check_updates`): runs now, whatever the preference says.
     pub fn check_for_updates_now(&mut self) -> Result<(), String> {
         if let Some(why) = self.update_check_unavailable() {
-            self.status = why.into();
+            self.status.set(why);
             return Err(why.into());
         }
         if self.update.checking() {
             return Ok(());
         }
         self.start_update_check(true);
-        self.status = "Checking for updates…".into();
+        self.status.set("Checking for updates…");
         Ok(())
     }
 
@@ -133,19 +133,19 @@ impl StudioApp {
         let manual = std::mem::take(&mut self.update.manual);
         match outcome {
             UpdateOutcome::Available(n) => {
-                self.status = n.line();
+                self.status.set(n.line());
                 self.update.notice = Some(n);
             }
             UpdateOutcome::Current(v) => {
                 self.update.notice = None;
                 if manual {
-                    self.status = format!("You are on the latest version, v{v}");
+                    self.status.set(format!("You are on the latest version, v{v}"));
                 }
             }
             UpdateOutcome::Failed => {
                 log::debug!("update check failed");
                 if manual {
-                    self.status = "Could not reach GitHub".into();
+                    self.status.set("Could not reach GitHub");
                 }
             }
         }

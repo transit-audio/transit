@@ -90,7 +90,7 @@ impl StudioApp {
         let ret = name(&["ret", "return"]).ok_or("`ret` (an input path) required")?.to_string();
         let result = self.run_hardware_probe(&send, &ret);
         if let Err(why) = &result {
-            self.status.clone_from(why);
+            self.status.set(why);
         }
         result
     }
@@ -162,7 +162,7 @@ impl StudioApp {
         self.audio_devices.measure_note = Some((
             pending.kind,
             said.unwrap_or_else(|why| {
-                self.status.clone_from(&why);
+                self.status.set(&why);
                 why
             }),
         ));
@@ -280,7 +280,7 @@ impl StudioApp {
                 }
                 self.sync_io();
                 let ms = f64::from(m.round_trip_frames) * 1000.0 / f64::from(rate.max(1));
-                self.status = format!("{send} \u{2192} {ret}: {} frames ({ms:.1} ms)", m.round_trip_frames);
+                self.status.set(format!("{send} \u{2192} {ret}: {} frames ({ms:.1} ms)", m.round_trip_frames));
                 Ok(json!({"round_trip_frames": m.round_trip_frames, "spread_frames": m.spread_frames, "ms": ms}))
             }
             Err(ProbeError::NoSignal { .. }) => Err(format!("no signal returned on {ret}: check the cable and input gain")),
@@ -324,11 +324,12 @@ impl StudioApp {
         }
         self.audio_devices.adopt_audio(&self.ui.audio);
         let live = self.player.as_mut().is_some_and(|p| p.apply_calibration(calibration));
-        self.status = if live { format!("Calibrated: {said}") } else { format!("Calibrated: {said}; it applies when the device is next opened") };
+        let mut line = if live { format!("Calibrated: {said}") } else { format!("Calibrated: {said}; it applies when the device is next opened") };
         if let Some(warning) = &warning {
             said = format!("{said}. Warning: {warning}");
-            self.status = format!("{}. Warning: {warning}", self.status);
+            line = format!("{line}. Warning: {warning}");
         }
+        self.status.set(line);
         self.save_audio_preferences();
         Ok(json!({"round_trip_frames": record.round_trip_frames, "spread_frames": record.spread_frames, "said": said, "live": live}))
     }

@@ -57,7 +57,7 @@ impl StudioApp {
     pub(super) fn keys_fold_toggle(&mut self) {
         let mode = self.keys_scale();
         if self.keys_scale_set(json!({"fold": !mode.fold})).is_ok() && !mode.enabled && !mode.fold {
-            self.status = "Fold to scale applies when Scale mode is on".into();
+            self.status.set("Fold to scale applies when Scale mode is on");
         }
     }
 

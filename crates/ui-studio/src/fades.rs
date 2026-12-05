@@ -757,7 +757,7 @@ pub fn fade_to_cursor(app: &mut StudioApp, side: Side) {
         .map(|c| (c.id, Fade { len: if side == Side::In { at - c.start } else { c.end() - at }, ..side.of(c) }))
         .collect();
     if sets.is_empty() {
-        app.status = format!("{}: select an audio clip and put the cursor inside it.", side.label());
+        app.status.set(format!("{}: select an audio clip and put the cursor inside it.", side.label()));
         return;
     }
     let _ = app.composite("Fade to Cursor", |app, key| {

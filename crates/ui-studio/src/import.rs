@@ -121,12 +121,12 @@ impl StudioApp {
             }
         }
         if queued == 0 {
-            self.status = last_err.unwrap_or_else(|| "Nothing to import".into());
-            return Err(self.status.clone());
+            self.status.set(last_err.unwrap_or_else(|| "Nothing to import".into()));
+            return Err(self.status.last_text());
         }
         let asked = files.len();
         if !refused.is_empty() {
-            self.status = not_prepared(&refused, asked);
+            self.status.set(not_prepared(&refused, asked));
         }
         self.imports.batches.insert(batch, Batch { track, at, next: at, files: queued, committed: 0, closed, refused, asked });
         if let Some(ctx) = &self.browser.ctx {
@@ -149,11 +149,11 @@ impl StudioApp {
             let _ = self.execute_ui("file.import_cancel", &json!({"id": i.id}));
         }
         self.forget_batches();
-        self.status = match gone.as_slice() {
+        self.status.set(match gone.as_slice() {
             [] => return,
             [one] => format!("Canceled the import of {}", one.name),
             many => format!("Canceled {} imports", many.len()),
-        };
+        });
     }
 
     /// Drop the batches no item belongs to any more.
@@ -166,7 +166,7 @@ impl StudioApp {
     fn drop_item(&mut self, idx: usize, status: String) {
         let it = self.imports.items.remove(idx);
         let _ = self.execute_ui("file.import_cancel", &json!({"id": it.id}));
-        self.status = status;
+        self.status.set(status);
         self.forget_batches();
     }
 
@@ -187,7 +187,7 @@ impl StudioApp {
             }
             self.imports.items.retain(|i| i.batch != it.batch);
             self.forget_batches();
-            self.status = format!("Couldn't import {}: its track was deleted", it.name);
+            self.status.set(format!("Couldn't import {}: its track was deleted", it.name));
             return;
         }
         let mut p = json!({"id": it.id, "at": b.next});
@@ -224,7 +224,7 @@ impl StudioApp {
                     if !b.refused.is_empty() {
                         msg.push_str(&format!("; {}", not_prepared(&b.refused, b.asked)));
                     }
-                    self.status = msg;
+                    self.status.set(msg);
                     self.forget_batches();
                 }
                 if let Some(t) = b.track {
@@ -308,9 +308,8 @@ pub fn step(app: &mut StudioApp, ctx: &egui::Context) {
         if let Some(front) = app.imports.items.first() {
             let more = app.imports.items.len() - 1;
             let more = if more > 0 { format!(" ({more} more)") } else { String::new() };
-            app.status = format!("Importing {}… {}%{more}", front.name, front.percent);
-            // A live progress line is rewritten every poll: it never ages out, even at one value (#216).
-            app.status_age.restart();
+            // A live progress line is said again every poll: it never ages out, even at one value (#216).
+            app.status.say_again(format!("Importing {}… {}%{more}", front.name, front.percent));
         }
     }
     let ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -349,7 +348,7 @@ fn poll(app: &mut StudioApp) {
             app.imports.items.remove(i);
         }
         app.forget_batches();
-        app.status = format!("The import of {name} stopped: the session changed");
+        app.status.set(format!("The import of {name} stopped: the session changed"));
     }
 }
 

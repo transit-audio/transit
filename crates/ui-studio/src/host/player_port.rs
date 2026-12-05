@@ -240,7 +240,7 @@ impl Port<Sequence> for PlayerPort<'_> {
         // reducer submits this transition's Stop before this effect; a refused one is owed, not
         // tracked, and writes nothing, as before).
         if self.stop_tracked && matches!(app.lifecycle.phase, TransportPhase::StopPending { then: AfterStop::Park { .. } | AfterStop::Resume(_) }) {
-            app.status = "Stop pending".into();
+            app.status.set("Stop pending");
         }
         // Test only: what runs between the Stop's submission and the pass's finalization.
         #[cfg(test)]

@@ -138,7 +138,7 @@ impl StudioApp {
         };
         // A refused change (a clip or loop the new tempo would squeeze away) says why.
         if let Err(e) = &result {
-            self.status = format!("Tempo not changed: {e}");
+            self.status.set(format!("Tempo not changed: {e}"));
         }
         result.is_ok()
     }
@@ -300,7 +300,7 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, r: Rect) {
             Some(v) => {
                 app.set_tempo_at(e.tick, v, None);
             }
-            None => app.status = format!("\"{}\" is not a tempo", e.text.trim()),
+            None => app.status.set(format!("\"{}\" is not a tempo", e.text.trim())),
         }
         return;
     }
@@ -422,7 +422,7 @@ fn popup(app: &mut StudioApp, ctx: &egui::Context, field: Rect) {
         register(app, &name, r);
     }
     if bad {
-        app.status = format!("\"{}\" is not a meter (1-32 over 2, 4, 8 or 16)", m.text.trim());
+        app.status.set(format!("\"{}\" is not a meter (1-32 over 2, 4, 8 or 16)", m.text.trim()));
     }
     if apply {
         if let Some((n, d)) = parse_meter(&m.text) {

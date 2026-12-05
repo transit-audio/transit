@@ -118,7 +118,7 @@ impl StudioApp {
         }
         let key = (t, transit_mix::INSTRUMENT_SLOT);
         if let Some(p) = &self.player {
-            self.player_requests.result(&mut self.status, p.close_editor(key.0, key.1)).ok_or_else(|| self.status.clone())?;
+            self.player_requests.result(&mut self.status, p.close_editor(key.0, key.1)).ok_or_else(|| self.status.last_text())?;
         }
         self.ui.plugin_windows.retain(|k| *k != key);
         self.editors.retain(|e| e.key != key);
@@ -316,7 +316,7 @@ pub(crate) fn card(
             match parse_manual(&text) {
                 Some(v) if v.as_f64().map(|x| x as f32) != e.manual_ms() => change = Some(json!({"manual_ms": v})),
                 Some(_) => {}
-                None => app.status = format!("Latency must be a number of ms in 0..{MAX_EXTERNAL_LATENCY_MS}, or empty"),
+                None => app.status.set(format!("Latency must be a number of ms in 0..{MAX_EXTERNAL_LATENCY_MS}, or empty")),
             }
         }
         l.on_hover_text("The synth's latency in ms: from the note to its sound on the return. Notes are not sent early; the rest of the mix waits.");
@@ -527,10 +527,10 @@ fn measure_button(
     c.external_measure_blocked = blocked.clone().unwrap_or_default();
     if resp.clicked() {
         match blocked {
-            Some(why) => app.status = why,
+            Some(why) => app.status.set(why),
             None => {
                 if let Err(why) = app.start_external_measure(t) {
-                    app.status = why;
+                    app.status.set(why);
                 }
             }
         }

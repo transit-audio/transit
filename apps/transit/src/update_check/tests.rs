@@ -183,9 +183,9 @@ fn help_check_for_updates_reports_each_result() {
     let found = fake("200 OK", NEWER);
     let mut app = studio(&found.url);
     app.run("help.check_updates", serde_json::json!({})).unwrap();
-    assert_eq!(app.status, "Checking for updates…");
+    assert_eq!(app.status.shown(), "Checking for updates…");
     settle(&mut app);
-    assert_eq!(app.status, "transit v0.2.0-alpha.2 is available");
+    assert_eq!(app.status.shown(), "transit v0.2.0-alpha.2 is available");
     assert_eq!(app.update.notice.as_ref().unwrap().version, "0.2.0-alpha.2");
     assert!(app.ui.last_update_check > 0);
 
@@ -193,14 +193,14 @@ fn help_check_for_updates_reports_each_result() {
     let mut app = studio(&none.url);
     app.run("help.check_updates", serde_json::json!({})).unwrap();
     settle(&mut app);
-    assert_eq!(app.status, "You are on the latest version, v0.2.0-alpha.1");
+    assert_eq!(app.status.shown(), "You are on the latest version, v0.2.0-alpha.1");
     assert!(app.update.notice.is_none());
 
     let bad = fake("500 Internal Server Error", "oops");
     let mut app = studio(&bad.url);
     app.run("help.check_updates", serde_json::json!({})).unwrap();
     settle(&mut app);
-    assert_eq!(app.status, "Could not reach GitHub");
+    assert_eq!(app.status.shown(), "Could not reach GitHub");
 }
 
 #[test]
@@ -229,7 +229,7 @@ fn the_launch_check_runs_once_when_due_and_stays_quiet_on_failure() {
     let mut app = studio(&bad.url);
     app.update_tick(&ctx);
     settle(&mut app);
-    assert!(app.status.is_empty(), "a failed launch check says nothing: {}", app.status);
+    assert!(app.status.shown().is_empty(), "a failed launch check says nothing: {}", app.status.shown());
 }
 
 #[test]

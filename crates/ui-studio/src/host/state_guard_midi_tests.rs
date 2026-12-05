@@ -121,7 +121,7 @@ fn an_undo_history_jump_carries_the_stages_captured_state() {
     add_fake(&mut r, 1);
     let keep = r.app.engine.undo_history().len() - 2;
     let n = r.app.undo_to(keep);
-    assert_eq!((n, r.app.status.as_str()), (2, "Undid 2 steps"));
+    assert_eq!((n, r.app.status.shown()), (2, "Undid 2 steps"));
     let made = r.made.count();
     r.frames(2);
     r.app.run("edit.redo", json!({})).unwrap();

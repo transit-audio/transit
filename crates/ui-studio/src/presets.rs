@@ -237,7 +237,7 @@ impl StudioApp {
             self.execute_ui("mix.insert_params", &json!({"track": t.0, "slot": slot, "params": values, "preset": name})).map(|_| ())
         };
         if let Err(e) = r {
-            self.status = e.to_string();
+            self.status.set(e.to_string());
         }
     }
 }
@@ -308,7 +308,7 @@ pub(crate) fn act(app: &mut StudioApp, ui: &Ui, key: (TrackId, usize), ins: &Ins
     if let Some((n, p)) = picked.pick {
         match p {
             Ok(p) => app.apply_preset(key, info, &n, &p),
-            Err(e) => app.status = format!("Preset: {e}"),
+            Err(e) => app.status.set(format!("Preset: {e}")),
         }
     }
     let Some(root) = root else { return };
@@ -323,13 +323,13 @@ pub(crate) fn act(app: &mut StudioApp, ui: &Ui, key: (TrackId, usize), ins: &Ins
                 }
                 ui.data_mut(|d| d.insert_temp(name_id, String::new()));
             }
-            Err(e) => app.status = format!("Preset: {e}"),
+            Err(e) => app.status.set(format!("Preset: {e}")),
         }
     }
     if let Some(n) = picked.delete
         && let Err(e) = delete_user(&root, info.id, &n)
     {
-        app.status = format!("Preset: {e}");
+        app.status.set(format!("Preset: {e}"));
     }
 }
 

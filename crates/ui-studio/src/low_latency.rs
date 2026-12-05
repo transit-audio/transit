@@ -68,7 +68,7 @@ impl StudioApp {
             self.low_latency.bypass.clear();
             self.low_latency.pending = false;
             if let Some(on) = self.low_latency.notice.take() {
-                self.status = notice(on, 0, 0.0);
+                self.status.set(notice(on, 0, 0.0));
             }
             return;
         };
@@ -95,7 +95,7 @@ impl StudioApp {
             {
                 self.low_latency.pending = false;
                 if let Some(on) = self.low_latency.notice.take() {
-                    self.status = notice(on, self.low_latency.bypass.len(), f64::from(s.saved_latency) * 1000.0 / f64::from(report.sample_rate));
+                    self.status.set(notice(on, self.low_latency.bypass.len(), f64::from(s.saved_latency) * 1000.0 / f64::from(report.sample_rate)));
                 }
             }
         }

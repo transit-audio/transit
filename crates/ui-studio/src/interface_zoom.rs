@@ -28,7 +28,7 @@ impl StudioApp {
             // Apply once in the next logic frame. egui queues zoom changes; setting it
             // twice in one pass cannot cancel a pending change back to the current factor.
             ctx.request_repaint();
-            self.status = format!("Interface zoom {:.0}%", value * 100.0);
+            self.status.set(format!("Interface zoom {:.0}%", value * 100.0));
         }
     }
 }

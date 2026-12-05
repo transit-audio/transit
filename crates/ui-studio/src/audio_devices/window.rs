@@ -739,7 +739,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
             Err(error) => {
                 // On the page in the engine's words, and on the status line as before (#429).
                 editor.refuse(&error, app.engine.io_map());
-                app.status = error;
+                app.status.set(error);
             }
         }
     }
@@ -748,7 +748,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         Some(CalibrationAction::Measure { send, ret }) => {
             app.audio_devices.calibration_result.clear();
             if let Err(why) = app.start_loop_measure(&send, &ret) {
-                app.status.clone_from(&why);
+                app.status.set(&why);
                 app.audio_devices.calibration_result = why;
             }
         }
@@ -764,7 +764,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
             HardwareAction::Measure { send, ret } => {
                 editor.hw_result.clear();
                 if let Err(why) = app.start_measure(&send, &ret) {
-                    app.status.clone_from(&why);
+                    app.status.set(&why);
                     editor.hw_result = why;
                 }
             }

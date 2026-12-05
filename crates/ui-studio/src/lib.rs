@@ -290,9 +290,13 @@ pub struct StudioApp {
     lost_shown: u64,
     take_plan: Option<transit_engine::io::Recording>,
     pub ui: UiState,
-    /// The status line.
-    pub status: String,
-    /// Ages the status line out and keeps the last message for the diagnostics report (#203).
+    /// The status line (ADR 0062 section 12): the message and the transport's derived state.
+    pub status: host::lifecycle::StatusLine,
+    /// The report the last placed pass said (its placement, warnings and lap notes), for the lap
+    /// limit's own Note (tables E: never read back from the status line).
+    pub(crate) pass_report: Option<String>,
+    /// Ages the status line's message out (#203); the line keeps the last one presented for the
+    /// diagnostics report.
     pub(crate) status_age: status::StatusAge,
     /// The last plug-in state capture left plug-ins out (issue #56): the notice, for a status
     /// that replaces it in the same action (a bounce starting).
@@ -477,7 +481,8 @@ impl StudioApp {
             lost_shown: 0,
             take_plan: None,
             ui: UiState::default(),
-            status: String::new(),
+            status: host::lifecycle::StatusLine::default(),
+            pass_report: None,
             // The crate's tests hold status messages: their harnesses frame through wall-clock
             // waits, so aging there would be host-speed dependent (#203, E49).
             status_age: if cfg!(test) { status::StatusAge::held() } else { status::StatusAge::default() },
@@ -626,7 +631,7 @@ impl StudioApp {
         self.note_plugin_timings();
         let Some(p) = &self.player else { return };
         for (track, slot, e) in p.take_editor_errors() {
-            self.status = format!("Plug-in editor: {e}");
+            self.status.set(format!("Plug-in editor: {e}"));
             self.editors.retain(|w| w.key != (track, slot));
             self.ui.plugin_windows.retain(|k| *k != (track, slot));
         }
@@ -634,17 +639,18 @@ impl StudioApp {
         let stuck = p.stuck_slots();
         if stuck.len() > self.stuck_shown {
             // Issue #82: name the plug-in and the way back.
-            self.status = match stuck.as_slice() {
+            let said = match stuck.as_slice() {
                 [(_, slot, id)] => format!(
                     "{} is not responding (it has not finished loading); Retry on its slot loads it again",
                     self.plugin_name(id, *slot == transit_mix::INSTRUMENT_SLOT)
                 ),
                 many => format!("{} plug-ins are not responding (they have not finished loading); Retry all loads them again", many.len()),
             };
+            self.status.set(said);
         } else if wedged > self.host_wedged_shown && stuck.is_empty() {
-            self.status = "A plug-in is not responding; the live state of the plug-ins on its thread is not saved until it responds again".into();
+            self.status.set("A plug-in is not responding; the live state of the plug-ins on its thread is not saved until it responds again");
         } else if wedged == 0 && self.host_wedged_shown > 0 {
-            self.status = "The plug-in that was not responding has returned; its state is saved again".into();
+            self.status.set("The plug-in that was not responding has returned; its state is saved again");
         }
         self.host_wedged_shown = wedged;
         self.stuck_shown = stuck.len();
@@ -661,20 +667,20 @@ impl StudioApp {
     /// document change), then the player makes the plug-ins again.
     fn retry_plugins(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         let checked = self.execute_ui(id, params).map_err(|e| {
-            self.status = e.to_string();
+            self.status.set(e.to_string());
             e.to_string()
         })?;
         let Some(p) = &self.player else {
-            self.status = "Retry: no audio engine is running".into();
-            return Err(self.status.clone());
+            self.status.set("Retry: no audio engine is running");
+            return Err(self.status.last_text());
         };
         if id == "plugin.retry_all" {
             let n = p.retry_all_plugins();
-            self.status = match n {
+            self.status.set(match n {
                 0 => "No plug-in is waiting for a retry".into(),
                 1 => "Retrying 1 plug-in".into(),
                 n => format!("Retrying {n} plug-ins"),
-            };
+            });
             return Ok(json!({"retried": n}));
         }
         let track = TrackId(checked["track"].as_u64().unwrap_or_default());
@@ -682,10 +688,10 @@ impl StudioApp {
         let plugin = checked["plugin"].as_str().unwrap_or_default().to_owned();
         let name = self.plugin_name(&plugin, slot == transit_mix::INSTRUMENT_SLOT);
         if !self.player.as_ref().is_some_and(|p| p.retry_plugin(track, slot)) {
-            self.status = format!("{name} is not waiting for a retry (only a slot that reads Not responding is)");
-            return Err(self.status.clone());
+            self.status.set(format!("{name} is not waiting for a retry (only a slot that reads Not responding is)"));
+            return Err(self.status.last_text());
         }
-        self.status = format!("Retrying {name}");
+        self.status.set(format!("Retrying {name}"));
         Ok(json!({"retried": 1}))
     }
 
@@ -737,7 +743,7 @@ impl StudioApp {
             "audio_device": self.player.as_ref().map(|p| p.device_name.clone()),
             "editors_open": open,
             "main_meter": self.main_meter.level,
-            "status": self.status,
+            "status": self.status.shown(),
             "update_notice": self.update.notice,
             "update_checking": self.update.checking(),
             "layout": self.arrange.layout,

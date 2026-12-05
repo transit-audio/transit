@@ -295,7 +295,7 @@ impl StudioApp {
             // one only the test fake renders, and it refuses it the same way.
             Cause::Locate(at) if self.player.is_some() => self.transport_event(Event::RulerClick(at), Some(TransportRequest::Locate(at))),
             Cause::Locate(_) if self.finish.realtime.running.is_some() => {
-                self.status = crate::finish::REALTIME_REFUSED_TRANSPORT.into();
+                self.status.set(crate::finish::REALTIME_REFUSED_TRANSPORT);
                 self.admission.note_refused(crate::finish::REALTIME_REFUSED_TRANSPORT);
             }
             Cause::Locate(at) => self.sim_locate(at),
@@ -551,7 +551,7 @@ impl StudioApp {
                 if self.count_in_state().is_some() {
                     self.stop_play();
                 } else if self.record_engaged() {
-                    self.status = super::recording::HALF_SPEED_WHILE_RECORDING.into();
+                    self.status.set(super::recording::HALF_SPEED_WHILE_RECORDING);
                     self.admission.note_refused(super::recording::HALF_SPEED_WHILE_RECORDING);
                 } else {
                     self.play_from_cursor();
@@ -560,7 +560,7 @@ impl StudioApp {
             TransportRequest::Scrub(at) => self.engine.transport.position = at,
             TransportRequest::AllNotesOff => {
                 self.live_clear();
-                self.status = "All MIDI notes off".into();
+                self.status.set("All MIDI notes off");
                 self.admission.note_submitted();
             }
         }

@@ -325,7 +325,7 @@ pub(crate) fn set_together(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]
             app.execute_ui_merged("mix.insert_param", &serde_json::json!({"track": t.0, "slot": slot, "param": id, "value": v}), &merge)
         };
         if let Err(e) = r {
-            app.status = e.to_string();
+            app.status.set(e.to_string());
         }
     }
 }
@@ -345,7 +345,7 @@ pub(crate) fn set_many(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]) {
             app.execute_ui_merged("mix.insert_param", &serde_json::json!({"track": t.0, "slot": slot, "param": id, "value": v}), &merge)
         };
         if let Err(e) = r {
-            app.status = e.to_string();
+            app.status.set(e.to_string());
         }
     }
     app.engine.end_merge();

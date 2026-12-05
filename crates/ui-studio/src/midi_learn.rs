@@ -424,7 +424,7 @@ impl StudioApp {
         if matches!(entry, Entry::Learn | Entry::LearnProfile)
             && let Err(why) = self.control_mappable(track, &control)
         {
-            self.status = why.clone();
+            self.status.set(why.clone());
             return Err(why);
         }
         let target = target_for(self.engine.session(), track, control, scope).ok_or("no such track")?;
@@ -729,7 +729,7 @@ impl StudioApp {
             told = Some(line);
         }
         if let Some(line) = told {
-            self.status = line;
+            self.status.set(line);
         }
     }
 
@@ -805,7 +805,7 @@ impl StudioApp {
             // A rack macro (ADR 0034): the macro and every parameter it maps, one merged step.
             Control::Macro(n) => {
                 if let Err(e) = self.execute_ui_merged("rack.macro", &json!({"track": r.track.0, "macro": u16::from(*n) + 1, "value": value}), key) {
-                    self.status = e.to_string();
+                    self.status.set(e.to_string());
                 }
                 self.midi_learn.last_move = Some(now);
                 None
@@ -840,7 +840,7 @@ impl StudioApp {
             Err(why) => {
                 if first {
                     log::info!("MIDI Learn: track {} {} not applied: {why}", track.0, control.label());
-                    self.status = format!("MIDI Learn: {} not applied: {why}", control.label());
+                    self.status.set(format!("MIDI Learn: {} not applied: {why}", control.label()));
                 }
                 return;
             }
@@ -866,7 +866,7 @@ impl StudioApp {
                 if first {
                     log::info!("MIDI Learn: track {} {} not applied: {e}", track.0, control.label());
                 }
-                self.status = e.to_string();
+                self.status.set(e.to_string());
             }
         }
     }
@@ -876,7 +876,7 @@ impl StudioApp {
     pub(crate) fn learn_next_touched(&mut self, key: (TrackId, usize)) {
         if self.midi_learn.next == Some(key) {
             self.midi_learn.next = None;
-            self.status = "MIDI Learn canceled".into();
+            self.status.set("MIDI Learn canceled");
             return;
         }
         if self.engine.learn().is_some() {
@@ -885,7 +885,7 @@ impl StudioApp {
         self.midi_learn.next = Some(key);
         self.midi_learn.next_uid = self.plugin_uid(key).unwrap_or(0);
         log::info!("MIDI Learn: waiting for the next touched parameter of track {} slot {}", key.0.0, key.1);
-        self.status = "MIDI Learn: touch a parameter in the plug-in window".into();
+        self.status.set("MIDI Learn: touch a parameter in the plug-in window");
     }
 
     /// A hosted editor reported `param` of (`track`, `slot`) as edited. While "next touched" waits
@@ -907,7 +907,7 @@ impl StudioApp {
         if let Some(why) = refused {
             log::info!("MIDI Learn: touched parameter {param} of track {} slot {slot} refused: {why}", track.0);
             self.midi_learn.next = None;
-            self.status = why;
+            self.status.set(why);
             return;
         }
         self.midi_learn.next = None;
@@ -915,9 +915,9 @@ impl StudioApp {
         match self.run("midi.learn", json!({"target": target.to_string(), "scope": Scope::Session})) {
             Ok(_) => {
                 log::info!("MIDI Learn: armed for {target} (touched in the plug-in window)");
-                self.status = format!("MIDI Learn: move a control to map {}", control.label());
+                self.status.set(format!("MIDI Learn: move a control to map {}", control.label()));
             }
-            Err(e) => self.status = e,
+            Err(e) => self.status.set(e),
         }
     }
 
@@ -974,15 +974,15 @@ impl StudioApp {
                     channel + 1,
                     if kind == SourceKind::Cc { "CC" } else { "note" }
                 );
-                self.status = format!(
+                self.status.set(format!(
                     "Mapped {} to {} ch {} {} {number}",
                     arm.target.control.label(),
                     port,
                     channel + 1,
                     if kind == SourceKind::Cc { "CC" } else { "note" }
-                )
+                ))
             }
-            Err(e) => self.status = e,
+            Err(e) => self.status.set(e),
         }
     }
 }

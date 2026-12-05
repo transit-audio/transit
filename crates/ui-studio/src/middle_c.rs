@@ -39,7 +39,7 @@ impl StudioApp {
         }
         let Some(dir) = self.autosave_dir.as_deref().and_then(std::path::Path::parent) else { return };
         if let Err(e) = crate::prefs_file::merge_keys(&dir.join("ui.json"), &self.ui, "middle_c", vec![("middle_c", json!(self.ui.middle_c))]) {
-            self.status = format!("Middle C is {}, but the setting could not be saved: {e}", self.ui.middle_c.label());
+            self.status.set(format!("Middle C is {}, but the setting could not be saved: {e}", self.ui.middle_c.label()));
         }
     }
 }

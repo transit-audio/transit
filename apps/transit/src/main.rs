@@ -610,7 +610,7 @@ fn main() -> eframe::Result {
                     }
                     // The graphics fell back to the platform default (#762): say so in the window.
                     if let Some(notice) = notice {
-                        app.status = notice;
+                        app.status.set(notice);
                     }
                     let mut app = App::new(app, logger, device_watch);
                     app.5 = window_hwnd(cc);

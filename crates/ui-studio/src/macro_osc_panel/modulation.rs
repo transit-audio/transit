@@ -161,7 +161,7 @@ pub(crate) fn drop_route(app: &mut StudioApp, dev: Dev, source: usize, dest: usi
         let x = route(app, dev, *r);
         x.source == 0 && x.dest == 0
     }) else {
-        app.status = format!("All {ROWS} modulation routes are in use");
+        app.status.set(format!("All {ROWS} modulation routes are in use"));
         return;
     };
     let (Some(s), Some(d)) = (row_param(row, 0), row_param(row, 2)) else { return };

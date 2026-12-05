@@ -250,7 +250,7 @@ impl StudioApp {
             } else {
                 e
             };
-            self.status.clone_from(&said);
+            self.status.set(&said);
             said
         })
     }
@@ -315,7 +315,7 @@ impl StudioApp {
         }
         self.state_notice = None;
         if drops && let Err(e) = self.capture_live_states() {
-            self.status = format!("Nothing undone: {e}");
+            self.status.set(format!("Nothing undone: {e}"));
             return 0;
         }
         // Each step's redo snapshot is the document before it: the captured states are carried
@@ -346,7 +346,8 @@ impl StudioApp {
             None => format!("Undid {n} {}", steps(n)),
         };
         // A plug-in the capture could not read is named after the result.
-        self.status = self.with_state_notice(said);
+        let said_text = self.with_state_notice(said);
+        self.status.set(said_text);
         n
     }
 

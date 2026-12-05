@@ -60,7 +60,7 @@ fn an_undo_history_jump_over_two_plugin_drops_completes() {
     third.set(b"third tweaked");
     let keep = r.app.engine.undo_history().len() - 2;
     let n = r.app.undo_to(keep);
-    assert_eq!((n, r.app.status.as_str()), (2, "Undid 2 steps"));
+    assert_eq!((n, r.app.status.shown()), (2, "Undid 2 steps"));
     let made = r.made.count();
     r.frames(2);
     r.app.run("edit.redo", json!({})).unwrap();

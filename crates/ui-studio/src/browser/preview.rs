@@ -166,13 +166,13 @@ impl StudioApp {
     /// Preview `path` from its start (the row's play control, the footer's, auto-preview).
     pub fn preview_play(&mut self, path: &Path) -> Result<(), String> {
         if kind_of(&path.to_string_lossy(), false) != Some(Kind::Audio) {
-            self.status = format!("{}: not an audio file this app previews", file_name(path));
-            return Err(self.status.clone());
+            self.status.set(format!("{}: not an audio file this app previews", file_name(path)));
+            return Err(self.status.last_text());
         }
         let Some(p) = self.player.as_ref().and_then(transit_playback::Player::preview) else {
             // No audio device: nothing could be heard, so nothing starts (and nothing shows Stop).
-            self.status = NO_DEVICE.into();
-            return Err(self.status.clone());
+            self.status.set(NO_DEVICE);
+            return Err(self.status.last_text());
         };
         p.set_volume_db(self.ui.browser.preview_db);
         p.play(path);
@@ -263,7 +263,7 @@ impl StudioApp {
                 PreviewState::Ended | PreviewState::Cut | PreviewState::Idle => pv.path = None,
                 PreviewState::Failed => {
                     pv.path = None;
-                    self.status = format!("Preview: {}", st.error.unwrap_or_default());
+                    self.status.set(format!("Preview: {}", st.error.unwrap_or_default()));
                 }
                 PreviewState::Loading | PreviewState::Playing => {}
             }

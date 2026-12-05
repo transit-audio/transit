@@ -520,7 +520,7 @@ pub fn status_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
         .frame(egui::Frame::NONE.fill(TOKENS.panel).inner_margin(egui::Margin::symmetric(crate::theme::SPACE as i8, 2)))
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(egui::RichText::new(&app.status).color(TOKENS.text_dim).size(11.5));
+                ui.label(egui::RichText::new(app.status.shown()).color(TOKENS.text_dim).size(11.5));
                 if let Some(n) = app.update.notice.clone() {
                     ui.add_space(crate::theme::SPACE);
                     crate::update::notice_line(ui, &n);

@@ -54,7 +54,7 @@ fn landed(app: &mut StudioApp, uid: u64, r: Result<Value, String>) -> bool {
             true
         }
         Err(e) => {
-            app.status = e.clone();
+            app.status.set(e.clone());
             view(app, uid).note = Some(e);
             false
         }

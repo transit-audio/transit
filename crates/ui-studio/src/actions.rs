@@ -209,7 +209,7 @@ impl StudioApp {
         let ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
         let r = self.run("edit.copy_clips", json!({"clips": ids, "by": by}));
         if let Err(why) = &r {
-            self.status.clone_from(why);
+            self.status.set(why);
         }
         r
     }
@@ -229,8 +229,8 @@ impl StudioApp {
         let at = at.max(floor);
         let target = Range::new(at, at.saturating_add((range.end - range.start).max(1)));
         if from == to_track && range.start < target.end && target.start < range.end {
-            self.status = "Copy would land on the original clip and replace part of it: drag it further.".into();
-            return Err(self.status.clone());
+            self.status.set("Copy would land on the original clip and replace part of it: drag it further.");
+            return Err(self.status.last_text());
         }
         let before = self.clip_ids();
         let clipboard = self.engine.clipboard.clone();
@@ -286,8 +286,8 @@ impl StudioApp {
         }
         if tracks.is_empty() {
             let Some(t) = self.cursor_track() else {
-                self.status = "Split: put the cursor on a clip first.".into();
-                return Err(self.status.clone());
+                self.status.set("Split: put the cursor on a clip first.");
+                return Err(self.status.last_text());
             };
             tracks.push(t.0);
         }
@@ -304,8 +304,8 @@ impl StudioApp {
             let tracks: Vec<TrackId> =
                 s.edit.selected_tracks.iter().copied().filter(|t| s.track(*t).is_some_and(|t| t.kind != TrackKind::Master)).collect();
             if !self.tracks_selected_by_header || tracks.is_empty() {
-                self.status = "Select a track header to delete the track".into();
-                return Err(self.status.clone());
+                self.status.set("Select a track header to delete the track");
+                return Err(self.status.last_text());
             }
             return self.request_delete_tracks(tracks);
         }
@@ -323,8 +323,8 @@ impl StudioApp {
         let s = self.engine.session_arc();
         let tracks: Vec<TrackId> = tracks.into_iter().filter(|t| s.track(*t).is_some_and(|t| t.kind != TrackKind::Master)).collect();
         if tracks.is_empty() {
-            self.status = "The master track can't be deleted".into();
-            return Err(self.status.clone());
+            self.status.set("The master track can't be deleted");
+            return Err(self.status.last_text());
         }
         let clips = tracks.iter().any(|t| s.track(*t).is_some_and(|t| !t.clips().is_empty()));
         let group = tracks.iter().any(|t| s.track(*t).is_some_and(|t| t.is_folder()));
@@ -396,15 +396,16 @@ impl StudioApp {
             if !std::sync::Arc::ptr_eq(&before, &self.engine.session_arc()) {
                 self.engine.undo();
             }
-            self.status = e;
-            return Err(self.status.clone());
+            self.status.set(e);
+            return Err(self.status.last_text());
         }
         let said = match (names.len(), notes.first()) {
             (1, Some(n)) => n.clone(),
             (1, None) => format!("Deleted {}", names[0]),
             (n, _) => format!("Deleted {n} tracks"),
         };
-        self.status = self.with_state_notice(said);
+        let said_text = self.with_state_notice(said);
+        self.status.set(said_text);
         Ok(last)
     }
 
@@ -465,7 +466,7 @@ impl StudioApp {
         let s = self.engine.session_arc();
         let orphans = crate::mixer::orphan_busses(&s);
         if orphans.is_empty() {
-            self.status = "No unused buses".into();
+            self.status.set("No unused buses");
             return Ok(json!({"removed": 0}));
         }
         self.mixer.serial += 1;
@@ -495,15 +496,15 @@ impl StudioApp {
                 }
                 let tail = if cleared.is_empty() { String::new() } else { format!(" (cleared {})", cleared.join(", ")) };
                 let buses = if orphans.len() == 1 { "1 unused bus".to_string() } else { format!("{} unused buses", orphans.len()) };
-                self.status = format!("Removed {buses}{tail}");
+                self.status.set(format!("Removed {buses}{tail}"));
                 Ok(json!({"removed": orphans.len()}))
             }
             Err(e) => {
                 if !std::sync::Arc::ptr_eq(&s, &self.engine.session_arc()) {
                     self.engine.undo();
                 }
-                self.status = format!("Remove unused buses: {e}");
-                Err(self.status.clone())
+                self.status.set(format!("Remove unused buses: {e}"));
+                Err(self.status.last_text())
             }
         }
     }
@@ -526,8 +527,8 @@ impl StudioApp {
     /// Copy the selected clips.
     pub fn copy_selected(&mut self, cut: bool) -> Result<Value, String> {
         let Some((tracks, range)) = self.selection_span() else {
-            self.status = "Nothing selected to copy.".into();
-            return Err(self.status.clone());
+            self.status.set("Nothing selected to copy.");
+            return Err(self.status.last_text());
         };
         let r = self.run(if cut { "edit.cut" } else { "edit.copy" }, json!({"tracks": tracks, "start": range.start, "end": range.end}))?;
         self.copied = if cut { Vec::new() } else { tracks.iter().map(|t| (TrackId(*t), range)).collect() };
@@ -552,15 +553,15 @@ impl StudioApp {
         let s = self.engine.session();
         let first = self.cursor_track().or_else(|| s.edit.selected_tracks.first().copied()).or_else(|| s.tracks.first().map(|t| t.id));
         let Some(first) = first else {
-            self.status = "Paste: add a track first.".into();
-            return Err(self.status.clone());
+            self.status.set("Paste: add a track first.");
+            return Err(self.status.last_text());
         };
         let start = s.tracks.iter().position(|t| t.id == first).unwrap_or(0);
         let tracks: Vec<TrackId> = s.tracks.iter().skip(start).filter(|t| t.kind.has_playlist()).take(lanes).map(|t| t.id).collect();
         let target = Range::new(at, at.saturating_add(len.max(1)));
         if self.copied.iter().any(|(t, r)| tracks.contains(t) && r.start < target.end && target.start < r.end) {
-            self.status = "Paste would land on the copied clip and replace it: click where it should go first.".into();
-            return Err(self.status.clone());
+            self.status.set("Paste would land on the copied clip and replace it: click where it should go first.");
+            return Err(self.status.last_text());
         }
         let before = self.clip_ids();
         let ids: Vec<u64> = tracks.iter().map(|t| t.0).collect();
@@ -614,8 +615,8 @@ impl StudioApp {
     pub fn new_midi_clip(&mut self, track: Option<TrackId>) -> Result<Value, String> {
         let s = self.engine.session();
         let Some(t) = track.or_else(|| self.cursor_track()).and_then(|t| s.track(t)).filter(|t| t.kind.is_midi()).map(|t| t.id) else {
-            self.status = "New MIDI clip: click on an instrument track first.".into();
-            return Err(self.status.clone());
+            self.status.set("New MIDI clip: click on an instrument track first.");
+            return Err(self.status.last_text());
         };
         let at = self.cursor();
         self.run("midi.new_clip", json!({"tracks": [t.0], "start": at, "end": at}))

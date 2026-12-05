@@ -194,7 +194,7 @@ fn send(app: &mut StudioApp, dev: Dev, v: &mut InstrumentView, id: &str, mut par
         }
         Err(e) => {
             let text = super::slices::edit::words(&e);
-            app.status = text.clone();
+            app.status.set(text.clone());
             v.note = Some(text);
             false
         }

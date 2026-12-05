@@ -64,7 +64,7 @@ impl StudioApp {
         }
         let tracks: Vec<_> = gesture.originals.iter().map(|(id, _)| id.0).collect();
         if let Err(error) = self.execute("track.height", &json!({"tracks": tracks, "height": gesture.points})) {
-            self.status = error.to_string();
+            self.status.set(error.to_string());
             log::warn!("track.height: {error}");
         }
     }

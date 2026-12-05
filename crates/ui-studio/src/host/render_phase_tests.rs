@@ -150,7 +150,7 @@ fn a_cancel_and_a_collected_result_in_either_order() {
     );
     assert_eq!(t.app.lifecycle.requests.tracked().render_stops, 1, "the cancel's Stop is tracked");
     steps(&mut t, 3);
-    assert_eq!((t.app.lifecycle.phase, t.app.status.as_str()), (TransportPhase::Stopped, "Render cancelled. The finished files were kept."));
+    assert_eq!((t.app.lifecycle.phase, t.app.status.shown()), (TransportPhase::Stopped, "Render cancelled. The finished files were kept."));
 }
 
 /// An owed render Stop: the capture-complete Stop the Player refuses without a fault is owed, the

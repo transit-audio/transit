@@ -599,11 +599,11 @@ impl StudioApp {
     pub fn add_location(&mut self, typed: &str) -> bool {
         let Some(loc) = normalize_location(typed) else { return false };
         if self.ui.browser.locations.iter().any(|l| l.eq_ignore_ascii_case(&loc)) {
-            self.status = format!("{loc} is already in Locations");
+            self.status.set(format!("{loc} is already in Locations"));
             return false;
         }
         self.ui.browser.locations.push(loc.clone());
-        self.status = format!("Added {loc} to Locations");
+        self.status.set(format!("Added {loc} to Locations"));
         true
     }
 
@@ -612,7 +612,7 @@ impl StudioApp {
             let loc = self.ui.browser.locations.remove(i);
             let p = PathBuf::from(&loc);
             self.browser.forget_subtree(&p, true);
-            self.status = format!("Removed {loc} from Locations");
+            self.status.set(format!("Removed {loc} from Locations"));
         }
     }
 
@@ -636,25 +636,25 @@ impl StudioApp {
         let (ok, closed): (Vec<&PathBuf>, Vec<&PathBuf>) = files.iter().partition(|p| kind_of(&p.to_string_lossy(), false) != Some(Kind::Closed));
         if ok.is_empty() {
             let what = closed.first().map_or("Nothing to import".to_string(), |p| refusal(p));
-            self.status = what.clone();
+            self.status.set(what.clone());
             return Err(what);
         }
         if let Some(t) = track {
             let s = self.engine.session();
             let Some(tr) = s.track(t) else {
-                self.status = "The track was deleted: drop the files again".into();
-                return Err(self.status.clone());
+                self.status.set("The track was deleted: drop the files again");
+                return Err(self.status.last_text());
             };
             if tr.kind != TrackKind::Audio {
-                self.status = format!("{} is not an audio track: drop audio files on an audio track or below the tracks", tr.name);
-                return Err(self.status.clone());
+                self.status.set(format!("{} is not an audio track: drop audio files on an audio track or below the tracks", tr.name));
+                return Err(self.status.last_text());
             }
         }
         let what = if ok.len() == 1 { file_name(ok[0]) } else { format!("{} files", ok.len()) };
         let files: Vec<PathBuf> = ok.into_iter().cloned().collect();
         self.queue_imports(&files, track, at.max(0), closed.len())?;
-        self.status = format!("Importing {what}…");
-        self.browser.import_notice = self.status.clone();
+        self.status.set(format!("Importing {what}…"));
+        self.browser.import_notice = self.status.last_text();
         Ok(())
     }
 
@@ -962,7 +962,7 @@ fn drive_drag(app: &mut StudioApp, ctx: &egui::Context) {
     if let Some((t, _)) = target {
         app.drop_payload(drag.payload, t);
     } else {
-        app.status = if audio { HINT_AUDIO } else { HINT }.to_string();
+        app.status.set(if audio { HINT_AUDIO } else { HINT }.to_string());
     }
 }
 

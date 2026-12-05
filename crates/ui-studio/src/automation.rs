@@ -450,7 +450,7 @@ impl StudioApp {
         let Some(tr) = s.track(t) else { return };
         let open: Vec<String> = self.ui.auto_lanes.iter().filter(|v| v.track == t).map(|v| v.lane.clone()).collect();
         let Some((_, _, id)) = choices(self, &s, tr).into_iter().find(|c| !open.contains(&c.2)) else {
-            self.status = "Every parameter of this track has a lane".into();
+            self.status.set("Every parameter of this track has a lane");
             return;
         };
         let at = self.ui.auto_lanes.iter().position(|v| v.track == t && v.lane == after).map_or(self.ui.auto_lanes.len(), |i| i + 1);
@@ -510,7 +510,7 @@ impl StudioApp {
         let mut res = Ok(());
         for (id, p) in cmds {
             if let Err(e) = self.execute_ui_merged(id, &p, &key) {
-                self.status = e.to_string();
+                self.status.set(e.to_string());
                 res = Err(e.to_string());
                 break;
             }
@@ -548,7 +548,7 @@ impl StudioApp {
             return Ok(0);
         }
         self.auto_exec(cmds, None)?;
-        self.status = format!("Deleted {} automation point{}", sel.len(), if sel.len() == 1 { "" } else { "s" });
+        self.status.set(format!("Deleted {} automation point{}", sel.len(), if sel.len() == 1 { "" } else { "s" }));
         Ok(sel.len())
     }
 
@@ -850,7 +850,7 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, lane: &L
             }
             None if mods.alt => {
                 // Alt-drag on a segment bends it in Ableton; the model has no curve shapes (L38).
-                app.status = "Lanes are linear: curved segments need a curve shape in the model".into();
+                app.status.set("Lanes are linear: curved segments need a curve shape in the model");
             }
             None => app.auto.gesture = Some(AutoGesture::Band { track: t.id, lane: lid.clone(), press }),
         }

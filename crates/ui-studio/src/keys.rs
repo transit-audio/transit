@@ -578,7 +578,7 @@ impl StudioApp {
         self.keys.active = true;
         self.ui.keys.show = true;
         if omitted > 0 {
-            self.status = format!("Piano roll: 16-clip limit; {omitted} {} left out.", if omitted == 1 { "clip" } else { "clips" });
+            self.status.set(format!("Piano roll: 16-clip limit; {omitted} {} left out.", if omitted == 1 { "clip" } else { "clips" }));
         }
         true
     }
@@ -599,7 +599,7 @@ impl StudioApp {
             Some(c) => {
                 self.open_keys(c);
             }
-            None => self.status = "Piano roll: double-click a MIDI clip to edit it.".into(),
+            None => self.status.set("Piano roll: double-click a MIDI clip to edit it."),
         }
     }
 
@@ -634,7 +634,7 @@ impl StudioApp {
 
     fn keys_exec(&mut self, id: &str, params: Value, key: &str) -> Result<Value, String> {
         self.execute_ui_merged(id, &params, key).map_err(|e| {
-            self.status = e.to_string();
+            self.status.set(e.to_string());
             e.to_string()
         })
     }
@@ -943,11 +943,11 @@ fn grid_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, grid: Rect, vel: Rect
                 let pitch = map.pitch(pos.y);
                 let start = map.floor(map.tick(pos.x));
                 if app.keys.focus && all.target(start).is_none_or(|part| part.clip != all.parts[0].clip) {
-                    app.status = "Outside the focused clip: draw inside it".into();
+                    app.status.set("Outside the focused clip: draw inside it");
                 } else if !all.several() && start >= cv.len {
-                    app.status = "Outside the clip: drag the clip end to extend".into();
+                    app.status.set("Outside the clip: drag the clip end to extend");
                 } else if all.several() && all.target(start).is_none() {
-                    app.status = "Outside the open clips: draw inside one of them".into();
+                    app.status.set("Outside the open clips: draw inside one of them");
                 } else if (0..=127).contains(&pitch) && (start >= 0 || all.several()) {
                     let n = Note {
                         pitch: rows::entry_pitch(map, pitch as u8),
@@ -1238,7 +1238,7 @@ fn clip_end_handle(app: &mut StudioApp, ui: &mut Ui, map: &Map, ruler: Rect, gri
             let s = app.engine.session();
             let end = s.tempo.tick_to_samples(cv.c0 + t, s.sample_rate);
             if app.trim_clip(clip, false, end).is_ok() {
-                app.status = clip_length_text(cv.cycle.map_or(t, |(_, e)| e.min(t)), cv.cycle.map(|_| t));
+                app.status.set(clip_length_text(cv.cycle.map_or(t, |(_, e)| e.min(t)), cv.cycle.map(|_| t)));
             }
         }
     }

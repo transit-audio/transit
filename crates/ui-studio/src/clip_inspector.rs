@@ -138,7 +138,7 @@ pub fn apply(app: &mut StudioApp, clip: ClipId, field: Field, text: &str) -> Res
     let len = parse_len(app.engine.session(), text, fmt).map_err(|e| format!("{}: {e}", field.label()));
     let result = len.and_then(|len| set(app, clip, field, len));
     if let Err(e) = &result {
-        app.status = e.clone();
+        app.status.set(e.clone());
     }
     result
 }

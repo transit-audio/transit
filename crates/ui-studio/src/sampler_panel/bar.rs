@@ -308,7 +308,7 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, patch: &PatchV1, 
                 }
                 None => {
                     let msg = typed_error(text, mc);
-                    app.status = msg.clone();
+                    app.status.set(msg.clone());
                     view(app, dev.uid()).note = Some(msg);
                     if enter {
                         // Refused after Enter: the text stays in the field with its error ring,

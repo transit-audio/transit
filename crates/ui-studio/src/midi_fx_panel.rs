@@ -159,7 +159,7 @@ impl StudioApp {
         let key = format!("midi_fx_param:{}:{index}:{param}", t.0);
         if let Err(e) = self.execute_ui_merged("mix.midi_effect_param", &json!({"track": t.0, "index": index, "param": param, "value": value}), &key)
         {
-            self.status = e.to_string();
+            self.status.set(e.to_string());
         }
     }
 
@@ -378,7 +378,7 @@ pub fn card(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, lane: Rect, t: 
                 menu.push(MenuItem::at(ui, label, (*name).to_string(), b.rect));
                 if b.clicked() {
                     if let Err(e) = app.apply_midi_preset(tid, i, name) {
-                        app.status = e;
+                        app.status.set(e);
                     }
                     ui.close();
                 }

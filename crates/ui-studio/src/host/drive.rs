@@ -156,7 +156,7 @@ impl StudioApp {
         match applied.step.result {
             Err(refusal) => {
                 let text = self.refusal_text(refusal, prepared);
-                self.status.clone_from(&text);
+                self.status.set(&text);
                 self.admission.note_refused(&text);
             }
             // The refusal's text is already on the status line (the Player error's accumulator,
@@ -180,7 +180,7 @@ impl StudioApp {
         match refusal {
             Refusal::Tr => {
                 self.refuse_for_reopen();
-                self.status.clone()
+                self.status.last_text()
             }
             Refusal::Ta | Refusal::Te => prepared.unwrap_or_else(|| "Cannot record: no audio input device".into()),
             Refusal::Ts => prepared.unwrap_or_else(|| super::recording::record_speed_refusal(0.5)),
@@ -205,10 +205,10 @@ impl StudioApp {
         let effects = &applied.step.effects;
         if clean {
             if effects.iter().any(|e| matches!(e, Effect::SubmitStart(_))) {
-                self.status = "Play pending".into();
+                self.status.set("Play pending");
             }
             if let Some(start) = effects.iter().find_map(|e| if let Effect::SubmitRecord(s) = e { Some(*s) } else { None }) {
-                self.status = if start.count_in.is_some() && start.from.is_some() { "Count-in".into() } else { "Record pending".into() };
+                self.status.set(if start.count_in.is_some() && start.from.is_some() { "Count-in" } else { "Record pending" });
             }
             // A transition that finalized a pass wrote it before the finalization (the port's
             // `finish_pass`, today's order), so the placement's summary is not overwritten here.
@@ -216,40 +216,40 @@ impl StudioApp {
                 && !effects.contains(&Effect::FinishPass)
                 && matches!(after, TransportPhase::StopPending { then: lc::AfterStop::Park { .. } | lc::AfterStop::Resume(_) })
             {
-                self.status = "Stop pending".into();
+                self.status.set("Stop pending");
             }
             if effects.contains(&Effect::SubmitRelease) {
-                self.status = "All MIDI notes off pending".into();
+                self.status.set("All MIDI notes off pending");
             }
         }
         for effect in effects {
             match effect {
-                Effect::Outcome(Outcome::Playing) if self.status == "Play pending" => self.status = "Playing".into(),
-                Effect::Outcome(Outcome::Recording) if self.status == "Record pending" || self.status == "Count-in" => {
-                    self.status = "Recording".into()
+                Effect::Outcome(Outcome::Playing) if self.status.shown() == "Play pending" => self.status.set("Playing"),
+                Effect::Outcome(Outcome::Recording) if self.status.shown() == "Record pending" || self.status.shown() == "Count-in" => {
+                    self.status.set("Recording")
                 }
-                Effect::Outcome(Outcome::Stopped) if self.status == "Stop pending" => self.status = "Stopped".into(),
-                Effect::Outcome(Outcome::AllNotesOff) => self.status = "All MIDI notes off".into(),
-                Effect::Message(Message::StageFailure(failure)) => self.status = super::start_failure_text(*failure),
-                Effect::Message(Message::Fault) if !self.status.contains("faulted") => {
+                Effect::Outcome(Outcome::Stopped) if self.status.shown() == "Stop pending" => self.status.set("Stopped"),
+                Effect::Outcome(Outcome::AllNotesOff) => self.status.set("All MIDI notes off"),
+                Effect::Message(Message::StageFailure(failure)) => self.status.set(super::start_failure_text(*failure)),
+                Effect::Message(Message::Fault) if !self.status.shown().contains("faulted") => {
                     self.player_requests.fail(&mut self.status, transit_playback::PlayerError::Faulted.to_string());
                 }
-                Effect::Message(Message::MidiTransportLost) => self.status = MIDI_TRANSPORT_LOST.into(),
+                Effect::Message(Message::MidiTransportLost) => self.status.set(MIDI_TRANSPORT_LOST),
                 _ => {}
             }
         }
         // B1: the clock wait shows "Record pending"; a count-in that ended without latching says so.
         if matches!(after, TransportPhase::WaitingForClock { .. })
             && !matches!(before, TransportPhase::WaitingForClock { .. })
-            && self.status == "Count-in"
+            && self.status.shown() == "Count-in"
         {
-            self.status = "Record pending".into();
+            self.status.set("Record pending");
         }
         let pass_before =
             matches!(before, TransportPhase::RecordPending { .. } | TransportPhase::CountIn { .. } | TransportPhase::WaitingForClock { .. });
         let pass_after =
             matches!(after, TransportPhase::RecordPending { .. } | TransportPhase::CountIn { .. } | TransportPhase::WaitingForClock { .. });
-        if pass_before && !pass_after && (self.status == "Count-in" || self.status == "Record pending") {
+        if pass_before && !pass_after && (self.status.shown() == "Count-in" || self.status.shown() == "Record pending") {
             self.status.clear();
         }
     }
@@ -334,8 +334,8 @@ impl StudioApp {
                 // Record was admitted keeps the pass phase, so no phase change says it).
                 if self.admission.play_slot == Some((runtime, r.sequence)) {
                     self.admission.play_slot = None;
-                    if ok && self.status == "Play pending" {
-                        self.status = "Playing".into();
+                    if ok && self.status.shown() == "Play pending" {
+                        self.status.set("Playing");
                     }
                 }
                 let kind = match r.handler_result {

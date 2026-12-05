@@ -49,7 +49,7 @@ impl StudioApp {
         self.plan_take(takes, pass, play, count_in);
         let Some(reader) = reader else {
             let text = format!("Cannot record: {}", transit_playback::PlayerError::NoPreparedRecording);
-            self.status.clone_from(&text);
+            self.status.set(&text);
             self.end_pass_capture();
             self.place_pass(None);
             return (RecordPrep::Cannot, Some(text));
@@ -73,9 +73,10 @@ impl StudioApp {
         // Recording runs at normal speed only: the take is placed and its laps counted at 1x
         // (#522). Refused before anything is armed; the speed is never changed for the user.
         if let Some(speed) = self.player.as_ref().map(Player::speed).filter(|s| *s != 1.0) {
-            self.status = record_speed_refusal(speed);
-            log::warn!("recording: {}", self.status);
-            return Err((RecordPrep::Cannot, self.status.clone()));
+            let text = record_speed_refusal(speed);
+            log::warn!("recording: {text}");
+            self.status.set(&text);
+            return Err((RecordPrep::Cannot, text));
         }
         if !resumed {
             self.midi_transport.record_pass_pushes = None;
@@ -87,7 +88,7 @@ impl StudioApp {
             } else {
                 "No track is record-enabled: click the R button on the track to record."
             };
-            self.status = why.into();
+            self.status.set(why);
             self.record_hint = Some((self.last_frame.unwrap_or_default(), why.into()));
             return Err((RecordPrep::NoArmedTrack, why.into()));
         }
@@ -97,8 +98,9 @@ impl StudioApp {
         let takes = match self.arm_recorder() {
             Ok(takes) => takes,
             Err(err) => {
-                self.status = format!("Cannot record: {err}");
-                return Err((RecordPrep::Cannot, self.status.clone()));
+                let text = format!("Cannot record: {err}");
+                self.status.set(&text);
+                return Err((RecordPrep::Cannot, text));
             }
         };
         self.lost_shown = 0;
@@ -201,7 +203,7 @@ impl StudioApp {
     #[allow(clippy::type_complexity)]
     pub(super) fn plan_recording(&mut self, play: Option<(Samples, Option<Samples>, Option<Range>)>, count_in: Option<CountIn>) {
         if self.refuse_for_reopen() {
-            self.admission.note_refused(&self.status);
+            self.admission.note_refused(&self.status.last_text());
             self.finish_recording();
             return;
         }
@@ -216,7 +218,7 @@ impl StudioApp {
                 Some(plan) => {
                     self.sim_count_in = Some((plan.frames, (from, end, looped)));
                     self.sim_count_in_plan = Some(plan);
-                    self.status = "Count-in".into();
+                    self.status.set("Count-in");
                     self.admission.note_submitted();
                 }
                 None => self.start_play(from, end, looped),
@@ -311,7 +313,7 @@ impl StudioApp {
         }
         if let Err(e) = written {
             log::warn!("MIDI journal: {e}");
-            self.status = format!("MIDI take journal failed ({e}); the pass is still recording");
+            self.status.set(format!("MIDI take journal failed ({e}); the pass is still recording"));
         }
     }
 
@@ -516,12 +518,14 @@ impl StudioApp {
         plan.end = Some([Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max));
         let pushes = self.engine.undo_pushes();
         let mut placed = Vec::new();
+        // The placement's report, built here and said once at the end (tables E).
+        let mut report = String::new();
         if let Some((takes, problem)) = finished {
             let tracks = takes.len().max(1);
-            placed = self.place_takes(&plan, takes, end, tracks);
+            placed = self.place_takes_into(&mut report, &plan, takes, end, tracks);
             if let Some(p) = problem {
                 log::warn!("recording: {p}");
-                self.status = format!("{} ({p})", self.status);
+                report = format!("{report} ({p})");
             }
         }
         if let Some(midi) = midi {
@@ -531,7 +535,7 @@ impl StudioApp {
             self.midi_journal = journal;
             self.journal_midi(&midi, &plan, true);
             let journal = self.midi_journal.take();
-            placed.extend(self.place_midi_take(&plan, &midi, end));
+            placed.extend(self.place_midi_take(&mut report, &plan, &midi, end));
             if let Some(journal) = journal {
                 self.hold_journal(journal, &plan);
             }
@@ -558,10 +562,14 @@ impl StudioApp {
         if audio && approximate {
             self.telemetry.approximate_takes += 1;
             log::warn!("recording: the take was aligned without a validated audio device clock");
-            self.status = format!("{}. {APPROXIMATE_TAKE}", self.status.trim_end_matches('.'));
+            report = append_note(&report, ". ", APPROXIMATE_TAKE);
         }
         self.show_pickups(&placed, plan.start);
-        self.report_lap_notes(said);
+        self.report_lap_notes(&mut report, said);
+        if !report.is_empty() {
+            self.status.set(report.as_str());
+        }
+        self.pass_report = Some(report);
     }
 
     /// #707: a take whose count-in pickups start it before where recording began, and before the
@@ -587,14 +595,14 @@ impl StudioApp {
         LapMark { messages: self.engine.message_pushes(), short: self.engine.short_laps() }
     }
 
-    /// End the status line with what the engine said, since `mark`, about laps of this pass that
+    /// End `report` with what the engine said, since `mark`, about laps of this pass that
     /// are not a take of their own (#522, #634), after the placement reports: a final take past the
     /// lap limit, said once, audio recorded before bar 1 that is not in its clip (ADR 0052), and
     /// each last lap too short to be a take with the file that keeps it.
     /// More than two such files, or any whose note the engine's 100-message list no longer holds,
     /// are given as their exact count (the engine counts them as it places) and the log. The
-    /// engine logged each note. Stop and crash recovery both end with it.
-    pub(crate) fn report_lap_notes(&mut self, mark: LapMark) {
+    /// engine logged each note. Stop and crash recovery both end their report with it.
+    pub(crate) fn report_lap_notes(&mut self, report: &mut String, mark: LapMark) {
         use transit_engine::take_laps::{OVER_LIMIT_NOTE, SHORT_LAP_NOTE};
         let files = self.engine.short_laps().saturating_sub(mark.short);
         let said = self.engine.messages_since(mark.messages);
@@ -614,7 +622,7 @@ impl StudioApp {
             notes.extend(short);
         }
         if !notes.is_empty() {
-            self.status = format!("{}. {}.", self.status.trim_end_matches('.'), notes.join(". "));
+            *report = append_note(report, ". ", &format!("{}.", notes.join(". ")));
         }
     }
 
@@ -641,6 +649,7 @@ impl StudioApp {
         if transit_engine::take_laps::completed(clock.start, plan.pass, wrap, clock.reach - clock.start) < limit {
             return;
         }
+        self.pass_report = None;
         if self.player.is_some() {
             // T1: in Recording, Stop first, the pass finalized, the deferred commands discarded.
             let outer = std::mem::replace(&mut self.admission.active, true);
@@ -654,7 +663,10 @@ impl StudioApp {
         }
         let note = format!("Cycle recording ended at its limit of {limit} laps; press Record to continue");
         log::warn!("recording: {note}");
-        self.status = format!("{}. {note}.", self.status.trim_end_matches('.'));
+        // The lap limit's own Note: the placement's report (if any) and the note, never read from
+        // the status line (tables E).
+        let report = self.pass_report.take().unwrap_or_default();
+        self.status.set(append_note(&report, ". ", &format!("{note}.")));
     }
 
     /// Did this pass start without a validated audio device clock (see
@@ -671,6 +683,7 @@ impl StudioApp {
     /// into a clip already under the take. Nothing played, nothing placed.
     fn place_midi_take(
         &mut self,
+        report: &mut String,
         plan: &transit_engine::io::Recording,
         midi: &transit_playback::MidiTake,
         end: Samples,
@@ -678,22 +691,22 @@ impl StudioApp {
         let events: Vec<_> = midi.timed(self.engine.session().sample_rate.hz()).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect();
         let ids = transit_engine::midi_take::place_midi_recording_wrapping(&mut self.engine, plan, &events, end - plan.start, self.take_cycle);
         if midi.dropped > 0 {
-            self.status = format!("{}: the capture queue was full", events_lost(midi.dropped, true));
+            *report = format!("{}: the capture queue was full", events_lost(midi.dropped, true));
         }
-        self.report_midi_take(midi, &ids);
+        self.report_midi_take(report, midi, &ids);
         // Notes played before the count-in started are not in the take: said, never silent.
         let early = transit_engine::midi_take::played_before_count_in(plan, &events);
         if early > 0 {
-            self.status = format!("{}; {}", self.status.trim_end_matches('.'), before_count_in_note(early));
+            *report = append_note(report, "; ", &before_count_in_note(early));
         }
         ids
     }
 
-    /// The status line, selection and take lanes after a MIDI pass placed `ids` (none: nothing played).
-    fn report_midi_take(&mut self, midi: &transit_playback::MidiTake, ids: &[transit_model::ClipId]) {
+    /// The report, selection and take lanes after a MIDI pass placed `ids` (none: nothing played).
+    fn report_midi_take(&mut self, report: &mut String, midi: &transit_playback::MidiTake, ids: &[transit_model::ClipId]) {
         if ids.is_empty() {
             if midi.dropped == 0 && midi.start.is_some() && !midi.tracks.is_empty() {
-                self.status = "Recorded no MIDI notes".into();
+                *report = "Recorded no MIDI notes".into();
             }
             return;
         }
@@ -724,7 +737,7 @@ impl StudioApp {
         } else {
             format!("Recorded {} MIDI clip{} ({}) on {}", ids.len(), if ids.len() == 1 { "" } else { "s" }, counted(notes, "note"), names.join(", "))
         };
-        self.status = if midi.dropped > 0 { format!("{status}; {}", events_lost(midi.dropped, false)) } else { status };
+        *report = if midi.dropped > 0 { format!("{status}; {}", events_lost(midi.dropped, false)) } else { status };
         let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
         let _ = self.run("edit.select", json!({"clips": clips}));
         if let Some((t, _)) = ids.first().and_then(|id| s.find_clip(*id)) {
@@ -748,9 +761,26 @@ impl StudioApp {
     /// playlist that copies the old one (the engine does it inside the one "Record" undo step), so the old clips stay as the
     /// previous take (plan 06, L8: takes are track playlists). The new clips are selected and the
     /// status line says what was recorded where. `end` is where the playhead stopped. Returns the
-    /// placed clips.
+    /// placed clips. Test only: the app places through [`Self::place_pass`], which says one
+    /// report for the whole pass.
+    #[cfg(test)]
     pub(crate) fn place_takes(
         &mut self,
+        plan: &transit_engine::io::Recording,
+        takes: Vec<(TrackId, std::path::PathBuf)>,
+        end: Samples,
+        tracks: usize,
+    ) -> Vec<transit_model::ClipId> {
+        let mut report = String::new();
+        let ids = self.place_takes_into(&mut report, plan, takes, end, tracks);
+        self.status.set(report);
+        ids
+    }
+
+    /// [`Self::place_takes`], its report written to `report` instead of the status line.
+    fn place_takes_into(
+        &mut self,
+        report: &mut String,
         plan: &transit_engine::io::Recording,
         takes: Vec<(TrackId, std::path::PathBuf)>,
         end: Samples,
@@ -772,13 +802,13 @@ impl StudioApp {
         // Cut into laps: loop recording, or a take that ran past the end of the loop it cycled over (#567).
         if plan.pass.is_some() || (plan.cycle.is_some() && passes > 1) {
             self.show_new_takes(&ids);
-            self.status = if passes > 1 { format!("Recorded {passes} takes") } else { format!("Loop-recorded {}", counted(passes, "take")) };
+            *report = if passes > 1 { format!("Recorded {passes} takes") } else { format!("Loop-recorded {}", counted(passes, "take")) };
             return ids;
         }
         let s = self.engine.session_arc();
         let placed: Vec<(TrackId, &transit_model::Clip)> = ids.iter().filter_map(|id| s.find_clip(*id)).collect();
         let Some(longest) = placed.iter().map(|(_, c)| c.length).max() else {
-            self.status = "No audio clips placed".into();
+            *report = "No audio clips placed".into();
             return ids;
         };
         let mut names: Vec<String> = Vec::new();
@@ -791,11 +821,11 @@ impl StudioApp {
         }
         let secs = s.sample_rate.seconds(longest);
         let n = placed.len();
-        self.status = format!("Recorded {n} clip{} ({secs:.1} s) on {}", if n == 1 { "" } else { "s" }, names.join(", "));
+        *report = format!("Recorded {n} clip{} ({secs:.1} s) on {}", if n == 1 { "" } else { "s" }, names.join(", "));
         if let [t] = new_take.as_slice()
             && let Some(n) = placed.iter().find(|(pt, _)| pt == t).and_then(|(_, c)| c.take)
         {
-            self.status.push_str(&format!(" as take {n}"));
+            report.push_str(&format!(" as take {n}"));
         }
         let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
         let _ = self.run("edit.select", json!({"clips": clips}));
@@ -804,6 +834,12 @@ impl StudioApp {
         }
         ids
     }
+}
+
+/// `report` with `note` after it: its final period dropped and `separator` between them, or the
+/// note alone when there is no report yet.
+pub(crate) fn append_note(report: &str, separator: &str, note: &str) -> String {
+    if report.is_empty() { note.to_string() } else { format!("{}{separator}{note}", report.trim_end_matches('.')) }
 }
 
 /// What the status line says when Record is pressed while the transport plays at `speed`, not 1x.

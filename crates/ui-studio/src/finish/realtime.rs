@@ -253,7 +253,7 @@ impl StudioApp {
             // release), and the render's message is shown when the phase settles (E5).
             if self.player.is_none() {
                 let _ = self.admit(crate::host::Cause::RenderCancel);
-                self.status = CANCELLED_PANIC.into();
+                self.status.set(CANCELLED_PANIC);
             }
             self.finish.realtime.ended = Some(CANCELLED_PANIC.into());
             if matches!(self.dialog, Some(crate::Dialog::Bounce)) {
@@ -262,15 +262,15 @@ impl StudioApp {
             return None;
         }
         if self.render_in_progress() && TRANSPORT.contains(&id) {
-            self.status = REFUSED_TRANSPORT.into();
-            return Some(Err(self.status.clone()));
+            self.status.set(REFUSED_TRANSPORT);
+            return Some(Err(self.status.last_text()));
         }
         let realtime =
             id == "file.bounce_mix" && transit_engine::cmd::realtime_plan_mode(p).is_ok_and(|m| m == transit_engine::cmd::RenderMode::Realtime);
         realtime.then(|| {
             let r = self.admit(crate::host::Cause::RenderStart(p.clone())).map(|_| self.take_render_reply());
             if let Err(why) = &r {
-                self.status.clone_from(why);
+                self.status.set(why);
             }
             r
         })
@@ -408,7 +408,8 @@ impl StudioApp {
         let Some(r) = self.finish.realtime.running.clone() else { return };
         let Some(done) = self.poll_realtime() else { return };
         self.finish.realtime.running = None;
-        self.status = self.realtime_result_text(&r, done);
+        let said_text = self.realtime_result_text(&r, done);
+        self.status.set(said_text);
         if matches!(self.dialog, Some(crate::Dialog::Bounce)) {
             self.dialog = None;
         }
@@ -587,7 +588,7 @@ impl StudioApp {
     /// poll gave after them).
     pub(crate) fn show_render_message(&mut self) {
         if let Some(text) = self.finish.realtime.message.take() {
-            self.status = text;
+            self.status.set(text);
         }
     }
 
@@ -601,7 +602,7 @@ impl StudioApp {
         if let Some(f) = self.finish.realtime.fake.as_mut() {
             f.cancelled += 1;
         }
-        self.status = CANCELLED.into();
+        self.status.set(CANCELLED);
     }
 }
 

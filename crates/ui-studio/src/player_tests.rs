@@ -54,7 +54,7 @@ fn stop_and_release_wait_for_their_own_acknowledgment_frontiers() {
     let mut app = app();
     app.lifecycle.requests.stop(stop);
     app.lifecycle.requests.release(release);
-    app.status = "All MIDI notes off pending".into();
+    app.status.set("All MIDI notes off pending");
     assert!(app.lifecycle.frontiers(0, Default::default(), Default::default()).is_empty());
     assert!(!app.lifecycle.requests.idle());
     let events: Vec<_> = app.lifecycle.frontiers(0, stop, Default::default()).iter().map(|t| t.event()).collect();
@@ -134,13 +134,13 @@ fn session_and_untracked_action_failures_reach_status() {
 #[test]
 fn player_errors_keep_display_text_even_after_a_success_status() {
     let mut requests = PlayerRequests::default();
-    let mut status = String::new();
+    let mut status = crate::host::lifecycle::StatusLine::default();
     for error in [PlayerError::Busy, PlayerError::RecordingActive, PlayerError::NoInstrument, PlayerError::SessionBackpressure, PlayerError::Faulted]
     {
         assert!(requests.result::<()>(&mut status, Err(error)).is_none());
         assert!(status.contains(&error.to_string()));
     }
-    status = "Recorded a take".into();
+    status.set("Recorded a take");
     requests.show_error(&mut status);
     assert!(status.contains(&PlayerError::Busy.to_string()));
     assert!(status.contains(&PlayerError::Faulted.to_string()));
@@ -158,7 +158,7 @@ fn atomic_record_start_receipt_updates_transport_and_clock_refusal_collects_the_
         let mut app = app();
         app.lifecycle.requests.record(sequence, reader.ticket());
         app.lifecycle.phase = TransportPhase::RecordPending { ticket: reader.ticket(), from: Some(500), count_in: None };
-        app.status = "Record pending".to_owned();
+        app.status.set("Record pending".to_owned());
         let point = start::Point { host_ns: 100, output_frame: 30, position: Position { sample: 500, fraction: 0, denominator: 1 } };
         let result = if success {
             ActionResult::RecordingStarted(point)
@@ -197,7 +197,7 @@ fn a_record_refusal_after_its_terminal_stage_shows_nothing() {
     app.lifecycle.phase = TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } };
     // The stage retired it first.
     assert!(app.lifecycle.stage(0, reader.ticket(), crate::host::lifecycle::Stage::Cancelled).is_some());
-    app.status = "Stop pending".into();
+    app.status.set("Stop pending");
     let refused = PlayerNotice::Action(Receipt {
         sequence,
         payload: command,

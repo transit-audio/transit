@@ -60,14 +60,14 @@ impl StudioApp {
     /// `help.debug_logging {on?}`: set (or, without `on`, flip) debug logging for the rest of the session.
     pub(crate) fn set_debug_logging(&mut self, on: Option<bool>) -> Result<Value, String> {
         let Some(log) = self.services.log.as_ref() else {
-            self.status = "Debug logging is not available in this build.".into();
-            return Err(self.status.clone());
+            self.status.set("Debug logging is not available in this build.");
+            return Err(self.status.last_text());
         };
         let on = on.unwrap_or(!log.debug());
         log.set_debug(on);
         let file = log.file();
         log::info!("debug logging {}", if on { "on (Help > Debug Logging)" } else { "off (Help > Debug Logging)" });
-        self.status = status_line(on, file.as_deref());
+        self.status.set(status_line(on, file.as_deref()));
         Ok(json!({"debug_logging": on, "log_file": file.map(|p| p.display().to_string())}))
     }
 }
