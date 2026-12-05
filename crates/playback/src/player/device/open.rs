@@ -840,6 +840,8 @@ pub(super) enum SystemMidi {
     /// A real open: the system's MIDI ports run with the audio device.
     Start,
     /// A scripted backend (tests): the Player's MIDI side stays off until a test enables a fake.
+    /// Absent from a build without tests or the test hooks: there every open starts it.
+    #[cfg(any(test, feature = "test-hooks"))]
     Never,
 }
 
