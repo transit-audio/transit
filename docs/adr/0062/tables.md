@@ -134,9 +134,15 @@ Each reader reads exactly one capability or predicate of record section 8. B12 m
 | `midi_monitor.rs:674` (a direct Player read today) | timestamp display | `playing` and `position` (B9) |
 | `audio_devices.rs:528` `was_playing`; `host/reconnect.rs:227` stop the old Player | same | `playing` |
 | `automation/pass.rs:9` write pass | whether to write and keep the merge | `playing` (ordering test, D7) |
-| `host/recording.rs:54` punch or stopped start; `:334`; `:359` | same | `playing`, refreshed at admission (B9) |
+| `host/drive.rs` `record_event`; `host/recording.rs` `pass_plan` | punch or stopped start, and its planning position | published `playing` and the existing cursor/playhead position accessor, using the admission refresh (B9) |
+| `host/recording.rs` `observe_recording`, `live_clock`, `pass_clock_running` | whether the recording clock may advance | the Player's own `is_playing()`; without a Player, simulated playing. This is a recording-timing exception to B9 and preserves the pre-S2g take-end behavior. |
 | `host/timed_read.rs:53` defer state capture while playing | same | `playing` |
 | `E/cmd/event.rs:367`, `E/cmd/options.rs:66`, `E/cmd/transport.rs:102` | which position a command uses | `playing` with `position` |
+| `keys/step.rs` `step_toggle` | fallback starting position for step entry | `position()`; while playing, the published playhead (B9) |
+| `tempo_edit.rs` `governing_tempo`, `governing_meter` | event governing the displayed and edited tempo or meter | `position()`; while playing, the published playhead (B9) |
+| `automation.rs` `followed`, `lanes` | followed parameter values and lane readouts | `position()`; while playing, the published playhead (B9) |
+| `frame_logic.rs` default `at` for `options.loop_playback` | position supplied before command admission | `position()` from the latest publication, retaining its stopped-cursor fallback (B9) |
+| `audio_devices/window.rs` stopped predicate | availability of the current-port controls | published `playing`, together with the existing recording guard; the engine's `exclusive_ok` enforcement is unchanged |
 | `audio_devices.rs:481`; `hardware_ui.rs:105`; `hardware_measure.rs:187`; `external_measure.rs:227`; `finish/realtime.rs:139` | may a measurement or render start | `exclusive_ok` (B12) |
 | `E/lib.rs:414`; `E/cmd/external_instrument.rs:45`; `E/cmd/realtime_render.rs:115` | same, engine side | `exclusive_ok` (B12; no host: not `playing` or `recording`) |
 | `E/cmd/setup_more.rs`, `use_current_ports` | may the current virtual input ports replace the saved paths | `exclusive_ok` (B12; before activation, preserve `!(playing \|\| recording)`) |
