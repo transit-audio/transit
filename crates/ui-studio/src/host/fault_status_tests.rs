@@ -58,7 +58,8 @@ fn a_faulted_runtime_says_its_diagnostic_once_per_frame_until_a_new_player() {
     let refused = app.run("transport.play", json!({})).unwrap_err();
     assert_eq!(refused, fault, "a start refuses with the fault's text");
     step(&mut app);
-    assert_eq!(app.status.to_string().matches(fault.as_str()).count(), 1, "{}", app.status.to_string());
+    let line = app.status.to_string();
+    assert_eq!(line.matches(fault.as_str()).count(), 1, "{line}");
     app.reopen_with = Some(Box::new(|session, _cfg| transit_playback::Player::prepare_device_free(session).unwrap()));
     app.reconnect_with_player(false).unwrap();
     for _ in 0..3 {
