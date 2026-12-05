@@ -2,7 +2,8 @@
 //! of tables D, each as its own test, and B5, B6 and the lap limit's note. Commands, the
 //! device-free Player and its test seams only, so the same file builds on the base the slice
 //! changes (the line is read as text, `to_string`), and each test was run there too (the hand-back
-//! names which differ). A Note is the refusal of an unknown command, which `run` says.
+//! names which differ), except `plugin_browser_compares_the_message_revision`, which calls the
+//! slice's comparison. A Note is the refusal of an unknown command, which `run` says.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::host::lifecycle::TransportPhase;
@@ -322,6 +323,20 @@ fn a_driver_reset_while_play_is_pending_leaves_no_pending_text() {
     assert_eq!(line(&app), "");
 }
 
+/// `publish_transport` presents the derived state when a path changes the phase without a
+/// transition: Shutdown retires the Player and sets Stopped directly while a Play is pending; the
+/// line is left with no pending text.
+#[test]
+fn shutdown_with_a_play_pending_leaves_no_pending_text() {
+    let mut app = app();
+    app.run("transport.play", json!({})).unwrap();
+    assert_eq!(line(&app), "Play pending");
+    let _ = app.admit(crate::host::Cause::Shutdown);
+    assert!(app.player.is_none());
+    assert_eq!(app.lifecycle.phase, TransportPhase::Stopped);
+    assert_eq!(line(&app), "");
+}
+
 /// B6: a Record start from stopped never shows as a pending Play: the Play button neither pulses
 /// nor says "Play pending" through the count-in and the record start, whatever the Record's
 /// receipt.
@@ -397,11 +412,26 @@ fn the_lap_limit_note_never_copies_a_state_text() {
     assert_eq!(line(&app), "Cycle recording ended at its limit of 2 laps; press Record to continue.");
 }
 
-/// Tables E: the plug-in browser decides whether the drop said something by the message
-/// revision, which only a message write moves: dropped while a state text is shown ("Play
-/// pending"), the drop says what it added, above the state.
+/// Tables E: the comparison the plug-in browser runs around its call (`said_during`) is by the
+/// message revision: a call that only changes the state (a Play admitted: "Play pending") said
+/// nothing, so the browser says what it added; a call that writes a message said something.
 #[test]
 fn plugin_browser_compares_the_message_revision() {
+    let mut app = app();
+    assert_eq!(line(&app), "");
+    let ((), said) = app.said_during(|a| {
+        a.run("transport.play", json!({})).unwrap();
+    });
+    assert_eq!(line(&app), "Play pending", "the line changed, by a state alone");
+    assert!(!said, "a state change is not something the call said");
+    let ((), said) = app.said_during(|a| a.status.set("The last device slot is in use"));
+    assert!(said, "a message written in the call");
+}
+
+/// Compatibility pin (equal on the base the slice changes): a plug-in dropped while a state text
+/// is shown ("Play pending") says what it added, above the state.
+#[test]
+fn a_plugin_drop_while_play_is_pending_says_what_it_added() {
     let mut app = app();
     let t = TrackId(app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().unwrap());
     app.status.clear();

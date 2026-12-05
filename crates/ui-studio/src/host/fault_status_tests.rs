@@ -1,8 +1,8 @@
-//! A faulted runtime on the status line (ADR 0062 slice S2f, the #739 task line): the fault's
-//! diagnostic is said once per frame however many Player calls the faulted runtime refuses in it,
-//! it stays while the runtime is faulted, and it goes when a new Player is installed. Asserted on
-//! what the line shows, not on how many calls were refused. The device-free Player only, so the
-//! same file builds on the base the slice changes.
+//! A faulted runtime on the status line (ADR 0062 slice S2f, the #739 task line). The tests check
+//! duplicate fault text within a frame, retention of a distinct error, and recovery of transport
+//! operation after a new Player is installed. They do not assert that installing the Player clears
+//! the status message. Asserted on what the line shows, not on how many calls were refused. The
+//! device-free Player only, so the same file builds on the base the slice changes.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::host::lifecycle::TransportPhase;
@@ -30,8 +30,8 @@ fn fault_text() -> String {
 
 /// Faulted while playing (the runtime's failure published, then the user's Stop meets it and
 /// returns `Faulted`, R13): every frame's line holds the fault's diagnostic exactly once, frame
-/// after frame; a start refuses with it; a reconnect installs a new Player, the fault is cleared,
-/// and a start is submitted and plays again.
+/// after frame (host steps, which run no aging); a start refuses with it; a reconnect installs a
+/// new Player, the runtime's fault flag is cleared, and a start is submitted and plays again.
 #[test]
 fn a_faulted_runtime_says_its_diagnostic_once_per_frame_until_a_new_player() {
     let mut app = app();

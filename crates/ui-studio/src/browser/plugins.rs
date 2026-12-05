@@ -37,15 +37,22 @@ impl StudioApp {
             let said_text = self.with_state_notice(said);
             self.status.set(said_text);
         } else {
-            // A message the call wrote is compared by revision: a state change cannot suppress it.
-            let before = self.status.message_rev();
-            self.add_device(track, id)?;
-            if self.status.message_rev() == before {
+            let (added, said) = self.said_during(|app| app.add_device(track, id));
+            added?;
+            if !said {
                 self.status.set(format!("Added {name} to {}", t.1));
             }
         }
         self.ui.focus_track = Some(track);
         Ok(())
+    }
+
+    /// Runs `call` and tells whether it wrote a message, by the message revision (tables E): a
+    /// state change during the call is not taken for something it said.
+    pub(crate) fn said_during<R>(&mut self, call: impl FnOnce(&mut Self) -> R) -> (R, bool) {
+        let before = self.status.message_rev();
+        let result = call(self);
+        (result, self.status.message_rev() != before)
     }
 
     /// Double-click on a plug-in: the same as a drop on the focused track.

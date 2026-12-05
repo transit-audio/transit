@@ -78,21 +78,23 @@ fn set_takes_a_revision_only_for_a_different_text_and_say_again_always() {
     assert_eq!(line.message_rev(), rev, "the same text shown: nothing new");
     line.say_again("F");
     assert_eq!(line.message_rev(), rev + 1);
-    line.transition(PLAY, None);
-    line.clear();
-    line.transition(PLAY, None);
-    line.set("F");
-    assert_eq!(line.shown(), "F", "a text equal to the hidden message, not to the line, is said again");
-    let rev = line.message_rev();
-    line.transition(STOP, None);
-    assert_eq!(line.message_rev(), rev, "a state change never moves the message revision");
+    // A hidden message: "Playing" stays as the Outcome under a live state (rule 2 writes no
+    // outcome over an Outcome, and a transition with an outcome does not clear one).
+    let mut hidden = StatusLine::default();
+    hidden.transition(None, Some(Outcome::Playing));
+    hidden.transition(STOP, Some(Outcome::AllNotesOff));
+    assert_eq!(hidden.shown(), "Stop pending");
+    assert_eq!(hidden.message().map(|m| (m.text.as_str(), m.kind)), Some(("Playing", MessageKind::Outcome)), "the hidden Outcome");
+    let rev = hidden.message_rev();
+    hidden.set("Playing");
+    assert_eq!((hidden.shown(), hidden.shows()), ("Playing", Shows::Note), "equal to the hidden message, not to the line: said as a Note");
+    assert_eq!(hidden.message_rev(), rev + 1, "with a fresh message revision");
 }
 
-/// Tables E: what the plug-in browser compares around a call. A state change in the call leaves
-/// the message revision, so it cannot suppress the call's success message; a message write
-/// moves it.
+/// The message revision moves only with message writes: a state change leaves it (the plug-in
+/// browser's comparison, tables E, relies on this; its own test is in `host/display_tests.rs`).
 #[test]
-fn plugin_browser_compares_the_message_revision() {
+fn the_message_revision_moves_only_with_message_writes() {
     let mut line = StatusLine::default();
     line.transition(PLAY, None);
     let before = line.message_rev();
