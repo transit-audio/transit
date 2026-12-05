@@ -570,7 +570,7 @@ fn r13_completes_despite_a_faulted_cancel_stop() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.selectors = crate::host::lifecycle::Selectors::FINAL;
     l.phase = TransportPhase::Rendering { job: RenderJob::Live };
-    l.requests.locate(9);
+    l.requests.locate(9, 0);
     l.held.hold(Held { start: StartCommand::Play, generation: 0 });
     l.deferred.defer("play", 0).unwrap();
     port.render_stops = vec![Submitted::Faulted, Submitted::Tracked(11)];
@@ -608,7 +608,7 @@ fn a_driver_reset_completes_and_then_requests_r13_after_a_faulted_cancel_stop() 
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.selectors = crate::host::lifecycle::Selectors::FINAL;
     l.phase = TransportPhase::Rendering { job: RenderJob::Live };
-    l.requests.locate(9);
+    l.requests.locate(9, 0);
     port.render_stops = vec![Submitted::Faulted];
     let applied = admit(&mut l, &mut port, Event::DriverReset, Observed::default());
     assert!(applied.faulted, "the Faulted cleanup call requests R13 afterwards");

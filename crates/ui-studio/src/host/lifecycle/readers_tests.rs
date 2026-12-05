@@ -59,7 +59,7 @@ fn exclusive_ok_only_when_stopped_with_nothing_outstanding() {
     // Anything tracked (a Locate, a release), an owed Stop, held or deferred work, a take to
     // finalize, a fault or a render keeps it false.
     let mut locate = Ledger::<u64>::default();
-    locate.locate(1);
+    locate.locate(1, 0);
     let mut release = Ledger::<u64>::default();
     release.release(1);
     let mut owed = Ledger::<u64>::default();

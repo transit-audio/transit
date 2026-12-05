@@ -2,7 +2,8 @@
 //! until its own receipt, its frontier, an early terminal stage (Record only), a fault or the old
 //! Player's retirement retires it; and the owed Stop, a Stop the Player refused without faulting,
 //! with the monotonic time it was first owed. Each request is tracked separately: a record-off
-//! never takes a Record's place, and every Stop and Locate is its own fact.
+//! never takes a Record's place, and every Stop and Locate is its own fact; a Locate keeps its
+//! target with its sequence, in submission order (record section 14, requirement 3).
 //!
 //! Plain data, generic over the request's sequence so it is tested without a Player; the host
 //! uses `transit_playback::action_lane::Sequence`. Retirement is independent of the phase: the
@@ -31,6 +32,7 @@
 use super::types::{OWED_STOP_DEADLINE, StartGroup, Tracked};
 use std::time::Duration;
 use transit_playback::record::start::Ticket;
+use transit_time::Samples;
 
 /// The tracked requests and the owed Stop.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +50,8 @@ pub struct Ledger<S> {
     records: Vec<(S, Ticket)>,
     record_offs: Vec<S>,
     stops: Vec<S>,
-    locates: Vec<S>,
+    /// Each tracked Locate with its target, oldest first.
+    locates: Vec<(S, Samples)>,
     releases: Vec<S>,
     set_loops: Vec<S>,
     render_play: Option<S>,
@@ -160,8 +163,9 @@ impl<S: Copy + Ord> Ledger<S> {
         }
     }
 
-    pub fn locate(&mut self, s: S) {
-        self.locates.push(s);
+    /// A submitted Locate is tracked with its target.
+    pub fn locate(&mut self, s: S, at: Samples) {
+        self.locates.push((s, at));
     }
 
     pub fn release(&mut self, s: S) {
@@ -230,7 +234,8 @@ impl<S: Copy + Ord> Ledger<S> {
         if take(&mut self.record_offs, &s) {
             return Retired::RecordOff;
         }
-        if take(&mut self.locates, &s) {
+        if let Some(i) = self.locates.iter().position(|(x, _)| *x == s) {
+            self.locates.remove(i);
             return Retired::Locate;
         }
         if take(&mut self.set_loops, &s) {
@@ -287,12 +292,19 @@ impl<S: Copy + Ord> Ledger<S> {
             record: !self.records.is_empty(),
             record_off: !self.record_offs.is_empty(),
             stops: n(&self.stops),
-            locates: n(&self.locates),
+            locates: u32::try_from(self.locates.len()).unwrap_or(u32::MAX),
             release: !self.releases.is_empty(),
             set_loop: !self.set_loops.is_empty(),
             render_play: self.render_play.is_some(),
             render_stops: n(&self.render_stops),
         }
+    }
+
+    /// Tests: each tracked Locate's sequence and target, oldest first (record section 14,
+    /// requirement 3: a tracked Locate keeps its sequence and target).
+    #[cfg(test)]
+    pub fn locates(&self) -> &[(S, Samples)] {
+        &self.locates
     }
 
     /// Tests: the tickets of the tracked Records, oldest first.

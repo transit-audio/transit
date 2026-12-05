@@ -111,11 +111,14 @@ fn only_a_tickets_own_terminal_stage_retires_its_record() {
 #[test]
 fn every_locate_is_tracked_separately() {
     let mut l = Ledger::<u64>::default();
-    l.locate(1);
-    l.locate(2);
+    l.locate(1, 48_000);
+    l.locate(2, 96_000);
     assert_eq!(l.tracked().locates, 2);
+    // Record section 14, requirement 3: each keeps its sequence and target, in submission order.
+    assert_eq!(l.locates(), &[(1, 48_000), (2, 96_000)]);
     assert_eq!(l.receipt(0, 1), Retired::Locate);
     assert_eq!(l.tracked().locates, 1);
+    assert_eq!(l.locates(), &[(2, 96_000)]);
     assert!(l.sync_blocked());
     assert_eq!(l.receipt(0, 2), Retired::Locate);
     assert!(!l.sync_blocked());
@@ -129,7 +132,7 @@ fn retiring_everything_leaves_nothing_tracked_or_owed() {
     l.group_applied();
     l.record(2, t);
     l.record_off(3);
-    l.locate(4);
+    l.locate(4, 0);
     l.release(5);
     l.set_loop(6);
     l.render_play(7);

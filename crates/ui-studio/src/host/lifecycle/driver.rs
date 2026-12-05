@@ -337,7 +337,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             Submission::Record(start) => self.requests.record(s, start.ticket),
             Submission::RecordOff => self.requests.record_off(s),
             Submission::Stop => self.requests.stop(s),
-            Submission::Locate(_) => self.requests.locate(s),
+            Submission::Locate(at) => self.requests.locate(s, at),
             Submission::Release => self.requests.release(s),
             Submission::SetLoop => self.requests.set_loop(s),
             Submission::RenderPlay => self.requests.render_play(s),

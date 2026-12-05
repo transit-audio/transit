@@ -97,9 +97,9 @@ impl Applied {
                         submitted.push(s);
                     }
                 }
-                Effect::SubmitLocate(_) => {
+                Effect::SubmitLocate(at) => {
                     let s = self.submit();
-                    self.ledger.locate(s);
+                    self.ledger.locate(s, at);
                     submitted.push(s);
                 }
                 Effect::SubmitRelease => {
