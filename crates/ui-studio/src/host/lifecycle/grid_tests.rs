@@ -78,7 +78,7 @@ pub(super) fn column_phase(col: Col, row: Row) -> TransportPhase {
 /// The event each row is pinned with (the render's Play in RND for R1 and R2).
 pub(super) fn row_event(row: Row, col: Col) -> Event {
     let (t, _) = tickets();
-    let play_of = if col == Col::Rnd { PlayOf::Render } else { PlayOf::Group { current: true, newest: false } };
+    let play_of = if col == Col::Rnd { PlayOf::Render } else { PlayOf::Group { current: true } };
     match row {
         Row::C1 => Event::Play,
         Row::C2 => Event::PlayExact(AT),

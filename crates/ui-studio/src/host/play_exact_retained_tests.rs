@@ -1,11 +1,10 @@
 //! The retained position a PlayExact (`transport.play` with `from`, and MIDI Continue) leaves when
-//! its start is refused locally: written before the start's preconditions and submission, as
-//! before S2d, so a later MIDI Continue starts there (record section 9 while `pass_guards=false`).
-//! A held PlayExact writes it when admitted; a no-effect cell (StopPending Reset) writes nothing.
-//! Commands, the device-free Player and MIDI transport input only, so the same file builds on the
-//! base the slice changes: every value pinned for a refusal is what that base shows for the same
-//! script (run there on a `git archive` copy in a fresh target); the held and Reset cases have no
-//! equal on the base (it neither held starts nor kept a Reset phase) and are marked so.
+//! its start is refused locally: since slice S2e none (record section 9: PlayExact writes retained
+//! when admitted as a start; refused cells do not write it), so a later MIDI Continue starts where
+//! the retained position already was. The base (S2d, `pass_guards=false`) wrote it before the
+//! start's preconditions, so a Continue started at the refused start's position: the three refusal
+//! scripts fail there. A held PlayExact writes it when admitted; a no-effect cell (StopPending
+//! Reset) writes nothing (as on the base S2d).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::{Services, StudioApp};
@@ -76,23 +75,22 @@ const FAULTED: &str = "audio runtime is faulted; reopen it before submitting wor
 
 /// Stopped, retained 0; `transport.play {"from": 96000}` while the audio side has not taken the
 /// session (a reset waiting for its Stop): the session publication in the start's preconditions
-/// refuses it. Once publication may go on again, with no other command, MIDI Continue starts from
-/// 96000, the refused start's position, as on the base.
+/// refuses it, and the retained position stays 0. Once publication may go on again, with no other
+/// command, MIDI Continue starts from 0, not from the refused start's position.
 #[test]
-fn a_play_exact_refused_while_the_session_updates_keeps_its_position_for_continue() {
+fn a_play_exact_refused_while_the_session_updates_leaves_the_retained_position() {
     let mut app = app();
     app.admission.reset_preparation_pending = true;
     assert_eq!(app.run("transport.play", json!({"from": 96_000})).unwrap_err(), STILL_UPDATING);
-    assert_eq!(seen(&app), x(false, false, 96_000, STILL_UPDATING), "retained written before the refused precondition");
+    assert_eq!(seen(&app), x(false, false, 0, STILL_UPDATING), "a refused start writes no retained position");
     app.admission.reset_preparation_pending = false;
-    assert_eq!(trace(&mut app, 6), vec![x(false, false, 96_000, STILL_UPDATING)]);
-    assert_eq!(continue_after(&mut app), ((true, 96_000), vec![96_512, 97_024, 97_536]), "Continue starts at the refused start's position");
+    assert_eq!(trace(&mut app, 6), vec![x(false, false, 0, STILL_UPDATING)]);
+    assert_eq!(continue_after(&mut app), ((true, 0), vec![512, 1_024, 1_536]), "Continue starts at the retained position");
 }
 
-/// The device reopen gave up (Tr): the start is refused, its position kept as retained, as on the
-/// base.
+/// The device reopen gave up (Tr): the start is refused and writes no retained position.
 #[test]
-fn a_play_exact_refused_while_the_device_waits_to_reconnect_keeps_its_position() {
+fn a_play_exact_refused_while_the_device_waits_to_reconnect_leaves_the_retained_position() {
     use transit_playback::reopen::ReopenCause;
     let mut app = app();
     for _ in 0..10 {
@@ -106,22 +104,22 @@ fn a_play_exact_refused_while_the_device_waits_to_reconnect_keeps_its_position()
     }
     assert!(app.reopen.gave_up());
     assert_eq!(app.run("transport.play", json!({"from": 96_000})).unwrap_err(), REOPEN_GAVE_UP);
-    assert_eq!(seen(&app), x(false, false, 96_000, REOPEN_GAVE_UP));
+    assert_eq!(seen(&app), x(false, false, 0, REOPEN_GAVE_UP));
 }
 
 /// A faulted runtime: the first start's submission comes back Faulted, the second is refused by the
-/// fault already known; each keeps its position as retained, as on the base (96000, then 48000).
-/// The fault sentence's repetitions on the status line are not compared (S2f's deduplication).
+/// fault already known; neither writes the retained position. The fault sentence's repetitions on
+/// the status line are not compared (S2f's deduplication).
 #[test]
-fn a_play_exact_refused_by_a_faulted_runtime_keeps_its_position() {
+fn a_play_exact_refused_by_a_faulted_runtime_leaves_the_retained_position() {
     let mut app = app();
     app.player.as_ref().unwrap().fault_runtime();
     assert_eq!(app.run("transport.play", json!({"from": 96_000})).unwrap_err(), FAULTED);
-    assert_eq!((app.play_pending(), app.midi_transport.retained), (false, 96_000));
+    assert_eq!((app.play_pending(), app.midi_transport.retained), (false, 0));
     assert!(app.run("transport.play", json!({"from": 48_000})).unwrap_err().starts_with(FAULTED));
-    assert_eq!((app.play_pending(), app.midi_transport.retained), (false, 48_000));
+    assert_eq!((app.play_pending(), app.midi_transport.retained), (false, 0));
     step(&mut app);
-    assert_eq!((app.is_playing(), app.midi_transport.retained), (false, 48_000));
+    assert_eq!((app.is_playing(), app.midi_transport.retained), (false, 0));
 }
 
 /// A PlayExact held behind a Stop (StopPending Park) writes nothing while held and retained := at

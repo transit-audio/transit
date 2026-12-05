@@ -139,7 +139,7 @@ fn play_a_then_record_retires_a_without_a_phase_change() {
     let rp = l.phase;
     assert!(matches!(rp, TransportPhase::RecordPending { .. }), "{rp:?}");
     let receipt = l.receipt(0, a, ReceiptKind::Applied).unwrap();
-    assert_eq!(receipt.event(), Event::PlayApplied(PlayOf::Group { current: true, newest: false }));
+    assert_eq!(receipt.event(), Event::PlayApplied(PlayOf::Group { current: true }));
     assert_eq!(l.requests.tracked().starts, 0, "retired before the reducer runs");
     deliver(&mut l, &mut port, receipt, Observed::default());
     assert_eq!(l.phase, rp);
@@ -251,17 +251,10 @@ fn a_locally_refused_start_keeps_the_phase_and_applies_nothing_after_it() {
     port.script.push_back(Submitted::Refused("refused".into()));
     admit(&mut l, &mut port, Event::PlayExact(700), playing());
     assert_eq!(l.phase, TransportPhase::Playing);
-    // Section 9 while `pass_guards=false`: the attempted PlayExact wrote retained := at before its
-    // submission, which refused locally; nothing after the refusal was applied.
-    assert_eq!(port.hosts(), vec![Effect::SetRetained(700)], "retained written before the refused submission, nothing after it");
-    // With the final cells (S2e) the cell's retained write follows the submission, so a refused
-    // submission leaves the retained position alone.
-    let (mut l, mut port) = (L::default(), FakePort::default());
-    l.selectors = crate::host::lifecycle::Selectors::FINAL;
-    l.phase = TransportPhase::Playing;
-    port.script.push_back(Submitted::Refused("refused".into()));
-    admit(&mut l, &mut port, Event::PlayExact(700), playing());
-    assert!(!port.hosts().contains(&Effect::SetRetained(700)), "the final cell writes retained only after its submission");
+    // Section 9 (S2e): PlayExact writes retained when admitted as a start; the cell's retained
+    // write follows the submission, so a refused submission leaves the retained position alone
+    // and nothing after the refusal is applied.
+    assert!(!port.hosts().contains(&Effect::SetRetained(700)), "the cell writes retained only after its submission");
 }
 
 #[test]
@@ -394,7 +387,7 @@ fn stale_runtime_work_never_acts_on_the_replacement() {
     let mut new_port = FakePort::default();
     admit(&mut l, &mut new_port, Event::Play, Observed::default());
     assert_eq!(new_port.last(), old_play, "the new lane reuses the sequence");
-    assert_eq!(l.receipt(old_runtime, old_play, ReceiptKind::Refused { newest: false }), None);
+    assert_eq!(l.receipt(old_runtime, old_play, ReceiptKind::Refused), None);
     assert!(l.frontiers(old_runtime, 99, 99).is_empty());
     assert_eq!(l.stage(old_runtime, ticket(), Stage::Cancelled), None);
     assert_eq!(l.requests.tracked().starts, 1);
@@ -408,29 +401,32 @@ fn an_event_built_before_a_replacement_is_not_delivered_after_it() {
     admit(&mut l, &mut port, Event::Play, Observed::default());
     admit(&mut l, &mut port, Event::Play, Observed::default());
     let queued = l.receipt(0, port.last(), ReceiptKind::Applied).unwrap();
-    assert_eq!(queued.event(), Event::PlayApplied(PlayOf::Group { current: true, newest: false }));
+    assert_eq!(queued.event(), Event::PlayApplied(PlayOf::Group { current: true }));
     l.player_retired();
     admit(&mut l, &mut port, Event::OldPlayerRetired, Observed::default());
     let mut new_port = FakePort::default();
     admit(&mut l, &mut new_port, Event::Play, Observed::default());
     assert_eq!(l.deliver(queued, Observed::default(), Duration::ZERO, &mut new_port), None, "rejected at delivery: nothing applied");
     assert!(!l.requests.group().applied, "the new group's applied bit is untouched");
-    let refused = l.receipt(l.requests.runtime(), new_port.last(), ReceiptKind::Refused { newest: false }).unwrap();
+    let refused = l.receipt(l.requests.runtime(), new_port.last(), ReceiptKind::Refused).unwrap();
     deliver(&mut l, &mut new_port, refused, Observed::default());
     assert_eq!(l.phase, TransportPhase::Stopped, "nothing applied, no playback: Stopped");
 }
 
 #[test]
-fn a_compatibility_start_joins_the_group_of_a_tracked_play() {
+fn play_exact_during_a_pass_is_ignored_and_a_tracked_play_keeps_its_group() {
     let (mut l, mut port) = (L::default(), FakePort::default());
-    assert_eq!(l.selectors, crate::host::lifecycle::Selectors::S2D);
+    assert_eq!(l.selectors, crate::host::lifecycle::Selectors::S2E);
     admit(&mut l, &mut port, Event::Play, Observed::default());
     let a = port.last();
     admit(&mut l, &mut port, Event::Record(RecordPrep::Ready(RecordStart { ticket: ticket(), from: Some(0), count_in: None })), Observed::default());
+    // D2 (S2e): PlayExact is ignored during RecordPending; nothing is submitted.
+    let submitted = port.submitted();
     let applied = admit(&mut l, &mut port, Event::PlayExact(500), Observed::default());
-    assert_eq!(applied.step.result, Ok(Disposition::Submitted));
-    assert_eq!(l.requests.group().members, 2);
-    assert_eq!(l.receipt(0, a, ReceiptKind::Applied).map(|t| t.event()), Some(Event::PlayApplied(PlayOf::Group { current: true, newest: false })));
+    assert_eq!(applied.step.result, Ok(Disposition::NoEffect));
+    assert_eq!(port.submitted(), submitted, "nothing submitted");
+    assert_eq!(l.requests.group().members, 1);
+    assert_eq!(l.receipt(0, a, ReceiptKind::Applied).map(|t| t.event()), Some(Event::PlayApplied(PlayOf::Group { current: true })));
 }
 
 #[test]
@@ -535,30 +531,22 @@ fn a_resume_restart_refused_at_submission_completes_the_resume() {
     assert!(!l.requests.record_tracked(start.ticket));
 }
 
-/// Refusal destinations: a Record punched in from Playing keeps Playing; a compatibility start in
-/// a clock wait keeps the clock wait (the phase the transition began in).
+/// A refused punch-in Record keeps the phase the transition began in (Playing). (S2d's second
+/// case, a compatibility start refused in a clock wait, is gone with S2e: Play there is ignored.)
 #[test]
-fn a_refused_punch_or_compatibility_start_keeps_the_phase_it_began_in() {
+fn a_refused_punch_keeps_the_phase_it_began_in() {
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.phase = TransportPhase::Playing;
     port.script.push_back(Submitted::Refused("refused".into()));
     admit(&mut l, &mut port, Event::Record(RecordPrep::Ready(RecordStart { ticket: ticket(), from: None, count_in: None })), playing());
     assert_eq!(l.phase, TransportPhase::Playing);
-    let (mut l, mut port) = (L::default(), FakePort::default());
-    let wait = TransportPhase::WaitingForClock { ticket: ticket(), from: Some(0), count_in: None };
-    l.phase = wait;
-    port.script.push_back(Submitted::Refused("refused".into()));
-    let applied = admit(&mut l, &mut port, Event::Play, Observed::default());
-    assert_eq!(applied.refused, vec![Submission::Start(StartCommand::Play)]);
-    assert_eq!(l.phase, wait);
-    assert_eq!(l.requests.group().members, 0);
 }
 
 #[test]
 fn drained_events_are_refused_as_host_events() {
     let t = ticket();
     for event in [
-        Event::PlayApplied(PlayOf::Group { current: true, newest: false }),
+        Event::PlayApplied(PlayOf::Group { current: true }),
         Event::StopFrontier,
         Event::StageCancelled(t),
         Event::RecordAdmitted(t),

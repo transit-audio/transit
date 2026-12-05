@@ -23,8 +23,6 @@ mod behavior_tests;
 #[cfg(test)]
 mod command_accounting_tests;
 #[cfg(test)]
-mod compat_play_refusal_tests;
-#[cfg(test)]
 mod compat_play_tests;
 #[cfg(test)]
 mod delivery_tests;

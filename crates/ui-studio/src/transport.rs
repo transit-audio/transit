@@ -81,9 +81,9 @@ pub fn cycle_look(on: bool, hovered: bool) -> CycleLook {
 
 impl StudioApp {
     /// Whether a Play request is waiting for the player to admit it: a start group is pending, or,
-    /// during a pass (until S2f moves the display, B6, and S2e the pass guards), the newest start
-    /// is still unacknowledged: a Play-family start submitted under the compatibility rule, or a
-    /// record start from stopped.
+    /// during a pass (until S2f moves the display, B6), the newest start is still unacknowledged: a
+    /// Play-family start still tracked when a punch-in Record was admitted, or a record start from
+    /// stopped.
     pub fn play_pending(&self) -> bool {
         use crate::host::lifecycle::TransportPhase;
         match self.lifecycle.phase {

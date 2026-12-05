@@ -36,7 +36,7 @@
 //!   V4b) and [`Lifecycle::player_retired`] (the ledger's new runtime) empty the ledger, the held
 //!   start and the deferred commands.
 //! - **refusal destinations** (a submission refused without faulting), from the record per cell:
-//!   a Start (C1 to C4, C9, the compatibility starts) or a render Play keeps the phase the
+//!   a Start (C1 to C4, C9) or a render Play keeps the phase the
 //!   transition began in; a Record from S, SP or P (C7) keeps it too and cleans up its preparation;
 //!   the Resume's restart (H2) completes the Resume: Stopped, deferred commands released.
 //! - **continuation across a nested runtime replacement**: a transition installs its phase before
@@ -232,7 +232,7 @@ impl<S, C> Default for Lifecycle<S, C> {
             faulted: false,
             speed: Speed::Normal,
             reset_generation: 0,
-            selectors: Selectors::S2D,
+            selectors: Selectors::S2E,
         }
     }
 }
@@ -278,11 +278,7 @@ pub enum ReceiptKind {
     Applied,
     /// The Record's receipt reported the latch (`RecordingStarted`).
     Started(Point),
-    /// `newest`: the host's Play slot held this receipt's runtime and sequence (a Play-family
-    /// start only; see [`PlayOf::Group`]).
-    Refused {
-        newest: bool,
-    },
+    Refused,
 }
 
 impl<S: Copy + Ord, C> Lifecycle<S, C> {
@@ -303,7 +299,6 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             finalizing: o.take_resources || self.requests.tracked().record_off,
             reopen_pending: o.reopen_pending,
             selectors: self.selectors,
-            compat_cancel: self.requests.compat_cancel(),
         }
     }
 
@@ -355,18 +350,16 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
         if runtime != self.requests.runtime() {
             return None;
         }
-        let applied = !matches!(kind, ReceiptKind::Refused { .. });
+        let applied = kind != ReceiptKind::Refused;
         let event = match self.requests.receipt(runtime, s) {
-            Retired::Start { current } if applied => Event::PlayApplied(PlayOf::Group { current, newest: false }),
-            Retired::Start { current } => {
-                Event::PlayRefused(PlayOf::Group { current, newest: matches!(kind, ReceiptKind::Refused { newest: true }) })
-            }
+            Retired::Start { current } if applied => Event::PlayApplied(PlayOf::Group { current }),
+            Retired::Start { current } => Event::PlayRefused(PlayOf::Group { current }),
             Retired::RenderPlay if applied => Event::PlayApplied(PlayOf::Render),
             Retired::RenderPlay => Event::PlayRefused(PlayOf::Render),
             Retired::Record(ticket) => match kind {
                 ReceiptKind::Started(latch) => Event::RecordStarted { ticket, latch },
                 ReceiptKind::Applied => Event::RecordAdmitted(ticket),
-                ReceiptKind::Refused { .. } => Event::RecordRefused { ticket, retired_by_stage: false },
+                ReceiptKind::Refused => Event::RecordRefused { ticket, retired_by_stage: false },
             },
             Retired::RecordOff if applied => Event::RecordOffApplied,
             Retired::RecordOff => Event::RecordOffRefused,
@@ -469,10 +462,7 @@ fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option
     let mut out =
         Applied { released: Vec::new(), refused: Vec::new(), first_refusal: None, faulted: false, overflow: Vec::new(), step: step.clone() };
     if step.result.is_err() {
-        // A refusal's only effect: an attempted PlayExact's retained write (section 9).
-        for effect in step.effects {
-            host_effect(h, effect);
-        }
+        // A refusal keeps the phase and has no effect.
         return out;
     }
     // A retirement (R13, the owed-Stop deadline's fault path, V3, V4b) completes despite a
@@ -508,18 +498,6 @@ fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option
                 Submitted::Tracked(s) => {
                     if replaced {
                         h.lifecycle().phase = step.phase;
-                    }
-                    // An admitted compatibility start in a clock wait (the phase kept): its
-                    // cancellation of the wait keeps the pass (S2d's activation rule).
-                    if let (
-                        Submission::Start(_),
-                        TransportPhase::WaitingForClock { ticket, .. },
-                        TransportPhase::WaitingForClock { ticket: kept, .. },
-                    ) = (submission, began, step.phase)
-                        && ticket == kept
-                        && !replaced
-                    {
-                        h.lifecycle().requests.mark_compat_cancel(ticket);
                     }
                     h.lifecycle().track(submission, s);
                 }
@@ -645,11 +623,6 @@ fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option
                 host_effect(h, other);
             }
         }
-    }
-    // The compatibility cancellation's mark lives as long as its clock-wait pass.
-    let l = h.lifecycle();
-    if l.requests.compat_cancel().is_some_and(|t| !matches!(l.phase, TransportPhase::WaitingForClock { ticket, .. } if ticket == t)) {
-        l.requests.clear_compat_cancel();
     }
     out
 }

@@ -1,17 +1,9 @@
-//! Play-family starts submitted during a recording pass under the compatibility rule of S2d
-//! (`pass_guards=false`: the start is submitted while the pass phase is kept, until S2e), as the
-//! base presents them: "Play pending" and a pending Play (the pending and loading look, the Play
-//! button's click guard) from the submission until the start's receipt, then "Playing" for an
-//! applied receipt; a Stop submitted meanwhile empties the pending Play. Commands, the delivery seam
-//! and the device-free Player only, so the same file builds on the base the slice changes: every
-//! sequence pinned here is what that base shows for the same script (run there on a `git archive`
-//! copy in a fresh target). The clock-wait cases (Play and Play/Stop toggle) are in
-//! `audio_devices/s2d_rig_tests.rs`, since only an audio pass waits for the device clock.
-//!
-//! Such a start can also be refused without a fault (the audio thread refuses Play Edit over an
-//! empty selection at the timeline's last position; a Low Latency change publishes a session at
-//! once and supersedes the plan a pending start waits for): those refusals, which end the pass as
-//! the base's take collection did, are `compat_play_refusal_tests.rs`.
+//! D2 (ADR 0062 slice S2e) with the device-free Player: Play from a position and Play Edit are
+//! ignored while a recording pass is pending, latched or recording (no start submitted, no pending
+//! Play, the pass records on until the Stop), and a Play from a position during a count-in cancels
+//! it as Play Edit already did. The base (S2d) submitted these starts under its compatibility rule
+//! (`pass_guards=false`), showed "Play pending" then "Playing", and ended the pass on the newest
+//! start's refusal, so each script here fails there; its refusal routes now meet an ignored start.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::{Services, StudioApp};
@@ -84,29 +76,16 @@ fn s(status: &str, pending: bool, playing: bool) -> Seen {
     (status.to_string(), pending, playing)
 }
 
-/// The script: `setup` puts the pass where it is wanted, the start command (answered
-/// `submitted`), eight steps, then a Stop and four steps; with `hold`, the receipts are held from
-/// the start command, and after three steps a Stop is submitted before they are released.
-fn trace(count_in: bool, setup: impl Fn(&mut StudioApp), start: (&str, serde_json::Value), hold: bool) -> Vec<Seen> {
+/// The script: `setup` puts the pass where it is wanted, the start command (answered `reply`),
+/// eight steps, then a Stop and four steps.
+fn trace(count_in: bool, setup: impl Fn(&mut StudioApp), start: (&str, serde_json::Value), reply: &str) -> Vec<Seen> {
     let dir = transit_test_support::TestDir::new("compat-play");
     let mut app = armed(&dir, count_in);
     setup(&mut app);
     let mut t = Trace(Vec::new());
     t.see(&app);
-    if hold {
-        app.player.as_ref().unwrap().hold_notices(true);
-    }
-    assert_eq!(app.run(start.0, start.1).unwrap()["transport"], "submitted");
+    assert_eq!(app.run(start.0, start.1).unwrap()["transport"], reply);
     t.see(&app);
-    if hold {
-        for _ in 0..3 {
-            step(&mut app);
-            t.see(&app);
-        }
-        assert_eq!(app.run("transport.stop", json!({})).unwrap()["transport"], "submitted");
-        t.see(&app);
-        app.player.as_ref().unwrap().hold_notices(false);
-    }
     for _ in 0..8 {
         step(&mut app);
         t.see(&app);
@@ -120,88 +99,35 @@ fn trace(count_in: bool, setup: impl Fn(&mut StudioApp), start: (&str, serde_jso
     t.0
 }
 
-/// A Play from a position (C2) while recording: pending until its receipt, then "Playing"; the
-/// pass records on, and the Stop then ends it.
+/// A Play from a position (C2) while recording is ignored (D2): no pending Play, the pass records
+/// on, and the Stop then ends it.
 #[test]
-fn a_play_from_a_position_while_recording_is_pending_until_its_receipt_then_playing() {
-    let seen = trace(false, recording, ("transport.play", json!({"from": 96_000})), false);
-    assert_eq!(
-        seen,
-        [
-            s("Recording", false, true),
-            s("Play pending", true, true),
-            s("Playing", false, true),
-            s("Recorded no MIDI notes", false, true),
-            s("Recorded no MIDI notes", false, false),
-        ]
-    );
+fn a_play_from_a_position_while_recording_is_ignored() {
+    let seen = trace(false, recording, ("transport.play", json!({"from": 96_000})), "no_effect");
+    assert_eq!(seen, [s("Recording", false, true), s("Recorded no MIDI notes", false, true), s("Recorded no MIDI notes", false, false)]);
 }
 
-/// The same with the start's receipt held for three blocks: pending (and "Play pending") all the
-/// while; a Stop submitted before the receipt empties the pending Play, and the late receipt
-/// changes nothing.
+/// Play Edit (C3) while recording, over the edit selection 48,000 to 50,048, is ignored (D2): the
+/// pass records on from where it was, never inside the selection.
 #[test]
-fn a_stop_before_the_receipt_ends_the_pending_play() {
-    let seen = trace(false, recording, ("transport.play", json!({"from": 96_000})), true);
-    assert_eq!(
-        seen,
-        [
-            s("Recording", false, true),
-            s("Play pending", true, true),
-            s("Recorded no MIDI notes", false, true),
-            s("Recorded no MIDI notes", false, false),
-            s("Stop pending", false, false),
-            s("Stopped", false, false),
-        ]
-    );
-}
-
-/// Play Edit (C3) while recording, over the edit selection 48,000 to 50,048 (the range Play Edit
-/// reads): pending until its receipt, then "Playing" from the selection's start; playback stops by
-/// itself at the selection's end, which ends the pass. Every position published while playing is
-/// inside the selection after the receipt, and the transport rests at its end.
-#[test]
-fn play_edit_while_recording_is_pending_until_it_plays_out() {
+fn play_edit_while_recording_is_ignored() {
     let dir = transit_test_support::TestDir::new("compat-play-edit");
     let mut app = armed(&dir, false);
     recording(&mut app);
     app.run("edit.select", json!({"start": 48_000, "end": 50_048})).unwrap();
-    let mut t = Trace(Vec::new());
-    t.see(&app);
-    assert_eq!(app.run("transport.play_selection", json!({})).unwrap()["transport"], "submitted");
-    t.see(&app);
-    let mut played = Vec::new();
+    let before = app.engine.transport.position;
+    assert_eq!(app.run("transport.play_selection", json!({})).unwrap()["transport"], "no_effect");
     for _ in 0..8 {
         step(&mut app);
-        t.see(&app);
-        if app.is_playing() && !app.play_pending() {
-            played.push(app.engine.transport.position);
-        }
+        assert!(app.engine.transport.recording && app.is_playing() && !app.play_pending(), "{}", app.status);
     }
-    let rest = app.engine.transport.position;
-    app.run("transport.stop", json!({})).unwrap();
-    t.see(&app);
-    for _ in 0..4 {
-        step(&mut app);
-        t.see(&app);
-    }
-    assert_eq!(
-        t.0,
-        [
-            s("Recording", false, true),
-            s("Play pending", true, true),
-            s("Playing", false, true),
-            s("Recorded no MIDI notes", false, false),
-            s("Stop pending", false, false),
-            s("Stopped", false, false),
-        ]
-    );
-    assert_eq!((played, rest), (vec![48_512, 49_024, 49_536], 50_048), "the selection's boundary, as the base");
+    assert!(app.engine.transport.position > before && app.engine.transport.position < 48_000, "it plays on: {}", app.engine.transport.position);
 }
 
-/// A Play from a position during a count-in: pending until its receipt, then "Playing".
+/// A Play from a position during a count-in cancels the count-in (D2: PlayExact in CountIn
+/// cancels), as Play Edit does: the pass ends at once, nothing plays.
 #[test]
-fn a_play_from_a_position_during_a_count_in_is_pending_then_playing() {
+fn a_play_from_a_position_during_a_count_in_cancels_it() {
     let seen = trace(
         true,
         |app| {
@@ -211,38 +137,31 @@ fn a_play_from_a_position_during_a_count_in_is_pending_then_playing() {
             }
         },
         ("transport.play", json!({"from": 96_000})),
-        false,
+        "submitted",
     );
-    assert_eq!(
-        seen,
-        [
-            s("Count-in", false, false),
-            s("Play pending", true, false),
-            s("Playing", false, true),
-            s("Stop pending", false, true),
-            s("Stopped", false, false),
-        ]
-    );
+    // The pass ends at the command; the script's Stop then returns to zero from Stopped.
+    let stop = [s("Stop pending", false, false), s("Stopped", false, false)];
+    assert_eq!(seen, [&[s("Count-in", false, false)][..], &stop, &stop].concat());
 }
 
-/// A Play from a position right after Record, before the audio side took the Record: the stopped
-/// Record shows as a pending Play, then the newer Play does, until its receipt.
+/// A Play from a position right after Record, before the audio side took the Record, is ignored
+/// (D2 in RecordPending): the stopped Record shows as a pending Play until its receipt, then the
+/// pass records, and the Stop ends it.
 #[test]
-fn a_play_from_a_position_before_the_record_is_taken_is_pending_then_playing() {
+fn a_play_from_a_position_before_the_record_is_taken_is_ignored() {
     let seen = trace(
         false,
         |app| {
             app.run("transport.record", json!({})).unwrap();
         },
         ("transport.play", json!({"from": 96_000})),
-        false,
+        "no_effect",
     );
     assert_eq!(
         seen,
         [
             s("Record pending", true, false),
-            s("Play pending", true, false),
-            s("Playing", false, true),
+            s("Recording", false, true),
             s("Recorded no MIDI notes", false, true),
             s("Recorded no MIDI notes", false, false),
         ]

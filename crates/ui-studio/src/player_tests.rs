@@ -37,7 +37,7 @@ fn pending_play_does_not_claim_applied_transport_and_refusal_is_visible() {
     let refused =
         PlayerNotice::Action(Receipt { sequence, payload: command, outcome: Outcome::Applied, handler_result: Some(ActionResult::InvalidPosition) });
     let event = app.take_notice(0, refused).expect("the tracked Play's refusal");
-    assert_eq!(event.event(), Event::PlayRefused(PlayOf::Group { current: true, newest: false }));
+    assert_eq!(event.event(), Event::PlayRefused(PlayOf::Group { current: true }));
     assert!(app.lifecycle.requests.idle(), "the receipt retired the Play");
     app.lifecycle_deliver(event).expect("current runtime");
     assert_eq!(app.lifecycle.phase, TransportPhase::Stopped);

@@ -63,12 +63,9 @@ pub fn next(phase: &TransportPhase, event: &Event, facts: &Facts) -> Step {
         run.row_ops(event.row())
     };
     match result {
-        // A refusal keeps the phase and has no effect, except the retained write an attempted
-        // PlayExact makes before its preconditions while `pass_guards=false` (section 9).
-        Err(refusal) => {
-            let effects = run.effects.into_iter().filter(|e| matches!(e, Effect::SetRetained(_))).collect();
-            Step { phase: *phase, effects, result: Err(refusal) }
-        }
+        // A refusal keeps the phase and has no effect (record section 9: refused cells do not
+        // write retained).
+        Err(refusal) => Step { phase: *phase, effects: Vec::new(), result: Err(refusal) },
         Ok(_) => {
             // Stop first (tables A legend, `!`): for a pass-ending transition that requests Stop,
             // the Stop submission is attempted first and the pass finalization (with its
@@ -204,80 +201,13 @@ impl Run<'_> {
     /// The compatibility cells of the selectors that are false (the record's Slices, S2d's
     /// activation, and the legend of tables.md section A); `None` where the final cell applies.
     fn compat(&mut self) -> Option<Result<bool, Refusal>> {
-        let f = self.facts;
-        let s = f.selectors;
-        if !s.render_as_phase && matches!(self.event.row(), Row::E1 | Row::E2 | Row::E3a | Row::E3 | Row::E5) {
-            // The render-running interlock stays outside the phase until S2e.
-            return Some(Ok(true));
-        }
-        if !s.pause_noop && self.col == Col::S && *self.event == Event::Pause {
+        if !self.facts.selectors.pause_noop && self.col == Col::S && *self.event == Event::Pause {
             // "stopped Pause enters StopPending Park with end=AtCursor, submits Stop or owes it
             // under W1, and completes under R6".
             self.stop_into(AfterStop::Park { end: ParkEnd::AtCursor });
             return Some(Ok(true));
         }
-        if s.pass_guards {
-            return None;
-        }
-        // Section 9 while `pass_guards=false`: a PlayExact that is attempted writes retained := at
-        // before its start preconditions and submission, including when either refuses locally (as
-        // today's admission wrote it before `start_play`). Held, deferred and no-effect cells do not
-        // write here; a held or deferred PlayExact writes when it is admitted again.
-        if let Event::PlayExact(at) = *self.event
-            && matches!(self.col, Col::S | Col::Sp | Col::P | Col::Rp | Col::Ci | Col::W | Col::R)
-        {
-            self.push(Effect::SetRetained(at));
-        }
-        // S2d's activation rule: the matching `Cancelled` stage of a clock wait an admitted
-        // compatibility start cancelled retires the Record fact (already done when it was read)
-        // and keeps the pass: no phase change, no finalization, no deferred release.
-        if let (Event::StageCancelled(ticket), Col::W) = (*self.event, self.col)
-            && f.compat_cancel == Some(ticket)
-        {
-            return Some(Ok(true));
-        }
-        // S2d's activation rule: a refusal of the newest compatibility start (the host's Play slot,
-        // by runtime and sequence) with no Stop tracked ends the pass as today's code collected
-        // its take: `!` (finalized once, its record-off submitted), by 4, Tp, deferred released
-        // once. Any other start's refusal keeps R2's Tp only; a fault takes R13.
-        if let (Event::PlayRefused(PlayOf::Group { newest: true, .. }), Col::Rp | Col::Ci | Col::W | Col::R) = (*self.event, self.col)
-            && f.tracked.stops == 0
-            && !f.faulted
-        {
-            self.push(Effect::FinishPass);
-            self.phase = self.by_four();
-            self.push(Effect::Message(Message::PlayerRefusal));
-            self.push(Effect::ReleaseDeferred);
-            return Some(Ok(true));
-        }
-        // Today's observed-playing and pending-start conditions (a tracked member of the current
-        // group is a pending start).
-        let running = f.playing || f.group.members > 0;
-        match (*self.event, self.col) {
-            (Event::Play, Col::W) => Some(if running { Ok(true) } else { self.compat_play() }),
-            (Event::TogglePlay, Col::W) if !running => Some(self.compat_play()),
-            // Retained := at was written above, before the start's preconditions.
-            (Event::PlayExact(_), Col::Rp | Col::Ci | Col::W | Col::R) => Some(self.compat_play()),
-            (Event::PlaySelection, Col::Rp | Col::W | Col::R) => Some(self.compat_play()),
-            _ => None,
-        }
-    }
-
-    /// `pass_guards=false`: the start is submitted as a tracked Play that joins the current start
-    /// group (record section 4: Play-family requests join it, only a Stop closes it; its members
-    /// and `applied` bit are kept) while the pass phase and its resources stay owned. An applied
-    /// start that cancels a count-in or a clock wait causes a `Cancelled` stage: O5 finalizes the
-    /// pass in RecordPending and CountIn, and the exception above keeps it in WaitingForClock; in
-    /// Recording the pass records on. A refusal of the newest such start ends the pass (above).
-    fn compat_play(&mut self) -> Result<bool, Refusal> {
-        self.start_allowed()?;
-        if self.facts.reopen_pending {
-            return Err(Refusal::Tr);
-        }
-        if let Some(start) = self.event.start() {
-            self.push(Effect::SubmitStart(start));
-        }
-        Ok(true)
+        None
     }
 
     /// Every start refuses while `faulted` (the matrix's global rule).

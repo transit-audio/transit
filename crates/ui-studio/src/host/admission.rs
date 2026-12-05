@@ -68,8 +68,8 @@ pub(crate) struct Admission {
     /// pass has reached (the Play slot held its sequence until the receipt before S2d).
     pub(crate) record_from_stopped: bool,
     /// The newest Play-family start submitted, until its receipt or a submitted Stop (main's Play
-    /// slot, which a stopped Record's sequence also replaced): a start submitted during a pass
-    /// under the compatibility rule keeps the pass phase, and is shown as pending until its
+    /// slot, which a stopped Record's sequence also replaced): a start still tracked when a
+    /// punch-in Record is admitted keeps the pass phase, and is shown as pending until its
     /// receipt, then "Playing", as before S2d.
     /// Kept with the runtime number it was submitted to (sequences restart with each Player).
     pub(crate) play_slot: Option<(u64, transit_playback::action_lane::Sequence)>,

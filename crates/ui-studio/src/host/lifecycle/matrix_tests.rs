@@ -118,12 +118,12 @@ fn matrix_conditions_follow_the_cell_text() {
     // Start groups.
     let sp = TransportPhase::StartPending;
     let member = Facts { group: StartGroup { members: 1, applied: false }, ..f };
-    let applied = run(sp, Event::PlayApplied(PlayOf::Group { current: true, newest: false }), member);
+    let applied = run(sp, Event::PlayApplied(PlayOf::Group { current: true }), member);
     assert_eq!((applied.phase, applied.effects), (sp, vec![Effect::GroupApplied]));
-    assert_eq!(run(sp, Event::PlayApplied(PlayOf::Group { current: false, newest: false }), f).effects, [], "a closed group lends nothing");
+    assert_eq!(run(sp, Event::PlayApplied(PlayOf::Group { current: false }), f).effects, [], "a closed group lends nothing");
     let lent = Facts { group: StartGroup { members: 0, applied: true }, ..f };
-    assert_eq!(run(sp, Event::PlayRefused(PlayOf::Group { current: true, newest: false }), lent).phase, TransportPhase::Playing);
-    let refused_play = run(sp, Event::PlayRefused(PlayOf::Group { current: true, newest: false }), f);
+    assert_eq!(run(sp, Event::PlayRefused(PlayOf::Group { current: true }), lent).phase, TransportPhase::Playing);
+    let refused_play = run(sp, Event::PlayRefused(PlayOf::Group { current: true }), f);
     assert_eq!(
         (refused_play.phase, refused_play.effects),
         (TransportPhase::Stopped, vec![Effect::Message(Message::PlayerRefusal), Effect::SetSpeed(Speed::Normal)])
@@ -276,7 +276,7 @@ fn phases() -> Vec<TransportPhase> {
 
 /// Every event variant, with the payloads the cells distinguish (the current and an older ticket).
 fn events(t: Ticket, older: Ticket) -> Vec<Event> {
-    let group = |current| PlayOf::Group { current, newest: false };
+    let group = |current| PlayOf::Group { current };
     vec![
         Event::Play,
         Event::PlayExact(AT),
@@ -403,7 +403,6 @@ fn worlds(phase: &TransportPhase) -> Vec<Facts> {
                                                         finalizing: false,
                                                         reopen_pending: false,
                                                         selectors: Selectors::FINAL,
-                                                        compat_cancel: None,
                                                     };
                                                     out.push(facts);
                                                 }
@@ -558,9 +557,9 @@ fn judged_cells_follow_the_amended_text() {
     let older_play = Facts { tracked: Tracked { starts: 1, ..Tracked::default() }, ..f };
     assert_eq!(run(PARK, Event::StopFrontier, older_play).phase, TransportPhase::Stopped);
     let receipt = |event| run(TransportPhase::Stopped, event, f);
-    let applied = receipt(Event::PlayApplied(PlayOf::Group { current: false, newest: false }));
+    let applied = receipt(Event::PlayApplied(PlayOf::Group { current: false }));
     assert_eq!((applied.phase, applied.effects.len()), (TransportPhase::Stopped, 0));
-    let refused = receipt(Event::PlayRefused(PlayOf::Group { current: false, newest: false }));
+    let refused = receipt(Event::PlayRefused(PlayOf::Group { current: false }));
     assert_eq!((refused.phase, refused.effects), (TransportPhase::Stopped, vec![Effect::Message(Message::PlayerRefusal)]));
 }
 

@@ -65,11 +65,8 @@ pub struct Held {
 /// Which Play a Play receipt acknowledges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayOf {
-    /// A start group's member; `current` when its group is the current one; `newest` when the host
-    /// matched it, by runtime and sequence, to the newest Play-family start it submitted with no
-    /// Stop submitted since (its Play slot): with `pass_guards=false`, a refusal of that start
-    /// during a pass ends the pass (S2d's activation rule).
-    Group { current: bool, newest: bool },
+    /// A start group's member; `current` when its group is the current one.
+    Group { current: bool },
     /// The render's Play.
     Render,
 }
@@ -330,40 +327,28 @@ pub struct Facts {
     pub reopen_pending: bool,
     /// Which final cells are active (the record's Slices, S2d's activation).
     pub selectors: Selectors,
-    /// The ticket of the WaitingForClock pass whose start an admitted compatibility Play-family
-    /// start cancels (`pass_guards=false`, S2d's activation rule): its `Cancelled` stage keeps
-    /// the pass. Kept through the start's receipt; cleared when the pass ends or the runtime
-    /// retires.
-    pub compat_cancel: Option<Ticket>,
 }
 
-/// The four compatibility selectors of the record (Slices, S2d's activation): each false keeps
-/// today's behavior by its literal compatibility rule until its slice sets it. [`Selectors::FINAL`]
+/// The compatibility selectors still open (the record's Slices, S2d's activation): each false
+/// keeps today's behavior by its literal compatibility rule until its slice sets it. S2e set
+/// `pass_guards` and `render_as_phase`, whose final cells now always apply. [`Selectors::FINAL`]
 /// is the literal matrix (every selector set); the default, so a table test reads the final cells.
-/// [`Selectors::S2D`] is what slice S2d runs with.
+/// [`Selectors::S2E`] is what the app runs with since slice S2e.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Selectors {
-    /// False until S2e: WaitingForClock's Play and Toggle use today's observed-playing and
-    /// pending-start conditions, a permitted Play tracked while the pass phase is kept;
-    /// PlayExact in RP, CI, W, R and PlaySelection in RP, W, R submit a tracked Play while the pass
-    /// phase is kept (PlaySelection still cancels in CI).
-    pub pass_guards: bool,
     /// False until S2g: today's speed changes (normal speed set with every Stop, at a natural end
     /// and half speed by HalfSpeed); the phase and speed invariant is not enforced.
     pub speed_invariant: bool,
     /// False until S2g: a stopped Pause enters StopPending Park with `end` AtCursor and submits
     /// its Stop (owed by W1 if refused); it completes by R6.
     pub pause_noop: bool,
-    /// False until S2e: the render-running interlock is kept outside the phase; the render rows
-    /// have no effect.
-    pub render_as_phase: bool,
 }
 
 impl Selectors {
     /// The literal matrix: every final cell.
-    pub const FINAL: Selectors = Selectors { pass_guards: true, speed_invariant: true, pause_noop: true, render_as_phase: true };
-    /// Slice S2d: every selector false.
-    pub const S2D: Selectors = Selectors { pass_guards: false, speed_invariant: false, pause_noop: false, render_as_phase: false };
+    pub const FINAL: Selectors = Selectors { speed_invariant: true, pause_noop: true };
+    /// Since slice S2e: the selectors S2g sets are still false.
+    pub const S2E: Selectors = Selectors { speed_invariant: false, pause_noop: false };
 }
 
 impl Default for Selectors {

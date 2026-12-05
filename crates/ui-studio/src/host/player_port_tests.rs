@@ -309,8 +309,10 @@ const BASE_REOPEN_REFUSAL: &str = "Stop recording before changing the audio devi
 
 /// The nested reopen's String error: a session whose sample rate changed needs a Player reopen
 /// (`NeedsReopen`), and while a recording runs the nested replacement's preflight refuses it
-/// (`REFUSED_RECORDING`) before anything is opened. The start the command runs and the port called
-/// directly both answer the base's text for the same failure, as a refusal, not Faulted.
+/// (`REFUSED_RECORDING`) before anything is opened. The port called directly answers the base's
+/// text for that failure, as a refusal, not Faulted. Since slice S2e the command's own start is
+/// ignored while recording (D2), so it reaches no precondition and answers no refusal (on the base
+/// it answered the same text as the port).
 #[test]
 fn a_nested_reopen_refused_by_the_recording_preflight_answers_the_bases_text() {
     let setup = || {
@@ -328,8 +330,7 @@ fn a_nested_reopen_refused_by_the_recording_preflight_answers_the_bases_text() {
     command.admission.clear_accounting_for_test();
     let (from, end, looped) = command.cursor_start();
     command.start_play(from, end, looped);
-    let command_text = command.admission.refusal_for_test().expect("the command's start was refused").to_owned();
-    assert_eq!(command_text, BASE_REOPEN_REFUSAL, "the command answers the base's text");
+    assert_eq!(command.admission.refusal_for_test(), None, "D2: the command's start is ignored while recording");
     let (mut app, _dir) = setup();
     let mut port = PlayerPort::new(&mut app);
     let result = port.submit(Submission::Start(StartCommand::Play));

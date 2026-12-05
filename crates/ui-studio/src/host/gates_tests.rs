@@ -10,8 +10,6 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use transit_engine::Engine;
 
-#[path = "gates_compat_refusal_tests.rs"]
-mod compat_refusal_tests;
 #[path = "gates_recording_tests.rs"]
 mod recording_tests;
 #[path = "gates_replace_tests.rs"]

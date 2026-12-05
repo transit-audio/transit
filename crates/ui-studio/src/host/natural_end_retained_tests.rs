@@ -1,10 +1,9 @@
 //! The retained position at a natural end: when playback ends by itself, the position the Player
 //! came to rest at is kept as the retained position, the one MIDI Continue starts from, and the
-//! working cursor stays where it was. Playing from stopped; a Play Edit started while recording
-//! (the pass ends with the playback); and a start or a punch-in Record still waiting in the audio
-//! side's lane when the playback before it ends (StartPending and RecordPending, which ends the
-//! pass); a refusal drained in the same admission as the natural end, which ends the start group or
-//! the pass first; and a user Stop, which is not a natural end. The clock-wait cases are in
+//! working cursor stays where it was. Playing from stopped; a start or a punch-in Record still
+//! waiting in the audio side's lane when the playback before it ends (StartPending and
+//! RecordPending, which ends the pass); a refusal drained in the same admission as the natural end, which ends the start group
+//! first; and a user Stop, which is not a natural end. The clock-wait cases are in
 //! `audio_devices/s2d_rig_tests.rs`. Commands, the device-free Player and MIDI transport input
 //! only, so the same file builds on the base the slice changes: every value pinned here is what
 //! that base shows for the same script (run there on a `git archive` copy in a fresh target).
@@ -191,34 +190,6 @@ fn a_natural_end_retains_the_endpoint_for_continue() {
     assert_eq!(seen, ((50_048, 0), (50_048, 0), (true, 50_048), vec![50_560, 51_072, 51_584]));
 }
 
-/// A Play Edit started while recording a MIDI pass: its natural end ends the pass (as the base)
-/// and retains the endpoint; Continue starts there.
-#[test]
-fn a_natural_end_while_recording_retains_the_endpoint_for_continue() {
-    let dir = transit_test_support::TestDir::new("natural-end-retained");
-    let mut app = app();
-    app.autosave_dir = Some(dir.join("Autosave"));
-    let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
-    app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
-    for _ in 0..3 {
-        step(&mut app);
-    }
-    app.run("transport.record", json!({})).unwrap();
-    for _ in 0..400 {
-        if app.engine.transport.recording && app.status == "Recording" {
-            break;
-        }
-        step(&mut app);
-    }
-    for _ in 0..5 {
-        step(&mut app);
-    }
-    assert!(app.engine.transport.recording, "{}", app.status);
-    assert_eq!(app.midi_transport.retained, 0);
-    let seen = natural_end_then_continue(&mut app);
-    assert_eq!(seen, ((50_048, 0), (50_048, 0), (true, 50_048), vec![50_560, 51_072, 51_584]));
-}
-
 /// StartPending as above with 31 Locates (one fewer than a full callback): the Play Edit's own
 /// selection publishes a session first, so its start still reaches the audio side after the
 /// callback that plays the selection out, and the steps are those of the full callback. The
@@ -273,41 +244,6 @@ fn a_start_refused_with_the_natural_end_still_retains_the_endpoint() {
 
 const SUPERSEDED: &str = "The audio engine rejected that change because the session changed under it.";
 const LOW_LATENCY: &str = "Low Latency on: 0 inserts bypassed, 0.0 ms saved";
-
-/// Recording a MIDI pass: the newest compatibility start's refusal ends the pass in the same
-/// admission as the natural end of the Play Edit before it. The endpoint is still retained, the
-/// pass ends once, and Continue starts at the endpoint.
-#[test]
-fn a_pass_ended_by_a_refusal_drained_with_the_natural_end_retains_the_endpoint() {
-    let dir = transit_test_support::TestDir::new("natural-end-same-drain-pass");
-    let mut app = app();
-    app.autosave_dir = Some(dir.join("Autosave"));
-    let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
-    app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
-    for _ in 0..3 {
-        step(&mut app);
-    }
-    app.run("transport.record", json!({})).unwrap();
-    for _ in 0..400 {
-        if app.engine.transport.recording && app.status == "Recording" {
-            break;
-        }
-        step(&mut app);
-    }
-    for _ in 0..5 {
-        step(&mut app);
-    }
-    assert!(app.engine.transport.recording, "{}", app.status);
-    refused_in_the_ending_callback(&mut app);
-    let seen = trace_then_continue(&mut app);
-    let trace = vec![
-        (true, true, 96_000, 0, true, "Play pending".to_string()),
-        x(false, false, 50_048, 0, SUPERSEDED),
-        x(false, false, 50_048, 0, LOW_LATENCY),
-    ];
-    assert_eq!(seen, (trace, (true, 50_048), vec![50_560, 51_072, 51_584]));
-    assert!(app.engine.session().track(t).unwrap().clips().is_empty(), "nothing captured, nothing placed");
-}
 
 /// Play from stopped, then Stop: the Stop's completion and the playback's end are read in the same
 /// admission. A Stop is not a natural end: the retained position is the one the Stop leaves (where

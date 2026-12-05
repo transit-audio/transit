@@ -312,18 +312,16 @@ impl StudioApp {
             PlayerNotice::Action(r) => {
                 let ok = applied(&r);
                 // The Play slot's receipt: an applied one says "Playing" over "Play pending", as
-                // main did whatever the transport phase (a start submitted during a pass keeps the
-                // pass phase, so no phase change says it). A refused one is the newest start's
-                // refusal, which the lifecycle's compatibility rule lets end a pass.
-                let newest = self.admission.play_slot == Some((runtime, r.sequence));
-                if newest {
+                // main did whatever the transport phase (a start still tracked when a punch-in
+                // Record was admitted keeps the pass phase, so no phase change says it).
+                if self.admission.play_slot == Some((runtime, r.sequence)) {
                     self.admission.play_slot = None;
                     if ok && self.status == "Play pending" {
                         self.status = "Playing".into();
                     }
                 }
                 let kind = match r.handler_result {
-                    _ if !ok => ReceiptKind::Refused { newest },
+                    _ if !ok => ReceiptKind::Refused,
                     Some(transit_playback::ActionResult::RecordingStarted(point)) => ReceiptKind::Started(point),
                     _ => ReceiptKind::Applied,
                 };

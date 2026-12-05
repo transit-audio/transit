@@ -55,9 +55,6 @@ pub struct Ledger<S> {
     render_stops: Vec<S>,
     /// When the owed Stop was first owed; repeated stop requirements keep the earliest.
     owed_since: Option<Duration>,
-    /// The WaitingForClock ticket an admitted compatibility start cancels (S2d's activation
-    /// rule, `pass_guards=false`); this runtime's only, so retiring the runtime clears it.
-    compat_cancel: Option<Ticket>,
     /// Tests: the newest Stop (ordinary or the render's) ever submitted to this runtime, kept after
     /// it retires, so the invariant check can tell an executable Record from a cancelled one.
     #[cfg(test)]
@@ -84,7 +81,6 @@ impl<S> Default for Ledger<S> {
             render_play: None,
             render_stops: Vec::new(),
             owed_since: None,
-            compat_cancel: None,
             #[cfg(test)]
             newest_submitted_stop: None,
             #[cfg(test)]
@@ -325,21 +321,6 @@ impl<S: Copy + Ord> Ledger<S> {
 
     pub fn owed_since(&self) -> Option<Duration> {
         self.owed_since
-    }
-
-    /// An admitted compatibility start cancels the clock wait of `ticket` (S2d's activation rule).
-    pub fn mark_compat_cancel(&mut self, ticket: Ticket) {
-        self.compat_cancel = Some(ticket);
-    }
-
-    /// The pass that mark named ended: forgotten.
-    pub fn clear_compat_cancel(&mut self) {
-        self.compat_cancel = None;
-    }
-
-    /// The clock-wait ticket an admitted compatibility start cancels, if any.
-    pub fn compat_cancel(&self) -> Option<Ticket> {
-        self.compat_cancel
     }
 
     /// The Play-family start `s` is still tracked (in the current group or a closed one).
