@@ -246,6 +246,7 @@ fn a_locally_refused_start_keeps_the_phase_and_applies_nothing_after_it() {
     assert_eq!(applied.refused, vec![Submission::Start(StartCommand::Play)]);
     assert_eq!(l.phase, TransportPhase::Stopped, "no StartPending without a request that could resolve it");
     assert_eq!(l.requests.group().members, 0);
+    assert_eq!(port.hosts(), Vec::<Effect>::new(), "no host effect: nothing after the refused submission");
     let (mut l, mut port) = (L::default(), FakePort::default());
     l.phase = TransportPhase::Playing;
     port.script.push_back(Submitted::Refused("refused".into()));
@@ -253,8 +254,8 @@ fn a_locally_refused_start_keeps_the_phase_and_applies_nothing_after_it() {
     assert_eq!(l.phase, TransportPhase::Playing);
     // Section 9 (S2e): PlayExact writes retained when admitted as a start; the cell's retained
     // write follows the submission, so a refused submission leaves the retained position alone
-    // and nothing after the refusal is applied.
-    assert!(!port.hosts().contains(&Effect::SetRetained(700)), "the cell writes retained only after its submission");
+    // and nothing after the refusal is applied: no host effect at all.
+    assert_eq!(port.hosts(), Vec::<Effect>::new(), "the cell writes retained (and anything else) only after its submission");
 }
 
 #[test]

@@ -41,6 +41,8 @@ pub mod player_port;
 mod plugin_state;
 #[cfg(test)]
 mod position_tests;
+#[cfg(test)]
+mod pre_pass_play_tests;
 pub(crate) mod reconnect;
 mod recording;
 #[cfg(test)]

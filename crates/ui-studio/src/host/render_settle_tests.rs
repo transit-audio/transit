@@ -179,3 +179,144 @@ fn a_driver_reset_during_a_render_ends_the_step_with_the_renders_reopen_text() {
     assert_eq!(fake(&mut t).cancelled, 1, "cancelled first");
     assert_eq!(t.app.status, "Render stopped: the audio device was re-opened. Nothing was written.");
 }
+
+/// D8 then a session replacement during a live render, held so it cannot settle: the render is
+/// cancelled first and the Reset continuation recorded.
+fn replaced_while_rendering(t: &mut DeviceFree, dir: &transit_test_support::TestDir) {
+    start(t, dir).unwrap();
+    steps(t, 3);
+    t.app.player.as_ref().unwrap().hold_frontiers(true).unwrap();
+    t.app.engine.execute("session.new", &json!({})).unwrap();
+    let _ = t.app.admit(super::Cause::Commands);
+    assert_eq!(retired(t), Some((Some(CancelReason::SessionReplaced), true)));
+    assert!(t.app.restore_pending && t.app.reset_stop_outstanding());
+}
+
+/// The device-free Player a reopen or a reconnect opens.
+fn reopen_device_free(t: &mut DeviceFree) {
+    t.app.reopen_with = Some(Box::new(|session, _cfg| transit_playback::Player::prepare_device_free(session).unwrap()));
+}
+
+/// After an exit through a retirement: Stopped, nothing tracked or owed, and no Reset Stop for the
+/// retired runtime (the continuation is discharged, never run), over a few more steps too.
+fn discharged(t: &mut DeviceFree) {
+    for _ in 0..3 {
+        assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped, "no StopPending Reset after the retirement");
+        assert!(super::testing::requests_idle(&t.app), "{:?}", t.app.lifecycle.requests.tracked());
+        assert!(!t.app.reset_stop_outstanding());
+        t.step();
+    }
+}
+
+/// Steps until the replacement session reaches a Player (at most 20).
+fn published(t: &mut DeviceFree) -> bool {
+    for _ in 0..20 {
+        if !t.app.restore_pending {
+            return true;
+        }
+        t.step();
+    }
+    !t.app.restore_pending
+}
+
+/// D8's exit through R13: the fault retires the cancelled render; the pending Reset continuation is
+/// discharged without another Stop, and the replacement session is not published to the faulted
+/// runtime; once a usable Player replaces it (a reconnect), the session reaches it.
+#[test]
+fn d8_exit_through_r13_discharges_the_reset_and_publishes_on_the_next_player() {
+    let (mut t, dir) = rig();
+    replaced_while_rendering(&mut t, &dir);
+    t.app.player.as_ref().unwrap().fault_runtime();
+    t.app.player_requests.faulted = true;
+    t.step();
+    assert!(t.app.lifecycle.faulted, "R13");
+    discharged(&mut t);
+    assert!(t.app.restore_pending, "the faulted runtime does not receive the replacement session");
+    reopen_device_free(&mut t);
+    t.app.reconnect_with_player(false).unwrap();
+    assert!(!t.app.lifecycle.faulted && t.app.lifecycle.phase == TransportPhase::Stopped);
+    assert!(published(&mut t), "the replacement session reached the new Player");
+    assert!(super::testing::requests_idle(&t.app));
+}
+
+/// D8's exit through V3: a driver reset retires the cancelled render; the continuation is
+/// discharged without another Stop, and the replacement session waits for the reopened Player.
+#[test]
+fn d8_exit_through_v3_discharges_the_reset_and_publishes_on_the_reopened_player() {
+    let (mut t, dir) = rig();
+    replaced_while_rendering(&mut t, &dir);
+    t.app.player.as_mut().unwrap().silent = false;
+    t.app.player.as_ref().unwrap().request_reset_for_test();
+    t.step();
+    assert!(!rendering(&t) && !t.app.lifecycle.faulted, "V3, without a fault");
+    assert_eq!(t.app.status, crate::finish::REALTIME_CANCELLED_SESSION, "the render's message");
+    discharged(&mut t);
+    assert!(t.app.restore_pending, "the reset runtime does not receive the replacement session");
+    reopen_device_free(&mut t);
+    t.app.reconnect_with_player(false).unwrap();
+    assert!(published(&mut t), "the replacement session reached the reopened Player");
+    assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
+    assert!(super::testing::requests_idle(&t.app));
+}
+
+/// D8's exit through V4b: the user reconnects while the cancelled render settles; the old Player's
+/// retirement discharges the continuation without another Stop, and the replacement session is
+/// published to the new Player.
+#[test]
+fn d8_exit_through_v4b_discharges_the_reset_and_publishes_on_the_new_player() {
+    let (mut t, dir) = rig();
+    replaced_while_rendering(&mut t, &dir);
+    reopen_device_free(&mut t);
+    t.app.reconnect_with_player(false).unwrap();
+    assert!(!rendering(&t), "V4b retired the render");
+    discharged(&mut t);
+    assert!(published(&mut t), "the replacement session reached the new Player");
+    assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
+}
+
+/// O6 in Rendering (tables A, O6 RND `—`): the render's own playback ending writes no retained
+/// position, in either order (its result collected before its Stop's frontier; its Stop applied
+/// before the writer's result), so a later MIDI Continue starts from the position retained before
+/// the render.
+#[test]
+fn a_render_leaves_the_retained_position_for_continue_in_either_order() {
+    for result_first in [true, false] {
+        let (mut t, dir) = rig();
+        t.app.midi_transport.retained = 24_000;
+        start(&mut t, &dir).unwrap();
+        steps(&mut t, 3);
+        if result_first {
+            t.app.player.as_ref().unwrap().hold_frontiers(true).unwrap();
+            fake(&mut t).result = Some(Ok(DONE));
+            steps(&mut t, 3);
+            assert!(!t.app.observed().playing && rendering(&t), "stopped while the render settles");
+            t.app.player.as_ref().unwrap().hold_frontiers(false).unwrap();
+        } else {
+            fake(&mut t).captured = true;
+            steps(&mut t, 3);
+            assert!(!t.app.observed().playing && rendering(&t), "the Stop applied, the writer not done");
+            fake(&mut t).result = Some(Ok(DONE));
+        }
+        for _ in 0..10 {
+            if !rendering(&t) {
+                break;
+            }
+            t.step();
+        }
+        assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
+        assert_eq!(t.app.midi_transport.retained, 24_000, "result first: {result_first}");
+        t.app.dispatch_midi_buttons(vec![midi_continue()]);
+        assert_eq!(t.app.midi_transport.retained, 24_000);
+        steps(&mut t, 3);
+        assert!(t.app.is_playing(), "{}", t.app.status);
+        let at = t.app.engine.transport.position;
+        assert!((24_000..24_000 + 4 * 512).contains(&at), "Continue plays from the retained position: {at}");
+    }
+}
+
+/// A MIDI Continue (0xFB) from a controller.
+fn midi_continue() -> transit_playback::ButtonEvent {
+    let mut raw = transit_midi_io::TransportEnvelope { bytes: [0; 13], len: 1, host_arrival_ns: 1, seq: 1 };
+    raw.bytes[0] = 0xfb;
+    transit_playback::ButtonEvent { device: "Controller".into(), generation: 1, raw }
+}
