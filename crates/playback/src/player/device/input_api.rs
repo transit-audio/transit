@@ -1,4 +1,4 @@
-//! The Player's audio input: opening it through the backend that serves the output, and closing it.
+//! The Player's audio input: opening and closing it under the runtime's backend and fallback policy.
 use super::*;
 
 impl Player {
