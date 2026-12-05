@@ -210,6 +210,8 @@ impl Player {
     /// device's and is left as it is (paths past the open input are unavailable, not dropped). The
     /// table reaches the audio thread as a plan, with no device reopen.
     pub fn set_io(&self, mut io: IoMap) -> Result<SessionRequestId, PlayerError> {
+        #[cfg(feature = "test-hooks")]
+        self.test_refusal(drain::TestRefusal::SetIo)?;
         let opened = if self.silent { io.outputs } else { self.device_channels };
         io.reconcile_outputs(opened);
         // The buffer the device runs: part of an External Instrument measurement's key (ADR 0020

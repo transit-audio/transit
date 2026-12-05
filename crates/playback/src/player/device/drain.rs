@@ -3,7 +3,7 @@
 //! hook branches), and, with the `test-hooks` feature only, a delivery seam that holds either back
 //! and releases it, so a host test can deliver a Stop's frontier before a record-off's receipt (or
 //! the reverse) deterministically (ADR 0062 S2d), seams that refuse calls with `Busy` (so a host
-//! test can owe a Stop), and one that skips an actions service of the audio thread. These seams
+//! test can owe a Stop; the table's `set_io` too), and one that skips an actions service of the audio thread. These seams
 //! run on the main thread only; the one exception, the skip, is a single atomic flag the audio
 //! thread swaps once per `service_actions` call (that service runs several times per callback).
 //! Enabling `test-hooks` explicitly compiles the seams into a non-test library build too (it is
@@ -60,11 +60,13 @@ pub enum TestRefusal {
     MonitorArmed,
     /// `close_editors`, the first close of a Player replacement (before the old Player is dropped).
     CloseEditors,
+    /// `set_io`, the input and output table.
+    SetIo,
 }
 
 #[cfg(feature = "test-hooks")]
 impl TestRefusal {
-    const COUNT: usize = 7;
+    const COUNT: usize = 8;
 }
 
 #[cfg(feature = "test-hooks")]
