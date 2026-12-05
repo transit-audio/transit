@@ -494,7 +494,11 @@ fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option
             let runtime = h.lifecycle().requests.runtime();
             let result = h.submit(submission);
             let replaced = h.lifecycle().requests.runtime() != runtime;
+            // W1 in Rendering retries the render's own owed Stop: once sent it is a render Stop,
+            // which E5 waits for until its frontier acknowledges it (record section 11).
+            let render_retry = effect == Effect::RetryOwedStop && matches!(began, TransportPhase::Rendering { .. });
             match result {
+                Submitted::Tracked(s) if render_retry => h.lifecycle().requests.render_stop(s),
                 Submitted::Tracked(s) => {
                     if replaced {
                         h.lifecycle().phase = step.phase;

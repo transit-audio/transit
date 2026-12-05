@@ -45,11 +45,13 @@ impl StudioApp {
         self.step_reopen();
     }
 
-    /// H3r: the real-time render's poll (`logic` runs it inside the bounce step).
+    /// H3r: the real-time render's poll (`logic` runs it inside the bounce step), then the
+    /// message of a render that left Rendering since the last H3r.
     pub(crate) fn step_host_render(&mut self) {
         if self.render_in_progress() {
             self.step_realtime();
         }
+        self.show_render_message();
     }
 
     /// After the transport: the automation write pass (`held`: a pointer button is down; `now`:

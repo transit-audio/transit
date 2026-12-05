@@ -39,8 +39,11 @@ pub(crate) const CANCELLED_REOPEN: &str = "Render stopped: the audio device was 
 /// A render cancelled because the session was replaced (D8, record section 11).
 pub(crate) const CANCELLED_SESSION: &str = "Render cancelled: the session was replaced.";
 
-/// Added to [`CANCELLED_SESSION`] only when the cancel returned a successful finished result.
+/// Added to a cancel's text only when the cancel returned a successful finished result.
 pub(crate) const FILES_KEPT: &str = " The finished files were kept.";
+
+/// The sentence a cancel's text drops when the cancel returned a successful finished result.
+const NOTHING_WRITTEN: &str = " Nothing was written.";
 
 /// The commands a real-time render refuses while it plays: they would move or stop the playhead.
 const TRANSPORT: [&str; 15] = [
@@ -69,6 +72,9 @@ pub struct Rendering {
     pub range: transit_time::Range,
     pub tracks: Vec<TrackId>,
     pub uncompensated: Vec<String>,
+    /// The session's rate when the render started: its result is described at that rate, even
+    /// when it is shown after a session replacement (record section 11).
+    pub sample_rate: transit_time::SampleRate,
 }
 
 /// A stand-in for the Player's real-time render, driven by tests. With a Player open it submits
@@ -116,6 +122,8 @@ pub struct RealtimeState {
     pub(crate) spec: Option<Value>,
     /// A writer result a cancel or poll returned, still to feed through E3.
     pub(crate) feedback: Option<RenderOutcome>,
+    /// The message of a render whose phase left Rendering, shown at H3r.
+    pub(crate) message: Option<String>,
     #[cfg(test)]
     pub(crate) fake: Option<FakeRender>,
 }
@@ -141,12 +149,16 @@ impl RealtimeState {
 }
 
 /// The Stops of a report as the lifecycle books them: each submitted one tracked, an unsent one
-/// owed (a Stop refused by a fault is not reported: the fault retires everything).
+/// owed, and a Stop refused by a fault as `Faulted`, which creates no fact and brings R13 (the
+/// fault retires everything, the render's earlier Stops included).
 pub(crate) fn render_stops(stops: &RenderStops) -> Vec<crate::host::lifecycle::Submitted<Sequence>> {
     use crate::host::lifecycle::Submitted;
     let mut out: Vec<_> = stops.submitted.iter().copied().map(Submitted::Tracked).collect();
     if stops.owed {
         out.push(Submitted::Refused("The audio engine could not take the render's Stop yet.".into()));
+    }
+    if stops.faulted {
+        out.push(Submitted::Faulted);
     }
     out
 }
@@ -322,6 +334,7 @@ impl StudioApp {
             range: plan.range,
             tracks: plan.stems.iter().map(|st| st.track).collect(),
             uncompensated: plan.uncompensated(),
+            sample_rate: s.sample_rate,
         };
         #[cfg(test)]
         let fake = self.finish.realtime.fake.as_mut().map(|f| {
@@ -405,7 +418,7 @@ impl StudioApp {
     fn realtime_result_text(&mut self, r: &Rendering, done: Result<Rendered, RealtimeError>) -> String {
         match done {
             Ok(d) => {
-                let secs = self.engine.session().sample_rate.seconds(r.range.len());
+                let secs = r.sample_rate.seconds(r.range.len());
                 let peak = transit_dsp::gain_to_db(d.peak);
                 let path = r.path.to_string_lossy().into_owned();
                 self.finish.layout.last_bounce = Some(
@@ -472,7 +485,7 @@ impl StudioApp {
                 f.stopped = true;
                 match p.stop() {
                     Ok(s) => stops.submitted.push(s),
-                    Err(transit_playback::PlayerError::Faulted) => {}
+                    Err(transit_playback::PlayerError::Faulted) => stops.faulted = true,
                     Err(_) => stops.owed = true,
                 }
             }
@@ -504,7 +517,7 @@ impl StudioApp {
             let mut stops = RenderStops::default();
             match p.stop() {
                 Ok(s) => stops.submitted.push(s),
-                Err(transit_playback::PlayerError::Faulted) => {}
+                Err(transit_playback::PlayerError::Faulted) => stops.faulted = true,
                 Err(_) => stops.owed = true,
             }
             return RenderReport { stops, result: f.cancel_result.take() };
@@ -530,9 +543,12 @@ impl StudioApp {
     }
 
     /// The phase left Rendering (E5, or a retirement: R13, V3, V4b): the render's message, from
-    /// its reason or its result (record section 11; tables A E5). A reason's message is today's
-    /// text for it; a session replacement says so, and that the finished files were kept only when
-    /// the cancel returned a successful finished result; a fault leaves the fault's message.
+    /// its reason or its result (record section 11; tables A E5), kept for H3r
+    /// ([`StudioApp::show_render_message`]) so the step's device-status writers (a reopen note)
+    /// do not hide it. A reason's message is today's text for it; a returned successful result is
+    /// never described as "Nothing was written": the reason's text without that sentence, then
+    /// "The finished files were kept."; a returned failure's diagnostic follows the reason's text.
+    /// A fault leaves the fault's message unless the cancel returned a result.
     pub(crate) fn render_left(&mut self) {
         self.finish.realtime.feedback = None;
         // A live job a retirement ended without a cancel of its own has no description left.
@@ -542,18 +558,35 @@ impl StudioApp {
         }
         self.finish.realtime.retire(live, None, None);
         let Some(Retired { rendering, reason, result }) = self.finish.realtime.retired.take() else { return };
-        let text = match (reason, result) {
-            (Some(CancelReason::Dialog), _) => Some(CANCELLED.to_string()),
-            (Some(CancelReason::AllNotesOff), _) => Some(CANCELLED_PANIC.to_string()),
-            (Some(CancelReason::Reopen), _) => Some(CANCELLED_REOPEN.to_string()),
-            (Some(CancelReason::DeviceLost), _) => Some(RealtimeError::DeviceLost.to_string()),
-            (Some(CancelReason::SessionReplaced), result) => {
-                Some(format!("{CANCELLED_SESSION}{}", if matches!(result, Some(Ok(_))) { FILES_KEPT } else { "" }))
-            }
-            (Some(CancelReason::Fault), Some(done)) | (None, Some(done)) => rendering.as_ref().map(|r| self.realtime_result_text(r, done)),
-            (Some(CancelReason::Fault), None) | (None, None) => None,
+        let reason_text = |reason: CancelReason| match reason {
+            CancelReason::Dialog => CANCELLED.to_string(),
+            CancelReason::AllNotesOff => CANCELLED_PANIC.to_string(),
+            CancelReason::Reopen => CANCELLED_REOPEN.to_string(),
+            CancelReason::DeviceLost => RealtimeError::DeviceLost.to_string(),
+            CancelReason::SessionReplaced => CANCELLED_SESSION.to_string(),
+            CancelReason::Fault => String::new(),
         };
-        if let Some(text) = text {
+        let text = match (reason, result) {
+            (Some(CancelReason::Fault) | None, Some(done)) => rendering.as_ref().map(|r| self.realtime_result_text(r, done)),
+            (Some(CancelReason::Fault) | None, None) => None,
+            (Some(reason), None) => Some(reason_text(reason)),
+            (Some(reason), Some(Ok(_))) => {
+                let text = reason_text(reason);
+                Some(format!("{}{FILES_KEPT}", text.strip_suffix(NOTHING_WRITTEN).unwrap_or(&text)))
+            }
+            (Some(reason), Some(Err(e))) => {
+                let (text, diagnostic) = (reason_text(reason), e.to_string());
+                Some(if diagnostic == text { text } else { format!("{text} {diagnostic}") })
+            }
+        };
+        self.finish.realtime.message = text;
+    }
+
+    /// H3r: the message of a render whose phase left Rendering since, shown after the step's
+    /// device-status writers (record section 11: a reopen keeps today's text, which the render's
+    /// poll gave after them).
+    pub(crate) fn show_render_message(&mut self) {
+        if let Some(text) = self.finish.realtime.message.take() {
             self.status = text;
         }
     }

@@ -220,6 +220,7 @@ fn a_render_from_the_pre_count_zone_counts_its_bars() {
         range: transit_time::Range::new(-2 * BAR, BAR),
         tracks: Vec::new(),
         uncompensated: Vec::new(),
+        sample_rate: transit_time::SampleRate::default(),
     });
     // Bars -1, 0 and 1: the last sample (BAR - 1) is in bar 1, so the range covers three bars.
     let s = app.engine.session();
@@ -246,6 +247,7 @@ fn progress_counts_the_bars_the_range_covers() {
             range: transit_time::Range::new(0, end),
             tracks: Vec::new(),
             uncompensated: Vec::new(),
+            sample_rate: transit_time::SampleRate::default(),
         });
         assert_eq!(app.realtime_progress().map(|p| (p.0, p.1)), Some((1, bars)), "a range 0 to {end} covers {bars} bars");
     }
@@ -281,6 +283,7 @@ fn progress_keeps_barline_boundaries_at_133_bpm() {
         range: transit_time::Range::new(start, end),
         tracks: Vec::new(),
         uncompensated: Vec::new(),
+        sample_rate: transit_time::SampleRate::default(),
     });
     assert_eq!(app.realtime_progress().map(|p| (p.0, p.1)), Some((1, 2)), "the start is bar 3 of 2");
     app.finish.realtime.fake.as_mut().unwrap().done = u64::try_from(current - start).unwrap();

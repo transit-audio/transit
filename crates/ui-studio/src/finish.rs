@@ -815,9 +815,11 @@ pub fn rename_field(app: &mut StudioApp, ctx: &egui::Context) {
 pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
     if app.render_in_progress() {
         app.step_realtime();
+        app.show_render_message();
         ctx.request_repaint();
         return;
     }
+    app.show_render_message();
     if app.finish.consolidated_job.is_some() {
         return step_consolidated_bounce(app, ctx);
     }

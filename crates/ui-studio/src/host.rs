@@ -45,6 +45,8 @@ pub(crate) mod reconnect;
 mod recording;
 #[cfg(test)]
 mod render_phase_tests;
+#[cfg(test)]
+mod render_settle_tests;
 pub(crate) mod state_guard;
 #[cfg(test)]
 mod status_order_tests;

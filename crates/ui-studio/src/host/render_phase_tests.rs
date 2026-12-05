@@ -13,11 +13,11 @@ use crate::finish::{FakeRender, REALTIME_REFUSED_TRANSPORT};
 use serde_json::json;
 use transit_playback::realtime_render::Rendered;
 
-const DONE: Rendered = Rendered { frames: 192_000, latency: 960, peak: 0.5 };
+pub(super) const DONE: Rendered = Rendered { frames: 192_000, latency: 960, peak: 0.5 };
 
 /// A Model D track (MIDI to "MODEL D", return In 1, 20 ms set by hand) with a two-bar clip, the
 /// render faked on the device-free Player.
-fn rig() -> (DeviceFree, transit_test_support::TestDir) {
+pub(super) fn rig() -> (DeviceFree, transit_test_support::TestDir) {
     let mut t = device_free_app();
     let app = &mut t.app;
     app.engine.set_io_map(transit_model::IoMap::for_device("ASIO", "Focusrite USB ASIO", 2, 2));
@@ -35,22 +35,22 @@ fn rig() -> (DeviceFree, transit_test_support::TestDir) {
     (t, dir)
 }
 
-fn start(t: &mut DeviceFree, dir: &transit_test_support::TestDir) -> Result<serde_json::Value, String> {
+pub(super) fn start(t: &mut DeviceFree, dir: &transit_test_support::TestDir) -> Result<serde_json::Value, String> {
     let path = dir.join("mix.wav").to_string_lossy().into_owned();
     t.app.run("file.bounce_mix", json!({"path": path, "mode": "realtime"}))
 }
 
-fn fake(t: &mut DeviceFree) -> &mut FakeRender {
+pub(super) fn fake(t: &mut DeviceFree) -> &mut FakeRender {
     t.app.finish.realtime.fake.as_mut().unwrap()
 }
 
-fn steps(t: &mut DeviceFree, n: usize) {
+pub(super) fn steps(t: &mut DeviceFree, n: usize) {
     for _ in 0..n {
         t.step();
     }
 }
 
-fn retired(t: &DeviceFree) -> Option<(Option<CancelReason>, bool)> {
+pub(super) fn retired(t: &DeviceFree) -> Option<(Option<CancelReason>, bool)> {
     match t.app.lifecycle.phase {
         TransportPhase::Rendering { job: RenderJob::Retired { reason, then_reset, .. } } => Some((reason, then_reset)),
         _ => None,
@@ -96,15 +96,17 @@ fn a_render_owns_the_transport_until_its_play_and_stops_retire() {
     assert!(!t.app.exclusive_blocked() && t.app.sync_allowed() && super::testing::requests_idle(&t.app));
 }
 
-/// A fault during the render: R13 cancels the render first (the cancel joins the writer), then
-/// retires every fact, the render's Play and the cancel's Stop included: Stopped, faulted, nothing
-/// tracked or owed.
+/// A fault during the render, once delivered to the host: R13 cancels the render first (the
+/// cancel joins the writer), then retires every fact, the render's Play and the cancel's Stop
+/// included: Stopped, faulted, nothing tracked or owed. (The delivery itself, from the render's own
+/// cancel, is `render_settle_tests::a_fault_met_by_the_renders_cancel_reaches_r13_and_retires_its_stop`.)
 #[test]
 fn a_fault_during_a_render_cancels_it_and_retires_its_requests() {
     let (mut t, dir) = rig();
     start(&mut t, &dir).unwrap();
     t.step();
-    // The runtime faults, and a Player call reports it (`PlayerError::Faulted`), which feeds R13.
+    // The runtime faults, and the host's fault flag is set directly, as a Player call that came
+    // back `PlayerError::Faulted` sets it: the step's fault boundary admits R13.
     t.app.player.as_ref().unwrap().fault_runtime();
     t.app.player_requests.faulted = true;
     t.step();
@@ -119,7 +121,8 @@ fn a_fault_during_a_render_cancels_it_and_retires_its_requests() {
 /// Cancel against a collected result, both orders. A result collected first stands: a later
 /// cancel finds no job, and the settled message is the result's. A cancel first retires the job
 /// with its reason; a writer result the cancel returned (already finished) fills the empty result
-/// through E3 without replacing the reason, and the message is the reason's, as today's Cancel.
+/// through E3 without replacing the reason, and the message is the reason's without "Nothing was
+/// written.", saying the finished files were kept.
 #[test]
 fn a_cancel_and_a_collected_result_in_either_order() {
     let (mut t, dir) = rig();
@@ -147,7 +150,7 @@ fn a_cancel_and_a_collected_result_in_either_order() {
     );
     assert_eq!(t.app.lifecycle.requests.tracked().render_stops, 1, "the cancel's Stop is tracked");
     steps(&mut t, 3);
-    assert_eq!((t.app.lifecycle.phase, t.app.status.as_str()), (TransportPhase::Stopped, crate::finish::REALTIME_CANCELLED));
+    assert_eq!((t.app.lifecycle.phase, t.app.status.as_str()), (TransportPhase::Stopped, "Render cancelled. The finished files were kept."));
 }
 
 /// An owed render Stop: the capture-complete Stop the Player refuses without a fault is owed, the

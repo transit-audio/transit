@@ -163,6 +163,7 @@ fn rendering(app: &mut StudioApp) {
         range: Range::new(0, 96_000),
         tracks: Vec::new(),
         uncompensated: Vec::new(),
+        sample_rate: transit_time::SampleRate::default(),
     });
     // Since S2e the render with a Player is the Rendering phase.
     crate::host::testing::set_rendering(app);
