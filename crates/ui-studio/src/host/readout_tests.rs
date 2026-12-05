@@ -1,8 +1,10 @@
-//! The readouts and the positions (ADR 0062 B9 and B11, slice S2g): every public and interface
-//! readout of playing and position reads the one published pair, which the admission's refresh and
-//! the step's readback sample from the Player together; the host owns the positions, and a cursor
-//! move from the interface reaches it; a tracked Locate keeps its target (section 14, requirement
-//! 3). Commands, the device-free Player and its seams only.
+//! The readouts and the positions (ADR 0062 B9 and B11, slice S2g): while the published pair says
+//! playing, every public and interface readout of playing and position reads that pair, which the
+//! admission's refresh and the step's readback sample from the Player; while it says stopped,
+//! `position()` and `ui.inspect` report the working cursor and `transport.status` the published
+//! transport position (pinned in `readout_consumer_tests`). The host owns the retained position,
+//! and a cursor move from the interface reaches it; a tracked Locate keeps its target (section 14,
+//! requirement 3). Commands, the device-free Player and its seams only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::host::lifecycle::TransportPhase;
@@ -53,12 +55,13 @@ fn readouts(app: &mut StudioApp) -> [(bool, i64); 3] {
     ]
 }
 
-/// B9: an audio block runs with no host step after it, so the Player has moved on and nothing was
-/// published: every readout still reports the published pair, the MIDI monitor's time included,
-/// none the Player's position. The next host step publishes the new pair to all of them. Before
-/// S2g `is_playing()`, `position()`, `ui.inspect` and the MIDI monitor read the Player directly.
+/// B9, while playing: an audio block runs with no host step after it, so the Player has moved on
+/// and nothing was published: every playing readout still reports the published pair, the MIDI
+/// monitor's time included, none the Player's position. The next host step publishes the new pair
+/// to all of them. Before S2g `is_playing()`, `position()`, `ui.inspect` and the MIDI monitor read
+/// the Player directly.
 #[test]
-fn every_readout_reads_the_published_pair_between_publications() {
+fn every_playing_readout_reads_the_published_pair_between_publications() {
     let mut app = playing();
     let published = (app.engine.transport.playing, app.engine.transport.position);
     assert!(published.0);

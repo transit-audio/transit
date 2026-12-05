@@ -75,10 +75,10 @@ fn a_refused_half_speed_play_returns_to_normal_speed() {
     assert_eq!(speeds(&app), (Speed::Normal, 1.0));
 }
 
-/// R13 while playing at half speed, met by a Locate (no Stop sets the speed): Stopped with
-/// normal speed, on the Player too. After a reconnect, Play then Record punches in: nothing is
-/// refused for a speed the transport no longer has. Before S2g the half speed stayed through the
-/// fault and the replacement, and that Record was refused at normal speed.
+/// R13 while playing at half speed, met by a Locate without a Stop: the lifecycle becomes Stopped
+/// and both speeds become Normal. The assertions before reconnect discriminate S2g from main. The
+/// subsequent reconnect, Play and Record are preservation checks; main also passes that later
+/// sequence.
 #[test]
 fn a_fault_at_half_speed_returns_to_normal_speed() {
     let dir = transit_test_support::TestDir::new("s2g-speed-fault");

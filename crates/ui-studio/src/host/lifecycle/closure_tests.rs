@@ -14,9 +14,12 @@
 //!
 //! What it does not establish: observed playback is not carried, so a resident Stopped (staying
 //! Stopped while playback is observed) and the readback after V3 or V4b are left to S2d's
-//! integration gate over complete admissions and steps; a start the Player itself refuses is not
-//! modeled (the driver's speed rule for it is tested in `driver_tests`, and the integration gate
-//! checks the speed invariant on the device-free Player).
+//! integration gate over complete admissions and steps.
+//!
+//! A start refused during submission is not modeled here.
+//! `host::speed_tests::a_half_speed_start_refused_before_submission_leaves_normal_speed` tests the
+//! driver's normalization through the device-free Player; the integration gate also checks the
+//! speed invariant.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;

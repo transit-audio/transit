@@ -1,7 +1,7 @@
-//! The positions the host owns (ADR 0062 section 9, B11): the retained position MIDI Continue
-//! starts from, and the transport position a stopped cursor move publishes. Every write goes
-//! through the host's methods here; the interface's cursor setter calls
-//! [`StudioApp::cursor_moved`] instead of writing the transport position itself.
+//! The host owns the retained position used by MIDI Continue. Every retained-position write goes
+//! through `retain`. A cursor move from the interface calls `cursor_moved`, which performs the same
+//! stopped-position publication as the former interface setter. Other host transport-position
+//! effects keep their existing write sites.
 
 use crate::StudioApp;
 use transit_time::Samples;

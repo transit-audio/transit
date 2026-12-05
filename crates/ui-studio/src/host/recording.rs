@@ -401,17 +401,14 @@ impl StudioApp {
         }
     }
 
-    /// Where the pass under way latched and how far it has run, unwrapped: the output frames the
-    /// audio thread consumed since the latch, or the simulated transport's position plus the
-    /// jumps back it made at its wraps. `None` before the latch.
-    /// The pass clock runs: the Player's own playing state (the simulated transport's without
-    /// one), not the published readout (B9). The take's end is read from this clock when the pass
-    /// is finalized, so a Stop the audio thread applied before the next publication ends it where
-    /// the Player stopped, as before.
+    /// The pass clock runs while the Player itself plays (simulated without one), not B9's pair.
     fn pass_clock_running(&self) -> bool {
         self.player.as_ref().map_or(self.engine.transport.playing, Player::is_playing)
     }
 
+    /// Where the pass under way latched and how far it has run, unwrapped: the output frames the
+    /// audio thread consumed since the latch, or the simulated transport's position plus the
+    /// jumps back it made at its wraps. `None` before the latch.
     fn pass_clock(&self) -> Option<RecordClock> {
         let Some(p) = &self.player else {
             return Some(RecordClock { start: self.record_start, reach: self.engine.transport.position.saturating_add(self.sim_laps) });
