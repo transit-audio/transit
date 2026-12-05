@@ -23,7 +23,7 @@ impl Player {
     }
 
     fn open_null(session: Arc<Session>, backend: &NullBackend, monitor: &MonitorSettings) -> Self {
-        let mut player = match Self::open_with(Arc::clone(&session), &AudioConfig::default(), backend, monitor) {
+        let mut player = match Self::open_with(Arc::clone(&session), &AudioConfig::default(), backend, monitor, super::open::SystemMidi::Start) {
             Ok(player) => player,
             Err(error) => {
                 log::warn!("the silent device did not open: {error}");

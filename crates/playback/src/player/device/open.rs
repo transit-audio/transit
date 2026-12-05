@@ -263,12 +263,12 @@ impl Player {
     fn open(session: Arc<Session>, cfg: &AudioConfig, monitor: &MonitorSettings) -> Result<Self, String> {
         let cfg = crate::backend::native::open_config(cfg);
         if let Some((native, kind)) = crate::backend::native::factory_for(&cfg) {
-            return Self::open_native_monitored(session, &cfg, native, &crate::backend::cpal::CpalFactory, kind, monitor);
+            return Self::open_native_monitored(session, &cfg, native, &crate::backend::cpal::CpalFactory, kind, monitor, SystemMidi::Start);
         }
         if cfg!(windows) {
             return Err(crate::backend::native::unserved(&cfg));
         }
-        Self::open_with(session, &cfg, &crate::backend::cpal::CpalFactory, monitor)
+        Self::open_with(session, &cfg, &crate::backend::cpal::CpalFactory, monitor, SystemMidi::Start)
     }
 
     /// A native ASIO Player over a scripted duplex driver, for the caller's device-free tests: the
@@ -360,7 +360,9 @@ impl Player {
         }
     }
 
-    /// [`Self::open_native_monitored`] at unity (the tests' and the test hooks' opens).
+    /// [`Self::open_native_monitored`] at unity (the tests' and the test hooks' opens). A scripted
+    /// backend never starts the system's MIDI backend (#777): the policy is set here, before the
+    /// open, and holds through the ladder and the cpal fallback.
     #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn open_native(
         session: Arc<Session>,
@@ -369,7 +371,7 @@ impl Player {
         fallback: &dyn ab::BackendFactory,
         kind: NativeKind,
     ) -> Result<Self, String> {
-        Self::open_native_monitored(session, cfg, native, fallback, kind, &MonitorSettings::default())
+        Self::open_native_monitored(session, cfg, native, fallback, kind, &MonitorSettings::default(), SystemMidi::Never)
     }
 
     /// A native backend (WASAPI, ASIO or JACK, through the same [`Self::open_stepped`] ladder).
@@ -382,7 +384,7 @@ impl Player {
     /// native stream joins its thread or waits for the driver's host thread (see
     /// `transit-audio-wasapi`'s `RenderStream`, `transit-audio-asio`'s `AsioStream`) and must never
     /// happen on a callback thread.
-    /// The monitor controls hold `monitor` from the first block.
+    /// The monitor controls hold `monitor` from the first block; `midi` holds for every attempt.
     pub(super) fn open_native_monitored(
         session: Arc<Session>,
         cfg: &AudioConfig,
@@ -390,6 +392,7 @@ impl Player {
         fallback: &dyn ab::BackendFactory,
         kind: NativeKind,
         monitor: &MonitorSettings,
+        midi: SystemMidi,
     ) -> Result<Self, String> {
         // WASAPI: shared unless the user asked for exclusive control of the device; each step down
         // the ladder (`exclusive_fallback`) reopens the whole device, before any stream has started.
@@ -408,7 +411,7 @@ impl Player {
         }
         let mut notes: Vec<String> = Vec::new();
         loop {
-            match Self::open_stepped(Arc::clone(&session), cfg, &*native, step, monitor) {
+            match Self::open_stepped(Arc::clone(&session), cfg, &*native, step, monitor, midi) {
                 Ok(mut player) => {
                     player.native_backend = true;
                     player.native_kind = Some(kind);
@@ -436,7 +439,7 @@ impl Player {
                         return Err(reason);
                     }
                     log::warn!("{} did not open ({reason}); using the cpal backend", kind.label());
-                    let mut player = Self::open_with(session, cfg, fallback, monitor)?;
+                    let mut player = Self::open_with(session, cfg, fallback, monitor, midi)?;
                     player.backend_note = Some(kind.fallback_note(&reason));
                     return Ok(player);
                 }
@@ -452,8 +455,9 @@ impl Player {
         cfg: &AudioConfig,
         factory: &dyn ab::BackendFactory,
         monitor: &MonitorSettings,
+        midi: SystemMidi,
     ) -> Result<Self, String> {
-        Self::open_stepped(session, cfg, factory, OpenStep::PLANNED, monitor).map_err(|failure| failure.text)
+        Self::open_stepped(session, cfg, factory, OpenStep::PLANNED, monitor, midi).map_err(|failure| failure.text)
     }
 
     /// [`Self::open_with`] with `step` applied to every planned request; the failure keeps the
@@ -473,6 +477,7 @@ impl Player {
         factory: &dyn ab::BackendFactory,
         step: OpenStep,
         monitor: &MonitorSettings,
+        midi: SystemMidi,
     ) -> Result<Self, OpenFailure> {
         let want_ch = u16::try_from(transit_mix::main_channels(&session)).unwrap_or(2);
         let backend = factory.backend(cfg.system.as_deref()).ok_or_else(|| "no audio system".to_string())?;
@@ -744,15 +749,17 @@ impl Player {
                 log::warn!("audio output: {name} runs at another rate than the one prepared; reopening before any audio");
                 player.latch_rebuild();
             }
-            // A unit test enables a fake MIDI backend itself: no test reaches the system's MIDI
-            // ports (a session naming a real synth's port would otherwise open it and play it).
+            // A test enables a fake MIDI backend itself: no test reaches the system's MIDI ports (a
+            // session naming a real synth's port would otherwise open it and play it). This crate's
+            // unit tests never start it; a scripted backend never does (`midi`, #777), in any crate.
             // Nor does the silent device's run (`--null-audio`): it is a diagnostic beside the user's
             // own instance, whose MIDI ports it must not take.
-            #[cfg(not(test))]
-            if system != crate::backend::null::SYSTEM
-                && let Some(midi) = player.midi.get_mut()
+            if midi == SystemMidi::Start
+                && !cfg!(test)
+                && system != crate::backend::null::SYSTEM
+                && let Some(native) = player.midi.get_mut()
             {
-                midi.enable(transit_midi_io::MidiIo::new("transit"));
+                start_system_midi(native);
             }
             return Ok(player);
         }
@@ -823,6 +830,59 @@ impl Player {
                 self.initial_error = Some(format!("silent clock did not start: {error}"));
             }
         }
+    }
+}
+
+/// Whether an open may start the system's MIDI backend (#777). Chosen by the caller before the
+/// open and passed down unchanged through the exclusive-mode ladder and the cpal fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SystemMidi {
+    /// A real open: the system's MIDI ports run with the audio device.
+    Start,
+    /// A scripted backend (tests): the Player's MIDI side stays off until a test enables a fake.
+    Never,
+}
+
+/// Starts the system's MIDI backend on `native`: the only place a Player does (#777). With the
+/// test hooks, every call is counted before any backend is made, and an armed trap
+/// ([`Player::trap_system_midi`]) returns before one is: a caller's test that reaches here by
+/// mistake fails on the count without enumerating or opening a port.
+fn start_system_midi(native: &mut native::Native) {
+    #[cfg(feature = "test-hooks")]
+    {
+        system_midi_hooks::STARTS.fetch_add(1, Ordering::SeqCst);
+        if system_midi_hooks::TRAPPED.load(Ordering::SeqCst) {
+            log::warn!("the system MIDI backend was not started: a test armed the trap");
+            return;
+        }
+    }
+    native.enable(transit_midi_io::MidiIo::new("transit"));
+}
+
+#[cfg(feature = "test-hooks")]
+mod system_midi_hooks {
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    /// Calls of [`super::start_system_midi`] in this process.
+    pub(super) static STARTS: AtomicUsize = AtomicUsize::new(0);
+    /// Set once by [`super::Player::trap_system_midi`]; never cleared.
+    pub(super) static TRAPPED: AtomicBool = AtomicBool::new(false);
+}
+
+#[cfg(feature = "test-hooks")]
+impl Player {
+    /// Arms a process-wide trap: from now on no Player in this process starts the system's MIDI
+    /// backend, and each attempt is still counted ([`Self::system_midi_starts`]). For a caller's
+    /// test binary that must prove it never reaches the system's MIDI ports; never cleared.
+    #[doc(hidden)]
+    pub fn trap_system_midi() {
+        system_midi_hooks::TRAPPED.store(true, Ordering::SeqCst);
+    }
+
+    /// How many times a Player in this process asked to start the system's MIDI backend (counted
+    /// before the trap decides).
+    #[doc(hidden)]
+    pub fn system_midi_starts() -> usize {
+        system_midi_hooks::STARTS.load(Ordering::SeqCst)
     }
 }
 

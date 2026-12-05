@@ -80,7 +80,16 @@ fn rig(option_on: bool, clip: bool) -> Rig {
         s.track_mut(track).and_then(|t| t.playlist_mut()).unwrap().clips.push(Clip::audio(id, "dc", SourceId(900), 0, 0, 400_000));
     }
     let settings = MonitorSettings { monitor_armed: option_on, ..MonitorSettings::default() };
-    let player = Player::open_native_monitored(Arc::new(s), &cfg, Box::new(fake.clone()), &fake_factory(false), NativeKind::Asio, &settings).unwrap();
+    let player = Player::open_native_monitored(
+        Arc::new(s),
+        &cfg,
+        Box::new(fake.clone()),
+        &fake_factory(false),
+        NativeKind::Asio,
+        &settings,
+        super::open::SystemMidi::Never,
+    )
+    .unwrap();
     let recorder = player.open_input(&cfg).unwrap();
     player.set_input(Arc::clone(&recorder.monitor)).unwrap();
     Rig { fake, player, recorder, track, frame: 0 }

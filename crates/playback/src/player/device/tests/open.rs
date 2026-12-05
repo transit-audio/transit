@@ -231,6 +231,7 @@ fn a_device_opened_with_dim_on_plays_dimmed_from_its_first_sounding_block() {
             &fake_factory(false),
             NativeKind::Wasapi,
             monitor,
+            crate::player::device::open::SystemMidi::Never,
         )
         .unwrap();
         player.play(0, None, None).unwrap();
