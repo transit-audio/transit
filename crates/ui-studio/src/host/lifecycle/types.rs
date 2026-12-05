@@ -21,6 +21,16 @@ pub enum Speed {
     Half,
 }
 
+impl Speed {
+    /// The playback rate: 1 at normal speed, 0.5 at half.
+    pub fn rate(self) -> f64 {
+        match self {
+            Speed::Normal => 1.0,
+            Speed::Half => 0.5,
+        }
+    }
+}
+
 /// A prepared record start: the ticket and what the start is submitted with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordStart {

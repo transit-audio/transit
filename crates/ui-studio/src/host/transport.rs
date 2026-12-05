@@ -34,13 +34,20 @@ impl StudioApp {
             }
             return;
         }
+        let _ = self.start_sim(from, end, looped);
+    }
+
+    /// The simulated transport's start (no Player; tables B): true when it started, false when a
+    /// start precondition refused it.
+    pub(super) fn start_sim(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) -> bool {
         if !self.start_preconditions() {
-            return;
+            return false;
         }
         self.sim = Some((from, end, looped));
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
         self.admission.note_submitted();
+        true
     }
 
     /// What every start needs before it is submitted: the clip latches cleared, then refused
@@ -125,6 +132,7 @@ impl StudioApp {
             self.finish_recording();
         }
         self.sim = None;
+        self.sim_speed = lifecycle::Speed::Normal;
         self.sim_count_in = None;
         self.sim_count_in_plan = None;
         // The fixture count-in's state text goes with it.
@@ -322,7 +330,7 @@ impl StudioApp {
             }
         } else if let Some((pos, end, looped)) = &mut self.sim {
             let sr = self.engine.session().sample_rate.as_f64();
-            *pos += (f64::from(dt) * sr) as i64;
+            *pos += (f64::from(dt) * sr * self.sim_speed.rate()) as i64;
             let mut wrapped = 0;
             if let Some(l) = looped
                 && *pos >= l.end

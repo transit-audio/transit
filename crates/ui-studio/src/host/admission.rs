@@ -432,6 +432,7 @@ impl StudioApp {
         self.retain(0);
         self.restore_pending = true;
         self.sim = None;
+        self.sim_speed = lifecycle::Speed::Normal;
         // The old capture belongs to the replaced document, never to the new one.
         self.close_input();
         self.input_failure = None;
@@ -477,6 +478,7 @@ impl StudioApp {
                 self.retain(0);
                 self.restore_pending = true;
                 self.sim = None;
+                self.sim_speed = lifecycle::Speed::Normal;
                 self.close_input();
                 self.input_failure = None;
                 self.punch = None;

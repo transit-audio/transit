@@ -319,6 +319,9 @@ pub struct StudioApp {
     last_meter_poll: f64,
     /// Transport simulation when there is no player (tests, `--no-audio`).
     sim: Option<(Samples, Option<Samples>, Option<Range>)>,
+    /// The simulated transport's speed (tables B: the timer advances by `dt` times the rate times
+    /// this speed); normal whenever the simulation is stopped.
+    sim_speed: host::lifecycle::Speed,
     /// How far the simulated transport has jumped back at its loop wraps since the pass under way
     /// was planned: its position plus this never wraps (the player's equivalent is the output
     /// frame it consumed, `Player::samples_since`).
@@ -505,6 +508,7 @@ impl StudioApp {
             meter_snapshot: transit_playback::MeterSnapshot::default(),
             last_meter_poll: f64::NEG_INFINITY,
             sim: None,
+            sim_speed: host::lifecycle::Speed::Normal,
             sim_laps: 0,
             sim_count_in: None,
             sim_count_in_plan: None,
