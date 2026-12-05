@@ -127,9 +127,8 @@ impl StudioApp {
         self.sim = None;
         self.sim_count_in = None;
         self.sim_count_in_plan = None;
-        if self.status.shown() == "Count-in" || self.status.shown() == "Record pending" {
-            self.status.clear();
-        }
+        // The fixture count-in's state text goes with it.
+        self.show_state();
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
         // Adapted: the cursor stays where it was (Ableton), so Stop then Play starts the same
@@ -241,6 +240,8 @@ impl StudioApp {
         self.midi_transport.retained = at;
         self.set_cursor(at, None);
         self.engine.transport.position = at;
+        // The resumed Record's preparation is part of its transition (show_transition).
+        self.admission.transition_start = Some(self.status.mark());
         let (prep, text) = self.prepare_record(Some(at), false);
         self.admission.resume_refusal = text.clone();
         let applied = self.lifecycle_admit(Event::ResumeCheck(prep), None);
@@ -316,9 +317,10 @@ impl StudioApp {
                 let (from, end, looped) = *play;
                 self.sim_count_in = None;
                 self.start_play(from, end, looped);
-                if self.status.shown() == "Count-in" {
-                    self.status.set(if self.record_engaged() { "Recording".into() } else { String::new() });
-                }
+                // The count-in's end: its state text goes, "Recording" as the outcome when the
+                // pass records (record section 12).
+                let outcome = self.record_engaged().then_some(lifecycle::Outcome::Recording);
+                self.status.transition(self.state_text_now(), outcome);
             }
         } else if let Some((pos, end, looped)) = &mut self.sim {
             let sr = self.engine.session().sample_rate.as_f64();

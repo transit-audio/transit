@@ -20,6 +20,13 @@ fn control() -> transit_playback::player::Control<PlayerCommand, ActionResult> {
     .0
 }
 
+/// The line presents the state text of the phase these tests set by hand (their app has no
+/// Player, so the app's own derivation would read the simulated transport).
+fn shown_state(app: &mut StudioApp) {
+    let state = crate::host::lifecycle::state_text(&app.lifecycle.phase, app.lifecycle.requests.tracked().release);
+    app.status.transition(state, None);
+}
+
 fn app() -> StudioApp {
     StudioApp::new(transit_engine::Engine::default(), None, crate::Services::default())
 }
@@ -54,7 +61,7 @@ fn stop_and_release_wait_for_their_own_acknowledgment_frontiers() {
     let mut app = app();
     app.lifecycle.requests.stop(stop);
     app.lifecycle.requests.release(release);
-    app.status.set("All MIDI notes off pending");
+    shown_state(&mut app);
     assert!(app.lifecycle.frontiers(0, Default::default(), Default::default()).is_empty());
     assert!(!app.lifecycle.requests.idle());
     let events: Vec<_> = app.lifecycle.frontiers(0, stop, Default::default()).iter().map(|t| t.event()).collect();
@@ -158,7 +165,8 @@ fn atomic_record_start_receipt_updates_transport_and_clock_refusal_collects_the_
         let mut app = app();
         app.lifecycle.requests.record(sequence, reader.ticket());
         app.lifecycle.phase = TransportPhase::RecordPending { ticket: reader.ticket(), from: Some(500), count_in: None };
-        app.status.set("Record pending".to_owned());
+        shown_state(&mut app);
+        assert_eq!(app.status, "Record pending", "derived from the phase");
         let point = start::Point { host_ns: 100, output_frame: 30, position: Position { sample: 500, fraction: 0, denominator: 1 } };
         let result = if success {
             ActionResult::RecordingStarted(point)
@@ -197,7 +205,7 @@ fn a_record_refusal_after_its_terminal_stage_shows_nothing() {
     app.lifecycle.phase = TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } };
     // The stage retired it first.
     assert!(app.lifecycle.stage(0, reader.ticket(), crate::host::lifecycle::Stage::Cancelled).is_some());
-    app.status.set("Stop pending");
+    shown_state(&mut app);
     let refused = PlayerNotice::Action(Receipt {
         sequence,
         payload: command,

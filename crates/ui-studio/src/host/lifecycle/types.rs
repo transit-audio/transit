@@ -365,7 +365,7 @@ impl Facts {
     }
 }
 
-/// A status outcome (record section 12); the display arbitration is slice S2f's.
+/// A status outcome (record section 12), written by [`super::StatusLine::transition`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Playing,

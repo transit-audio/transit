@@ -80,10 +80,10 @@ pub fn cycle_look(on: bool, hovered: bool) -> CycleLook {
 }
 
 impl StudioApp {
-    /// Whether a Play request is waiting for the player to admit it: a start group is pending, or,
-    /// during a pass (until S2f moves the display, B6), the newest start is still unacknowledged: a
-    /// Play-family start still tracked when a punch-in Record was admitted, or a record start from
-    /// stopped.
+    /// Whether a Play request is waiting for the player to admit it: a start group is pending
+    /// (StartPending), or, during a pass, a Play-family start of the current group is still
+    /// tracked (a Play pending when Record was admitted, record section 4, "Play A, then
+    /// Record"). A Record start is never a pending Play (B6).
     pub fn play_pending(&self) -> bool {
         use crate::host::lifecycle::TransportPhase;
         match self.lifecycle.phase {
@@ -91,12 +91,7 @@ impl StudioApp {
             TransportPhase::RecordPending { .. }
             | TransportPhase::CountIn { .. }
             | TransportPhase::WaitingForClock { .. }
-            | TransportPhase::Recording { .. } => {
-                self.admission
-                    .play_slot
-                    .is_some_and(|(runtime, s)| runtime == self.lifecycle.requests.runtime() && self.lifecycle.requests.start_tracked(s))
-                    || (self.admission.record_from_stopped && self.lifecycle.requests.tracked().record)
-            }
+            | TransportPhase::Recording { .. } => self.lifecycle.requests.group().members > 0,
             _ => false,
         }
     }

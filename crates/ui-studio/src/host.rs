@@ -26,8 +26,10 @@ mod command_accounting_tests;
 mod compat_play_tests;
 #[cfg(test)]
 mod delivery_tests;
+#[cfg(test)]
+mod display_tests;
 mod drive;
-pub(crate) use drive::{HostLifecycle, MIDI_TRANSPORT_LOST};
+pub(crate) use drive::HostLifecycle;
 #[cfg(test)]
 mod error_status_tests;
 #[cfg(test)]

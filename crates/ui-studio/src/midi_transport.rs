@@ -160,7 +160,8 @@ pub(crate) fn decode(bytes: &[u8], id: u8, session: &transit_model::Session) -> 
 
 impl StudioApp {
     /// V5: the offers cancelled, held and deferred work cleared, `recovering`, and the Stop the
-    /// row requires; today's message.
+    /// row requires; the message says "stopping" while that Stop is submitted or owed (record
+    /// section 10).
     fn midi_transport_loss(&mut self) {
         if self.player.is_some() {
             let outer = std::mem::replace(&mut self.admission.active, true);
@@ -169,7 +170,7 @@ impl StudioApp {
         }
         self.cancel_midi_offers();
         self.set_midi_recovering();
-        self.status.set(crate::host::MIDI_TRANSPORT_LOST);
+        self.status.set(self.midi_transport_lost_text());
     }
 
     /// V5's offers cancelled: the Player's published buttons and the ones waiting here.

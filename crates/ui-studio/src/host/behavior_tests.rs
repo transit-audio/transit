@@ -321,18 +321,18 @@ fn d10_a_locate_during_a_take_safe_locate_retargets_the_resume() {
     assert_eq!(app.cursor(), 192_000, "the cursor at the resumed pass's start");
 }
 
-/// Not a change (B6 is S2f's): a Record from stopped shows as a pending Play until its own receipt,
-/// also once its stage has moved on (the count-in began) before that receipt arrived.
+/// B6 (S2f): a Record from stopped is never a pending Play: not before its own receipt, not once
+/// its stage has moved on (the count-in began) before that receipt arrived, not after it.
 #[test]
-fn a_stopped_record_stays_a_pending_play_until_its_receipt_across_its_stages() {
+fn a_stopped_record_is_never_a_pending_play_across_its_stages() {
     let (mut app, _dir) = armed();
     app.ui.count_in = true;
     app.ui.count_in_bars = 1;
     app.player.as_ref().unwrap().hold_notices(true);
     app.run("transport.record", json!({})).unwrap();
-    assert!(app.play_pending(), "admitted");
+    assert!(!app.play_pending(), "admitted");
     until(&mut app, 20, |a| a.count_in_label().is_some());
-    assert!(app.play_pending(), "counting in, the Record's receipt still held");
+    assert!(!app.play_pending(), "counting in, the Record's receipt still held");
     app.player.as_ref().unwrap().hold_notices(false);
     steps(&mut app, 2);
     assert!(!app.play_pending(), "its receipt arrived");

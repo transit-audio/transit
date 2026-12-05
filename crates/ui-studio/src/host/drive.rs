@@ -9,7 +9,7 @@
 //! are computed from the simulation's state.
 
 use super::lifecycle::{
-    self as lc, Applied, Disposition, Effect, Event, HostEvent, Message, Observed, Outcome, ReceiptKind, Refusal, Stage, Tagged, TransportPhase,
+    self as lc, Applied, Disposition, Effect, Event, HostEvent, Message, Observed, ReceiptKind, Refusal, Stage, Tagged, TransportPhase,
 };
 use super::player_port::PlayerPort;
 use super::*;
@@ -26,8 +26,10 @@ pub(crate) const DEFERRED_FULL: &str = "The transport is finishing a take; try a
 const RENDER_RUNNING: &str = "A real-time render is already running.";
 /// Tx.
 const RENDER_NEEDS_STOP: &str = "Stop the transport to render in real time.";
-/// V5's message: today's text in S2d (the wording of record section 10 is not an S2d row).
+/// V5's message without a Stop to wait for (a render, the simulated transport): today's text.
 pub(crate) const MIDI_TRANSPORT_LOST: &str = "MIDI transport input lost: stopped safely; press Play again";
+/// V5's message while its Stop is submitted or owed (record section 10).
+pub(crate) const MIDI_TRANSPORT_LOST_STOPPING: &str = "MIDI transport input lost: stopping; press Play again after recovery.";
 
 /// Applied with a handler result that counts as success.
 fn applied(r: &transit_playback::action_lane::Receipt<transit_playback::PlayerCommand, transit_playback::ActionResult>) -> bool {
@@ -85,6 +87,7 @@ impl StudioApp {
     /// and releases is taken care of, and the capabilities are published.
     pub(crate) fn lifecycle_admit(&mut self, event: Event, command: Option<TransportRequest>) -> Applied<TransportRequest> {
         let before = self.lifecycle.phase;
+        let marks = self.open_transition();
         let (o, now) = (self.observed(), self.host_now);
         let applied = match HostEvent::new(event) {
             Some(host) => lc::admit_on(&mut PlayerPort::new(self), host, o, command, now),
@@ -98,17 +101,36 @@ impl StudioApp {
                 step: lc::Step { phase: before, effects: Vec::new(), result: Ok(Disposition::NoEffect) },
             },
         };
-        self.after_transition(before, &applied);
+        let marks = self.close_transition(marks);
+        self.after_transition(before, &applied, marks);
         applied
     }
 
     /// Deliver a drained event with its runtime (nothing for a retired Player's).
     pub(crate) fn lifecycle_deliver(&mut self, tagged: Tagged<Event>) -> Option<Applied<TransportRequest>> {
         let before = self.lifecycle.phase;
+        let marks = self.open_transition();
         let (o, now) = (self.observed(), self.host_now);
-        let applied = lc::deliver_on(&mut PlayerPort::new(self), tagged, o, now)?;
-        self.after_transition(before, &applied);
+        let applied = lc::deliver_on(&mut PlayerPort::new(self), tagged, o, now);
+        let marks = self.close_transition(marks);
+        let applied = applied?;
+        self.after_transition(before, &applied, marks);
         Some(applied)
+    }
+
+    /// A transition begins: the status line's revision where its writes begin (before its
+    /// request's preparation, when that ran first), and the enclosing transition's submission mark
+    /// set aside (a nested admission has its own).
+    fn open_transition(&mut self) -> (u64, Option<u64>) {
+        let start = self.admission.transition_start.take().unwrap_or_else(|| self.status.mark());
+        (start, self.admission.state_mark.take())
+    }
+
+    /// A transition ends: (its start, the status line's revision when its first state-making
+    /// request was submitted, or its start when none was), the enclosing mark restored.
+    fn close_transition(&mut self, (start, outer): (u64, Option<u64>)) -> (u64, u64) {
+        let submitted = std::mem::replace(&mut self.admission.state_mark, outer);
+        (start, submitted.unwrap_or(start))
     }
 
     /// After a transition: today's texts for it, a fault to feed R13, the deferred commands it
@@ -116,8 +138,8 @@ impl StudioApp {
     /// the render's part (record section 11): a writer result its cancel or poll returned fed
     /// through E3, and, when the phase left Rendering, the render's message and, after E5, the
     /// Reset continuation a session replacement left (D8).
-    fn after_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>) {
-        self.show_transition(before, applied);
+    fn after_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>, marks: (u64, u64)) {
+        self.show_transition(before, applied, marks);
         if applied.faulted {
             self.player_requests.faulted = true;
         }
@@ -194,63 +216,62 @@ impl StudioApp {
         }
     }
 
-    /// Today's status texts for a transition (the display arbitration is slice S2f's): the
-    /// pending texts when a request was submitted, the outcomes, the stage's failure, the
-    /// pending texts cleared when a pass ends before it latched. Written after the transition,
-    /// except "Stop pending" for a transition that finalizes a pass: the port writes it before
-    /// the finalization, as `stop_play` did, so the placement's summary replaces it.
-    fn show_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>) {
-        let after = self.lifecycle.phase;
-        let clean = applied.step.result.is_ok() && applied.first_refusal.is_none();
-        let effects = &applied.step.effects;
-        if clean {
-            if effects.iter().any(|e| matches!(e, Effect::SubmitStart(_))) {
-                self.status.set("Play pending");
-            }
-            if let Some(start) = effects.iter().find_map(|e| if let Effect::SubmitRecord(s) = e { Some(*s) } else { None }) {
-                self.status.set(if start.count_in.is_some() && start.from.is_some() { "Count-in" } else { "Record pending" });
-            }
-            // A transition that finalized a pass wrote it before the finalization (the port's
-            // `finish_pass`, today's order), so the placement's summary is not overwritten here.
-            if effects.contains(&Effect::SubmitStop)
-                && !effects.contains(&Effect::FinishPass)
-                && matches!(after, TransportPhase::StopPending { then: lc::AfterStop::Park { .. } | lc::AfterStop::Resume(_) })
-            {
-                self.status.set("Stop pending");
-            }
-            if effects.contains(&Effect::SubmitRelease) {
-                self.status.set("All MIDI notes off pending");
-            }
-        }
-        for effect in effects {
+    /// One transition's display (record section 12): first the transition's own messages (the
+    /// stage's failure, the fault, MIDI transport loss: Notes), then the arbitration, the state
+    /// text derived from the phase and the transition's outcome. A transition here is a change of
+    /// phase or of state text, or one with an outcome of its own; a step that changes neither
+    /// leaves the line alone. `marks`: the line's revision at the transition's start and when its
+    /// first state-making request was submitted. The line shown before the state is the line at
+    /// that submission: a message the transition wrote before it (a start's or a Record's
+    /// preparation) is replaced by the state, as the pending text was written over it before; one
+    /// written after it (the placement report of a pass the transition finalized) stays above
+    /// the state, as it replaced the pending text before.
+    fn show_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>, (start, submitted): (u64, u64)) {
+        let mut outcome = None;
+        for effect in &applied.step.effects {
             match effect {
-                Effect::Outcome(Outcome::Playing) if self.status.shown() == "Play pending" => self.status.set("Playing"),
-                Effect::Outcome(Outcome::Recording) if self.status.shown() == "Record pending" || self.status.shown() == "Count-in" => {
-                    self.status.set("Recording")
-                }
-                Effect::Outcome(Outcome::Stopped) if self.status.shown() == "Stop pending" => self.status.set("Stopped"),
-                Effect::Outcome(Outcome::AllNotesOff) => self.status.set("All MIDI notes off"),
+                Effect::Outcome(o) => outcome = Some(*o),
                 Effect::Message(Message::StageFailure(failure)) => self.status.set(super::start_failure_text(*failure)),
                 Effect::Message(Message::Fault) if !self.status.shown().contains("faulted") => {
                     self.player_requests.fail(&mut self.status, transit_playback::PlayerError::Faulted.to_string());
                 }
-                Effect::Message(Message::MidiTransportLost) => self.status.set(MIDI_TRANSPORT_LOST),
+                Effect::Message(Message::MidiTransportLost) => self.status.set(self.midi_transport_lost_text()),
                 _ => {}
             }
         }
-        // B1: the clock wait shows "Record pending"; a count-in that ended without latching says so.
-        if matches!(after, TransportPhase::WaitingForClock { .. })
-            && !matches!(before, TransportPhase::WaitingForClock { .. })
-            && self.status.shown() == "Count-in"
-        {
-            self.status.set("Record pending");
+        let state = self.state_text_now();
+        if before != self.lifecycle.phase || state != self.status.state() || outcome.is_some() {
+            self.status.transition_after(start, submitted, state, outcome);
         }
-        let pass_before =
-            matches!(before, TransportPhase::RecordPending { .. } | TransportPhase::CountIn { .. } | TransportPhase::WaitingForClock { .. });
-        let pass_after =
-            matches!(after, TransportPhase::RecordPending { .. } | TransportPhase::CountIn { .. } | TransportPhase::WaitingForClock { .. });
-        if pass_before && !pass_after && (self.status.shown() == "Count-in" || self.status.shown() == "Record pending") {
-            self.status.clear();
+    }
+
+    /// The state text the line shows now (record sections 5 and 12): with a Player, the phase's
+    /// text over "All MIDI notes off pending" while a release is tracked; the simulated
+    /// transport's fixture count-in shows "Count-in" (tables B have no other wait).
+    pub(crate) fn state_text_now(&self) -> Option<&'static str> {
+        if self.player.is_none() {
+            return self.sim_count_in.is_some().then_some("Count-in");
+        }
+        lc::state_text(&self.lifecycle.phase, self.lifecycle.requests.tracked().release)
+    }
+
+    /// The derived state text, presented if a path changed the phase without a transition (the
+    /// old Player's retirement, shutdown, the simulated count-in): a transition with no outcome.
+    pub(crate) fn show_state(&mut self) {
+        let state = self.state_text_now();
+        if state != self.status.state() {
+            self.status.transition(state, None);
+        }
+    }
+
+    /// MIDI transport loss's message (record section 10): "stopping" while its Stop is submitted
+    /// or owed (the transport is StopPending), so it does not claim a completion before the
+    /// acknowledgment; without a Stop (a render, no Player) today's text.
+    pub(crate) fn midi_transport_lost_text(&self) -> &'static str {
+        if self.player.is_some() && matches!(self.lifecycle.phase, TransportPhase::StopPending { .. }) {
+            MIDI_TRANSPORT_LOST_STOPPING
+        } else {
+            MIDI_TRANSPORT_LOST
         }
     }
 
@@ -261,6 +282,7 @@ impl StudioApp {
             self.engine.transport.recording = matches!(self.lifecycle.phase, TransportPhase::Recording { .. });
         }
         self.engine.capabilities = Some(self.host_capabilities());
+        self.show_state();
     }
 
     /// The four capabilities with a host (section 8). The simulated transport (no Player) answers
@@ -329,15 +351,6 @@ impl StudioApp {
             }
             PlayerNotice::Action(r) => {
                 let ok = applied(&r);
-                // The Play slot's receipt: an applied one says "Playing" over "Play pending", as
-                // main did whatever the transport phase (a start still tracked when a punch-in
-                // Record was admitted keeps the pass phase, so no phase change says it).
-                if self.admission.play_slot == Some((runtime, r.sequence)) {
-                    self.admission.play_slot = None;
-                    if ok && self.status.shown() == "Play pending" {
-                        self.status.set("Playing");
-                    }
-                }
                 let kind = match r.handler_result {
                     _ if !ok => ReceiptKind::Refused,
                     Some(transit_playback::ActionResult::RecordingStarted(point)) => ReceiptKind::Started(point),

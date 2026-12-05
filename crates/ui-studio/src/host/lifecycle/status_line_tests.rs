@@ -88,6 +88,21 @@ fn set_takes_a_revision_only_for_a_different_text_and_say_again_always() {
     assert_eq!(line.message_rev(), rev, "a state change never moves the message revision");
 }
 
+/// Tables E: what the plug-in browser compares around a call. A state change in the call leaves
+/// the message revision, so it cannot suppress the call's success message; a message write
+/// moves it.
+#[test]
+fn plugin_browser_compares_the_message_revision() {
+    let mut line = StatusLine::default();
+    line.transition(PLAY, None);
+    let before = line.message_rev();
+    line.transition(STOP, None);
+    line.transition(None, None);
+    assert_eq!(line.message_rev(), before, "states only: the browser says what it added");
+    line.set("The last device slot is in use");
+    assert_ne!(line.message_rev(), before, "the call said something: kept");
+}
+
 #[test]
 fn last_text_is_the_last_message_written_and_survives_clearing() {
     let mut line = StatusLine::default();

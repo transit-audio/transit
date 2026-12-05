@@ -218,7 +218,8 @@ impl StudioApp {
                 Some(plan) => {
                     self.sim_count_in = Some((plan.frames, (from, end, looped)));
                     self.sim_count_in_plan = Some(plan);
-                    self.status.set("Count-in");
+                    // The fixture count-in's state text, derived and arbitrated (record section 12).
+                    self.show_state();
                     self.admission.note_submitted();
                 }
                 None => self.start_play(from, end, looped),

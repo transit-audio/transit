@@ -17,7 +17,7 @@
 //! Player, so only under the current runtime: `queue_autosave`'s latch (from `place_pass`),
 //! `pass_clock`'s latch (from `end_pass_capture`), the placement's latch (in `place_pass`).
 
-use super::lifecycle::{AfterStop, Effect, Held, Host, Ledger, Port, RecordStart, StartCommand, Submission, Submitted, TransportPhase};
+use super::lifecycle::{Effect, Held, Host, Ledger, Port, RecordStart, StartCommand, Submission, Submitted};
 use super::submit;
 use crate::StudioApp;
 use transit_engine::TransportRequest;
@@ -32,14 +32,11 @@ const NOT_A_START: &str = "The transport could not start that.";
 /// The app as the lifecycle's Player port.
 pub struct PlayerPort<'a> {
     app: &'a mut StudioApp,
-    /// A Stop this port submitted was tracked (for the finalization's "Stop pending", written
-    /// before the placement as today).
-    stop_tracked: bool,
 }
 
 impl<'a> PlayerPort<'a> {
     pub fn new(app: &'a mut StudioApp) -> Self {
-        Self { app, stop_tracked: false }
+        Self { app }
     }
 
     /// The runtime number what is drained from the current Player is stamped with.
@@ -53,6 +50,21 @@ impl<'a> PlayerPort<'a> {
 fn map(app: &mut StudioApp, result: Result<Sequence, PlayerError>) -> Submitted<Sequence> {
     match result {
         Ok(sequence) => Submitted::Tracked(sequence),
+        Err(error) => {
+            app.player_requests.fail(&mut app.status, error.to_string());
+            if error == PlayerError::Faulted { Submitted::Faulted } else { Submitted::Refused(error.to_string()) }
+        }
+    }
+}
+
+/// [`map`] for a request whose phase has a state text (a start, a Record, a Stop, a release):
+/// a tracked one marks where the transition's state text is presented on the status line.
+fn map_stateful(app: &mut StudioApp, result: Result<Sequence, PlayerError>) -> Submitted<Sequence> {
+    match result {
+        Ok(sequence) => {
+            app.admission.state_mark.get_or_insert(app.status.mark());
+            Submitted::Tracked(sequence)
+        }
         Err(error) => {
             app.player_requests.fail(&mut app.status, error.to_string());
             if error == PlayerError::Faulted { Submitted::Faulted } else { Submitted::Refused(error.to_string()) }
@@ -97,12 +109,7 @@ impl Port<Sequence> for PlayerPort<'_> {
             };
             let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
             let result = submit::play(p, app.engine.session(), from, end, looped);
-            if let Ok(sequence) = result {
-                // Main's Play slot: the newest start replaces whatever it held.
-                app.admission.play_slot = Some((app.lifecycle.requests.runtime(), sequence));
-                app.admission.record_from_stopped = false;
-            }
-            return map(app, result);
+            return map_stateful(app, result);
         }
         if let Submission::RenderPlay = submission {
             // E1: the render start's checks and its Play, from the parameters being admitted.
@@ -146,12 +153,6 @@ impl Port<Sequence> for PlayerPort<'_> {
                 // As the pass was planned: no end; a stopped start loops the range Play loops
                 // (none without Cycle), a punch none.
                 let looped = from.and(app.wanted_loop());
-                // Until S2f (B6), a stopped start shows as a pending Play until its receipt.
-                app.admission.record_from_stopped = from.is_some();
-                if from.is_some() {
-                    // A stopped start's sequence replaced the Play slot's.
-                    app.admission.play_slot = None;
-                }
                 let midi_only = app.take_plan.as_ref().is_some_and(|plan| plan.takes.is_empty()) && p.midi_recording_prepared();
                 match submit::record(p, app.recorder.as_ref(), midi_only, from, None, looped, count_in) {
                     Some(result) => result,
@@ -159,16 +160,7 @@ impl Port<Sequence> for PlayerPort<'_> {
                 }
             }
             Submission::RecordOff => submit::record_off(p),
-            Submission::Stop => {
-                let result = submit::stop(p);
-                self.stop_tracked |= result.is_ok();
-                if result.is_ok() {
-                    // A submitted Stop emptied main's Play slot.
-                    app.admission.play_slot = None;
-                    app.admission.record_from_stopped = false;
-                }
-                result
-            }
+            Submission::Stop => submit::stop(p),
             Submission::Locate(at) => {
                 super::transport::prime_disk(app.engine.session(), at);
                 submit::locate(p, at)
@@ -176,7 +168,10 @@ impl Port<Sequence> for PlayerPort<'_> {
             Submission::Release => submit::release(p),
             Submission::SetLoop => submit::set_loop(p, app.loop_seen),
         };
-        map(app, result)
+        match submission {
+            Submission::Record(_) | Submission::Stop | Submission::Release => map_stateful(app, result),
+            _ => map(app, result),
+        }
     }
 
     fn host(&mut self, effect: Effect, _requests: &Ledger<Sequence>) -> Vec<Submitted<Sequence>> {
@@ -220,10 +215,10 @@ impl Port<Sequence> for PlayerPort<'_> {
                 app.admission.resume_check = false;
             }
             Effect::LogAdopted => log::info!("transport: playback observed with nothing tracked; adopted as Playing"),
-            // The display (Message, Outcome) is shown after the transition by the host (today's
-            // texts; the arbitration is S2f's), the render's settled message and its Reset
-            // continuation too; the loop kept during a pass needs no action. Group, held, deferred
-            // and fault effects never reach the port.
+            // The display (Message, Outcome) is shown after the transition by the host, which
+            // arbitrates the line once per transition (record section 12), the render's settled
+            // message and its Reset continuation too; the loop kept during a pass needs no
+            // action. Group, held, deferred and fault effects never reach the port.
             _ => {}
         }
         Vec::new()
@@ -235,13 +230,9 @@ impl Port<Sequence> for PlayerPort<'_> {
         // record-off is submitted: cleanup driven by finalizing is idempotent (section 8). On a
         // faulted runtime the record-off is attempted and its result ignored (section 6).
         let app = &mut *self.app;
-        // Today's order (`stop_play`): "Stop pending" is written when the Stop is submitted, before
-        // the finalization, so the placement's summary and warnings replace it (the Stop-first
-        // reducer submits this transition's Stop before this effect; a refused one is owed, not
-        // tracked, and writes nothing, as before).
-        if self.stop_tracked && matches!(app.lifecycle.phase, TransportPhase::StopPending { then: AfterStop::Park { .. } | AfterStop::Resume(_) }) {
-            app.status.set("Stop pending");
-        }
+        // The placement's report is a Note written during the transition: the "Stop pending" the
+        // arbitration derives after it stays under it (record section 12, rule 1), as the report
+        // replaced the pending text before.
         // Test only: what runs between the Stop's submission and the pass's finalization.
         #[cfg(test)]
         if let Some(hook) = app.test_before_finish.take() {

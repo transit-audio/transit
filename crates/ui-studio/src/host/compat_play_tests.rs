@@ -39,6 +39,9 @@ fn armed(dir: &transit_test_support::TestDir, count_in: bool) -> StudioApp {
     for _ in 0..3 {
         step(&mut app);
     }
+    // What the setup said (this Player has no audio input) would stay above the pass's state text
+    // for its span (record section 12, rule 1); the texts compared here are the transport's.
+    app.status.clear();
     app
 }
 
@@ -145,8 +148,8 @@ fn a_play_from_a_position_during_a_count_in_cancels_it() {
 }
 
 /// A Play from a position right after Record, before the audio side took the Record, is ignored
-/// (D2 in RecordPending): the stopped Record shows as a pending Play until its receipt, then the
-/// pass records, and the Stop ends it.
+/// (D2 in RecordPending): the stopped Record is not a pending Play (B6), the pass records, and the
+/// Stop ends it.
 #[test]
 fn a_play_from_a_position_before_the_record_is_taken_is_ignored() {
     let seen = trace(
@@ -160,7 +163,7 @@ fn a_play_from_a_position_before_the_record_is_taken_is_ignored() {
     assert_eq!(
         seen,
         [
-            s("Record pending", true, false),
+            s("Record pending", false, false),
             s("Recording", false, true),
             s("Recorded no MIDI notes", false, true),
             s("Recorded no MIDI notes", false, false),

@@ -90,6 +90,13 @@ fn stop_during_a_count_in_says_stop_pending_then_stopped() {
     app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
     app.ui.count_in = true;
     app.ui.count_in_bars = 1;
+    // This Player's missing live input is said in the first steps after the arm; said before the
+    // Record and cleared, as a Note it would otherwise stay above the transport's state texts
+    // for its span (record section 12, rule 1).
+    for _ in 0..3 {
+        step(&mut app);
+    }
+    app.status.clear();
     app.run("transport.record", json!({})).unwrap();
     until(&mut app, 50, |a| a.is_playing() || a.player.as_ref().unwrap().count_in().is_some());
     for _ in 0..3 {
@@ -181,6 +188,9 @@ fn a_record_refused_by_its_receipt_shows_the_base_texts_and_releases_the_take() 
         for _ in 0..3 {
             step(&mut app);
         }
+        // That Note would stay above the Record's state text for its span (record section 12,
+        // rule 1); the texts compared here are the Record's.
+        app.status.clear();
         app.run("transport.record", json!({})).unwrap();
         let mut texts = vec![app.status.clone()];
         let failure = transit_playback::record::start::StartFailure::Position;

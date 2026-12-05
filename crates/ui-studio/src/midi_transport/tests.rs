@@ -253,6 +253,30 @@ fn record_preparation_failure_is_not_overwritten_by_success_text() {
     assert!(crate::host::testing::nothing_records(&a));
 }
 
+/// Record section 10 (S2f): MIDI transport loss while playing submits its Stop and says
+/// "stopping", not "stopped safely", while that Stop is outstanding.
+#[test]
+fn loss_while_playing_says_stopping_while_its_stop_is_outstanding() {
+    let engine = Engine::default();
+    let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
+    let mut a = StudioApp::new(engine, Some(player), Services::default());
+    let step = |a: &mut StudioApp| {
+        a.player.as_ref().unwrap().step_device_free();
+        a.step_host(0.0, 0.0, std::time::Duration::ZERO);
+    };
+    a.run("transport.play", json!({})).unwrap();
+    for _ in 0..40 {
+        if a.is_playing() {
+            break;
+        }
+        step(&mut a);
+    }
+    assert!(a.is_playing());
+    a.midi_transport_loss();
+    assert!(a.midi_stop_pending(), "its Stop is submitted");
+    assert_eq!(a.status.to_string(), "MIDI transport input lost: stopping; press Play again after recovery.");
+}
+
 #[test]
 fn loss_discards_starts_through_stop_acknowledgment() {
     let engine = Engine::default();

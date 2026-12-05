@@ -64,11 +64,14 @@ fn positions(app: &mut StudioApp) -> Vec<i64> {
 const BACKPRESSURE: &str = "session request results must be collected before another update";
 const LOW_LATENCY_ON: &str = "Low Latency on: 0 inserts bypassed, 0.0 ms saved";
 
-/// `transport.play {"from": 96000}`: answers `submitted`, and the start is pending at 96000.
-fn play_answers_submitted(app: &mut StudioApp) {
+/// `transport.play {"from": 96000}`: answers `submitted`, and the start is pending at 96000. The
+/// line still shows `shown`, the Note said before the Play: a Note stays above a new state text
+/// for its span (record section 12, rule 1; tables D 7), where the base wrote "Play pending".
+fn play_answers_submitted(app: &mut StudioApp, shown: &str) {
     let reply = app.run("transport.play", json!({"from": 96_000}));
     assert_eq!(reply.map(|v| v["transport"].clone()), Ok(json!("submitted")), "the Play's own result, not the earlier refusal");
-    assert_eq!(seen(app), x(false, true, "Play pending"));
+    assert_eq!(seen(app), x(false, true, shown));
+    assert_eq!(app.status.state(), Some("Play pending"));
 }
 
 /// Session changes published without collecting their results (the existing `player_port_tests`
@@ -89,8 +92,9 @@ fn a_play_after_a_refused_publication_answers_submitted() {
     assert_eq!(refused, Some(64), "the queue refuses the sixty-fifth publication");
     app.run("track.new", json!({"kind": "midi"})).unwrap();
     assert_eq!(app.status, BACKPRESSURE);
-    play_answers_submitted(&mut app);
-    assert_eq!(trace(&mut app, 6)[1..], [x(false, true, BACKPRESSURE), x(true, false, BACKPRESSURE)]);
+    play_answers_submitted(&mut app, BACKPRESSURE);
+    // Playing, no outcome over the Note (rule 2).
+    assert_eq!(trace(&mut app, 6)[1..], [x(true, false, BACKPRESSURE)]);
     assert_eq!(positions(&mut app), vec![99_072, 99_584, 100_096]);
 }
 
@@ -114,8 +118,8 @@ fn low_latency_burst(app: &mut StudioApp) -> usize {
 fn a_play_after_a_refused_low_latency_burst_answers_submitted() {
     let mut app = app();
     assert_eq!(low_latency_burst(&mut app), 64);
-    play_answers_submitted(&mut app);
-    assert_eq!(trace(&mut app, 6)[1..], [x(false, true, BACKPRESSURE), x(true, false, LOW_LATENCY_ON)]);
+    play_answers_submitted(&mut app, BACKPRESSURE);
+    assert_eq!(trace(&mut app, 6)[1..], [x(true, false, LOW_LATENCY_ON)]);
     assert_eq!(positions(&mut app), vec![99_072, 99_584, 100_096]);
 }
 
@@ -129,7 +133,8 @@ fn a_play_frames_after_a_refused_low_latency_burst_answers_submitted() {
         step(&mut app);
     }
     assert_eq!(seen(&app), (false, false, 0, 0, false, LOW_LATENCY_ON.to_string()));
-    play_answers_submitted(&mut app);
-    assert_eq!(trace(&mut app, 6)[1..], [x(true, false, "Playing")]);
+    play_answers_submitted(&mut app, LOW_LATENCY_ON);
+    // Playing, no outcome over the Note (rule 2).
+    assert_eq!(trace(&mut app, 6)[1..], [x(true, false, LOW_LATENCY_ON)]);
     assert_eq!(positions(&mut app), vec![99_584, 100_096, 100_608]);
 }

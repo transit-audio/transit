@@ -290,5 +290,7 @@ fn a_clock_wait_behind_queued_playback_ends_at_its_natural_end() {
         w(false, false, 49_024, false, "No audio clips placed"),
     ];
     assert_eq!((trace, start, positions), (want, (true, 49_024), vec![49_280, 49_536, 49_792]));
-    assert_eq!((clips, files, t.app.status.shown()), (0, 0, "Stopped"));
+    // The Continue's note, said before the Stop, stays above "Stop pending", and the frontier
+    // writes no "Stopped" over it (record section 12, tables D 5).
+    assert_eq!((clips, files, t.app.status.shown()), (0, 0, "Transport from Controller: Continue"));
 }

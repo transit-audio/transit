@@ -285,7 +285,9 @@ fn an_older_tickets_late_receipt_changes_nothing_in_the_newer_pass() {
         )
     };
     let before = newer(&app);
-    assert_eq!(before.4, "Record pending");
+    // The first pass's report, said before this Record, stays above its state text (record
+    // section 12, rule 1).
+    assert_eq!((before.4.state(), before.4.shown()), (Some("Record pending"), "Recorded no MIDI notes"));
     player(&app).release_notices_for_test(1);
     host_only(&mut app);
     assert_eq!(app.lifecycle.requests.record_tickets(), vec![second], "the late receipt retired the old Record's fact, and only that");
@@ -293,6 +295,8 @@ fn an_older_tickets_late_receipt_changes_nothing_in_the_newer_pass() {
     player(&app).hold_notices(false);
     until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
     steps(&mut app, 3);
-    assert_eq!(app.status, "Recording");
+    // The first pass's report is still above: the latch writes no "Recording" over a Note (record
+    // section 12, rule 2); no state text is left.
+    assert_eq!((app.status.state(), app.status.shown()), (None, "Recorded no MIDI notes"));
     assert!(app.engine.transport.recording && app.lifecycle.requests.record_tickets().is_empty());
 }

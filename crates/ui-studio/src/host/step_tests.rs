@@ -95,6 +95,9 @@ impl Pair {
 fn step_host_matches_logic_for_the_transport_part() {
     let mut pair = Pair::new();
     pair.step();
+    // What the first step said (no audio input) would stay above the transport's state texts for
+    // its span (record section 12, rule 1).
+    pair.both(|app| app.status.clear());
     pair.both(|app| {
         app.run("transport.play", json!({})).unwrap();
     });

@@ -186,8 +186,8 @@ impl TransportPhase {
 }
 
 /// The state text the phase names (ADR 0062 sections 5 and 12): the phase's own text over "All
-/// MIDI notes off pending" while a release is tracked. Not shown yet: the display arbitration
-/// that presents it lands in slice S2f.
+/// MIDI notes off pending" while a release is tracked. The status line presents it
+/// ([`super::StatusLine::transition`], from slice S2f).
 pub fn state_text(phase: &TransportPhase, release_tracked: bool) -> Option<&'static str> {
     let own = match phase {
         TransportPhase::StartPending => Some("Play pending"),

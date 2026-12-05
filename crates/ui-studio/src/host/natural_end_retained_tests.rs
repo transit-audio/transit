@@ -168,6 +168,9 @@ fn a_natural_end_while_a_punch_is_pending_retains_the_endpoint_and_ends_the_pass
     for _ in 0..3 {
         step(&mut app);
     }
+    // What the setup said (no audio input) would stay above the state text for its span (record
+    // section 12, rule 1).
+    app.status.clear();
     let seen = pending_behind_a_full_callback(&mut app, &|app| {
         assert_eq!(app.run("transport.record", json!({})).unwrap()["transport"], "submitted");
     });
