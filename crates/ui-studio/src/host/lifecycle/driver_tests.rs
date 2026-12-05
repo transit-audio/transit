@@ -1,7 +1,7 @@
-//! The unattached integration path (ADR 0062 S2d): sequences of commands, receipts, frontiers,
-//! stages and faults through [`Lifecycle`] with a fake [`Port`] that records every call in the
-//! order it happened, with the ledger's state at host calls. Unit tests of the path; the record's
-//! named S2d gates run on the device-free Player once the path is attached.
+//! The integration path (ADR 0062 S2d), unit-tested apart from the app: sequences of commands,
+//! receipts, frontiers, stages and faults through [`Lifecycle`] with a fake [`Port`] that records
+//! every call in the order it happened, with the ledger's state at host calls. The record's named
+//! S2d gates run on the device-free Player through the attached host (`host/gates_tests.rs`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -76,7 +76,7 @@ impl Port<u64> for FakePort {
         if matches!(effect, Effect::CancelRender(_) | Effect::TrackRenderObligations) { std::mem::take(&mut self.render_stops) } else { Vec::new() }
     }
 
-    fn finish_pass(&mut self, faulted: bool) -> Option<Submitted<u64>> {
+    fn finish_pass(&mut self, faulted: bool, _count_in: Option<CountIn>) -> Option<Submitted<u64>> {
         self.calls.push(Call::Finish { faulted });
         let answer = self.answer();
         self.calls.push(Call::Submit(Submission::RecordOff, answer.clone()));
@@ -139,7 +139,7 @@ fn play_a_then_record_retires_a_without_a_phase_change() {
     let rp = l.phase;
     assert!(matches!(rp, TransportPhase::RecordPending { .. }), "{rp:?}");
     let receipt = l.receipt(0, a, ReceiptKind::Applied).unwrap();
-    assert_eq!(receipt.event(), Event::PlayApplied(PlayOf::Group { current: true }));
+    assert_eq!(receipt.event(), Event::PlayApplied(PlayOf::Group { current: true, newest: false }));
     assert_eq!(l.requests.tracked().starts, 0, "retired before the reducer runs");
     deliver(&mut l, &mut port, receipt, Observed::default());
     assert_eq!(l.phase, rp);
@@ -251,7 +251,17 @@ fn a_locally_refused_start_keeps_the_phase_and_applies_nothing_after_it() {
     port.script.push_back(Submitted::Refused("refused".into()));
     admit(&mut l, &mut port, Event::PlayExact(700), playing());
     assert_eq!(l.phase, TransportPhase::Playing);
-    assert!(!port.hosts().contains(&Effect::SetRetained(700)), "a refused cell writes no retained position");
+    // Section 9 while `pass_guards=false`: the attempted PlayExact wrote retained := at before its
+    // submission, which refused locally; nothing after the refusal was applied.
+    assert_eq!(port.hosts(), vec![Effect::SetRetained(700)], "retained written before the refused submission, nothing after it");
+    // With the final cells (S2e) the cell's retained write follows the submission, so a refused
+    // submission leaves the retained position alone.
+    let (mut l, mut port) = (L::default(), FakePort::default());
+    l.selectors = crate::host::lifecycle::Selectors::FINAL;
+    l.phase = TransportPhase::Playing;
+    port.script.push_back(Submitted::Refused("refused".into()));
+    admit(&mut l, &mut port, Event::PlayExact(700), playing());
+    assert!(!port.hosts().contains(&Effect::SetRetained(700)), "the final cell writes retained only after its submission");
 }
 
 #[test]
@@ -384,7 +394,7 @@ fn stale_runtime_work_never_acts_on_the_replacement() {
     let mut new_port = FakePort::default();
     admit(&mut l, &mut new_port, Event::Play, Observed::default());
     assert_eq!(new_port.last(), old_play, "the new lane reuses the sequence");
-    assert_eq!(l.receipt(old_runtime, old_play, ReceiptKind::Refused), None);
+    assert_eq!(l.receipt(old_runtime, old_play, ReceiptKind::Refused { newest: false }), None);
     assert!(l.frontiers(old_runtime, 99, 99).is_empty());
     assert_eq!(l.stage(old_runtime, ticket(), Stage::Cancelled), None);
     assert_eq!(l.requests.tracked().starts, 1);
@@ -398,14 +408,14 @@ fn an_event_built_before_a_replacement_is_not_delivered_after_it() {
     admit(&mut l, &mut port, Event::Play, Observed::default());
     admit(&mut l, &mut port, Event::Play, Observed::default());
     let queued = l.receipt(0, port.last(), ReceiptKind::Applied).unwrap();
-    assert_eq!(queued.event(), Event::PlayApplied(PlayOf::Group { current: true }));
+    assert_eq!(queued.event(), Event::PlayApplied(PlayOf::Group { current: true, newest: false }));
     l.player_retired();
     admit(&mut l, &mut port, Event::OldPlayerRetired, Observed::default());
     let mut new_port = FakePort::default();
     admit(&mut l, &mut new_port, Event::Play, Observed::default());
     assert_eq!(l.deliver(queued, Observed::default(), Duration::ZERO, &mut new_port), None, "rejected at delivery: nothing applied");
     assert!(!l.requests.group().applied, "the new group's applied bit is untouched");
-    let refused = l.receipt(l.requests.runtime(), new_port.last(), ReceiptKind::Refused).unwrap();
+    let refused = l.receipt(l.requests.runtime(), new_port.last(), ReceiptKind::Refused { newest: false }).unwrap();
     deliver(&mut l, &mut new_port, refused, Observed::default());
     assert_eq!(l.phase, TransportPhase::Stopped, "nothing applied, no playback: Stopped");
 }
@@ -420,7 +430,7 @@ fn a_compatibility_start_joins_the_group_of_a_tracked_play() {
     let applied = admit(&mut l, &mut port, Event::PlayExact(500), Observed::default());
     assert_eq!(applied.step.result, Ok(Disposition::Submitted));
     assert_eq!(l.requests.group().members, 2);
-    assert_eq!(l.receipt(0, a, ReceiptKind::Applied).map(|t| t.event()), Some(Event::PlayApplied(PlayOf::Group { current: true })));
+    assert_eq!(l.receipt(0, a, ReceiptKind::Applied).map(|t| t.event()), Some(Event::PlayApplied(PlayOf::Group { current: true, newest: false })));
 }
 
 #[test]
@@ -548,7 +558,7 @@ fn a_refused_punch_or_compatibility_start_keeps_the_phase_it_began_in() {
 fn drained_events_are_refused_as_host_events() {
     let t = ticket();
     for event in [
-        Event::PlayApplied(PlayOf::Group { current: true }),
+        Event::PlayApplied(PlayOf::Group { current: true, newest: false }),
         Event::StopFrontier,
         Event::StageCancelled(t),
         Event::RecordAdmitted(t),

@@ -507,32 +507,60 @@ fn the_first_stop_during_the_count_in_keeps_the_cursor_and_the_second_returns_to
 
 #[test]
 fn a_failed_start_after_the_count_in_releases_the_take_and_says_why() {
+    // A real count-in pass on the device-free Player (ADR 0062 S2d: the ticket's `Failed` through
+    // the test hook replaces the untagged start-failure seam; tests-that-change row for
+    // `slice6_tests.rs:527`).
+    let dir = transit_test_support::TestDir::new("failed-start");
     let engine = transit_engine::Engine::default();
     let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
     let mut app = StudioApp::new(engine, Some(player), crate::Services::default());
-    app.take_plan = Some(transit_engine::io::Recording {
-        start: 0,
-        pass: None,
-        punch: None,
-        rate: 48_000,
-        takes: Vec::new(),
-        midi_journal: None,
-        midi_placed: false,
-        cycle: None,
-        end: None,
-        count_in: None,
-    });
-    app.status = "Recording".into();
-    assert!(app.record_engaged());
-    app.player.as_ref().unwrap().report_start_failure(transit_playback::StartFailure::Clock);
-    app.handle_transport(0.0);
-    assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app));
+    app.autosave_dir = Some(dir.join("Autosave"));
+    let t = app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    app.run("mix.record_arm", json!({"tracks": [t], "value": true})).unwrap();
+    app.ui.count_in = true;
+    app.ui.count_in_bars = 1;
+    app.run("transport.record", json!({})).unwrap();
+    assert!(app.record_engaged(), "{}", app.status);
+    // The step's receipts and transport blocks (H1, H4, H5), as the test ran before: the frame's
+    // later input setup would say this Player has no audio input over the line under test.
+    let step = |app: &mut StudioApp| {
+        app.player.as_ref().unwrap().step_device_free();
+        app.step_host_receipts();
+        app.handle_transport(0.0);
+    };
+    // The count-in clicks (the ticket's CountingIn stage); the start fails as at its end.
+    for _ in 0..20 {
+        if matches!(app.transport_phase(), crate::host::lifecycle::TransportPhase::CountIn { .. }) {
+            break;
+        }
+        step(&mut app);
+    }
+    assert!(matches!(app.transport_phase(), crate::host::lifecycle::TransportPhase::CountIn { .. }), "{:?}", app.transport_phase());
+    assert!(app.player.as_ref().unwrap().fail_record_start_for_test(transit_playback::StartFailure::Clock), "a live ticket");
+    step(&mut app);
+    assert!(app.take_plan.is_none() && !app.record_engaged(), "the take is released at once: {:?}, {}", app.transport_phase(), app.status);
     assert!(app.status.starts_with("Recording could not start: "), "{}", app.status);
     assert!(app.status.contains("clock"), "{}", app.status);
+    // The pass's record-off is tracked (finalizing, section 8) until its receipt, which follows the
+    // Record's own at the count-in's end (one bar, about 190 blocks). // timing: a stall bound on
+    // the device-free clock; success requires the named state.
+    for _ in 0..400 {
+        if crate::host::testing::nothing_records(&app) {
+            break;
+        }
+        step(&mut app);
+    }
+    assert!(
+        crate::host::testing::nothing_records(&app),
+        "{:?} {:?} {}",
+        app.lifecycle.requests.tracked(),
+        app.transport_phase(),
+        app.take_resources()
+    );
     // Reported once.
     app.status.clear();
-    app.handle_transport(0.0);
-    assert!(app.status.is_empty());
+    step(&mut app);
+    assert!(app.status.is_empty(), "{}", app.status);
 }
 
 #[test]

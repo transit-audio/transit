@@ -80,9 +80,25 @@ pub fn cycle_look(on: bool, hovered: bool) -> CycleLook {
 }
 
 impl StudioApp {
-    /// Whether a Play request is waiting for the player to admit it.
+    /// Whether a Play request is waiting for the player to admit it: a start group is pending, or,
+    /// during a pass (until S2f moves the display, B6, and S2e the pass guards), the newest start
+    /// is still unacknowledged: a Play-family start submitted under the compatibility rule, or a
+    /// record start from stopped.
     pub fn play_pending(&self) -> bool {
-        self.player_requests.play.is_some()
+        use crate::host::lifecycle::TransportPhase;
+        match self.lifecycle.phase {
+            TransportPhase::StartPending => true,
+            TransportPhase::RecordPending { .. }
+            | TransportPhase::CountIn { .. }
+            | TransportPhase::WaitingForClock { .. }
+            | TransportPhase::Recording { .. } => {
+                self.admission
+                    .play_slot
+                    .is_some_and(|(runtime, s)| runtime == self.lifecycle.requests.runtime() && self.lifecycle.requests.start_tracked(s))
+                    || (self.admission.record_from_stopped && self.lifecycle.requests.tracked().record)
+            }
+            _ => false,
+        }
     }
 
     /// Whether any plug-in instance is still being made (ADR 0018); its slot reads "Loading...".
@@ -173,7 +189,7 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = crate::theme::SPACE / 2.0;
                 let playing = app.is_playing();
-                let recording = app.engine.transport.recording;
+                let recording = app.record_lit();
                 let cycle = app.engine.session().edit.loop_playback;
                 if button(app, ui, "rtz", Icon::Rewind, false, TOKENS.accent).clicked() {
                     let _ = app.run("transport.rtz", json!({}));

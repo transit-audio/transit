@@ -1,5 +1,5 @@
 //! The host's Player submissions, one implementation each (ADR 0062 S2d staging (c)): moved out
-//! of the transport, recording and admission paths unchanged, so the legacy paths and the
+//! of the transport, recording and admission paths unchanged, so every caller and the
 //! lifecycle's Player port submit through the same code. Each returns the Player's own result;
 //! what a caller tracks or reports stays with the caller.
 

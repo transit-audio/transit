@@ -41,14 +41,14 @@ impl StudioApp {
     pub fn count_in_state(&self) -> Option<(Samples, Samples)> {
         match &self.player {
             Some(p) => p.count_in(),
-            None => self.sim_count_in.map(|(left, _)| (left.max(1), self.count_in_plan.map_or(left, |p| p.frames))),
+            None => self.sim_count_in.map(|(left, _)| (left.max(1), self.sim_count_in_plan.map_or(left, |p| p.frames))),
         }
     }
 
     /// `-2| 3`: bars to go and the beat being counted, while a count-in runs.
     pub fn count_in_label(&self) -> Option<String> {
         let (left, total) = self.count_in_state()?;
-        let plan = self.count_in_plan?;
+        let plan = self.count_in_plan()?;
         let per_bar = i64::from(plan.per_bar);
         let beats = (total / plan.beat.max(1)).max(1);
         let index = ((total - left) / plan.beat.max(1)).clamp(0, beats - 1);
@@ -58,7 +58,7 @@ impl StudioApp {
     /// Where the click is in its beat, 0 at the click to 1 at the next, and whether it is the bar's
     /// first beat: from the count-in's counter, else from the playhead while playing.
     pub fn beat_phase(&self) -> Option<(f32, bool)> {
-        if let (Some((left, total)), Some(plan)) = (self.count_in_state(), self.count_in_plan) {
+        if let (Some((left, total)), Some(plan)) = (self.count_in_state(), self.count_in_plan()) {
             let beat = plan.beat.max(1);
             let elapsed = (total - left).max(0);
             let first = (elapsed / beat) % i64::from(plan.per_bar.max(1)) == 0;

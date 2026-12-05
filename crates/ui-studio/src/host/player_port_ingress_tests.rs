@@ -1,6 +1,6 @@
-//! The Stop-first port against the legacy Stop with real MIDI ingress (ADR 0062 S2d staging (d)):
-//! notes played through the fake MIDI backend reach the device-free Player's capture through the
-//! MIDI thread and the audio thread's own admission, not `inject_midi_capture`.
+//! The Stop command and a direct call of the Stop-first port with real MIDI ingress (ADR 0062 S2d
+//! staging (d)): notes played through the fake MIDI backend reach the device-free Player's capture
+//! through the MIDI thread and the audio thread's own admission, not `inject_midi_capture`.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -87,8 +87,8 @@ fn after_stop(port: FakeInputPort) -> impl FnOnce(&mut StudioApp) {
 }
 
 /// A MIDI pass on the fake backend: a note played and captured before the Stop, a note played
-/// after the Stop was applied, then the finalization, by the legacy Stop (through its test hook,
-/// after the submission and before `finish_recording`) or by the port.
+/// after the Stop was applied, then the finalization, by the Stop command (through its test hook,
+/// after the submission and before the finalization) or by calling the port directly.
 fn ingress_pass(through_port: bool) -> (Vec<(u8, i64, i64)>, usize, usize) {
     let fake = Fake::default();
     let key = fake.add_input(PORT);
@@ -120,7 +120,7 @@ fn ingress_pass(through_port: bool) -> (Vec<(u8, i64, i64)>, usize, usize) {
         assert!(matches!(player_port.submit(Submission::Stop), Submitted::Tracked(_)));
         after_stop(port)(player_port.app);
         let after = captured(player_port.app);
-        assert!(matches!(player_port.finish_pass(false), Some(Submitted::Tracked(_))));
+        assert!(matches!(player_port.finish_pass(false, None), Some(Submitted::Tracked(_))));
         (placed_notes(&app), before, after)
     } else {
         let probe = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -135,21 +135,22 @@ fn ingress_pass(through_port: bool) -> (Vec<(u8, i64, i64)>, usize, usize) {
     }
 }
 
-/// Real ingress on both paths: the note played before the Stop is captured; once the Stop is
-/// applied (a block processed after its submission) a note played reaches the audio thread's
-/// capture decision before finalization (waited for, by count) and is not captured; and the
-/// finalized take holds the same notes on the legacy path and the port. The two runs are separate
-/// apps fed by the fake backend's real MIDI thread, so where a note lands within the blocks
-/// (its start and length in ticks) depends on when that thread delivers it: the takes are compared
-/// by their notes' pitches and count, not by exact positions. (Owed at the activation's gates: a
-/// note admitted after the Stop's submission but before its application inside one callback.)
+/// Real ingress through the Stop command and through the port called directly: the note played
+/// before the Stop is captured; once the Stop is applied (a block processed after its submission)
+/// a note played reaches the audio thread's capture decision before finalization (waited for, by
+/// count) and is not captured; the take holds only the first note. Both entries now run the same
+/// port code, so they show the attached path behaves alike from either; what the base placed is
+/// pinned by the injected comparison in `player_port_tests.rs`. Here the runs are separate apps fed
+/// by the fake backend's real MIDI thread, so where a note lands within the blocks (its start and
+/// length in ticks) depends on when that thread delivers it in real time: the takes are compared by
+/// their notes' pitches and count, never by positions, which would not be reproducible.
 #[test]
-fn real_midi_before_and_after_the_stop_is_applied_is_kept_the_same_on_both_paths() {
-    let (legacy, legacy_before, legacy_after) = ingress_pass(false);
+fn real_midi_after_the_stop_is_applied_is_not_captured_through_the_command_or_the_port() {
+    let (command, command_before, command_after) = ingress_pass(false);
     let (port, port_before, port_after) = ingress_pass(true);
-    assert_eq!(legacy_after, legacy_before, "legacy: nothing captured after the Stop was applied");
+    assert_eq!(command_after, command_before, "command: nothing captured after the Stop was applied");
     assert_eq!(port_after, port_before, "port: nothing captured after the Stop was applied");
     let pitches = |notes: &[(u8, i64, i64)]| notes.iter().map(|n| n.0).collect::<Vec<_>>();
-    assert_eq!(pitches(&legacy), vec![60], "legacy: the note before the Stop is placed, the one after its application is not");
-    assert_eq!(pitches(&port), pitches(&legacy), "the same notes on both paths");
+    assert_eq!(pitches(&command), vec![60], "command: the note before the Stop is placed, the one after its application is not");
+    assert_eq!(pitches(&port), pitches(&command), "the same notes through the port");
 }

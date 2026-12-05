@@ -93,7 +93,7 @@ fn a_refused_transport_command_fails_at_once_with_its_reason() {
     let refused = app.run("transport.record", json!({})).unwrap_err();
     assert_eq!(refused, "No track is record-enabled: click the R button on the track to record.");
     assert_eq!(app.status, refused, "the status line still says it");
-    assert!(app.take_plan.is_none() && !app.recording_active());
+    assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app));
     // A start refused while the device waits to be reconnected.
     reopen_gave_up(&mut app);
     let refused = app.run("transport.play", json!({})).unwrap_err();
@@ -122,10 +122,11 @@ fn a_command_during_a_take_safe_locate_is_deferred() {
     app.run("transport.record", json!({})).unwrap();
     until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
     assert_eq!(app.run("transport.locate", json!({"at": 96_000})).unwrap()["transport"], "submitted");
-    assert_eq!(app.midi_transport.take_locate, Some(96_000));
-    let reply = app.run("transport.locate", json!({"at": 144_000})).unwrap();
+    assert_eq!(crate::host::testing::resume_target(&app), Some(96_000));
+    // A Play waits for the resumed pass (a Locate retargets the pending Resume instead, D10).
+    let reply = app.run("transport.play", json!({})).unwrap();
     assert_eq!(reply["transport"], "deferred");
-    assert_eq!(app.midi_transport.deferred, [transit_engine::TransportRequest::Locate(144_000)]);
+    assert_eq!(crate::host::testing::deferred(&app), [transit_engine::TransportRequest::Play]);
 }
 
 #[test]
@@ -193,9 +194,9 @@ fn ruler_locate_admits_synchronously() {
     app.run("transport.play", json!({})).unwrap();
     until(&mut app, 20, StudioApp::is_playing);
     app.click_ruler(96_000);
-    assert!(app.player_requests.locate.is_some(), "the playhead's Locate is tracked when the click returns");
+    assert!(crate::host::testing::locate_tracked(&app), "the playhead's Locate is tracked when the click returns");
     assert_eq!(app.cursor(), 96_000);
-    until(&mut app, 20, |a| a.player_requests.locate.is_none());
+    until(&mut app, 20, |a| !crate::host::testing::locate_tracked(a));
     assert!(app.player.as_ref().unwrap().position() >= 96_000);
 }
 
@@ -222,7 +223,7 @@ fn a_ruler_click_while_start_pending_sends_no_player_locate() {
     app.run("transport.play", json!({"from": 48_000})).unwrap();
     assert!(app.play_pending() && app.is_playing(), "a start pending over playback");
     app.click_ruler(144_000);
-    assert!(app.player_requests.locate.is_none(), "no Player Locate");
+    assert!(!crate::host::testing::locate_tracked(&app), "no Player Locate");
     assert!(app.play_pending(), "the start stays pending");
     assert_eq!(app.cursor(), 144_000);
 }
@@ -236,7 +237,7 @@ fn a_ruler_click_during_a_render_is_refused() {
     app.click_ruler(96_000);
     assert_eq!(app.status, crate::finish::REALTIME_REFUSED_TRANSPORT);
     assert_eq!(app.cursor(), 24_000, "the cursor stays");
-    assert!(app.player_requests.locate.is_none());
+    assert!(!crate::host::testing::locate_tracked(&app));
     app.click_empty(None, 72_000);
     assert_eq!(app.cursor(), 24_000);
 }
@@ -250,15 +251,16 @@ fn a_ruler_click_during_a_pass_is_take_safe() {
     until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
     app.click_ruler(96_000);
     assert_eq!(app.cursor(), 96_000, "the cursor moves with the click");
-    assert_eq!(app.midi_transport.take_locate, Some(96_000), "the pass resumes at the click");
-    // A click while the resume waits: its Locate waits too, the cursor moves at once.
+    assert_eq!(crate::host::testing::resume_target(&app), Some(96_000), "the pass resumes at the click");
+    // A click while the resume waits retargets it directly (D10), the cursor moves at once.
     app.click_ruler(120_000);
     assert_eq!(app.cursor(), 120_000);
-    assert_eq!(app.midi_transport.deferred, [transit_engine::TransportRequest::Locate(120_000)]);
+    assert_eq!(crate::host::testing::resume_target(&app), Some(120_000));
+    assert!(crate::host::testing::deferred(&app).is_empty(), "nothing waits: the Resume itself moved");
     app.click_empty(None, 132_000);
     assert_eq!(app.cursor(), 132_000, "the empty-space click agrees");
     assert!(app.take_plan.is_none(), "the pass is finalized at once");
-    assert!(app.player_requests.locate.is_none(), "no Locate under the take");
+    assert!(!crate::host::testing::locate_tracked(&app), "no Locate under the take");
     // The waiting Locates follow the resume: the pass resumes at the last click.
     until(&mut app, 800, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 132_000) && a.engine.transport.recording);
 }
@@ -290,23 +292,23 @@ fn a_reset_disables_a_resume_restart() {
     let (mut app, _dir, path) = recording_with_a_saved_session();
     let before = app.record_start;
     app.run("transport.locate", json!({"at": 96_000})).unwrap();
-    assert_eq!(app.midi_transport.take_locate, Some(96_000));
+    assert_eq!(crate::host::testing::resume_target(&app), Some(96_000));
     // Blocks and receipts only, until the Stop and the record-off retired: the resume is due.
     for _ in 0..40 {
-        if !app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active() {
+        if crate::host::testing::resume_due(&app) {
             break;
         }
         app.player.as_ref().unwrap().step_device_free();
         app.poll_player();
     }
-    assert!(!app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active(), "{}", app.status);
+    assert!(crate::host::testing::resume_due(&app), "{}", app.status);
     app.run("session.open", json!({"path": path})).unwrap();
-    assert_eq!(app.midi_transport.take_locate, None, "the resume is disabled at once");
+    assert_eq!(crate::host::testing::resume_target(&app), None, "the resume is disabled at once");
     for _ in 0..40 {
         step(&mut app);
     }
-    assert_eq!(app.midi_transport.take_locate, None);
-    assert!(app.take_plan.is_none() && !app.recording_active(), "nothing records on the new document");
+    assert_eq!(crate::host::testing::resume_target(&app), None);
+    assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app), "nothing records on the new document");
     assert_eq!(app.record_start, before, "no resumed pass was ever planned");
     assert!(!app.is_playing());
 }
@@ -338,15 +340,15 @@ fn a_stale_recording_flag_after_a_reset_is_never_a_pass_to_resume() {
     app.run("session.open", json!({"path": path})).unwrap();
     app.handle_transport(0.0);
     assert!(app.midi_stop_pending(), "the reset's Stop is pending");
-    // The ended Record's late receipt.
-    crate::host::testing::set_guard_recording(&mut app, true);
+    // A stale raw recording flag (never a pass: the phase decides).
+    app.engine.transport.recording = true;
     app.run("transport.locate", json!({"at": 48_000})).unwrap();
     app.handle_transport(0.0);
-    assert_eq!(app.midi_transport.take_locate, None, "not take-safe: the pass belonged to the old document");
+    assert_eq!(crate::host::testing::resume_target(&app), None, "not take-safe: the pass belonged to the old document");
     for _ in 0..60 {
         step(&mut app);
     }
-    assert_eq!(app.midi_transport.take_locate, None);
+    assert_eq!(crate::host::testing::resume_target(&app), None);
     assert!(app.take_plan.is_none(), "nothing records on the new session");
     assert_eq!(app.record_start, before);
 }
@@ -376,7 +378,7 @@ fn a_midi_locate_before_a_lap_limit_resumes_the_pass() {
     raw.bytes[..3].copy_from_slice(&[0xf2, 8, 0]);
     app.test_midi_buttons.push(transit_playback::ButtonEvent { device: "Controller".into(), generation: 1, raw });
     step(&mut app);
-    assert_eq!(app.midi_transport.take_locate, Some(48_000), "the Locate was applied before the lap limit");
+    assert_eq!(crate::host::testing::resume_target(&app), Some(48_000), "the Locate was applied before the lap limit");
     assert!(!app.status.contains("ended at its limit"), "the lap limit found no pass to stop: {}", app.status);
     until(&mut app, 400, |a| a.take_plan.as_ref().is_some_and(|p| p.start == 48_000) && a.engine.transport.recording);
 }
@@ -424,6 +426,8 @@ fn old_editor_edits_are_dropped_after_a_reset() {
     app.test_editor_edits.push((t, 0, "mid_gain".into(), 6.0));
     app.apply_editor_edits();
     assert_eq!(gain(&app), before, "the old document's edit is dropped");
+    // The replacement session is published once the reset's Stop retired (section 7, S2d).
+    until(&mut app, 20, |a| !a.restore_pending);
     // The barrier is passed: the new document's edits are taken.
     app.test_editor_edits.push((t, 0, "mid_gain".into(), 6.0));
     app.apply_editor_edits();
@@ -445,16 +449,18 @@ fn a_replacement_that_reopens_the_player_forgets_the_old_players_requests() {
     app.reopen_with = Some(Box::new(|session, _| transit_playback::Player::prepare_device_free(session).unwrap()));
     // A Record pending (tracked) when the session is replaced.
     app.run("transport.record", json!({})).unwrap();
-    assert!(app.player_requests.recording.is_some());
+    assert!(crate::host::testing::record_tracked(&app));
     app.run("session.open", json!({"path": path})).unwrap();
+    // The replacement session (and with it the reopen) waits for the reset's Stop (section 7, S2d).
+    until(&mut app, 20, |a| a.player.as_ref().is_some_and(|p| p.device_rate == 44_100));
     assert_eq!(app.player.as_ref().unwrap().device_rate, 44_100, "the Player was replaced at the new rate");
     assert!(!app.midi_stop_pending(), "the old Player's Stop is not tracked");
-    assert!(app.player_requests.recording.is_none() && app.player_requests.play.is_none());
+    assert!(!crate::host::testing::record_tracked(&app) && !crate::host::testing::play_tracked(&app));
     // The reset's Locate to the new session's start went to the new Player; its receipt retires it.
     for _ in 0..10 {
         step(&mut app);
     }
-    assert!(app.player_requests.locate.is_none() && !app.player_requests.pending(), "the new Player's requests retire");
+    assert!(!crate::host::testing::locate_tracked(&app) && crate::host::testing::requests_idle(&app), "the new Player's requests retire");
     assert!(app.take_plan.is_none() && !app.is_playing(), "{}", app.status);
 }
 
@@ -516,11 +522,13 @@ fn record_during_a_take_safe_locate_is_admitted_and_answers() {
     until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing());
     app.run("transport.locate", json!({"at": 96_000})).unwrap();
     app.run("transport.play", json!({})).unwrap();
-    assert_eq!(app.midi_transport.deferred.len(), 1);
+    assert_eq!(crate::host::testing::deferred(&app).len(), 1);
     let reply = app.run("transport.record", json!({})).unwrap();
-    assert_eq!(reply["transport"], "no_effect");
-    assert_eq!(app.midi_transport.take_locate, None, "the resume is disabled");
-    assert!(app.midi_transport.deferred.is_empty(), "its deferred commands are discarded");
+    // From S2d the consumed Record submits the Stop its cell requires (tables A C7 in StopPending
+    // Resume, D-1), and that is the command's result (section 7).
+    assert_eq!(reply["transport"], "submitted");
+    assert_eq!(crate::host::testing::resume_target(&app), None, "the resume is disabled");
+    assert!(crate::host::testing::deferred(&app).is_empty(), "its deferred commands are discarded");
     for _ in 0..40 {
         step(&mut app);
     }
@@ -536,15 +544,15 @@ fn a_reset_during_a_take_safe_locate_never_attempts_the_resume_on_the_new_docume
     let (mut app, _dir, path) = recording_with_a_saved_session();
     app.run("transport.locate", json!({"at": 96_000})).unwrap();
     app.handle_transport(0.0);
-    assert_eq!(app.midi_transport.take_locate, Some(96_000));
+    assert_eq!(crate::host::testing::resume_target(&app), Some(96_000));
     for _ in 0..40 {
-        if !app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active() {
+        if crate::host::testing::resume_due(&app) {
             break;
         }
         app.player.as_ref().unwrap().step_device_free();
         app.poll_player();
     }
-    assert!(!app.midi_stop_pending() && app.player_requests.recording.is_none() && !app.recording_active(), "{}", app.status);
+    assert!(crate::host::testing::resume_due(&app), "{}", app.status);
     app.record_hint = None;
     app.run("session.open", json!({"path": path})).unwrap();
     // The frame's transport step.
@@ -552,7 +560,7 @@ fn a_reset_during_a_take_safe_locate_never_attempts_the_resume_on_the_new_docume
     for _ in 0..10 {
         step(&mut app);
     }
-    assert_eq!(app.midi_transport.take_locate, None);
+    assert_eq!(crate::host::testing::resume_target(&app), None);
     assert!(app.record_hint.is_none(), "no Record was attempted on the new document: {}", app.status);
     assert!(!app.status.contains("record-enabled"), "{}", app.status);
 }

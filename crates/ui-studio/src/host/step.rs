@@ -9,10 +9,10 @@ use std::time::Duration;
 
 impl StudioApp {
     /// The transport part of `logic()`. `frame_now` is the frame time `logic` reads from the
-    /// window (seconds), `dt` the frame interval in seconds, `mono_now` a monotonic time that no
-    /// block reads yet (the owed-Stop deadline arrives in slice S2d). No pointer is down.
+    /// window (seconds), `dt` the frame interval in seconds, `mono_now` the monotonic time the
+    /// owed-Stop deadline is kept by (record section 4, Timing). No pointer is down.
     pub fn step_host(&mut self, frame_now: f64, dt: f64, mono_now: Duration) {
-        let _ = mono_now;
+        self.host_now = mono_now;
         self.admission_frame_boundary();
         // As `logic` runs them after its control drain: MIDI transport buttons before the step (D7).
         self.midi_transport_feed();

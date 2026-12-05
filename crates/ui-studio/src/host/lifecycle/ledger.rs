@@ -7,7 +7,6 @@
 //! Plain data, generic over the request's sequence so it is tested without a Player; the host
 //! uses `transit_playback::action_lane::Sequence`. Retirement is independent of the phase: the
 //! ledger says which fact a receipt retired, and the matrix (`super::next`) says what that changes.
-//! Unused by the app until the activation commit of slice S2d.
 //!
 //! Two adapter contracts, both tested here:
 //! - **Sequences are Player-local.** Each Player's action lane numbers its requests from zero, so a
@@ -56,6 +55,17 @@ pub struct Ledger<S> {
     render_stops: Vec<S>,
     /// When the owed Stop was first owed; repeated stop requirements keep the earliest.
     owed_since: Option<Duration>,
+    /// The WaitingForClock ticket an admitted compatibility start cancels (S2d's activation
+    /// rule, `pass_guards=false`); this runtime's only, so retiring the runtime clears it.
+    compat_cancel: Option<Ticket>,
+    /// Tests: the newest Stop (ordinary or the render's) ever submitted to this runtime, kept after
+    /// it retires, so the invariant check can tell an executable Record from a cancelled one.
+    #[cfg(test)]
+    newest_submitted_stop: Option<S>,
+    /// Tests: the newest record-off ever submitted to this runtime, kept after it retires (it
+    /// cancels the record start before it is sent, as a Stop does).
+    #[cfg(test)]
+    newest_submitted_record_off: Option<S>,
 }
 
 impl<S> Default for Ledger<S> {
@@ -74,6 +84,11 @@ impl<S> Default for Ledger<S> {
             render_play: None,
             render_stops: Vec::new(),
             owed_since: None,
+            compat_cancel: None,
+            #[cfg(test)]
+            newest_submitted_stop: None,
+            #[cfg(test)]
+            newest_submitted_record_off: None,
         }
     }
 }
@@ -143,6 +158,10 @@ impl<S: Copy + Ord> Ledger<S> {
 
     pub fn record_off(&mut self, s: S) {
         self.record_offs.push(s);
+        #[cfg(test)]
+        {
+            self.newest_submitted_record_off = self.newest_submitted_record_off.max(Some(s));
+        }
     }
 
     pub fn locate(&mut self, s: S) {
@@ -165,12 +184,20 @@ impl<S: Copy + Ord> Ledger<S> {
     pub fn stop(&mut self, s: S) {
         self.stops.push(s);
         self.owed_since = None;
+        #[cfg(test)]
+        {
+            self.newest_submitted_stop = self.newest_submitted_stop.max(Some(s));
+        }
     }
 
     /// A render Stop is tracked; it satisfies the coalesced owed Stop.
     pub fn render_stop(&mut self, s: S) {
         self.render_stops.push(s);
         self.owed_since = None;
+        #[cfg(test)]
+        {
+            self.newest_submitted_stop = self.newest_submitted_stop.max(Some(s));
+        }
     }
 
     /// A Stop the Player refused without faulting is owed from `now`; an earlier unsent deadline
@@ -272,6 +299,25 @@ impl<S: Copy + Ord> Ledger<S> {
         }
     }
 
+    /// Tests: the tickets of the tracked Records, oldest first.
+    #[cfg(test)]
+    pub fn record_tickets(&self) -> Vec<Ticket> {
+        self.records.iter().map(|(_, ticket)| *ticket).collect()
+    }
+
+    /// Tests: a tracked Record that can still execute, one submitted after the newest Stop and the
+    /// newest record-off this runtime was sent. A Record submitted before a Stop never executes:
+    /// `Player::stop` cancels the record start before it submits, and the lane refuses every action
+    /// before the Stop. A Record submitted before a record-off never starts either:
+    /// `Player::set_recording(false)` cancels the record start before it submits, so the Record's
+    /// handler refuses it (a pass finalized before the audio side took its Record). Such a Record
+    /// may still await its receipt.
+    #[cfg(test)]
+    pub fn executable_record(&self) -> bool {
+        let cancelled_after = |s: &S| self.newest_submitted_stop.max(self.newest_submitted_record_off).is_some_and(|newest| newest > *s);
+        self.records.iter().any(|(s, _)| !cancelled_after(s))
+    }
+
     /// The current start group.
     pub fn group(&self) -> StartGroup {
         StartGroup { members: u32::try_from(self.members.len()).unwrap_or(u32::MAX), applied: self.applied }
@@ -279,6 +325,36 @@ impl<S: Copy + Ord> Ledger<S> {
 
     pub fn owed_since(&self) -> Option<Duration> {
         self.owed_since
+    }
+
+    /// An admitted compatibility start cancels the clock wait of `ticket` (S2d's activation rule).
+    pub fn mark_compat_cancel(&mut self, ticket: Ticket) {
+        self.compat_cancel = Some(ticket);
+    }
+
+    /// The pass that mark named ended: forgotten.
+    pub fn clear_compat_cancel(&mut self) {
+        self.compat_cancel = None;
+    }
+
+    /// The clock-wait ticket an admitted compatibility start cancels, if any.
+    pub fn compat_cancel(&self) -> Option<Ticket> {
+        self.compat_cancel
+    }
+
+    /// The Play-family start `s` is still tracked (in the current group or a closed one).
+    pub fn start_tracked(&self, s: S) -> bool {
+        self.members.contains(&s) || self.closed.contains(&s)
+    }
+
+    /// The newest tracked Stop (the highest sequence), if any.
+    pub fn newest_stop(&self) -> Option<S> {
+        self.stops.iter().copied().max()
+    }
+
+    /// The Stop `s` is still tracked.
+    pub fn stop_tracked(&self, s: S) -> bool {
+        self.stops.contains(&s)
     }
 
     /// A Record of `ticket` is tracked.

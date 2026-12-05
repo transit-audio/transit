@@ -78,7 +78,7 @@ pub(super) fn column_phase(col: Col, row: Row) -> TransportPhase {
 /// The event each row is pinned with (the render's Play in RND for R1 and R2).
 pub(super) fn row_event(row: Row, col: Col) -> Event {
     let (t, _) = tickets();
-    let play_of = if col == Col::Rnd { PlayOf::Render } else { PlayOf::Group { current: true } };
+    let play_of = if col == Col::Rnd { PlayOf::Render } else { PlayOf::Group { current: true, newest: false } };
     match row {
         Row::C1 => Event::Play,
         Row::C2 => Event::PlayExact(AT),
@@ -265,8 +265,9 @@ const GRID: [(Row, [&str; 11]); 49] = [
     (Row::O2, ["—", "—", "—", "W: deferred released", "W", "—", "—", "—", "—", "—", "—"]),
     (Row::O3, ["—", "—", "—", "R: \"Recording\", deferred released", "R: \"Recording\"", "R: \"Recording\"", "—", "—", "—", "—", "—"]),
     (Row::O4, ["—", "—", "—", "S: !, Tf, deferred released", "S: !, Tf, deferred released", "S: !, Tf, deferred released", "—", "—", "—", "—", "—"]),
+    // W: the final cell (D1/D2, S2e); the compatibility cancellation exception is in `compat_tests.rs`.
     (Row::O5, ["—", "—", "—", "S: !, deferred released", "S: !, deferred released", "S: !, deferred released", "—", "—", "—", "—", "—"]),
-    (Row::O6, ["—", "—", "S: speed normal", "—", "—", "—", "S: !", "—", "—", "—", "—"]),
+    (Row::O6, ["S: retained:pos", "SP: retained:pos", "S: retained:pos, speed normal", "S: retained:pos, !, deferred released", "—", "S: retained:pos, !, deferred released", "S: retained:pos, !", "—", "—", "—", "—"]),
     (Row::O7, ["P: logged", "—", "—", "—", "—", "—", "—", "—", "—", "—", "—"]),
     (Row::E1, ["RND: render Play", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "Tx", "RenderRunning"]),
     (Row::E2, ["—", "—", "—", "—", "—", "—", "—", "—", "—", "—", "RND retired: cancel"]),
@@ -277,7 +278,7 @@ const GRID: [(Row, [&str; 11]); 49] = [
     (Row::V1, ["S: msg", "SP: msg", "STp: speed normal, Stop, msg", "STp: Stop, !, deferred discarded, msg", "STp: Stop, !, deferred discarded, msg", "STp: Stop, !, deferred discarded, msg", "STp: Stop, !, deferred discarded, msg", "STp: msg", "STp: Stop, deferred discarded, msg", "STz: msg", "RND retired: cancel, msg"]),
     (Row::V2, ["S: msg", "SP: msg", "P: msg", "STp: Stop, !, deferred discarded, msg", "STp: Stop, !, deferred discarded, msg", "STp: Stop, !, deferred discarded, msg", "STp: Stop, !, deferred discarded, msg", "STp: msg", "STp: Stop, deferred discarded, msg", "STz: msg", "RND: msg"]),
     (Row::V3, ["S: retire all, msg", "S: speed normal, retire all, msg", "S: speed normal, retire all, msg", "S: retire all, !, msg", "S: retire all, !, msg", "S: retire all, !, msg", "S: retire all, !, msg", "S: retire all, msg", "S: retire all, msg", "S: retire all, msg", "S: cancel, retire all, msg"]),
-    (Row::V4a, ["S: retire all, fault cleared", "STp: speed normal, Stop", "STp: speed normal, Stop", "Td", "Td", "Td", "Td", "—", "Td", "—", "RND retired: cancel"]),
+    (Row::V4a, ["—", "STp: speed normal, Stop", "STp: speed normal, Stop", "Td", "Td", "Td", "Td", "—", "Td", "—", "RND retired: cancel"]),
     (Row::V4b, ["S: retire all, fault cleared", "S: speed normal, retire all, fault cleared", "S: speed normal, retire all, fault cleared", "S: retire all, fault cleared", "S: retire all, fault cleared", "S: retire all, fault cleared", "S: retire all, fault cleared", "S: retire all, fault cleared", "S: retire all, fault cleared", "S: retire all, fault cleared", "S: retire all, fault cleared"]),
     (Row::V5, ["STp: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop", "STp: speed normal, offers cancelled, held dropped, deferred discarded, recovering, msg, Stop, group closed", "STp: speed normal, offers cancelled, held dropped, deferred discarded, recovering, msg, Stop", "STp: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop, !", "STp: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop, !", "STp: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop, !", "STp: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop, !", "STp: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop", "STp: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop", "STz: offers cancelled, held dropped, deferred discarded, recovering, msg, Stop", "RND: offers cancelled, held dropped, deferred discarded, recovering, msg"]),
     (Row::V6, ["S: msg", "SP: msg", "P: msg", "RP: msg", "CI: msg", "W: msg", "R: msg", "STp: msg", "STr: msg", "STz: msg", "RND: msg"]),

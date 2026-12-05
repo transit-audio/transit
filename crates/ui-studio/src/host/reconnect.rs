@@ -41,7 +41,10 @@ impl StudioApp {
             }
             return;
         }
-        if recording || playing {
+        if self.player.is_some() {
+            // V1: the row decides what stops (a pass ends with its take kept, Stop first).
+            self.device_event(lifecycle::Event::OutputTrouble);
+        } else if recording || playing {
             self.stop_play();
         }
         self.status = if recording {
@@ -77,7 +80,10 @@ impl StudioApp {
             let output = self.player.as_ref().map(|p| (p.clock_report(), p.output_latency));
             log::warn!("{}", r.start_figures(output.and_then(|o| o.0), output.and_then(|o| o.1)));
         }
-        if recording {
+        if self.player.is_some() {
+            // V2: a pass ends with its take kept (Stop first); otherwise the message only.
+            self.device_event(lifecycle::Event::InputTrouble);
+        } else if recording {
             self.stop_play();
         }
         let (what, then) = match trouble {
@@ -142,12 +148,24 @@ impl StudioApp {
     /// progress ends and is kept (`stop_play`), and since its faulted runtime acknowledges nothing
     /// the transport stops here, and the requests it refused are not shown as the user's errors.
     fn stop_for_reopen(&mut self) {
-        if self.transport_active_for_reopen() {
+        if self.player.is_some() {
+            // V3: every fact retired as a fault retires it, without setting `faulted`; a pass
+            // ends with its take kept.
+            self.device_event(lifecycle::Event::DriverReset);
+            self.player_requests.faulted = false;
+        } else if self.transport_active_for_reopen() {
             self.stop_play();
         }
         self.complete_stop();
-        self.player_requests.reset();
-        self.player_requests.error = None;
+        self.player_requests.clear_error();
+    }
+
+    /// A device event of the step (V1, V2, V3) through the lifecycle, inside the step's own
+    /// admission frame.
+    fn device_event(&mut self, event: lifecycle::Event) {
+        let outer = std::mem::replace(&mut self.admission.active, true);
+        self.lifecycle_admit(event, None);
+        self.admission.active = outer;
     }
 
     /// The automatic reopen after a driver reset ([`transit_playback::reopen`]): once the

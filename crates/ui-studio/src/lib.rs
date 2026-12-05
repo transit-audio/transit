@@ -222,6 +222,14 @@ pub struct StudioApp {
     player_requests: host::PlayerRequests,
     /// What the host keeps across admissions: the reset generation and its barriers (ADR 0062).
     pub(crate) admission: host::Admission,
+    /// The typed transport lifecycle (ADR 0062): the phase, the tracked requests, held and
+    /// deferred work, `faulted`. The one authority for what the transport is doing.
+    pub(crate) lifecycle: host::HostLifecycle,
+    /// The host's monotonic time for the step and the admissions inside it (owed-Stop deadlines):
+    /// the stepped clock in `step_host`, a monotonic clock read once per frame in `logic`.
+    pub(crate) host_now: std::time::Duration,
+    /// Where `host_now` counts from in `logic`.
+    mono_epoch: std::time::Instant,
     /// Editor edits a test hands to the next drain as if `Player::idle` returned them.
     #[cfg(test)]
     test_editor_edits: Vec<transit_playback::EditorEdit>,
@@ -232,7 +240,8 @@ pub struct StudioApp {
     /// and its record-off).
     #[cfg(test)]
     test_fault_before_record_off: bool,
-    /// Runs once in the legacy Stop path between the Stop's submission and the finalization.
+    /// Runs once between a Stop's submission and the pass's finalization (the Player port's
+    /// `finish_pass`), whichever command or event ended the pass.
     #[cfg(test)]
     test_before_finish: Option<Box<dyn FnOnce(&mut StudioApp)>>,
     /// Input capture, opened on first record.
@@ -312,8 +321,9 @@ pub struct StudioApp {
     pub(crate) sim_laps: Samples,
     /// The same for a record count-in: samples left, then what to play when it ends.
     sim_count_in: Option<(Samples, (Samples, Option<Samples>, Option<Range>))>,
-    /// The running count-in's grid, for the transport's beat counter.
-    count_in_plan: Option<transit_playback::CountIn>,
+    /// The simulated count-in's grid (no Player), for the transport's beat counter; a Player's
+    /// count-in plan lives in the transport phase (B10).
+    sim_count_in_plan: Option<transit_playback::CountIn>,
     /// The metronome popup is open.
     pub(crate) metro_popup: bool,
     /// The loop the session asked for at the last frame, so a change while playing retargets the running loop.
@@ -424,11 +434,14 @@ pub struct StudioApp {
 
 impl StudioApp {
     pub fn new(engine: Engine, player: Option<Player>, services: Services) -> Self {
-        StudioApp {
+        let mut app = StudioApp {
             engine,
             player,
             player_requests: host::PlayerRequests::default(),
             admission: host::Admission::default(),
+            lifecycle: host::HostLifecycle::default(),
+            host_now: std::time::Duration::ZERO,
+            mono_epoch: std::time::Instant::now(),
             #[cfg(test)]
             test_editor_edits: Vec::new(),
             #[cfg(test)]
@@ -487,7 +500,7 @@ impl StudioApp {
             sim: None,
             sim_laps: 0,
             sim_count_in: None,
-            count_in_plan: None,
+            sim_count_in_plan: None,
             metro_popup: false,
             loop_seen: None,
             record_hint: None,
@@ -545,7 +558,12 @@ impl StudioApp {
             external_measure: external_measure::MeasureState::default(),
             recent_menu: Vec::new(),
             builtin_editor: builtin_editor::EditorState::default(),
-        }
+        };
+        // The capabilities are attached at construction (the simulation included) and never
+        // cleared on reset or replacement, so no interface guard reads the engine's fallback
+        // (ADR 0062 section 8).
+        app.publish_transport();
+        app
     }
 
     pub fn with_control(mut self, rx: Receiver<ControlRequest>) -> Self {

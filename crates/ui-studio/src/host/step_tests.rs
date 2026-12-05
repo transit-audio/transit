@@ -23,7 +23,7 @@ struct Seen {
 }
 
 fn seen(app: &StudioApp) -> Seen {
-    let r = &app.player_requests;
+    let t = app.lifecycle.requests.tracked();
     Seen {
         phase: std::mem::discriminant(&app.transport_phase()),
         status: app.status.clone(),
@@ -31,7 +31,7 @@ fn seen(app: &StudioApp) -> Seen {
         position: app.player.as_ref().unwrap().position(),
         recording: app.engine.transport.recording,
         count_in: app.count_in_state(),
-        requests: [r.play.is_some(), r.stop.is_some(), r.locate.is_some(), r.recording.is_some()],
+        requests: [t.starts > 0, t.stops > 0, t.locates > 0, t.record || t.record_off],
         take_plan: app.take_plan.is_some(),
         clips: app.engine.session().tracks.iter().map(|t| t.playlist().map_or(0, |p| p.clips.len())).sum(),
     }

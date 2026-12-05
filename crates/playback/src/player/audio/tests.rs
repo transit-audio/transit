@@ -109,7 +109,7 @@ fn recording_waits_for_its_plan_and_publishes_the_actual_consumed_output_boundar
 #[test]
 fn cancelled_or_unclocked_recording_cannot_apply_play_or_start_a_newer_take() {
     for unavailable in [false, true] {
-        let (mut control, mut audio, shared) = fixture(48_000);
+        let (mut control, mut audio, _shared) = fixture(48_000);
         let (mut start, publisher) = start::pair(transit_mix::EngineEpoch(1));
         audio.transport.record_start = publisher;
         let reader = start.prepare().unwrap();
@@ -132,7 +132,6 @@ fn cancelled_or_unclocked_recording_cannot_apply_play_or_start_a_newer_take() {
             for _ in 0..13_000 {
                 fill(&mut audio, &mut [0.0; 8]);
             }
-            assert_eq!(shared.metro.start_failure.load(Ordering::Relaxed), StartFailure::Clock as u8);
         }
         let ended = if unavailable { start::Status::Failed(StartFailure::Clock) } else { start::Status::Cancelled };
         assert_eq!(reader.status(), ended);
@@ -1333,13 +1332,12 @@ fn a_clock_that_validates_within_the_wait_starts_the_audio_pass_without_refusal(
 
 #[test]
 fn a_non_duplex_audio_pass_without_any_clock_still_fails_with_the_clock_reason() {
-    let (control, mut audio, shared, _start, reader) = record_rig(Some(500));
+    let (control, mut audio, _shared, _start, reader) = record_rig(Some(500));
     reader.mark_audio();
     for _ in 0..13_000 {
         fill(&mut audio, &mut [0.0; 8]);
     }
     assert_eq!(reader.status(), start::Status::Failed(StartFailure::Clock));
-    assert_eq!(shared.metro.start_failure.load(Ordering::Relaxed), StartFailure::Clock as u8);
     assert!(!audio.transport.playing && !audio.transport.recording);
     control.retire(audio.plans, audio.actions);
 }

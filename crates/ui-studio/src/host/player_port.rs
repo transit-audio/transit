@@ -1,7 +1,6 @@
-//! The real Player port of the lifecycle's integration path (ADR 0062 S2d staging (d)), UNATTACHED:
-//! nothing in the app constructs or calls it outside tests until the activation commit. It
-//! implements [`lifecycle::Port`] over the app by calling the shared helpers the legacy paths call
-//! (`submit.rs`, `start_preconditions`, `prepare_pass`'s ticket, `end_pass_capture`,
+//! The real Player port of the lifecycle (ADR 0062 slice S2d): it implements [`lifecycle::Port`]
+//! and [`lifecycle::Host`] over the app, whose own lifecycle it drives, by calling the shared
+//! helpers (`submit.rs`, the typed start and record preconditions, `end_pass_capture`,
 //! `place_pass`), so there is one implementation of each submission.
 //!
 //! Result mapping, for every Player call it makes (`PlayerError` variants): `Ok(sequence)` is
@@ -11,21 +10,20 @@
 //! `InvalidNote`, `NoInstrument`) is a refusal without a fault, carrying the error's text. A start
 //! refused by its preconditions is a refusal with the text they wrote (a device reopen, the session
 //! still updating), unless a session publication inside them refused with `Faulted`: that is
-//! Faulted (the precondition result is typed, `start_preconditions_typed`).
+//! Faulted (the precondition result is typed). The port owns those precondition refusals: the
+//! admission's own refusal note is not also counted for them (`Admission::port_owned`).
 //!
-//! The four retained recording-data reads (the round-5 inventory) are read only through the app's
-//! current recorder and Player, so only under the current runtime: `queue_autosave`'s latch (called
-//! from `place_pass`), `pass_clock`'s latch (from `end_pass_capture`), the placement's latch (in
-//! `place_pass`); the legacy start-failure signal is not read here (the activation deletes it).
-//! What the host drains is stamped with [`PlayerPort::runtime`], `Admission::player_runtime`.
+//! The retained recording-data reads are read only through the app's current recorder and
+//! Player, so only under the current runtime: `queue_autosave`'s latch (from `place_pass`),
+//! `pass_clock`'s latch (from `end_pass_capture`), the placement's latch (in `place_pass`).
 
-use super::lifecycle::{Effect, Held, Ledger, Port, RecordStart, StartCommand, Submission, Submitted};
+use super::lifecycle::{AfterStop, Effect, Held, Host, Ledger, Port, RecordStart, StartCommand, Submission, Submitted, TransportPhase};
 use super::submit;
 use crate::StudioApp;
 use transit_engine::TransportRequest;
-use transit_playback::PlayerError;
 use transit_playback::action_lane::Sequence;
 use transit_playback::realtime_render::RenderReport;
+use transit_playback::{CountIn, PlayerError};
 
 /// The refusal of a submission with no Player open.
 const NO_PLAYER: &str = "No audio device is open.";
@@ -37,25 +35,31 @@ pub struct PlayerPort<'a> {
     app: &'a mut StudioApp,
     /// The writer result a render cancel or poll returned, for the render's own collection (S2e).
     pub render_result: Option<RenderReport>,
+    /// A Stop this port submitted was tracked (for the finalization's "Stop pending", written
+    /// before the placement as today).
+    stop_tracked: bool,
 }
 
 impl<'a> PlayerPort<'a> {
     pub fn new(app: &'a mut StudioApp) -> Self {
-        Self { app, render_result: None }
+        Self { app, render_result: None, stop_tracked: false }
     }
 
     /// The runtime number what is drained from the current Player is stamped with.
     pub fn runtime(&self) -> u64 {
-        self.app.admission.player_runtime
+        self.app.lifecycle.requests.runtime()
     }
 }
 
-/// `Ok` is tracked, `Faulted` is Faulted, everything else is a refusal without a fault.
-fn map(result: Result<Sequence, PlayerError>) -> Submitted<Sequence> {
+/// `Ok` is tracked, `Faulted` is Faulted, everything else is a refusal without a fault. Either
+/// error's text goes to the status line's error accumulator, as every Player error did before.
+fn map(app: &mut StudioApp, result: Result<Sequence, PlayerError>) -> Submitted<Sequence> {
     match result {
         Ok(sequence) => Submitted::Tracked(sequence),
-        Err(PlayerError::Faulted) => Submitted::Faulted,
-        Err(error) => Submitted::Refused(error.to_string()),
+        Err(error) => {
+            app.player_requests.fail(&mut app.status, error.to_string());
+            if error == PlayerError::Faulted { Submitted::Faulted } else { Submitted::Refused(error.to_string()) }
+        }
     }
 }
 
@@ -76,7 +80,7 @@ impl Port<Sequence> for PlayerPort<'_> {
             match app.start_preconditions_typed() {
                 Ok(()) => {}
                 Err(refusal) if refusal.error == Some(PlayerError::Faulted) => return Submitted::Faulted,
-                // The first diagnostic the legacy command result keeps.
+                // The first diagnostic the command's result answers.
                 Err(refusal) => return Submitted::Refused(refusal.text),
             }
             let (from, end, looped) = match start {
@@ -87,32 +91,77 @@ impl Port<Sequence> for PlayerPort<'_> {
                 StartCommand::Record => return Submitted::Refused(NOT_A_START.into()),
             };
             let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
-            return map(submit::play(p, app.engine.session(), from, end, looped));
+            let result = submit::play(p, app.engine.session(), from, end, looped);
+            if let Ok(sequence) = result {
+                // Main's Play slot: the newest start replaces whatever it held.
+                app.admission.play_slot = Some((app.lifecycle.requests.runtime(), sequence));
+                app.admission.record_from_stopped = false;
+            }
+            return map(app, result);
+        }
+        if let Submission::Record(RecordStart { ticket, .. }) = submission {
+            // Ticket ownership: the start submitted is the one prepared for this pass; nothing
+            // prepared is refused before any Player call.
+            let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
+            let midi_only = app.take_plan.as_ref().is_some_and(|plan| plan.takes.is_empty()) && p.midi_recording_prepared();
+            let prepared = if midi_only {
+                p.midi_recording_reader().map(|r| r.ticket())
+            } else {
+                app.recorder.as_ref().and_then(transit_playback::record::Recorder::start_reader).map(|r| r.ticket())
+            };
+            if prepared != Some(ticket) {
+                return Submitted::Refused(PlayerError::NoPreparedRecording.to_string());
+            }
+            match app.record_preconditions_typed() {
+                Ok(()) => {}
+                Err(refusal) if refusal.error == Some(PlayerError::Faulted) => return Submitted::Faulted,
+                Err(refusal) => return Submitted::Refused(refusal.text),
+            }
+        }
+        if let Submission::SetLoop = submission {
+            // The loop sent is the loop seen (L1).
+            app.loop_seen = app.wanted_loop();
         }
         let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
-        match submission {
-            Submission::Start(_) => Submitted::Refused(NOT_A_START.into()),
+        let result = match submission {
+            Submission::Start(_) => return Submitted::Refused(NOT_A_START.into()),
             Submission::Record(RecordStart { from, count_in, .. }) => {
-                // As `begin_pass` and `plan_recording` submit it: no end; a stopped start loops the
-                // range Play loops (none without Cycle), a punch none.
+                // As the pass was planned: no end; a stopped start loops the range Play loops
+                // (none without Cycle), a punch none.
                 let looped = from.and(app.wanted_loop());
+                // Until S2f (B6), a stopped start shows as a pending Play until its receipt.
+                app.admission.record_from_stopped = from.is_some();
+                if from.is_some() {
+                    // A stopped start's sequence replaced the Play slot's.
+                    app.admission.play_slot = None;
+                }
                 let midi_only = app.take_plan.as_ref().is_some_and(|plan| plan.takes.is_empty()) && p.midi_recording_prepared();
                 match submit::record(p, app.recorder.as_ref(), midi_only, from, None, looped, count_in) {
-                    Some(result) => map(result),
-                    None => Submitted::Refused(PlayerError::NoPreparedRecording.to_string()),
+                    Some(result) => result,
+                    None => return Submitted::Refused(PlayerError::NoPreparedRecording.to_string()),
                 }
             }
-            Submission::RecordOff => map(submit::record_off(p)),
-            Submission::Stop => map(submit::stop(p)),
+            Submission::RecordOff => submit::record_off(p),
+            Submission::Stop => {
+                let result = submit::stop(p);
+                self.stop_tracked |= result.is_ok();
+                if result.is_ok() {
+                    // A submitted Stop emptied main's Play slot.
+                    app.admission.play_slot = None;
+                    app.admission.record_from_stopped = false;
+                }
+                result
+            }
             Submission::Locate(at) => {
                 super::transport::prime_disk(app.engine.session(), at);
-                map(submit::locate(p, at))
+                submit::locate(p, at)
             }
-            Submission::Release => map(submit::release(p)),
-            Submission::SetLoop => map(submit::set_loop(p, app.wanted_loop())),
+            Submission::Release => submit::release(p),
+            Submission::SetLoop => submit::set_loop(p, app.loop_seen),
             // The render starts through its own orchestration until it is a phase (S2e).
-            Submission::RenderPlay => Submitted::Refused("The real-time render is started by its own command.".into()),
-        }
+            Submission::RenderPlay => return Submitted::Refused("The real-time render is started by its own command.".into()),
+        };
+        map(app, result)
     }
 
     fn host(&mut self, effect: Effect, _requests: &Ledger<Sequence>) -> Vec<Submitted<Sequence>> {
@@ -147,33 +196,66 @@ impl Port<Sequence> for PlayerPort<'_> {
                 }
             }
             Effect::ReturnToZero => {
-                // Nested inside the Park completion, as today's second Stop runs it.
+                // Nested inside the Park completion, as today's second Stop runs it: the engine's
+                // Locate is admitted inside this transition, without draining again.
                 let _ = app.run("transport.rtz", serde_json::json!({}));
             }
+            Effect::ResumeCheck => app.admission.resume_check = true,
+            Effect::CancelOffers => app.cancel_midi_offers(),
+            Effect::SetRecovering => app.set_midi_recovering(),
+            Effect::RetireAll => {
+                // The retirement's host part: the prepared resources finalized once, without a
+                // record-off (cleanup creates no new facts); the pass's reader dropped.
+                if app.take_resources() {
+                    app.end_pass_capture();
+                    app.place_pass(None);
+                }
+                app.admission.pass_reader = None;
+                app.admission.resume_check = false;
+            }
             Effect::LogAdopted => log::info!("transport: playback observed with nothing tracked; adopted as Playing"),
-            // Left to the activation's host wiring and later slices, listed in the note: the
-            // display (Message, Outcome: S2f), the Resume check's scheduling at H4, the MIDI
-            // ingress (CancelOffers, SetRecovering), the render's own disposal and Reset
-            // continuation (S2e), the loop kept during a pass (no action), the retirement's host
-            // part. Group, held, deferred and fault effects never reach the port.
+            // The display (Message, Outcome) is shown after the transition by the host (today's
+            // texts; the arbitration is S2f's); the loop kept during a pass needs no action; the
+            // render's own disposal and Reset continuation are S2e's. Group, held, deferred and
+            // fault effects never reach the port.
             _ => {}
         }
         Vec::new()
     }
 
-    fn finish_pass(&mut self, _faulted: bool) -> Option<Submitted<Sequence>> {
+    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>) -> Option<Submitted<Sequence>> {
         // `finish_recording`'s own order: the capture's end, its record-off, the take's placement.
+        // With nothing left to finalize (a retirement's host part already did, V3 and V4b) no
+        // record-off is submitted: cleanup driven by finalizing is idempotent (section 8). On a
+        // faulted runtime the record-off is attempted and its result ignored (section 6).
         let app = &mut *self.app;
+        // Today's order (`stop_play`): "Stop pending" is written when the Stop is submitted, before
+        // the finalization, so the placement's summary and warnings replace it (the Stop-first
+        // reducer submits this transition's Stop before this effect; a refused one is owed, not
+        // tracked, and writes nothing, as before).
+        if self.stop_tracked && matches!(app.lifecycle.phase, TransportPhase::StopPending { then: AfterStop::Park { .. } | AfterStop::Resume(_) }) {
+            app.status = "Stop pending".into();
+        }
+        // Test only: what runs between the Stop's submission and the pass's finalization.
+        #[cfg(test)]
+        if let Some(hook) = app.test_before_finish.take() {
+            hook(app);
+        }
+        if !faulted && !app.take_resources() {
+            return None;
+        }
         app.end_pass_capture();
-        let record_off = app.player.as_ref().map(|p| map(submit::record_off(p)));
-        app.place_pass();
+        let record_off = app.player.as_ref().map(submit::record_off).map(|result| map(app, result));
+        app.place_pass(count_in);
+        app.admission.pass_reader = None;
         record_off
     }
 
     fn record_refused(&mut self, _start: RecordStart) {
         // The prepared pass is released without a record-off (its start was never submitted).
         self.app.end_pass_capture();
-        self.app.place_pass();
+        self.app.place_pass(None);
+        self.app.admission.pass_reader = None;
     }
 
     fn admit_held(&mut self, held: Held) {
@@ -187,7 +269,15 @@ impl Port<Sequence> for PlayerPort<'_> {
         };
         // A nested admission of the held start, inside the transition that released it.
         self.app.engine.transport_requests.push(request);
+        let outer = std::mem::replace(&mut self.app.admission.active, true);
         let _ = self.app.admit(super::Cause::Commands);
+        self.app.admission.active = outer;
+    }
+}
+
+impl Host<Sequence, TransportRequest> for PlayerPort<'_> {
+    fn lifecycle(&mut self) -> &mut super::drive::HostLifecycle {
+        &mut self.app.lifecycle
     }
 }
 

@@ -185,6 +185,8 @@ pub enum Op {
     Half,
     /// `retained := at`.
     Retained,
+    /// `retained := the observed position` (O6: the position playback ended at).
+    RetainObserved,
     /// `cursor := at`.
     Cursor,
     /// `position := at`.
@@ -195,8 +197,6 @@ pub enum Op {
     Defer,
     /// `!`: the pass ends here.
     Finish,
-    /// O6 in W: `from absent (punch)`; otherwise the cell has no effect.
-    Punch,
     /// `STp`: StopPending Park with `end` AtCursor; Stop submitted (owed by W1 if refused).
     Park,
     /// `STp with end = ReturnToZero; submit Stop`.
@@ -284,7 +284,7 @@ pub enum Op {
     RetireAll,
     /// R13: `faulted`, adoption off.
     Faulted,
-    /// V4b (and V4a in S): every fact retired, `faulted` cleared; S with the new Player.
+    /// V4b: every fact retired, `faulted` cleared; S with the new Player.
     NewPlayer,
     /// `speed Normal`.
     Normal,
@@ -387,7 +387,9 @@ pub fn row(row: Row) -> [&'static [Op]; 11] {
         Row::O3  => [D,                             D,                     D,                      &[Latch, ReleaseDeferred], &[Latch],        &[Latch] /* B1 */,    D,                    D,                          D,                         D,                     D],
         Row::O4  => [D,                             D,                     D,                      &[Finish, ByFour, Tf, ReleaseDeferred], &[Finish, ByFour, Tf, ReleaseDeferred], &[Finish, ByFour, Tf, ReleaseDeferred], D, D, D, D, D],
         Row::O5  => [D,                             D,                     D,                      &[Finish, ByFour, ReleaseDeferred], &[Finish, ByFour, ReleaseDeferred], &[Finish, ByFour, ReleaseDeferred], D, D, D, D, D],
-        Row::O6  => [D,                             D /* the group decides */, &[ToStopped, Normal], D,                  D,                    &[Punch, Finish, ToStopped], &[Finish, ToStopped], D,                          D,                         D,                     D],
+        // O6 in S: an earlier receipt or terminal stage of the same admission already reached
+        // Stopped; the endpoint is still retained, and nothing is finalized again.
+        Row::O6  => [&[RetainObserved],             &[RetainObserved] /* the group decides */, &[RetainObserved, ToStopped, Normal], &[RetainObserved, Finish, ByFour, ReleaseDeferred], D, &[RetainObserved, Finish, ByFour, ReleaseDeferred], &[RetainObserved, Finish, ToStopped], D, D,                  D,                     D],
         Row::O7  => [&[Adopt],                      D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     D],
         // Render, device, loop, timers, owed Stops, Resume
         Row::E1  => [&[RenderStart],                TX,                    TX,                     TX,                   TX,                   TX,                   TX,                   TX,                         TX,                        TX,                    &[Refuse(Refusal::RenderRunning)]],
@@ -399,8 +401,9 @@ pub fn row(row: Row) -> [&'static [Op]; 11] {
         Row::V1  => [&[Msg],                        &[Msg] /* today */,    &[Park, Msg],           &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Msg],                     &[Park, DiscardDeferred, Msg] /* resume dropped */, &[Msg],        &[CancelRender, Msg]],
         Row::V2  => [&[Msg],                        &[Msg],                &[Msg],                 &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Msg],                     &[Park, DiscardDeferred, Msg],              &[Msg],                &[Msg]],
         Row::V3  => [&[Msg],                        &[ToStopped, Msg] /* B5 */, &[ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[CancelRender, ToStopped, Msg]],
-        // V4a: "Preserve the phase and remaining obligations while replacement proceeds" is Same.
-        Row::V4a => [&[NewPlayer] /* V4b */,        &[Park],               &[Park],                TD,                   TD,                   TD,                   TD,                   &[Same] /* B2, B5 */,       TD,                        &[Same],               &[CancelRender]],
+        // V4a: "Preserve the phase and remaining obligations while replacement proceeds" is Same;
+        // in S every fact, owed Stop and `faulted` are preserved too (V4b at the actual retirement).
+        Row::V4a => [&[Same],                       &[Park],               &[Park],                TD,                   TD,                   TD,                   TD,                   &[Same] /* B2, B5 */,       TD,                        &[Same],               &[CancelRender]],
         Row::V4b => [&[NewPlayer],                  &[NewPlayer],          &[NewPlayer],           &[NewPlayer],         &[NewPlayer],         &[NewPlayer],         &[NewPlayer],         &[NewPlayer],               &[NewPlayer],              &[NewPlayer],          &[NewPlayer]],
         Row::V5  => [&[Park] /* today sends Stop */, &[Park, CloseGroup],  &[Park],                &[Finish, Park],      &[Finish, Park],      &[Finish, Park],      &[Finish, Park],      &[ResendStop],              &[Park, Msg],              &[ResendStop],         &[Msg]],
         Row::V6  => [&[Msg],                        &[Msg],                &[Msg],                 &[Msg],               &[Msg],               &[Msg],               &[Msg],               &[Msg],                     &[Msg],                    &[Msg],                &[Msg]],

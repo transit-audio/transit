@@ -63,6 +63,13 @@ pub fn sync_allowed<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>,
     !requests.sync_blocked() && !render && !matches!(phase, TransportPhase::Rendering { .. })
 }
 
+/// H2's precondition (record section 10, tables A H2): every Stop the take-safe locate required
+/// has retired, none is owed, its record-off has retired and fresh playback is false. The one copy
+/// of the rule: the reducer's H2 guard and the host's H4 check before preparation both ask it.
+pub fn resume_ready(tracked: &super::types::Tracked, owed: bool, playing: bool) -> bool {
+    tracked.stops == 0 && !owed && !tracked.record_off && !playing
+}
+
 #[cfg(test)]
 #[path = "readers_tests.rs"]
 mod readers_tests;

@@ -118,12 +118,12 @@ fn matrix_conditions_follow_the_cell_text() {
     // Start groups.
     let sp = TransportPhase::StartPending;
     let member = Facts { group: StartGroup { members: 1, applied: false }, ..f };
-    let applied = run(sp, Event::PlayApplied(PlayOf::Group { current: true }), member);
+    let applied = run(sp, Event::PlayApplied(PlayOf::Group { current: true, newest: false }), member);
     assert_eq!((applied.phase, applied.effects), (sp, vec![Effect::GroupApplied]));
-    assert_eq!(run(sp, Event::PlayApplied(PlayOf::Group { current: false }), f).effects, [], "a closed group lends nothing");
+    assert_eq!(run(sp, Event::PlayApplied(PlayOf::Group { current: false, newest: false }), f).effects, [], "a closed group lends nothing");
     let lent = Facts { group: StartGroup { members: 0, applied: true }, ..f };
-    assert_eq!(run(sp, Event::PlayRefused(PlayOf::Group { current: true }), lent).phase, TransportPhase::Playing);
-    let refused_play = run(sp, Event::PlayRefused(PlayOf::Group { current: true }), f);
+    assert_eq!(run(sp, Event::PlayRefused(PlayOf::Group { current: true, newest: false }), lent).phase, TransportPhase::Playing);
+    let refused_play = run(sp, Event::PlayRefused(PlayOf::Group { current: true, newest: false }), f);
     assert_eq!(
         (refused_play.phase, refused_play.effects),
         (TransportPhase::Stopped, vec![Effect::Message(Message::PlayerRefusal), Effect::SetSpeed(Speed::Normal)])
@@ -276,7 +276,7 @@ fn phases() -> Vec<TransportPhase> {
 
 /// Every event variant, with the payloads the cells distinguish (the current and an older ticket).
 fn events(t: Ticket, older: Ticket) -> Vec<Event> {
-    let group = |current| PlayOf::Group { current };
+    let group = |current| PlayOf::Group { current, newest: false };
     vec![
         Event::Play,
         Event::PlayExact(AT),
@@ -403,6 +403,7 @@ fn worlds(phase: &TransportPhase) -> Vec<Facts> {
                                                         finalizing: false,
                                                         reopen_pending: false,
                                                         selectors: Selectors::FINAL,
+                                                        compat_cancel: None,
                                                     };
                                                     out.push(facts);
                                                 }
@@ -503,13 +504,23 @@ fn judged_cells_follow_the_amended_text() {
     assert_eq!((late.phase, late.effects), (cancelled, vec![Effect::Message(Message::PlayerRefusal)]));
     assert_eq!(run(live, Event::RenderStart, f).result, Err(Refusal::RenderRunning));
 
-    // O6 in W: only a punch ends the pass.
-    let punch = TransportPhase::WaitingForClock { ticket: t, from: None, count_in: None };
-    let stopped_start = TransportPhase::WaitingForClock { ticket: t, from: Some(0), count_in: None };
-    let ended = run(punch, Event::StoppedByItself, f);
-    assert_eq!((ended.phase, ended.effects), (TransportPhase::Stopped, vec![Effect::FinishPass]));
-    let kept = run(stopped_start, Event::StoppedByItself, f);
-    assert_eq!((kept.phase, kept.effects.len()), (stopped_start, 0));
+    // O6 in RecordPending and WaitingForClock, a punch or not (earlier queued playback may end
+    // while the start waits): the endpoint retained, the pass finalized once, by 4, deferred
+    // released. In StartPending: the endpoint retained, the group decides.
+    let ends = vec![Effect::SetRetained(f.position), Effect::FinishPass, Effect::ReleaseDeferred];
+    let outstanding = Facts { tracked: Tracked { starts: 1, ..Tracked::default() }, group: StartGroup { members: 1, applied: false }, ..f };
+    for from in [None, Some(0)] {
+        for phase in
+            [TransportPhase::WaitingForClock { ticket: t, from, count_in: None }, TransportPhase::RecordPending { ticket: t, from, count_in: None }]
+        {
+            let ended = run(phase, Event::StoppedByItself, f);
+            assert_eq!((ended.phase, &ended.effects), (TransportPhase::Stopped, &ends), "{phase:?}");
+            let waits = run(phase, Event::StoppedByItself, outstanding);
+            assert_eq!((waits.phase, &waits.effects), (TransportPhase::StartPending, &ends), "{phase:?}: the outstanding start decides");
+        }
+    }
+    let pending = run(TransportPhase::StartPending, Event::StoppedByItself, outstanding);
+    assert_eq!((pending.phase, pending.effects), (TransportPhase::StartPending, vec![Effect::SetRetained(f.position)]));
 
     // (Tr) on C2 and C3 in S; (Ta, Te) on C7 in SP and P; retained := at where section 9 says.
     let reopen = Facts { reopen_pending: true, ..f };
@@ -547,9 +558,9 @@ fn judged_cells_follow_the_amended_text() {
     let older_play = Facts { tracked: Tracked { starts: 1, ..Tracked::default() }, ..f };
     assert_eq!(run(PARK, Event::StopFrontier, older_play).phase, TransportPhase::Stopped);
     let receipt = |event| run(TransportPhase::Stopped, event, f);
-    let applied = receipt(Event::PlayApplied(PlayOf::Group { current: false }));
+    let applied = receipt(Event::PlayApplied(PlayOf::Group { current: false, newest: false }));
     assert_eq!((applied.phase, applied.effects.len()), (TransportPhase::Stopped, 0));
-    let refused = receipt(Event::PlayRefused(PlayOf::Group { current: false }));
+    let refused = receipt(Event::PlayRefused(PlayOf::Group { current: false, newest: false }));
     assert_eq!((refused.phase, refused.effects), (TransportPhase::Stopped, vec![Effect::Message(Message::PlayerRefusal)]));
 }
 

@@ -57,10 +57,10 @@ impl From<TransportControl> for Action {
 #[derive(Default)]
 pub(crate) struct State {
     pub retained: i64,
-    pub take_locate: Option<i64>,
-    pub resume_record_at: Option<i64>,
     pub record_pass_pushes: Option<u64>,
-    pub deferred: Vec<transit_engine::TransportRequest>,
+    /// The simulated transport's take-safe locate (a fixture recording without a Player): the
+    /// pass resumes here at the next step.
+    pub sim_resume: Option<i64>,
     pub waiting: Vec<ButtonEvent>,
     recovering: bool,
     pub dispatching: bool,
@@ -159,18 +159,31 @@ pub(crate) fn decode(bytes: &[u8], id: u8, session: &transit_model::Session) -> 
 }
 
 impl StudioApp {
+    /// V5: the offers cancelled, held and deferred work cleared, `recovering`, and the Stop the
+    /// row requires; today's message.
     fn midi_transport_loss(&mut self) {
+        if self.player.is_some() {
+            let outer = std::mem::replace(&mut self.admission.active, true);
+            self.lifecycle_admit(crate::host::lifecycle::Event::MidiTransportLost, None);
+            self.admission.active = outer;
+        }
+        self.cancel_midi_offers();
+        self.set_midi_recovering();
+        self.status = crate::host::MIDI_TRANSPORT_LOST.into();
+    }
+
+    /// V5's offers cancelled: the Player's published buttons and the ones waiting here.
+    pub(crate) fn cancel_midi_offers(&mut self) {
         if let Some(player) = &self.player {
             player.cancel_midi_buttons();
         }
         self.midi_transport.held.clear();
         self.midi_transport.waiting.clear();
-        self.midi_transport.deferred.clear();
-        self.midi_transport.take_locate = None;
-        self.midi_transport.resume_record_at = None;
+    }
+
+    /// V5: MIDI transport recovery until the Stop is acknowledged and nothing is left.
+    pub(crate) fn set_midi_recovering(&mut self) {
         self.midi_transport.recovering = true;
-        self.stop_play();
-        self.status = "MIDI transport input lost: stopped safely; press Play again".into();
     }
 
     pub(crate) fn midi_transport_feed(&mut self) {

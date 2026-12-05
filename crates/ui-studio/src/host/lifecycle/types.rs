@@ -65,8 +65,11 @@ pub struct Held {
 /// Which Play a Play receipt acknowledges.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlayOf {
-    /// A start group's member; `current` when its group is the current one.
-    Group { current: bool },
+    /// A start group's member; `current` when its group is the current one; `newest` when the host
+    /// matched it, by runtime and sequence, to the newest Play-family start it submitted with no
+    /// Stop submitted since (its Play slot): with `pass_guards=false`, a refusal of that start
+    /// during a pass ends the pass (S2d's activation rule).
+    Group { current: bool, newest: bool },
     /// The render's Play.
     Render,
 }
@@ -327,6 +330,11 @@ pub struct Facts {
     pub reopen_pending: bool,
     /// Which final cells are active (the record's Slices, S2d's activation).
     pub selectors: Selectors,
+    /// The ticket of the WaitingForClock pass whose start an admitted compatibility Play-family
+    /// start cancels (`pass_guards=false`, S2d's activation rule): its `Cancelled` stage keeps
+    /// the pass. Kept through the start's receipt; cleared when the pass ends or the runtime
+    /// retires.
+    pub compat_cancel: Option<Ticket>,
 }
 
 /// The four compatibility selectors of the record (Slices, S2d's activation): each false keeps

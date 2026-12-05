@@ -75,18 +75,18 @@ fn a_resume_step_with_the_stop_retired_and_the_record_off_held_reads_as_stopping
     let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
     app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
     app.run("transport.record", json!({})).unwrap();
-    until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing() && a.player_requests.recording.is_none());
+    until(&mut app, 400, |a| a.engine.transport.recording && a.is_playing() && !crate::host::testing::record_tracked(a));
     app.player.as_ref().unwrap().hold_notices(true);
     app.run("transport.locate", json!({"at": 96_000})).unwrap();
-    until(&mut app, 40, |a| !a.midi_stop_pending() && !a.is_playing());
-    assert!(app.player_requests.recording.is_some(), "the record-off is still tracked: its receipt is held");
+    until(&mut app, 40, |a| !crate::host::testing::stop_tracked(a) && !a.is_playing());
+    assert!(crate::host::testing::record_tracked(&app), "the record-off is still tracked: its receipt is held");
     for _ in 0..5 {
         step(&mut app);
         assert_eq!(app.transport_phase(), TransportPhase::StopPending { then: AfterStop::Resume(96_000) });
-        assert_eq!(app.midi_transport.take_locate, Some(96_000), "no resume while the record-off is outstanding");
+        assert_eq!(crate::host::testing::resume_target(&app), Some(96_000), "no resume while the record-off is outstanding");
     }
     app.player.as_ref().unwrap().hold_notices(false);
-    until(&mut app, 40, |a| a.midi_transport.take_locate.is_none());
+    until(&mut app, 40, |a| crate::host::testing::resume_target(a).is_none());
     assert_eq!(app.take_plan.as_ref().map(|plan| plan.start), Some(96_000), "the pass resumed at the target");
     assert_eq!(app.record_start, 96_000);
 }
@@ -135,17 +135,21 @@ fn an_old_players_drained_completion_delivered_after_the_replacement_is_dropped(
             app.player.as_ref().unwrap().step_device_free();
         }
         app.player.as_ref().unwrap().hold_frontiers(false).unwrap();
-        let released = app.drain_receipts();
-        assert!(released.stopped, "the drain saw the Stop complete");
+        let drained = app.drain_tagged();
+        let frontier = drained.iter().copied().find(|t| t.event() == crate::host::lifecycle::Event::StopFrontier);
+        let frontier = frontier.expect("the drain saw the Stop complete");
+        let stopped_at = app.player.as_ref().unwrap().position();
+        assert!(stopped_at > 0, "the transport played before the Stop");
         if replaced {
             let new = transit_playback::Player::prepare_device_free(app.engine.session_arc()).unwrap();
             app.player = Some(new);
             let _ = app.admit(crate::host::Cause::OldPlayerRetired);
         }
-        app.engine.transport.position = 1_234;
         app.midi_transport.retained = 0;
-        app.run_released(released, false);
-        let parked = app.midi_transport.retained == 1_234;
+        let delivered = app.lifecycle_deliver(frontier).is_some();
+        assert_eq!(delivered, !replaced, "replaced: {replaced}");
+        // Parked: the completion keeps the applied stop position as the retained one (R6).
+        let parked = app.midi_transport.retained == stopped_at;
         assert_eq!(parked, !replaced, "replaced: {replaced}");
     }
 }

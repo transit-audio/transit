@@ -61,7 +61,7 @@ pub use transit_midi_io::TRANSPORT_CAPACITY;
 pub use transit_plugin_host::{GaveUp, LoadPhase, Quarantined, RELOG_EVERY, StuckCall, loading_text, seconds_text};
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use transit_mix::{MAX_CHANNELS, StripMeter, itu_stereo_fold};
 use transit_model::{Session, TrackId};
 
@@ -117,19 +117,11 @@ struct Metro {
     count_in_left: AtomicI64,
     /// Length of the running count-in, in project samples.
     count_in_total: AtomicI64,
-    /// Why the recording start at the end of a count-in failed (a [`StartFailure`] code); 0 when it
-    /// did not. Main takes it with `swap`.
-    start_failure: AtomicU8,
 }
 
 impl Default for Metro {
     fn default() -> Self {
-        Self {
-            gain: AtomicU32::new(1.0f32.to_bits()),
-            count_in_left: AtomicI64::new(0),
-            count_in_total: AtomicI64::new(0),
-            start_failure: AtomicU8::new(0),
-        }
+        Self { gain: AtomicU32::new(1.0f32.to_bits()), count_in_left: AtomicI64::new(0), count_in_total: AtomicI64::new(0) }
     }
 }
 

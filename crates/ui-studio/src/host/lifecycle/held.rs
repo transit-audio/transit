@@ -4,7 +4,7 @@
 //! deferred, so work of an older generation is dropped rather than released (section 7, step 4).
 //! A Stop, Reset, fault or the old Player's retirement empties both.
 //!
-//! Plain data, generic over the host's command type. Unused by the app until the activation.
+//! Plain data, generic over the host's command type.
 
 use super::types::{DEFERRED_LIMIT, Held};
 
@@ -94,6 +94,11 @@ impl<C> Deferred<C> {
 
     pub fn is_empty(&self) -> bool {
         self.commands.is_empty()
+    }
+
+    /// The deferred commands, in order.
+    pub fn commands(&self) -> impl Iterator<Item = &C> {
+        self.commands.iter().map(|(c, _)| c)
     }
 }
 

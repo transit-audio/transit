@@ -19,18 +19,40 @@ mod admission;
 pub(crate) use admission::{Admission, Cause, reply};
 mod autosave;
 #[cfg(test)]
+mod behavior_tests;
+#[cfg(test)]
+mod command_accounting_tests;
+#[cfg(test)]
+mod compat_play_refusal_tests;
+#[cfg(test)]
+mod compat_play_tests;
+#[cfg(test)]
 mod delivery_tests;
+mod drive;
+pub(crate) use drive::{HostLifecycle, MIDI_TRANSPORT_LOST};
 #[cfg(test)]
 mod error_status_tests;
+#[cfg(test)]
+mod gates_tests;
 pub mod lifecycle;
+#[cfg(test)]
+mod natural_end_retained_tests;
+#[cfg(test)]
+mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
+#[cfg(test)]
+mod position_tests;
 pub(crate) mod reconnect;
 mod recording;
 pub(crate) mod state_guard;
+#[cfg(test)]
+mod status_order_tests;
 mod step;
 #[cfg(test)]
 mod step_tests;
+#[cfg(test)]
+mod stop_ingress_tests;
 mod submit;
 #[cfg(test)]
 pub(crate) mod testing;
@@ -65,8 +87,16 @@ impl StudioApp {
     /// keeps an input it opened with the output (ASIO) and closes any other. Must run before the
     /// player is dropped (E5).
     pub fn close_input(&mut self) {
-        if self.finalizing() {
-            self.finish_recording();
+        if self.player.is_none() {
+            if self.finalizing() {
+                self.finish_recording();
+            }
+        } else if self.take_resources() {
+            // The pass's record-off belongs to the lifecycle (a Stop out of the pass finalized
+            // it); what is left here is its prepared resources, finalized without submitting
+            // another record-off (section 8: finalizing cleanup is idempotent).
+            self.end_pass_capture();
+            self.place_pass(None);
         }
         if let Some(p) = &self.player {
             if self.player_requests.result(&mut self.status, p.close_input(&mut self.recorder)).is_none() {
@@ -94,60 +124,23 @@ impl StudioApp {
         ShutDown { clean, autosaved }
     }
 
-    /// The step's receipts (H1): drain them, then run what they released with playing and
-    /// position read from the Player at that moment, as before.
+    /// The step's receipts (H1): admission steps 2 to 4 (drain, refresh, the queued deliveries)
+    /// and the owed-Stop retry, inside the step's own admission frame (a nested request a
+    /// transition makes is applied inside it, without draining again).
     pub(crate) fn poll_player(&mut self) {
-        let released = self.drain_receipts();
-        if let Some(p) = &self.player {
-            let (playing, position) = (p.is_playing(), p.position());
-            if released.stopped && !playing {
-                self.engine.transport.position = position;
-            }
-            self.run_released(released, playing);
+        if self.player.is_none() {
+            return;
         }
+        let outer = std::mem::replace(&mut self.admission.active, true);
+        self.drain_refresh_deliver();
+        self.retry_owed_stop();
+        self.lifecycle_fault_boundary();
+        self.publish_transport();
+        self.admission.active = outer;
     }
 
-    /// Classify the Player's notices (until a poll returns fewer than its buffer holds), then its
-    /// acknowledgment frontiers: each receipt retires its request and today's text rules apply;
-    /// what they release is returned, not run (ADR 0062 section 7, step 2).
-    pub(crate) fn drain_receipts(&mut self) -> Released {
-        // What is drained carries the runtime of the Player it came from (ADR 0062 section 4).
-        let runtime = self.admission.player_runtime;
-        let Some(p) = &self.player else { return Released { runtime, ..Released::default() } };
-        let mut collect = false;
-        loop {
-            let polled = p.poll_notices(&mut self.player_requests.notices);
-            let count = self.player_requests.result(&mut self.status, polled).unwrap_or(0);
-            for index in 0..count.min(self.player_requests.notices.len()) {
-                if let Some(notice) = self.player_requests.notices.get_mut(index).and_then(Option::take) {
-                    collect |= self.player_requests.notice(notice, &mut self.status, &mut self.engine.transport.recording);
-                }
-            }
-            if count < self.player_requests.notices.len() {
-                break;
-            }
-        }
-        let stopped = self
-            .player_requests
-            .result(&mut self.status, p.recovery_progress())
-            .is_some_and(|frontiers| self.player_requests.recovery(frontiers, &mut self.status));
-        Released { stopped, collect, runtime }
-    }
-
-    /// Run what the receipts released, with `playing` observed after them and the position
-    /// already published: a completed Stop parks the transport, a refused start's take is
-    /// collected, and the latched start moves the planned take.
-    pub(crate) fn run_released(&mut self, released: Released, playing: bool) {
-        // Checked again at delivery: what a retired Player's drain released acts on nothing.
-        let current = released.runtime == self.admission.player_runtime;
-        let Released { stopped, collect, .. } = released;
-        let (stopped, collect) = (stopped && current, collect && current);
-        if stopped && !playing {
-            self.complete_stop();
-        }
-        if collect && self.finalizing() {
-            self.finish_recording();
-        }
+    /// The latched start moves the planned take (and its autosave plan) to where it latched.
+    pub(crate) fn follow_latch(&mut self) {
         if let Some(point) = self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start)
             && self.take_plan.as_ref().is_some_and(|plan| !plan.takes.is_empty() && plan.start != point.position.sample)
         {
@@ -190,17 +183,6 @@ impl StudioApp {
             }
         }
     }
-}
-
-/// What a drain of the Player's receipts released, run after the refresh (ADR 0062 section 7).
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Released {
-    /// The tracked Stop retired.
-    stopped: bool,
-    /// A refused start needs its armed take collected.
-    collect: bool,
-    /// The runtime of the Player it was drained from (`Admission::player_runtime`).
-    runtime: u64,
 }
 
 /// Instant attack, ~26 dB/s release for `level`. The hold line rises instantly, stays
@@ -328,48 +310,23 @@ pub(crate) enum JournalStep {
     Cleared(transit_engine::autosave::Ticket),
 }
 
+/// The Player's notice buffer and the error text accumulated for the status line. The requests
+/// themselves are the lifecycle's tracked facts (ADR 0062 section 4); this keeps no request.
 pub(crate) struct PlayerRequests {
     notices: [Option<transit_playback::PlayerNotice>; 64],
-    pub(crate) play: Option<transit_playback::action_lane::Sequence>,
-    pub(crate) locate: Option<transit_playback::action_lane::Sequence>,
-    stop: Option<transit_playback::action_lane::Sequence>,
-    release: Option<transit_playback::action_lane::Sequence>,
-    pub(crate) recording: Option<transit_playback::action_lane::Sequence>,
     error: Option<String>,
-    /// What the transport phase is derived from besides the sequences (ADR 0062 slice S1).
-    pub(crate) meta: lifecycle::RequestMeta,
+    /// A Player call came back `Faulted`: the host feeds R13 to the lifecycle at its next
+    /// boundary (the end of the admission or step block that saw it).
+    pub(crate) faulted: bool,
 }
 
 impl Default for PlayerRequests {
     fn default() -> Self {
-        Self {
-            notices: [None; 64],
-            play: None,
-            locate: None,
-            stop: None,
-            release: None,
-            recording: None,
-            error: None,
-            meta: lifecycle::RequestMeta::default(),
-        }
+        Self { notices: [None; 64], error: None, faulted: false }
     }
 }
 
 impl PlayerRequests {
-    pub(crate) fn reset(&mut self) {
-        let (error, mut meta) = (self.error.take(), std::mem::take(&mut self.meta));
-        // Sequences restart for each Player: what is keyed by an old Player's sequence must not
-        // match a new request. The stop reason and the pass (read only while its planned take
-        // lives) are not keyed that way.
-        meta.play_start = None;
-        meta.record_off = None;
-        *self = Self { error, meta, ..Self::default() };
-    }
-
-    pub(crate) fn pending(&self) -> bool {
-        self.play.is_some() || self.locate.is_some() || self.stop.is_some() || self.release.is_some() || self.recording.is_some()
-    }
-
     pub(crate) fn fail(&mut self, status: &mut String, message: String) {
         log::warn!("{message}");
         let error = self.error.get_or_insert_with(String::new);
@@ -385,7 +342,7 @@ impl PlayerRequests {
             Ok(value) => Some(value),
             Err(error) => {
                 if error == transit_playback::PlayerError::Faulted {
-                    self.reset();
+                    self.faulted = true;
                 }
                 self.fail(status, error.to_string());
                 None
@@ -393,56 +350,9 @@ impl PlayerRequests {
         }
     }
 
-    /// Returns true when a refused start requires collecting an armed take. Today's text and
-    /// flag rules over [`PlayerRequests::classify`].
-    pub(crate) fn notice(&mut self, notice: transit_playback::PlayerNotice, status: &mut String, recording: &mut bool) -> bool {
-        use transit_playback::{PlayerCommand, action_lane::Outcome};
-        match self.classify(notice) {
-            lifecycle::Classified::Session(rejected) => {
-                if let Some(text) = rejected {
-                    self.fail(status, text);
-                }
-            }
-            lifecycle::Classified::Action { receipt: r, applied, play, record } => {
-                if play && applied && status == "Play pending" {
-                    *status = "Playing".into();
-                }
-                if record && applied {
-                    match r.payload {
-                        PlayerCommand::Recording(on) => *recording = on,
-                        PlayerCommand::Record { .. } => {
-                            *recording = true;
-                            if status == "Record pending" {
-                                *status = "Recording".into();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if !applied && !matches!(r.outcome, Outcome::Stopped | Outcome::NotesReleased) {
-                    log::warn!("Audio action {} refused: {:?} ({:?})", r.sequence.get(), r.outcome, r.handler_result);
-                    self.fail(status, refusal_text(r.outcome, r.handler_result));
-                }
-                return (play || record) && !applied && self.stop.is_none();
-            }
-        }
-        false
-    }
-
-    /// Today's text rules over [`PlayerRequests::frontiers`]; true when the tracked Stop retired.
-    pub(crate) fn recovery(
-        &mut self,
-        frontiers: (transit_playback::action_lane::Sequence, transit_playback::action_lane::Sequence),
-        status: &mut String,
-    ) -> bool {
-        let reached = self.frontiers(frontiers);
-        if reached.stop && status == "Stop pending" {
-            *status = "Stopped".into();
-        }
-        if reached.release {
-            *status = "All MIDI notes off".into();
-        }
-        reached.stop
+    /// The error text a replaced or reset runtime refused is not the user's: dropped.
+    pub(crate) fn clear_error(&mut self) {
+        self.error = None;
     }
 
     pub(crate) fn show_error(&mut self, status: &mut String) {

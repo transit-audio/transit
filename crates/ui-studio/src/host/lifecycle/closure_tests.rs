@@ -144,6 +144,7 @@ fn facts(a: &Abs, env: Env) -> Facts {
         finalizing: env.finalizing,
         reopen_pending: env.reopen,
         selectors: Selectors::FINAL,
+        compat_cancel: None,
     }
 }
 
@@ -211,8 +212,8 @@ fn events(a: &Abs, t: Ticket, older: Ticket) -> Vec<(Event, Abs)> {
             for &starts in dec(a.starts) {
                 if starts >= members {
                     let next = Abs { members, starts, ..*a };
-                    push(Event::PlayApplied(PlayOf::Group { current: true }), next);
-                    push(Event::PlayRefused(PlayOf::Group { current: true }), next);
+                    push(Event::PlayApplied(PlayOf::Group { current: true, newest: false }), next);
+                    push(Event::PlayRefused(PlayOf::Group { current: true, newest: false }), next);
                 }
             }
         }
@@ -221,8 +222,8 @@ fn events(a: &Abs, t: Ticket, older: Ticket) -> Vec<(Event, Abs)> {
         for &starts in dec(a.starts) {
             if starts >= a.members {
                 let next = Abs { starts, ..*a };
-                push(Event::PlayApplied(PlayOf::Group { current: false }), next);
-                push(Event::PlayRefused(PlayOf::Group { current: false }), next);
+                push(Event::PlayApplied(PlayOf::Group { current: false, newest: false }), next);
+                push(Event::PlayRefused(PlayOf::Group { current: false, newest: false }), next);
             }
         }
     }

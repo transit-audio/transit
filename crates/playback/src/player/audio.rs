@@ -1046,10 +1046,8 @@ impl Audio {
             // The clock was warming up when Record arrived: try again at this block boundary.
             let mut live = self.plans.processing();
             let ahead = self.read.ahead(u64::from(self.sample_rate) * u64::from(self.transport.speed));
-            if let Some(result) = self.transport.retry_waiting(&mut live, ahead) {
-                if let Some(failure) = StartFailure::of(result) {
-                    self.shared.metro.start_failure.store(failure as u8, Ordering::Relaxed);
-                }
+            // A failure is published through the ticket's stage (ADR 0062 section 6).
+            if self.transport.retry_waiting(&mut live, ahead).is_some() {
                 self.converter_follows_starts();
             }
         }
@@ -1063,11 +1061,9 @@ impl Audio {
             self.transport.count_in = None;
             let ahead = self.read.ahead(u64::from(self.sample_rate) * u64::from(self.transport.speed));
             let mut live = self.plans.processing();
-            let result = self.transport.record_ahead(counting.ticket, counting.from, counting.end, counting.looped, &mut live, ahead);
-            if let Some(failure) = StartFailure::of(result) {
-                // `record` cancelled the ticket and left the transport parked: tell Main why.
-                self.shared.metro.start_failure.store(failure as u8, Ordering::Relaxed);
-            }
+            // A failure leaves the transport parked; `record` published it through the ticket's
+            // stage (ADR 0062 section 6).
+            let _ = self.transport.record_ahead(counting.ticket, counting.from, counting.end, counting.looped, &mut live, ahead);
             self.converter_follows_starts();
             self.publish_count_in();
         }

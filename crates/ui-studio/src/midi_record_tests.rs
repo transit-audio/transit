@@ -28,7 +28,7 @@ fn transport_locate_finalizes_the_pass_before_restart_failure_and_keeps_the_take
     // Admitted at once (ADR 0062 section 7): the pass is finalized when the command returns.
     app.run("transport.locate", json!({"at": 4 * BEAT})).unwrap();
     assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 1);
-    assert_eq!(app.midi_transport.take_locate, Some(4 * BEAT));
+    assert_eq!(crate::host::testing::resume_target(&app), Some(4 * BEAT));
     app.handle_transport(0.0);
     assert!(crate::host::testing::nothing_records(&app) && !app.is_playing());
     assert_eq!(app.status, "Cannot record: no audio device is open to record MIDI");
@@ -40,9 +40,9 @@ fn transport_locate_passes_remain_one_record_undo_operation() {
     let (mut app, track) = app();
     let before = app.engine.undo_history().len();
     // Substitute finished device captures for two adjacent passes, preserving host finalization.
-    app.midi_transport.take_locate = Some(4 * BEAT);
+    crate::host::testing::set_resume(&mut app, Some(4 * BEAT));
     record(&mut app, 0, None, BEAT, pass(track, Some(0), vec![on(LATCH, track, 60), off(LATCH + 12_000, track, 60)]));
-    app.midi_transport.take_locate = None;
+    crate::host::testing::set_resume(&mut app, None);
     record(&mut app, 4 * BEAT, None, 5 * BEAT, pass(track, Some(4 * BEAT), vec![on(LATCH, track, 64), off(LATCH + 12_000, track, 64)]));
     assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 2);
     assert_eq!(app.engine.undo_history().len(), before + 1);
@@ -54,9 +54,9 @@ fn transport_locate_passes_remain_one_record_undo_operation() {
 fn undo_between_transport_locate_passes_does_not_fold_an_unrelated_edit() {
     let (mut app, track) = app();
     let before = app.engine.undo_history().len();
-    app.midi_transport.take_locate = Some(4 * BEAT);
+    crate::host::testing::set_resume(&mut app, Some(4 * BEAT));
     record(&mut app, 0, None, BEAT, pass(track, Some(0), vec![on(LATCH, track, 60), off(LATCH + 12_000, track, 60)]));
-    app.midi_transport.take_locate = None;
+    crate::host::testing::set_resume(&mut app, None);
     app.run("edit.undo", json!({})).unwrap();
     record(&mut app, 4 * BEAT, None, 5 * BEAT, pass(track, Some(4 * BEAT), vec![on(LATCH, track, 64), off(LATCH + 12_000, track, 64)]));
     assert_eq!(app.engine.undo_history().len(), before + 1);

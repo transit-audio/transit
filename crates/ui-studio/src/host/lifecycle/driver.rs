@@ -1,7 +1,6 @@
-//! The unattached integration path (ADR 0062 slice S2d, before the activation): the lifecycle's
-//! own state (the authoritative phase, the request ledger, the held start and the deferred
-//! commands, `faulted`, speed, the reset generation) and the adapter that applies a reducer step's
-//! effects in order through a [`Port`].
+//! The integration path (ADR 0062 slice S2d): the lifecycle's own state (the authoritative phase,
+//! the request ledger, the held start and the deferred commands, `faulted`, speed, the reset
+//! generation) and the adapter that applies a reducer step's effects in order through a [`Port`].
 //!
 //! The order the record requires, and where it is kept here:
 //! - **retirement before the reducer**: [`Lifecycle::receipt`], [`Lifecycle::frontiers`] and
@@ -10,15 +9,17 @@
 //! - **stale work rejected, at drain and again at delivery**: they take the runtime the work was
 //!   drained under and return nothing for another runtime; what they return is a [`Tagged`]
 //!   event carrying that runtime through every queue (its fields private, made only here), and
-//!   [`Lifecycle::deliver`] checks it again and decides and applies it in the same call, so no
-//!   decision made from it can be queued across a replacement. Host events go through
-//!   [`Lifecycle::admit`] with a [`HostEvent`], which refuses every drained kind; the raw reducer
-//!   and the step application are private to the lifecycle module. So a drained event, or a
-//!   decision made from one, acts only on the runtime it came from, with no caller discipline (the
-//!   ledger contract: queued work never takes the runtime current when it is applied);
-//! - **one ordered execution**: [`Lifecycle::apply`] executes `Step::effects` front to back and
-//!   each effect completes before the next begins, host effects included ([`Port::host`],
-//!   [`Port::finish_pass`], [`Port::admit_held`]);
+//!   [`deliver_on`] checks it again and decides and applies it in the same call, so no decision
+//!   made from it can be queued across a replacement. Host events go through [`admit_on`] with a
+//!   [`HostEvent`], which refuses every drained kind; the raw reducer and the step application are
+//!   private to the lifecycle module. So a drained event, or a decision made from one, acts only on
+//!   the runtime it came from, with no caller discipline (the ledger contract: queued work never
+//!   takes the runtime current when it is applied);
+//! - **one ordered execution**: [`apply`] executes `Step::effects` front to back and each effect
+//!   completes before the next begins, host effects included ([`Port::host`],
+//!   [`Port::finish_pass`], [`Port::admit_held`]). The lifecycle is read through the [`Host`] at
+//!   every effect: a nested admission made inside an effect (Park's held start, Return to Zero)
+//!   runs on the same authoritative lifecycle, in place, without a second drain;
 //! - **a failed submission creates no fact** (record section 6): only [`Submitted::Tracked`]
 //!   reaches the ledger. A Stop refused without faulting is owed (W1) and the transition goes on
 //!   (finalization still runs). A Start or Record refused without faulting applies nothing after
@@ -38,14 +39,23 @@
 //!   a Start (C1 to C4, C9, the compatibility starts) or a render Play keeps the phase the
 //!   transition began in; a Record from S, SP or P (C7) keeps it too and cleans up its preparation;
 //!   the Resume's restart (H2) completes the Resume: Stopped, deferred commands released.
-//!
-//! Unused by the app until the activation commit.
+//! - **continuation across a nested runtime replacement**: a transition installs its phase before
+//!   its effects, and a submission's preconditions can replace the Player inside the submission (a
+//!   session publication that needs the device reopened: V4a, the actual retirement and V4b run
+//!   nested, and V4b installs Stopped for the new Player). The adapter compares the runtime number
+//!   before and after each submission. When it changed and the submission was tracked, the request
+//!   is a fact of the new runtime and the transition continues there: its phase is installed again
+//!   over the one the nested retirement installed (a Start tracked on the new Player is StartPending,
+//!   never Stopped with an executable Play). When it changed and the submission was refused or
+//!   faulted, the phase the nested retirement installed stands: the phase the transition began in
+//!   belonged to the retired runtime.
 
 use super::held::{Deferred, HeldStart};
 use super::ledger::{Ledger, Retired};
 use super::phase::{AfterStop, TransportPhase};
 use super::types::{Effect, Event, Facts, Held, PlayOf, RecordStart, Selectors, Speed, StartCommand, Step};
 use std::time::Duration;
+use transit_playback::CountIn;
 use transit_playback::record::start::{Point, StartFailure, Ticket};
 use transit_time::Samples;
 
@@ -87,12 +97,51 @@ pub trait Port<S> {
     fn host(&mut self, effect: Effect, requests: &Ledger<S>) -> Vec<Submitted<S>>;
     /// Finalize the pass (`finish_recording`), in its own internal order; returns its record-off
     /// submission when it made one. `faulted`: the runtime faulted, Player errors are ignored.
-    fn finish_pass(&mut self, faulted: bool) -> Option<Submitted<S>>;
+    /// `count_in`: the count-in the pass phase carried (B10: the plan lives in the phase), for the
+    /// take's plan fallback.
+    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>) -> Option<Submitted<S>>;
     /// Clean up the prepared resources of a Record whose submission was refused (preparation is
     /// not a fact, section 4).
     fn record_refused(&mut self, start: RecordStart);
     /// Admit Park's held start at completion, nested inside the transition.
     fn admit_held(&mut self, held: Held);
+}
+
+/// A port that holds the lifecycle it drives (the app's Player port: the lifecycle is the app's
+/// own, so a nested admission made inside an effect, a held start's or Return to Zero's, sees and
+/// changes the same authoritative lifecycle, in place, without a second drain).
+pub trait Host<S, C>: Port<S> {
+    fn lifecycle(&mut self) -> &mut Lifecycle<S, C>;
+}
+
+/// A lifecycle and a separate port (tests, and any port that does not hold its lifecycle).
+struct Pair<'a, S, C, P> {
+    lifecycle: &'a mut Lifecycle<S, C>,
+    port: &'a mut P,
+}
+
+impl<S, C, P: Port<S>> Port<S> for Pair<'_, S, C, P> {
+    fn submit(&mut self, submission: Submission) -> Submitted<S> {
+        self.port.submit(submission)
+    }
+    fn host(&mut self, effect: Effect, requests: &Ledger<S>) -> Vec<Submitted<S>> {
+        self.port.host(effect, requests)
+    }
+    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>) -> Option<Submitted<S>> {
+        self.port.finish_pass(faulted, count_in)
+    }
+    fn record_refused(&mut self, start: RecordStart) {
+        self.port.record_refused(start);
+    }
+    fn admit_held(&mut self, held: Held) {
+        self.port.admit_held(held);
+    }
+}
+
+impl<S, C, P: Port<S>> Host<S, C> for Pair<'_, S, C, P> {
+    fn lifecycle(&mut self) -> &mut Lifecycle<S, C> {
+        self.lifecycle
+    }
 }
 
 /// An event with the runtime it was drained under.
@@ -108,8 +157,8 @@ impl<T: Copy> Tagged<T> {
         self.runtime
     }
 
-    /// The event, read only: it can act only through [`Lifecycle::deliver`] (the raw reducer and
-    /// the step application are private to the lifecycle module).
+    /// The event, read only: it can act only through [`deliver_on`] (the raw reducer and the step
+    /// application are private to the lifecycle module).
     pub fn event(&self) -> T {
         self.event
     }
@@ -122,9 +171,9 @@ impl<T: Copy> Tagged<T> {
 }
 
 /// An event that is not drained from a Player (a command, an observation, a timer, a device or
-/// host event): the only kind [`Lifecycle::next`] takes. Receipts, frontiers, stages and session
-/// notices are refused here and reach the reducer through [`Lifecycle::deliver`] with their
-/// runtime.
+/// host event): the only kind [`Lifecycle::next`] and [`admit_on`] take. Receipts, frontiers,
+/// stages and session notices are refused here and reach the reducer through [`deliver_on`] with
+/// their runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HostEvent(Event);
 
@@ -152,6 +201,11 @@ impl HostEvent {
                 | Event::StageCancelled(_)
         );
         (!drained).then_some(Self(event))
+    }
+
+    /// The event.
+    pub fn event(&self) -> Event {
+        self.0
     }
 }
 
@@ -224,7 +278,11 @@ pub enum ReceiptKind {
     Applied,
     /// The Record's receipt reported the latch (`RecordingStarted`).
     Started(Point),
-    Refused,
+    /// `newest`: the host's Play slot held this receipt's runtime and sequence (a Play-family
+    /// start only; see [`PlayOf::Group`]).
+    Refused {
+        newest: bool,
+    },
 }
 
 impl<S: Copy + Ord, C> Lifecycle<S, C> {
@@ -245,6 +303,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             finalizing: o.take_resources || self.requests.tracked().record_off,
             reopen_pending: o.reopen_pending,
             selectors: self.selectors,
+            compat_cancel: self.requests.compat_cancel(),
         }
     }
 
@@ -260,8 +319,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
     /// Admit a host event: decide and apply it in one call. `command` is the host command it
     /// admits (deferred when the step defers it); `now` stamps an owed Stop.
     pub fn admit(&mut self, event: HostEvent, o: Observed, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
-        let step = self.step(&event.0, o);
-        self.apply(step, command, now, port)
+        admit_on(&mut Pair { lifecycle: self, port }, event, o, command, now)
     }
 
     /// Deliver an event drained from a Player: checked against the current runtime, then decided
@@ -269,153 +327,13 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
     /// (nothing applied) when it was drained under another runtime (a retired Player's), however
     /// long it was queued.
     pub fn deliver(&mut self, tagged: Tagged<Event>, o: Observed, now: Duration, port: &mut impl Port<S>) -> Option<Applied<C>> {
-        if tagged.runtime != self.requests.runtime() {
-            return None;
-        }
-        let step = self.step(&tagged.event, o);
-        Some(self.apply(step, None, now, port))
+        deliver_on(&mut Pair { lifecycle: self, port }, tagged, o, now)
     }
 
-    /// Apply `step` in order, each effect completing before the next. Private: a step is applied
-    /// only by [`Lifecycle::admit`] and [`Lifecycle::deliver`], right where it is decided.
-    fn apply(&mut self, step: Step, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
-        let mut out =
-            Applied { released: Vec::new(), refused: Vec::new(), first_refusal: None, faulted: false, overflow: Vec::new(), step: step.clone() };
-        if step.result.is_err() {
-            return out;
-        }
-        // A retirement (R13, the owed-Stop deadline's fault path, V3, V4b) completes despite a
-        // Faulted submission among its cleanup calls (section 4: "cleanup calls that fail create
-        // no facts"; section 11: "R13 and V3 cancel the render first and then retire every fact,
-        // including what the cancel returned"). Outside one, a Faulted refusal ends the application
-        // and requests R13. A Faulted refusal inside a retirement that does not fault (V3, V4b)
-        // still requests R13 once it is done.
-        let retirement = step.effects.contains(&Effect::RetireAll);
-        let fault_path = step.effects.contains(&Effect::SetFaulted);
-        let began = self.phase;
-        self.phase = step.phase;
-        let mut command = command;
-        for effect in step.effects {
-            let submission = match effect {
-                Effect::SubmitStart(start) => Some(Submission::Start(start)),
-                Effect::SubmitRecord(start) => Some(Submission::Record(start)),
-                Effect::SubmitStop | Effect::RetryOwedStop => Some(Submission::Stop),
-                Effect::SubmitLocate(at) => Some(Submission::Locate(at)),
-                Effect::SubmitRelease => Some(Submission::Release),
-                Effect::SubmitSetLoop => Some(Submission::SetLoop),
-                Effect::SubmitRenderPlay => Some(Submission::RenderPlay),
-                _ => None,
-            };
-            if let Some(submission) = submission {
-                match port.submit(submission) {
-                    Submitted::Tracked(s) => self.track(submission, s),
-                    Submitted::Refused(text) => {
-                        out.refused.push(submission);
-                        out.first_refusal.get_or_insert(text);
-                        match submission {
-                            Submission::Stop => self.requests.owe_stop(now),
-                            Submission::Start(_) | Submission::RenderPlay => {
-                                self.phase = began;
-                                return out;
-                            }
-                            Submission::Record(start) => {
-                                port.record_refused(start);
-                                if let TransportPhase::StopPending { then: AfterStop::Resume(_) } = began {
-                                    // H2: the Resume's restart refused locally completes the Resume:
-                                    // Stopped, the finished take preserved, the reason shown (the
-                                    // host's refusal text), the deferred commands released (section
-                                    // 10; tables A H2).
-                                    self.phase = TransportPhase::Stopped;
-                                    out.released.extend(self.deferred.release(self.reset_generation));
-                                } else {
-                                    self.phase = began;
-                                }
-                                return out;
-                            }
-                            Submission::RecordOff | Submission::Locate(_) | Submission::Release | Submission::SetLoop => {}
-                        }
-                    }
-                    Submitted::Faulted if retirement => out.faulted |= !fault_path,
-                    Submitted::Faulted => {
-                        out.faulted = true;
-                        self.phase = began;
-                        return out;
-                    }
-                }
-                continue;
-            }
-            match effect {
-                Effect::FinishPass => match port.finish_pass(self.faulted) {
-                    Some(Submitted::Tracked(s)) if !self.faulted => self.requests.record_off(s),
-                    Some(Submitted::Refused(text)) => {
-                        out.refused.push(Submission::RecordOff);
-                        out.first_refusal.get_or_insert(text);
-                    }
-                    Some(Submitted::Faulted) if retirement => out.faulted |= !fault_path && !self.faulted,
-                    Some(Submitted::Faulted) if !self.faulted => {
-                        out.faulted = true;
-                        self.phase = began;
-                        return out;
-                    }
-                    _ => {}
-                },
-                Effect::NewGroup => self.requests.new_group(),
-                Effect::CloseGroup => self.requests.close_group(),
-                Effect::GroupApplied => self.requests.group_applied(),
-                Effect::RetireAll => {
-                    // The host's part (finalizing prepared resources) sees the facts it retires;
-                    // then every fact, the held start and the deferred commands are retired.
-                    port.host(effect, &self.requests);
-                    self.requests.retire_all();
-                    self.held.drop_held();
-                    self.deferred.discard();
-                }
-                Effect::SetFaulted => self.faulted = true,
-                Effect::ClearFaulted => self.faulted = false,
-                Effect::SetSpeed(speed) => {
-                    self.speed = speed;
-                    port.host(effect, &self.requests);
-                }
-                Effect::Hold(held) => self.held.hold(held),
-                Effect::DropHeld => self.held.drop_held(),
-                Effect::Defer => {
-                    if let Some(c) = command.take() {
-                        out.overflow.extend(self.deferred.defer_all([c], self.reset_generation));
-                    }
-                }
-                Effect::DiscardDeferred => self.deferred.discard(),
-                Effect::ReleaseDeferred => out.released.extend(self.deferred.release(self.reset_generation)),
-                Effect::AdmitHeld => {
-                    if let Some(held) = self.held.take_current(self.reset_generation) {
-                        port.admit_held(held);
-                    }
-                }
-                Effect::CancelRender(_) | Effect::TrackRenderObligations => {
-                    // Every returned Stop is booked first (a Faulted one creates no fact and is not
-                    // owed). A fault among them ends the application outside a retirement (R13
-                    // required); inside one the retirement goes on and covers what was booked.
-                    let mut faulted = false;
-                    for stop in port.host(effect, &self.requests) {
-                        match stop {
-                            Submitted::Tracked(s) => self.requests.render_stop(s),
-                            Submitted::Refused(_) => self.requests.owe_stop(now),
-                            Submitted::Faulted => faulted = true,
-                        }
-                    }
-                    if faulted && retirement {
-                        out.faulted |= !fault_path;
-                    } else if faulted {
-                        out.faulted = true;
-                        self.phase = began;
-                        return out;
-                    }
-                }
-                other => {
-                    port.host(other, &self.requests);
-                }
-            }
-        }
-        out
+    /// Test only: apply a step decided earlier (the driver's unit tests build steps by hand).
+    #[cfg(test)]
+    pub(super) fn apply(&mut self, step: Step, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
+        apply(&mut Pair { lifecycle: self, port }, step, command, now)
     }
 
     fn track(&mut self, submission: Submission, s: S) {
@@ -437,16 +355,18 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
         if runtime != self.requests.runtime() {
             return None;
         }
-        let applied = !matches!(kind, ReceiptKind::Refused);
+        let applied = !matches!(kind, ReceiptKind::Refused { .. });
         let event = match self.requests.receipt(runtime, s) {
-            Retired::Start { current } if applied => Event::PlayApplied(PlayOf::Group { current }),
-            Retired::Start { current } => Event::PlayRefused(PlayOf::Group { current }),
+            Retired::Start { current } if applied => Event::PlayApplied(PlayOf::Group { current, newest: false }),
+            Retired::Start { current } => {
+                Event::PlayRefused(PlayOf::Group { current, newest: matches!(kind, ReceiptKind::Refused { newest: true }) })
+            }
             Retired::RenderPlay if applied => Event::PlayApplied(PlayOf::Render),
             Retired::RenderPlay => Event::PlayRefused(PlayOf::Render),
             Retired::Record(ticket) => match kind {
                 ReceiptKind::Started(latch) => Event::RecordStarted { ticket, latch },
                 ReceiptKind::Applied => Event::RecordAdmitted(ticket),
-                ReceiptKind::Refused => Event::RecordRefused { ticket, retired_by_stage: false },
+                ReceiptKind::Refused { .. } => Event::RecordRefused { ticket, retired_by_stage: false },
             },
             Retired::RecordOff if applied => Event::RecordOffApplied,
             Retired::RecordOff => Event::RecordOffRefused,
@@ -497,12 +417,241 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
 
     /// The old Player's actual retirement: every fact retired and a new runtime, the held start
     /// and the deferred commands discarded (V4b's own `RetireAll` and `ClearFaulted` follow
-    /// through [`Lifecycle::apply`]).
+    /// through the application).
     pub fn player_retired(&mut self) {
         self.requests.retire_runtime();
         self.held.drop_held();
         self.deferred.discard();
     }
+}
+
+/// A host effect, seeing the ledger as it stands (a snapshot: the host may change the lifecycle
+/// through a nested admission while it runs).
+fn host_effect<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, effect: Effect) -> Vec<Submitted<S>> {
+    let requests = h.lifecycle().requests.clone();
+    h.host(effect, &requests)
+}
+
+/// The count-in a pass phase carries (B10), for the take's plan fallback.
+fn pass_count_in(phase: &TransportPhase) -> Option<CountIn> {
+    match *phase {
+        TransportPhase::RecordPending { count_in, .. }
+        | TransportPhase::WaitingForClock { count_in, .. }
+        | TransportPhase::Recording { count_in, .. } => count_in,
+        TransportPhase::CountIn { plan, .. } => Some(plan),
+        _ => None,
+    }
+}
+
+/// Admit a host event on the lifecycle `h` holds: decide and apply it in one call. `command` is the
+/// host command it admits (deferred when the step defers it); `now` stamps an owed Stop.
+pub fn admit_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, event: HostEvent, o: Observed, command: Option<C>, now: Duration) -> Applied<C> {
+    let step = h.lifecycle().step(&event.0, o);
+    apply(h, step, command, now)
+}
+
+/// Deliver an event drained from a Player on the lifecycle `h` holds: checked against the current
+/// runtime, then decided and applied in the same call. `None` (nothing applied) for another
+/// runtime's.
+pub fn deliver_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, tagged: Tagged<Event>, o: Observed, now: Duration) -> Option<Applied<C>> {
+    if tagged.runtime != h.lifecycle().requests.runtime() {
+        return None;
+    }
+    let step = h.lifecycle().step(&tagged.event, o);
+    Some(apply(h, step, None, now))
+}
+
+/// Apply `step` in order, each effect completing before the next. Private: a step is applied only
+/// by [`admit_on`] and [`deliver_on`], right where it is decided. The lifecycle is read through
+/// the host at every effect, so what a nested admission inside an effect changed is what the next
+/// effect sees.
+fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration) -> Applied<C> {
+    let mut out =
+        Applied { released: Vec::new(), refused: Vec::new(), first_refusal: None, faulted: false, overflow: Vec::new(), step: step.clone() };
+    if step.result.is_err() {
+        // A refusal's only effect: an attempted PlayExact's retained write (section 9).
+        for effect in step.effects {
+            host_effect(h, effect);
+        }
+        return out;
+    }
+    // A retirement (R13, the owed-Stop deadline's fault path, V3, V4b) completes despite a
+    // Faulted submission among its cleanup calls (section 4: "cleanup calls that fail create
+    // no facts"; section 11: "R13 and V3 cancel the render first and then retire every fact,
+    // including what the cancel returned"). Outside one, a Faulted refusal ends the application
+    // and requests R13. A Faulted refusal inside a retirement that does not fault (V3, V4b)
+    // still requests R13 once it is done.
+    let retirement = step.effects.contains(&Effect::RetireAll);
+    let fault_path = step.effects.contains(&Effect::SetFaulted);
+    let began = h.lifecycle().phase;
+    let count_in = pass_count_in(&began);
+    h.lifecycle().phase = step.phase;
+    let mut command = command;
+    for effect in step.effects {
+        let submission = match effect {
+            Effect::SubmitStart(start) => Some(Submission::Start(start)),
+            Effect::SubmitRecord(start) => Some(Submission::Record(start)),
+            Effect::SubmitStop | Effect::RetryOwedStop => Some(Submission::Stop),
+            Effect::SubmitLocate(at) => Some(Submission::Locate(at)),
+            Effect::SubmitRelease => Some(Submission::Release),
+            Effect::SubmitSetLoop => Some(Submission::SetLoop),
+            Effect::SubmitRenderPlay => Some(Submission::RenderPlay),
+            _ => None,
+        };
+        if let Some(submission) = submission {
+            // The continuation rule across a nested runtime replacement (see the module notes): a
+            // submission whose preconditions replaced the Player is tracked on the new runtime.
+            let runtime = h.lifecycle().requests.runtime();
+            let result = h.submit(submission);
+            let replaced = h.lifecycle().requests.runtime() != runtime;
+            match result {
+                Submitted::Tracked(s) => {
+                    if replaced {
+                        h.lifecycle().phase = step.phase;
+                    }
+                    // An admitted compatibility start in a clock wait (the phase kept): its
+                    // cancellation of the wait keeps the pass (S2d's activation rule).
+                    if let (
+                        Submission::Start(_),
+                        TransportPhase::WaitingForClock { ticket, .. },
+                        TransportPhase::WaitingForClock { ticket: kept, .. },
+                    ) = (submission, began, step.phase)
+                        && ticket == kept
+                        && !replaced
+                    {
+                        h.lifecycle().requests.mark_compat_cancel(ticket);
+                    }
+                    h.lifecycle().track(submission, s);
+                }
+                Submitted::Refused(text) => {
+                    out.refused.push(submission);
+                    out.first_refusal.get_or_insert(text);
+                    match submission {
+                        Submission::Stop => h.lifecycle().requests.owe_stop(now),
+                        Submission::Start(_) | Submission::RenderPlay => {
+                            if !replaced {
+                                h.lifecycle().phase = began;
+                            }
+                            return out;
+                        }
+                        Submission::Record(start) => {
+                            h.record_refused(start);
+                            if let TransportPhase::StopPending { then: AfterStop::Resume(_) } = began {
+                                // H2: the Resume's restart refused locally completes the Resume:
+                                // Stopped, the finished take preserved, the reason shown (the
+                                // host's refusal text), the deferred commands released (section
+                                // 10; tables A H2).
+                                let l = h.lifecycle();
+                                l.phase = TransportPhase::Stopped;
+                                out.released.extend(l.deferred.release(l.reset_generation));
+                            } else if !replaced {
+                                h.lifecycle().phase = began;
+                            }
+                            return out;
+                        }
+                        Submission::RecordOff | Submission::Locate(_) | Submission::Release | Submission::SetLoop => {}
+                    }
+                }
+                Submitted::Faulted if retirement => out.faulted |= !fault_path,
+                Submitted::Faulted => {
+                    out.faulted = true;
+                    if !replaced {
+                        h.lifecycle().phase = began;
+                    }
+                    return out;
+                }
+            }
+            continue;
+        }
+        match effect {
+            Effect::FinishPass => {
+                let faulted = h.lifecycle().faulted;
+                match h.finish_pass(faulted, count_in) {
+                    Some(Submitted::Tracked(s)) if !faulted => h.lifecycle().requests.record_off(s),
+                    Some(Submitted::Refused(text)) => {
+                        out.refused.push(Submission::RecordOff);
+                        out.first_refusal.get_or_insert(text);
+                    }
+                    Some(Submitted::Faulted) if retirement => out.faulted |= !fault_path && !faulted,
+                    Some(Submitted::Faulted) if !faulted => {
+                        out.faulted = true;
+                        h.lifecycle().phase = began;
+                        return out;
+                    }
+                    _ => {}
+                }
+            }
+            Effect::NewGroup => h.lifecycle().requests.new_group(),
+            Effect::CloseGroup => h.lifecycle().requests.close_group(),
+            Effect::GroupApplied => h.lifecycle().requests.group_applied(),
+            Effect::RetireAll => {
+                // The host's part (finalizing prepared resources) sees the facts it retires;
+                // then every fact, the held start and the deferred commands are retired.
+                host_effect(h, effect);
+                let l = h.lifecycle();
+                l.requests.retire_all();
+                l.held.drop_held();
+                l.deferred.discard();
+            }
+            Effect::SetFaulted => h.lifecycle().faulted = true,
+            Effect::ClearFaulted => h.lifecycle().faulted = false,
+            Effect::SetSpeed(speed) => {
+                h.lifecycle().speed = speed;
+                host_effect(h, effect);
+            }
+            Effect::Hold(held) => h.lifecycle().held.hold(held),
+            Effect::DropHeld => h.lifecycle().held.drop_held(),
+            Effect::Defer => {
+                if let Some(c) = command.take() {
+                    let l = h.lifecycle();
+                    let generation = l.reset_generation;
+                    out.overflow.extend(l.deferred.defer_all([c], generation));
+                }
+            }
+            Effect::DiscardDeferred => h.lifecycle().deferred.discard(),
+            Effect::ReleaseDeferred => {
+                let l = h.lifecycle();
+                let generation = l.reset_generation;
+                out.released.extend(l.deferred.release(generation));
+            }
+            Effect::AdmitHeld => {
+                let l = h.lifecycle();
+                let generation = l.reset_generation;
+                if let Some(held) = l.held.take_current(generation) {
+                    h.admit_held(held);
+                }
+            }
+            Effect::CancelRender(_) | Effect::TrackRenderObligations => {
+                // Every returned Stop is booked first (a Faulted one creates no fact and is not
+                // owed). A fault among them ends the application outside a retirement (R13
+                // required); inside one the retirement goes on and covers what was booked.
+                let mut faulted = false;
+                for stop in host_effect(h, effect) {
+                    match stop {
+                        Submitted::Tracked(s) => h.lifecycle().requests.render_stop(s),
+                        Submitted::Refused(_) => h.lifecycle().requests.owe_stop(now),
+                        Submitted::Faulted => faulted = true,
+                    }
+                }
+                if faulted && retirement {
+                    out.faulted |= !fault_path;
+                } else if faulted {
+                    out.faulted = true;
+                    h.lifecycle().phase = began;
+                    return out;
+                }
+            }
+            other => {
+                host_effect(h, other);
+            }
+        }
+    }
+    // The compatibility cancellation's mark lives as long as its clock-wait pass.
+    let l = h.lifecycle();
+    if l.requests.compat_cancel().is_some_and(|t| !matches!(l.phase, TransportPhase::WaitingForClock { ticket, .. } if ticket == t)) {
+        l.requests.clear_compat_cancel();
+    }
+    out
 }
 
 /// A record start's stage as the host read it.

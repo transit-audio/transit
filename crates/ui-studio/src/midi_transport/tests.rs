@@ -328,11 +328,11 @@ fn record_strobe_uses_the_same_armed_count_in_and_pre_roll_plan_as_ui_record() {
                 button.dispatch_midi_buttons(vec![event(&mmc(6), 0)]);
                 assert!(button.record_engaged(), "{}", button.status);
                 assert_eq!(button.record_start, ui.record_start);
-                assert_eq!(button.count_in_plan.map(|p| p.frames), ui.count_in_plan.map(|p| p.frames));
+                assert_eq!(button.count_in_plan().map(|p| p.frames), ui.count_in_plan().map(|p| p.frames));
                 assert_eq!(button.take_plan.as_ref().map(|p| (p.start, p.pass)), ui.take_plan.as_ref().map(|p| (p.start, p.pass)));
-                let pending = button.player_requests.recording;
+                let pending = crate::host::testing::record_tracked(&button);
                 button.dispatch_midi_buttons(vec![event(&mmc(6), 1)]);
-                assert_eq!(button.player_requests.recording, pending, "Strobe cannot cancel a pending Record");
+                assert_eq!(crate::host::testing::record_tracked(&button), pending, "Strobe cannot cancel a pending Record");
                 button.dispatch_midi_buttons(vec![event(&mmc(7), 2)]);
                 assert!(button.midi_stop_pending());
                 assert!(!button.play_pending());

@@ -80,7 +80,7 @@ fn pass_guards_off_play_exact_and_play_selection_keep_the_pass() {
         let phase = pass(col, t);
         let s = step(phase, Event::PlayExact(500), off);
         assert_eq!(s.phase, phase, "{col:?}");
-        assert_eq!(s.effects, vec![Effect::SubmitStart(StartCommand::PlayExact(500)), Effect::SetRetained(500)], "{col:?}");
+        assert_eq!(s.effects, vec![Effect::SetRetained(500), Effect::SubmitStart(StartCommand::PlayExact(500))], "{col:?}");
         let s = step(phase, Event::PlaySelection, off);
         if col == Col::Ci {
             // PlaySelection still cancels a count-in.
@@ -95,12 +95,12 @@ fn pass_guards_off_play_exact_and_play_selection_keep_the_pass() {
     let pending = Facts { group: StartGroup { members: 1, applied: true }, ..off };
     let s = step(pass(Col::R, t), Event::PlayExact(500), pending);
     assert!(!s.effects.iter().any(|e| matches!(e, Effect::CloseGroup | Effect::NewGroup)), "{:?}", s.effects);
-    // Every start refuses while faulted; a reopen refuses with Tr. A refused PlayExact writes no
-    // retained position (section 9: refused cells do not write retained).
+    // Every start refuses while faulted; a reopen refuses with Tr. The attempted PlayExact still
+    // wrote retained := at before those preconditions (section 9 while `pass_guards=false`).
     let faulted = step(pass(Col::W, t), Event::PlayExact(500), Facts { faulted: true, ..off });
-    assert_eq!((faulted.result, faulted.effects), (Err(Refusal::Faulted), vec![]));
+    assert_eq!((faulted.result, faulted.effects), (Err(Refusal::Faulted), vec![Effect::SetRetained(500)]));
     let reopen = step(pass(Col::R, t), Event::PlayExact(500), Facts { reopen_pending: true, ..off });
-    assert_eq!((reopen.result, reopen.effects), (Err(Refusal::Tr), vec![]));
+    assert_eq!((reopen.result, reopen.effects), (Err(Refusal::Tr), vec![Effect::SetRetained(500)]));
     assert_eq!(step(pass(Col::W, t), Event::PlaySelection, Facts { reopen_pending: true, ..off }).result, Err(Refusal::Tr));
     // The final cells: ignored, except PlayExact in a count-in, which cancels (D2).
     let on = facts(Selectors::FINAL);
@@ -109,6 +109,54 @@ fn pass_guards_off_play_exact_and_play_selection_keep_the_pass() {
         assert_eq!(step(pass(col, t), Event::PlaySelection, on).result, Ok(Disposition::NoEffect), "{col:?}");
     }
     assert_eq!(step(pass(Col::Ci, t), Event::PlayExact(500), on).phase, PARK);
+}
+
+/// Section 9 while `pass_guards=false`: a PlayExact that is attempted (S, SP, P and the pass
+/// columns) writes retained := at first, before its start preconditions and submission, and keeps
+/// that write when a precondition refuses (faulted, Tr); held (STp) and deferred (STr) PlayExact
+/// commands and the no-effect and refusing cells (STz, RND) write nothing. With the final cells the
+/// retained write follows the submission and a refusal writes nothing.
+#[test]
+fn an_attempted_play_exact_writes_retained_before_its_preconditions_until_s2e() {
+    let off = facts(Selectors::S2D);
+    let retained = Effect::SetRetained(500);
+    for col in [Col::S, Col::Sp, Col::P, Col::Rp, Col::Ci, Col::W, Col::R] {
+        let phase = column_phase(col, Row::C2);
+        let s = step(phase, Event::PlayExact(500), off);
+        assert_eq!(s.effects.first(), Some(&retained), "{col:?}: {:?}", s.effects);
+        assert_eq!(s.effects.iter().filter(|e| **e == retained).count(), 1, "{col:?}");
+        assert!(s.effects.contains(&Effect::SubmitStart(StartCommand::PlayExact(500))), "{col:?}");
+        let faulted = step(phase, Event::PlayExact(500), Facts { faulted: true, ..off });
+        assert_eq!((faulted.phase, faulted.result, faulted.effects), (phase, Err(Refusal::Faulted), vec![retained]), "{col:?}");
+    }
+    let reopen = step(TransportPhase::Stopped, Event::PlayExact(500), Facts { reopen_pending: true, ..off });
+    assert_eq!((reopen.result, reopen.effects), (Err(Refusal::Tr), vec![retained]));
+    // Held and deferred: written only when admitted again; no-effect and refusing cells: never.
+    let held = step(column_phase(Col::Stp, Row::C2), Event::PlayExact(500), off);
+    assert!(held.effects.iter().any(|e| matches!(e, Effect::Hold(_))) && !held.effects.contains(&retained), "{:?}", held.effects);
+    let deferred = step(column_phase(Col::Str, Row::C2), Event::PlayExact(500), off);
+    assert_eq!(deferred.effects, vec![Effect::Defer]);
+    for faulted in [false, true] {
+        let f = Facts { faulted, ..off };
+        assert!(!step(column_phase(Col::Stp, Row::C2), Event::PlayExact(500), f).effects.contains(&retained), "faulted {faulted}");
+        assert!(!step(column_phase(Col::Str, Row::C2), Event::PlayExact(500), f).effects.contains(&retained), "faulted {faulted}");
+        let reset = step(column_phase(Col::Stz, Row::C2), Event::PlayExact(500), f);
+        assert_eq!((reset.result, reset.effects), (Ok(Disposition::NoEffect), vec![]), "faulted {faulted}");
+        let render = step(column_phase(Col::Rnd, Row::C2), Event::PlayExact(500), f);
+        assert_eq!(render.effects, vec![], "faulted {faulted}");
+    }
+    // The final cells: after the submission, and nothing on a refusal.
+    let on = facts(Selectors::FINAL);
+    let s = step(TransportPhase::Stopped, Event::PlayExact(500), on);
+    assert_eq!(s.effects.last(), Some(&retained), "{:?}", s.effects);
+    for (phase, f) in [
+        (TransportPhase::Stopped, Facts { faulted: true, ..on }),
+        (TransportPhase::Stopped, Facts { reopen_pending: true, ..on }),
+        (TransportPhase::Playing, Facts { faulted: true, ..on }),
+    ] {
+        let s = step(phase, Event::PlayExact(500), f);
+        assert!(s.result.is_err() && s.effects.is_empty(), "{phase:?}: {s:?}");
+    }
 }
 
 #[test]
@@ -138,10 +186,10 @@ fn speed_invariant_off_keeps_todays_speed_changes() {
         assert_eq!(s.effects.iter().position(|e| *e == normal), Some(stop - 1), "{phase:?}");
     }
     // A refused Play leaves the speed alone today (B7 in S2g).
-    let refused = step(TransportPhase::StartPending, Event::PlayRefused(PlayOf::Group { current: true }), off);
+    let refused = step(TransportPhase::StartPending, Event::PlayRefused(PlayOf::Group { current: true, newest: false }), off);
     assert_eq!(refused.phase, TransportPhase::Stopped);
     assert!(!refused.effects.contains(&normal));
-    assert!(step(TransportPhase::StartPending, Event::PlayRefused(PlayOf::Group { current: true }), on).effects.contains(&normal));
+    assert!(step(TransportPhase::StartPending, Event::PlayRefused(PlayOf::Group { current: true, newest: false }), on).effects.contains(&normal));
     // Leaving Playing without a Stop (a fault) does not touch the speed today.
     assert!(!step(TransportPhase::Playing, Event::PlayerFaulted, off).effects.contains(&normal));
     assert!(step(TransportPhase::Playing, Event::PlayerFaulted, on).effects.contains(&normal));
@@ -181,7 +229,13 @@ fn a_stage_failure_carries_its_reason() {
 fn each_selector_changes_only_its_own_cells() {
     let own = |selector: &str, row: Row, col: Col| match selector {
         "pass_guards" => {
-            matches!((row, col), (Row::C1 | Row::C4, Col::W) | (Row::C2, Col::Rp | Col::Ci | Col::W | Col::R) | (Row::C3, Col::Rp | Col::W | Col::R))
+            // C2 in S, SP and P: the retained write before the start's preconditions (section 9).
+            matches!(
+                (row, col),
+                (Row::C1 | Row::C4, Col::W)
+                    | (Row::C2, Col::S | Col::Sp | Col::P | Col::Rp | Col::Ci | Col::W | Col::R)
+                    | (Row::C3, Col::Rp | Col::W | Col::R)
+            )
         }
         "pause_noop" => (row, col) == (Row::C6, Col::S),
         "render_as_phase" => matches!(row, Row::E1 | Row::E2 | Row::E3a | Row::E3 | Row::E5),
@@ -251,7 +305,7 @@ fn a_compatibility_start_joins_the_group_a_tracked_play_is_in() {
     let b = step(r.phase, Event::PlayExact(500), f(&a));
     let [second] = a.apply(&b.effects)[..] else { panic!("{:?}", b.effects) };
     assert_eq!(b.phase, r.phase);
-    assert_eq!(b.effects, vec![Effect::SubmitStart(StartCommand::PlayExact(500)), Effect::SetRetained(500)]);
+    assert_eq!(b.effects, vec![Effect::SetRetained(500), Effect::SubmitStart(StartCommand::PlayExact(500))]);
     assert_eq!(a.ledger.group().members, 2);
     // A's receipt is a current-group member's, not a closed group's.
     let runtime = a.ledger.runtime();
@@ -315,7 +369,7 @@ fn every_reachable_configuration_follows_its_selectors() {
                         assert_eq!(got.phase, phase, "{at}: the pass phase is kept");
                         let want = match event {
                             Event::Play if running => vec![],
-                            Event::PlayExact(at) => vec![Effect::SubmitStart(StartCommand::PlayExact(at)), Effect::SetRetained(at)],
+                            Event::PlayExact(at) => vec![Effect::SetRetained(at), Effect::SubmitStart(StartCommand::PlayExact(at))],
                             Event::Play => vec![Effect::SubmitStart(StartCommand::Play)],
                             Event::TogglePlay => vec![Effect::SubmitStart(StartCommand::TogglePlay)],
                             Event::PlaySelection => vec![Effect::SubmitStart(StartCommand::PlaySelection)],
@@ -323,6 +377,16 @@ fn every_reachable_configuration_follows_its_selectors() {
                         };
                         let disposition = if want.is_empty() { Disposition::NoEffect } else { Disposition::Submitted };
                         assert_eq!((got.effects, got.result), (want, Ok(disposition)), "{at}");
+                        continue;
+                    }
+                    // C2 in S, SP and P with pass_guards=false: the final cell with its retained
+                    // write moved before the start's preconditions (section 9).
+                    if let (false, Row::C2, Col::S | Col::Sp | Col::P, Event::PlayExact(to)) = (selectors.pass_guards, row, col, event) {
+                        let retained = Effect::SetRetained(to);
+                        let mut want = vec![retained];
+                        want.extend(final_step.effects.iter().copied().filter(|e| *e != retained));
+                        assert!(final_step.effects.contains(&retained), "{at}");
+                        assert_eq!((got.phase, got.effects, got.result), (final_step.phase, want, final_step.result), "{at}");
                         continue;
                     }
                     if !selectors.render_as_phase && matches!(row, Row::E1 | Row::E2 | Row::E3a | Row::E3 | Row::E5) {
@@ -389,4 +453,110 @@ fn every_pass_ending_stop_submits_the_stop_before_finalizing() {
         }
     }
     assert!(cells > 0);
+}
+
+/// S2d's activation rule for a clock wait an admitted compatibility start cancelled: with
+/// `pass_guards=false` its matching `Cancelled` stage keeps the pass (no phase change, no
+/// finalization, no deferred release), repeated observations alike; an unmarked ticket, another
+/// ticket and a `Failed` stage keep O5/O4; with `pass_guards=true` the final O5 cell finalizes.
+#[test]
+fn a_compatibility_cancellation_of_a_clock_wait_keeps_the_pass_until_s2e() {
+    // Two passes' tickets of one record start.
+    let (mut control, _publisher) = transit_playback::record::start::pair(transit_mix::EngineEpoch::FIRST);
+    let other = control.prepare().unwrap().ticket();
+    let t = control.prepare().unwrap().ticket();
+    assert_ne!(t, other);
+    let w = pass(Col::W, t);
+    let marked = Facts { compat_cancel: Some(t), deferred: 1, ..facts(Selectors::S2D) };
+    for _ in 0..2 {
+        let s = step(w, Event::StageCancelled(t), marked);
+        assert_eq!((s.phase, s.effects.as_slice()), (w, &[][..]), "the pass is kept, repeated observations alike");
+    }
+    let finalizes = |s: &Step| s.effects.contains(&Effect::FinishPass) && s.effects.contains(&Effect::ReleaseDeferred) && s.phase != w;
+    assert!(finalizes(&step(w, Event::StageCancelled(t), Facts { compat_cancel: None, ..marked })), "unmarked: O5");
+    assert!(finalizes(&step(pass(Col::W, other), Event::StageCancelled(other), marked)), "another pass's ticket: O5");
+    let failed = step(w, Event::StageFailed { ticket: t, failure: StartFailure::Clock }, marked);
+    assert!(finalizes(&failed), "a Failed stage is not suppressed");
+    let started = step(w, Event::StageStarted { ticket: t, latch: point() }, marked);
+    assert!(matches!(started.phase, TransportPhase::Recording { .. }), "Started wins: {:?}", started.phase);
+    let stale = step(w, Event::StageCancelled(other), marked);
+    assert_eq!((stale.phase, stale.effects.as_slice()), (w, &[][..]), "a stale ticket changes nothing");
+    // The final cells (pass_guards=true, S2e): O5 finalizes, Play is ignored, Toggle cancels.
+    let final_facts = Facts { selectors: Selectors::FINAL, ..marked };
+    assert!(finalizes(&step(w, Event::StageCancelled(t), final_facts)), "final O5");
+    assert_eq!(step(w, Event::Play, final_facts).result, Ok(Disposition::NoEffect));
+    assert_eq!(step(w, Event::TogglePlay, final_facts).phase, PARK);
+}
+
+/// S2d's activation rule for a refused compatibility start: with `pass_guards=false`, the refusal
+/// of the newest start (the host's Play slot) in each pass phase ends the pass as today's code
+/// collected its take: finalized, by 4 (StartPending with another member outstanding, Playing with
+/// playback observed, else Stopped), Tp, deferred released once. Another start's refusal, one with
+/// a Stop tracked, and one while `faulted` keep R2's Tp only; with `pass_guards=true` the final R2
+/// cell applies.
+#[test]
+fn the_newest_compatibility_starts_refusal_ends_the_pass_until_s2e() {
+    let t = ticket();
+    let newest = Event::PlayRefused(PlayOf::Group { current: true, newest: true });
+    let other = Event::PlayRefused(PlayOf::Group { current: true, newest: false });
+    let off = Facts { deferred: 1, ..facts(Selectors::S2D) };
+    let ends = vec![Effect::FinishPass, Effect::Message(Message::PlayerRefusal), Effect::ReleaseDeferred];
+    let tp = vec![Effect::Message(Message::PlayerRefusal)];
+    for col in [Col::Rp, Col::Ci, Col::W, Col::R] {
+        let phase = pass(col, t);
+        for (f, to) in [
+            (off, TransportPhase::Stopped),
+            (Facts { playing: true, ..off }, TransportPhase::Playing),
+            (Facts { group: StartGroup { members: 1, applied: false }, playing: true, ..off }, TransportPhase::StartPending),
+        ] {
+            let s = step(phase, newest, f);
+            assert_eq!((s.phase, &s.effects, s.result), (to, &ends, Ok(Disposition::NoEffect)), "{col:?} {f:?}");
+        }
+        for (f, why) in [
+            (off, "another start"),
+            (Facts { tracked: Tracked { stops: 1, ..Tracked::default() }, ..off }, "a Stop tracked"),
+            (Facts { faulted: true, ..off }, "faulted"),
+        ] {
+            let event = if why == "another start" { other } else { newest };
+            let s = step(phase, event, f);
+            assert_eq!((s.phase, &s.effects), (phase, &tp), "{col:?}: {why}");
+        }
+        let s = step(phase, newest, Facts { selectors: Selectors::FINAL, ..off });
+        assert_eq!((s.phase, &s.effects), (phase, &tp), "{col:?}: the final R2 cell");
+    } // Outside a pass the newest start's refusal is R2's own cell, whatever the facts.
+    for (phase, f) in [
+        (TransportPhase::Stopped, off),
+        (TransportPhase::StartPending, off),
+        (TransportPhase::StartPending, Facts { group: StartGroup { members: 0, applied: true }, ..off }),
+        (TransportPhase::Playing, Facts { playing: true, ..off }),
+        (PARK, off),
+    ] {
+        assert_eq!(step(phase, newest, f), step(phase, other, f), "{phase:?}");
+    }
+}
+
+/// A clock wait kept by a compatibility start's cancellation needs no exception of its own when
+/// that start's playback ends by itself: O6's cell ends every clock wait at a natural end (the
+/// observed position retained, finalized once, by 4, deferred released), marked or not, another
+/// pass's mark, and the final cells alike.
+#[test]
+fn a_kept_clock_wait_ends_at_its_starts_natural_end_by_o6s_cell() {
+    let (mut control, _publisher) = transit_playback::record::start::pair(transit_mix::EngineEpoch::FIRST);
+    let other = control.prepare().unwrap().ticket();
+    let t = control.prepare().unwrap().ticket();
+    let w = pass(Col::W, t);
+    let marked = Facts { compat_cancel: Some(t), ..facts(Selectors::S2D) };
+    for f in [
+        marked,
+        Facts { compat_cancel: None, ..marked },
+        Facts { compat_cancel: Some(other), ..marked },
+        Facts { selectors: Selectors::FINAL, ..marked },
+    ] {
+        let s = step(w, Event::StoppedByItself, f);
+        assert_eq!(
+            (s.phase, s.effects),
+            (TransportPhase::Stopped, vec![Effect::SetRetained(marked.position), Effect::FinishPass, Effect::ReleaseDeferred]),
+            "{f:?}"
+        );
+    }
 }

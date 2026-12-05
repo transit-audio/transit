@@ -1,6 +1,7 @@
 use super::*;
+use lifecycle::{AfterStop, Event, TransportPhase};
 
-/// A start refused by its preconditions: the text the legacy command result keeps, and the Player
+/// A start refused by its preconditions: the text the command's result answers, and the Player
 /// error a session publication refused with (its fault classification).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PreconditionRefusal {
@@ -9,42 +10,47 @@ pub(crate) struct PreconditionRefusal {
 }
 
 impl StudioApp {
+    /// A Stop is pending (MIDI buttons received meanwhile wait in their queue, as before).
     pub(crate) fn midi_stop_pending(&self) -> bool {
-        self.player_requests.stop.is_some()
+        matches!(self.lifecycle.phase, TransportPhase::StopPending { .. })
     }
+
+    /// A Locate to `at` is already on its way: a pending Resume targets it, or a tracked Locate
+    /// was sent there.
     pub(crate) fn midi_locate_pending(&self, at: Samples) -> bool {
-        self.midi_transport.take_locate == Some(at) || (self.player_requests.locate.is_some() && self.midi_transport.retained == at)
+        self.lifecycle.phase == (TransportPhase::StopPending { then: AfterStop::Resume(at) })
+            || (self.lifecycle.requests.tracked().locates > 0 && self.midi_transport.retained == at)
     }
+
+    /// A start from `from`: with a Player, the lifecycle's PlayExact (tracked from submission;
+    /// only an open-ended start is one); the simulated transport's (no Player; tables B) here.
     pub(crate) fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        if self.player.is_some() {
+            if end.is_none() {
+                let applied = self.lifecycle_admit(Event::PlayExact(from), Some(TransportRequest::PlayExact(from)));
+                self.account(&applied, None);
+            } else {
+                log::warn!("transport: a bounded start outside a command was ignored");
+            }
+            return;
+        }
         if !self.start_preconditions() {
             return;
         }
-        if let Some(p) = &self.player {
-            // Disk-backed clips under the playhead are read before the transport moves (ADR 0035).
-            let Some(sequence) = self.player_requests.result(&mut self.status, super::submit::play(p, self.engine.session(), from, end, looped))
-            else {
-                self.admission.note_refused(&self.status);
-                return;
-            };
-            self.player_requests.play = Some(sequence);
-            self.player_requests.meta.play_start = Some((sequence, from));
-            self.status = "Play pending".into();
-        } else {
-            self.sim = Some((from, end, looped));
-            self.engine.transport.playing = true;
-            self.engine.transport.position = from;
-        }
+        self.sim = Some((from, end, looped));
+        self.engine.transport.playing = true;
+        self.engine.transport.position = from;
         self.admission.note_submitted();
     }
 
-    /// What every start needs before it is submitted (moved unchanged from `start_play`): the clip
-    /// latches cleared, then refused during a device reopen, or while the audio side has not taken
-    /// the current session; each refusal with today's text and the command's refusal note. True
-    /// when the start may be submitted. Callers: `start_play`.
+    /// What every start needs before it is submitted: the clip latches cleared, then refused
+    /// during a device reopen, or while the audio side has not taken the current session; each
+    /// refusal with today's text. True when the start may be submitted. Callers: the simulated
+    /// start and the Player port (through [`StudioApp::start_preconditions_typed`]).
     pub(crate) fn start_preconditions(&mut self) -> bool {
         self.clear_clip_latches();
         if self.refuse_for_reopen() {
-            self.admission.note_refused(&self.status);
+            self.admission.note_publication_refused(&self.status);
             return false;
         }
         if !self.sync_player_session() {
@@ -54,16 +60,39 @@ impl StudioApp {
         true
     }
 
-    /// [`StudioApp::start_preconditions`] with the refusal typed: its text is the first refusal the
-    /// preconditions noted for the command, exactly what the legacy command result keeps (for
-    /// example "Low Latency: ...", a publication's error, a failed reopen's text), not whatever the
-    /// status line shows last (the still-updating sentence can overwrite it there); `error` is the
-    /// Player error a session publication refused with, its fault classification kept. Callers: the
-    /// lifecycle's Player port.
+    /// [`StudioApp::start_preconditions`] with the refusal typed, the Player port's: its text is
+    /// the first refusal the preconditions noted (for example "Low Latency: ...", a publication's
+    /// error, a failed reopen's text), not whatever the status line shows last (the still-updating
+    /// sentence can overwrite it there); `error` is the Player error a session publication refused
+    /// with, its fault classification kept. The port owns these refusals: they are not also
+    /// counted for the command here (the lifecycle answers them).
     pub(crate) fn start_preconditions_typed(&mut self) -> Result<(), PreconditionRefusal> {
         self.admission.publication_error = None;
         self.admission.noted_during = Some(None);
+        let owned = std::mem::replace(&mut self.admission.port_owned, true);
         let ok = self.start_preconditions();
+        self.admission.port_owned = owned;
+        let noted = self.admission.noted_during.take().flatten();
+        let error = self.admission.publication_error.take();
+        if ok { Ok(()) } else { Err(PreconditionRefusal { text: noted.unwrap_or_else(|| self.status.clone()), error }) }
+    }
+
+    /// The record start's preconditions, typed as the start's: refused during a device reopen, or
+    /// while the audio side has not taken the current session (the clip latches are not a Record's).
+    pub(crate) fn record_preconditions_typed(&mut self) -> Result<(), PreconditionRefusal> {
+        self.admission.publication_error = None;
+        self.admission.noted_during = Some(None);
+        let owned = std::mem::replace(&mut self.admission.port_owned, true);
+        let ok = if self.refuse_for_reopen() {
+            self.admission.note_publication_refused(&self.status);
+            false
+        } else if !self.sync_player_session() {
+            self.refuse_while_updating();
+            false
+        } else {
+            true
+        };
+        self.admission.port_owned = owned;
         let noted = self.admission.noted_during.take().flatten();
         let error = self.admission.publication_error.take();
         if ok { Ok(()) } else { Err(PreconditionRefusal { text: noted.unwrap_or_else(|| self.status.clone()), error }) }
@@ -73,46 +102,23 @@ impl StudioApp {
     /// still preparing, a reopen pending): said, and the command's refusal.
     pub(crate) fn refuse_while_updating(&mut self) {
         self.status = super::plugin_state::STILL_UPDATING.into();
-        self.admission.note_refused(super::plugin_state::STILL_UPDATING);
+        self.admission.note_publication_refused(super::plugin_state::STILL_UPDATING);
     }
 
+    /// Stop: with a Player, the host-required Stop through the lifecycle (the Pause row: the
+    /// cursor stays); without one, the simulated transport stops at once.
     pub(crate) fn stop_play(&mut self) {
-        self.stop_play_for(lifecycle::StopReason::User);
-    }
-
-    /// [`StudioApp::stop_play`], keeping why the Stop was required for the transport phase.
-    pub(super) fn stop_play_for(&mut self, reason: lifecycle::StopReason) {
         self.live_clear();
-        if let Some(p) = &self.player {
-            let tracked = self.player_requests.stop.is_some();
-            self.player_requests.meta.stop_required(reason, tracked);
-            // Half-speed is a separate command. Stop must not leave that rate for the next Play.
-            let stopped = self.player_requests.result(&mut self.status, super::submit::stop(p));
-            if let Some(sequence) = stopped {
-                // A Stop is submitted: a reset waiting for one may publish its session.
-                self.admission.reset_preparation_pending = false;
-                self.admission.note_submitted();
-                self.player_requests.stop = Some(sequence);
-                self.player_requests.play = None;
-                self.player_requests.recording = None;
-                self.status = "Stop pending".into();
-            } else {
-                self.admission.note_refused(&self.status);
-            }
-            // Test only: what runs between the Stop's submission and the pass's finalization.
-            #[cfg(test)]
-            if let Some(hook) = self.test_before_finish.take() {
-                hook(self);
-            }
-            if self.finalizing() {
-                self.finish_recording();
-            }
+        if self.player.is_some() {
+            let applied = self.lifecycle_admit(Event::Pause, None);
+            self.account(&applied, None);
             return;
         }
         self.admission.note_submitted();
         self.complete_stop();
     }
 
+    /// The simulated transport stopped: the take finished, the cursor kept (Ableton).
     pub(super) fn complete_stop(&mut self) {
         self.midi_transport.retained = self.engine.transport.position;
         if self.finalizing() {
@@ -120,7 +126,7 @@ impl StudioApp {
         }
         self.sim = None;
         self.sim_count_in = None;
-        self.count_in_plan = None;
+        self.sim_count_in_plan = None;
         if self.status == "Count-in" || self.status == "Record pending" {
             self.status.clear();
         }
@@ -138,28 +144,17 @@ impl StudioApp {
         self.start_play(from, end, looped);
     }
 
-    /// Move a running playhead (a click on the ruler or the timeline while playing).
+    /// Move the simulated transport's running playhead.
     pub(crate) fn locate_playing(&mut self, at: Samples) {
-        if !self.is_playing() {
+        if self.player.is_some() || !self.is_playing() {
             return;
         }
         prime_disk(self.engine.session(), at);
-        if let Some(p) = &self.player {
-            match self.player_requests.result(&mut self.status, super::submit::locate(p, at)) {
-                Some(sequence) => {
-                    self.player_requests.locate = Some(sequence);
-                    self.admission.note_submitted();
-                }
-                None => self.admission.note_refused(&self.status),
-            }
-        }
         if let Some(sim) = &mut self.sim {
             sim.0 = at;
             self.admission.note_submitted();
         }
-        if self.player.is_none() {
-            self.engine.transport.position = at;
-        }
+        self.engine.transport.position = at;
     }
 
     /// The range Cycle loops, as Play starts it: the cycle range while Cycle is on. A stored range
@@ -175,57 +170,88 @@ impl StudioApp {
     }
 
     /// #81: Cycle going on or off, or the cycle range changing, reaches a running (or starting)
-    /// player at once, like Ableton: the playhead is not moved. Inside the new range it wraps at
-    /// the range end; before it, it plays on and wraps on reaching the end; off, it plays through.
-    /// The same range Play loops (`play_from_cursor`), so Stop and Play changes nothing.
-    ///
-    /// Not while a take records: its laps are cut by the loop it started with (`take_cycle`), so
-    /// the player keeps that loop until Stop, and a change made meanwhile lands when the take ends
-    /// if the transport is still running.
+    /// player at once, like Ableton: the playhead is not moved (L1). Not while a take records (its
+    /// laps are cut by the loop it started with) or a Stop is pending: the wanted loop is kept and
+    /// lands later (D5).
     fn retarget_loop(&mut self) {
         let want = self.wanted_loop();
-        if want == self.loop_seen || self.record_engaged() {
+        if want == self.loop_seen {
+            return;
+        }
+        if self.player.is_some() {
+            let applied = self.lifecycle_admit(Event::LoopChanged, None);
+            if let Some(text) = applied.first_refusal {
+                // The loop's refusal is said, as before; it answers no command.
+                self.player_requests.fail(&mut self.status, text);
+            }
+            return;
+        }
+        if self.record_engaged() {
             return;
         }
         self.loop_seen = want;
-        if !self.is_playing() && self.player_requests.play.is_none() {
-            return;
-        }
-        if let Some(p) = &self.player {
-            let _ = self.player_requests.result(&mut self.status, super::submit::set_loop(p, want));
-        } else if let Some(sim) = &mut self.sim {
+        if let Some(sim) = &mut self.sim {
             sim.2 = want;
         }
     }
 
+    /// H4 and H5 of the step: the Resume check, the click and monitor pushes, the requests
+    /// released meanwhile, the loop retarget, then the readback, the natural end and adoption.
     pub(crate) fn handle_transport(&mut self, dt: f32) {
-        if let Some(at) = self.midi_transport.take_locate {
-            if self.player_requests.stop.is_some() || self.player_requests.recording.is_some() || self.recording_active() {
-                return;
-            }
-            self.midi_transport.take_locate = None;
-            self.midi_transport.retained = at;
-            self.set_cursor(at, None);
-            self.engine.transport.position = at;
-            self.midi_transport.resume_record_at = Some(at);
-            self.start_recording();
-            self.midi_transport.resume_record_at = None;
-            let mut later = std::mem::take(&mut self.midi_transport.deferred);
-            later.append(&mut self.engine.transport_requests);
-            self.engine.transport_requests = later;
+        let outer = std::mem::replace(&mut self.admission.active, self.player.is_some());
+        if self.player.is_some() {
+            self.resume_check();
         }
         self.push_metronome_level();
         self.push_monitor();
-        // The count-in is over (or was cancelled): the status line says what happens next.
-        self.collect_start_failure();
-        if self.status == "Count-in" && self.count_in_state().is_none() && self.sim_count_in.is_none() {
-            self.status = if self.recording_active() { "Recording".into() } else { String::new() };
-        }
+        self.admission.active = outer;
         // Requests queued outside an entry (a resumed pass releases the ones it deferred) are
         // admitted here.
         let _ = self.admit(super::Cause::Commands);
+        let outer = std::mem::replace(&mut self.admission.active, self.player.is_some());
         self.retarget_loop();
-        // Read back the position.
+        self.readback(dt);
+        self.lifecycle_fault_boundary();
+        self.publish_transport();
+        self.admission.active = outer;
+        if !self.meters_live() {
+            for d in self.meters.values_mut() {
+                feed_meter(d, [0.0, 0.0], 0.0, dt);
+            }
+            feed_meter(&mut self.main_meter, [0.0, 0.0], 0.0, dt);
+        }
+    }
+
+    /// H4's Resume check (H2): when the Stops the take-safe locate required have retired, none is
+    /// owed, its record-off retired, playback has ended and nothing superseded it, the full
+    /// Record start at the target.
+    fn resume_check(&mut self) {
+        let TransportPhase::StopPending { then: AfterStop::Resume(at) } = self.lifecycle.phase else {
+            self.admission.resume_check = false;
+            return;
+        };
+        if !std::mem::take(&mut self.admission.resume_check) {
+            return;
+        }
+        let t = self.lifecycle.requests.tracked();
+        let fresh = self.observed();
+        if !lifecycle::resume_ready(&t, self.lifecycle.requests.owed_since().is_some(), fresh.playing) {
+            return;
+        }
+        self.midi_transport.retained = at;
+        self.set_cursor(at, None);
+        self.engine.transport.position = at;
+        let (prep, text) = self.prepare_record(Some(at), false);
+        self.admission.resume_refusal = text.clone();
+        let applied = self.lifecycle_admit(Event::ResumeCheck(prep), None);
+        if let Some(text) = text.filter(|_| applied.step.phase == TransportPhase::Stopped) {
+            self.status = text;
+        }
+    }
+
+    /// H5: the readback, the natural end (O6), adoption (O7), the meters; the simulated
+    /// transport's timers.
+    fn readback(&mut self, dt: f32) {
         if let Some(p) = &self.player {
             let playing = p.is_playing();
             let ended = self.engine.transport.playing && !playing;
@@ -233,13 +259,14 @@ impl StudioApp {
                 p.set_speed(1.0);
             }
             self.engine.transport.playing = playing;
-            self.engine.transport.position = p.position();
+            self.publish_position();
+            let Some(p) = &self.player else { return };
             crate::debug_log::track_run_counts(&mut self.run_counts, p, playing);
             crate::debug_log::track_midi_outputs(&mut self.midi_out_connected, p);
             let now = self.last_frame.unwrap_or_default();
-            // While a stop is pending (a new document's first step) the Player may still run the
+            // While a Stop is tracked (a new document's first step) the Player may still run the
             // old plan, whose meters are keyed by the old document's track ids.
-            if now - self.last_meter_poll >= 1.0 / 20.0 && self.player_requests.stop.is_none() {
+            if now - self.last_meter_poll >= 1.0 / 20.0 && self.lifecycle.requests.tracked().stops == 0 {
                 self.player_requests.result(&mut self.status, p.copy_meters(&mut self.meter_snapshot));
                 self.last_meter_poll = now;
             }
@@ -264,8 +291,24 @@ impl StudioApp {
             let main = snap.main.peak;
             feed_meter(&mut self.main_meter, main, 0.0, dt);
             self.main_meter.rms = snap.main.rms;
-            if ended && self.player_requests.stop.is_none() {
-                self.complete_stop();
+            if ended {
+                self.lifecycle_admit(Event::StoppedByItself, None);
+            }
+            if playing && self.lifecycle.phase == TransportPhase::Stopped {
+                self.lifecycle_admit(Event::PlaybackObserved, None);
+            }
+        } else if let Some(at) = self.midi_transport.sim_resume.take() {
+            // The simulated take-safe locate resumes its pass at the target.
+            self.midi_transport.retained = at;
+            self.set_cursor(at, None);
+            self.engine.transport.position = at;
+            match self.prepare_pass(true) {
+                Ok(takes) => {
+                    let (pass, play, count_in) = self.pass_plan(Some(at), false);
+                    self.plan_take(takes, pass, play, count_in);
+                    self.plan_recording(play, count_in);
+                }
+                Err((_, text)) => self.status = text,
             }
         } else if let Some((left, play)) = &mut self.sim_count_in {
             *left -= (f64::from(dt) * self.engine.session().sample_rate.as_f64()) as i64;
@@ -273,6 +316,9 @@ impl StudioApp {
                 let (from, end, looped) = *play;
                 self.sim_count_in = None;
                 self.start_play(from, end, looped);
+                if self.status == "Count-in" {
+                    self.status = if self.record_engaged() { "Recording".into() } else { String::new() };
+                }
             }
         } else if let Some((pos, end, looped)) = &mut self.sim {
             let sr = self.engine.session().sample_rate.as_f64();
@@ -294,12 +340,6 @@ impl StudioApp {
             if stop {
                 self.stop_play();
             }
-        }
-        if !self.meters_live() {
-            for d in self.meters.values_mut() {
-                feed_meter(d, [0.0, 0.0], 0.0, dt);
-            }
-            feed_meter(&mut self.main_meter, [0.0, 0.0], 0.0, dt);
         }
     }
 }

@@ -13,8 +13,12 @@ impl StudioApp {
             return true;
         };
         // ResetSession must first stop/close old-document transport and input: a reset not yet
-        // admitted, or one whose Stop could not be submitted (ADR 0062 section 7).
-        if self.engine.transport_requests.contains(&TransportRequest::ResetSession) || self.admission.reset_preparation_pending {
+        // admitted, one whose Stop could not be submitted, or (from S2d) one whose newest Stop is
+        // still tracked or owed (ADR 0062 section 7).
+        if self.engine.transport_requests.contains(&TransportRequest::ResetSession)
+            || self.admission.reset_preparation_pending
+            || self.reset_stop_outstanding()
+        {
             return false;
         }
         // A Player whose driver asked to be reset is about to be replaced (`step_reopen`), with
@@ -36,13 +40,13 @@ impl StudioApp {
         if let Err(e) = p.set_low_latency(limit) {
             self.admission.publication_error = Some(e);
             self.status = format!("Low Latency: {e:?}");
-            self.admission.note_refused(&self.status);
+            self.admission.note_publication_refused(&self.status);
             return false;
         }
         if let Err(e) = p.set_monitor_armed(self.ui.monitor_armed) {
             self.admission.publication_error = Some(e);
             self.status = format!("Monitor Armed Tracks: {e:?}");
-            self.admission.note_refused(&self.status);
+            self.admission.note_publication_refused(&self.status);
             return false;
         }
         self.low_latency.pending = true;
@@ -50,7 +54,7 @@ impl StudioApp {
         if matches!(result, Err(transit_playback::PlayerError::NeedsReopen { .. })) {
             if let Err(error) = self.reconnect_with_player(false) {
                 self.player_requests.fail(&mut self.status, error);
-                self.admission.note_refused(&self.status);
+                self.admission.note_publication_refused(&self.status);
                 return false;
             }
             // A device that opens again here clears a reopen that gave up (or is pending), as
@@ -70,7 +74,7 @@ impl StudioApp {
         }
         if self.player_requests.result(&mut self.status, result).is_none() {
             // A publication the Player refused: inside an admission, the command's refusal.
-            self.admission.note_refused(&self.status);
+            self.admission.note_publication_refused(&self.status);
             return false;
         }
         self.low_latency.published = self.low_latency.revision;

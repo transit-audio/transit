@@ -1,4 +1,7 @@
-//! The real Player port (ADR 0062 S2d staging (d)), unattached, on the device-free Player.
+//! The real Player port (ADR 0062 S2d) on the device-free Player, attached: the app's own paths
+//! (`transport.stop`, starts) run through the same port, so the tests that run a command and the
+//! port side by side establish that both entries behave alike, not parity with the code before
+//! S2d; parity with that code is pinned by values captured from it where a test says so.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -43,7 +46,7 @@ fn tracked(s: Submitted<Sequence>) -> Sequence {
 
 /// The Stop-first order through the real Player: the Stop is submitted, an audio block runs in
 /// between, then the pass is finalized with its own record-off, which takes a later sequence; the
-/// take is finalized and the pass ends as the legacy Stop ends it.
+/// take is finalized.
 #[test]
 fn a_stop_is_submitted_before_the_finalization_and_its_record_off_with_a_block_between() {
     let dir = transit_test_support::TestDir::new("port");
@@ -58,7 +61,7 @@ fn a_stop_is_submitted_before_the_finalization_and_its_record_off_with_a_block_b
     let stop = tracked(port.submit(Submission::Stop));
     // A callback between the two submissions.
     port.app.player.as_ref().unwrap().step_device_free();
-    let record_off = tracked(port.finish_pass(false).unwrap());
+    let record_off = tracked(port.finish_pass(false, None).unwrap());
     assert!(stop < record_off, "the Stop is submitted first");
     assert!(app.take_plan.is_none(), "the take is finalized");
     let clips_after = app.engine.session().tracks.iter().map(|t| t.clips().len()).sum::<usize>();
@@ -90,7 +93,7 @@ fn the_stop_family_is_faulted_on_a_faulted_runtime() {
     for submission in [Submission::Stop, Submission::Locate(48_000), Submission::Release, Submission::SetLoop, Submission::RecordOff] {
         assert_eq!(port.submit(submission), Submitted::Faulted, "{submission:?}");
     }
-    assert_eq!(port.finish_pass(true), Some(Submitted::Faulted));
+    assert_eq!(port.finish_pass(true, None), Some(Submitted::Faulted));
 }
 
 /// A session publication that refuses with `Faulted` inside the Start preconditions comes back
@@ -203,9 +206,9 @@ fn placed_notes(app: &StudioApp) -> Vec<(u8, i64, i64)> {
 
 /// One MIDI pass with capture injected before the Stop, between the Stop's submission and the
 /// finalization (with one device-free audio block processed there), and after the finalization,
-/// ended either by the legacy Stop (`transport.stop`, with the same events and block run at the
-/// same point through its test hook, after the Stop's submission and before `finish_recording`) or
-/// by the port (Stop submitted, the same events and block, then `finish_pass`).
+/// ended either by the Stop command (`transport.stop`, with the same events and block run at the
+/// same point through its test hook, after the Stop's submission and before the finalization) or
+/// by calling the port directly (Stop submitted, the same events and block, then `finish_pass`).
 fn midi_pass(through_port: bool) -> Vec<(u8, i64, i64)> {
     let dir = transit_test_support::TestDir::new("port-midi");
     let mut app = app();
@@ -230,37 +233,44 @@ fn midi_pass(through_port: bool) -> Vec<(u8, i64, i64)> {
         let mut port = PlayerPort::new(&mut app);
         tracked(port.submit(Submission::Stop));
         between(port.app);
-        tracked(port.finish_pass(false).unwrap());
+        tracked(port.finish_pass(false, None).unwrap());
     } else {
         app.test_before_finish = Some(Box::new(between));
         app.run("transport.stop", json!({})).unwrap();
-        assert!(app.test_before_finish.is_none(), "the hook ran in the legacy Stop path");
+        assert!(app.test_before_finish.is_none(), "the hook ran in the Stop command's path");
     }
     app.player.as_ref().unwrap().inject_midi_capture(on(latch + 9_000, t, 64));
     app.player.as_ref().unwrap().inject_midi_capture(off(latch + 9_500, t, 64));
     placed_notes(&app)
 }
 
-/// The legacy Stop and the Stop-first port run the same sequence (Stop submitted, the capture's
-/// end, the record-off, the placement); with the same capture and the same audio block at the
-/// same point between the Stop's submission and the finalization, they place identical notes:
-/// the notes before the Stop and in that interval, never the one captured after the finalization.
-/// (Injection bypasses the audio thread's capture gate: real admission before and after the Stop
-/// is applied is a separate question, see the note.)
+/// The Stop command (which, attached, ends the pass through the port) and a direct call of the port
+/// place the same notes, and those are the notes the code before S2d placed for the same script:
+/// the note before the Stop and the one in the interval between the Stop's submission and the
+/// finalization, never the one captured after the finalization. The pinned (pitch, start, length)
+/// values were printed by this script on a `git archive` copy of that base built in a fresh target
+/// (its Stop then ran `stop_play` and `finish_recording`, with the same hook and block). Injection
+/// bypasses the audio thread's capture gate; real ingress is `player_port_ingress_tests.rs`.
 #[test]
-fn legacy_and_port_keep_the_same_capture_before_finalization() {
-    let legacy = midi_pass(false);
+fn the_stop_command_and_the_port_place_the_notes_the_base_placed() {
+    let command = midi_pass(false);
     let port = midi_pass(true);
-    assert_eq!(port, legacy, "identical placed notes on both paths");
-    let pitches: Vec<_> = legacy.iter().map(|n| n.0).collect();
-    assert_eq!(pitches, vec![60, 62], "the note in the interval is kept; the one after the finalization is not");
+    assert_eq!(command, vec![(60, 4, 76), (62, 120, 20)], "the base's notes, positions and lengths");
+    assert_eq!(port, command, "the same notes through the port");
 }
 
-/// A session publication refused without a fault inside the Start preconditions: the port's
-/// refusal text is the legacy command result's text for the same failure (the first diagnostic the
-/// command keeps), not the still-updating sentence the status line shows last.
+/// The command result the base answers when a session publication inside the Start preconditions is
+/// refused without a fault (its first diagnostic, not the still-updating sentence the status line
+/// shows last), captured on a `git archive` copy of the base in a fresh target by running this
+/// test's setup and the base's `start_play`, then reading the command's noted refusal.
+const BASE_PUBLICATION_REFUSAL: &str =
+    "session request results must be collected before another update; session request results must be collected before another update";
+
+/// A session publication refused without a fault inside the Start preconditions: the start the
+/// command runs and the port called directly both answer the base's text for the same failure, not
+/// the still-updating sentence the status line shows last.
 #[test]
-fn a_refused_publication_carries_the_legacy_command_results_text() {
+fn a_refused_publication_answers_the_bases_first_diagnostic() {
     // Session changes published without collecting their results until the Player's bounded
     // session-request queue refuses one (backpressure); one more change is then pending.
     let setup = || {
@@ -277,28 +287,32 @@ fn a_refused_publication_carries_the_legacy_command_results_text() {
         app.run("track.new", json!({"kind": "midi"})).unwrap();
         app
     };
-    // The legacy start, run at the same point (no drain in between, as the port is called): its
-    // command result answers the first refusal noted, while the status line ends on the
-    // still-updating sentence.
-    let mut legacy = setup();
-    legacy.admission.clear_accounting_for_test();
-    let (from, end, looped) = legacy.cursor_start();
-    legacy.start_play(from, end, looped);
-    let legacy_text = legacy.admission.refusal_for_test().expect("the legacy start was refused").to_owned();
-    assert_eq!(legacy.status, super::super::plugin_state::STILL_UPDATING, "the status line's last sentence");
+    // The command's start (through the lifecycle), run at the same point (no drain in between, as
+    // the port is called): its result answers the first refusal noted, while the status line ends
+    // on the still-updating sentence.
+    let mut command = setup();
+    command.admission.clear_accounting_for_test();
+    let (from, end, looped) = command.cursor_start();
+    command.start_play(from, end, looped);
+    let command_text = command.admission.refusal_for_test().expect("the command's start was refused").to_owned();
+    assert_eq!(command.status, super::super::plugin_state::STILL_UPDATING, "the status line's last sentence");
+    assert_eq!(command_text, BASE_PUBLICATION_REFUSAL, "the command answers the base's text");
     let mut app = setup();
     let mut port = PlayerPort::new(&mut app);
     let Submitted::Refused(port_text) = port.submit(Submission::Start(StartCommand::Play)) else { panic!("refused") };
-    assert_eq!(port_text, legacy_text);
-    assert_ne!(port_text, super::super::plugin_state::STILL_UPDATING, "not the status line's last sentence");
+    assert_eq!(port_text, BASE_PUBLICATION_REFUSAL, "the port answers the base's text");
 }
+
+/// The command result the base answers when a Play's nested reopen is refused by the recording
+/// preflight, captured as [`BASE_PUBLICATION_REFUSAL`] was, with this test's setup.
+const BASE_REOPEN_REFUSAL: &str = "Stop recording before changing the audio devices.";
 
 /// The nested reopen's String error: a session whose sample rate changed needs a Player reopen
 /// (`NeedsReopen`), and while a recording runs the nested replacement's preflight refuses it
-/// (`REFUSED_RECORDING`) before anything is opened. The port's refusal text equals the legacy
-/// command result's text for the same failure, and it is a refusal, not Faulted.
+/// (`REFUSED_RECORDING`) before anything is opened. The start the command runs and the port called
+/// directly both answer the base's text for the same failure, as a refusal, not Faulted.
 #[test]
-fn a_nested_reopen_refused_by_the_recording_preflight_carries_the_legacy_text() {
+fn a_nested_reopen_refused_by_the_recording_preflight_answers_the_bases_text() {
     let setup = || {
         let dir = transit_test_support::TestDir::new("port-reopen");
         let mut app = app();
@@ -310,14 +324,15 @@ fn a_nested_reopen_refused_by_the_recording_preflight_carries_the_legacy_text() 
         app.engine.session_mut().sample_rate = transit_time::SampleRate::new(44_100).unwrap();
         (app, dir)
     };
-    let (mut legacy, _legacy_dir) = setup();
-    legacy.admission.clear_accounting_for_test();
-    let (from, end, looped) = legacy.cursor_start();
-    legacy.start_play(from, end, looped);
-    let legacy_text = legacy.admission.refusal_for_test().expect("the legacy start was refused").to_owned();
+    let (mut command, _command_dir) = setup();
+    command.admission.clear_accounting_for_test();
+    let (from, end, looped) = command.cursor_start();
+    command.start_play(from, end, looped);
+    let command_text = command.admission.refusal_for_test().expect("the command's start was refused").to_owned();
+    assert_eq!(command_text, BASE_REOPEN_REFUSAL, "the command answers the base's text");
     let (mut app, _dir) = setup();
     let mut port = PlayerPort::new(&mut app);
     let result = port.submit(Submission::Start(StartCommand::Play));
-    assert_eq!(result, Submitted::Refused(legacy_text.clone()), "the same first diagnostic, not Faulted");
-    assert!(legacy_text.contains(crate::audio_devices::REFUSED_RECORDING), "{legacy_text}");
+    assert_eq!(result, Submitted::Refused(BASE_REOPEN_REFUSAL.into()), "the port answers the base's text, not Faulted");
+    assert!(BASE_REOPEN_REFUSAL.contains(crate::audio_devices::REFUSED_RECORDING));
 }

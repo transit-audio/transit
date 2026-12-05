@@ -5,26 +5,79 @@ impl StudioApp {
     /// (with pre-roll when it is on) and runs until Stop; it does not punch into the selection,
     /// which in this UI is usually a clicked clip. With Cycle on, it loop-records
     /// the cycle range, one take per lap, until Stop.
+    /// Record: with a Player, admitted as the transport's Record request (C7); the simulated
+    /// transport's (no Player; tables B) is planned here.
     pub(crate) fn start_recording(&mut self) {
-        if let Some(takes) = self.prepare_pass() {
-            self.begin_pass(takes);
+        if self.player.is_some() {
+            self.engine.transport_requests.push(TransportRequest::Record);
+            let _ = self.admit(super::Cause::Commands);
+            return;
+        }
+        match self.prepare_pass(false) {
+            Ok(takes) => self.begin_pass(takes),
+            Err((_, text)) => self.admission.note_refused(&text),
         }
     }
 
-    /// Prepare a recording pass (moved unchanged from `start_recording`): refused at half speed,
-    /// with no armed track, or when arming fails, each with today's text and the command's
-    /// refusal; otherwise the input is taken, the recorder armed (its record-start ticket
-    /// prepared) and the takes returned. Callers: `start_recording`.
-    pub(crate) fn prepare_pass(&mut self) -> Option<Vec<transit_engine::io::Take>> {
+    /// The simulated transport's pass for `takes`: on the fly at the playhead when already
+    /// playing, else from the count-in or pre-roll, or the cycle range.
+    pub(crate) fn begin_pass(&mut self, takes: Vec<transit_engine::io::Take>) {
+        let playing = self.is_playing();
+        let (pass, play, count_in) = self.pass_plan(None, playing);
+        self.plan_take(takes, pass, play, count_in);
+        self.plan_recording(play, count_in);
+    }
+
+    /// Record (C7) or the Resume's restart (H2) with a Player: the pass prepared (the input
+    /// taken, the recorder armed, its record-start ticket prepared, the take planned) and its start
+    /// returned for the lifecycle to submit, the ticket the one the recorder or the MIDI pass
+    /// holds; or the local refusal (Ta, Te, Ts) with its text, nothing left armed. `resume_at`:
+    /// the take-safe locate's target; `playing`: fresh observed playback (punch or stopped start).
+    pub(crate) fn prepare_record(&mut self, resume_at: Option<Samples>, playing: bool) -> (lifecycle::RecordPrep, Option<String>) {
+        use lifecycle::{RecordPrep, RecordStart};
+        let takes = match self.prepare_pass(resume_at.is_some()) {
+            Ok(takes) => takes,
+            Err((prep, text)) => return (prep, Some(text)),
+        };
+        let (pass, play, count_in) = self.pass_plan(resume_at, playing);
+        let midi_only = takes.is_empty() && self.player.as_ref().is_some_and(Player::midi_recording_prepared);
+        let reader = if midi_only {
+            self.player.as_ref().and_then(Player::midi_recording_reader)
+        } else {
+            self.recorder.as_ref().and_then(transit_playback::record::Recorder::start_reader)
+        };
+        self.plan_take(takes, pass, play, count_in);
+        let Some(reader) = reader else {
+            let text = format!("Cannot record: {}", transit_playback::PlayerError::NoPreparedRecording);
+            self.status.clone_from(&text);
+            self.end_pass_capture();
+            self.place_pass(None);
+            return (RecordPrep::Cannot, Some(text));
+        };
+        let from = play.map(|(from, _, _)| from);
+        let start = RecordStart { ticket: reader.ticket(), from, count_in: count_in.filter(|_| from.is_some()) };
+        self.admission.pass_reader = Some(reader);
+        if let Some(root) = self.autosave_dir.clone() {
+            self.queue_autosave(root);
+        }
+        (RecordPrep::Ready(start), None)
+    }
+
+    /// Prepare a recording pass (moved from `start_recording`): refused at half speed, with no
+    /// armed track, or when arming fails, each with today's text on the status line and returned;
+    /// otherwise the input is taken, the recorder armed (its record-start ticket prepared) and the
+    /// takes returned. `resumed`: the pass resumes a take-safe locate (it joins the Record
+    /// operation's undo step).
+    pub(crate) fn prepare_pass(&mut self, resumed: bool) -> Result<Vec<transit_engine::io::Take>, (lifecycle::RecordPrep, String)> {
+        use lifecycle::RecordPrep;
         // Recording runs at normal speed only: the take is placed and its laps counted at 1x
         // (#522). Refused before anything is armed; the speed is never changed for the user.
         if let Some(speed) = self.player.as_ref().map(Player::speed).filter(|s| *s != 1.0) {
             self.status = record_speed_refusal(speed);
             log::warn!("recording: {}", self.status);
-            self.admission.note_refused(&self.status);
-            return None;
+            return Err((RecordPrep::Cannot, self.status.clone()));
         }
-        if self.midi_transport.resume_record_at.is_none() {
+        if !resumed {
             self.midi_transport.record_pass_pushes = None;
         }
         let armed = self.engine.session().tracks.iter().any(|t| t.mixer.record_arm);
@@ -36,8 +89,7 @@ impl StudioApp {
             };
             self.status = why.into();
             self.record_hint = Some((self.last_frame.unwrap_or_default(), why.into()));
-            self.admission.note_refused(why);
-            return None;
+            return Err((RecordPrep::NoArmedTrack, why.into()));
         }
         if self.audio_armed() {
             self.ensure_input();
@@ -46,25 +98,28 @@ impl StudioApp {
             Ok(takes) => takes,
             Err(err) => {
                 self.status = format!("Cannot record: {err}");
-                self.admission.note_refused(&self.status);
-                return None;
+                return Err((RecordPrep::Cannot, self.status.clone()));
             }
         };
         self.lost_shown = 0;
         self.engine.transport.recording = self.player.is_none();
-        Some(takes)
+        Ok(takes)
     }
 
-    /// Start the recording pass for `takes`: on the fly at the playhead when already playing, else
-    /// from the count-in or pre-roll, or the cycle range.
-    pub(crate) fn begin_pass(&mut self, takes: Vec<transit_engine::io::Take>) {
-        if let Some(at) = self.midi_transport.resume_record_at.take() {
+    /// Where the pass starts and what it plays: on the fly at the playhead when already playing,
+    /// else from the count-in or pre-roll, or the cycle range; at `resume_at` for a resumed pass.
+    /// Returns (the pass length when loop recording, what to play, the count-in).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn pass_plan(
+        &mut self,
+        resume_at: Option<Samples>,
+        already_playing: bool,
+    ) -> (Option<Samples>, Option<(Samples, Option<Samples>, Option<Range>)>, Option<CountIn>) {
+        if let Some(at) = resume_at {
             self.record_start = at;
             self.punch = None;
-            self.plan_recording(takes, None, Some((at, None, self.wanted_loop())), None);
-            return;
+            return (None, Some((at, None, self.wanted_loop())), None);
         }
-        let already_playing = self.is_playing();
         if already_playing {
             // Punch in on the fly at the current playhead.
             let at = self.position();
@@ -76,8 +131,7 @@ impl StudioApp {
             // audio and the MIDI alike, #567.) The loop as the player loops it: floored at the
             // session start (ADR 0052 decision 7).
             let pass = self.wanted_loop().filter(|sel| at == sel.start).map(|sel| sel.len());
-            self.plan_recording(takes, pass, None, None);
-            return;
+            return (pass, None, None);
         }
         // The cycle range as Play loops it: one that starts before the session start (a zone that
         // has gone) starts there, and one that ends at or before it is no cycle (decision 7).
@@ -88,7 +142,7 @@ impl StudioApp {
             self.record_start = sel.start;
             self.punch = None;
             let count_in = self.count_in_for(sel.start);
-            self.plan_recording(takes, Some(sel.len()), Some((sel.start, None, Some(sel))), count_in);
+            (Some(sel.len()), Some((sel.start, None, Some(sel))), count_in)
         } else {
             // The pre-roll starts no earlier than the session start: at bar 1 without a zone, in
             // the zone when there is one, and a cursor in the zone records from there (decision 8).
@@ -98,7 +152,7 @@ impl StudioApp {
             self.punch = None;
             // The count-in clicks with the transport parked at `from`, needing no room before it.
             let count_in = self.count_in_for(from);
-            self.plan_recording(takes, None, Some((from, None, None)), count_in);
+            (None, Some((from, None, None)), count_in)
         }
     }
 
@@ -110,9 +164,9 @@ impl StudioApp {
         if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 }
     }
 
-    /// Remember where the armed `takes` go (split into passes of `pass` when loop recording) and
-    /// autosave that plan with the session.
-    fn plan_recording(
+    /// Remember where the armed `takes` go (split into passes of `pass` when loop recording).
+    #[allow(clippy::type_complexity)]
+    pub(super) fn plan_take(
         &mut self,
         takes: Vec<transit_engine::io::Take>,
         pass: Option<Samples>,
@@ -120,12 +174,11 @@ impl StudioApp {
         count_in: Option<CountIn>,
     ) {
         let rate = self.recorder.as_ref().map_or(0, |r| r.sample_rate);
-        self.player_requests.meta.pass = None;
+        self.admission.pass_reader = None;
         self.record_clock = None;
         self.sim_laps = 0;
         // The loop this pass records under; Cycle edits made while it runs wait for its end (#81).
         self.take_cycle = self.wanted_loop();
-        self.admission.pass_generation = self.admission.reset_generation;
         self.take_plan = Some(transit_engine::io::Recording {
             start: self.record_start,
             pass,
@@ -141,6 +194,12 @@ impl StudioApp {
             // (ADR 0052 decision 8); a pass without one carries `Some(0)`.
             count_in: Some(count_in.filter(|_| play.is_some()).map_or(0, |c| c.frames)),
         });
+    }
+
+    /// The simulated transport's record start (no Player): the planned take starts with the
+    /// simulated count-in or at once, and its plan is autosaved.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn plan_recording(&mut self, play: Option<(Samples, Option<Samples>, Option<Range>)>, count_in: Option<CountIn>) {
         if self.refuse_for_reopen() {
             self.admission.note_refused(&self.status);
             self.finish_recording();
@@ -151,36 +210,12 @@ impl StudioApp {
             self.finish_recording();
             return;
         }
-        if let Some(p) = &self.player {
-            let (from, end, looped) = play.map_or((None, None, None), |(from, end, looped)| (Some(from), end, looped));
-            let _ = p.take_start_failure();
-            let midi_only = self.take_plan.as_ref().is_some_and(|plan| plan.takes.is_empty()) && p.midi_recording_prepared();
-            let Some(started) = super::submit::record(p, self.recorder.as_ref(), midi_only, from, end, looped, count_in) else {
-                self.finish_recording();
-                return;
-            };
-            let Some(sequence) = self.player_requests.result(&mut self.status, started) else {
-                self.admission.note_refused(&self.status);
-                self.finish_recording();
-                return;
-            };
-            self.admission.note_submitted();
-            self.player_requests.recording = Some(sequence);
-            // The record start's ticket-owned reader, for the transport phase (ADR 0062 slice S1).
-            let reader =
-                if midi_only { p.midi_recording_reader() } else { self.recorder.as_ref().and_then(transit_playback::record::Recorder::start_reader) };
-            self.player_requests.meta.pass = reader.map(|reader| lifecycle::PassMeta { reader, request: sequence, from, count_in });
-            if play.is_some() {
-                self.player_requests.play = Some(sequence);
-            }
-            self.status = if count_in.is_some() && from.is_some() { "Count-in".into() } else { "Record pending".into() };
-            self.count_in_plan = count_in.filter(|_| from.is_some());
-        } else if let Some((from, end, looped)) = play {
+        if let Some((from, end, looped)) = play {
             match count_in {
                 // No audio device: the same count-in, timed by the frame clock and silent.
                 Some(plan) => {
                     self.sim_count_in = Some((plan.frames, (from, end, looped)));
-                    self.count_in_plan = Some(plan);
+                    self.sim_count_in_plan = Some(plan);
                     self.status = "Count-in".into();
                     self.admission.note_submitted();
                 }
@@ -306,12 +341,6 @@ impl StudioApp {
         Ok(takes)
     }
 
-    pub(crate) fn recording_active(&self) -> bool {
-        self.engine.transport.recording
-            || self.take_plan.is_some()
-            || self.recorder.as_ref().is_some_and(transit_playback::record::Recorder::has_pending_take)
-    }
-
     /// Rebuild the provisional MIDI clip and notes of a pass under way from what the audio thread
     /// has captured so far. Control side only; with a long event list it runs every other frame.
     pub(crate) fn update_midi_live(&mut self) {
@@ -398,20 +427,11 @@ impl StudioApp {
         self.record_clock.map_or(0, |c| (c.reach - start).max(0))
     }
 
+    /// The simulated transport's finalization (no Player: no record-off to submit). With a Player
+    /// the pass is finalized by the lifecycle (`FinishPass`, through the Player port).
     pub(super) fn finish_recording(&mut self) {
         self.end_pass_capture();
-        if let Some(p) = &self.player {
-            match self.player_requests.result(&mut self.status, super::submit::record_off(p)) {
-                Some(sequence) => {
-                    self.player_requests.recording = Some(sequence);
-                    self.player_requests.meta.record_off = Some(sequence);
-                    self.admission.note_submitted();
-                }
-                // The take is still finalized below; the command answers the refusal.
-                None => self.admission.note_refused(&self.status),
-            }
-        }
-        self.place_pass();
+        self.place_pass(None);
     }
 
     /// The pass's capture ends on the host side (moved unchanged from `finish_recording`): the clock
@@ -433,8 +453,9 @@ impl StudioApp {
 
     /// The pass's take is finalized and placed (moved unchanged from `finish_recording`, after its
     /// record-off): the recorder's take finished, the MIDI pass collected, the clips placed and
-    /// reported, the journal handed on. Callers: `finish_recording`.
-    pub(super) fn place_pass(&mut self) {
+    /// reported, the journal handed on. `count_in`: the count-in the pass phase carried (B10), for
+    /// the plan fallback. Callers: `finish_recording`, the Player port.
+    pub(super) fn place_pass(&mut self, count_in: Option<CountIn>) {
         let plan = self.take_plan.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
@@ -470,7 +491,7 @@ impl StudioApp {
             midi_placed: false,
             cycle: self.take_cycle,
             end: None,
-            count_in: Some(self.count_in_plan.map_or(0, |c| c.frames)),
+            count_in: Some(count_in.or(self.sim_count_in_plan).map_or(0, |c| c.frames)),
         });
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
@@ -529,7 +550,10 @@ impl StudioApp {
             if self.midi_transport.record_pass_pushes == Some(pushes) {
                 let _ = self.engine.squash_undo(2, "Record");
             }
-            self.midi_transport.record_pass_pushes = self.midi_transport.take_locate.map(|_| self.engine.undo_pushes());
+            // A take-safe locate (StopPending Resume) resumes the operation; anything else ends it.
+            let resuming = matches!(self.lifecycle.phase, lifecycle::TransportPhase::StopPending { then: lifecycle::AfterStop::Resume(_) })
+                || self.midi_transport.sim_resume.is_some();
+            self.midi_transport.record_pass_pushes = resuming.then(|| self.engine.undo_pushes());
         }
         if audio && approximate {
             self.telemetry.approximate_takes += 1;
@@ -617,7 +641,17 @@ impl StudioApp {
         if transit_engine::take_laps::completed(clock.start, plan.pass, wrap, clock.reach - clock.start) < limit {
             return;
         }
-        self.stop_play();
+        if self.player.is_some() {
+            // T1: in Recording, Stop first, the pass finalized, the deferred commands discarded.
+            let outer = std::mem::replace(&mut self.admission.active, true);
+            self.lifecycle_admit(lifecycle::Event::LapLimit, None);
+            self.admission.active = outer;
+            if !matches!(self.lifecycle.phase, lifecycle::TransportPhase::StopPending { .. }) {
+                return;
+            }
+        } else {
+            self.stop_play();
+        }
         let note = format!("Cycle recording ended at its limit of {limit} laps; press Record to continue");
         log::warn!("recording: {note}");
         self.status = format!("{}. {note}.", self.status.trim_end_matches('.'));

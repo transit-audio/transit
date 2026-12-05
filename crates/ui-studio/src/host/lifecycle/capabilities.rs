@@ -1,83 +1,112 @@
-//! The interface's capability accessors (ADR 0062 section 8, slice S2d-0). Every reader of the
-//! record's appendix, section C, asks one of these instead of the flags, and each still answers
-//! with that reader's own predicate from before: the raw recording flag and the wider "a pass is
-//! under way" test stay distinct accessors. Slice S2d changes what they answer, not who asks.
+//! The interface's capability accessors (ADR 0062 section 8). Every reader of the record's
+//! appendix, section C, asks one of these; from slice S2d each answers from the attached
+//! lifecycle's capabilities and host predicates (the simulated transport, with no Player, answers
+//! from its own state). The accessors kept their names from S2d-0, so the readers did not move.
 
 use crate::StudioApp;
 
 impl StudioApp {
-    /// `record_engaged`, for the readers that read the recording flag.
+    /// `record_engaged`, for the readers that read the recording flag before S2d (B12: they block
+    /// from RecordPending on).
     pub(crate) fn record_engaged_flag(&self) -> bool {
-        self.engine.transport.recording
+        self.record_engaged()
     }
 
-    /// `record_engaged`, for the readers that ask whether a pass is under way or still to place.
+    /// `record_engaged`: a record operation under way (RecordPending, CountIn, WaitingForClock,
+    /// Recording, StopPending Resume).
     pub(crate) fn record_engaged(&self) -> bool {
-        self.recording_active()
+        self.host_capabilities().record_engaged
     }
 
-    /// `finalizing`: a take still to finalize.
+    /// `finalizing`: a take still to finalize (a take plan, a recorder take pending, a MIDI pass
+    /// prepared, or a record-off tracked).
     pub(crate) fn finalizing(&self) -> bool {
-        self.recording_active()
+        self.host_capabilities().finalizing
     }
 
-    /// `work_outstanding`: a Player request is still tracked.
+    /// `work_outstanding`: a tracked request, an owed Stop, a held or deferred command.
     pub(crate) fn work_outstanding(&self) -> bool {
-        self.player_requests.pending()
+        self.host_capabilities().work_outstanding
     }
 
-    /// `sync_allowed()`: no Play, Locate or recording request the plan must not change under.
+    /// `sync_allowed()`: no start, Locate, Record or record-off tracked, no owed Stop, no render
+    /// in progress (the render-running interlock until S2e).
     pub(crate) fn sync_allowed(&self) -> bool {
-        self.player_requests.play.is_none() && self.player_requests.locate.is_none() && self.player_requests.recording.is_none()
+        let render = self.finish.realtime.running.is_some();
+        if self.player.is_none() {
+            return !render;
+        }
+        super::sync_allowed(&self.lifecycle.phase, &self.lifecycle.requests, render)
     }
 
-    /// `transport_active()`, for the repaint while the transport runs: playing or recording.
+    /// `transport_active()`: not Stopped (the simulated transport: playing or recording).
     pub(crate) fn transport_active(&self) -> bool {
-        self.is_playing() || self.engine.transport.recording
+        if self.player.is_none() {
+            return self.is_playing() || self.engine.transport.recording;
+        }
+        super::transport_active(&self.lifecycle.phase)
     }
 
-    /// `transport_active()`, for the stop before a reopen: a pass under way or playback observed.
+    /// `transport_active()`, for the stop before a reopen.
     pub(crate) fn transport_active_for_reopen(&self) -> bool {
-        self.recording_active() || self.engine.transport.playing
+        if self.player.is_none() {
+            return self.record_engaged() || self.engine.transport.playing;
+        }
+        self.transport_active()
     }
 
-    /// Not `exclusive_ok`, for the measurement and render conditions that say whether the
-    /// transport runs: playing or recording.
+    /// Not `exclusive_ok`, for the measurement and render conditions.
     pub(crate) fn exclusive_blocked(&self) -> bool {
-        self.is_playing() || self.engine.transport.recording
+        !self.host_capabilities().exclusive_ok
     }
 
-    /// Not `exclusive_ok`, for a hardware insert's Measure: playback observed.
+    /// Not `exclusive_ok`, for a hardware insert's Measure (B12: exclusive operations need
+    /// `exclusive_ok`).
     pub(crate) fn exclusive_blocked_by_playback(&self) -> bool {
-        self.is_playing()
+        self.exclusive_blocked()
     }
 
-    /// `exclusive_ok`, for the end of MIDI transport recovery: no Stop tracked and no pass.
+    /// `exclusive_ok`, for the end of MIDI transport recovery (B12: it also waits for a Locate or
+    /// a release).
     pub(crate) fn exclusive_ok_after_recovery(&self) -> bool {
-        !self.midi_stop_pending() && !self.recording_active()
+        self.host_capabilities().exclusive_ok
+    }
+
+    /// `running()`: not Stopped and not StopPending Park or Reset (the simulated transport:
+    /// playing or counting in).
+    fn running_now(&self) -> bool {
+        if self.player.is_none() {
+            return self.is_playing() || self.sim_count_in.is_some();
+        }
+        super::running(&self.lifecycle.phase)
     }
 
     /// `running()`, for a batch of MIDI transport buttons.
     pub(crate) fn running_for_buttons(&self) -> bool {
-        self.is_playing()
-            || self.play_pending()
-            || self.count_in_state().is_some()
-            || self.sim_count_in.is_some()
-            || self.midi_transport.take_locate.is_some()
+        self.running_now()
     }
 
     /// `running()`, after a MIDI Play or Continue was applied.
     pub(crate) fn running_after_start(&self) -> bool {
-        self.is_playing() || self.play_pending()
+        self.running_now()
     }
 
     /// `running()`, after a MIDI Record was applied.
     pub(crate) fn running_after_record(&self) -> bool {
-        self.is_playing() || self.play_pending() || self.sim_count_in.is_some()
+        self.running_now()
     }
 
     /// `record_engaged`, for a batch of MIDI transport buttons.
     pub(crate) fn record_engaged_for_buttons(&self) -> bool {
-        self.recording_active() || self.midi_transport.take_locate.is_some()
+        self.record_engaged()
+    }
+
+    /// The Record button is lit: WaitingForClock or Recording (tables C, the phase for display;
+    /// the simulated transport: its recording flag).
+    pub(crate) fn record_lit(&self) -> bool {
+        if self.player.is_none() {
+            return self.engine.transport.recording;
+        }
+        matches!(self.lifecycle.phase, super::TransportPhase::WaitingForClock { .. } | super::TransportPhase::Recording { .. })
     }
 }

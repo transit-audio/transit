@@ -254,12 +254,11 @@ fn a_cancelled_ticket_stops_the_count_in_from_starting_play() {
 
 #[test]
 fn a_failed_start_at_the_end_of_the_count_in_is_reported_and_leaves_the_transport_parked() {
-    let (control, mut audio, shared, _start, reader) = counting(0, 1);
+    let (control, mut audio, _shared, _start, reader) = counting(0, 1);
     let mut out = vec![0.0f32; 480 * 2];
     for _ in 0..20 {
         fill(&mut audio, &mut out);
     }
-    assert_eq!(shared.metro.start_failure.load(Ordering::Relaxed), 0);
     // The clock map is lost during the count-in, and never comes back.
     audio.transport.clock_map = None;
     for _ in 0..300 {
@@ -267,7 +266,6 @@ fn a_failed_start_at_the_end_of_the_count_in_is_reported_and_leaves_the_transpor
     }
     assert_eq!(reader.status(), start::Status::Failed(StartFailure::Clock));
     assert!(!audio.transport.playing && !audio.transport.recording && audio.transport.count_in.is_none());
-    assert_eq!(shared.metro.start_failure.load(Ordering::Relaxed), StartFailure::Clock as u8);
     control.retire(audio.plans, audio.actions);
 }
 

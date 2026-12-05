@@ -26,7 +26,7 @@ fn step(app: &mut StudioApp) -> i64 {
     app.apply_editor_edits();
     app.poll_player();
     app.handle_transport(0.0);
-    if app.player_requests.play.is_none() && app.player_requests.locate.is_none() && app.player_requests.recording.is_none() {
+    if !crate::host::testing::play_tracked(app) && !crate::host::testing::locate_tracked(app) && !crate::host::testing::record_tracked(app) {
         app.sync_player_session();
     }
     app.player.as_ref().unwrap().position()
@@ -82,7 +82,7 @@ fn cycle_on_inside_the_region_wraps_at_its_end_without_a_restart() {
     seen.extend(steps(&mut app, 2));
     cycle(&mut app, true);
     seen.extend(steps(&mut app, 40));
-    assert!(app.is_playing() && app.player_requests.play.is_none(), "no second Play");
+    assert!(app.is_playing() && !crate::host::testing::play_tracked(&app), "no second Play");
     assert_continuous(&seen, Some(r));
     assert!(seen.windows(2).filter(|w| w[1] < w[0]).count() >= 2, "wrapped lap after lap: {seen:?}");
     assert!(seen.iter().all(|p| *p < r.end), "never ran past the region end: {seen:?}");
@@ -192,42 +192,54 @@ fn cycle_set_before_play_behaves_as_before() {
 
 #[test]
 fn cycle_toggled_while_a_take_records_keeps_its_loop_until_the_take_ends() {
+    // A real pass on the device-free Player (ADR 0062 S2d: the phase decides what a pass is; the
+    // take plan set by hand before was no pass). A MIDI track armed.
+    let dir = transit_test_support::TestDir::new("cycle-take");
     let mut app = app();
+    app.autosave_dir = Some(dir.join("Autosave"));
+    let t = app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    app.run("mix.record_arm", json!({"tracks": [t], "value": true})).unwrap();
     let r = Range::new(2_048, 6_144);
     region(&mut app, r.start, r.end);
     let mut seen = vec![play_from(&mut app, 0)];
     // A pass under way (punched in on the fly, so the player's loop is the one it has: none).
-    app.take_cycle = app.wanted_loop();
-    app.take_plan = Some(transit_engine::io::Recording {
-        start: seen[0],
-        pass: None,
-        punch: None,
-        rate: 48_000,
-        takes: Vec::new(),
-        midi_journal: None,
-        midi_placed: false,
-        cycle: None,
-        end: None,
-        count_in: None,
-    });
+    app.run("transport.record", json!({})).unwrap();
+    for _ in 0..10 {
+        if app.engine.transport.recording {
+            break;
+        }
+        seen.push(step(&mut app));
+    }
+    assert!(app.engine.transport.recording, "{}", app.status);
     cycle(&mut app, true);
     seen.extend(steps(&mut app, 20));
     assert_continuous(&seen, None);
     assert_eq!(app.take_cycle, None, "the take is cut by the loop it started with");
-    // The take ends with the transport still running: the change lands then.
-    app.take_plan = None;
-    let at = seen.len() - 1;
+    // A pass ends with the transport still running only when its start fails or is cancelled (a
+    // recording take ends by Stop, as before): the change lands then. A punch whose start fails
+    // while Cycle is turned on keeps the old loop until the pass ends, then Cycle is in force.
+    app.run("transport.stop", json!({})).unwrap();
+    cycle(&mut app, false);
+    for _ in 0..10 {
+        step(&mut app);
+    }
+    let mut seen = vec![play_from(&mut app, 0)];
+    app.run("transport.record", json!({})).unwrap();
+    cycle(&mut app, true);
+    assert!(app.player.as_ref().unwrap().fail_record_start_for_test(transit_playback::StartFailure::Clock), "a live ticket");
     seen.extend(steps(&mut app, 4));
-    assert_continuous(&seen[at..], None);
+    assert!(app.is_playing() && app.take_plan.is_none(), "{}", app.status);
+    assert_continuous(&seen, None);
     let past = *seen.last().unwrap();
-    assert!(past > r.end, "past the region: it plays on");
-    app.locate_playing(r.start);
-    let looped = steps(&mut app, 20);
+    assert!(past < r.end, "still before the region end: {seen:?}");
+    let looped = steps(&mut app, 30);
     assert!(looped.windows(2).any(|w| w[1] < w[0]), "Cycle is now in force: {looped:?}");
-    assert!(looped.iter().all(|p| (r.start..r.end).contains(p)), "{looped:?}");
+    // Once it has wrapped, every position stays inside the loop (the base's assertion).
+    let wrapped = looped.windows(2).position(|w| w[1] < w[0]).map_or(looped.len(), |i| i + 1);
+    assert!(looped[wrapped..].iter().all(|p| (r.start..r.end).contains(p)), "{looped:?}");
 }
 
-/// #522: a cycle recording through the device-free player, a MIDI track armed. Blocks render on
+// #522: a cycle recording through the device-free player, a MIDI track armed. Blocks render on
 /// their own between host frames, as the audio thread runs on while the UI thread is busy.
 mod lap_clock {
     use super::*;
@@ -408,8 +420,15 @@ mod lap_clock {
         let (mut app, _dir) = armed(5);
         app.start_recording();
         assert!(app.record_engaged(), "{}", app.status);
-        app.player.as_ref().unwrap().report_start_failure(StartFailure::Speed);
+        assert!(app.player.as_ref().unwrap().fail_record_start_for_test(StartFailure::Speed), "a live ticket");
         step(&mut app);
+        // The pass's record-off is tracked (finalizing, section 8) until its receipt.
+        for _ in 0..10 {
+            if crate::host::testing::nothing_records(&app) {
+                break;
+            }
+            step(&mut app);
+        }
         assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app), "nothing records");
         assert_eq!(app.status, want, "at the end of a count-in");
         assert_eq!(crate::host::refusal_text(Outcome::Applied, Some(ActionResult::RecordingSpeed)), want, "as a refused action");

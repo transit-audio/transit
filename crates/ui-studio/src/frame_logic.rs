@@ -22,8 +22,7 @@ impl StudioApp {
             {
                 player.cancel_midi_buttons();
             }
-            self.midi_transport.take_locate = None;
-            self.midi_transport.deferred.clear();
+            // The held start and the deferred commands go in the admission's first step.
             self.midi_transport.waiting.clear();
         }
         if matches!(id, "edit.undo" | "edit.redo")
@@ -332,6 +331,9 @@ impl StudioApp {
             return;
         }
         self.admission_frame_boundary();
+        // The host's monotonic time for this frame (owed-Stop deadlines): an actual monotonic
+        // clock, never the window's frame time (ADR 0062 section 4, Timing).
+        self.host_now = self.mono_epoch.elapsed();
         if self.theme_applied != Some(self.ui.appearance) {
             theme::apply(ctx, self.ui.appearance);
             self.theme_applied = Some(self.ui.appearance);

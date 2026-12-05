@@ -311,7 +311,7 @@ fn click_play(t: &mut T) {
 fn play_is_muted_with_a_reason_while_play_is_pending() {
     let mut t = T::new();
     assert_eq!(t.app.transport_wait(), None);
-    t.app.player_requests.play = Some(Default::default());
+    crate::host::testing::set_play_pending(&mut t.app, true);
     t.frames(2);
     assert!(t.app.play_pending());
     assert_eq!(t.app.transport_wait(), Some(("Play pending".to_string(), true)));
@@ -322,10 +322,10 @@ fn play_is_muted_with_a_reason_while_play_is_pending() {
 #[test]
 fn clicking_play_while_pending_issues_no_second_play() {
     let mut t = T::new();
-    t.app.player_requests.play = Some(Default::default());
+    crate::host::testing::set_play_pending(&mut t.app, true);
     t.frames(2);
     click_play(&mut t);
-    assert_eq!(t.app.player_requests.play, Some(Default::default()), "the pending request is untouched");
+    assert!(crate::host::testing::play_tracked(&t.app), "the pending request is untouched");
     assert!(!t.app.is_playing(), "no play started");
     assert!(t.app.engine.transport_requests.is_empty(), "no request queued");
 }
@@ -333,10 +333,10 @@ fn clicking_play_while_pending_issues_no_second_play() {
 #[test]
 fn play_returns_to_normal_once_the_request_clears() {
     let mut t = T::new();
-    t.app.player_requests.play = Some(Default::default());
+    crate::host::testing::set_play_pending(&mut t.app, true);
     t.frames(2);
     assert!(t.app.transport_wait().is_some());
-    t.app.player_requests.play = None;
+    crate::host::testing::set_play_pending(&mut t.app, false);
     t.frames(2);
     assert_eq!(t.app.transport_wait(), None);
     click_play(&mut t);

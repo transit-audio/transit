@@ -6,26 +6,110 @@
 use crate::{Services, StudioApp};
 use std::time::Duration;
 
+/// A test latch for a phase set directly.
+fn test_latch() -> transit_playback::record::start::Point {
+    use transit_playback::timeline_map::Position;
+    transit_playback::record::start::Point { host_ns: 0, output_frame: 0, position: Position { sample: 0, fraction: 0, denominator: 1 } }
+}
+
 /// What the interface's guards read as a recording under way, set by a guard test (ADR 0062
-/// section 8, the tests-that-change row for the interface test files that set the flag). Today
-/// this is the engine's recording flag; slice S2d's activation sets the phase through the
-/// lifecycle here instead, so the call sites stay.
+/// section 8, the tests-that-change row for the interface test files that set the flag): the
+/// Recording phase through the lifecycle with a Player (the simulated transport without one: its
+/// recording flag), the capabilities published.
 pub(crate) fn set_guard_recording(app: &mut StudioApp, on: bool) {
+    use crate::host::lifecycle::TransportPhase;
+    if app.player.is_some() {
+        app.lifecycle.phase = if on { TransportPhase::Recording { latch: test_latch(), count_in: None } } else { TransportPhase::Stopped };
+    }
     app.engine.transport.recording = on;
+    app.publish_transport();
 }
 
 /// What the interface's guards read as the transport running, set by a guard test (the same
-/// tests-that-change row: the real-time render's guard test). Today this is the engine's playing
-/// flag; slice S2d's activation sets the phase through the lifecycle here instead.
+/// tests-that-change row: the real-time render's guard test): the Playing phase through the
+/// lifecycle with a Player, and the observed playing flag.
 pub(crate) fn set_guard_playing(app: &mut StudioApp, on: bool) {
+    use crate::host::lifecycle::TransportPhase;
+    if app.player.is_some() {
+        app.lifecycle.phase = if on { TransportPhase::Playing } else { TransportPhase::Stopped };
+    }
     app.engine.transport.playing = on;
+    app.publish_transport();
 }
 
 /// A Play request outstanding, set by a guard test (the tests-that-change row for the pending Play
-/// set directly). Today this fills the legacy Play request slot; slice S2d's activation tracks a
-/// start in the lifecycle's ledger here instead.
+/// set directly): a start tracked in the lifecycle's ledger, StartPending.
 pub(crate) fn set_play_pending(app: &mut StudioApp, on: bool) {
-    app.player_requests.play = on.then(transit_playback::action_lane::Sequence::default);
+    use crate::host::lifecycle::TransportPhase;
+    if on {
+        app.lifecycle.requests.start(transit_playback::action_lane::Sequence::default());
+        app.lifecycle.phase = TransportPhase::StartPending;
+    } else {
+        app.lifecycle.requests.retire_all();
+        app.lifecycle.phase = TransportPhase::Stopped;
+    }
+    app.publish_transport();
+}
+
+/// The take-safe locate's pending Resume target (StopPending Resume), if any: what the
+/// `take_locate` slot held before S2d.
+pub(crate) fn resume_target(app: &StudioApp) -> Option<transit_time::Samples> {
+    match app.lifecycle.phase {
+        crate::host::lifecycle::TransportPhase::StopPending { then: crate::host::lifecycle::AfterStop::Resume(at) } => Some(at),
+        // The simulated transport's fixture take-safe locate (no Player).
+        _ if app.player.is_none() => app.midi_transport.sim_resume,
+        _ => None,
+    }
+}
+
+/// Resume's deferred commands, in order.
+pub(crate) fn deferred(app: &StudioApp) -> Vec<transit_engine::TransportRequest> {
+    app.lifecycle.deferred.commands().cloned().collect()
+}
+
+/// A Locate is tracked.
+pub(crate) fn locate_tracked(app: &StudioApp) -> bool {
+    app.lifecycle.requests.tracked().locates > 0
+}
+
+/// A Record or a record-off is tracked (what the recording slot held before S2d).
+pub(crate) fn record_tracked(app: &StudioApp) -> bool {
+    let t = app.lifecycle.requests.tracked();
+    t.record || t.record_off
+}
+
+/// A Play-family start is tracked.
+pub(crate) fn play_tracked(app: &StudioApp) -> bool {
+    app.lifecycle.requests.tracked().starts > 0
+}
+
+/// A Stop is tracked (the phase may stay StopPending after it retired: a Resume waits for H2).
+pub(crate) fn stop_tracked(app: &StudioApp) -> bool {
+    app.lifecycle.requests.tracked().stops > 0
+}
+
+/// The take-safe locate's restart is due: StopPending Resume with its Stops and record-off
+/// retired, none owed, and the Resume check scheduled for the next H4.
+pub(crate) fn resume_due(app: &StudioApp) -> bool {
+    let t = app.lifecycle.requests.tracked();
+    resume_target(app).is_some() && t.stops == 0 && !t.record_off && app.lifecycle.requests.owed_since().is_none() && app.admission.resume_check
+}
+
+/// Nothing is tracked and no Stop is owed.
+pub(crate) fn requests_idle(app: &StudioApp) -> bool {
+    app.lifecycle.requests.idle()
+}
+
+/// Defensive coverage, set directly (not a real interleaving): StopPending Resume at `at` with
+/// nothing tracked, as a take-safe locate whose Stop and record-off both retired leaves it; `None`
+/// returns to Stopped.
+pub(crate) fn set_resume(app: &mut StudioApp, at: Option<transit_time::Samples>) {
+    use crate::host::lifecycle::{AfterStop, TransportPhase};
+    app.lifecycle.phase = match at {
+        Some(at) => TransportPhase::StopPending { then: AfterStop::Resume(at) },
+        None => TransportPhase::Stopped,
+    };
+    app.publish_transport();
 }
 
 /// "Nothing records" for a test: no pass under way and no take still to place (ADR 0062, the
