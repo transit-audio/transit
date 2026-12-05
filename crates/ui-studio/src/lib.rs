@@ -956,6 +956,8 @@ mod mixer_routing_tests;
 #[cfg(test)]
 mod mixer_strip_tests;
 #[cfg(test)]
+mod play_click_tests;
+#[cfg(test)]
 mod plugin_header_tests;
 #[cfg(test)]
 mod plugin_host_tests;

@@ -377,6 +377,25 @@ fn play_is_steady_with_the_retry_hint_while_a_plug_in_is_not_responding() {
     assert_eq!(t.app.transport_wait(), None, "retried and loaded: Play is ready");
 }
 
+/// ADR 0062 B6 ("the plug-in loading override stays"): a Record from stopped is not a pending
+/// Play, but while its receipt is outstanding a plug-in that is not responding still gives Play
+/// its steady reason, as it did before the slice.
+#[test]
+fn a_stopped_record_keeps_the_not_responding_reason_until_its_receipt() {
+    let mut t = T::new(Duration::from_millis(100), Duration::from_millis(400), Arc::new(Instant::now), Duration::from_millis(150), 1);
+    let dir = transit_test_support::TestDir::new("retry-record-stuck");
+    t.app.autosave_dir = Some(dir.join("Autosave"));
+    let track = t.track("instrument");
+    t.host_plugin(track, None, &[1]);
+    assert!(t.frames_until(Duration::from_secs(10), |t| t.stuck(track, SLOT)));
+    t.app.run("mix.record_arm", json!({"tracks": [track.0], "value": true})).unwrap();
+    t.app.player.as_ref().unwrap().hold_notices(true);
+    t.app.run("transport.record", json!({})).unwrap();
+    assert!(crate::host::testing::record_tracked(&t.app), "the Record's receipt is outstanding");
+    let name = t.app.plugin_name(HOSTED, true);
+    assert_eq!(t.app.transport_wait(), Some((format!("{name} not responding: Retry in the mixer"), false)));
+}
+
 /// Issue #67: a load over 2 s is reported once in the status line when the plug-in binds, every
 /// load updates the plug-in type's remembered load time, and a load under 2 s stays quiet.
 #[test]

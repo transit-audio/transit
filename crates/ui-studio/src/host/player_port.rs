@@ -94,6 +94,10 @@ impl Port<Sequence> for PlayerPort<'_> {
             };
             let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
             let result = submit::play(p, app.engine.session(), from, end, looped);
+            if result.is_ok() {
+                // A newer start: the stopped Record no longer holds the Play button's clicks.
+                app.admission.record_from_stopped = false;
+            }
             return map(app, result);
         }
         if let Submission::RenderPlay = submission {
@@ -138,6 +142,8 @@ impl Port<Sequence> for PlayerPort<'_> {
                 // As the pass was planned: no end; a stopped start loops the range Play loops
                 // (none without Cycle), a punch none.
                 let looped = from.and(app.wanted_loop());
+                // A stopped start holds the Play button's clicks until its receipt (B6 keeps it).
+                app.admission.record_from_stopped = from.is_some();
                 let midi_only = app.take_plan.as_ref().is_some_and(|plan| plan.takes.is_empty()) && p.midi_recording_prepared();
                 match submit::record(p, app.recorder.as_ref(), midi_only, from, None, looped, count_in) {
                     Some(result) => result,
@@ -145,7 +151,13 @@ impl Port<Sequence> for PlayerPort<'_> {
                 }
             }
             Submission::RecordOff => submit::record_off(p),
-            Submission::Stop => submit::stop(p),
+            Submission::Stop => {
+                let result = submit::stop(p);
+                if result.is_ok() {
+                    app.admission.record_from_stopped = false;
+                }
+                result
+            }
             Submission::Locate(at) => {
                 super::transport::prime_disk(app.engine.session(), at);
                 submit::locate(p, at)

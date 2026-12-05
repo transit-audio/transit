@@ -96,14 +96,37 @@ impl StudioApp {
         }
     }
 
+    /// A Record start from stopped whose fact is still tracked (its receipt outstanding), whatever
+    /// stage the pass has reached. It is not a pending Play (B6: no pulse, no "Play pending"), but
+    /// the Play button ignores a click meanwhile and a stuck plug-in still gives Play its reason,
+    /// as before (record section 12, S2f's activation).
+    pub(crate) fn stopped_record_outstanding(&self) -> bool {
+        use crate::host::lifecycle::TransportPhase;
+        matches!(
+            self.lifecycle.phase,
+            TransportPhase::RecordPending { .. }
+                | TransportPhase::CountIn { .. }
+                | TransportPhase::WaitingForClock { .. }
+                | TransportPhase::Recording { .. }
+        ) && self.admission.record_from_stopped
+            && self.lifecycle.requests.tracked().record
+    }
+
+    /// Whether the Play button ignores a click: a Play request is pending, or a stopped Record's
+    /// receipt is outstanding.
+    pub fn play_click_ignored(&self) -> bool {
+        self.play_pending() || self.stopped_record_outstanding()
+    }
+
     /// Whether any plug-in instance is still being made (ADR 0018); its slot reads "Loading...".
     pub fn plugins_loading(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.any_loading())
     }
 
     /// The plug-in a wait is really on, when its load is off the normal path: a slot that is
-    /// stuck ("Not responding", only while a Play request is pending, since the session otherwise
-    /// plays on without it) or slow past the display budget. Stuck wins over slow.
+    /// stuck ("Not responding", only while a Play request or a stopped Record's receipt is
+    /// pending, since the session otherwise plays on without it) or slow past the display budget.
+    /// Stuck wins over slow.
     fn load_trouble(&mut self) -> Option<(String, bool)> {
         let player = self.player.as_ref()?;
         let stuck = player.stuck_slots().into_iter().next();
@@ -117,7 +140,7 @@ impl StudioApp {
                 }
             }
         }
-        if let Some((_, slot, id)) = stuck.filter(|_| self.play_pending()) {
+        if let Some((_, slot, id)) = stuck.filter(|_| self.play_click_ignored()) {
             Some((self.plugin_name(&id, slot == transit_mix::INSTRUMENT_SLOT), true))
         } else {
             slow.map(|(id, instrument)| (self.plugin_name(&id, instrument), false))
@@ -126,17 +149,21 @@ impl StudioApp {
 
     /// Why Play is muted and whether it pulses, or `None` when it is ready. A pending request wins
     /// over loading. The pulse reads as "about to start", so it stops (a steady muted button) while
-    /// the wait is on a plug-in that is slow to load or not responding; the reason names it.
+    /// the wait is on a plug-in that is slow to load or not responding; the reason names it. A
+    /// stopped Record's outstanding receipt keeps those plug-in reasons (B6, "the plug-in loading
+    /// override stays") but is not itself a wait: alone, it shows no "Play pending" and no pulse.
     pub fn transport_wait(&mut self) -> Option<(String, bool)> {
-        let waiting = self.play_pending() || (self.plugins_loading() && !self.is_playing());
-        if !waiting {
+        let pending = self.play_pending();
+        let loading = self.plugins_loading() && !self.is_playing();
+        if !pending && !loading && !self.stopped_record_outstanding() {
             return None;
         }
         Some(match self.load_trouble() {
             Some((name, true)) => (format!("{name} not responding: Retry in the mixer"), false),
             Some((name, false)) => (format!("Waiting for {name} to load (slow)"), false),
-            None if self.play_pending() => ("Play pending".to_string(), true),
-            None => ("Waiting for plug-ins to load".to_string(), true),
+            None if pending => ("Play pending".to_string(), true),
+            None if loading => ("Waiting for plug-ins to load".to_string(), true),
+            None => return None,
         })
     }
 }
@@ -199,7 +226,9 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
                     }
                 }
                 // A click while a play request is pending does nothing extra; Stop cancels it.
-                if play_button(app, ui, playing && !recording).clicked() && !app.play_pending() {
+                // So does one while a Record from stopped waits for its receipt (B6 changes only
+                // the display).
+                if play_button(app, ui, playing && !recording).clicked() && !app.play_click_ignored() {
                     let _ = app.run("transport.play", json!({}));
                 }
                 // A record count-in pulses the button on each beat instead of lighting it.

@@ -63,6 +63,11 @@ pub(crate) struct Admission {
     /// the session publication and of the nested reopen's returned error (it returns it to the
     /// lifecycle, which answers the command), so those are not also counted here.
     pub(crate) port_owned: bool,
+    /// The current Record was submitted as a stopped start (`from` given), until a Play-family
+    /// start or a Stop is submitted. While its fact is tracked, whatever stage the pass has
+    /// reached, it is not a pending Play (B6), but the Play button still ignores a click and a
+    /// stuck plug-in still gives Play its reason ([`StudioApp::stopped_record_outstanding`]).
+    pub(crate) record_from_stopped: bool,
     /// The record start of the pass under way: its ticket-owned reader, for the stage read.
     pub(crate) pass_reader: Option<transit_playback::record::start::Reader>,
     /// The Resume check (H2) is scheduled for the next H4.
