@@ -40,6 +40,8 @@ pub mod lifecycle;
 #[cfg(test)]
 mod natural_end_retained_tests;
 #[cfg(test)]
+mod pause_tests;
+#[cfg(test)]
 mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
@@ -49,12 +51,16 @@ pub(crate) use positions::Positions;
 mod position_tests;
 #[cfg(test)]
 mod pre_pass_play_tests;
+#[cfg(test)]
+mod readout_tests;
 pub(crate) mod reconnect;
 mod recording;
 #[cfg(test)]
 mod render_phase_tests;
 #[cfg(test)]
 mod render_settle_tests;
+#[cfg(test)]
+mod speed_tests;
 pub(crate) mod state_guard;
 #[cfg(test)]
 mod status_order_tests;

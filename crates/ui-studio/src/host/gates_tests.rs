@@ -1,7 +1,8 @@
 //! The S2d integration gates of ADR 0062 (section 13's gates paragraph and the activation
 //! checklist) through the attached host on the device-free Player: interleavings of receipts,
 //! stages, Stops, faults, resets and held or deferred work, driven by commands and the delivery
-//! seams. Section 3's invariants are checked after every complete admission and step.
+//! seams. Section 3's invariants are checked after every complete admission and step, the speed
+//! invariant included (slice S2g).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::host::lifecycle::{AfterStop, ParkEnd, TransportPhase};
@@ -21,9 +22,17 @@ mod replace_tests;
 /// the group, so a start a later Stop neutralized is a closed-group member and may still await its
 /// receipt), or the render's Play; an executable Record is one submitted after the newest Stop the
 /// runtime was sent (an earlier one was cancelled by that Stop and may still await its receipt).
+/// The speed invariant (B7, slice S2g): half speed only in StartPending or Playing; in every other
+/// phase the lifecycle's speed is normal and so is the Player's.
 fn invariants(app: &StudioApp, at: &str) {
     let l = &app.lifecycle;
     let playing = app.player.as_ref().is_some_and(transit_playback::Player::is_playing);
+    if !matches!(l.phase, TransportPhase::StartPending | TransportPhase::Playing) {
+        assert_eq!(l.speed, crate::host::lifecycle::Speed::Normal, "{at}: half speed in {:?}", l.phase);
+        if let Some(p) = &app.player {
+            assert_eq!(p.speed(), 1.0, "{at}: the Player at half speed in {:?}", l.phase);
+        }
+    }
     if l.phase == TransportPhase::Stopped && !l.faulted {
         assert!(l.requests.owed_since().is_none(), "{at}: Stopped with a Stop owed");
         assert!(l.held.get().is_none() && l.deferred.is_empty(), "{at}: Stopped with held or deferred work");
