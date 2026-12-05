@@ -22,7 +22,6 @@ use super::submit;
 use crate::StudioApp;
 use transit_engine::TransportRequest;
 use transit_playback::action_lane::Sequence;
-use transit_playback::realtime_render::RenderReport;
 use transit_playback::{CountIn, PlayerError};
 
 /// The refusal of a submission with no Player open.
@@ -33,8 +32,6 @@ const NOT_A_START: &str = "The transport could not start that.";
 /// The app as the lifecycle's Player port.
 pub struct PlayerPort<'a> {
     app: &'a mut StudioApp,
-    /// The writer result a render cancel or poll returned, for the render's own collection (S2e).
-    pub render_result: Option<RenderReport>,
     /// A Stop this port submitted was tracked (for the finalization's "Stop pending", written
     /// before the placement as today).
     stop_tracked: bool,
@@ -42,7 +39,7 @@ pub struct PlayerPort<'a> {
 
 impl<'a> PlayerPort<'a> {
     pub fn new(app: &'a mut StudioApp) -> Self {
-        Self { app, render_result: None, stop_tracked: false }
+        Self { app, stop_tracked: false }
     }
 
     /// The runtime number what is drained from the current Player is stamped with.
@@ -61,16 +58,6 @@ fn map(app: &mut StudioApp, result: Result<Sequence, PlayerError>) -> Submitted<
             if error == PlayerError::Faulted { Submitted::Faulted } else { Submitted::Refused(error.to_string()) }
         }
     }
-}
-
-/// A render report's Stops: each submitted one tracked, an unsent one refused (owed by the
-/// adapter); a Stop refused by a fault is not reported (the fault retires everything).
-fn render_stops(report: &RenderReport) -> Vec<Submitted<Sequence>> {
-    let mut stops: Vec<_> = report.stops.submitted.iter().copied().map(Submitted::Tracked).collect();
-    if report.stops.owed {
-        stops.push(Submitted::Refused("The audio engine could not take the render's Stop yet.".into()));
-    }
-    stops
 }
 
 impl Port<Sequence> for PlayerPort<'_> {
@@ -99,6 +86,18 @@ impl Port<Sequence> for PlayerPort<'_> {
             }
             return map(app, result);
         }
+        if let Submission::RenderPlay = submission {
+            // E1: the render start's checks and its Play, from the parameters being admitted.
+            let Some(spec) = app.finish.realtime.spec.take() else { return Submitted::Refused(NO_PLAYER.into()) };
+            return match app.begin_realtime(&spec, true) {
+                Ok((reply, Some(sequence))) => {
+                    app.admission.set_render_reply(reply);
+                    Submitted::Tracked(sequence)
+                }
+                Ok((_, None)) => Submitted::Refused(NO_PLAYER.into()),
+                Err(why) => Submitted::Refused(why),
+            };
+        }
         if let Submission::Record(RecordStart { ticket, .. }) = submission {
             // Ticket ownership: the start submitted is the one prepared for this pass; nothing
             // prepared is refused before any Player call.
@@ -124,7 +123,7 @@ impl Port<Sequence> for PlayerPort<'_> {
         }
         let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
         let result = match submission {
-            Submission::Start(_) => return Submitted::Refused(NOT_A_START.into()),
+            Submission::Start(_) | Submission::RenderPlay => return Submitted::Refused(NOT_A_START.into()),
             Submission::Record(RecordStart { from, count_in, .. }) => {
                 // As the pass was planned: no end; a stopped start loops the range Play loops
                 // (none without Cycle), a punch none.
@@ -158,8 +157,6 @@ impl Port<Sequence> for PlayerPort<'_> {
             }
             Submission::Release => submit::release(p),
             Submission::SetLoop => submit::set_loop(p, app.loop_seen),
-            // The render starts through its own orchestration until it is a phase (S2e).
-            Submission::RenderPlay => return Submitted::Refused("The real-time render is started by its own command.".into()),
         };
         map(app, result)
     }
@@ -181,20 +178,11 @@ impl Port<Sequence> for PlayerPort<'_> {
                     p.fault_runtime();
                 }
             }
-            Effect::CancelRender(_) => {
-                if let Some(report) = app.cancel_realtime() {
-                    let stops = render_stops(&report);
-                    self.render_result = Some(report);
-                    return stops;
-                }
-            }
-            Effect::TrackRenderObligations => {
-                if let Some(report) = app.player.as_ref().map(transit_playback::Player::realtime_render_poll) {
-                    let stops = render_stops(&report);
-                    self.render_result = Some(report);
-                    return stops;
-                }
-            }
+            // The render's cancel and poll return the Stops to track or owe; a writer result they
+            // returned is kept for E3 and the settled message (record section 11).
+            Effect::CancelRender(reason) => return crate::finish::realtime_render_stops(&app.cancel_render_report(reason)),
+            Effect::TrackRenderObligations => return crate::finish::realtime_render_stops(&app.poll_render_report()),
+            Effect::DisposeRenderWithoutStop => app.dispose_render(),
             Effect::ReturnToZero => {
                 // Nested inside the Park completion, as today's second Stop runs it: the engine's
                 // Locate is admitted inside this transition, without draining again.
@@ -215,9 +203,9 @@ impl Port<Sequence> for PlayerPort<'_> {
             }
             Effect::LogAdopted => log::info!("transport: playback observed with nothing tracked; adopted as Playing"),
             // The display (Message, Outcome) is shown after the transition by the host (today's
-            // texts; the arbitration is S2f's); the loop kept during a pass needs no action; the
-            // render's own disposal and Reset continuation are S2e's. Group, held, deferred and
-            // fault effects never reach the port.
+            // texts; the arbitration is S2f's), the render's settled message and its Reset
+            // continuation too; the loop kept during a pass needs no action. Group, held, deferred
+            // and fault effects never reach the port.
             _ => {}
         }
         Vec::new()

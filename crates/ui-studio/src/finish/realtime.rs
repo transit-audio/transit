@@ -5,12 +5,23 @@
 //! range from its pre-roll and keeps Main and the returns ([`transit_playback::realtime_render`]).
 //! The dialog shows "Rendering in real time… bar N of M" with Cancel; Cancel, a failure and a
 //! device loss stop playback, release the synths' notes and remove the partial files.
+//!
+//! With a Player the render is the lifecycle's Rendering phase (ADR 0062 section 11, slice S2e):
+//! the render start is E1, whose render Play the Player port submits through
+//! [`StudioApp::begin_realtime`]; each step polls it (E3a, its Stops tracked or owed) and feeds a
+//! collected result through E3; a cancel (E2, All Notes Off, a session replacement, device trouble,
+//! a fault) returns the Stops not reported before and a writer result already finished, which E3
+//! also receives. The retired render's description, reason and result are kept here
+//! ([`Retired`]) until the phase leaves Rendering, when its message is shown. Without a Player
+//! only the test fake renders, as before.
 
 use crate::StudioApp;
+use crate::host::lifecycle::{CancelReason, RenderOutcome, TransportPhase};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use transit_model::{MidiOutput, TrackId};
-use transit_playback::realtime_render::{FileSink, RealtimeError, RealtimeSpec, RenderReport, Rendered, StemSpec};
+use transit_playback::action_lane::Sequence;
+use transit_playback::realtime_render::{FileSink, RealtimeError, RealtimeSpec, RenderReport, RenderStops, Rendered, StemSpec};
 
 /// The refusal of a transport start while a real-time render plays.
 pub(crate) const REFUSED_TRANSPORT: &str = "Rendering in real time: cancel the render first";
@@ -24,6 +35,12 @@ pub(crate) const CANCELLED_PANIC: &str = "Render cancelled by All MIDI Notes Off
 
 /// Why a render ended when the audio device was re-opened under it.
 pub(crate) const CANCELLED_REOPEN: &str = "Render stopped: the audio device was re-opened. Nothing was written.";
+
+/// A render cancelled because the session was replaced (D8, record section 11).
+pub(crate) const CANCELLED_SESSION: &str = "Render cancelled: the session was replaced.";
+
+/// Added to [`CANCELLED_SESSION`] only when the cancel returned a successful finished result.
+pub(crate) const FILES_KEPT: &str = " The finished files were kept.";
 
 /// The commands a real-time render refuses while it plays: they would move or stop the playhead.
 const TRANSPORT: [&str; 15] = [
@@ -54,7 +71,11 @@ pub struct Rendering {
     pub uncompensated: Vec<String>,
 }
 
-/// A stand-in for the Player's real-time render, driven by tests.
+/// A stand-in for the Player's real-time render, driven by tests. With a Player open it submits
+/// the render's Play and Stops on that Player, so the lifecycle tracks real sequences: the start
+/// plays from the pre-roll; a poll after `captured` (or with a `result`) submits the
+/// capture-complete Stop once, as the Player's own poll does, an unsent one reported owed; a cancel
+/// submits its Stop and returns `cancel_result`, a writer that had already finished.
 #[cfg(test)]
 #[derive(Debug, Default)]
 pub(crate) struct FakeRender {
@@ -65,16 +86,69 @@ pub(crate) struct FakeRender {
     pub no_device: bool,
     pub output_only: bool,
     pub measuring: bool,
+    pub captured: bool,
+    pub stopped: bool,
+    pub cancel_result: Option<Result<Rendered, RealtimeError>>,
+    /// The fake job is gone (cancelled, or its result collected): a poll or cancel finds none.
+    pub ended: bool,
+}
+
+/// A render the lifecycle retired (cancelled, its result collected, its Play refused), kept until
+/// the Rendering phase settles or is retired, for its message (record section 11: the host retains
+/// the full result through settlement).
+#[derive(Debug, Default)]
+pub struct Retired {
+    pub rendering: Option<Rendering>,
+    pub reason: Option<CancelReason>,
+    pub result: Option<Result<Rendered, RealtimeError>>,
 }
 
 /// The real-time render's state in the bounce dialog.
 #[derive(Debug, Default)]
 pub struct RealtimeState {
+    /// The live render's description (with a Player: the Rendering phase's live job).
     pub running: Option<Rendering>,
     /// How the last render ended, when something other than its own outcome ended it.
     pub ended: Option<String>,
+    /// The retired render, until the phase leaves Rendering.
+    pub retired: Option<Retired>,
+    /// The parameters of the render start being admitted (E1), for the Player port's submission.
+    pub(crate) spec: Option<Value>,
+    /// A writer result a cancel or poll returned, still to feed through E3.
+    pub(crate) feedback: Option<RenderOutcome>,
     #[cfg(test)]
     pub(crate) fake: Option<FakeRender>,
+}
+
+impl RealtimeState {
+    /// Keep what a retirement returned: the render's description, the first reason, the first
+    /// result (a collected result stands); a new result is fed through E3.
+    fn retire(&mut self, rendering: Option<Rendering>, reason: Option<CancelReason>, result: Option<Result<Rendered, RealtimeError>>) {
+        let retired = self.retired.get_or_insert_with(Retired::default);
+        if retired.rendering.is_none() {
+            retired.rendering = rendering;
+        }
+        if retired.reason.is_none() {
+            retired.reason = reason;
+        }
+        if retired.result.is_none()
+            && let Some(result) = result
+        {
+            self.feedback = Some(if result.is_ok() { RenderOutcome::Completed } else { RenderOutcome::Failed });
+            retired.result = Some(result);
+        }
+    }
+}
+
+/// The Stops of a report as the lifecycle books them: each submitted one tracked, an unsent one
+/// owed (a Stop refused by a fault is not reported: the fault retires everything).
+pub(crate) fn render_stops(stops: &RenderStops) -> Vec<crate::host::lifecycle::Submitted<Sequence>> {
+    use crate::host::lifecycle::Submitted;
+    let mut out: Vec<_> = stops.submitted.iter().copied().map(Submitted::Tracked).collect();
+    if stops.owed {
+        out.push(Submitted::Refused("The audio engine could not take the render's Stop yet.".into()));
+    }
+    out
 }
 
 /// What a real-time render needs of the device, as the app sees it now.
@@ -162,16 +236,20 @@ impl StudioApp {
     /// which the app runs itself. `None`: not for this module.
     pub(crate) fn realtime_intercept(&mut self, id: &str, p: &Value) -> Option<Result<Value, String>> {
         if self.finish.realtime.running.is_some() && id == "event.all_notes_off" {
-            // A panic cancels the render (release, partial files removed), then runs as usual.
-            let _ = self.admit(crate::host::Cause::RenderCancel);
+            // A panic cancels the render (release, partial files removed), then runs as usual. With
+            // a Player its own row cancels it (C11 in Rendering: the render first, then the
+            // release), and the render's message is shown when the phase settles (E5).
+            if self.player.is_none() {
+                let _ = self.admit(crate::host::Cause::RenderCancel);
+                self.status = CANCELLED_PANIC.into();
+            }
             self.finish.realtime.ended = Some(CANCELLED_PANIC.into());
-            self.status = CANCELLED_PANIC.into();
             if matches!(self.dialog, Some(crate::Dialog::Bounce)) {
                 self.dialog = None;
             }
             return None;
         }
-        if self.finish.realtime.running.is_some() && TRANSPORT.contains(&id) {
+        if self.render_in_progress() && TRANSPORT.contains(&id) {
             self.status = REFUSED_TRANSPORT.into();
             return Some(Err(self.status.clone()));
         }
@@ -186,14 +264,29 @@ impl StudioApp {
         })
     }
 
-    /// Start `p` on the live Player and return at once.
+    /// The render owns the transport: the Rendering phase with a Player (record section 11); with
+    /// no Player only the test fake renders (a render needs a device), its description running.
+    pub(crate) fn render_in_progress(&self) -> bool {
+        if self.player.is_some() { matches!(self.lifecycle.phase, TransportPhase::Rendering { .. }) } else { self.finish.realtime.running.is_some() }
+    }
+
+    /// Start `p` with no Player (only the test fake renders then) and return at once.
     pub(crate) fn start_realtime(&mut self, p: &Value) -> Result<Value, String> {
         if self.finish.realtime.running.is_some() {
             return Err("A real-time render is already running.".into());
         }
+        self.begin_realtime(p, false).map(|(reply, _)| reply)
+    }
+
+    /// Check and start `p` on the live Player: the reply, and the render Play's sequence (none
+    /// with no Player: the test fake). The Player port's render Play submission (E1) with a Player:
+    /// `admitted`, E1 already required `exclusive_ok` and the phase is the render's own, so the
+    /// device conditions do not count it as a running transport.
+    pub(crate) fn begin_realtime(&mut self, p: &Value, admitted: bool) -> Result<(Value, Option<Sequence>), String> {
         self.finish.realtime.ended = None;
         let plan = transit_engine::cmd::realtime_plan(&self.engine, p).map_err(|e| said(&e))?;
-        if let Some(why) = device_blocker(&self.realtime_conditions()) {
+        let conditions = self.realtime_conditions();
+        if let Some(why) = device_blocker(&Conditions { playing: conditions.playing && !admitted, ..conditions }) {
             return Err(why);
         }
         // The plan must have this machine's table (the returns' channels and C) as it is now.
@@ -231,14 +324,25 @@ impl StudioApp {
             uncompensated: plan.uncompensated(),
         };
         #[cfg(test)]
-        let fake = self.finish.realtime.fake.as_mut().map(|f| f.started.push(spec.clone())).is_some();
+        let fake = self.finish.realtime.fake.as_mut().map(|f| {
+            f.started.push(spec.clone());
+            f.stopped = false;
+            f.ended = false;
+        });
         #[cfg(not(test))]
-        let fake = false;
-        if !fake {
-            let sink = FileSink::create(&plan.path, plan.channels, Some(plan.mask), &files, &plan.opts, rate, spec.len)?;
-            let player = self.player.as_ref().filter(|p| !p.silent).ok_or("No audio device")?;
-            player.start_realtime_render(&spec, Box::new(sink))?;
-        }
+        let fake: Option<()> = None;
+        let sequence = match (fake, &self.player) {
+            // The test fake on a Player: the render's Play from its pre-roll, on that Player.
+            (Some(()), Some(player)) => Some(
+                player.play(spec.start.saturating_sub(spec.preroll.max(0)), None, None).map_err(|e| format!("playback could not start: {e:?}"))?,
+            ),
+            (Some(()), None) => None,
+            (None, _) => {
+                let sink = FileSink::create(&plan.path, plan.channels, Some(plan.mask), &files, &plan.opts, rate, spec.len)?;
+                let player = self.player.as_ref().filter(|p| !p.silent).ok_or("No audio device")?;
+                Some(player.start_realtime_render(&spec, Box::new(sink))?)
+            }
+        };
         let out = json!({
             "running": true,
             "path": rendering.path.to_string_lossy(),
@@ -246,7 +350,7 @@ impl StudioApp {
             "uncompensated": rendering.uncompensated,
         });
         self.finish.realtime.running = Some(rendering);
-        Ok(out)
+        Ok((out, sequence))
     }
 
     /// Bars done and bars in all of the running render; `None` when none runs.
@@ -272,30 +376,34 @@ impl StudioApp {
         Some(((current - first + 1).clamp(1, of.max(1)), of.max(1), fraction))
     }
 
+    /// The no-Player poll of the test fake's render.
     fn poll_realtime(&mut self) -> Option<Result<Rendered, RealtimeError>> {
         #[cfg(test)]
         if let Some(f) = self.finish.realtime.fake.as_mut() {
             return f.result.take();
         }
-        let Some(player) = self.player.as_ref() else { return Some(Err(RealtimeError::DeviceLost)) };
-        // The one render poll (ADR 0062 section 11). Its Stop obligations are not tracked until the
-        // render is a phase (slice S2e); today's render sends its Stops untracked.
-        if let Some(done) = player.realtime_render_poll().result {
-            return Some(done);
-        }
-        if !player.realtime_render_running() {
-            // Another Player (a device reopen) has no render: the old one removed its files.
-            return Some(Err(RealtimeError::Sink(CANCELLED_REOPEN.into())));
-        }
-        None
+        Some(Err(RealtimeError::DeviceLost))
     }
 
-    /// Per frame: collect a finished real-time render and say it.
+    /// Per frame (H3r): with a Player the Rendering phase's poll, result and settlement; without one
+    /// the test fake's render, collected and said as before.
     pub(crate) fn step_realtime(&mut self) {
+        if self.player.is_some() {
+            self.step_render_phase();
+            return;
+        }
         let Some(r) = self.finish.realtime.running.clone() else { return };
         let Some(done) = self.poll_realtime() else { return };
         self.finish.realtime.running = None;
-        self.status = match done {
+        self.status = self.realtime_result_text(&r, done);
+        if matches!(self.dialog, Some(crate::Dialog::Bounce)) {
+            self.dialog = None;
+        }
+    }
+
+    /// What a render's result says (and, for a finished render, the bounce it leaves).
+    fn realtime_result_text(&mut self, r: &Rendering, done: Result<Rendered, RealtimeError>) -> String {
+        match done {
             Ok(d) => {
                 let secs = self.engine.session().sample_rate.seconds(r.range.len());
                 let peak = transit_dsp::gain_to_db(d.peak);
@@ -313,28 +421,154 @@ impl StudioApp {
             }
             Err(RealtimeError::Sink(m)) if m == CANCELLED_REOPEN => m,
             Err(e) => e.to_string(),
-        };
+        }
+    }
+
+    /// H3r with a Player: the render poll (E3a: the Stops it reports tracked or owed), a collected
+    /// result fed through E3 (after the transition that collected it), then settlement (E5) once
+    /// the job is retired and its Play and Stops are retired.
+    fn step_render_phase(&mut self) {
+        if !matches!(self.lifecycle.phase, TransportPhase::Rendering { .. }) {
+            return;
+        }
+        self.lifecycle_admit(crate::host::lifecycle::Event::RenderPoll, None);
+        if matches!(self.lifecycle.phase, TransportPhase::Rendering { .. }) {
+            self.lifecycle_admit(crate::host::lifecycle::Event::RenderSettled, None);
+        }
+    }
+
+    /// The Player port's poll (E3a): the Stops the render reports since its last report, and its
+    /// result once collected (the live job then retires here, kept for the settled message). A
+    /// live job the Player no longer has (another Player after a reopen) ends with today's reopen
+    /// text.
+    pub(crate) fn poll_render_report(&mut self) -> RenderStops {
+        let live = matches!(self.lifecycle.phase, TransportPhase::Rendering { job: crate::host::lifecycle::RenderJob::Live });
+        let RenderReport { stops, mut result } = self.render_poll_call();
+        #[cfg(test)]
+        let fake = self.finish.realtime.fake.is_some();
+        #[cfg(not(test))]
+        let fake = false;
+        if result.is_none() && live && !fake && !self.player.as_ref().is_some_and(transit_playback::Player::realtime_render_running) {
+            result = Some(Err(RealtimeError::Sink(CANCELLED_REOPEN.into())));
+        }
+        if let Some(result) = result {
+            let rendering = self.finish.realtime.running.take();
+            self.finish.realtime.retire(rendering, None, Some(result));
+            if matches!(self.dialog, Some(crate::Dialog::Bounce)) {
+                self.dialog = None;
+            }
+        }
+        stops
+    }
+
+    fn render_poll_call(&mut self) -> RenderReport {
+        #[cfg(test)]
+        if let (Some(f), Some(p)) = (self.finish.realtime.fake.as_mut(), self.player.as_ref()) {
+            let mut stops = RenderStops::default();
+            if f.ended {
+                return RenderReport::default();
+            }
+            if (f.captured || f.result.is_some()) && !f.stopped {
+                f.stopped = true;
+                match p.stop() {
+                    Ok(s) => stops.submitted.push(s),
+                    Err(transit_playback::PlayerError::Faulted) => {}
+                    Err(_) => stops.owed = true,
+                }
+            }
+            let result = f.result.take();
+            f.ended = result.is_some();
+            return RenderReport { stops, result };
+        }
+        self.player.as_ref().map(transit_playback::Player::realtime_render_poll).unwrap_or_default()
+    }
+
+    /// The Player port's render cancel (E2, and the cancel that C11, C12, V1, V3, V4a and R13 make
+    /// in Rendering): the Player stops, releases the synths' notes and removes the partial files
+    /// before this returns; what it returned is kept with `reason` (a writer result already
+    /// finished is fed through E3). Returns the render's Stops not reported before.
+    pub(crate) fn cancel_render_report(&mut self, reason: CancelReason) -> RenderStops {
+        let rendering = self.finish.realtime.running.take();
+        let RenderReport { stops, result } = self.render_cancel_call();
+        self.finish.realtime.retire(rendering, Some(reason), result);
+        stops
+    }
+
+    fn render_cancel_call(&mut self) -> RenderReport {
+        #[cfg(test)]
+        if let (Some(f), Some(p)) = (self.finish.realtime.fake.as_mut(), self.player.as_ref()) {
+            if std::mem::replace(&mut f.ended, true) {
+                return RenderReport::default();
+            }
+            f.cancelled += 1;
+            let mut stops = RenderStops::default();
+            match p.stop() {
+                Ok(s) => stops.submitted.push(s),
+                Err(transit_playback::PlayerError::Faulted) => {}
+                Err(_) => stops.owed = true,
+            }
+            return RenderReport { stops, result: f.cancel_result.take() };
+        }
+        self.player.as_ref().map(transit_playback::Player::cancel_realtime_render).unwrap_or_default()
+    }
+
+    /// The Player port's disposal after a refused render Play (R2 in Rendering): the part files
+    /// removed and the External Instruments released, without a Stop; the job retired empty.
+    pub(crate) fn dispose_render(&mut self) {
+        let rendering = self.finish.realtime.running.take();
+        #[cfg(test)]
+        let fake = self.finish.realtime.fake.is_some();
+        #[cfg(not(test))]
+        let fake = false;
+        if !fake && let Some(p) = &self.player {
+            let _ = p.dispose_realtime_render();
+        }
+        self.finish.realtime.retire(rendering, None, None);
         if matches!(self.dialog, Some(crate::Dialog::Bounce)) {
             self.dialog = None;
         }
     }
 
-    /// Cancel the running real-time render: the Player stops, releases the synths' notes and
-    /// removes the partial files before this returns. Returns what the cancel returned (the
-    /// render's Stops not reported before and a writer result that was already finished), which
-    /// the host tracks once the render is a phase (ADR 0062 section 11, slice S2e); `None` when
-    /// no render ran on a Player.
-    pub(crate) fn cancel_realtime(&mut self) -> Option<RenderReport> {
-        self.finish.realtime.running.take()?;
+    /// The phase left Rendering (E5, or a retirement: R13, V3, V4b): the render's message, from
+    /// its reason or its result (record section 11; tables A E5). A reason's message is today's
+    /// text for it; a session replacement says so, and that the finished files were kept only when
+    /// the cancel returned a successful finished result; a fault leaves the fault's message.
+    pub(crate) fn render_left(&mut self) {
+        self.finish.realtime.feedback = None;
+        // A live job a retirement ended without a cancel of its own has no description left.
+        let live = self.finish.realtime.running.take();
+        if live.is_some() && matches!(self.dialog, Some(crate::Dialog::Bounce)) {
+            self.dialog = None;
+        }
+        self.finish.realtime.retire(live, None, None);
+        let Some(Retired { rendering, reason, result }) = self.finish.realtime.retired.take() else { return };
+        let text = match (reason, result) {
+            (Some(CancelReason::Dialog), _) => Some(CANCELLED.to_string()),
+            (Some(CancelReason::AllNotesOff), _) => Some(CANCELLED_PANIC.to_string()),
+            (Some(CancelReason::Reopen), _) => Some(CANCELLED_REOPEN.to_string()),
+            (Some(CancelReason::DeviceLost), _) => Some(RealtimeError::DeviceLost.to_string()),
+            (Some(CancelReason::SessionReplaced), result) => {
+                Some(format!("{CANCELLED_SESSION}{}", if matches!(result, Some(Ok(_))) { FILES_KEPT } else { "" }))
+            }
+            (Some(CancelReason::Fault), Some(done)) | (None, Some(done)) => rendering.as_ref().map(|r| self.realtime_result_text(r, done)),
+            (Some(CancelReason::Fault), None) | (None, None) => None,
+        };
+        if let Some(text) = text {
+            self.status = text;
+        }
+    }
+
+    /// Cancel the test fake's render with no Player: the status says so (with a Player a cancel is
+    /// the lifecycle's E2, [`StudioApp::cancel_render_report`]).
+    pub(crate) fn cancel_realtime(&mut self) {
+        if self.finish.realtime.running.take().is_none() {
+            return;
+        }
         #[cfg(test)]
         if let Some(f) = self.finish.realtime.fake.as_mut() {
             f.cancelled += 1;
-            self.status = CANCELLED.into();
-            return None;
         }
-        let report = self.player.as_ref().map(transit_playback::Player::cancel_realtime_render);
         self.status = CANCELLED.into();
-        report
     }
 }
 

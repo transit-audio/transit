@@ -19,6 +19,9 @@ mod realtime;
 #[cfg(test)]
 pub(crate) use realtime::FakeRender;
 pub(crate) use realtime::REFUSED_TRANSPORT as REALTIME_REFUSED_TRANSPORT;
+pub(crate) use realtime::render_stops as realtime_render_stops;
+#[cfg(test)]
+pub(crate) use realtime::{CANCELLED as REALTIME_CANCELLED, CANCELLED_SESSION as REALTIME_CANCELLED_SESSION};
 pub use realtime::{Conditions as RealtimeConditions, RealtimeState, Rendering, device_blocker as realtime_device_blocker};
 
 /// What a name being typed renames.
@@ -810,7 +813,7 @@ pub fn rename_field(app: &mut StudioApp, ctx: &egui::Context) {
 
 /// Render the running bounce for a moment (30 ms) each frame.
 pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
-    if app.finish.realtime.running.is_some() {
+    if app.render_in_progress() {
         app.step_realtime();
         ctx.request_repaint();
         return;

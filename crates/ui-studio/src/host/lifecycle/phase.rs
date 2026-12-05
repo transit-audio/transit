@@ -64,8 +64,8 @@ pub enum ParkEnd {
 }
 
 /// The real-time render's job (ADR 0062 sections 3 and 11). The derivation (slice S1) reads a
-/// running render as live; the retired job is produced only by the matrix's reducer (slice S2a)
-/// until the render is a phase (slice S2e).
+/// running render as live; since slice S2e the app's lifecycle owns it through the matrix's
+/// reducer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderJob {
     Live,
@@ -79,7 +79,7 @@ pub enum RenderJob {
 }
 
 /// What a collected render result says, for the settled message. The files and the message text
-/// stay with the render (slice S2e).
+/// stay with the render (`finish/realtime.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderOutcome {
     Completed,

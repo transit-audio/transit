@@ -112,7 +112,10 @@ impl StudioApp {
     }
 
     /// After a transition: today's texts for it, a fault to feed R13, the deferred commands it
-    /// released queued for admission (before any newer request), the capabilities published.
+    /// released queued for admission (before any newer request), the capabilities published; then
+    /// the render's part (record section 11): a writer result its cancel or poll returned fed
+    /// through E3, and, when the phase left Rendering, the render's message and, after E5, the
+    /// Reset continuation a session replacement left (D8).
     fn after_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>) {
         self.show_transition(before, applied);
         if applied.faulted {
@@ -124,6 +127,26 @@ impl StudioApp {
             self.engine.transport_requests = queue;
         }
         self.publish_transport();
+        self.render_after_transition(before, applied);
+    }
+
+    /// The render's part of [`StudioApp::after_transition`].
+    fn render_after_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>) {
+        let rendering = |phase: &TransportPhase| matches!(phase, TransportPhase::Rendering { .. });
+        if rendering(&self.lifecycle.phase)
+            && let Some(outcome) = self.finish.realtime.feedback.take()
+        {
+            self.lifecycle_admit(Event::RenderResult(outcome), None);
+        }
+        if rendering(&before) && !rendering(&self.lifecycle.phase) {
+            self.render_left();
+            if applied.step.effects.contains(&Effect::ResetContinuation) {
+                // The session was replaced during the render (D8): its Reset now, from Stopped.
+                let applied = self.lifecycle_admit(Event::ResetSession, None);
+                self.account(&applied, None);
+                self.admission.reset_stop = self.lifecycle.requests.newest_stop();
+            }
+        }
     }
 
     /// One transition's part of the command's result (section 7): the refusal (its text on the
@@ -243,8 +266,9 @@ impl StudioApp {
     /// The four capabilities with a host (section 8). The simulated transport (no Player) answers
     /// from its own state: a pass under way or a take still to place engages recording.
     pub(crate) fn host_capabilities(&self) -> Capabilities {
-        let render = self.finish.realtime.running.is_some();
         if self.player.is_none() {
+            // Without a Player only the test fake renders (a render needs a device).
+            let render = self.finish.realtime.running.is_some();
             let pass = self.engine.transport.recording || self.take_resources();
             return Capabilities {
                 record_engaged: pass,
@@ -257,13 +281,7 @@ impl StudioApp {
         lc::capabilities(
             &l.phase,
             &l.requests,
-            lc::Beside {
-                take_resources: self.take_resources(),
-                held: l.held.get().is_some(),
-                deferred: l.deferred.len(),
-                faulted: l.faulted,
-                render,
-            },
+            lc::Beside { take_resources: self.take_resources(), held: l.held.get().is_some(), deferred: l.deferred.len(), faulted: l.faulted },
         )
     }
 

@@ -72,10 +72,11 @@ fn exclusive_ok_only_when_stopped_with_nothing_outstanding() {
         Beside { deferred: 1, ..Beside::default() },
         Beside { take_resources: true, ..Beside::default() },
         Beside { faulted: true, ..Beside::default() },
-        Beside { render: true, ..Beside::default() },
     ] {
         assert!(blocked(&idle, b), "{b:?}");
     }
+    // A render blocks through its phase (S2e: the render-running interlock is gone).
+    assert!(!capabilities(&TransportPhase::Rendering { job: RenderJob::Live }, &idle, Beside::default()).exclusive_ok);
 }
 
 #[test]
@@ -97,12 +98,12 @@ fn the_host_predicates_follow_the_phase() {
         assert_eq!(transport_active(&phase), phase != TransportPhase::Stopped, "{phase:?}");
     }
     let idle = Ledger::<u64>::default();
-    assert!(sync_allowed(&TransportPhase::Playing, &idle, false));
-    assert!(!sync_allowed(&TransportPhase::Stopped, &idle, true));
-    assert!(!sync_allowed(&TransportPhase::Rendering { job: RenderJob::Live }, &idle, false));
+    assert!(sync_allowed(&TransportPhase::Playing, &idle));
+    assert!(sync_allowed(&TransportPhase::Stopped, &idle));
+    assert!(!sync_allowed(&TransportPhase::Rendering { job: RenderJob::Live }, &idle));
     let mut start = Ledger::<u64>::default();
     start.start(1);
-    assert!(!sync_allowed(&TransportPhase::StartPending, &start, false));
+    assert!(!sync_allowed(&TransportPhase::StartPending, &start));
 }
 
 /// Owed by S1 (#739): a Resume whose Stop has retired while its record-off has not still reads as

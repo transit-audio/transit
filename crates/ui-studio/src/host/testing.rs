@@ -37,6 +37,16 @@ pub(crate) fn set_guard_playing(app: &mut StudioApp, on: bool) {
     app.publish_transport();
 }
 
+/// A live real-time render, set by a guard test (slice S2e: the render with a Player is the
+/// Rendering phase, with its live job), the capabilities published.
+pub(crate) fn set_rendering(app: &mut StudioApp) {
+    use crate::host::lifecycle::{RenderJob, TransportPhase};
+    if app.player.is_some() {
+        app.lifecycle.phase = TransportPhase::Rendering { job: RenderJob::Live };
+    }
+    app.publish_transport();
+}
+
 /// A Play request outstanding, set by a guard test (the tests-that-change row for the pending Play
 /// set directly): a start tracked in the lifecycle's ledger, StartPending.
 pub(crate) fn set_play_pending(app: &mut StudioApp, on: bool) {

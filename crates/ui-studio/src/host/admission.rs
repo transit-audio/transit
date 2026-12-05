@@ -136,6 +136,11 @@ impl Admission {
         }
     }
 
+    /// A started real-time render's reply, for the command that started it.
+    pub(crate) fn set_render_reply(&mut self, reply: serde_json::Value) {
+        self.render_reply = Some(reply);
+    }
+
     /// Test only: the first refusal noted for the command so far (what its result will answer).
     #[cfg(test)]
     pub(crate) fn refusal_for_test(&self) -> Option<&str> {
@@ -286,14 +291,21 @@ impl StudioApp {
             // Stop while `pause_noop` is false.
             Cause::Stop if self.player.is_some() => self.transport_event(Event::Pause, None),
             Cause::Stop => self.stop_play(),
-            // A running real-time render owns the transport (Tn): the render-running interlock is
-            // kept until the render is a phase (S2e).
+            // With a Player the Rendering phase refuses the click (C13 in Rendering: Tn); without
+            // one only the test fake renders, and it refuses it the same way.
+            Cause::Locate(at) if self.player.is_some() => self.transport_event(Event::RulerClick(at), Some(TransportRequest::Locate(at))),
             Cause::Locate(_) if self.finish.realtime.running.is_some() => {
                 self.status = crate::finish::REALTIME_REFUSED_TRANSPORT.into();
                 self.admission.note_refused(crate::finish::REALTIME_REFUSED_TRANSPORT);
             }
-            Cause::Locate(at) if self.player.is_some() => self.transport_event(Event::RulerClick(at), Some(TransportRequest::Locate(at))),
             Cause::Locate(at) => self.sim_locate(at),
+            // E1: the phase becomes Rendering and the render's Play is tracked, or the start is
+            // refused (Tx, a render already running, or the render's own checks).
+            Cause::RenderStart(p) if self.player.is_some() => {
+                self.finish.realtime.spec = Some(p);
+                self.transport_event(Event::RenderStart, None);
+                self.finish.realtime.spec = None;
+            }
             Cause::RenderStart(p) => match self.start_realtime(&p) {
                 Ok(reply) => {
                     self.admission.render_reply = Some(reply);
@@ -301,9 +313,14 @@ impl StudioApp {
                 }
                 Err(why) => self.admission.note_refused(&why),
             },
+            // E2 from the dialog (its Cancel, an export cancelled, quit): the cancel's Stops tracked
+            // or owed, a writer result it returned fed through E3.
+            Cause::RenderCancel if self.player.is_some() => {
+                self.transport_event(Event::RenderCancel(lifecycle::CancelReason::Dialog), None);
+                self.admission.note_submitted();
+            }
             Cause::RenderCancel => {
-                // The cancel's Stops and result are tracked once the render is a phase (S2e).
-                let _ = self.cancel_realtime();
+                self.cancel_realtime();
                 self.admission.note_submitted();
             }
             Cause::Install(player) => self.player = Some(*player),
@@ -450,9 +467,12 @@ impl StudioApp {
     /// The newest reset's Stop is still outstanding: the replacement session waits (section 7).
     /// StopPending Reset lasts while the reset's Stop is tracked or owed (or playback still runs
     /// after it); a Reset Stop still tracked after another transition holds it back too.
+    /// A reset that waits for a render to settle first (D8: `then_reset`) holds it back too.
     pub(crate) fn reset_stop_outstanding(&self) -> bool {
         let tracked = self.admission.reset_stop.is_some_and(|s| self.lifecycle.requests.stop_tracked(s));
-        tracked || self.lifecycle.phase == (TransportPhase::StopPending { then: AfterStop::Reset })
+        tracked
+            || self.lifecycle.phase == (TransportPhase::StopPending { then: AfterStop::Reset })
+            || matches!(self.lifecycle.phase, TransportPhase::Rendering { job: lifecycle::RenderJob::Retired { then_reset: true, .. } })
     }
 
     /// One request on the simulated transport (no Player; tables B): today's meanings.

@@ -43,6 +43,8 @@ mod plugin_state;
 mod position_tests;
 pub(crate) mod reconnect;
 mod recording;
+#[cfg(test)]
+mod render_phase_tests;
 pub(crate) mod state_guard;
 #[cfg(test)]
 mod status_order_tests;

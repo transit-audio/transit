@@ -47,7 +47,7 @@ impl StudioApp {
 
     /// H3r: the real-time render's poll (`logic` runs it inside the bounce step).
     pub(crate) fn step_host_render(&mut self) {
-        if self.finish.realtime.running.is_some() {
+        if self.render_in_progress() {
             self.step_realtime();
         }
     }

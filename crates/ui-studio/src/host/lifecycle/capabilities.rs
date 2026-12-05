@@ -30,13 +30,12 @@ impl StudioApp {
     }
 
     /// `sync_allowed()`: no start, Locate, Record or record-off tracked, no owed Stop, no render
-    /// in progress (the render-running interlock until S2e).
+    /// in progress (the Rendering phase; with no Player only the test fake renders).
     pub(crate) fn sync_allowed(&self) -> bool {
-        let render = self.finish.realtime.running.is_some();
         if self.player.is_none() {
-            return !render;
+            return self.finish.realtime.running.is_none();
         }
-        super::sync_allowed(&self.lifecycle.phase, &self.lifecycle.requests, render)
+        super::sync_allowed(&self.lifecycle.phase, &self.lifecycle.requests)
     }
 
     /// `transport_active()`: not Stopped (the simulated transport: playing or recording).

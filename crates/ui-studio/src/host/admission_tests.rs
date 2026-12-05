@@ -164,6 +164,8 @@ fn rendering(app: &mut StudioApp) {
         tracks: Vec::new(),
         uncompensated: Vec::new(),
     });
+    // Since S2e the render with a Player is the Rendering phase.
+    crate::host::testing::set_rendering(app);
 }
 
 #[test]
@@ -617,9 +619,11 @@ fn a_refused_io_table_during_a_render_start_answers_the_refusal() {
         .unwrap();
     app.run("midi.new_clip", json!({"tracks": [t.0], "start": 0, "end": 192_000})).unwrap();
     app.finish.realtime.fake = Some(crate::finish::FakeRender::default());
-    // The table changed since it was last passed on, and the runtime refuses it.
+    // The table changed since it was last passed on, and the runtime refuses it (with `Busy`, the
+    // seam's refusal). Since S2e the test fake submits the render's Play on the Player, so the
+    // refusal is the table's own (a faulted runtime, used before, refuses the Play too).
     app.engine.set_io_map(transit_model::IoMap::for_device("ASIO", "Focusrite USB ASIO", 2, 4));
-    app.player.as_ref().unwrap().fault_runtime();
+    app.player.as_ref().unwrap().refuse_for_test(transit_playback::player::TestRefusal::SetIo, true);
     let path = dir.join("mix.wav").to_string_lossy().into_owned();
     let refused = app.run("file.bounce_mix", json!({"path": path, "mode": "realtime"})).unwrap_err();
     assert!(refused.starts_with("The audio engine did not take the input and output table"), "{refused}");

@@ -17,9 +17,6 @@ pub struct Beside {
     /// Resume's deferred commands.
     pub deferred: usize,
     pub faulted: bool,
-    /// A real-time render is running: the Rendering phase, or until S2e the render-running
-    /// interlock.
-    pub render: bool,
 }
 
 /// `record_engaged`: RecordPending, CountIn, WaitingForClock, Recording, StopPending Resume.
@@ -38,7 +35,7 @@ pub fn record_engaged(phase: &TransportPhase) -> bool {
 pub fn capabilities<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>, beside: Beside) -> Capabilities {
     let finalizing = beside.take_resources || requests.tracked().record_off;
     let work_outstanding = !requests.idle() || beside.held || beside.deferred > 0;
-    let render = beside.render || matches!(phase, TransportPhase::Rendering { .. });
+    let render = matches!(phase, TransportPhase::Rendering { .. });
     Capabilities {
         record_engaged: record_engaged(phase),
         finalizing,
@@ -58,9 +55,9 @@ pub fn transport_active(phase: &TransportPhase) -> bool {
 }
 
 /// `sync_allowed()`: no start, Locate, Record or record-off tracked, no owed Stop, no render in
-/// progress. Stop and release do not block.
-pub fn sync_allowed<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>, render: bool) -> bool {
-    !requests.sync_blocked() && !render && !matches!(phase, TransportPhase::Rendering { .. })
+/// progress (the Rendering phase). Stop and release do not block.
+pub fn sync_allowed<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>) -> bool {
+    !requests.sync_blocked() && !matches!(phase, TransportPhase::Rendering { .. })
 }
 
 /// H2's precondition (record section 10, tables A H2): every Stop the take-safe locate required
