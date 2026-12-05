@@ -19,7 +19,7 @@ impl StudioApp {
     /// was sent there.
     pub(crate) fn midi_locate_pending(&self, at: Samples) -> bool {
         self.lifecycle.phase == (TransportPhase::StopPending { then: AfterStop::Resume(at) })
-            || (self.lifecycle.requests.tracked().locates > 0 && self.midi_transport.retained == at)
+            || (self.lifecycle.requests.tracked().locates > 0 && self.retained() == at)
     }
 
     /// A start from `from`: with a Player, the lifecycle's PlayExact (tracked from submission;
@@ -120,7 +120,7 @@ impl StudioApp {
 
     /// The simulated transport stopped: the take finished, the cursor kept (Ableton).
     pub(super) fn complete_stop(&mut self) {
-        self.midi_transport.retained = self.engine.transport.position;
+        self.retain(self.engine.transport.position);
         if self.finalizing() {
             self.finish_recording();
         }
@@ -237,7 +237,7 @@ impl StudioApp {
         if !lifecycle::resume_ready(&t, self.lifecycle.requests.owed_since().is_some(), fresh.playing) {
             return;
         }
-        self.midi_transport.retained = at;
+        self.retain(at);
         self.set_cursor(at, None);
         self.engine.transport.position = at;
         let (prep, text) = self.prepare_record(Some(at), false);
@@ -298,7 +298,7 @@ impl StudioApp {
             }
         } else if let Some(at) = self.midi_transport.sim_resume.take() {
             // The simulated take-safe locate resumes its pass at the target.
-            self.midi_transport.retained = at;
+            self.retain(at);
             self.set_cursor(at, None);
             self.engine.transport.position = at;
             match self.prepare_pass(true) {

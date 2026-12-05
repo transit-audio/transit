@@ -100,7 +100,7 @@ fn start_is_exact_cursor_continue_is_retained_and_spp_never_starts() {
             assert_eq!(a.sim.unwrap().0, 45_678, "duplicate Start never restarts");
             a.dispatch_midi_buttons(vec![event(&[0xfc], 2)]);
             assert!(!a.is_playing());
-            assert_eq!(a.midi_transport.retained, 45_678);
+            assert_eq!(a.retained(), 45_678);
             a.set_cursor(999, None);
             a.dispatch_midi_buttons(vec![event(&[0xfc], 3)]);
             assert_eq!(a.cursor(), 999, "stopped Stop must not return to zero");
@@ -110,7 +110,7 @@ fn start_is_exact_cursor_continue_is_retained_and_spp_never_starts() {
             a.dispatch_midi_buttons(vec![event(&[0xf2, 8, 0], 6)]);
             assert!(!a.is_playing());
             let at = a.engine.session().tempo.tick_to_samples(1920, a.engine.session().sample_rate);
-            assert_eq!(a.midi_transport.retained, at);
+            assert_eq!(a.retained(), at);
             a.set_cursor(123, None);
             a.dispatch_midi_buttons(vec![event(&[0xfb], 7)]);
             assert_eq!(a.sim.unwrap().0, at);
@@ -236,11 +236,11 @@ fn continue_waits_for_applied_stop_position_on_the_real_player_path() {
     }
     let stopped = a.player.as_ref().unwrap().position();
     assert!(stopped > 1000);
-    assert_eq!(a.midi_transport.retained, stopped);
+    assert_eq!(a.retained(), stopped);
     a.set_cursor(10, None);
     a.dispatch_midi_buttons(Vec::new());
     assert!(a.play_pending());
-    assert_eq!(a.midi_transport.retained, stopped, "the admitted start is the applied Stop position");
+    assert_eq!(a.retained(), stopped, "the admitted start is the applied Stop position");
 }
 
 #[test]
@@ -311,7 +311,7 @@ fn fast_forward_rewind_pause_and_learned_return_use_the_normal_commands() {
     assert_eq!(a.cursor(), 96_000);
     a.dispatch_midi_buttons(vec![event(&[0xfa], 2), event(&mmc(9), 3)]);
     assert!(!a.is_playing());
-    assert_eq!(a.midi_transport.retained, 96_000);
+    assert_eq!(a.retained(), 96_000);
     a.ui.midi_transport
         .entry("Controller".into())
         .or_default()
@@ -322,7 +322,7 @@ fn fast_forward_rewind_pause_and_learned_return_use_the_normal_commands() {
         .unwrap();
     a.dispatch_midi_buttons(vec![event(&[0xb0, 20, 127], 4)]);
     assert_eq!(a.cursor(), 0);
-    assert_eq!(a.midi_transport.retained, 0);
+    assert_eq!(a.retained(), 0);
 }
 
 #[test]

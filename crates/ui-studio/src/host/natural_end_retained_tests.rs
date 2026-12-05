@@ -54,13 +54,13 @@ fn natural_end_then_continue(app: &mut StudioApp) -> Seen {
         }
     }
     assert!(played && !app.is_playing(), "{}", app.status);
-    let ended = (app.midi_transport.retained, app.cursor());
+    let ended = (app.retained(), app.cursor());
     for _ in 0..3 {
         step(app);
     }
-    let later = (app.midi_transport.retained, app.cursor());
+    let later = (app.retained(), app.cursor());
     app.dispatch_midi_buttons(vec![midi_continue(1)]);
-    let start = (app.play_pending(), app.midi_transport.retained);
+    let start = (app.play_pending(), app.retained());
     let mut positions = Vec::new();
     for _ in 0..3 {
         step(app);
@@ -78,7 +78,7 @@ const LAST: i64 = 1 << 40;
 type Step = (bool, bool, i64, i64, bool, String);
 
 fn seen_step(app: &StudioApp) -> Step {
-    (app.is_playing(), app.play_pending(), app.midi_transport.retained, app.cursor(), app.engine.transport.recording, app.status.to_string())
+    (app.is_playing(), app.play_pending(), app.retained(), app.cursor(), app.engine.transport.recording, app.status.to_string())
 }
 
 /// Play Edit over 48000 to 50048 from stopped, stepped until it plays; then 32 Locates to 49792
@@ -121,7 +121,7 @@ fn trace_then_continue(app: &mut StudioApp) -> (Vec<Step>, (bool, i64), Vec<i64>
         }
     }
     app.dispatch_midi_buttons(vec![midi_continue(1)]);
-    let start = (app.play_pending(), app.midi_transport.retained);
+    let start = (app.play_pending(), app.retained());
     let mut positions = Vec::new();
     for _ in 0..3 {
         step(app);
@@ -188,7 +188,7 @@ fn a_natural_end_while_a_punch_is_pending_retains_the_endpoint_and_ends_the_pass
 #[test]
 fn a_natural_end_retains_the_endpoint_for_continue() {
     let mut app = app();
-    assert_eq!(app.midi_transport.retained, 0);
+    assert_eq!(app.retained(), 0);
     let seen = natural_end_then_continue(&mut app);
     assert_eq!(seen, ((50_048, 0), (50_048, 0), (true, 50_048), vec![50_560, 51_072, 51_584]));
 }

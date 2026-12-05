@@ -145,11 +145,11 @@ fn an_old_players_drained_completion_delivered_after_the_replacement_is_dropped(
             app.player = Some(new);
             let _ = app.admit(crate::host::Cause::OldPlayerRetired);
         }
-        app.midi_transport.retained = 0;
+        app.retain(0);
         let delivered = app.lifecycle_deliver(frontier).is_some();
         assert_eq!(delivered, !replaced, "replaced: {replaced}");
         // Parked: the completion keeps the applied stop position as the retained one (R6).
-        let parked = app.midi_transport.retained == stopped_at;
+        let parked = app.retained() == stopped_at;
         assert_eq!(parked, !replaced, "replaced: {replaced}");
     }
 }

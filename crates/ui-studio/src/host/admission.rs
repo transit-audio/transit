@@ -429,7 +429,7 @@ impl StudioApp {
         // The reset's Stop, while it is tracked, holds back the replacement session's
         // publication; a Stop that could not be submitted is owed and holds it back too.
         self.admission.reset_stop = self.lifecycle.requests.newest_stop();
-        self.midi_transport.retained = 0;
+        self.retain(0);
         self.restore_pending = true;
         self.sim = None;
         // The old capture belongs to the replaced document, never to the new one.
@@ -474,7 +474,7 @@ impl StudioApp {
     fn apply_sim_request(&mut self, r: TransportRequest, reqs: &mut std::collections::VecDeque<TransportRequest>) {
         match r {
             TransportRequest::ResetSession => {
-                self.midi_transport.retained = 0;
+                self.retain(0);
                 self.restore_pending = true;
                 self.sim = None;
                 self.close_input();
@@ -504,7 +504,7 @@ impl StudioApp {
                 }
             }
             TransportRequest::PlayExact(at) => {
-                self.midi_transport.retained = at;
+                self.retain(at);
                 self.start_play(at, None, self.wanted_loop());
             }
             TransportRequest::Stop => {
@@ -565,7 +565,7 @@ impl StudioApp {
     /// A fixture's simulated pass under way keeps today's take-safe locate: finalized here and
     /// resumed at `at` by the next step (tables B are silent on a recording without a Player).
     fn sim_locate(&mut self, at: Samples) {
-        self.midi_transport.retained = at;
+        self.retain(at);
         if self.record_engaged() {
             self.midi_transport.sim_resume = Some(at);
             self.complete_stop();

@@ -43,6 +43,8 @@ mod natural_end_retained_tests;
 mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
+mod positions;
+pub(crate) use positions::Positions;
 #[cfg(test)]
 mod position_tests;
 #[cfg(test)]

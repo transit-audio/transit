@@ -110,7 +110,7 @@ fn locate_then_play_keeps_the_locate_when_play_is_refused() {
     let refused = app.run("edit.play_timeline", json!({})).unwrap_err();
     assert!(refused.starts_with("The audio device did not reopen"), "{refused}");
     assert_eq!(app.cursor(), 48_000, "the Locate stays applied");
-    assert_eq!(app.midi_transport.retained, 48_000);
+    assert_eq!(app.retained(), 48_000);
     assert!(!app.play_pending() && !app.is_playing());
 }
 
@@ -209,11 +209,11 @@ fn ruler_locate_admits_synchronously() {
 fn a_ruler_click_outside_a_pass_updates_the_retained_position() {
     let mut app = app();
     app.click_ruler(48_000);
-    assert_eq!(app.midi_transport.retained, 48_000, "stopped");
+    assert_eq!(app.retained(), 48_000, "stopped");
     app.run("transport.play", json!({})).unwrap();
     until(&mut app, 20, StudioApp::is_playing);
     app.click_empty(None, 96_000);
-    assert_eq!(app.midi_transport.retained, 96_000, "playing, empty space below the lanes");
+    assert_eq!(app.retained(), 96_000, "playing, empty space below the lanes");
 }
 
 /// B14: a click while a start is pending moves the cursor and sends the Player no Locate, so the
@@ -486,7 +486,7 @@ fn a_receipt_classified_before_the_refresh_acts_on_the_refreshed_position() {
     app.engine.transport.position = 0;
     app.run("event.all_notes_off", json!({})).unwrap();
     assert!(!app.midi_stop_pending(), "the frontier was classified");
-    assert_eq!(app.midi_transport.retained, stopped_at, "the park completion read the refreshed position");
+    assert_eq!(app.retained(), stopped_at, "the park completion read the refreshed position");
 }
 
 /// B13: a session replacement whose Stop the Player refuses still replaces the session, and the

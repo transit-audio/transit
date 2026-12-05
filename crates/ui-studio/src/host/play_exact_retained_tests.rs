@@ -37,7 +37,7 @@ fn midi_continue(stamp: u64) -> transit_playback::ButtonEvent {
 type Seen = (bool, bool, i64, i64, bool, String);
 
 fn seen(app: &StudioApp) -> Seen {
-    (app.is_playing(), app.play_pending(), app.midi_transport.retained, app.cursor(), app.engine.transport.recording, app.status.to_string())
+    (app.is_playing(), app.play_pending(), app.retained(), app.cursor(), app.engine.transport.recording, app.status.to_string())
 }
 
 fn x(playing: bool, pending: bool, retained: i64, status: &str) -> Seen {
@@ -60,7 +60,7 @@ fn trace(app: &mut StudioApp, steps: usize) -> Vec<Seen> {
 /// A MIDI Continue: (pending Play, retained), then the positions published while it plays.
 fn continue_after(app: &mut StudioApp) -> ((bool, i64), Vec<i64>) {
     app.dispatch_midi_buttons(vec![midi_continue(1)]);
-    let start = (app.play_pending(), app.midi_transport.retained);
+    let start = (app.play_pending(), app.retained());
     let mut positions = Vec::new();
     for _ in 0..3 {
         step(app);
@@ -115,11 +115,11 @@ fn a_play_exact_refused_by_a_faulted_runtime_leaves_the_retained_position() {
     let mut app = app();
     app.player.as_ref().unwrap().fault_runtime();
     assert_eq!(app.run("transport.play", json!({"from": 96_000})).unwrap_err(), FAULTED);
-    assert_eq!((app.play_pending(), app.midi_transport.retained), (false, 0));
+    assert_eq!((app.play_pending(), app.retained()), (false, 0));
     assert!(app.run("transport.play", json!({"from": 48_000})).unwrap_err().starts_with(FAULTED));
-    assert_eq!((app.play_pending(), app.midi_transport.retained), (false, 0));
+    assert_eq!((app.play_pending(), app.retained()), (false, 0));
     step(&mut app);
-    assert_eq!((app.is_playing(), app.midi_transport.retained), (false, 0));
+    assert_eq!((app.is_playing(), app.retained()), (false, 0));
 }
 
 /// A PlayExact held behind a Stop (StopPending Park) writes nothing while held and retained := at
@@ -150,9 +150,9 @@ fn a_play_exact_in_a_no_effect_cell_writes_nothing() {
     }
     app.run("session.new", json!({})).unwrap();
     assert_eq!(app.run("transport.play", json!({"from": 96_000})).unwrap()["transport"], "no_effect");
-    assert_eq!(app.midi_transport.retained, 0);
+    assert_eq!(app.retained(), 0);
     for _ in 0..6 {
         step(&mut app);
-        assert_eq!(app.midi_transport.retained, 0);
+        assert_eq!(app.retained(), 0);
     }
 }

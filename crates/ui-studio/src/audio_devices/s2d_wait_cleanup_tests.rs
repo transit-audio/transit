@@ -23,7 +23,7 @@ fn d1_d2_starts_are_ignored_in_a_clock_wait() {
     for start in [("transport.play", json!({})), ("transport.play", json!({"from": 96_000})), ("transport.play_selection", json!({}))] {
         let driver = scarlett_driver();
         let (mut t, _dir) = waiting(&driver);
-        let (phase, status, retained) = (t.app.lifecycle.phase, t.app.status.to_string(), t.app.midi_transport.retained);
+        let (phase, status, retained) = (t.app.lifecycle.phase, t.app.status.to_string(), t.app.retained());
         let what = format!("{} {}", start.0, start.1);
         assert_eq!(t.app.run(start.0, start.1).unwrap()["transport"], "no_effect", "{what}");
         for _ in 0..6 {
@@ -31,7 +31,7 @@ fn d1_d2_starts_are_ignored_in_a_clock_wait() {
             assert_eq!(t.app.lifecycle.phase, phase, "{what}: the pass is kept");
             assert!(!t.app.is_playing() && !t.app.play_pending() && t.app.take_plan.is_some(), "{what}");
         }
-        assert_eq!((t.app.status.to_string(), t.app.midi_transport.retained), (status, retained), "{what}");
+        assert_eq!((t.app.status.to_string(), t.app.retained()), (status, retained), "{what}");
         assert!(!crate::host::testing::play_tracked(&t.app), "{what}: nothing submitted");
         // The user's Stop still ends the pass.
         t.app.run("transport.stop", json!({})).unwrap();

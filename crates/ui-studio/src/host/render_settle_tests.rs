@@ -289,7 +289,7 @@ fn d8_exit_through_v4b_discharges_the_reset_and_publishes_on_the_new_player() {
 fn a_render_leaves_the_retained_position_for_continue_in_either_order() {
     for result_first in [true, false] {
         let (mut t, dir) = rig();
-        t.app.midi_transport.retained = 24_000;
+        t.app.retain(24_000);
         start(&mut t, &dir).unwrap();
         steps(&mut t, 3);
         if result_first {
@@ -311,9 +311,9 @@ fn a_render_leaves_the_retained_position_for_continue_in_either_order() {
             t.step();
         }
         assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
-        assert_eq!(t.app.midi_transport.retained, 24_000, "result first: {result_first}");
+        assert_eq!(t.app.retained(), 24_000, "result first: {result_first}");
         t.app.dispatch_midi_buttons(vec![midi_continue()]);
-        assert_eq!(t.app.midi_transport.retained, 24_000);
+        assert_eq!(t.app.retained(), 24_000);
         steps(&mut t, 3);
         assert!(t.app.is_playing(), "{}", t.app.status);
         let at = t.app.engine.transport.position;

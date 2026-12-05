@@ -56,7 +56,6 @@ impl From<TransportControl> for Action {
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub retained: i64,
     pub record_pass_pushes: Option<u64>,
     /// The simulated transport's take-safe locate (a fixture recording without a Player): the
     /// pass resumes here at the next step.
@@ -252,7 +251,7 @@ impl StudioApp {
             }
             let (command, params) = match action {
                 Action::Play if !running => ("transport.play", json!({"from": self.cursor()})),
-                Action::Continue if !running => ("transport.play", json!({"from": self.midi_transport.retained})),
+                Action::Continue if !running => ("transport.play", json!({"from": self.retained()})),
                 Action::Stop if running || recording => ("transport.stop", json!({})),
                 Action::Pause if running || recording => ("transport.pause", json!({})),
                 Action::Strobe if !recording => ("transport.record", json!({})),
@@ -261,7 +260,7 @@ impl StudioApp {
                 Action::FastForward => ("transport.fast_forward", json!({"seconds": 1})),
                 Action::Rewind => ("transport.rewind", json!({"seconds": 1})),
                 Action::Locate(at)
-                    if !self.midi_locate_pending(at) && at != if running { self.engine.transport.position } else { self.midi_transport.retained } =>
+                    if !self.midi_locate_pending(at) && at != if running { self.engine.transport.position } else { self.retained() } =>
                 {
                     ("transport.locate", json!({"at": at}))
                 }

@@ -237,7 +237,7 @@ fn a_clock_wait_behind_queued_playback_ends_at_its_natural_end() {
     let (mut t, track, dir) = armed_audio(&driver);
     t.app.run("edit.select", json!({"start": 48_000, "end": 49_024})).unwrap();
     run(&mut t, &driver, 10);
-    assert_eq!(t.app.midi_transport.retained, 0);
+    assert_eq!(t.app.retained(), 0);
     assert_eq!(t.app.run("transport.play_selection", json!({})).unwrap()["transport"], "submitted");
     assert_eq!(t.app.run("transport.record", json!({})).unwrap()["transport"], "submitted");
     type W = (bool, bool, i64, i64, bool, bool, String);
@@ -246,7 +246,7 @@ fn a_clock_wait_behind_queued_playback_ends_at_its_natural_end() {
         let s = (
             t.app.is_playing(),
             t.app.play_pending(),
-            t.app.midi_transport.retained,
+            t.app.retained(),
             t.app.cursor(),
             t.app.engine.transport.recording,
             t.app.take_plan.is_some(),
@@ -269,7 +269,7 @@ fn a_clock_wait_behind_queued_playback_ends_at_its_natural_end() {
     let mut raw = transit_midi_io::TransportEnvelope { bytes: [0; 13], len: 1, host_arrival_ns: 1, seq: 1 };
     raw.bytes[0] = 0xfb;
     t.app.dispatch_midi_buttons(vec![transit_playback::ButtonEvent { device: "Controller".into(), generation: 1, raw }]);
-    let start = (t.app.play_pending(), t.app.midi_transport.retained);
+    let start = (t.app.play_pending(), t.app.retained());
     let mut positions = Vec::new();
     for _ in 0..3 {
         run(&mut t, &driver, 1);

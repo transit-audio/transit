@@ -141,7 +141,7 @@ fn bounded_playback_started_before_a_punch_record_ends_the_pass_at_its_natural_e
     }
     assert!(!app.is_playing() && !app.engine.transport.recording, "{}", app.status);
     assert_eq!(clips(&app, t).len(), 1, "the take placed once");
-    assert_eq!(app.midi_transport.retained, 48_000, "the selection's endpoint is retained");
+    assert_eq!(app.retained(), 48_000, "the selection's endpoint is retained");
 }
 
 /// A Play submitted while stopped, its receipt held; Record admitted before any audio block, with a

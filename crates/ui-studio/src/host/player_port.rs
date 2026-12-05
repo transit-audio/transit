@@ -178,7 +178,7 @@ impl Port<Sequence> for PlayerPort<'_> {
             }
             Effect::SetCursor(at) => app.set_cursor(at, None),
             Effect::SetPosition(at) => app.engine.transport.position = at,
-            Effect::SetRetained(at) => app.midi_transport.retained = at,
+            Effect::SetRetained(at) => app.retain(at),
             Effect::MarkLoopSeen => app.loop_seen = app.wanted_loop(),
             Effect::FaultRuntime => {
                 if let Some(p) = &app.player {

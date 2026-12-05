@@ -334,6 +334,8 @@ pub struct StudioApp {
     loop_seen: Option<Range>,
     record_hint: Option<(f64, String)>,
     midi_transport: midi_transport::State,
+    /// The positions the host owns (ADR 0062 section 9, B11).
+    positions: host::Positions,
     pub quit_requested: bool,
     pub frame_ms: f32,
     last_frame: Option<f64>,
@@ -510,6 +512,7 @@ impl StudioApp {
             loop_seen: None,
             record_hint: None,
             midi_transport: midi_transport::State::default(),
+            positions: host::Positions::default(),
             quit_requested: false,
             frame_ms: 0.0,
             last_frame: None,
@@ -595,9 +598,7 @@ impl StudioApp {
         if let Some(t) = track {
             self.ui.cursor_track = Some(t);
         }
-        if !self.engine.transport.playing {
-            self.engine.transport.position = self.ui.cursor;
-        }
+        self.cursor_moved();
     }
 
     /// The device card's editor button: closes the editor when it is open (or wanted), else asks for it.
