@@ -72,6 +72,9 @@ pub struct StatusLine {
     /// The last non-empty line presented, with the epoch time the caller supplied; kept after the
     /// message ages out (the diagnostics report reads it).
     last_shown: Option<(u64, String)>,
+    /// A progress text was said again since the aging clock's last tick: that tick restamps the
+    /// line kept for the report even when the text is unchanged (today's `StatusAge::restart`).
+    said_again: bool,
 }
 
 impl StatusLine {
@@ -129,14 +132,21 @@ impl StatusLine {
     }
 
     /// Say `text` again with a new revision even when it is shown already (a progress line
-    /// rewritten every poll, #216): its aging restarts.
+    /// rewritten every poll, #216): its aging restarts, and the next tick stamps it again for the
+    /// report.
     pub fn say_again(&mut self, text: impl Into<String>) {
         let text = text.into();
         if text.is_empty() {
             self.clear();
         } else {
             self.write(text, MessageKind::Note);
+            self.said_again = true;
         }
+    }
+
+    /// The aging clock's tick takes the said-again mark (see [`Self::say_again`]).
+    pub(crate) fn take_said_again(&mut self) -> bool {
+        std::mem::take(&mut self.said_again)
     }
 
     /// Remove the message (the state, if any, shows).

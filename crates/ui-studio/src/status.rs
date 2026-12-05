@@ -35,13 +35,17 @@ impl StatusAge {
 
     /// Once a frame. `now` is the frame clock, `epoch` the wall time stamped on the line kept for
     /// the report. A message is counted from the first tick that sees it (a progress writer that
-    /// says its text again restarts it, [`StatusLine::say_again`], #216). Returns the seconds
-    /// until the message is due to clear, when one is waiting to.
+    /// says its text again restarts it and restamps the report's line, [`StatusLine::say_again`],
+    /// #216). Returns the seconds until the message is due to clear, when one is waiting to.
     pub fn tick(&mut self, line: &mut StatusLine, now: f64, epoch: u64) -> Option<f64> {
         if let Some(m) = line.message_mut()
             && m.since.is_none()
         {
             m.since = Some(now);
+        }
+        if line.take_said_again() {
+            // Said again: presented anew, so the report's time is this tick's.
+            self.seen.clear();
         }
         self.present(line, epoch);
         let span = self.span?;
@@ -140,6 +144,39 @@ mod tests {
             a.tick(&mut plain, f64::from(frame) / 60.0, 1);
         }
         assert!(plain.is_empty());
+    }
+
+    /// A progress writer that says the same text again restamps the line kept for the report
+    /// (today's `StatusAge::restart`, #216): Copy diagnostics carries the latest poll's time.
+    #[test]
+    fn a_progress_text_said_again_restamps_the_report_line() {
+        let mut line = StatusLine::default();
+        let mut age = StatusAge::default();
+        line.say_again("Importing loop.wav. 0%");
+        age.tick(&mut line, 0.0, 100);
+        assert_eq!(line.last_shown(), Some(&(100, "Importing loop.wav. 0%".to_string())));
+        line.say_again("Importing loop.wav. 0%");
+        age.tick(&mut line, 1.0, 101);
+        assert_eq!(line.last_shown(), Some(&(101, "Importing loop.wav. 0%".to_string())), "said again: restamped");
+        age.tick(&mut line, 2.0, 102);
+        assert_eq!(line.last_shown(), Some(&(101, "Importing loop.wav. 0%".to_string())), "not said again: kept");
+    }
+
+    /// Record section 12, S2f's activation: each differing write is a fresh message, so a text
+    /// restored within one frame (A, then B and A before the next tick) is counted from the next
+    /// tick, not from A's first one; the report's line, the same text, keeps its time.
+    #[test]
+    fn a_text_restored_within_a_frame_is_a_fresh_message() {
+        let mut age = StatusAge::default();
+        let mut status = line("A");
+        age.tick(&mut status, 0.0, 1);
+        status.set("B");
+        status.set("A");
+        age.tick(&mut status, 8.1, 2);
+        assert_eq!(status, "A", "counted from the tick at 8.1 s");
+        assert_eq!(status.last_shown(), Some(&(1, "A".to_string())));
+        age.tick(&mut status, 8.1 + STATUS_SECS + 0.1, 3);
+        assert!(status.is_empty());
     }
 
     #[test]
