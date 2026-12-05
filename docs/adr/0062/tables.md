@@ -103,7 +103,7 @@ Recording is not reachable without a Player outside a fixture (record Context), 
 
 ## C. Readers
 
-Each reader reads exactly one capability or predicate of record section 8. B12 marks a reader whose blocking changes.
+Readers use the capabilities, predicates and position accessors described in section 8, with the recording-clock exception specified below. B12 marks a reader whose blocking changes.
 
 | Reader | Question | Capability |
 |---|---|---|

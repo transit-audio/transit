@@ -1,8 +1,8 @@
 //! The consumers of the readouts (ADR 0062 B9, slice S2g; tables C): the stopped-position
 //! distinction that B9 keeps, and three readers that act on `position()` or `is_playing()`, not
 //! only draw them: Cycle's default region, the starting cursor of Step entry, and the Audio Devices
-//! reopen's wording. Each runs an audio block with no host step after it, so the Player has moved
-//! on while the published pair has not. Commands, the device-free Player and its reopen seam only,
+//! reopen's wording. The three changed-consumer tests run audio blocks without a following host
+//! step, so the Player advances while the published pair stays unchanged. Commands, the device-free Player and its reopen seam only,
 //! so the same file builds on the base the slice changes: the stopped distinction passes there
 //! too, and the other three fail there (they read the Player directly before S2g).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
