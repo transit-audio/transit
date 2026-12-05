@@ -53,6 +53,7 @@ pub mod host;
 pub mod host_hang;
 pub mod icons;
 pub mod import;
+pub mod instrument_editor;
 mod interface_zoom;
 mod io_settings;
 pub mod keys;
