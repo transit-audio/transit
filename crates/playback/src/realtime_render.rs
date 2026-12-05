@@ -52,6 +52,9 @@ pub struct RenderStops {
     /// the caller owes it and retries it (ADR 0062 section 4). A Stop refused by a fault is not
     /// owed: the fault retires everything.
     pub owed: bool,
+    /// A Stop the Player refused with `Faulted` since the last report: nothing is owed, and the
+    /// caller's fault handling (R13) retires the render's requests, earlier Stops included.
+    pub faulted: bool,
 }
 
 /// What a render poll, a cancel or a disposal returns: the Stop obligations not reported before,

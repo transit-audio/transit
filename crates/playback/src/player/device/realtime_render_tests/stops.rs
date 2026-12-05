@@ -1,7 +1,8 @@
 //! The render's transport requests (ADR 0062 section 11): the start returns the Play's sequence;
 //! the job keeps every Stop from the moment it submits it and reports it once, on the poll after
 //! it (with or without a result) or in what a cancel returns; a Stop the Player refused without a
-//! fault is owed; a refused Play is disposed of without a Stop.
+//! fault is owed, one refused by a fault is reported faulted; a refused Play is disposed of
+//! without a Stop.
 use super::*;
 use crate::realtime_render::{RenderReport, RenderStops, TapState};
 
@@ -129,6 +130,22 @@ fn a_render_stop_that_could_not_be_sent_is_owed() {
     assert!(!cancelled.stops.owed);
     pump(&rig, 4, |_, _| false);
     assert!(!rig.player.is_playing());
+}
+
+/// A render Stop the Player refuses with `Faulted` (the runtime faulted under the render) is
+/// reported as faulted, neither submitted nor owed, so the caller's fault handling retires the
+/// render's requests.
+#[test]
+fn a_render_stop_refused_by_a_fault_is_reported_faulted() {
+    let rig = rig();
+    let (tx, _) = gated(&rig);
+    pump(&rig, 40, |_, p| p.is_playing() && p.position() > START);
+    rig.player.fault_runtime();
+    drop(tx);
+    let cancelled = rig.player.cancel_realtime_render();
+    assert!(cancelled.stops.submitted.is_empty(), "{cancelled:?}");
+    assert!(!cancelled.stops.owed, "a fault is not owed");
+    assert!(cancelled.stops.faulted, "the fault is reported");
 }
 
 #[test]

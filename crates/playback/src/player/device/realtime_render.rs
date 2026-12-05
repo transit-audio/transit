@@ -6,8 +6,8 @@
 //!
 //! The render's transport requests are the caller's to track (ADR 0062 section 11): the start
 //! returns the Play's sequence, and the job keeps every Stop it submits from the moment it submits
-//! it, records a Stop it could not submit as owed, and reports each once, on the poll after it
-//! (with or without a result) or in what a cancel or a disposal returns.
+//! it, records a Stop it could not submit as owed (or refused by a fault), and reports each once,
+//! on the poll after it (with or without a result) or in what a cancel or a disposal returns.
 
 use super::{Player, PlayerError};
 use crate::action_lane::Sequence;
@@ -33,19 +33,33 @@ pub(super) struct Job {
     reported: usize,
     /// A Stop the job could not submit, not yet reported.
     owed: bool,
+    /// A Stop refused with `Faulted`, not yet reported.
+    faulted: bool,
 }
 
 impl Job {
     fn new(tracks: Vec<TrackId>, len: u64, cancel: Arc<AtomicBool>, done: Arc<AtomicU64>, writer: Writer) -> Self {
-        Self { tracks, len, cancel, done, writer: Some(writer), stopped: false, lost: false, stops: Vec::new(), reported: 0, owed: false }
+        Self {
+            tracks,
+            len,
+            cancel,
+            done,
+            writer: Some(writer),
+            stopped: false,
+            lost: false,
+            stops: Vec::new(),
+            reported: 0,
+            owed: false,
+            faulted: false,
+        }
     }
 
-    /// Keep a Stop's submission: its sequence, or an owed Stop when the Player refused it without
-    /// a fault (a fault retires every request instead).
+    /// Keep a Stop's submission: its sequence, an owed Stop when the Player refused it without a
+    /// fault, or the fault, reported so the caller's fault handling retires every request.
     fn stopped_with(&mut self, stop: Result<Sequence, PlayerError>) {
         match stop {
             Ok(sequence) => self.stops.push(sequence),
-            Err(PlayerError::Faulted) => {}
+            Err(PlayerError::Faulted) => self.faulted = true,
             Err(_) => self.owed = true,
         }
     }
@@ -54,7 +68,7 @@ impl Job {
     fn report(&mut self) -> RenderStops {
         let submitted = self.stops.get(self.reported..).unwrap_or_default().to_vec();
         self.reported = self.stops.len();
-        RenderStops { submitted, owed: std::mem::take(&mut self.owed) }
+        RenderStops { submitted, owed: std::mem::take(&mut self.owed), faulted: std::mem::take(&mut self.faulted) }
     }
 
     fn writer_finished(&self) -> bool {

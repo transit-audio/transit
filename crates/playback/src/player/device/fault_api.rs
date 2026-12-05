@@ -16,6 +16,15 @@ impl Player {
         }
         self.fault.gone.store(true, Ordering::Release);
     }
+
+    /// Test seam: the driver asks for a reset, as the backend's error callback reports it (the
+    /// output stops, [`Self::reopen_cause`] says why), for a caller's device-free test of the
+    /// app's reopen path.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn request_reset_for_test(&self) {
+        self.latch_rebuild();
+    }
 }
 
 #[cfg(test)]
