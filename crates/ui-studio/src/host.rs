@@ -52,6 +52,8 @@ mod position_tests;
 #[cfg(test)]
 mod pre_pass_play_tests;
 #[cfg(test)]
+mod readout_consumer_tests;
+#[cfg(test)]
 mod readout_tests;
 pub(crate) mod reconnect;
 mod recording;
