@@ -3,7 +3,7 @@ title: Hardware sync: one selected MIDI input follows transport and optionally 2
 -->
 # ADR 0043: Hardware sync: transit follows and sends MIDI transport and clock
 
-- **Status:** accepted 2026-11-03 (maintainer decision; proposed 2026-11-03, two judging rounds plus one amendment round for the idle clock); amendment 2026-12-05 proposed: the final transport lifecycle (ADR 0062) and the pre-count zone (ADR 0052), three choices decided by delegation, see the amendment at the end
+- **Status:** accepted 2026-11-03 (maintainer decision; proposed 2026-11-03, two judging rounds plus one amendment round for the idle clock); amendment 2026-12-05 accepted by delegation after three judging rounds: the final transport lifecycle (ADR 0062) and the pre-count zone (ADR 0052); the maintainer may overturn the three listed delegated decisions; see the amendment at the end
 - **Date:** 2026-11-03
 - **Scope:** maintainer decision, issues [#93](https://github.com/transit-audio/transit/issues/93), [#183](https://github.com/transit-audio/transit/issues/183) and #320; transport buttons, transport follow, clock follow and clock/transport send.
 - **Reopen when:** the reference rig cannot meet the measured jitter budget; the filter cannot follow the admitted tempo ramps without audible corrections; recorded material cannot retain its musical placement under the runtime map; or a second synchronization protocol needs to arbitrate the source.
@@ -1115,7 +1115,7 @@ Implementation section as amended on 2026-12-05.
 
 ## Amendment 2026-12-05: the final transport lifecycle and the pre-count zone
 
-Proposed 2026-12-05, for a judging round before slice 1 starts. Slice 0 landed; slices 1 to 4
+Accepted by delegation 2026-12-05 after three judging rounds, before slice 1 starts. Slice 0 landed; slices 1 to 4
 have not started. Two records accepted after this one change what slice 1 lands on:
 [ADR 0062](0062-session-host.md) (the typed transport lifecycle, with
 [its tables](0062/tables.md)) and [ADR 0052](0052-pre-count-zone.md) (the pre-count zone).
