@@ -48,14 +48,7 @@ limits in [known issues](../known-issues/README.md). This base has no row explic
 #185 or a zero-length MIDI note defect; retain the actual device-placement and short-note
 regressions rather than inventing a closed status for either.
 
-The convention references need a qualification. [Ableton's MIDI sync guide](https://help.ableton.com/hc/en-us/articles/209071149-Synchronizing-Live-via-MIDI)
-describes external tempo and transport, a source indicator and sync delay. Its separate
-Link Start Stop Sync switch is not the MIDI input switch. The current Logic Pro
-[synchronization overview](https://support.apple.com/guide/logicpro/synchronization-overview-lgcpfffd9371/mac)
-explicitly says Logic sends MIDI Clock but cannot receive it. Logic's Tempo Interpreter is
-another mechanism. Thus the requested disabled tempo track and incoming BPM display are transit's
-external-clock policy, using Ableton's follower model; we do not claim both products implement
-MIDI-clock following. Logic supplies the output-ordering and freewheel precedents below.
+The policies below address hardware sequencers, drum machines, keyboard transport controllers, tempo-driven arpeggiators and clocked effects. Protocol requirements and transit’s explicit compatibility choices determine their behavior. Another application’s defaults do not establish a rule for transit.
 
 ## Decision
 
@@ -92,6 +85,9 @@ Source/mode/offset changes are accepted only while stopped and after a take has 
 **Amended 2026-12-05.** Source, mode and sync-offset changes require the host's `exclusive_ok`
 capability (ADR 0062 section 8: Stopped with nothing tracked, owed, held or deferred, not
 finalizing, not faulted, not rendering). A false playing readout alone does not admit them.
+
+If a source, mode or sync-offset change fails `exclusive_ok`, leave the entire preference transaction unchanged and report **Stop the transport and finish pending work before changing sync settings.** Before slice 3’s matrix amendment and gates are complete, Transport and Clock is unavailable through the UI, command API and restored preferences. Reject an attempted activation with **Transport and Clock is not available in this build.** A saved request for that mode remains stored but inactive; it must not silently become Transport-only or activate an external wait. F8 cannot release a slice-1 start.
+
 Source generation and offered-sequence cutoff, session reset generation, Player runtime identity
 and action sequence, applied transport epoch, and output sync generation are distinct identities;
 none substitutes for another. Session replacement cancels sync-owned waiting, held and deferred
@@ -140,6 +136,19 @@ Locked, Freewheel or Missing; position uncertainty is an additional explicit war
 | Stop, FC | Cancel a pending start; stop and finalize recording through the normal stop path; retain position for Continue. Release playback notes and external destinations. |
 | Song Position Pointer, F2 low high | `p = low + 128*high`, `q = p/4`, model tick `240*p`. Locate to that absolute sixteenth using the active map; do not wrap it into the cycle. Seeking at/past the cycle end follows today's play-through rule. SPP remains an absolute nonnegative sixteenth address from bar 1; it never acquires a session-start offset. |
 
+**Followed Start and cycles before bar 1 (decided by delegation).** Compute the effective cycle using `wanted_loop()`: floor its start at the current `Session::start()`, keep its end, and discard an empty range or a range disabled by Cycle. A followed Start uses that effective start when it is nonnegative, otherwise sample zero. It bypasses pre-roll and retains the effective cycle unchanged. It does not trim the cycle to bar 1 or disable Cycle.
+
+For an effective cycle `[a,b)` wholly at or after bar 1 (`0 <= a < b`), Start begins at `a` and every wrap returns to `a`. For a cycle straddling bar 1 (`a < 0 < b`), Start begins at zero; the first lap runs from zero to `b`, and every subsequent wrap returns to `a`, including the negative portion. For a cycle wholly before bar 1 (`a < b <= 0`), Start begins at zero, at or beyond the cycle end, so playback proceeds forward without engaging or wrapping that cycle. A cycle ending exactly at zero belongs to this last case.
+
+Continue resolves the retained position at admission, floored at the current `Session::start()`, and retains the effective cycle. Starting before the cycle end engages it; starting at or beyond the end plays through. Thus Continue can play and loop wholly before bar 1 even though Start cannot begin there. Removing the zone can floor a retained position or invalidate an effective cycle, but never rewrites the stored cycle merely to follow Start. SPP remains an absolute nonnegative address from bar 1.
+
+| Effective cycle | Followed Start | Wraps | Transport output with Song Position enabled |
+|---|---|---|---|
+| Wholly at/after bar 1 | Effective cycle start | Return to cycle start | Existing representability and ordered-resync rules |
+| Straddles bar 1 | Bar 1 | Return to negative cycle start | Stop at each negative wrap; resume automatically on a prepared representable sixteenth after re-entry |
+| Wholly before bar 1, including end exactly zero | Bar 1 | None from this Start; play-through | Normal nonnegative output rules |
+| Wholly before bar 1, entered by negative Continue | Retained negative position | Normal cycle wraps | Receiver remains stopped throughout those negative laps |
+
 Ignore Start or Continue when already playing (including recording or a start already pending),
 Stop when stopped with no pending start, and an SPP equivalent to a pending locate in the current
 transport epoch or to the current position with certain phase. Do not deduplicate against a
@@ -157,29 +166,21 @@ position without moving the pending start; while Playing it submits a tracked Lo
 record phases it uses the take-safe Resume; in Park it changes Park's target; in Resume it
 retargets the Resume directly; in Reset it has no effect; in Rendering it is refused (Tn).
 
-**Amended 2026-12-05: pending-locate equivalence.** Pending-locate equivalence is represented
-explicitly by target, originating Player runtime/action identity, applied transport epoch and
-sync-source generation. Park and Resume targets participate without pretending to be submitted
-Player Locates. Do not infer the target of every outstanding Locate from the current retained
-position. Retirement removes the corresponding pending operation; count uncertainty still forces
-an explicit phase reset. Today's ledger keeps only each tracked Locate's sequence
-(`Ledger::locate` in `crates/ui-studio/src/host/lifecycle/ledger.rs`), and the button path
-approximates the target from the retained position (`midi_locate_pending`,
-`crates/ui-studio/src/host/transport.rs`); ADR 0062 S2g's position-ownership move, as recorded
-(B11), does not add the target, so slice 1 adds the target and identities itself.
+**Slice-1 selected-source matrix.** These rules extend ADR 0062’s existing phases; slice 1 adds no external-start wait or first-F8 wait. After ingress validation and cancellation supersession, Rendering refuses every eligible selected-source Start, Continue, Stop and SPP with Tn before duplicate filtering. Reset ignores Start, Continue and SPP; Stop follows the Reset rule above. A fault refuses every start with the existing fault text.
 
-**Amended 2026-12-05: selected-source Stop while a Stop is pending.** Selected-source Stop
-applies its ingress cancellation cutoff and supersession before receipt delivery, even during
-StopPending. In Park it drops held starts and preserves the park destination; it does not request
-Return to Zero. In Resume it cancels the restart and deferred commands, enters Park, and submits
-or owes the newly required Stop under ADR 0062 D-1. In Reset it preserves Reset and its Stop
-obligations. A stopped source Stop with no work remains a no-op. Duplicate source Stop never
-becomes the host's second-Stop Return to Zero command. Continue held during Park resolves the
-retained position after Park completion, before its start is admitted. Today's button path
-queues every remaining event while any StopPending kind is active (`dispatch_midi_buttons` in
-`crates/ui-studio/src/midi_transport.rs`, through `midi_stop_pending`); that serves the button
-Continue but is not copied for selected-source Stop, which would otherwise let a pending Resume
-restart before the Stop is admitted.
+In Stopped, Start and Continue admit one source-aware exact playback start. In StartPending, Playing, RecordPending, CountIn, WaitingForClock and Recording they are NoEffect; in particular they never cancel a count-in, join a start group, restart playback or create another recording ticket. In Park they use its one held-start slot: retain the message kind and its source, port and reset generations, not a prematurely resolved target; a newer eligible start replaces that slot. Resolve Start’s effective cycle target or Continue’s retained position only when Park completes and the held request is admitted. In Resume, Start and Continue are NoEffect because the existing record operation already owns the restart; they do not consume deferred slots. Generation, cutoff and feedback eligibility are checked again before a held start is released.
+
+In StartPending, Playing, RecordPending, CountIn, WaitingForClock and Recording, selected-source Stop uses the corresponding C5 stopping and finalization behavior, retaining the applied stop position through Park `AtCursor`; its StopPending exceptions are specified above. SPP uses C8’s effects in every phase. Reset’s NoEffect and Rendering’s refusal take precedence over SPP uncertainty handling. In a phase where SPP is eligible, uncertainty prevents duplicate suppression; only an admitted phase-reset operation clears that uncertainty.
+
+Transport-only mode keeps local Record’s ordinary meaning. It does not create a stopped “Record engaged, waiting for Start” state. Arming alone does not make a followed Start or Continue record. An existing RecordPending, CountIn, WaitingForClock, Recording or Resume operation keeps its ticket and take-safe-locate rules. Preparing Record while waiting for an external start belongs to slice 3’s separately amended matrix.
+
+The inherited phase texts, capabilities, receipt and stage rules, one-held-start bound, 32-deferred-command bound, and their refusal texts remain authoritative. Selected-source events do not create a second transport queue outside those bounds. The existing bounded ingress queue and its loss recovery remain separate from the lifecycle’s held and deferred storage.
+
+**Amended 2026-12-05: pending-locate equivalence.** Represent each pending position operation with its target, operation order, source generation and reset generation, plus the originating Player runtime/action identity and applied transport epoch where it has a Player submission. Park and Resume targets have continuation identities; they are not fictitious submitted Player Locates. Suppress an equivalent SPP only when the matching operation remains the effective latest position intention and no later admitted operation can move the transport elsewhere before that intention is realized. In particular, pending Locate A, Locate B, SPP A must admit the final A; finding an older outstanding A is insufficient. Retirement removes only the corresponding operation. Retargeting Park or Resume replaces that continuation’s target. Count uncertainty prevents equivalence suppression in phases where SPP is eligible.
+
+At `3c6ad243`, `Ledger::locate` in `crates/ui-studio/src/host/lifecycle/ledger.rs` stores only a sequence, and `midi_locate_pending` in `crates/ui-studio/src/host/transport.rs` approximates its target from retained position. ADR 0062 section 14 requires sequence-and-target tracking. Verify that requirement after S2g and complete any missing target tracking in slice 1, together with this record’s additional identities and ordering rule; do not treat the current approximation as satisfying the final design.
+
+**Amended 2026-12-05: selected-source Stop while a Stop is pending.** Selected-source Stop applies its ingress cancellation cutoff and supersession before receipt delivery. Preserve the pre-supersession phase and its required Stop action across that drain. In Park it drops the held start and preserves the existing Park destination; it neither requests Return to Zero nor submits an additional Stop solely because another source Stop arrived. Existing submitted and owed Stops remain required. In Resume it cancels the restart and deferred commands, enters Park with `end=AtCursor`, and submits a new Stop or owes it under ADR 0062 D-1, even if an earlier Stop is tracked or owed. In Reset it remains Reset and re-sends Stop, exactly as ADR 0062 table A C5/STz: successful submission adds a tracked Stop; nonfaulting refusal adds or preserves the owed obligation with the earliest unsent deadline; a fault takes R13. Reset completion waits for all required Stops and no owed Stop. A stopped source Stop with no cancelable work is a no-op. None of these cases invokes second-Stop Return to Zero. A required Stop is executed exactly once for the admitted event, even if receipt delivery completes the previous continuation in the same admission. Today’s button path queues remaining events during every StopPending kind (`dispatch_midi_buttons` in `crates/ui-studio/src/midi_transport.rs`, through `midi_stop_pending`); selected-source Stop must instead reach supersession before that continuation can restart.
 
 Transport-only mode applies a start at the next admitted action boundary without waiting for F8.
 Clock-follow mode prepares on Start/Continue and begins at the device frame of the first
@@ -190,8 +191,7 @@ backdate captured data. Clocks while stopped may acquire tempo but do not advanc
 
 **Recording:** external Start/Continue records only when at least one track is armed **and**
 the user has engaged Record. Record in Transport and Clock mode prepares the ticket and displays
-**Waiting for external start**; arming alone never records. This is the requested Logic/Ableton
-armed-plus-record workflow, not a claim that MIDI Start carries a record bit. External starts
+**Waiting for external start**; arming alone never records. This requires deliberate recording engagement for hardware transport control; MIDI Start carries no record bit. External starts
 bypass the local count-in. A duplicate Start during a take is ignored, not a restart or a
 discard. Stop finalizes the take and clears Record engagement; arm states remain. For a real
 locate during a take, finalize the current pass first, then locate, and resume a fresh pass if
@@ -319,10 +319,7 @@ Before any valid tempo, Waiting uses the saved tempo at the start position as a 
 fallback, clearly labeled. An unplug marks Missing and uses the same freewheel policy.
 Returning pulses recover tempo but cannot certify the missing count; require an explicit
 position reset as above. This supersedes #93's early suggestion to fall back to session tempo.
-The precedent is Logic's documented **Jam Sync** option, which keeps running at the last tempo
-on loss of sync; applying that recording-preserving policy to MIDI Clock and choosing a
-one-beat timeout are transit decisions, not claims about Logic's MIDI receiver or its default.
-See [Logic's synchronization settings](https://help.apple.com/logicpro/mac/9.1.6/en/logicpro/usermanual/chapter_43_section_3.html).
+Freewheel preserves an ongoing hardware-synchronized performance and its take when pulses disappear. The one-beat timeout and the requirement for an explicit position reset are transit policies.
 
 ### 4. Active tempo, rendering and recording
 
@@ -565,7 +562,7 @@ Wire ordering is explicit (F2 is a three-byte System Common message, not a real-
   jump. Old-generation ticks at/after the jump are invalidated.
   Idle output is also suppressed for this ordered resync sequence, including its preparation
   gap; it cannot insert F8 between Stop and Continue (or Stop and Start in Pattern mode).
-  This is Logic's documented [Stop/SPP/Continue cycle-jump mode](https://support.apple.com/en-au/102005).
+  This ordering supports song-position receivers that require transport to be stopped before accepting SPP.
   SPP while the receiver is running is forbidden by this sender's MIDI compatibility contract.
 - SPP represents only `0..16383` sixteenths. For an unaligned locate, leave transit's local
   position unchanged but keep that output stopped until the next representable sixteenth,
@@ -573,13 +570,15 @@ Wire ordering is explicit (F2 is a three-byte System Common message, not a real-
   and pretend fractional position was transmitted. An out-of-range position leaves that output
   stopped with **Position outside MIDI SPP range** until a representable start. At a normal
   Continue with no locate, retained sub-sixteenth state needs no SPP.
-  **Amended 2026-12-05 (decided by delegation):** a negative local position (in ADR 0052's
-  pre-count zone, before bar 1) is outside MIDI Song Position range. With Song Position enabled,
-  keep that receiver stopped and report **Position outside MIDI SPP range**; do not clamp, wrap or
-  offset the position. Playback entering the representable range may use the existing ordered
-  SPP/Continue sequence at a representable sixteenth. Clock-only output may convey tempo there
-  without claiming song position. With Song Position disabled, the existing explicit Pattern
-  restart policy applies. Local playback and recording in the pre-count zone remain unaffected.
+
+**Amended 2026-12-05: output before bar 1 (decided by delegation).** With Transport and Song Position enabled, a negative local position is outside MIDI SPP range. Keep the receiver stopped and show **Position outside MIDI SPP range**. If playback jumps from a nonnegative position into the zone, send Stop at the jump boundary, invalidate unsent old-generation running events, and do not send a negative, clamped, wrapped or offset SPP. Do not send Start or Continue while the local position is negative. Eligible tempo-only idle clock may continue while the receiver is stopped, except during the ordered recovery preparation window.
+
+On forward re-entry into the representable range, recovery is automatic unless the port has a sticky sync fault, is disabled or is feedback-suspended. Begin the existing ordered preparation sequence no earlier than re-entry. Select the earliest future representable sixteenth that permits the full `max(one tick period, 5 ms)` preparation lead; send its SPP and Continue in order, followed by its first running Clock when Clock is enabled. Do not backdate a missed zero crossing, floor a fractional position, or start at a position other than the selected sixteenth. Show **Waiting for sixteenth** during this preparation and report the preparation gap. If another wrap, locate, Stop or generation change supersedes that crossing, cancel the pending recovery and evaluate the new position. If no qualifying crossing is reached before the next wrap, the receiver remains stopped for that lap.
+
+A cycle straddling bar 1 therefore stops the Song Position receiver on every wrap into the zone and attempts this recovery on every forward re-entry. A cycle wholly before bar 1 keeps that receiver stopped throughout playback there. This positional hold is not a sticky timing fault and does not require a manual Resync; an actual sync fault still requires section 5’s explicit recovery.
+
+Clock-only output may convey tempo in the zone without claiming song position. With Song Position disabled, the existing Pattern policy applies there too: an initial play restarts the pattern, and a playing locate or cycle wrap uses Stop/Start. Local playback and recording are unaffected.
+
 - With Song Position disabled, Start restarts a device's pattern on an initial play or loop
   restart; a playing locate uses Stop/Start, no SPP. The UI labels this **Pattern restart;
   song position not followed**. Note playback routing remains independent.
@@ -619,12 +618,17 @@ dispatch and successful-send accounting. Do not emit transport from a command re
 held/deferred request or unacknowledged Stop. Applied transport evidence carries the originating
 runtime/action identity and transport epoch needed to reject stale work.
 
-Supply effective Transport outputs to the existing Player button-guard API
-(`Player::configure_midi_buttons`, `crates/playback/src/player/device/midi_map_api.rs`; today the
-interface passes an empty output list, `crates/ui-studio/src/midi_transport.rs`). Serialize guard
-activation and input cutoffs with output enable/disable so the first send cannot precede echo
-suppression and queued echoes cannot escape when suppression ends. Keep output sync generations
-distinct from Player action identities. Feedback suspension emits no replacement Player command.
+**Slice-1 output evidence.** Callback publication covers applied starts, Stops, running Locates, cycle wraps, natural ends and render transport. Each event carries its runtime identity, monotonically ordered publication identity, transport epoch, applied position and play state, and the presentation mapping needed to schedule it under section 5. A command-caused event additionally carries its originating action identity. An autonomous wrap or natural end has no invented action sequence: its runtime, publication identity and epoch identify it.
+
+Slice 1 also publishes sufficient applied position progression, active-map revision, speed and presentation mapping to schedule the next representable sixteenth and detect a superseding discontinuity. A start/stop boolean and action identity alone are insufficient. This does not generate F8; slice 2 adds the 24-ppqn enumeration and idle grid.
+
+A stopped Locate, including a Park target applied at completion, may change only host-owned position under ADR 0062 C8 and section 9. Publish that completed synchronous position effect explicitly through the host position owner after S2g, with reset generation and an ordered position revision. It may produce stopped SPP only when no admitted start or stop continuation can supersede it and the receiver is confirmed stopped; otherwise retain the latest target for the next ordered start. A cursor-only Locate during StartPending must not masquerade as an applied running Locate. Command replies, phase labels and UI polling are not substitutes for either evidence path.
+
+Applied-event publication is preallocated and bounded to 2048 records per runtime, with a separate sticky loss indication. Overflow never blocks the callback or silently drops a discontinuity: the output worker faults affected sync ports before further dispatch, cancels their unsent generation and uses the existing sticky wire-Stop recovery. Publication loss does not stop or discard the local take. Old-runtime and old-generation records are rejected. The worker must retain successful-send accounting independently of publication retirement.
+
+With Clock disabled, omit F8 from every sequence but retain the transport ordering, position representability, preparation lead, output delay and discontinuity rules. Do not wait for an F8 that this port will never emit. Slice 1 schedules these transport boundaries from applied evidence; it does not require slice 2’s idle-clock handoff.
+
+Supply effective Transport outputs to the Player button guard before enabling their first send. At `3c6ad243`, `Player::configure_midi_buttons` in `crates/playback/src/player/device/midi_map_api.rs` returns no acknowledgment and can do nothing when borrowing the MIDI owner fails; the interface currently passes an empty output list in `crates/ui-studio/src/midi_transport.rs`. Slice 1 must provide an acknowledged guard-and-cutoff update. A busy or failed update leaves output activation pending and sends nothing. Serialize activation, deactivation and their input cutoffs with output dispatch so the first send cannot precede suppression and queued echoes cannot escape when suppression ends. Keep output sync generations distinct from Player action identities. Feedback suspension emits no replacement Player command.
 
 ### 6. Preferences and bounded publication
 
@@ -731,6 +735,8 @@ document authorizes no file-size exception.
 | 2. Clock send | Applied transport spans to output worker, 24-ppqn deadlines, tempo-map changes, per-port Clock, Idle clock and delay; stopped D/H grid and device handover. | Scripted device/map verifies crossings within one device sample (one ns without a device), no accumulated rounding, running and stopped tempo changes, idle-to-Start continuity, device open/close handover, rate conversion, cycle/locate invalidation, delayed worker, PDC and offset sign; compensation/map fault, generation cancellation and ordered resync cases below; strict callback allocation gate; running and idle reference hardware diagnostics before claiming #183's jitter target. Added 2026-12-05: clock boundaries before and across bar 1 (Song, Pattern and Clock-only output), half-speed crossings and running-to-idle handoff at half speed, converter reach and small blocks, render clock spans, submitted-versus-applied-versus-sent cases, and scheduling from applied spans rather than the published readout. |
 | 3. Clock follow | N=24 estimator, M=4 lock, bounded phase controller, runtime beat-map render integration and recording/recovery history. Enable Transport and Clock. | Synthetic jitter/ramp/drift and loss fixtures; exact state transitions and sample-error bounds; MIDI/audio take alignment and journal recovery across map changes, short notes and held notes at cycle seams; block-partition and no-allocation checks; source loss never discards a take. Added 2026-12-05: the two sync waits' matrix cells (section 2), settled in an amendment round before this slice; latch and count-in preservation at converted rates, including a count-in that does not convert to whole output frames; source waits, the device-clock wait and freewheel kept distinct from ingress corruption. |
 | 4. UI and diagnostics | Complete source/lock/quality presentation, preference help, counts, loopback page and benchmark export. | UI state/default/persistence tests with injected stamps; diagnostics arithmetic with scripted samples; real USB loopback report and reference rig signoff, including reconnect and loaded runs. Added 2026-12-05: lifecycle refusals, preparation gaps, the pre-count zone limitation, the render send policy, and separate admission, application and send counts in diagnostics. |
+
+**Additional slice-1 closure gates.** Exercise every selected-source message in every existing lifecycle phase, including faulted and Rendering precedence; Park-held Start and Continue target resolution; Resume duplicate suppression; Reset Stop re-send with successful submission, nonfaulting refusal, earliest owed deadline, fault and same-admission completion; and eligible versus ignored uncertain SPP. Test pending A, B, A locates, continuation retargeting, receipt retirement and stale identities. Cover cycles wholly nonnegative, straddling zero and ending at or before zero, negative Continue, zone deletion, and a lap too short to complete output recovery. Assert repeated negative-wrap Stop/recovery ordering, no negative or clamped SPP, maximum SPP boundaries, Clock-disabled transport sending, and Pattern behavior. Test host-owned stopped-locate publication, StartPending cursor-only Locate, autonomous wrap/end identities, publication overflow and sticky output fault, and failed guard activation before first send. Test unavailable Transport and Clock through UI, commands and restored preferences. Use the existing exact phase and refusal texts plus this amendment’s new texts. Normal-speed invariant coverage belongs to slice 1 after S2g; active clock-follow HalfSpeed/Scrub refusal coverage belongs to slice 3, when that mode can actually be entered. All stamps, readouts, device progress and dispatch outcomes are injected.
 
 Implementation touch points are `midi-io` parsing, new focused playback sync modules beside
 `player/ingress.rs` and `player/midi_out.rs`, `action_lane`, `timeline_map`, `record/start`,
@@ -979,12 +985,7 @@ Earlier judging responses remain intact; this amendment changes no follower or r
 
 ## Amendment 2026-11-04: transport buttons from MIDI devices
 
-Maintainer decision (#320): a keyboard controller speaking MMC or real-time transport works
-in a session with no mappings, with no checkbox to enable. Every connected input starts with
-**Transport buttons** on; section 6 specifies the per-machine key and off switch. Logic Pro
-ships **Listen to MMC input** off ([MMC settings](https://support.apple.com/en-za/guide/logicpro/lgcp72142361/10.7/mac/11.0));
-Ableton Live has no native MMC support. transit chooses on by default: the per-device off switch,
-feedback guard and device-named status line make the surprise small and the benefit large.
+Maintainer decision (#320): a keyboard controller speaking MMC or real-time transport works in a session with no mappings, with no checkbox to enable. Every connected input starts with **Transport buttons** on; section 6 specifies the per-machine key and off switch. The per-device off switch, feedback guard and device-named status line make this default controllable and visible.
 
 ### Button dispatch and state table
 
@@ -1079,9 +1080,7 @@ Record, Cycle, Return to Zero, Pause**, with target text `transport:play`, `tran
 or track dependency and work in an empty session. The learn/candidate/press flow in
 `crates/ui-studio/src/midi_learn.rs` offers them; selecting one always offers machine scope. Store source
 kind, channel, note/CC number and target under `ui.json`'s
-`midi_transport[device_name].mappings`, keyed by the source's exact device name. This follows
-[Logic Pro's machine controller assignments](https://support.apple.com/en-mk/guide/logicpro/ctls71c31487/10.7/mac/11.0),
-rather than [Ableton Live's per-Set mappings](https://help.ableton.com/hc/en-us/articles/360000038859-Making-custom-MIDI-Mappings).
+`midi_transport[device_name].mappings`, keyed by the source's exact device name. Transport mappings belong to the machine because they configure the attached controller’s global buttons independently of the session being opened.
 
 Today ordinary session targets live in `Session::midi_mappings: MappingSet`, machine strip
 targets in `UiState.midi_profile`, and rack macro sources in `Macro::midi`, merged by
@@ -1141,33 +1140,42 @@ amendment claims no implemented behavior and no gate pass.
 Each change is made in place and marked **Amended 2026-12-05**:
 
 1. **Section 1, admission of sync settings.** Added after the settings restriction: source, mode
-   and offset changes need `exclusive_ok`, not a false playing readout; the source, reset,
-   Player runtime/action, transport epoch and output sync identities stay distinct; session
+   and offset changes need `exclusive_ok`, not a false playing readout, and a refused change
+   leaves the preference transaction unchanged; Transport and Clock is unavailable through the
+   UI, command API and restored preferences until slice 3; the source, reset, Player
+   runtime/action, transport epoch and output sync identities stay distinct; session
    replacement cancels sync-owned work before a receipt can release it.
 2. **Section 2, one admission path.** Replaced "this section's slice-1 state machine" with
    admission through ADR 0062's single host admission boundary with source-aware events,
-   duplicate filtering before command selection, and tracked Player submissions.
+   duplicate filtering before command selection, and tracked Player submissions. The slice-1
+   selected-source matrix states Start, Continue, Stop and SPP in every lifecycle phase, with
+   Rendering and fault refusal and Reset's no-effect cells taking precedence over duplicate
+   filtering.
 3. **Section 2, selected-source Stop while a Stop is pending.** Added: its cutoff and
-   supersession apply during StopPending; in Park it keeps the destination and never returns to
-   zero; in Resume it cancels the restart and enters Park; in Reset it keeps Reset; a held
-   Continue resolves its position after Park completes.
+   supersession apply during StopPending; in Park it drops the held start and keeps the
+   destination, never returning to zero; in Resume it cancels the restart and enters Park with
+   `end=AtCursor`; in Reset it remains Reset and re-sends Stop as ADR 0062 table A C5/STz
+   does; a required Stop is executed exactly once for the admitted event.
 4. **Section 2, pending-locate equivalence.** Added after the SPP deduplication rule: the target
-   and identities are kept explicitly, not inferred from the retained position. The SPP row of
-   each phase, from ADR 0062's Locate row, is stated beside it.
+   target, operation order and identities are kept explicitly, not inferred from the retained
+   position, and equivalence is suppressed only for the effective latest position intention
+   (pending Locate A, Locate B, SPP A admits the final A); slice 1 verifies ADR 0062 section 14's
+   target requirement after S2g and completes any missing tracking. The SPP row of each phase,
+   from ADR 0062's Locate row, is stated beside it, with Reset's and Rendering's cells taking
+   precedence over count-uncertainty handling.
 5. **Section 2, the sync waits.** Added after the Recording paragraph: "Waiting for external
    start" and the first-following-F8 wait are new lifecycle states, distinct from the device-clock
    WaitingForClock, whose matrix cells are defined before Transport and Clock is enabled; ticket
    and take-safe locate ownership.
 6. **Section 2, Start and Continue before bar 1 (decided by delegation).** The Start row's
-   "locate to the enabled, nonempty cycle start, otherwise zero" is replaced: the cycle start only
-   when it is at or after bar 1, otherwise bar 1. Continue may resume a retained position before
-   bar 1; SPP stays an absolute address from bar 1. This resolves the conflict with ADR 0052
-   section 5 ("A followed Start or Song Position locates at or after bar 1, unchanged").
-7. **Section 5, outputs before bar 1 (decided by delegation).** Added to the representability
-   rule: with Song Position on, an output stays stopped before bar 1 with **Position outside MIDI
-   SPP range**; no clamp, wrap or offset. This answers ADR 0052 section 5's deferral of a sync
-   output inside the zone to this record; no receiver is started inside the zone, so ADR 0052's
-   reopen condition for that case is not met.
+   "locate to the enabled, nonempty cycle start, otherwise zero" is replaced: the effective
+   cycle is computed with `wanted_loop()` and retained unchanged; Start begins at its start when
+   that start is at or after bar 1, otherwise at bar 1 (a straddling cycle's wraps return to its
+   negative start; a cycle wholly before bar 1 is played through). Continue may resume a
+   retained position before bar 1 and loop there; SPP stays an absolute address from bar 1. This
+   resolves the conflict with ADR 0052 section 5 ("A followed Start or Song Position locates at
+   or after bar 1, unchanged").
+7. **Section 5, outputs before bar 1 (decided by delegation).** With Song Position enabled, the receiver stays stopped in the zone and automatically attempts ordered recovery on a prepared representable sixteenth after re-entry. Pattern mode may start a receiver in the zone without claiming its song position. This amendment resolves ADR 0052 section 5’s output deferral and its hardware-output reopen condition for these two cases only; signed session positions and bar 1’s origin remain unchanged.
 8. **Section 4, the rate converter.** Added: the amended ADR 0017 and ADR 0052 converter contracts
    (reach, run-on at count-in completion, the nearest-output-frame latch) hold for sync; the count-in
    ends through the ticket stage.
@@ -1180,8 +1188,10 @@ Each change is made in place and marked **Amended 2026-12-05**:
     incoming transport is refused during Rendering; "local Stop always works" is scoped; an
     Internal real-time render may send enabled transport and clock from its applied spans.
 11. **Section 5, four separate facts.** Added after the button guard: admission, submission,
-    application and send are separate facts with separate owners; effective Transport outputs are
-    supplied to the existing Player button guard, serialized with output enable/disable.
+    application and send are separate facts with separate owners; slice 1's applied-output
+    evidence (events, progression, stopped-position publication, bounded loss handling) is
+    specified; effective Transport outputs are supplied to the existing Player button guard
+    through an acknowledged guard-and-cutoff update, serialized with output enable/disable.
 12. **Section 5, which readout the sender uses.** Added after the applied-span paragraph: host
     policy reads S2g's published pair; the sender schedules from applied spans.
 13. **Section 6, ingress and status.** Added after the sync lane: slice 0's envelope and cutoff
@@ -1191,7 +1201,8 @@ Each change is made in place and marked **Amended 2026-12-05**:
     S2g, slice 1 gains minimal applied transport-event evidence and the lifecycle gate cases, and
     slice 2 extends the evidence to clock spans. The table gains each slice's added cases, and the
     prerequisites are named: the pure-move splits of the near-budget playback modules and the
-    #739 fixture for MIDI Continue between a Park Locate and Stop completion.
+    #739 fixture for MIDI Continue between a Park Locate and Stop completion. An additional
+    paragraph lists the slice-1 closure gates.
 15. **Editorial.** The Context, section 6 and the 2026-11-04 amendment describe slice 0 as
     landed, with current locations, in place of their "must add" and "today" instructions
     (`TransportEnvelope` in `crates/midi-io/src/transport.rs`; `UiState.midi_transport` in
@@ -1199,20 +1210,17 @@ Each change is made in place and marked **Amended 2026-12-05**:
     `String`; `Control::Transport`). The K22 and K49 characterizations are corrected: K22 now
     records Measure's output spread and K49 was fixed and deleted (#724), so live-input alignment
     is named by its issue (#88) and K50, and K49 is dropped from the list of relevant limits.
+16. **Rationale.** The Context, section 2 (recording), section 3 (freewheel), section 5 (cycle-jump
+    ordering) and the 2026-11-04 amendment (default and scope of transport buttons) justify their
+    policies by device classes and transit's own compatibility choices, not by another
+    application's defaults.
 
 ### Decided by delegation, the maintainer may overturn
 
 Decided 2026-12-05 on the maintainer's delegation, each with its alternative:
 
-1. **A followed Start before bar 1.** A followed Start locates to the cycle start only when it is
-   at or after bar 1, otherwise to bar 1; Continue may resume a retained position before bar 1.
-   Alternative: Start always uses the cycle start, inside the zone too, which would also need
-   ADR 0052 section 5 amended.
-2. **Outputs before bar 1.** With Song Position enabled, an output is kept stopped while the local
-   position is before bar 1 (**Position outside MIDI SPP range**), with no clamp, wrap or offset.
-   Alternative: hold the receiver at SPP 0 and start it when transit crosses bar 1, so it reads
-   bar 1 throughout the zone.
-3. **Sync during a real-time render.** During a real-time render, incoming Start, Stop, Continue
-   and SPP are refused, and an Internal-mode render may send enabled transport and clock from its
-   applied spans. Alternative: a render sends no sync at all, and an incoming Stop cancels the
-   render instead of being refused.
+1. **Followed Start and negative cycles.** Use the nonnegative Start target and unchanged effective-cycle behavior specified in section 2. Continue may resume a retained negative position. Alternative: Start uses the effective cycle start even when negative; that alternative also requires changing ADR 0052 section 5’s followed-Start restriction. Either choice leaves the output representability policy independent.
+
+2. **Song Position output in the zone.** Keep the receiver stopped without sending a fabricated SPP, then automatically attempt section 5’s prepared-sixteenth recovery after re-entry. Pattern mode remains independently available. Alternative: on entering the zone, transmit SPP 0 once while keeping the receiver stopped, explicitly displaying a clamped receiver position; retain the same recovery timing after re-entry. That alternative permits a clamped display and must replace the prohibition on clamped SPP. Neither choice changes the local Start target or cycle.
+
+3. **Output during real-time render.** An Internal-mode real-time render may send configured transport and clock from its applied transport evidence; offline render sends none. Incoming transport remains refused under ADR 0062’s Rendering rules. Alternative: suppress all sync output for the duration of Rendering while retaining those same incoming-command refusals and settlement rules. Making incoming Stop cancel a render is a separate change to ADR 0062, not part of this output alternative.
