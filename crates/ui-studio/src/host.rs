@@ -29,6 +29,8 @@ mod delivery_tests;
 #[cfg(test)]
 mod display_tests;
 mod drive;
+#[cfg(test)]
+mod fault_status_tests;
 pub(crate) use drive::HostLifecycle;
 #[cfg(test)]
 mod error_status_tests;
@@ -322,6 +324,8 @@ pub(crate) enum JournalStep {
 pub(crate) struct PlayerRequests {
     notices: [Option<transit_playback::PlayerNotice>; 64],
     error: Option<String>,
+    /// The fault's diagnostic is in `error` already (said once per frame).
+    fault_said: bool,
     /// A Player call came back `Faulted`: the host feeds R13 to the lifecycle at its next
     /// boundary (the end of the admission or step block that saw it).
     pub(crate) faulted: bool,
@@ -329,18 +333,26 @@ pub(crate) struct PlayerRequests {
 
 impl Default for PlayerRequests {
     fn default() -> Self {
-        Self { notices: [None; 64], error: None, faulted: false }
+        Self { notices: [None; 64], error: None, fault_said: false, faulted: false }
     }
 }
 
 impl PlayerRequests {
+    /// Adds `message` to the frame's error text and says it. The fault's diagnostic is added once
+    /// per frame (the text is taken at the frame's end, `show_error`): a faulted runtime refuses
+    /// each call made to it with the same error, as a Stop and the record-off of the pass it
+    /// finalizes are in one transition (#739, slice S2f). Distinct errors are kept, in order.
     pub(crate) fn fail(&mut self, status: &mut StatusLine, message: String) {
         log::warn!("{message}");
+        let fault = message == transit_playback::PlayerError::Faulted.to_string();
         let error = self.error.get_or_insert_with(String::new);
-        if !error.is_empty() {
-            error.push_str("; ");
+        if !(fault && self.fault_said) {
+            if !error.is_empty() {
+                error.push_str("; ");
+            }
+            error.push_str(&message);
         }
-        error.push_str(&message);
+        self.fault_said |= fault;
         status.set(error.as_str());
     }
 
@@ -360,9 +372,11 @@ impl PlayerRequests {
     /// The error text a replaced or reset runtime refused is not the user's: dropped.
     pub(crate) fn clear_error(&mut self) {
         self.error = None;
+        self.fault_said = false;
     }
 
     pub(crate) fn show_error(&mut self, status: &mut StatusLine) {
+        self.fault_said = false;
         if let Some(error) = self.error.take() {
             status.set(error);
         }
