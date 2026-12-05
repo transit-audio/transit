@@ -1,3 +1,4 @@
+use super::input_api::log_input_open;
 use super::*;
 use crate::monitor_path::MonitorSettings;
 

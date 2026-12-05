@@ -1,0 +1,171 @@
+//! Recording on the Player: preparing and starting audio and MIDI passes, and reading the MIDI take.
+use super::*;
+
+impl Player {
+    /// Prepare input history and files on Main. The device applies the start in
+    /// the same ordered transaction as Play, without waiting for a UI receipt.
+    pub fn prepare_recording(&self, recorder: &mut record::Recorder, takes: Vec<(TrackId, Vec<usize>, std::path::PathBuf)>) -> Result<(), String> {
+        self.owner().map_err(|error| error.to_string())?;
+        if recorder.has_pending_take() {
+            return Err("already recording".into());
+        }
+        let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
+        let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
+        let reader = control.prepare().ok_or_else(|| PlayerError::SequenceExhausted.to_string())?;
+        if let Err(error) = recorder.prepare(takes, reader) {
+            control.cancel();
+            return Err(error);
+        }
+        Ok(())
+    }
+    /// `from=None` punches in at the consumed playhead without flushing DSP.
+    pub fn record(
+        &self,
+        recorder: &record::Recorder,
+        from: Option<Samples>,
+        end: Option<Samples>,
+        looped: Option<Range>,
+    ) -> Result<action_lane::Sequence, PlayerError> {
+        self.record_with_count_in(recorder, from, end, looped, None)
+    }
+    /// As [`Player::record`], but with `count_in` the click plays first while the transport waits at
+    /// `from`, and Play with the recording latch starts at the sample the count-in ends.
+    pub fn record_with_count_in(
+        &self,
+        recorder: &record::Recorder,
+        from: Option<Samples>,
+        end: Option<Samples>,
+        looped: Option<Range>,
+        count_in: Option<CountIn>,
+    ) -> Result<action_lane::Sequence, PlayerError> {
+        let ticket = recorder.prepared_start().ok_or(PlayerError::NoPreparedRecording)?;
+        self.start_recording(ticket, from, end, looped, count_in)
+    }
+    /// As [`Player::record_with_count_in`] for a pass that records MIDI only (no audio input).
+    pub fn record_midi_with_count_in(
+        &self,
+        from: Option<Samples>,
+        end: Option<Samples>,
+        looped: Option<Range>,
+        count_in: Option<CountIn>,
+    ) -> Result<action_lane::Sequence, PlayerError> {
+        let ticket = self.midi_pass.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref().map(|pass| pass.reader.ticket());
+        self.start_recording(ticket.ok_or(PlayerError::NoPreparedRecording)?, from, end, looped, count_in)
+    }
+    fn start_recording(
+        &self,
+        ticket: record::start::Ticket,
+        from: Option<Samples>,
+        end: Option<Samples>,
+        looped: Option<Range>,
+        count_in: Option<CountIn>,
+    ) -> Result<action_lane::Sequence, PlayerError> {
+        let result = self.owner()?.send_action(Command::Record { ticket, from, end, looped, count_in }, true);
+        if result.is_err() {
+            self.cancel_record_start()?;
+        }
+        result
+    }
+    /// Prepare a MIDI recording pass of `tracks` (armed instrument tracks): clear the capture and
+    /// share the record-start latch of the audio take prepared for the same pass (`audio`), else
+    /// issue a latch of its own. The latch is applied by the audio thread with Play, so the pass
+    /// starts at the same sample as any audio take.
+    pub fn prepare_midi_recording(&self, tracks: Vec<TrackId>, audio: Option<record::start::Reader>) -> Result<(), String> {
+        self.owner().map_err(|error| error.to_string())?;
+        let reader = match audio {
+            Some(reader) => reader,
+            None => {
+                let mut control = self.record_start.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
+                let control = control.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?;
+                control.prepare().ok_or_else(|| PlayerError::SequenceExhausted.to_string())?
+            }
+        };
+        let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
+        capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.clear();
+        *self.midi_pass.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())? = Some(MidiPass { reader, tracks });
+        Ok(())
+    }
+    /// The latch of the MIDI pass under way, once the audio thread applied it.
+    pub fn midi_recording_latch(&self) -> Option<record::start::Point> {
+        let pass = self.midi_pass.try_borrow().ok()?;
+        match pass.as_ref()?.reader.status() {
+            Status::Started(point) => Some(point),
+            _ => None,
+        }
+    }
+    /// A clone of the prepared MIDI pass's ticket-owned record-start reader (its own, or the audio
+    /// take's it shares), for the host's transport phase; `None` when no MIDI pass is prepared.
+    pub fn midi_recording_reader(&self) -> Option<record::start::Reader> {
+        self.midi_pass.try_borrow().ok()?.as_ref().map(|pass| pass.reader.clone())
+    }
+    /// Is a MIDI pass prepared and not yet finished?
+    pub fn midi_recording_prepared(&self) -> bool {
+        self.midi_pass.try_borrow().is_ok_and(|pass| pass.is_some())
+    }
+    /// The events captured for the pass so far that belong to it (after the latch, on its tracks),
+    /// as `(samples since the latch, event)` at `session_rate`. Drains the queue into the take
+    /// list without consuming it, so Stop still finds every event.
+    pub fn midi_recording_progress(&self, session_rate: u32) -> Vec<(i64, crate::midi_capture::CapturedEvent)> {
+        let (Ok(mut capture), Ok(pass)) = (self.capture.try_borrow_mut(), self.midi_pass.try_borrow()) else { return Vec::new() };
+        let (Some(capture), Some(pass)) = (capture.as_mut(), pass.as_ref()) else { return Vec::new() };
+        capture.poll();
+        let Status::Started(point) = pass.reader.status() else { return Vec::new() };
+        MidiTake { tracks: pass.tracks.clone(), start: Some(point), events: capture.events().to_vec(), dropped: 0, device_rate: self.device_rate }
+            .timed(session_rate)
+    }
+    /// The pass so far as a take (latch if applied, events captured to now), for drawing the
+    /// recording while it runs. Drains the queue into the take list; nothing is consumed.
+    pub fn midi_recording_snapshot(&self) -> Option<MidiTake> {
+        let (mut capture, pass) = (self.capture.try_borrow_mut().ok()?, self.midi_pass.try_borrow().ok()?);
+        let (capture, pass) = (capture.as_mut()?, pass.as_ref()?);
+        capture.poll();
+        let start = match pass.reader.status() {
+            Status::Started(point) => Some(point),
+            _ => None,
+        };
+        Some(MidiTake { tracks: pass.tracks.clone(), start, events: capture.events().to_vec(), dropped: 0, device_rate: self.device_rate })
+    }
+    /// End the MIDI pass: everything captured, the latch and the loss count. None when no pass
+    /// was prepared.
+    pub fn finish_midi_recording(&self) -> Option<MidiTake> {
+        let pass = self.midi_pass.try_borrow_mut().ok()?.take()?;
+        let mut capture = self.capture.try_borrow_mut().ok()?;
+        let (events, dropped) = capture.as_mut()?.finish();
+        let start = match pass.reader.status() {
+            Status::Started(point) => Some(point),
+            _ => None,
+        };
+        Some(MidiTake { tracks: pass.tracks, start, events, dropped, device_rate: self.device_rate })
+    }
+    /// Stand in for the audio thread: add an event to the capture, as a device-free test.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn inject_midi_capture(&self, event: crate::midi_capture::CapturedEvent) {
+        if let Ok(mut capture) = self.capture.try_borrow_mut()
+            && let Some(capture) = capture.as_mut()
+        {
+            capture.inject(event);
+        }
+    }
+    /// Tests: live MIDI events whose capture the audio thread has decided (captured or not) since
+    /// the player was prepared; an event counted here that was captured is already in the take.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn midi_capture_decided(&self) -> u64 {
+        self.capture.try_borrow().ok().and_then(|capture| capture.as_ref().map(crate::midi_capture::Capture::decided)).unwrap_or(0)
+    }
+    /// Tests: end the current record-start ticket as `Failed(failure)`, standing in for the audio
+    /// thread's refusal on a device-free Player (ADR 0062: the ticket's `Failed` through a test
+    /// hook replaces the untagged start-failure seam at S2d). False when there is no live ticket.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn fail_record_start_for_test(&self, failure: super::audio::StartFailure) -> bool {
+        self.record_start.try_borrow().ok().and_then(|control| control.as_ref().map(|c| c.fail_for_test(failure))).unwrap_or(false)
+    }
+    pub(super) fn cancel_record_start(&self) -> Result<(), PlayerError> {
+        if let Some(control) = self.record_start.try_borrow().map_err(|_| PlayerError::Busy)?.as_ref() {
+            control.cancel();
+        }
+        Ok(())
+    }
+}
