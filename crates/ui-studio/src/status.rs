@@ -169,6 +169,24 @@ mod tests {
         assert_eq!(status.last_shown(), Some(&(5, "Added /tmp/x to Locations".to_string())));
     }
 
+    /// Record section 12: `last_shown` follows the line actually presented (a state text too),
+    /// with the epoch time supplied when it appeared, and is kept once the line is empty.
+    #[test]
+    fn last_shown_tracks_the_presented_line_and_survives_expiry() {
+        let mut age = StatusAge::default();
+        let mut status = line("Saved");
+        status.transition(Some("Play pending"), None);
+        age.tick(&mut status, 0.0, 10);
+        assert_eq!(status.last_shown(), Some(&(10, "Saved".to_string())), "the Note is on top");
+        age.tick(&mut status, STATUS_SECS + 1.0, 20);
+        assert_eq!(status, "Play pending");
+        assert_eq!(status.last_shown(), Some(&(20, "Play pending".to_string())), "presented once the Note aged out");
+        status.transition(None, None);
+        age.tick(&mut status, STATUS_SECS + 2.0, 30);
+        assert_eq!(status, "");
+        assert_eq!(status.last_shown(), Some(&(20, "Play pending".to_string())), "kept while the line is empty");
+    }
+
     #[test]
     fn the_report_carries_the_last_error() {
         let report = crate::diagnostics::Report { last_status: Some((1_700_000_000, "bad midi.map".into())), ..Default::default() };
