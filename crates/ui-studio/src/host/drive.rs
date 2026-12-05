@@ -87,7 +87,6 @@ impl StudioApp {
     /// and releases is taken care of, and the capabilities are published.
     pub(crate) fn lifecycle_admit(&mut self, event: Event, command: Option<TransportRequest>) -> Applied<TransportRequest> {
         let before = self.lifecycle.phase;
-        let marks = self.open_transition();
         let (o, now) = (self.observed(), self.host_now);
         let applied = match HostEvent::new(event) {
             Some(host) => lc::admit_on(&mut PlayerPort::new(self), host, o, command, now),
@@ -101,36 +100,17 @@ impl StudioApp {
                 step: lc::Step { phase: before, effects: Vec::new(), result: Ok(Disposition::NoEffect) },
             },
         };
-        let marks = self.close_transition(marks);
-        self.after_transition(before, &applied, marks);
+        self.after_transition(before, &applied);
         applied
     }
 
     /// Deliver a drained event with its runtime (nothing for a retired Player's).
     pub(crate) fn lifecycle_deliver(&mut self, tagged: Tagged<Event>) -> Option<Applied<TransportRequest>> {
         let before = self.lifecycle.phase;
-        let marks = self.open_transition();
         let (o, now) = (self.observed(), self.host_now);
-        let applied = lc::deliver_on(&mut PlayerPort::new(self), tagged, o, now);
-        let marks = self.close_transition(marks);
-        let applied = applied?;
-        self.after_transition(before, &applied, marks);
+        let applied = lc::deliver_on(&mut PlayerPort::new(self), tagged, o, now)?;
+        self.after_transition(before, &applied);
         Some(applied)
-    }
-
-    /// A transition begins: the status line's revision where its writes begin (before its
-    /// request's preparation, when that ran first), and the enclosing transition's submission mark
-    /// set aside (a nested admission has its own).
-    fn open_transition(&mut self) -> (u64, Option<u64>) {
-        let start = self.admission.transition_start.take().unwrap_or_else(|| self.status.mark());
-        (start, self.admission.state_mark.take())
-    }
-
-    /// A transition ends: (its start, the status line's revision when its first state-making
-    /// request was submitted, or its start when none was), the enclosing mark restored.
-    fn close_transition(&mut self, (start, outer): (u64, Option<u64>)) -> (u64, u64) {
-        let submitted = std::mem::replace(&mut self.admission.state_mark, outer);
-        (start, submitted.unwrap_or(start))
     }
 
     /// After a transition: today's texts for it, a fault to feed R13, the deferred commands it
@@ -138,8 +118,8 @@ impl StudioApp {
     /// the render's part (record section 11): a writer result its cancel or poll returned fed
     /// through E3, and, when the phase left Rendering, the render's message and, after E5, the
     /// Reset continuation a session replacement left (D8).
-    fn after_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>, marks: (u64, u64)) {
-        self.show_transition(before, applied, marks);
+    fn after_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>) {
+        self.show_transition(before, applied);
         if applied.faulted {
             self.player_requests.faulted = true;
         }
@@ -220,13 +200,11 @@ impl StudioApp {
     /// stage's failure, the fault, MIDI transport loss: Notes), then the arbitration, the state
     /// text derived from the phase and the transition's outcome. A transition here is a change of
     /// phase or of state text, or one with an outcome of its own; a step that changes neither
-    /// leaves the line alone. `marks`: the line's revision at the transition's start and when its
-    /// first state-making request was submitted. The line shown before the state is the line at
-    /// that submission: a message the transition wrote before it (a start's or a Record's
-    /// preparation) is replaced by the state, as the pending text was written over it before; one
-    /// written after it (the placement report of a pass the transition finalized) stays above
-    /// the state, as it replaced the pending text before.
-    fn show_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>, (start, submitted): (u64, u64)) {
+    /// leaves the line alone. The line it reads is the line shown at that moment: a message the
+    /// transition itself wrote (the placement report of a pass it finalized, a Player error) is
+    /// on it, so a new state text keeps the old state's revision under it, as the report
+    /// replaced the pending text before.
+    fn show_transition(&mut self, before: TransportPhase, applied: &Applied<TransportRequest>) {
         let mut outcome = None;
         for effect in &applied.step.effects {
             match effect {
@@ -241,7 +219,7 @@ impl StudioApp {
         }
         let state = self.state_text_now();
         if before != self.lifecycle.phase || state != self.status.state() || outcome.is_some() {
-            self.status.transition_after(start, submitted, state, outcome);
+            self.status.transition(state, outcome);
         }
     }
 

@@ -63,12 +63,6 @@ pub(crate) struct Admission {
     /// the session publication and of the nested reopen's returned error (it returns it to the
     /// lifecycle, which answers the command), so those are not also counted here.
     pub(crate) port_owned: bool,
-    /// The status line's revision when the current transition's first state-making request (a
-    /// start, a Record, a Stop, a release) was submitted (see `show_transition`).
-    pub(crate) state_mark: Option<u64>,
-    /// Where the next transition's writes begin when its request was prepared before it was
-    /// admitted (a Record's preparation): the status line's revision before the preparation.
-    pub(crate) transition_start: Option<u64>,
     /// The record start of the pass under way: its ticket-owned reader, for the stage read.
     pub(crate) pass_reader: Option<transit_playback::record::start::Reader>,
     /// The Resume check (H2) is scheduled for the next H4.
@@ -398,8 +392,6 @@ impl StudioApp {
             match r {
                 TransportRequest::ResetSession => self.reset_session(),
                 TransportRequest::Record => {
-                    // The Record's preparation is part of its transition (show_transition).
-                    self.admission.transition_start = Some(self.status.mark());
                     let (event, prepared) = self.record_event();
                     let ready = matches!(event, Event::Record(RecordPrep::Ready(_)));
                     let applied = self.lifecycle_admit(event, Some(r));

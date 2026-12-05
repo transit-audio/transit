@@ -240,8 +240,6 @@ impl StudioApp {
         self.midi_transport.retained = at;
         self.set_cursor(at, None);
         self.engine.transport.position = at;
-        // The resumed Record's preparation is part of its transition (show_transition).
-        self.admission.transition_start = Some(self.status.mark());
         let (prep, text) = self.prepare_record(Some(at), false);
         self.admission.resume_refusal = text.clone();
         let applied = self.lifecycle_admit(Event::ResumeCheck(prep), None);

@@ -57,21 +57,6 @@ fn map(app: &mut StudioApp, result: Result<Sequence, PlayerError>) -> Submitted<
     }
 }
 
-/// [`map`] for a request whose phase has a state text (a start, a Record, a Stop, a release):
-/// a tracked one marks where the transition's state text is presented on the status line.
-fn map_stateful(app: &mut StudioApp, result: Result<Sequence, PlayerError>) -> Submitted<Sequence> {
-    match result {
-        Ok(sequence) => {
-            app.admission.state_mark.get_or_insert(app.status.mark());
-            Submitted::Tracked(sequence)
-        }
-        Err(error) => {
-            app.player_requests.fail(&mut app.status, error.to_string());
-            if error == PlayerError::Faulted { Submitted::Faulted } else { Submitted::Refused(error.to_string()) }
-        }
-    }
-}
-
 // Test only: the Stop submissions the ports on this thread were asked to make, counted before
 // any check or Player call, so a Stop the Player refuses (a faulted or reset runtime) or that has
 // no Player to go to is counted too.
@@ -109,7 +94,7 @@ impl Port<Sequence> for PlayerPort<'_> {
             };
             let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
             let result = submit::play(p, app.engine.session(), from, end, looped);
-            return map_stateful(app, result);
+            return map(app, result);
         }
         if let Submission::RenderPlay = submission {
             // E1: the render start's checks and its Play, from the parameters being admitted.
@@ -168,10 +153,7 @@ impl Port<Sequence> for PlayerPort<'_> {
             Submission::Release => submit::release(p),
             Submission::SetLoop => submit::set_loop(p, app.loop_seen),
         };
-        match submission {
-            Submission::Record(_) | Submission::Stop | Submission::Release => map_stateful(app, result),
-            _ => map(app, result),
-        }
+        map(app, result)
     }
 
     fn host(&mut self, effect: Effect, _requests: &Ledger<Sequence>) -> Vec<Submitted<Sequence>> {

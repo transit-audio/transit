@@ -178,24 +178,6 @@ impl StatusLine {
         self.last_shown = Some((epoch, text));
     }
 
-    /// The revision the next write takes is after this one: a transition's writes are told apart
-    /// by it.
-    pub fn mark(&self) -> u64 {
-        self.next_rev
-    }
-
-    /// [`Self::transition`] for a transition whose own writes began after revision `start` and
-    /// whose first state-making request was submitted at revision `submitted` (`start` when none
-    /// was): a message the transition wrote before that submission is replaced by the state text
-    /// live after it, so the arbitration reads the line as it was when the request was submitted.
-    /// A message written before the transition, or after the submission, is arbitrated as usual.
-    pub fn transition_after(&mut self, start: u64, submitted: u64, state: Option<&'static str>, outcome: Option<Outcome>) {
-        if state.is_some() && self.message.as_ref().is_some_and(|m| m.rev > start && m.rev <= submitted) {
-            self.message = None;
-        }
-        self.transition(state, outcome);
-    }
-
     /// The aging clock's access to the message.
     pub(crate) fn message_mut(&mut self) -> Option<&mut StatusMessage> {
         self.message.as_mut()
