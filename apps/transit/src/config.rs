@@ -167,48 +167,98 @@ fn decode_ui(value: serde_json::Value) -> Result<transit_ui_studio::UiState, Str
 
 /// Keep unknown fields and unchanged raw values, including arrays from a newer version.
 /// Only preferences actually changed by this version replace their saved representation.
+///
+/// A key the state writes only when set (`UiState::OMITTED_WHEN_DEFAULT`) is a subtree where a
+/// missing known value means "back at its default": inside it, a value this version read (it is
+/// in `previous`) and no longer writes (it is not in `current`) is removed from the raw file at
+/// every level, unknown fields stay, and an object the removal leaves empty goes too. Every other
+/// key writes all its known fields every time, so for them this rule never applies.
 fn merge_ui(raw: &mut serde_json::Value, previous: &serde_json::Value, current: &serde_json::Value) {
+    merge_object(raw, previous, current, None);
+}
+
+/// [`merge_ui`] inside the top-level key `scope` (`None` at the top level).
+fn merge_object(raw: &mut serde_json::Value, previous: &serde_json::Value, current: &serde_json::Value, scope: Option<&str>) {
     if let (Some(raw), Some(previous), Some(current)) = (raw.as_object_mut(), previous.as_object(), current.as_object()) {
         for (key, value) in current {
+            let scope = scope.unwrap_or(key);
             if previous.get(key) == Some(value) && raw.contains_key(key) {
                 continue;
             }
             if let (Some(raw), Some(previous)) = (raw.get_mut(key), previous.get(key)) {
                 if raw.is_object() && previous.is_object() && value.is_object() {
-                    merge_ui(raw, previous, value);
+                    merge_object(raw, previous, value, Some(scope));
                 } else {
-                    let identity: &[&str] = match key.as_str() {
-                        "recent_files" => &["path"],
-                        "io_maps" | "input_maps" => &["system", "device"],
-                        "paths" => &["name", "direction"],
-                        "hardware_latency" => &["send", "ret", "rate"],
-                        _ => &[],
-                    };
-                    *raw = merge_entries(raw, previous, value, identity);
+                    *raw = merge_entries(raw, previous, value, entry_identity(scope, key), scope);
                 }
             } else {
                 raw.insert(key.clone(), value.clone());
             }
         }
+        for (key, old) in previous {
+            let scope = scope.unwrap_or(key);
+            if current.contains_key(key) || !transit_ui_studio::UiState::OMITTED_WHEN_DEFAULT.contains(&scope) {
+                continue;
+            }
+            // A known value back at its default: remove it, keeping what this version does not know.
+            let emptied = match raw.get_mut(key) {
+                Some(stored) if stored.is_object() && old.is_object() => {
+                    merge_object(stored, old, &serde_json::json!({}), Some(scope));
+                    stored.as_object().is_some_and(serde_json::Map::is_empty)
+                }
+                Some(_) => true,
+                None => false,
+            };
+            if emptied {
+                raw.remove(key);
+            }
+        }
+    }
+}
+
+/// The fields that identify an entry of the list `key` (inside the top-level key `scope`) across
+/// saves; a `/` names a field of a nested object. Empty: the list is replaced as a whole.
+fn entry_identity(scope: &str, key: &str) -> &'static [&'static str] {
+    match (scope, key) {
+        (_, "recent_files") => &["path"],
+        (_, "io_maps" | "input_maps") => &["system", "device"],
+        (_, "paths") => &["name", "direction"],
+        (_, "hardware_latency") => &["send", "ret", "rate"],
+        ("midi_sync", "inputs" | "outputs") => &["port/backend", "port/name", "port/ordinal", "port/id"],
+        _ => &[],
     }
 }
 
 /// Preserve extra fields on retained entries even when a list is reordered or extended.
-fn merge_entries(raw: &serde_json::Value, previous: &serde_json::Value, current: &serde_json::Value, identity: &[&str]) -> serde_json::Value {
+fn merge_entries(
+    raw: &serde_json::Value,
+    previous: &serde_json::Value,
+    current: &serde_json::Value,
+    identity: &[&str],
+    scope: &str,
+) -> serde_json::Value {
     let (Some(raw), Some(previous), Some(current_entries)) = (raw.as_array(), previous.as_array(), current.as_array()) else {
         return current.clone();
     };
     if identity.is_empty() {
         return current.clone();
     }
+    let field = |value: &'_ serde_json::Value, key: &str| -> Option<serde_json::Value> {
+        if key.contains('/') { value.pointer(&format!("/{key}")).cloned() } else { value.get(key).cloned() }
+    };
     serde_json::Value::Array(
         current_entries
             .iter()
             .map(|entry| {
-                let matches = |other: &&serde_json::Value| identity.iter().all(|key| entry.get(key).is_some() && entry.get(key) == other.get(key));
+                let matches = |other: &&serde_json::Value| {
+                    identity.iter().all(|key| {
+                        let own = field(entry, key);
+                        own.is_some() && own == field(other, key)
+                    })
+                };
                 if let (Some(raw), Some(previous)) = (raw.iter().find(matches), previous.iter().find(matches)) {
                     let mut kept = raw.clone();
-                    merge_ui(&mut kept, previous, entry);
+                    merge_object(&mut kept, previous, entry, Some(scope));
                     kept
                 } else {
                     entry.clone()
@@ -228,15 +278,6 @@ pub fn save_ui(path: &Path, ui: &transit_ui_studio::UiState) -> Result<(), Strin
     let current = serde_json::to_value(saved).map_err(|error| error.to_string())?;
     let original = raw.clone();
     merge_ui(&mut raw, &previous, &current);
-    // A known key this version read and now omits went back to its default: the merge, which
-    // keeps every key a save leaves out, must not bring the old value back.
-    if let Some(fields) = raw.as_object_mut() {
-        for key in transit_ui_studio::UiState::OMITTED_WHEN_DEFAULT {
-            if previous.get(*key).is_some() && current.get(*key).is_none() {
-                fields.remove(*key);
-            }
-        }
-    }
     // ADR 0044 retires this known preference; preserve unknown future fields.
     if let Some(fields) = raw.as_object_mut() {
         fields.remove("track_height");
@@ -654,13 +695,19 @@ mod sync_preference_tests {
     use super::*;
     use transit_engine::model::midi_sync::{SyncChange, SyncMode, SyncPort, SyncPrefs, SyncSwitch};
 
+    fn input() -> SyncPort {
+        SyncPort { backend: "fake".into(), name: "In".into(), ..Default::default() }
+    }
+
+    fn output() -> SyncPort {
+        SyncPort { backend: "fake".into(), name: "Out".into(), ..Default::default() }
+    }
+
     fn configured() -> SyncPrefs {
-        let input = SyncPort { backend: "fake".into(), name: "In".into(), ..Default::default() };
-        let output = SyncPort { backend: "fake".into(), name: "Out".into(), ..Default::default() };
         let mut prefs = SyncPrefs::default();
         let changes = [
-            SyncChange::InputMode { port: input, mode: SyncMode::Transport },
-            SyncChange::OutputSwitch { port: output, switch: SyncSwitch::Transport, on: true },
+            SyncChange::InputMode { port: input(), mode: SyncMode::Transport },
+            SyncChange::OutputSwitch { port: output(), switch: SyncSwitch::Transport, on: true },
         ];
         prefs.transact(&changes, true).unwrap();
         prefs
@@ -694,5 +741,109 @@ mod sync_preference_tests {
         save_ui(&path, &ui).unwrap();
         assert!(read_ui(&path).unwrap().unwrap().get("midi_sync").is_none());
         assert!(load_ui(&path).unwrap().unwrap().midi_sync.is_empty(), "the old configuration is not revived");
+    }
+
+    /// Clearing the last input while an output entry remains: the old inputs leave the file and a
+    /// reload does not revive the cleared source (negative control: with the reset removal only at
+    /// the top level, the reload restored the input here).
+    #[test]
+    fn an_input_only_reset_keeps_the_outputs_and_does_not_revive_the_source() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        ui.midi_sync.transact(&[SyncChange::InputMode { port: input(), mode: SyncMode::Off }], true).unwrap();
+        assert!(ui.midi_sync.inputs.is_empty() && ui.midi_sync.outputs.len() == 1);
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync, "the cleared source is not revived");
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert!(saved["midi_sync"].get("inputs").is_none() && saved["midi_sync"]["outputs"].is_array());
+    }
+
+    /// Clearing the last output while an input entry remains, the symmetric case (negative
+    /// control: with the reset removal only at the top level, the reload restored the output here).
+    #[test]
+    fn an_output_only_reset_keeps_the_inputs_and_does_not_revive_the_output() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        ui.midi_sync.transact(&[SyncChange::OutputSwitch { port: output(), switch: SyncSwitch::Transport, on: false }], true).unwrap();
+        assert!(ui.midi_sync.outputs.is_empty() && ui.midi_sync.inputs.len() == 1);
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync, "the cleared output is not revived");
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert!(saved["midi_sync"].get("outputs").is_none() && saved["midi_sync"]["inputs"].is_array());
+    }
+
+    /// A complete reset removes the known sync values and keeps an unknown sibling a newer version
+    /// wrote inside `midi_sync`; the container goes only when nothing remains in it (negative
+    /// controls: removing the whole container on a reset lost the sibling here; keeping an emptied
+    /// container left `midi_sync: {}` at the second reset).
+    #[test]
+    fn a_complete_reset_keeps_unknown_sync_data_and_removes_the_container_only_when_empty() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        let mut raw = read_ui(&path).unwrap().unwrap();
+        raw["midi_sync"]["future_setting"] = 7.into();
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        ui.midi_sync = SyncPrefs::default();
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(read_ui(&path).unwrap().unwrap()["midi_sync"], serde_json::json!({"future_setting": 7}), "known keys go, the sibling stays");
+        assert!(load_ui(&path).unwrap().unwrap().midi_sync.is_empty(), "the reset configuration is not revived");
+        let settled = std::fs::read(&path).unwrap();
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), settled, "a later save leaves the file as it is");
+        // Nothing unknown inside: the reset removes the container.
+        let other = dir.path().join("other.json");
+        save_ui(&other, &transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() }).unwrap();
+        save_ui(&other, &ui).unwrap();
+        assert!(read_ui(&other).unwrap().unwrap().get("midi_sync").is_none(), "an emptied container goes");
+    }
+
+    /// Editing a port's preferences keeps the unknown fields a newer version wrote on that port's
+    /// entry and inside its port (negative control: with the sync lists replaced as a whole, the
+    /// entry's unknown field was lost here).
+    #[test]
+    fn an_edit_that_keeps_a_port_entry_keeps_its_unknown_fields() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        let mut raw = read_ui(&path).unwrap().unwrap();
+        raw["midi_sync"]["inputs"][0]["future"] = 17.into();
+        raw["midi_sync"]["inputs"][0]["port"]["future_port"] = 18.into();
+        raw["midi_sync"]["outputs"][0]["future"] = 19.into();
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let changes = [SyncChange::InputDelay { port: input(), ms: 5.0 }, SyncChange::OutputDelay { port: output(), ms: 3.0 }];
+        ui.midi_sync.transact(&changes, true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert_eq!(saved["midi_sync"]["inputs"][0]["future"], 17, "the retained input entry keeps its unknown field");
+        assert_eq!(saved["midi_sync"]["inputs"][0]["port"]["future_port"], 18);
+        assert_eq!(saved["midi_sync"]["outputs"][0]["future"], 19);
+        assert_eq!(saved["midi_sync"]["inputs"][0]["input_delay_ms"], 5.0);
+        assert_eq!(saved["midi_sync"]["outputs"][0]["output_delay_ms"], 3.0);
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync);
+    }
+
+    /// The default state still writes no sync key, and a configuration set and then reset gives
+    /// back the default file byte for byte (negative control: with the key written at its
+    /// default, the default file carried `midi_sync` here).
+    #[test]
+    fn the_default_state_writes_no_sync_key_and_a_reset_gives_back_the_default_file() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState::default();
+        save_ui(&path, &ui).unwrap();
+        assert!(read_ui(&path).unwrap().unwrap().get("midi_sync").is_none(), "the default state writes no sync key");
+        let default_file = std::fs::read(&path).unwrap();
+        ui.midi_sync = configured();
+        save_ui(&path, &ui).unwrap();
+        ui.midi_sync = SyncPrefs::default();
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), default_file);
     }
 }
