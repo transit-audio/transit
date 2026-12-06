@@ -264,19 +264,25 @@ the newest when you stop. Takes work the same for audio and MIDI.
   therefore skip numbers (Take 1, Take 2, Take 4): a track added after the first recording, or one
   that sat out a recording, starts at the recording's number; a MIDI lap in which nothing was
   played, or an audio last lap too short to be a take, leaves its number unused on that track. The
-  status line counts the recording's takes as the laps that made one, on every track. A first
-  recording over empty space, one clip per track, makes no take stack and gets no number. A MIDI
-  recording that merges into the one clip under it keeps that clip's number.
+  status line counts the recording's takes as the laps that made one, on every track.
+  A first recording over empty space gets no number only when every track places one clip and all those clips belong to the first lap.
+  A MIDI recording that merges into the one clip under it keeps that clip's number.
 - **Sessions recorded before this build** keep their take numbers. Those were counted per track,
   so tracks recorded together may show different numbers for the same recording, and two
   recordings may carry the same number on two tracks; check the lanes. The next recording gets one
   number on all its tracks.
-- **Crash recovery** numbers the interrupted recording as Stop would have, audio and MIDI together.
-- **Out of take numbers.** A recording that would need a take number past 4,294,967,295 is not
-  placed: its take files are kept and listed as kept but not placed, its MIDI journal is kept on
-  disk (and listed too), and the status line says "Recording kept but not placed: take numbers are
-  exhausted". Crash recovery of such a recording places neither its audio nor its MIDI and keeps
-  the recovery on offer.
+- **Crash recovery** gives the interrupted recording the take numbers Stop would have given it,
+  audio and MIDI together. It does not yet keep the audio a recovered take covers as the previous
+  take, as Stop does: that audio is replaced on the track's playing playlist.
+- **A recording that cannot be placed.** A recording that would need a take number past
+  4,294,967,295, or whose MIDI cannot go where it was recorded (its track was deleted, or it would keep
+  the MIDI under it on a frozen track as the previous take, and a frozen track's playlist cannot
+  be copied), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
+  as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
+  says "Recording kept but not placed:" and why. The recording stays on offer in the recovery list
+  of every later launch, whatever you record, save or close in the meantime, until you recover or
+  discard it there. Crash recovery of such a recording places neither its audio nor its MIDI and
+  keeps the recovery on offer.
 
 Swipe comping (picking a range from one take and the next range from another, with crossfades),
 renaming or coloring takes and auditioning a lane are not in this version. Logic's Take Folder and
