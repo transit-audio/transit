@@ -1,4 +1,5 @@
 use super::*;
+use crate::widgets::toggle::Lit;
 
 /// One track's header: color strip, name, M S R I toggles, volume readout.
 #[allow(clippy::too_many_arguments)]
@@ -96,24 +97,32 @@ pub(super) fn track_header(
         row.unresponsive = crate::devices::UNRESPONSIVE.to_string();
         row.unresponsive_rect = r4(m);
     }
-    // Toggles, right-aligned on the first line.
+    // Toggles, right-aligned on the first line. A group's R and I stand for its members (#779).
     let m = &t.mixer;
+    let group = crate::group_arm::of(app.engine.session(), t);
     let mut x = r.max.x - 6.0;
-    let mut toggle = |app: &mut StudioApp, label: &str, on: bool, color: Color32, cmd: &str, enabled: bool| -> R4 {
+    let mut toggle = |app: &mut StudioApp, label: &str, lit: Lit, color: Color32, cmd: &str, enabled: bool| -> R4 {
         let b = Rect::from_min_size(pos2(x - 20.0, r.min.y + 5.0), vec2(19.0, 16.0));
         x -= 22.0;
         let resp = ui.interact(b.intersect(list), ui.id().with((cmd, t.id.0)), Sense::click());
-        let help = match cmd {
-            "mix.input_monitor" => Some(crate::help::Id::ArrangeHeaderMonitor),
-            "mix.record_arm" => Some(crate::help::Id::ArrangeHeaderArm),
-            "mix.solo" => Some(crate::help::Id::ArrangeHeaderSolo),
-            "mix.mute" => Some(crate::help::Id::ArrangeHeaderMute),
+        let help = match (cmd, group.is_some()) {
+            ("mix.input_monitor", false) => Some(crate::help::Id::ArrangeHeaderMonitor),
+            ("mix.record_arm", false) => Some(crate::help::Id::ArrangeHeaderArm),
+            ("mix.input_monitor", true) => Some(crate::help::Id::ArrangeGroupMonitor),
+            ("mix.record_arm", true) => Some(crate::help::Id::ArrangeGroupArm),
+            ("mix.solo", _) => Some(crate::help::Id::ArrangeHeaderSolo),
+            ("mix.mute", _) => Some(crate::help::Id::ArrangeHeaderMute),
             _ => None,
         };
         if let Some(help) = help {
             crate::help::hover(ui, &resp, help);
         }
         let resp = if cmd == "mix.mute" && t.inactive { resp.on_hover_text("Mute (track is inactive)") } else { resp };
+        let resp = match (&group, cmd) {
+            (Some(g), "mix.record_arm" | "mix.input_monitor") => resp.on_hover_text(g.tip(cmd == "mix.record_arm")),
+            _ => resp,
+        };
+        let on = lit == Lit::On;
         let fill = if on {
             color
         } else if resp.hovered() && enabled {
@@ -130,17 +139,24 @@ pub(super) fn track_header(
             TOKENS.text_dim.gamma_multiply(0.5)
         };
         p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), fg);
+        if lit == Lit::Partial && enabled {
+            crate::widgets::toggle::partial_bar(&p, b, color);
+        }
         if resp.clicked() && enabled {
-            let _ = app.run(cmd, json!({"tracks": [t.id.0], "value": !on}));
+            let _ = app.run(cmd, json!({"tracks": [t.id.0], "value": lit.press()}));
         }
         r4(b)
     };
-    let records = t.kind.has_playlist();
+    let (arm, monitor, can_arm, can_monitor) = match group {
+        Some(g) => (g.arm, g.monitor, g.can_arm, g.can_monitor),
+        None => (Lit::of(usize::from(m.record_arm), 1), Lit::of(usize::from(m.input_monitor), 1), t.can_record_arm(), t.can_input_monitor()),
+    };
     // A rack monitors its MIDI input: while I is on, live notes play its members (ADR 0034).
-    row.monitor = toggle(app, "I", m.input_monitor, TOKENS.monitor, "mix.input_monitor", t.kind == TrackKind::Audio || t.is_rack());
-    row.arm = toggle(app, "R", m.record_arm, TOKENS.record, "mix.record_arm", records);
-    row.solo = toggle(app, "S", m.solo, TOKENS.solo, "mix.solo", true);
-    row.mute = toggle(app, "M", m.mute, TOKENS.mute, "mix.mute", true);
+    row.monitor = toggle(app, "I", monitor, TOKENS.monitor, "mix.input_monitor", can_monitor);
+    row.arm = toggle(app, "R", arm, TOKENS.record, "mix.record_arm", can_arm);
+    (row.arm_lit, row.monitor_lit) = (arm, monitor);
+    row.solo = toggle(app, "S", Lit::of(usize::from(m.solo), 1), TOKENS.solo, "mix.solo", true);
+    row.mute = toggle(app, "M", Lit::of(usize::from(m.mute), 1), TOKENS.mute, "mix.mute", true);
     // Slice 7: A shows the track's automation lanes (Ableton's automation toggle). View state.
     let shown = app.ui.auto_shown.contains(&t.id);
     let b = Rect::from_min_size(pos2(x - 20.0, r.min.y + 5.0), vec2(19.0, 16.0));

@@ -20,6 +20,16 @@ name = "Record arm (R)"
 text = "Arms the track for recording. The next record takes audio or MIDI onto every armed track."
 
 [[entry]]
+id = "arrange_header.group_monitor"
+name = "Group input monitor (I)"
+text = "On a group: turns input monitoring on for every track in it, nested groups included, and off again when all are on. A bar under the letter means only some are on; a click turns on the rest. Tracks without an input monitor are skipped."
+
+[[entry]]
+id = "arrange_header.group_arm"
+name = "Group record arm (R)"
+text = "On a group: arms every track in it that can record, nested groups included, and disarms them all when all are armed. A bar under the letter means only some are armed; a click arms the rest. The group itself records nothing."
+
+[[entry]]
 id = "arrange_header.solo"
 name = "Solo (S)"
 text = "Plays only the soloed tracks. Other tracks go quiet until you turn solo off."

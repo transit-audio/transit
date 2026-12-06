@@ -401,38 +401,52 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
     let id = t.id;
     let m = &t.mixer;
     let main = t.kind == TrackKind::Master;
-    use toggle::Role;
-    let cells: [(&str, Role, bool, &str, bool); 4] = [
-        ("M", Role::Mute, m.mute, "mix.mute", true),
-        ("S", Role::Solo, m.solo, "mix.solo", !main),
-        ("R", Role::Arm, m.record_arm, "mix.record_arm", !main && t.kind.has_playlist()),
-        ("I", Role::Monitor, m.input_monitor, "mix.input_monitor", !main && t.kind == TrackKind::Audio),
+    use toggle::{Lit, Role};
+    let own = |on: bool| Lit::of(usize::from(on), 1);
+    // A group's R and I stand for its members (#779).
+    let group = crate::group_arm::of(app.engine.session(), t);
+    let (arm, monitor, can_arm, can_monitor) = match group {
+        Some(g) => (g.arm, g.monitor, g.can_arm, g.can_monitor),
+        None => (own(m.record_arm), own(m.input_monitor), !main && t.kind.has_playlist(), !main && t.kind == TrackKind::Audio),
+    };
+    let cells: [(&str, Role, Lit, &str, bool); 4] = [
+        ("M", Role::Mute, own(m.mute), "mix.mute", true),
+        ("S", Role::Solo, own(m.solo), "mix.solo", !main),
+        ("R", Role::Arm, arm, "mix.record_arm", can_arm),
+        ("I", Role::Monitor, monitor, "mix.input_monitor", can_monitor),
     ];
-    for (i, (label, role, on, cmd, enabled)) in cells.into_iter().enumerate() {
+    for (i, (label, role, lit, cmd, enabled)) in cells.into_iter().enumerate() {
         if main && i > 0 {
             // The main bus has no solo, record or input: its other cells are the monitoring set.
             continue;
         }
         let br = a.toggles[i];
         let resp = ui.interact(br.intersect(clip), ui.id().with((cmd, id.0, "strip")), if enabled { Sense::click() } else { Sense::hover() });
-        let lay = toggle::paint(p, br, label, role, on, enabled);
+        let lay = toggle::paint_lit(p, br, label, role, lit, enabled);
         crate::help::hover(
             ui,
             &resp,
-            match label {
-                "M" => crate::help::Id::MixerStripMute,
-                "S" => crate::help::Id::MixerStripSolo,
-                "R" => crate::help::Id::MixerStripArm,
-                _ => crate::help::Id::MixerStripMonitor,
+            match (label, group.is_some()) {
+                ("M", _) => crate::help::Id::MixerStripMute,
+                ("S", _) => crate::help::Id::MixerStripSolo,
+                ("R", false) => crate::help::Id::MixerStripArm,
+                ("R", true) => crate::help::Id::MixerGroupArm,
+                (_, false) => crate::help::Id::MixerStripMonitor,
+                (_, true) => crate::help::Id::MixerGroupMonitor,
             },
         );
+        let resp = match (&group, label) {
+            (Some(g), "R" | "I") => resp.on_hover_text(g.tip(label == "R")),
+            _ => resp,
+        };
         if resp.clicked() && enabled {
-            let _ = app.run(cmd, json!({"tracks": [id.0], "value": !on}));
+            let _ = app.run(cmd, json!({"tracks": [id.0], "value": lit.press()}));
         }
+        // A group's R is no control of its own to learn: it reads its members.
         let learnable = match label {
             "M" => Some(transit_model::Control::Mute),
             "S" => Some(transit_model::Control::Solo),
-            "R" => Some(transit_model::Control::Arm),
+            "R" if group.is_none() => Some(transit_model::Control::Arm),
             _ => None,
         };
         if let Some(control) = learnable.filter(|_| enabled) {

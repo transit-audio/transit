@@ -1,0 +1,62 @@
+//! A group's record-arm and input-monitor buttons (#779), in the arrangement's group header and
+//! on the group's mixer strip.
+//!
+//! They are a shortcut for pressing each member's own R or I: the press runs `mix.record_arm` or
+//! `mix.input_monitor` on the group, and the engine sets the members whose own button works (a
+//! nested group's members too; a rack inside is one member, whose I is its own monitor). The group
+//! records nothing and keeps no state of its own: what the button shows is read from the members
+//! every frame. None on is off, all on is on, some on is partial ([`Lit::Partial`], the toggle's
+//! bar); a press turns all on unless all are on. With no member whose button works, the button
+//! is unavailable, as a track's R is on a track that cannot record. A rack's header is not a
+//! group header here: its I is the rack's own monitor (ADR 0034).
+
+use crate::widgets::toggle::Lit;
+use transit_model::{Session, Track};
+
+/// What a group's two buttons show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupButtons {
+    pub arm: Lit,
+    pub monitor: Lit,
+    /// A member can record (the R button is available).
+    pub can_arm: bool,
+    /// A member has an input monitor (the I button is available).
+    pub can_monitor: bool,
+}
+
+impl GroupButtons {
+    /// The hover text of R (`arm`) or I.
+    #[must_use]
+    pub fn tip(&self, arm: bool) -> &'static str {
+        match (arm, if arm { self.can_arm } else { self.can_monitor }, if arm { self.arm } else { self.monitor }) {
+            (true, false, _) => "No track in this group can record",
+            (true, true, Lit::Off) => "Arm every track in this group",
+            (true, true, Lit::Partial) => "Some tracks in this group are armed: click to arm the rest",
+            (true, true, Lit::On) => "Disarm every track in this group",
+            (false, false, _) => "No track in this group has input monitoring",
+            (false, true, Lit::Off) => "Monitor the input of every track in this group",
+            (false, true, Lit::Partial) => "Some tracks in this group are monitored: click to monitor the rest",
+            (false, true, Lit::On) => "Stop monitoring every track in this group",
+        }
+    }
+}
+
+/// The buttons of `g` when it is a plain group (a routing folder that is not a rack), else `None`.
+#[must_use]
+pub fn of(s: &Session, g: &Track) -> Option<GroupButtons> {
+    if !g.is_folder() || g.is_rack() {
+        return None;
+    }
+    let members: Vec<&Track> = s.group_members_deep(g.id).into_iter().filter_map(|t| s.track(t)).collect();
+    let count = |can: fn(&Track) -> bool, on: fn(&Track) -> bool| {
+        let able = members.iter().filter(|t| can(t));
+        (able.clone().filter(|t| on(t)).count(), able.count())
+    };
+    let (armed, armable) = count(Track::can_record_arm, |t| t.mixer.record_arm);
+    let (monitored, monitorable) = count(Track::can_input_monitor, |t| t.mixer.input_monitor);
+    Some(GroupButtons { arm: Lit::of(armed, armable), monitor: Lit::of(monitored, monitorable), can_arm: armable > 0, can_monitor: monitorable > 0 })
+}
+
+#[cfg(test)]
+#[path = "group_arm_tests.rs"]
+mod tests;

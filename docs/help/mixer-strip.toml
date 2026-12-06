@@ -35,6 +35,16 @@ name = "Input monitor (I)"
 text = "Hear the track's live input through the mixer. Audio tracks only."
 
 [[entry]]
+id = "mixer_strip.group_arm"
+name = "Group record arm (R)"
+text = "On a group's strip: arms every track in the group that can record, nested groups included, and disarms them all when all are armed. A bar under the letter means only some are armed; a click arms the rest."
+
+[[entry]]
+id = "mixer_strip.group_monitor"
+name = "Group input monitor (I)"
+text = "On a group's strip: turns input monitoring on for every track in the group, nested groups included, and off again when all are on. A bar under the letter means only some are on; a click turns on the rest."
+
+[[entry]]
 id = "mixer_strip.mono"
 name = "Mono (main bus)"
 text = "Hear the mix summed to mono, to check how it holds up on one speaker. Stereo main bus only: on a wider main bus it is unavailable. It changes only what you hear: an export, a bounce, a freeze or a stem never has it."

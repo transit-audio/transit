@@ -175,7 +175,7 @@ impl StudioApp {
                 if let Some(mark) = save_mark {
                     self.say_save_notes(mark);
                 }
-                // Print, export and split notices reach every command path; dialogs add them to their own line.
+                // Print, export, split and group arm notices reach every command path; dialogs add them to their own line.
                 if matches!(
                     id,
                     "track.bounce"
@@ -184,6 +184,8 @@ impl StudioApp {
                         | "file.export_dawproject"
                         | "file.bounce_consolidated"
                         | "clip.split_to_mono"
+                        | "mix.record_arm"
+                        | "mix.input_monitor"
                 ) && let Some(notice) = v["notice"].as_str()
                 {
                     self.status.set(notice.to_string());

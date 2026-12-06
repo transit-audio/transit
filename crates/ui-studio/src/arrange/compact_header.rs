@@ -1,6 +1,7 @@
 //! Compact track headers have no hidden interactive controls.
 
 use super::*;
+use crate::widgets::toggle::Lit;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: Rect, selected: bool, row: &mut TrackRow) {
@@ -17,20 +18,40 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
     p.rect_filled(Rect::from_min_max(pos2(x, r.min.y), pos2(x + 5.0, r.max.y)), 0.0, row.color_bar);
     let mut right = r.max.x - 8.0;
     if r.height() >= 24.0 {
-        for (label, on, color, command, applicable) in [
-            ("I", t.mixer.input_monitor, TOKENS.monitor, "mix.input_monitor", t.kind == TrackKind::Audio || t.is_rack()),
-            ("R", t.mixer.record_arm, TOKENS.record, "mix.record_arm", t.kind.has_playlist()),
-            ("S", t.mixer.solo, TOKENS.solo, "mix.solo", true),
-            ("M", t.mixer.mute, TOKENS.mute, "mix.mute", true),
+        // A group's R and I stand for its members (#779).
+        let group = crate::group_arm::of(app.engine.session(), t);
+        let own = |on: bool| Lit::of(usize::from(on), 1);
+        let (arm, monitor, can_arm, can_monitor) = match group {
+            Some(g) => (g.arm, g.monitor, g.can_arm, g.can_monitor),
+            None => (own(t.mixer.record_arm), own(t.mixer.input_monitor), t.can_record_arm(), t.can_input_monitor()),
+        };
+        (row.arm_lit, row.monitor_lit) = (arm, monitor);
+        for (label, lit, color, command, applicable) in [
+            ("I", monitor, TOKENS.monitor, "mix.input_monitor", can_monitor),
+            ("R", arm, TOKENS.record, "mix.record_arm", can_arm),
+            ("S", own(t.mixer.solo), TOKENS.solo, "mix.solo", true),
+            ("M", own(t.mixer.mute), TOKENS.mute, "mix.mute", true),
         ] {
             if !applicable {
                 continue;
             }
+            let on = lit == Lit::On;
             let b = Rect::from_min_size(pos2(right - 19.0, content.center().y - 8.0), vec2(19.0, 16.0));
             right -= 22.0;
             let response = ui.interact(b.intersect(clip), ui.id().with((command, t.id.0)), Sense::click());
+            let response = match (&group, command) {
+                (Some(g), "mix.record_arm" | "mix.input_monitor") => {
+                    let arm = command == "mix.record_arm";
+                    crate::help::hover(ui, &response, if arm { crate::help::Id::ArrangeGroupArm } else { crate::help::Id::ArrangeGroupMonitor });
+                    response.on_hover_text(g.tip(arm))
+                }
+                _ => response,
+            };
             p.rect_filled(b, crate::theme::RADIUS_SM, if on { color } else { TOKENS.button });
             p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if on { theme::text_on(color) } else { TOKENS.text });
+            if lit == Lit::Partial {
+                crate::widgets::toggle::partial_bar(&p, b, color);
+            }
             match command {
                 "mix.input_monitor" => row.monitor = r4(b),
                 "mix.record_arm" => row.arm = r4(b),
@@ -38,7 +59,7 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
                 _ => row.mute = r4(b),
             }
             if response.clicked() {
-                let _ = app.run(command, json!({"tracks": [t.id.0], "value": !on}));
+                let _ = app.run(command, json!({"tracks": [t.id.0], "value": lit.press()}));
             }
         }
     }

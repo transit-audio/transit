@@ -44,6 +44,7 @@ pub mod finish;
 pub mod fonts;
 mod frame_logic;
 pub mod grid;
+pub mod group_arm;
 pub mod groups;
 mod hardware_measure;
 pub mod hardware_ui;
