@@ -315,7 +315,7 @@ pub(crate) fn contour_adsr(shape: F) -> [F; 4] {
 }
 
 /// `midi_to_frequency(midi_pitch)`, at least MIDI -12.
-fn midi_to_frequency(midi_pitch: F) -> F {
+pub(crate) fn midi_to_frequency(midi_pitch: F) -> F {
     let midi_pitch = if midi_pitch < -12.0 { F(-12.0) } else { midi_pitch };
     let (high, low) = pitch_index(midi_pitch);
     F(LUT_MIDI_TO_F_HIGH[high.min(255)]) * F(LUT_MIDI_TO_F_LOW[low])
@@ -472,6 +472,14 @@ impl FmPairVoice {
         }
 
         self.level_state = level;
+    }
+}
+
+#[cfg(test)]
+impl FmPairVoice {
+    /// Test seam: the first filter's `g` and damping `r`.
+    pub(crate) fn filter_coefficients(&self) -> (F, F) {
+        (self.filter[0].g(), self.filter[0].r())
     }
 }
 

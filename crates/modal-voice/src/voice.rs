@@ -21,10 +21,10 @@ use crate::string::KarplusString;
 use crate::tube::Tube;
 
 /// `kNumStrings`.
-const NUM_STRINGS: usize = 5;
+pub(crate) const NUM_STRINGS: usize = 5;
 
 /// `chords`: the five strings' transpositions per chord, picked by the geometry.
-const CHORDS: [[f32; NUM_STRINGS]; 11] = [
+pub(crate) const CHORDS: [[f32; NUM_STRINGS]; 11] = [
     [0.0, -12.0, 0.0, 0.01, 12.0],
     [0.0, -12.0, 3.0, 7.0, 10.0],
     [0.0, -12.0, 3.0, 7.0, 12.0],
@@ -328,6 +328,14 @@ impl Voice {
         for (c, s) in center.iter_mut().zip(&b.strike[..size]) {
             *c += strike_bleed * *s;
         }
+    }
+}
+
+#[cfg(test)]
+impl Voice {
+    /// Test seam: how many modes the voice's modal bank runs.
+    pub(crate) fn modal_resolution(&self) -> usize {
+        self.resonator.resolution()
     }
 }
 

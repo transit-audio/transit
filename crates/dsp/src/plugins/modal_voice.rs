@@ -63,6 +63,10 @@ use crate::util::{Smoother, frames_in, sane_channels, sane_sr};
 use crate::{Category, Plugin, PluginInfo, Transport, db_to_gain};
 use transit_modal_voice::{MAX_BLOCK_SIZE, ModalVoice, Patch, PerformanceState, ResonatorModel};
 
+/// What the instrument's editor draws of the voice (#778): pure functions of the controls, from the
+/// voice's own tables and formulas, which never touch a playing voice.
+pub use transit_modal_voice::display;
+
 #[path = "modal_voice_params.rs"]
 mod params;
 

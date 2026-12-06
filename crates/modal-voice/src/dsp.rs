@@ -62,6 +62,12 @@ impl Svf {
         self.g
     }
 
+    /// Test seam: the damping `r` (one over the resonance).
+    #[cfg(test)]
+    pub(crate) fn r(&self) -> F {
+        self.r
+    }
+
     /// `set_g_r_h(g, r, h)`.
     pub(crate) fn set_g_r_h(&mut self, g: F, r: F, h: F) {
         self.g = g;

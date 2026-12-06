@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod display;
 mod dsp;
 mod envelope;
 mod exciter;

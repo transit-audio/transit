@@ -266,6 +266,30 @@ impl ModalResonator {
     }
 }
 
+#[cfg(test)]
+impl ModalResonator {
+    /// Test seam: how many modes the bank runs.
+    pub(crate) fn resolution(&self) -> usize {
+        self.resolution
+    }
+
+    /// Test seam: a bank of `resolution` modes tuned for these controls as `process` tunes it
+    /// (twice, so both halves of the upper modes are refreshed): how many modes sound and each
+    /// band-pass's `g` and damping `r`.
+    pub(crate) fn tuned(resolution: usize, frequency: F, geometry: F, brightness: F, damping: F) -> (usize, Vec<(F, F)>) {
+        let mut r = Self::default();
+        r.init();
+        r.set_resolution(resolution);
+        r.set_frequency(frequency);
+        r.set_geometry(geometry);
+        r.set_brightness(brightness);
+        r.set_damping(damping);
+        let n = r.compute_filters();
+        assert_eq!(r.compute_filters(), n);
+        (n, r.f[..resolution].iter().map(|f| (f.g(), f.r())).collect())
+    }
+}
+
 // ---- The state record (feature `testing`; ADR 0029, amendment for #742) ----
 
 #[cfg(feature = "testing")]
