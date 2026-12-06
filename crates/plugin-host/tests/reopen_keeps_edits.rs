@@ -267,7 +267,7 @@ fn a_clap_editors_reopen_keeps_the_edits_it_had_queued_or_got_while_closing() {
     // CLAP only: no VST3 module is loaded on this thread.
     let (host, ticks) = host(None, None);
     every_case(|case| clap_case(&host, &ticks, case));
-    assert!(host.shutdown(WAIT));
+    assert!(host.shutdown(Duration::from_secs(10)), "the host thread ends");
 }
 
 // ---- VST3 -----------------------------------------------------------------------------------
@@ -354,5 +354,5 @@ fn a_vst3_editors_reopen_keeps_the_edits_it_had_queued_or_got_while_closing() {
     let formats = Hooks::formats();
     let (host, ticks) = host(formats.start, formats.shutdown);
     every_case(|case| vst3_case(&host, &ticks, id, case));
-    assert!(host.shutdown(WAIT));
+    assert!(host.shutdown(Duration::from_secs(10)), "the host thread ends");
 }
