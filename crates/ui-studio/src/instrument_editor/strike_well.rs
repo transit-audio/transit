@@ -1,6 +1,7 @@
 //! The strike well (#778, a display well variant; README, Display well): one note rendered from
-//! the parameters, drawn over its whole ring rather than one cycle. The Resonator's hero is the
-//! first to use it.
+//! the parameters (not one cycle),
+//! drawn over the preview window, which may end before the strike stops ringing.
+//! The Resonator's hero is the first to use it.
 //!
 //! - **Outline:** the render's minimum and maximum per pixel column (from the render's own spans)
 //!   as two 1.5 px `signal` lines over an `alpha.scopeFill` fill between them, around the
@@ -67,7 +68,8 @@ pub fn bar_height(db: f32, h: f32) -> f32 {
 }
 
 /// The outline at `n` pixel columns from the render's spans: each pixel's minimum and maximum over
-/// the spans that fall in it (a span is never shared, never skipped).
+/// the spans that fall in it.
+/// Downsampling assigns each span to one column. When there are more columns than spans, columns repeat spans.
 pub fn pixel_columns(spans: &[[f32; 2]], n: usize) -> Vec<[f32; 2]> {
     if spans.is_empty() || n == 0 {
         return Vec::new();
