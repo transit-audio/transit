@@ -1346,7 +1346,8 @@ C++ code ([ADR 0033](adr/0033-built-in-instruments-mutable-instruments-port.md))
   Level, Flow and Timbre), Strike **Osc 2**, Bow **Pair** (Detune from Bow Level, Feedback from Bow
   Timbre); the Resonator panel becomes **Filter · Motion**: Geometry the filter's shape (low pass,
   high pass, band pass) and resonance, Brightness its cutoff, Damping how much the envelope opens
-  it, Position the rotation. The two Ratio knobs print the ratio they land on (`2.00:1`).
+  it, Position the rotation. The two Ratio knobs print the ratio they land on (`2.00:1`); a click
+  on the ratio types the knob's percentage, not a ratio.
 - The shaper and the modulation matrix are the Macro Oscillator's (transit's addition, off by
   default), on the instrument's output, following the gate.
 - **The editor** opens in the same kind of window as the Macro Oscillator's. The **Voice** panel
