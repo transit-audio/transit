@@ -1297,14 +1297,14 @@ firmware (MIT license), checked sample by sample against her C++ code
 - **The editor** (the device card's editor button) is laid out like the Macro Oscillator's. The
   Cloud panel names the bank and says what the notes do at the current Density, Seed and Latch; it
   shows one cycle of the wave the grains read with the bank's 16 waves under it (and the range the
-  grains' Random spreads them over), the grains a held key starts over two seconds with each
-  grain's envelope, a pad that sets Time (across) and Size (up), one grain's envelope, and two rows
+  grains' Random spreads them over), the grain lane (the grains a held key starts over two seconds
+  with each grain's envelope), a pad that sets Time (across) and Size (up), one grain's envelope, and two rows
   of buttons: Bank (a button picks its bank; on the line between two banks, where the 25% default
   sits, the synth keeps the bank it came from, so both are marked) and Quality. The pictures are
-  drawn from your settings through the synth's own code, not from the notes you play. Beside it:
+  drawn from your settings through the synth's own code, not from the notes you play. The lane uses the base Size and Shape and does not model their randomness, Mono Grains or early grain stealing; its heights and overlap are illustrative. Beside it:
   Grains (Time, Size, Shape and Pitch, each with a line saying what it does now, over its Random
   knob; Mono Grains), Play (Density with its stream, Velocity, Bend, then Seed, which is on only
-  while you hold it, Latch and Freeze) and Mix · Output.
+  while you hold it, Latch and Freeze) and Mix · Output. Automation or MIDI can also hold Seed on.
 
 The synth runs at 48 kHz in the module's 12-frame blocks; in a 48 kHz session nothing is converted,
 and at other rates its output is converted at the edge and the delay (35 samples at 22.05, 32 and

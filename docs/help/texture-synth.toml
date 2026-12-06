@@ -27,7 +27,7 @@ text = "Transposes the instrument by up to two octaves either way, the module's 
 [[entry]]
 id = "texture_synth.random"
 name = "Random"
-text = "How far each new grain's Time, Size, Shape or Pitch strays from its knob (the module's attenuverters). Right of center each grain picks evenly from a window as wide as the amount (Pitch: up to 24 semitones either way); left of center each grain moves a random part of the way, up to three times the amount, toward a random value, so most stay near the knob and some jump far. On Time the oscillator's position also wanders smoothly by the amount, 16 times slower left of center; at the center nothing strays."
+text = "How far each new grain's Time, Size, Shape or Pitch strays from its knob (the module's attenuverters). Right of center each grain picks evenly from a window as wide as the amount (Pitch: up to 24 semitones either way). Left of center, each grain draws a blend up to three times the amount, capped at one. Time, Size and Shape blend toward a random value; Pitch adds a random offset scaled by that blend. On Time the oscillator's position also wanders smoothly by the amount, 16 times slower left of center; at the center nothing strays."
 
 [[entry]]
 id = "texture_synth.density"
@@ -37,7 +37,7 @@ text = "How the notes start grains. Left of center a steady stream runs while a 
 [[entry]]
 id = "texture_synth.bank"
 name = "Bank"
-text = "Picks one of 12 wavetable banks for the oscillator and the grains (the module's Feedback knob, which chooses the bank when it plays its synth); a change crossfades over 25 ms. A button writes its bank's center; automation, MIDI Learn and the matrix move the value underneath. On the line between two banks (the 25% default is between 3 and 4) the synth keeps the bank it came from and a fresh instance plays the lower, so the picker marks both."
+text = "Picks one of 12 wavetable banks for the oscillator and the grains (the module's Feedback knob, which chooses the bank when it plays its synth). The oscillator changes banks over 25 ms; new grains use the selected bank, while existing grains keep theirs. A button writes its bank's center; automation, MIDI Learn and the matrix move the value underneath. On the line between two banks (the 25% default is between 3 and 4) the synth keeps the bank it came from and a fresh instance plays the lower, so the picker marks both."
 
 [[entry]]
 id = "texture_synth.dry_wet"
@@ -147,7 +147,7 @@ text = "One cycle of the wave the grains read at Time, drawn from the synth's ow
 [[entry]]
 id = "texture_synth.grain_lane"
 name = "Grain Display"
-text = "The grains a held key starts over two seconds at the current Density, Size and Shape, each drawn with its envelope and smaller as more overlap (equal power); a random stream is one draw of the synth's own trigger generator, and the picture does not follow the notes you play. With Latch on it counts notes instead, with a bar on each note that starts a grain. With Freeze on no grain starts after the dashed line and the sounding ones hold their level."
+text = "The grains a held key starts over two seconds at the current Density, Size and Shape, each drawn with its envelope and smaller as more overlap (equal power); a random stream is one draw of the synth's own trigger generator, and the picture does not follow the notes you play. With Latch on it counts notes instead, with a bar on each note that starts a grain. With Freeze on no grain starts after the dashed line and the sounding ones hold their level. The lane uses the base Size and Shape and does not model their randomness, Mono Grains or early grain stealing; its heights and overlap are illustrative."
 
 [[entry]]
 id = "texture_synth.envelope_well"
