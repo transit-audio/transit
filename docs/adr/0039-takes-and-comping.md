@@ -16,7 +16,7 @@ Convention (transit follows what Ableton and Logic agree on): Logic's Take Folde
 
 ## Decision
 
-1. **A take stack** is a set of clips across a track's playlists that overlap in time (transitively) and hold at least two takes on at least two playlists (`Track::take_stacks`). A clip on another playlist that equals one on the active playlist in everything but its id is no take: Duplicate Playlist does not stack the whole track.
+1. **A take stack** is a set of clips across a track's playlists that overlap in time (transitively) and hold at least two takes on at least two playlists (`Track::take_stacks`). A clip on another playlist that equals an active clip under `same_material` is no take. That comparison ignores the clip id, take number and whole-take fade-length bookkeeping, and compares the remaining fields. Duplicate Playlist therefore does not stack the whole track. (**Amended 2026-12-06**: the description of the comparison is corrected; the rule is unchanged.)
 2. **A take** is identified by its number, `Clip::take` (optional, written only when set, so files without stacks are unchanged). Recording writes it: the material a take is recorded over becomes take 1 (the whole old clip, as Logic keeps it), each pass the next number. A clip without a number belongs to its playlist's untagged take, numbered with the lowest number no tagged take uses, in playlist order (older sessions); a take command writes those numbers before it moves anything.
 3. **The active take is explicit in the data:** it is the take on the active playlist, which is all the mix renders (verified: the mix reads only `Track::clips()`). Making a take play (`takes.set_active {track, clip}` or `{track, take, stack?}`, one undo step) moves its clip onto the active playlist and the material it replaces, cut at the clip's edges, onto the clip's playlist. Nothing is copied or lost, numbers stay, so lanes stay put. A shorter take plays over its own range with the longer take around it (Live's main lane, Logic's comp); the stack's active take is the one that plays most of it. Choosing a take back over its own pieces joins them into one clip again when they are exactly what the cut made (checked by splitting the joined clip again), so MIDI notes that crossed a cut and fades that a cut clamped come back whole and the take renders as before it was cut; the pieces keep the whole take's fade lengths for that (`Clip::whole_fades`, optional, written only when set).
 4. **After recording,** the track plays the playlist it played before the passes, and each pass is made to play in turn, so the newest plays over its range (a partial last lap: the lap before it plays after it). An audio cycle recording over clips now duplicates the playlist first, as MIDI did, so the clip under the loop is take 1. After cycle recording the track's take lanes open.
@@ -59,7 +59,7 @@ later opens unchanged. The corpus fixture `v0.5.1-pre-take-lanes.transit` pins t
 
 ## Amendment 2026-12-06: swipe comping (#25 slice 2)
 
-Proposed 2026-12-06; not judged, not accepted. It adds to decisions 1 to 6 and changes none of them except
+Proposed 2026-12-06; revised after one judging round; not accepted. It adds to decisions 1 to 6 and changes none of them except
 where a rule below says **Amended**. The maintainer decided the direction on 2026-12-05 ("do what Logic
 does for swipe comping", read with the rule that workflow follows what Ableton and Logic agree on); the
 decisions he made are marked **(maintainer)**, the rest are this record's and are listed at the end for him
@@ -87,8 +87,8 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
   (`takes.rs:287-289`). The number is the index among the clips the track placed, not the lap: a MIDI
   lap with no events places nothing (`midi_take.rs:273-275`), so the laps after it number one lower than
   the audio laps of the same pass. An audio lap shorter than an eighth of the loop is dropped
-  (`recording.rs:402-405`) while MIDI keeps it. A MIDI pass that is not looped and covers exactly one clip
-  merges into it (`midi_take.rs:343-346`) and makes no take.
+  (`recording.rs:402-405`) while MIDI keeps it.
+  A nonlooped MIDI pass whose span overlaps exactly one active MIDI clip merges into that clip and makes no new take (`engine/src/midi_take.rs`, `merge_into`).
 - **The status take count divides.** The pass report computes `ids.len() / tracks`
   (`ui-studio/src/host/recording.rs:737` for MIDI, `:807` for audio), so uneven lap counts across tracks
   give a wrong "Recorded N takes".
@@ -111,61 +111,64 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
 - **The Player compiles any session it is given.** `Player::update_session(Arc<Session>)`
   (`playback/src/player/device.rs:195`, `runtime.rs:121-140`) compiles a plan on the control side from
   the session it receives (`mix/src/compile.rs:607`); nothing requires that session to be the document.
-  The host publishes `engine.session_arc()` and skips republication while the Player already holds it
-  (`ui-studio/src/host/plugin_state.rs:28-37`). Two readers compare the Player's session with the
-  document: the state-job wait (`host/state_guard.rs:275`, `Player::plays`) and the plug-in header's
-  delivery check (`plugin_header.rs:430`).
+  The state-job wait uses `Player::plays`; the plug-in header uses `plays_instance_processed`. These are not the complete lineage audit. `host/plugin_state.rs` also compares the requested session and passes `engine.session_arc()` to `capture_states` and `capture_states_for_reopen`; the runtime validates pointer identity and confirmed publication. Every such path must be addressed before an audition session can replace the document in the Player.
 
 ### A. Swipe comping is the take choice over a range (maintainer)
 
 1. **Storage.** A swipe of take *n* over `[a, b)` on a track is decision 3's take choice applied to a
-   time range: every playlist of the track is cut at the range's edges, take *n*'s pieces inside the
-   range move onto the active playlist, what played there moves to the playlist those pieces came from,
-   and pieces that meet again rejoin by decision 3's rule. The comp is what the active playlist plays.
-   No field is added to clips or tracks, the session format does not change, and nothing is migrated.
+   time range: take *n*'s pieces inside the range move onto the active playlist, what played there moves
+   to the playlist those pieces came from, and pieces that meet again rejoin by decision 3's rule.
+   Participating clips are cut only where the atomic edit plan requires a range edge.
+   The comp is what the active playlist plays. No field is added to clips or tracks.
+   Clip and playlist storage retain their existing meaning. There is no format-version break and no new migration. Section C adds one optional, defaulted session setting; older builds ignore it and still render the stored clips and fades.
    Reason: one source of truth (the active playlist), so the mix, Flatten, Delete Take, undo and the file
    need no change, and a comp is made of the same operation users already have. Saved alternate comps
    are out of scope; the reopen clause names them.
 2. **The command.** `takes.comp {track | tracks, take, start, end, exact?: false}`, label "Comp Take",
    one undo step, reply `{changed, tracks: [id], skipped: [id], segments: [[start, end]]}` (`segments`:
    the sub-ranges actually changed, after section D's clipping and absorption). Until slice 3, `tracks`
-   with more than one track is refused ("comp one track at a time") and `exact` is ignored. Refusals,
-   checked in this order before anything changes:
-   - a frozen track: `EngineError::TrackFrozen` ("Track is frozen; unfreeze to edit");
+   with more than one track is refused ("comp one track at a time") and `exact` is checked but has no
+   effect. Refusals, checked in this order (the shared command contract's order) before anything changes:
    - "\`take\`, \`start\` and \`end\` are required";
+   - a frozen track: `EngineError::TrackFrozen` ("Track is frozen; unfreeze to edit");
    - "the range is empty" (`start >= end`);
    - "{track} has no takes in that range" (no take stack of the track overlaps `[start, end)`);
    - "{track} has no take {n} in that range" (stacks overlap, take *n* has no material there).
    A swipe over a range where take *n* already plays everywhere it has material succeeds with
    `changed: false` and leaves no undo step (the existing `edit` helper in `engine/src/cmd/takes.rs:57-64`
    keeps a copy only when it changed).
-3. **The operation, on one track,** in a new `engine/src/takes_comp.rs` (`takes.rs` is 305 lines; the
-   crossfade code of section C goes in `engine/src/takes_xfade.rs`, since `edit.rs` is at 1,213):
-   1. Write the numbers of every stack overlapping the range (`takes::materialize`).
-   2. Compute the segments: `[a, b)` intersected with the union of take *n*'s clips on playlists other
-      than the active one, then section D's minimum-segment rules. No segment: return unchanged.
-   3. Lift the comp crossfades of every stack overlapping `[a, b)` (section C.3).
-   4. Cut every playlist of the track at each segment edge: `cut_at(s, track, playlist, at)`, the
-      existing `cut` generalized from the active playlist to any playlist index, keeping its whole-fade
-      bookkeeping (`keep_whole`). `cut` becomes a call of it for the active playlist.
-   5. For each take *n* clip now inside a segment and not on the active playlist, in time order, run
-      `activate_clip`.
-   6. Rejoin at every segment edge on the active playlist and on each playlist a piece came from.
-   7. Lay comp crossfades (section C.4) at the track's junctions in the stacks touched.
+
+   **Shared command contract.** The new comp commands accept exactly one of `track` or a nonempty `tracks` array; entries use the existing track-id-or-name resolver and duplicates are removed while preserving the first entry as lead. Missing targets refuse with "give track or tracks"; conflicting targets refuse with "give track or tracks, not both". `take` is an integer in `1..=u32::MAX`; invalid values refuse with "take must be an integer from 1 to 4294967295". Positions use the existing `position_param` syntax and domain checks. `exact` defaults to false and must be Boolean.
+
+   Boundary commands accept exactly one of `to` or `remove: true`; otherwise refuse with "give to or remove: true, not both". `at` is required. The `exact` parameter is supported consistently by comp, boundary and crossfade commands. Before slice 3, every multi-track form refuses with "comp one track at a time".
+
+   Resolve targets and parameter types first, then check all frozen tracks, semantic range and boundary validity, group compatibility, and material-preservation constraints. Within each class use lead-first, then session order, so refusal selection is deterministic.
+
+   `changed` describes a document change. `tracks` lists participating ids, including already-correct members; `skipped` lists omitted ids. `segments` lists sorted, nonoverlapping logical intervals whose take assignment changed, excluding fade handles. An empty result changes no revision or undo history. Boundary replies report the actual final position, and crossfade replies report actual samples and whether the request was shortened.
+3. **Atomic planning.** Resolve the participating stacks and their clip membership from the original session, including the exclusion of active-playlist copies. Build a complete edit plan on a private copy. Determine logical take coverage after recognizing and virtually lifting only the crossfades the operation must alter. Coverage includes the requested take's active and inactive material.
+
+   Compute the final selection map before allocating clip ids or writing derived take numbers. If that map and its requested boundary processing equal the existing result, return `changed: false`, with no document, allocator, revision or undo change.
+
+   Cut only participating clips that the planned exchanges require. Do not cut unrelated takes or playlists merely because they cross an edge. Clips excluded as active-playlist copies must remain excluded; if the planned result would expose one as a new take, refuse with "{track} has a duplicate playlist copy that this comp would turn into a take".
+
+   Apply all planned exchanges without intermediate rejoins. Then rejoin affected pieces using decision 3's exact re-split rule, lay eligible boundary fades, and validate the final result. Publish the complete result once. Any refusal discards the entire private result.
 4. **Choosing a take keeps working (Amended decision 3).** `takes.set_active` (the click on a dimmed
    clip and on a lane label) and recording's settle step make no comp crossfades, but around their own
-   edit they lift and lay back existing comp crossfades in the stacks they touch (steps 3 and 7 with no
-   new junction getting one), so neither ever leaves a fade inside a take. Reason: section C's exception
+   edit they lift and lay back existing comp crossfades in the stacks they touch (section C's lifting
+   and laying, with no new junction getting one), so neither ever leaves a fade inside a take. Reason: section C's exception
    is bounded to boundaries a swipe makes; a whole-take choice is today's behavior and stays a hard
    junction.
-5. **MIDI takes.** The same operation. A note belongs to the piece it starts in (the existing
-   partition of `edit::split_clip`, `edit.rs:36-70`, which ADR 0052 decision 17.5 keeps): a note of the
-   left take that crosses a boundary sounds until the boundary (playback cuts every note at its clip's
-   end, `mix/src/midi.rs:272`) and keeps its stored length; a note of the right take that started before
-   the boundary does not sound. Choosing the left take back over the boundary rejoins the pieces and the
-   note sounds whole again. MIDI boundaries get no crossfade. Reasons: the attack is the performance the
-   user picked from the left take; starting the right take's held notes at the boundary would sound
-   attacks nobody played; and keeping the stored length is what lets the rejoin restore the note.
+
+   Recording performs the required crossfade preflight and lifting before duplicating or replacing playlist material. Final settlement alone is too late to reconstruct an overlap already split or overwritten by placement. Recording never discards captured files when this edit preparation cannot be completed; it follows the existing unplaced-take reporting path.
+5. **MIDI takes.** Unlooped MIDI uses `split_clip`'s tick partition: notes and controllers belong to the piece containing their start tick. Stored note lengths are retained. NoteOff is emitted no later than the left piece's `grid_end`, which may precede its sample edge; this does not promise that an instrument's release tail becomes silent at that sample. A right-take note whose attack was cut away is not retriggered.
+
+   Existing clip-end pedal release applies to sustain, sostenuto, soft pedal and hold 2, with releases ordered before the next piece's events at the same sample. Comping adds no controller chase or reset: pitch bend, program and other controller state follow the resulting event stream, and a controller from the right take before the cut is not synthesized at the boundary. This limitation is stated in the user guide.
+
+   Validly looped MIDI retains its complete loop material and existing phase-aware split semantics; the unlooped attack-partition rule does not apply to it. Invalid loops use the unlooped rule. Pickups before bar 1 and left-hidden events retain ADR 0052's visibility rules.
+
+   Rejoining unchanged pieces must restore the stored notes, controllers, lengths and loop mapping. Tests cover internal instruments and external MIDI event ordering, including a boundary exactly at an audio-block edge.
+
+   Reasons for the attack partition: the attack is the performance the user picked from the left take; starting the right take's held notes at the boundary would sound attacks nobody played; and keeping the stored length is what lets the rejoin restore the note.
 6. **Takes shorter than the range.** Only the segments take *n* covers change; around and between them
    what played stays. A boundary is never made where take *n* has no material.
 7. **Interactions.**
@@ -183,52 +186,37 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
      `join` accepts a run only when re-splitting gives the pieces back.
    - **Frozen tracks:** every comp command is refused before any change, as decision 5 refuses take
      commands.
+8. **Material and edit preservation.** Outside the explicitly selected replacement intervals and their bounded crossfade windows, comping preserves the audible evaluation of each retained clip. Source mappings, loop phase, stretch, static gain, gain-envelope evaluation, outer fades, sync points, mute, locks, names, colors and clip-group membership are not reset. Track automation remains at its existing absolute positions and is neither copied nor moved with take choices.
+
+   A split or exchange whose existing fades or other clip properties cannot be represented with those guarantees is refused atomically with "{track} has clip processing across this boundary that cannot be preserved". In particular, retaining a whole fade length for later rejoin does not by itself prove that a partial piece renders the original fade correctly.
+
+   Comp edits preserve clip-group ids on split pieces but do not expand through clip groups; track participation is governed only by section E. An affected edit-locked or time-locked clip refuses the transaction with "{track} has a locked clip in the comp edit".
+
+   Conservation compares each take's source mapping over its logical intervals and its stored MIDI notes and controllers, including hidden material. Crossfade handles are explicit read extensions and are accounted for separately. Equal total lengths are not sufficient evidence.
+
+   Undo and redo restore exact saved snapshots. A gesture followed by its inverse must restore the original take material and clip properties when no intervening edit prevents rejoin; equality for that comparison excludes newly allocated clip ids and allocator history, but no audible or editable property.
 
 ### B. One take number per recording pass (maintainer; slice 1)
 
-1. **A pass** is one placement of a recording by the host (`StudioApp::place_pass`,
-   `ui-studio/src/host/recording.rs:466`): from the record latch to Stop, or to a take-safe locate that
-   resumes recording, which places what came before it as its own pass. Each cycle lap of a pass is its
-   own take: lap *k* (0-based, the index `take_laps::laps` gives, `engine/src/take_laps.rs:59`, shared by
-   audio and MIDI since #567) gets number `first + k`.
-2. **The pass's tracks** are the tracks the pass places at least one clip on, audio and MIDI. A MIDI track
-   whose pass merges into a single clip (`midi_take.rs:343-346`) places no new take: it is not a pass
-   track and its clip keeps its number.
-3. **`first`** is computed once, before the pass places anything, by a new pure function
-   `takes::pass_first(s: &Session, tracks: &[TrackId], span: Range) -> Option<u32>`. `span` is the pass's
-   time span: the union of its laps' ranges, or `[start, start + end)` of the plan without laps, intersected
-   with the plan's punch range. For each pass track, H is the highest number the track's clips overlapping
-   `span` carry once numbered by today's rules: written numbers, the numbers `Track::take_stacks` derives
-   for unnumbered takes, and, when an active clip overlapping `span` has no number and is in no stack, the
-   lowest number no clip of that track overlapping `span` uses (what `number_covered` would write).
-   `first = 1 + max(H)`. When `max(H) = 0` and every pass track places one clip, `pass_first` returns
-   `None` and no clip of the pass gets a number (today's lone-clip rule, applied to the whole pass): a first
-   recording over nothing writes nothing, so such files keep their bytes.
-4. **Every pass track gets the pass's numbers.** `settle_new_takes` takes `(ClipId, lap)` pairs and the
-   pass's `Option<u32>` instead of computing a number; a clip gets `first + lap`. A track armed later in
-   the session, or one punched in, gets the same number for the same lap as the other tracks of the pass:
-   it shows "Take 3" without a "Take 1" or "Take 2" because it was not recorded in those passes, which is
-   true. A lone clip over nothing on one track gets the pass's number when another track of the pass makes
-   the number exist (`first > 1`, or several laps). An audio lap dropped as too short leaves its number
-   unused on that track; an empty MIDI lap leaves its number unused on that track; the other laps keep
-   theirs.
-5. **Callers.** The host computes `first` in `place_pass` and passes it to both placements
-   (`io::place_recording_take` and `midi_take::place_midi_recording_wrapping` gain the parameter);
-   `io::Piece` carries its lap index (today `take_pieces` drops it, `recording.rs:386-409`). Crash recovery
-   (`engine/src/autosave.rs:404` and the MIDI recovery path) computes it the same way from the session it
-   recovers into. Slice to MIDI (`slice_to_midi.rs:313-321`) is a one-track pass with one lap. Nothing new is
-   stored: `Recording` and the journal are unchanged.
-6. **Sessions saved before slice 1** load unchanged (alpha: no migration). Their numbers stay as written,
-   so tracks recorded together may show different numbers for the same pass. The next pass gets one number
+1. **Pass identity.** A pass is one successfully latched capture finalized by the existing transport lifecycle, whether finalized by Stop, Pause, Record-off, take-safe locate, the lap limit or device/fault cleanup. Cancellation before the latch creates no recorded pass. A take-safe locate finalizes the old pass once; Resume prepares a new pass, whose number is assigned only if it produces placed material. Retargeting or canceling Resume creates no additional pass.
+
+   Cycle laps retain their original `take_laps::Lap::index`, including gaps from empty MIDI laps and dropped audio laps. The merged final take at the lap limit retains the index of its first merged lap. Punch clipping does not renumber laps. Track arming does not create a separate numbering clock; only material actually captured and accepted for placement participates. This amendment does not add mid-pass audio arming.
+2. **Prepare before numbering.** Prepare one pass-placement description containing all accepted audio and MIDI pieces, their track ids, final timeline ranges and original lap indices, and all MIDI merge destinations. Preparation includes existing file validation, rate conversion, punch, pre-count, empty-take and short-lap rules. Numbering is a pure function of the pre-placement session and this complete description.
+3. Compute the next number once from all participating tracks and the actual placement coverage, preserving every existing explicit number and every existing derived take identity before exchanges. MIDI merges retain the destination number and do not participate as new takes. The unnumbered-first-recording exception applies only when every new piece belongs to lap 0, each participating track places one clip, and no participating track already has numbered or derived take material over the placement coverage.
+4. All new pieces of lap k receive `first + k`. Check the complete number range before mutation. If it exceeds `u32::MAX`, do not wrap or saturate numbers: keep the recording recoverable and report "Take numbers are exhausted; recording kept but not placed".
+5. Live placement, audio recovery and MIDI recovery share the same prepared numbering result based on the session before either media kind is placed. Recovery must not recompute the number from a session already changed by audio recovery. The existing recovery APIs may retain a transient prepared result or share a common preparation function; no new persisted recording or journal field is required. Slice to MIDI supplies a one-track, lap-0 placement description.
+6. **Sessions saved before slice 1.** Slice 1 introduces no additional load migration and never renumbers a previously numbered take. The existing ADR 0039 migration remains unchanged for the legacy files it already recognizes. Other files retain their existing stored numbers; unnumbered takes retain their existing derived identities until an edit materializes them.
+   Tracks recorded together may therefore show different numbers for the same pass. The next pass gets one number
    on all its tracks, one more than the highest of them, so a track can skip numbers (Take 1, Take 2,
    Take 4). A group comp over such older takes matches takes by number: where the numbers disagree it is
-   refused by section E's rules when the coverage differs, and where two different passes carry the same
+   refused by section E's preflight when a member lacks the take or its coverage or comp layout differs, and where two different passes carry the same
    number on two members with the same coverage nothing can tell; the user guide says to check the lanes,
    or comp those members one at a time (Toggle Group Active), for takes recorded before this build.
 7. **The status take count** (the carry-over in #25) shares the mechanism: the pass report counts the
-   distinct take numbers the pass assigned, across every track. Audio says "Recorded {N} takes" (N > 1) or
+   pass's takes across every track, by the rule that ends this item. Audio says "Recorded {N} takes" (N > 1) or
    "Loop-recorded 1 take"; MIDI says "Recorded {N} takes ({notes}) on {tracks}" (N > 1), otherwise today's
-   "Recorded {k} MIDI clip(s) …" line. A pass that numbered nothing counts one take.
+   "Recorded {k} MIDI clip(s) …" line.
+   Count distinct original lap indices that produced newly placed take clips. A successful unnumbered lap-0 placement counts one; a pass with no placed clips counts zero. MIDI merges retain their existing MIDI-clip report. Report actual audio and MIDI placement outcomes without inventing takes for empty, failed or wholly unplaced captures.
 8. Reason for the whole section: a group comp matches takes by number, so tracks recorded together must
    carry the same number for the same performance; per-track numbering diverges on a track added later,
    a punch-in, an empty MIDI lap or a dropped short audio lap.
@@ -238,13 +226,7 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
 1. **The exception.** The project rule is that transit makes no automatic audible change: the user
    applies fades and similar processing by hand. Comp boundaries are the one recorded exception: a swipe
    makes a short crossfade at every boundary it creates, as Logic's Quick Swipe Comping does.
-   - **Reason.** A hard cut between two takes of sustained material (cymbal wash, room mics, bass, held
-     chords) jumps from one waveform to another and clicks, on every member of a drum group at once. Zero-
-     crossing snapping cannot fix it: the mics of a kit and the two sides of a stereo track never cross
-     zero at the same sample, so snapping each one alone breaks the phase relation between them at the
-     seam (comb filtering), snapping them together is impossible, and even at a shared zero the two takes'
-     slopes and low-frequency content differ, so a low click remains. A crossfade is part of what the user
-     asked for when joining two takes.
+   - **Reason.** A hard cut between takes can introduce a waveform discontinuity and an audible click. Independently moving microphone boundaries to their zero crossings changes the relative timing of the group; a common zero crossing is not generally available and does not guarantee matching slopes or a click-free transition. A short, explicitly visible blend reduces discontinuity without moving the selected logical boundary. This exception authorizes only boundary crossfades described here, not normalization, gain matching, denoising, time alignment or other automatic processing.
    - **Bounds.** Only at boundaries a comp command creates (`takes.comp`, `takes.comp_boundary`, the lane
      swipe, Use Take n for Selection, a boundary drag). Never on a whole-take choice, a recording or any
      other edit. Always visible (drawn as the crossfade X every overlap already gets, `fades.rs`,
@@ -264,27 +246,27 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
    crossfades stay as they are. Reason for per session: the crossfade is part of what the session sounds
    like and what Flatten writes, so the same session must comp the same on any computer and for anyone it
    is sent to; per-machine preferences are for hardware, and per-boundary values already cover exceptions.
-   Default: 10 ms equal power, long enough to blend a click away on sustained material and short enough not
-   to smear a transient; equal power keeps the level steady across two uncorrelated takes (over two nearly
-   identical takes it can rise by up to 3 dB for the fade's length, the trade-off for not dipping on the
-   common case).
-3. **What a comp crossfade is, and lifting it.** A comp crossfade is an overlap between two adjacent
-   audio clips on the active playlist whose take numbers are both set and differ (an overlap the user drew
-   there with the fade tools is the same data and is treated the same). Its junction J is the midpoint of
-   the overlap, rounded down. Lifting it trims the left clip's end and the right clip's start to J and
-   resets the left clip's fade-out and the right clip's fade-in to none, which gives back the pieces a cut
-   at J made, and records (J, half-length, shape, curvature) for laying back.
+   The proposed default is 10 ms, Equal Power. This is a product choice, not a measured universally transparent duration or law. Equal Power maintains power for uncorrelated takes but can raise identical in-phase material by about 3 dB at the midpoint; Linear is the equal-gain alternative and avoids that rise for identical material, while dipping in power for uncorrelated material. Correlation is between the outgoing and incoming takes, not between microphones within one take. Ten milliseconds can soften or double a transient and does not guarantee removal of every audible seam. Off and per-boundary adjustment remain available.
+
+   `comp_crossfade` uses `serde(default)` and is omitted at its default. Sanitize a loaded `ms` above 100 to 100 using the session's existing repair-report mechanism. Commands reject invalid values rather than silently clamping them.
+3. **Recognizable comp crossfades.** An overlap is eligible for comp lifting only when exactly two adjacent, unlooped, unstretched audio clips of different numbered takes overlap inside one stack; the overlap has positive even sample length; both inner fades span exactly that overlap and have identical shape and curvature; and lifting followed by laying reproduces both complete clips exactly, including mapping, gain envelope, sync point, outer fades and `whole_fades`. The junction is the integer midpoint. Recognition carries no claim about who created the overlap.
+
+   An overlap that fails these checks is an ordinary edited overlap. A comp operation that would need to alter it refuses the entire transaction with "{track} has an edited overlap that cannot be comped without changing it". It does not trim, normalize or reset that overlap. Overlaps outside the operation's affected clips remain byte-for-byte unchanged.
+
+   Lifting and laying use dedicated reversible mapping operations, not destructive ordinary trims. Their identity check is performed on complete clip values. Temporary inverse data is not persisted and may not be relied on after save and reload.
 4. **Laying one.** At a junction J between adjacent active audio clips of two different takes, both
    unlooped (no valid internal loop, ADR 0019) and unstretched (`stretch` 1.0), the half-length is h =
-   min(L/2, the left clip's handle past its end, the right clip's handle before its start), with handles
+   min(floor(L / 2), the left clip's handle past its end, the right clip's handle before its start, the fade bounds of D.2), with handles
    as `edit.rs:917-920` (`handles`) measures them and L the length in samples (the lifted length for a
    junction that had one, else the session setting at the session rate). The left clip is extended by h
    and the right clip's start moved h earlier, and both get a fade of length 2h with the shape and
    curvature (lifted, or the setting's shape and 0). The overlap is centered on J, so lifting it gives J
    back exactly. h = 0 (Off, no handle, or a looped or stretched neighbor) leaves a hard junction. Where h
-   is less than L/2 the boundary's hover text says "crossfade shortened to {x} ms: take {n} has no audio
+   is less than floor(L / 2) the boundary's hover text says "crossfade shortened to {x} ms: take {n} has no audio
    past here", or "no crossfade next to a looped or stretched clip". Reason for centering: the boundary
    stays where the user put it and is recoverable from the data alone, with no new field.
+
+   Convert milliseconds to samples by flooring once at the session rate, then use `h = floor(L / 2)` before applying the handle and segment bounds. The stored overlap is exactly `2h` samples. Report that actual length, including odd-length rounding, rather than claiming the requested length was achieved.
 5. **Where crossfades are laid back.** Only on the active playlist. A lifted crossfade whose junction
    still exists between two takes after the edit is laid back with its own length, shape and curvature;
    a junction the comp command created gets the setting's; a junction made by `takes.set_active` or a
@@ -293,6 +275,8 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
    Crossfade", one undo step, reply `{changed, tracks, skipped, samples, shortened}` (`samples`: 2h laid):
    lifts the crossfade at junction `at` (a junction is addressed by J) and lays one of `ms` (0 removes it).
    Refusals: frozen; "{track} has no comp boundary at that position"; "ms must be an integer from 0 to 100".
+
+   Changing a boundary's length preserves its existing shape and curvature. Adding a fade to a hard boundary uses the current session shape and zero curvature. Setting zero removes the fade without removing the logical boundary. A request equal to the existing result is a no-op.
 7. **A comp boundary** is a junction J between adjacent clips of two different take numbers on the active
    playlist inside one stack, with or without a crossfade. Boundaries are stored nowhere; they are read
    from the clips.
@@ -306,80 +290,58 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
    drag (clip move and trims, file drops, the loop bar); Alt and Ctrl/Cmd already mean copy on a clip drag.
    This departs from the proposal's Alt/Cmd, which would collide; no general rule is needed because one
    exists.
-2. **Minimum segment.** M = max(2 × the setting's length, 5 ms) on an audio track, 5 ms on a MIDI track,
-   in samples at the session rate, rounded down. A segment (A.3 step 2) shorter than M is dropped. An edge
-   that would leave a piece shorter than M between it and the next junction or clip edge outside the
-   segment moves outward to that junction when take *n* covers it, repeated until no such piece is left or
-   take *n*'s material ends; where it ends, the short piece stays (it is take *n*'s own end) and its
-   crossfade is shortened by C.4. Reason: two crossfades never overlap, and a gesture never leaves a sliver
-   nobody could hear or grab.
+2. **Minimum resulting segment.** The minimum applies to resulting logical take segments, not to the distance a boundary moves. A newly requested isolated segment shorter than M is dropped. Boundary movement may be one sample when the resulting adjacent segments remain valid.
+
+   For a new swipe, M is `max(2 × configured crossfade length, floor(5 ms × sample rate))` on audio and `floor(5 ms × sample rate)` on MIDI. Short remainders are absorbed outward only while the requested take covers the added interval. Compute both sides from the same pre-edit partition and repeat to a fixed point; do not process one track or edge in a way that changes the other's input.
+
+   **Fade bounds.** Every fade creation, restoration and length change is additionally bounded by the logical lengths of its adjacent segments and neighboring fade windows. No two fade windows may overlap within a segment. These bounds apply even when the session setting has changed since the segments were made.
+
+   Reason: two crossfades never overlap, and a gesture never leaves a sliver nobody could hear or grab.
 3. **Moving a boundary.** `takes.comp_boundary {track | tracks, at, to}`, label "Move Comp Boundary", one
-   undo step, reply `{changed, tracks, skipped, at}`: moving J right to J' is `takes.comp` of the left take
-   over `[J, J')`; moving it left is `takes.comp` of the right take over `[J', J)`. J' is clamped so the
-   gaining take covers `[J, J')` (or `[J', J)`) and so neither neighboring segment becomes shorter than M;
-   the reply's `at` is the position used. Refusals: frozen; "{track} has no comp boundary at that position";
-   "give \`to\` or \`remove\`".
-4. **Removing a boundary.** `takes.comp_boundary {…, at, remove: true}`, label "Remove Comp Boundary": the
-   left take continues over the right segment, `takes.comp` of the left take from J to the right segment's
-   end, clipped to the left take's material (where the left take ends, a boundary remains and the reply's
-   `at` says where; otherwise `at` is null).
+   undo step, reply `{changed, tracks, skipped, at}` (`at`: the position used). Refusals: frozen;
+   "{track} has no comp boundary at that position"; "give to or remove: true, not both".
+
+   **Move.** A boundary move directly replaces the boundary position in the planned logical partition. Clamp it to the connected coverage of the gaining take and the valid neighboring-segment limits. It does not run the new-isolated-segment rejection on its displacement. A zero displacement is a no-op.
+4. **Removing a boundary.** `takes.comp_boundary {…, at, remove: true}`, label "Remove Comp Boundary".
+
+   **Remove.** Boundary removal extends the left take through the right logical segment only as far as its connected material reaches. It stops at the first gap. The reply reports the surviving boundary, or null only when that boundary is actually removed.
 5. **Tempo.** A boundary is a clip edge in samples. Snapping reads the tempo map at the moment of the
    gesture; afterwards a tempo edit treats a comp boundary as it treats every clip edge. Crossfade lengths
    are milliseconds converted at the session rate, never beats. Follow Tempo clips (ADR 0063, not
    implemented) are out of scope.
 6. **The pre-count zone (ADR 0052).** Positions are signed. A swipe or boundary may lie before bar 1
    wherever take material lies there (MIDI pickups today; audio after ADR 0052's slices 8 to 11). Snapping
-   floors at `Session::start()`, as the grid does. No comp command moves material, so the derived session
-   start does not change.
+   floors at `Session::start()`, as the grid does.
+   A comp choice does not shift source material in time. Crossfade handles may expose additional source material, but automatic comp crossfades must not extend before the pre-edit `Session::start()`. Comping therefore does not grow the pre-count zone. Explicit ordinary trims retain ADR 0052's rules.
 
 ### E. The edit group comps together (maintainer; slice 3)
 
-1. **Expansion.** Every take command that changes the session (`takes.comp`, `takes.comp_boundary`,
-   `takes.comp_crossfade`, `takes.set_active`, `takes.flatten`, `takes.delete`) expands its tracks to every
-   member of each group with `active && edit` that contains one of them, through one helper
-   `edit_group_members(s, tracks) -> Vec<TrackId>` in a new `engine/src/edit_groups.rs`, moved out of
-   `edit.select` (`cmd/edit.rs:484-492`) as a pure move that `edit.select` then calls. `exact: true` skips
-   the expansion. The UI never passes `exact`; acting on one member is done by making the group inactive
-   (Toggle Group Active, `track.group_toggle`). One command, one undo step, for all members. Reason: Logic's
-   group editing and Live's linked-track editing agree on a persistent link, and a persistent link is what
-   prevents the silent error: a member forgotten in an ad hoc selection plays a different performance than
-   the rest of the kit at every seam. The folder group (Ctrl+G, ADR 0024) is a routing object and often
-   holds a later overdub that must not comp with the kit.
-2. **The lead track** is the track the command names first (the lane's track in the UI). Its refusals are
-   those of A.2. Each other member is then classed:
-   - no take stack overlapping the range: **skipped** and named (reply `skipped`; status line suffix
-     "; skipped {names}: no takes there") **(maintainer)**;
-   - stacks overlap but no take *n* material in the range: the whole command is refused, "{track} has no
-     take {n} in that range" **(maintainer)**;
-   - take *n* material whose coverage of the range differs from the lead's: the whole command is refused,
-     "{track} has take {n} over a different range than {lead}".
-   - any member frozen: the whole command is refused with `TrackFrozen`.
-   Reason: a partial group comp is the phase error the group exists to prevent; differing coverage is the
-   same error over part of the range.
-3. **Identical results.** The segments and the minimum-segment absorption are computed once for the group
-   (an edge moves outward while any member would keep a short piece next to it), and each crossfade's h is
-   the minimum over the members at that junction, so boundaries and crossfades are identical on every
-   member to the sample.
-4. **Other take commands in a group.** `takes.set_active {track, clip}` activates, on each member, that
-   member's take *n* clips overlapping the clicked clip's range, with the same refusal classes;
-   `{track, take}` runs on each member that has take *n*, skipping and naming the others; `takes.flatten`
-   flattens every member; `takes.delete` deletes take *n* on every member that has it, skips and names the
-   others, and refuses all when take *n* plays on any member. A boundary command needs a boundary at `at`
-   on every member that has takes there ("{track} has no comp boundary at that position" otherwise).
+1. **Membership.** Capture the lead track before expansion. Expand active edit groups transitively to a fixed point, deduplicate track ids, and return members in session order with the lead identified separately. Edit groups contain track ids, not nested group objects; overlapping edit groups therefore connect transitively. Inactive groups and routing-folder ancestry do not expand the operation. Extract today's one-hop selection helper as a pure move first; changing it to transitive expansion is a separate behavioral change with tests.
+
+   Explicit multiple-track requests must belong to one connected active edit-group component; otherwise refuse with "tracks are not in one active edit group". `exact: true` suppresses expansion and requires exactly one explicitly addressed track.
+
+   Every take command that changes the session (`takes.comp`, `takes.comp_boundary`, `takes.comp_crossfade`, `takes.set_active`, `takes.flatten`, `takes.delete`) expands this way, through one helper, `edit_group_members` in a new `engine/src/edit_groups.rs`. The UI never passes `exact`; acting on one member is done by making the group inactive (Toggle Group Active, `track.group_toggle`). One command, one undo step, for all members. Reason: Logic's group editing and Live's linked-track editing agree on a persistent link, and a persistent link is what prevents the silent error: a member forgotten in an ad hoc selection plays a different performance than the rest of the kit at every seam. The folder group (Ctrl+G, ADR 0024) is a routing object and often holds a later overdub that must not comp with the kit.
+2. **Preflight.** Resolve and validate every member before mutation, including frozen members that would otherwise be skipped. A member with no overlapping stack is skipped and named. A member with a stack but no requested take refuses the transaction. Compare logical requested-take coverage after virtual lifting, not physical crossfade extensions.
+
+   Within the edited interval and adjacent segments needed for absorption or fades, participating members must have the same logical active take partition. Otherwise refuse with "{track} has a different comp layout than {lead}". Boundary commands require the same boundary position and left and right take numbers; otherwise use that refusal. Different active playlist indices are allowed: each member edits its own active playlist.
+
+   A member whose requested-take coverage differs from the lead's refuses the transaction with "{track} has take {n} over a different range than {lead}". A skipped member is named in the reply's `skipped` and in the status line suffix "; skipped {names}: no takes there". Skipping a member without stacks and refusing on a member without the take are the maintainer's decisions **(maintainer)**. Reason: a partial group comp is the phase error the group exists to prevent; differing coverage is the same error over part of the range.
+3. Compute the complete resulting partition once. Mixed audio and MIDI members share logical boundaries; MIDI never receives fades and is excluded from audio-handle minima. Audio members use identical actual fade lengths, shapes and curvatures. Incompatible existing boundary fades refuse with "{track} has a different comp crossfade than {lead}". Audio handle or segment bounds on any member shorten the fade on all participating audio members.
+4. **Other commands.** A clicked-clip choice uses that clip's range on every participating member; it must not activate a longer whole clip beyond that range. It uses the same transaction with automatic creation of new fades disabled. A whole-lane choice and Delete Take skip and name members lacking the number; Delete Take refuses all when the number plays on any participating member. Flatten skips and names members with no stacks. An explicit `stack` index remains a single-track address and requires `exact: true`; expanded commands refuse it with "stack requires exact: true". Group operations publish once and undo once.
 5. **Lanes in a group.** Showing or hiding one member's take lanes (T, the chip, the track menu) shows or
    hides every member's (view state).
 
 ### F. The gestures and the drawing
 
 1. **Swipe.** In a take lane, a primary-button drag (egui's drag; a press egui does not report as a drag is
-   still a click, so the click of decision 6 is unchanged) from x0 to x1 previews the snapped range and runs
+   still a click, so the click of decision 6 is unchanged) from x0 to x1 previews the planned result of the snapped range (F.8) and runs
    one `takes.comp` on release with `take` = the lane's number and `[min, max)` of the two snapped edges.
    The lane senses `Sense::click_and_drag()`; drag sensing, the ghost and the boundary handle live in a new
    `ui-studio/src/arrange/take_swipe.rs`; the gesture is a new `Gesture` variant. Success status: "Take {n}
    plays from {a} to {b} on {track}" (single) or "… on {k} tracks" (group), positions as the transport
    counter formats them; `changed: false`: "Take {n} already plays there".
 2. **Ghost.** While dragging nothing in the session changes and nothing is cloned per frame: the lane under
-   the range is filled with `accent` at 25 percent, the main row over the range gets a 1 px `accent`
+   the planned segments (F.8) is filled with `accent` at 25 percent, the main row over them gets a 1 px `accent`
    outline, and in a group the same is drawn on every member's main row and open take *n* lane. A boundary
    drag draws a 2 px `accent` line at the proposed position through the main row and the open lanes of every
    member. Reason: a live rebuild would clone the whole session every frame (five hours, eight tracks, four
@@ -389,7 +351,7 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
    wide tab, `CLIP_NAME_H` tall, at the top of the clip strip; the line continues at 30 percent through the
    open lanes. Hover: horizontal resize cursor and "Comp boundary: take {a} | take {b}. Drag to move;
    right-click for options" plus C.4's shortened note. Dragging it runs `takes.comp_boundary {at, to}` on
-   release. Right-click menu: Crossfade 5 ms, Crossfade 10 ms, Crossfade 20 ms (the current length checked),
+   release. Right-click menu: Crossfade 5 ms, Crossfade 10 ms, Crossfade 20 ms (the actual length checked, F.8),
    Remove Crossfade, Remove Boundary. Statuses: "Comp boundary moved to {pos} on {…}", "Comp boundary
    removed on {…}", "Comp crossfade {x} ms on {…}", "Comp crossfade removed on {…}".
 5. **Keyboard path (maintainer).** The lane menu gains **Use Take {n} for Selection**, which runs
@@ -403,13 +365,20 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
    counter test extends to boundaries). Layout records for tests: `TakeBoundary {track, at, left, right,
    xfade, rect}` and `CompGhost {track, take, start, end, rect}`, in a new file beside `finish.rs`
    (1,321 lines).
-7. **Help.** New help ids for the boundary handle and the lane solo (slice 4) in
-   `ui-studio/src/help/ids.rs`, with their entries.
+7. **Help.** New help ids for the boundary handle, the comp crossfade setting and the lane solo (slice 4) in
+   `ui-studio/src/help/ids.rs`, with their entries (F.9).
+8. **Gesture lifetime.** Escape, capture loss, session replacement, document change or removal of the addressed track cancels the ghost without a command. A release may not apply a plan computed from an older document. Hit testing gives the boundary handle priority over clip movement and the lane swipe priority over arrangement selection.
+
+   The ghost shows the planned clipped and absorbed result, not only the raw pointer range. Its computation uses cached stack data and does not clone the session per frame. Success text reports actual changed segments; a disjoint result must not be described as one continuously replaced range.
+
+   The boundary tooltip shows actual fade length and shape. The preset menu checks the actual value; shortened or custom values are displayed explicitly. The session-setting shape uses the existing fade-shape selector.
+9. Every slice updates `docs/control-protocol.md`, command specifications and replies, the user guide and applicable help entries in the same landing. Slice 1 documents numbering gaps, recovery and historical-number ambiguity. Slice 2 documents swipe, clipping, absorption, processing refusals, fade defaults and Off. Slice 3 documents group expansion and refusals. Slice 4 documents audition lifetime, persistent-operation cancellation and plug-in-state limits. New boundary, comp-setting and audition help ids have catalog entries and layout coverage.
 
 ### G. Lane audition (maintainer; slice 4)
 
 1. **P7 verified.** The proposal's prerequisite holds: the Player compiles a plan from whatever
-   `Arc<Session>` the host gives it (Context). Audition needs host work only, no audio-thread change.
+   `Arc<Session>` the host gives it (Context). Audition needs no audio-thread change; the host work it
+   needs is the publication, guard and lifetime rules of G.3 and G.4.
 2. **The control.** An **S** button at the right of each lane label (left of the menu button). On: the
    track (and, after slice 3, its active edit group) plays take *n* wherever it has material instead of the
    comp. One audition at a time per session; S on another lane moves it. View state: no undo step, not
@@ -417,13 +386,17 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
    frozen track ("Track is frozen").
 3. **How.** A pure engine function `takes::audition(s: &Session, tracks: &[TrackId], take: u32) -> Session`
    returns a copy with `takes::set_active` applied to every stack of each track that has take *n* (no undo,
-   no command). The host keeps `published: Arc<Session>`: the audition copy while one is on, else the
-   document; `sync_player_session` publishes and compares `published`, rebuilt only when the document
-   revision or the audition changes; `Player::plays` in the state-job wait and `plays_instance_processed`
-   in the plug-in header read `published`.
-4. **Ends** on any document change (a new revision), Record, a session replacement or close, or S again.
-   It does not end on Stop. Reason: S is a solo; a solo that turns itself off at Stop would play the comp
-   the next time Play is pressed, which is not what the user left on.
+   no command).
+
+   **Publication and lineage.** Audition is a transient alternative clip arrangement for playback only. The host retains both the source document identity and the published audition identity. Publication caching includes document identity, document revision and audition selection; revision alone is insufficient. Reopen, low-latency changes, monitoring changes and publication failures preserve this distinction and never silently substitute the wrong arrangement.
+
+   **Guards.** Audition cannot begin while recording is engaged or finalizing, while a transport prerequisite is pending, or during a render. Refuse with "Finish recording or rendering before auditioning a take". Group audition applies the same frozen-member, coverage and participation checks as the corresponding take choice, atomically.
+
+   **Persistent operations.** Before Save, Save Copy, autosave state capture, export, bounce, freeze, commit, real-time render, recording preparation, device-state preservation, or a plug-in state operation, end audition and restore publication of the document through the existing lifecycle and lineage barriers. An operation requiring confirmed state waits or refuses through its existing mechanism; it must never accept an audition identity as proof that the document was processed. All serialized sessions and render inputs come from the document.
+
+   This guarantees that the auditioned clip arrangement is not saved or printed. It does not roll back stateful plug-ins' internal response to audio heard during audition; their state capture retains the project's existing semantics after document publication. The user guide states this distinction.
+4. **Lifetime.** Audition ends on any document-identity change, edit, undo, redo, session replacement, close, S again, or any persistent operation listed above. Stop alone does not end it. A persistent visible "Auditioning Take {n}" indicator remains while stopped. Record clears audition before preparing or submitting its start, including Resume after a take-safe locate; clearing it after submission is too late.
+   Reason: S is a solo; a solo that turns itself off at Stop would play the comp the next time Play is pressed, which is not what the user left on.
 5. **The lane label's hover** gains "Click to play this take everywhere (replaces the comp)".
 
 ### Implementation
@@ -436,29 +409,77 @@ workspace test.
 
 | Slice | Work | Files | Gate tests |
 |---|---|---|---|
-| 1. One take number per pass | `pass_first`; `settle_new_takes` with laps and the pass number; lap index on audio pieces; both placements, crash recovery and Slice to MIDI pass it; the status count of B.7. No UI change. | `engine/src/takes.rs`, `io/recording.rs`, `midi_take.rs`, `autosave.rs`, `cmd/slice_to_midi.rs`, `ui-studio/src/host/recording.rs`, new `engine/src/takes_pass_tests.rs` | `pass_numbers_agree_across_tracks_with_an_earlier_punch_and_a_later_track`, `a_lone_clip_takes_the_pass_number_when_another_track_stacks`, `a_first_pass_over_nothing_numbers_nothing`, `audio_and_midi_laps_share_numbers_and_a_dropped_short_lap_leaves_its_number_unused`, `an_empty_midi_lap_keeps_the_numbers_of_the_laps_after_it`, `a_midi_overdub_merge_is_no_pass_track`, `slice_to_midi_numbers_as_a_one_track_pass`, `crash_recovery_numbers_a_pass_as_placement_does`, `per_track_numbers_load_unchanged_and_the_next_pass_takes_one_number`, `uneven_lap_counts_report_the_pass_take_count`; existing take tests unchanged |
-| 2. Swipe comping on one track | `takes.comp`, `takes.comp_boundary`, `takes.comp_crossfade`; `cut_at`; lift and lay (C.3 to C.5) in `activate_clip`'s callers; `CompCrossfade` and `setup.session`; the swipe, ghost, boundary handle and menu, lane menu entries, Session Settings row, take cache boundaries; user guide "Takes and comping" | new `engine/src/takes_comp.rs`, `takes_xfade.rs`, `takes_comp_tests.rs`; `takes.rs`, `takes_join.rs`, `cmd/takes.rs`, `cmd/options.rs`, `model/src/takes.rs`, `model/src/session.rs`; new `ui-studio/src/arrange/take_swipe.rs`, `arrange/take_lanes.rs`, `takes.rs`, `session_settings.rs`, `help/ids.rs`, a layout-record file beside `finish.rs`; `docs/user-guide.md` | `a_swipe_plays_the_take_exactly_over_the_range_and_conserves_material`, `swiping_the_old_take_back_rejoins_one_clip_with_whole_notes_and_fades`, `a_boundary_moved_and_moved_back_restores_the_session`, `removing_a_boundary_leaves_no_fade_inside_a_take`, `laying_and_lifting_a_comp_crossfade_is_the_identity` (gain envelope, sync point, whole fades), `no_comp_crossfade_next_to_a_looped_or_stretched_clip`, `a_comp_crossfade_is_shortened_symmetrically_to_the_handles`, `comp_crossfade_render_has_no_click_and_a_hard_cut_does`, `a_swipe_where_the_take_already_plays_leaves_no_undo_step`, `one_comp_command_is_one_undo_step`, `a_short_remainder_is_absorbed_and_a_short_segment_is_dropped`, `a_swipe_is_clipped_to_a_shorter_take`, `a_frozen_track_refuses_every_comp_command_before_any_change`, `comp_works_before_bar_one`, `a_midi_note_across_a_boundary_sounds_in_the_left_piece_and_returns_whole`, `choosing_a_take_and_recording_after_a_comp_leave_no_fade_inside_a_take`, `delete_take_refuses_a_partly_comped_take`, `flatten_keeps_what_the_comp_sounded_like`, `the_comp_crossfade_setting_round_trips_and_the_default_writes_nothing`, `setup_session_refuses_an_out_of_range_comp_crossfade`, `more_than_one_track_is_refused_until_group_comping`; UI: `a_lane_drag_runs_one_comp_with_the_snapped_range`, `shift_drag_comps_without_snapping`, `a_lane_click_still_chooses_the_whole_clip`, `the_ghost_changes_nothing_until_release`, `the_boundary_handle_drags_and_its_menu_removes`, `use_take_for_selection_comps_the_time_selection_and_is_disabled_without_one`, `the_take_cache_recomputes_no_boundaries_without_an_edit` |
-| 3. The edit group | `edit_group_members` (pure move first, its own commit); expansion, refusal classes and `exact` for every take command; group lanes; group ghosts | new `engine/src/edit_groups.rs`; `cmd/edit.rs`, `cmd/takes.rs`, `takes_comp.rs`, `takes_xfade.rs`; `ui-studio/src/takes.rs`, `arrange/take_swipe.rs`, `arrange/take_lanes.rs` | `edit_select_expands_groups_through_the_shared_helper`, `a_group_comp_gives_every_member_identical_boundaries_and_crossfades`, `a_member_without_the_take_refuses_the_whole_group`, `a_member_with_the_take_over_a_different_range_refuses`, `a_member_without_takes_is_skipped_and_named`, `a_frozen_member_refuses_the_group`, `exact_comps_one_member`, `group_flatten_delete_and_set_active_expand`, `a_group_boundary_needs_a_boundary_on_every_member`, `group_render_sums_like_one_member_and_an_offset_boundary_does_not`, `one_group_command_is_one_undo_step`; UI: `showing_a_members_lanes_shows_the_group`, `the_ghost_draws_on_every_member` |
-| 4. Lane audition | `takes::audition`; the host's `published` session; S per lane; ends of G.4 | `engine/src/takes_comp.rs` (or `takes.rs`), `ui-studio/src/host/plugin_state.rs`, `host/state_guard.rs`, `plugin_header.rs`, `arrange/take_lanes.rs`, `takes.rs`, `help/ids.rs` | `audition_publishes_a_copy_with_the_take_chosen_and_leaves_the_document_alone`, `an_auditioned_render_equals_the_render_with_the_take_chosen`, `an_edit_record_or_session_change_ends_the_audition_and_stop_does_not`, `audition_follows_the_edit_group`, `audition_is_unavailable_on_a_frozen_track`, `state_jobs_wait_on_the_published_session` |
+| 1. One take number per pass | The pass-placement description and one numbering function over it (B.1 to B.3); the pass's numbers on every new piece, the range checked before mutation (B.4); lap index on audio pieces; live placement, audio and MIDI crash recovery and Slice to MIDI share one prepared result (B.5); the status count of B.7; user guide: numbering gaps, recovery and historical-number ambiguity (F.9). No UI change. | `engine/src/takes.rs`, `io/recording.rs`, `midi_take.rs`, `autosave.rs`, `cmd/slice_to_midi.rs`, `ui-studio/src/host/recording.rs`, new `engine/src/takes_pass_tests.rs`; `docs/user-guide.md` | `pass_numbers_agree_across_tracks_with_an_earlier_punch_and_a_later_track`, `a_lone_clip_takes_the_pass_number_when_another_track_stacks`, `a_first_pass_over_nothing_numbers_nothing`, `audio_and_midi_laps_share_numbers_and_a_dropped_short_lap_leaves_its_number_unused`, `an_empty_midi_lap_keeps_the_numbers_of_the_laps_after_it`, `a_midi_overdub_merge_is_no_pass_track`, `slice_to_midi_numbers_as_a_one_track_pass`, `crash_recovery_numbers_a_pass_as_placement_does`, `per_track_numbers_load_unchanged_and_the_next_pass_takes_one_number`, `uneven_lap_counts_report_the_pass_take_count`, `recovery_audio_then_midi_uses_one_preplacement_number`, `single_clips_on_different_laps_do_not_trigger_unnumbered_exception`, `cancelled_resume_places_no_phantom_pass`, `record_off_pause_and_fault_finalize_one_pass`, `empty_unplaced_and_merged_passes_report_actual_counts`, `take_number_overflow_preserves_recording_without_duplicate_numbers`, `existing_explicit_and_derived_take_identities_do_not_change`; existing take tests unchanged |
+| 2. Swipe comping on one track | `takes.comp`, `takes.comp_boundary`, `takes.comp_crossfade` with the shared command contract (A.2); the atomic edit plan (A.3); recognition, lift and lay (C.3 to C.5), around `takes.set_active` and before recording's placement (A.4); material and edit preservation (A.8); `CompCrossfade`, its load repair and `setup.session`; the swipe, ghost, boundary handle and menu, lane menu entries, Session Settings row, take cache boundaries; control protocol and user guide "Takes and comping" (F.9) | new `engine/src/takes_comp.rs`, `takes_xfade.rs`, `takes_comp_tests.rs`; `takes.rs`, `takes_join.rs`, `cmd/takes.rs`, `io/recording.rs`, `midi_take.rs`, `cmd/options.rs`, `model/src/takes.rs`, `model/src/session.rs`; new `ui-studio/src/arrange/take_swipe.rs`, `arrange/take_lanes.rs`, `takes.rs`, `session_settings.rs`, `help/ids.rs`, a layout-record file beside `finish.rs`; `docs/control-protocol.md`, `docs/user-guide.md` | `a_swipe_plays_the_take_exactly_over_the_range_and_conserves_material`, `swiping_the_old_take_back_rejoins_one_clip_with_whole_notes_and_fades`, `a_boundary_moved_and_moved_back_restores_the_take_material`, `removing_a_boundary_leaves_no_fade_inside_a_take`, `laying_and_lifting_a_comp_crossfade_is_the_identity` (gain envelope, sync point, whole fades), `no_comp_crossfade_next_to_a_looped_or_stretched_clip`, `a_comp_crossfade_is_shortened_symmetrically_to_the_handles`, `comp_crossfade_render_passes_the_discontinuity_probe_and_a_hard_cut_fails`, `a_swipe_where_the_take_already_plays_leaves_no_undo_step`, `one_comp_command_is_one_undo_step`, `a_short_remainder_is_absorbed_and_a_short_segment_is_dropped`, `a_swipe_is_clipped_to_a_shorter_take`, `a_frozen_track_refuses_every_comp_command_before_any_change`, `comp_works_before_bar_one`, `a_midi_note_across_a_boundary_sounds_in_the_left_piece_and_returns_whole`, `choosing_a_take_and_recording_after_a_comp_leave_no_fade_inside_a_take`, `delete_take_refuses_a_partly_comped_take`, `flatten_keeps_what_the_comp_sounded_like`, `the_comp_crossfade_setting_round_trips_and_the_default_writes_nothing`, `setup_session_refuses_an_out_of_range_comp_crossfade`, `more_than_one_track_is_refused_until_group_comping`, `manual_asymmetric_crossfade_is_preserved_or_refused_without_change`, `unequal_inner_fade_shapes_are_not_normalized_by_comping`, `crossfade_round_trip_preserves_complete_clips_after_save_reload`, `crossfade_handles_preserve_gain_points_sync_points_and_outer_fades`, `comp_cut_through_existing_fade_preserves_render_or_refuses`, `comp_preserves_loop_phase_and_stretched_source_mapping`, `comp_does_not_expose_duplicate_playlist_copies_as_takes`, `unchanged_unnumbered_comp_does_not_materialize_or_allocate`, `batch_activation_does_not_invalidate_pending_piece_ids`, `one_sample_boundary_move_is_not_dropped_as_a_short_swipe`, `boundary_fade_resize_cannot_overlap_neighboring_fades`, `remove_boundary_stops_at_the_first_source_gap`, `comp_conserves_source_intervals_notes_and_controllers_not_only_lengths`, `recording_over_comp_lifts_before_duplicate_and_placement`, `flatten_render_matches_before_and_after_with_short_handles`, `comp_undo_redo_restores_exact_snapshots`, `midi_boundary_orders_note_off_and_pedal_release_before_right_events`, `midi_boundary_preserves_pitch_bend_and_program_stream_semantics`, `looped_midi_and_negative_pickups_keep_their_existing_mapping`; UI: `a_lane_drag_runs_one_comp_with_the_snapped_range`, `shift_drag_comps_without_snapping`, `a_lane_click_still_chooses_the_whole_clip`, `the_ghost_changes_nothing_until_release`, `the_boundary_handle_drags_and_its_menu_removes`, `use_take_for_selection_comps_the_time_selection_and_is_disabled_without_one`, `the_take_cache_recomputes_no_boundaries_without_an_edit`, `stale_or_cancelled_swipe_commits_nothing` |
+| 3. The edit group | `edit_group_members` (pure move first, its own commit; transitive expansion is a separate behavioral commit with tests, E.1); expansion, preflight, refusal classes and `exact` for every take command; group lanes; group ghosts; control protocol and user guide (F.9) | new `engine/src/edit_groups.rs`; `cmd/edit.rs`, `cmd/takes.rs`, `takes_comp.rs`, `takes_xfade.rs`; `ui-studio/src/takes.rs`, `arrange/take_swipe.rs`, `arrange/take_lanes.rs`; `docs/control-protocol.md`, `docs/user-guide.md` | `edit_select_expands_groups_through_the_shared_helper`, `a_group_comp_gives_every_member_identical_boundaries_and_crossfades`, `a_member_without_the_take_refuses_the_whole_group`, `a_member_with_the_take_over_a_different_range_refuses`, `a_member_without_takes_is_skipped_and_named`, `a_frozen_member_refuses_the_group`, `exact_comps_one_member`, `group_flatten_delete_and_set_active_expand`, `a_group_boundary_needs_a_boundary_on_every_member`, `group_render_sums_like_one_member_and_an_offset_boundary_does_not`, `one_group_command_is_one_undo_step`, `overlapping_edit_groups_expand_transitively`, `different_comp_layouts_refuse_the_entire_group`, `mixed_audio_midi_group_shares_boundaries_without_midi_fades`, `different_active_playlists_do_not_change_group_scope`; UI: `showing_a_members_lanes_shows_the_group`, `the_ghost_draws_on_every_member` |
+| 4. Lane audition | `takes::audition`; publication and lineage, guards, persistent-operation barriers and lifetime (G.3, G.4); S per lane; the stopped-state indicator; user guide (F.9) | `engine/src/takes_comp.rs` (or `takes.rs`), `ui-studio/src/host/plugin_state.rs`, `host/state_guard.rs`, `plugin_header.rs`, `arrange/take_lanes.rs`, `takes.rs`, `help/ids.rs`; the host's save, autosave, render and recording entry points; `docs/user-guide.md` | `audition_publishes_a_copy_with_the_take_chosen_and_leaves_the_document_alone`, `an_auditioned_render_equals_the_render_with_the_take_chosen`, `an_edit_record_or_session_change_ends_the_audition_and_stop_does_not`, `audition_follows_the_edit_group`, `audition_is_unavailable_on_a_frozen_track`, `state_jobs_end_the_audition_and_wait_on_the_document`, `audition_cannot_start_during_recording_or_rendering`, `save_autosave_and_reopen_restore_document_lineage_before_capture`, `offline_and_realtime_prints_never_use_audition_clip_selection`, `record_and_resume_restore_document_before_start_submission`, `audition_stop_persists_with_visible_indicator_and_undo_clears_it` |
+
+Additional deterministic gates:
+
+- `manual_asymmetric_crossfade_is_preserved_or_refused_without_change`
+- `unequal_inner_fade_shapes_are_not_normalized_by_comping`
+- `crossfade_round_trip_preserves_complete_clips_after_save_reload`
+- `crossfade_handles_preserve_gain_points_sync_points_and_outer_fades`
+- `comp_cut_through_existing_fade_preserves_render_or_refuses`
+- `comp_preserves_loop_phase_and_stretched_source_mapping`
+- `comp_does_not_expose_duplicate_playlist_copies_as_takes`
+- `unchanged_unnumbered_comp_does_not_materialize_or_allocate`
+- `batch_activation_does_not_invalidate_pending_piece_ids`
+- `one_sample_boundary_move_is_not_dropped_as_a_short_swipe`
+- `boundary_fade_resize_cannot_overlap_neighboring_fades`
+- `remove_boundary_stops_at_the_first_source_gap`
+- `comp_conserves_source_intervals_notes_and_controllers_not_only_lengths`
+- `recording_over_comp_lifts_before_duplicate_and_placement`
+- `flatten_render_matches_before_and_after_with_short_handles`
+- `comp_undo_redo_restores_exact_snapshots`
+- `recovery_audio_then_midi_uses_one_preplacement_number`
+- `single_clips_on_different_laps_do_not_trigger_unnumbered_exception`
+- `cancelled_resume_places_no_phantom_pass`
+- `record_off_pause_and_fault_finalize_one_pass`
+- `empty_unplaced_and_merged_passes_report_actual_counts`
+- `take_number_overflow_preserves_recording_without_duplicate_numbers`
+- `existing_explicit_and_derived_take_identities_do_not_change`
+- `overlapping_edit_groups_expand_transitively`
+- `different_comp_layouts_refuse_the_entire_group`
+- `mixed_audio_midi_group_shares_boundaries_without_midi_fades`
+- `different_active_playlists_do_not_change_group_scope`
+- `midi_boundary_orders_note_off_and_pedal_release_before_right_events`
+- `midi_boundary_preserves_pitch_bend_and_program_stream_semantics`
+- `looped_midi_and_negative_pickups_keep_their_existing_mapping`
+- `audition_cannot_start_during_recording_or_rendering`
+- `save_autosave_and_reopen_restore_document_lineage_before_capture`
+- `offline_and_realtime_prints_never_use_audition_clip_selection`
+- `record_and_resume_restore_document_before_start_submission`
+- `audition_stop_persists_with_visible_indicator_and_undo_clears_it`
+- `stale_or_cancelled_swipe_commits_nothing`
+
+Conservation tests compare interval mappings and complete event multisets. Rendering tests compare retained material outside the explicitly authorized fade windows. Group tests include unequal source handles and nonidentical microphone signals. Device-free host tests inject publication failure and pending acknowledgments; requested-session identity alone is not evidence that the audio side applied the correct plan.
 
 What the named tests assert, where the name does not say it:
 
 - `pass_numbers_agree_…`: three armed tracks, one punched in over part of an earlier pass and one created
   after pass 1, all show the same number for pass 3; the later track has no lane for 1 or 2.
-- `comp_crossfade_render_has_no_click_and_a_hard_cut_does`: two audio takes of one 220 Hz sine at amplitude
+- `comp_crossfade_render_passes_the_discontinuity_probe_and_a_hard_cut_fails`: two audio takes of one 220 Hz sine at amplitude
   0.5, take 2 in antiphase, 48 kHz; a swipe puts the boundary at a peak of take 1. Over the 20 ms around the
   boundary, the largest sample-to-sample step of the offline render is at most twice the largest step of
   take 1 alone over the same window. Negative control in the same test: the same swipe with the setting Off
-  gives a step above that bound (about the full peak-to-peak, 1.0).
+  gives a step above that bound (about the full peak-to-peak, 1.0). It is a discontinuity probe on one signal, not proof that a comp crossfade is click-free on
+  arbitrary audio.
 - `group_render_sums_…`: three members holding identical takes; after the group comp, the render of the
   three summed equals three times one member's render within 1e-6 (an in-process comparison, no pinned
   hash); negative control: one member's boundary moved by 48 samples by hand exceeds that bound around the
-  seam.
+  seam. It detects unequal boundary processing across members; it does not prove the absence
+  of comb filtering in general.
 - `a_swipe_plays_the_take_exactly_…`: after the swipe the active playlist plays take *n* over exactly the
-  segments; for every take, the total material (sum of clip lengths over all playlists, ignoring crossfade
-  overlap) is what it was; no clip id appears twice.
-- `audition_publishes_…`: on the device-free Player, after S the Player holds the audition copy
-  (`has_requested_session`), the document is equal to before, and the undo history did not grow.
+  segments; for every take, the source mapping over its logical intervals, including hidden material, is what
+  it was (A.8: crossfade handles are counted separately, and equal total lengths are not taken as evidence); no
+  clip id appears twice.
+- `a_boundary_moved_and_moved_back_restores_the_take_material`: moving a boundary and moving it back restores
+  the original take material and clip properties, excluding newly allocated clip ids and allocator history
+  (A.8); undo restoring the exact snapshot is `comp_undo_redo_restores_exact_snapshots`.
+- `audition_publishes_…`: on the device-free Player, after S the Player has requested the audition copy
+  (`has_requested_session`) and its publication is confirmed (requested identity alone is not taken as evidence),
+  the document is equal to before, and the undo history did not grow.
 
 ### Out of scope
 
@@ -472,7 +493,7 @@ playing a take's material on two tracks at once.
 
 Made by the maintainer (2026-12-05):
 
-1. Option A storage: a swipe is the take choice over a range; no format change, no migration; saved
+1. Option A storage: a swipe is the take choice over a range; no new clip or track field, no format-version break, no new migration; saved
    alternate comps out of scope.
 2. Comp boundaries get an automatic crossfade, visible, adjustable, removable, with a setting that can be
    Off: the recorded exception of section C.
@@ -485,25 +506,42 @@ Made by the maintainer (2026-12-05):
 8. Lane audition as the last slice.
 9. Use Take n for Selection in the lane menu; no new keys.
 
-Decided by this record, which the maintainer may overturn:
+Decided by this record, which the maintainer may overturn. After the first judging round, items 1, 4, 5, 7, 11
+and 12 are accepted (with the conditions now written into the body), item 3 is accepted with conditions, and
+item 2's default, presets and range and items 6, 8, 9 and 10 are the maintainer's product calls:
 
 1. **Shift, not Alt/Cmd, bypasses snapping** (D.1): Shift already does on every arrangement drag; Alt and
    Ctrl/Cmd copy. Alternative: Alt/Cmd for the comp drag only, which would make the comp drag the one
-   arrangement drag with a different bypass.
-2. **The setting is per session** (C.2), default 10 ms equal power, presets Off, 5, 10 and 20 ms, range 0 to
-   100 ms over the protocol. Alternative: a per-machine preference.
+   arrangement drag with a different bypass. *Judged: accepted.*
+2. **The setting is per session** (C.2), default 10 ms Equal Power, presets Off, 5, 10 and 20 ms, range 0 to
+   100 ms over the protocol. Alternative: a per-machine preference. *Judged: per-session storage accepted; the
+   default, presets and range are the maintainer's product call.* The trade-off: Equal Power keeps the power of
+   uncorrelated takes steady but raises identical in-phase material by about 3 dB at the midpoint; Linear (equal
+   gain) avoids that rise on identical material but dips in power by about 3 dB on uncorrelated takes. The
+   judging round would favor Linear for strongly correlated alternate material and does not block on Equal Power.
 3. **Crossfades are centered on the boundary and only between unlooped, unstretched audio clips** (C.4).
-   Alternative: Logic-style placement before the boundary, which would need the junction stored.
-4. **Whole-take choices and recordings make no crossfade** but keep the existing ones (A.4).
-5. **A MIDI note belongs to the piece it starts in** (A.5).
-6. **Minimum segment** max(2 × crossfade, 5 ms), 5 ms on MIDI, with outward absorption (D.2).
-7. **Differing take coverage in a group refuses the command** (E.2, third class), an extension of
-   decision 5.
+   Alternative: Logic-style placement before the boundary, which would need the junction stored. *Judged:
+   accepted with conditions: reversible recognition (C.3) and segment and fade bounds (D.2).*
+4. **Whole-take choices and recordings make no crossfade** but lift and lay back the existing ones, a recording
+   before its placement (A.4). *Judged: accepted, with lifting before destructive placement and preservation of
+   unaffected fades (A.4, A.8).*
+5. **A MIDI note belongs to the piece it starts in** on unlooped MIDI (A.5). *Judged: accepted for unlooped MIDI,
+   with the event and controller contract of A.5.*
+6. **Minimum segment** max(2 × crossfade, 5 ms), 5 ms on MIDI, applied to resulting segments and not to boundary
+   moves, with outward absorption (D.2). *The maintainer's product call:* the 5 ms floor and the absorption are
+   product choices, not engineering necessities; the absorbed result is shown (F.8).
+7. **Differing take coverage in a group refuses the command** (E.2), an extension of decision 5. *Judged:
+   accepted; the current comp layout and boundary compatibility are preflighted too (E.2).*
 8. **Every take command expands the edit group**, including Choose Take, Flatten and Delete Take, and
-   showing one member's lanes shows the group's (E.4, E.5).
-9. **A boundary's crossfade is set from a preset submenu**, not a length dialog (F.4).
-10. **Audition does not end at Stop** (G.4); the proposal ended it there.
-11. **The pass is the host's placement**, a take-safe locate starts a new pass, and a first recording over
-    nothing on every track numbers nothing (B.1, B.3).
+   showing one member's lanes shows the group's (E.1, E.4, E.5). *The maintainer's product call:* technically
+   acceptable with the scope, stack addressing and atomic refusal rules of section E.
+9. **A boundary's crossfade is set from a preset submenu**, not a length dialog (F.4). *The maintainer's product call:*
+   acceptable while actual, custom and shortened values stay visible (F.4, F.8).
+10. **Audition does not end at Stop** (G.4); the proposal ended it there. *The maintainer's product call:* acceptable with the
+    stopped-state indicator and the persistent-operation barriers (G.3, G.4).
+11. **A pass is one latched capture finalized by the transport lifecycle** (B.1): a take-safe locate finalizes
+    it and Resume prepares a new pass; a first recording over nothing numbers nothing only when every new piece
+    belongs to lap 0, each track places one clip and none has take material there (B.3). *Judged: lifecycle
+    basis accepted; the mechanics number once from a complete pre-placement description (B.2, B.3).*
 12. **Refusal texts follow today's take commands** and so appear after "bad parameters for \`takes.…\`:"
-    in the status line. Alternative: strip the prefix for take commands, a change to every take refusal.
+    in the status line. Alternative: strip the prefix for take commands, a change to every take refusal. *Judged: accepted.*
