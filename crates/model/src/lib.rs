@@ -52,6 +52,7 @@ pub mod slicing;
 mod source;
 mod takes;
 mod track;
+mod track_group;
 mod unplaced_take;
 pub use unplaced_take::UnplacedTake;
 
