@@ -42,8 +42,8 @@ const NUMBER_GAP: f32 = 4.0;
 pub const NOISE_FROM: usize = 16;
 
 /// What a pad shows: its two parameters (across, up), the matrix destinations their trails read,
-/// the axis names as printed, the readouts' letters, its help entry and its id (also the merge key
-/// of its gesture).
+/// the axis names as printed (moved into the panel's record, not copied), the readouts' letters,
+/// its help entry and its id (also the merge key of its gesture).
 pub(crate) struct PadSpec<'a> {
     pub params: [&'a str; 2],
     pub dests: [usize; 2],
@@ -53,10 +53,12 @@ pub(crate) struct PadSpec<'a> {
     pub salt: &'a str,
 }
 
-/// What a picker lists: each model's (short, full) name, its groups (label, first model, rows; at
-/// most one group draws no label column), its help entry and its id.
+/// What a picker lists: how many models and each one's (short, full) name from the instrument's
+/// static table (no list is built per frame), its groups (label, first model, rows; at most one
+/// group draws no label column), its help entry and its id.
 pub(crate) struct PickerSpec<'a> {
-    pub models: &'a [(&'a str, &'a str)],
+    pub count: usize,
+    pub names: fn(usize) -> (&'static str, &'static str),
     pub groups: &'a [(&'a str, usize, usize)],
     pub help: crate::help::Id,
     pub salt: &'a str,
@@ -110,7 +112,7 @@ pub fn pad_drag(prev: [f32; 2], at: [f32; 2], delta: [f32; 2], fine: bool) -> [f
 }
 
 /// The pad and its readouts.
-pub(crate) fn pad(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, spec: &PadSpec, out: &mut InstrumentLayout) {
+pub(crate) fn pad(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, spec: PadSpec, out: &mut InstrumentLayout) {
     let t = &TOKENS;
     let [xid, yid] = spec.params;
     let (Some(tp), Some(mp)) = (dev.param(xid), dev.param(yid)) else { return };
@@ -161,7 +163,7 @@ pub(crate) fn pad(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, spec: 
     p.circle_filled(c, HALO, t.signal.gamma_multiply(alpha::PAD_HALO));
     p.circle(c, DOT, t.signal, Stroke::new(2.0, t.text));
     let lbl = |text: &str, anchor: Align2, at: Pos2| widgets::role_text(&p, &tokens::READOUT_DISPLAY, text, t.text_faint, anchor, at);
-    out.hero.pad_labels = spec.labels.clone();
+    out.hero.pad_labels = spec.labels;
     lbl(&out.hero.pad_labels[0], Align2::LEFT_BOTTOM, pos2(rect.min.x + 8.0, rect.max.y - 6.0));
     lbl(&out.hero.pad_labels[1], Align2::LEFT_TOP, pos2(rect.min.x + 8.0, rect.min.y + 6.0));
     let ry = rect.max.y + 6.0 + PAD_READOUT / 2.0;
@@ -195,7 +197,7 @@ pub(crate) fn picker(
     out: &mut InstrumentLayout,
 ) {
     let t = &TOKENS;
-    let count = spec.models.len();
+    let count = spec.count;
     let per_row = columns(count);
     let grouped = spec.groups.len() > 1;
     let focus_id = egui::Id::new((spec.salt, dev.uid()));
@@ -239,7 +241,7 @@ pub(crate) fn picker(
             );
             let resp = ui.interact(r, focus_id.with(m), Sense::click());
             crate::help::hover(ui, &resp, spec.help);
-            let (short, full) = spec.models[m];
+            let (short, full) = (spec.names)(m);
             let resp = resp.on_hover_text(full);
             if resp.clicked() {
                 new = Some(m);

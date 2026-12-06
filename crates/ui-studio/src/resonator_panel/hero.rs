@@ -80,11 +80,11 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
         help: Id::ResonatorPad,
         salt: "resonator_pad",
     };
-    shared::pad(app, ui, dev, Rect::from_min_size(pos2(pad_x, pad_y), vec2(PAD, PAD)), &spec, out);
+    shared::pad(app, ui, dev, Rect::from_min_size(pos2(pad_x, pad_y), vec2(PAD, PAD)), spec, out);
     let py = y + dh + space::PANEL_GAP;
-    let names = models::picker_names();
-    let picker = PickerSpec { models: &names, groups: &[], help: Id::ResonatorModel, salt: "resonator_picker" };
-    let ph = shared::picker_height(names.len());
+    let picker =
+        PickerSpec { count: models::MODEL_TEXT.len(), names: models::picker_name, groups: &[], help: Id::ResonatorModel, salt: "resonator_picker" };
+    let ph = shared::picker_height(models::MODEL_TEXT.len());
     shared::picker(app, ui, dev, Rect::from_min_max(pos2(inner.min.x, py), pos2(inner.max.x, py + ph)), model, &picker, lay, out);
     // The lines on strums and rate.
     let mut ly = py + ph + space::PANEL_GAP;

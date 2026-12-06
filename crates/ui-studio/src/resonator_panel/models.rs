@@ -65,8 +65,9 @@ pub fn model_text(m: usize) -> &'static ModelText {
     &MODEL_TEXT[m.min(MODEL_TEXT.len() - 1)]
 }
 
-/// The picker's (short, full) names.
+/// Model `m`'s (short, full) names for the picker (clamped to the table).
 #[must_use]
-pub fn picker_names() -> Vec<(&'static str, &'static str)> {
-    MODEL_TEXT.iter().map(|m| (m.short, m.name)).collect()
+pub fn picker_name(m: usize) -> (&'static str, &'static str) {
+    let t = model_text(m);
+    (t.short, t.name)
 }

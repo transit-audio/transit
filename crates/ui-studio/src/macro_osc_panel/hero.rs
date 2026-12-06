@@ -99,11 +99,16 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
         help: crate::help::Id::MacroOscTimbre,
         salt: "macro_osc_pad",
     };
-    pad(app, ui, dev, Rect::from_min_size(pos2(pad_x, y), vec2(PAD, PAD)), &spec, out);
+    pad(app, ui, dev, Rect::from_min_size(pos2(pad_x, y), vec2(PAD, PAD)), spec, out);
     let py = y + DISPLAY_H + space::PANEL_GAP;
-    let names: Vec<(&str, &str)> = (0..MODELS.len()).map(|m| (model_info(m).short_name, model_info(m).name)).collect();
     let groups = [("Pitched", 0usize, 2usize), ("Noise · Perc", NOISE_FROM, 1)];
-    let spec = PickerSpec { models: &names, groups: &groups, help: crate::help::Id::MacroOscModel, salt: "macro_osc_picker" };
+    let spec = PickerSpec {
+        count: MODELS.len(),
+        names: |m| (model_info(m).short_name, model_info(m).name),
+        groups: &groups,
+        help: crate::help::Id::MacroOscModel,
+        salt: "macro_osc_picker",
+    };
     picker(app, ui, dev, Rect::from_min_max(pos2(inner.min.x, py), pos2(inner.max.x, py + picker_h())), model, &spec, lay, out);
 }
 
