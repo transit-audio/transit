@@ -14,6 +14,9 @@
 //! Slice S2f: the status line (section 12), its state text derived from the phase and arbitrated
 //! once per transition (`status_line`).
 //!
+//! ADR 0043 slice 1 groundwork (unused by the app until that slice's activation): the typed
+//! ingress of the selected sync source's transport messages (`source`).
+//!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
@@ -25,6 +28,7 @@ mod matrix;
 mod phase;
 mod readers;
 mod reducer;
+mod source;
 mod status_line;
 mod types;
 
@@ -39,6 +43,9 @@ pub use readers::{Beside, capabilities, record_engaged, resume_ready, running, s
 #[cfg(test)]
 use reducer::cell;
 use reducer::next;
+pub use source::{
+    Decoded, Ineligible, IngressCutoff, SelectedSource, SongPosition, SourceEvent, SourceMessage, continue_target, decode, followed_start_target,
+};
 pub use status_line::{MessageKind, Shows, StatusLine, StatusMessage, StatusState};
 pub use types::{
     DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Speed,
