@@ -9,9 +9,10 @@
 //!   below in `value` after their letters in `text.faint`.
 //! - **Model picker:** the models numbered in the firmware's order, as many columns as models up
 //!   to eight ([`columns`]); a picker with more than one group labels them in a 92 px column on the
-//!   left. A button prints the model's short name and its tooltip the full one. The current model is
-//!   outlined in `signal` on the option fill; a click selects, and with the picker focused the arrow
-//!   keys move (left and right one, up and down a row).
+//!   left, each group starting a row and running to the next group's first model. A button prints
+//!   the model's short name and its tooltip the full one. The current model is outlined in `signal`
+//!   on the option fill; a click selects, and with the picker focused the arrow keys move (left and
+//!   right one, up and down a row: to the model in the same column).
 
 use super::{Dev, InstrumentLayout, finish};
 use crate::StudioApp;
@@ -103,6 +104,30 @@ pub fn model_step_in(model: usize, key: egui::Key, count: usize, per_row: usize)
         _ => return None,
     };
     (next < count).then_some(next)
+}
+
+/// The model after an arrow key in a picker whose `groups` (label, first model, rows) stack as rows
+/// of `per_row`: left and right step one, up and down move to the model in the same column of the
+/// row above or below, across a group's edge (a group's last row may be short). Without groups it
+/// is [`model_step_in`].
+pub fn grouped_step(model: usize, key: egui::Key, count: usize, per_row: usize, groups: &[(&str, usize, usize)]) -> Option<usize> {
+    if groups.len() <= 1 || !matches!(key, egui::Key::ArrowUp | egui::Key::ArrowDown) {
+        return model_step_in(model, key, count, per_row);
+    }
+    let per_row = per_row.max(1);
+    // Each model's (row, column) in the stacked grid.
+    let mut slots = Vec::with_capacity(count);
+    let mut row0 = 0;
+    for (g, (_, first, rows)) in groups.iter().enumerate() {
+        let end = groups.get(g + 1).map_or(count, |n| n.1).min(count);
+        for m in *first..end {
+            slots.push((m, row0 + (m - first) / per_row, (m - first) % per_row));
+        }
+        row0 += rows;
+    }
+    let (_, row, col) = *slots.iter().find(|s| s.0 == model)?;
+    let target = if key == egui::Key::ArrowUp { row.checked_sub(1)? } else { row + 1 };
+    slots.iter().find(|s| s.1 == target && s.2 == col).map(|s| s.0)
 }
 
 /// The pad's normalized position after a drag: absolute (the pointer's place in the pad) or,
@@ -212,7 +237,7 @@ pub(crate) fn picker(
     if focused && !ui.ctx().egui_wants_keyboard_input() && !crate::modal::up(ui.ctx()) {
         for key in [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown] {
             if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key))
-                && let Some(m) = model_step_in(new.unwrap_or(model), key, count, per_row)
+                && let Some(m) = grouped_step(new.unwrap_or(model), key, count, per_row, spec.groups)
             {
                 new = Some(m);
             }
@@ -224,14 +249,16 @@ pub(crate) fn picker(
     let whole = [("", 0usize, count.div_ceil(per_row))];
     let groups = if spec.groups.is_empty() { &whole[..] } else { spec.groups };
     let mut gy = rect.min.y;
-    for (name, first, rows) in groups.iter().copied() {
+    for (g, (name, first, rows)) in groups.iter().copied().enumerate() {
+        // A group runs to the next group's first model (its last row may be short).
+        let end = groups.get(g + 1).map_or(count, |n| n.1).min(count);
         if grouped {
             let lr = widgets::role_text(&p, &tokens::LABEL_SECTION, name, t.text_faint, Align2::LEFT_CENTER, pos2(rect.min.x, gy + MODEL_H / 2.0));
             out.hero.groups.push((name.to_string(), r4(lr)));
         }
         for i in 0..rows * per_row {
             let m = first + i;
-            if m >= count {
+            if m >= end {
                 break;
             }
             let (row, col) = (i / per_row, i % per_row);

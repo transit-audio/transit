@@ -389,11 +389,29 @@ pub(crate) fn knob_at_sub(
     lay: &mut EditorLayout,
     out: &mut InstrumentLayout,
 ) -> Rect {
+    knob_at_shown(app, ui, dev, item, None, size, at, lay, out)
+}
+
+/// [`knob_at_sub`] printing `shown_text` in place of the parameter's value text when given: a value
+/// the instrument derives from the parameter for the current model (the Modal Voice's FM Pair
+/// prints its quantized ratio). The control's row records the text printed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knob_at_shown(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    item: (&str, &str, Option<&str>),
+    shown_text: Option<&str>,
+    size: knob::Size,
+    at: Pos2,
+    lay: &mut EditorLayout,
+    out: &mut InstrumentLayout,
+) -> Rect {
     let (id, label, sub) = item;
     let cell = Rect::from_min_size(at, knob::cell_with(size, sub.is_some()));
     let Some(p) = dev.param(id) else { return cell };
     let v = dev.value(app, id);
-    let text = crate::middle_c::param_text(p, v, app.ui.middle_c);
+    let text = shown_text.map_or_else(|| crate::middle_c::param_text(p, v, app.ui.middle_c), str::to_string);
     let dest = (family(dev.info.id).destination_of)(id);
     let synced = division_param(id);
     let k = knob::Knob {
@@ -422,6 +440,9 @@ pub(crate) fn knob_at_sub(
         modulation::drop_route(app, dev, chip.0, d);
     }
     finish(app, &c, dev, p.id, &shown.response, new, lay);
+    if let (Some(text), Some(row)) = (shown_text, lay.rows.last_mut()) {
+        row.value = text.to_string();
+    }
     out.knobs.push(KnobRecord { param: p.id.to_string(), label: label.to_string(), sub: sub.unwrap_or_default().to_string(), knob: shown.layout });
     cell
 }
