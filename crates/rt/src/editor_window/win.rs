@@ -668,7 +668,7 @@ impl EditorWindow {
         // A stretched editor's frame hosts a child of another DPI awareness (issue #153).
         let mixed = if stretched { Some(stretch::Mixed::enter().ok_or_else(|| "cannot host a DPI-unaware editor".to_string())?) } else { None };
         // Where Windows puts a new window, or where the window a reopen replaces was (issue #153).
-        let (x, y) = group::next_place().unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT));
+        let (left, top) = group::next_place().unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT));
         // SAFETY: a registered class and NUL-terminated strings that outlive the call; `ex` is an
         // extended-style value only (0 or `WS_EX_TOOLWINDOW`); no owner and no parent (a top-level
         // window). Created hidden at a placeholder size, at plain coordinates.
@@ -678,8 +678,8 @@ impl EditorWindow {
                 usize::from(classes.frame) as *const u16,
                 title.as_ptr(),
                 FRAME_STYLE,
-                x,
-                y,
+                left,
+                top,
                 100,
                 100,
                 std::ptr::null_mut(),
