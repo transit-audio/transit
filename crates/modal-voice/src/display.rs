@@ -7,6 +7,9 @@
 //!   (each mode's frequency ratio to the key, its weight in the center output from the position
 //!   comb, and how long its band-pass rings).
 //! - [`string_weight`]: the weight of a harmonic in a string's center output (its pickup comb).
+//!   String: bars at nominal harmonic frequencies, with idealized pickup-comb weights; these are not
+//!   measured partial levels. Chord Strings: bars at each of the five strings' nominal harmonic
+//!   frequencies, with idealized pickup-comb weights; these are not measured partial levels.
 //! - [`chord`], [`chord_index`], [`chord_name`]: the five strings' chord table, the chord the
 //!   geometry picks and its name.
 //! - [`fm_filter`]: the FM pair's first filter at the knobs, and its response.
@@ -155,8 +158,10 @@ pub fn ring_seconds(g: f32, r: f32) -> f32 {
 /// The weight (0 to 1) of harmonic `k` (1 is the fundamental) in a string's center output at the
 /// panel's position: the center is the string's output minus its pickup tap, read `c` of a period
 /// back (`KarplusString`: `c = 0.5 - 0.98 |position - 0.5|`), so harmonic `k` passes `|sin(pi k c)|`
-/// of its level (the comb's gain over its largest, 2). Exact for harmonic partials; a stiff string
-/// (geometry above 26%) stretches its partials above the harmonics.
+/// of its level (the comb's gain over its largest, 2). An idealized weight: the ideal delay's sine
+/// formula, where the string reads its tap through a linearly interpolated fractional delay, at
+/// nominal harmonic frequencies; a stiff string (geometry above 26%) stretches its partials above
+/// the harmonics. Not a measured partial level.
 #[must_use]
 pub fn string_weight(position: f32, k: u32) -> f32 {
     let c = 0.5 - 0.98 * (F(position) - 0.5).abs();

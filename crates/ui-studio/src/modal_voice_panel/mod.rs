@@ -69,8 +69,9 @@ pub const GATE_FM: &str = "One voice: a key or the pedal holds the gate (its env
 /// The line on the rate, in the footer.
 pub const RATE: &str = "Runs at 32 kHz in 16-frame blocks, converted to the session rate";
 
-/// The formula over the routing rows: the Modal Voice is one voice, its matrix runs once for the
-/// whole instrument (`ModalVoiceInstrument::sums`).
+/// The formula over the routing rows: the Modal Voice is one voice, its matrix serves the whole
+/// instrument (`ModalVoiceInstrument::sums`). One instrument-wide matrix, evaluated on the part and
+/// shaper control grids.
 pub const FORMULA: &str = "out = amount × curve(source) × via · once for the whole instrument";
 
 /// The board's width and the narrowest the content lays out (the Macro Oscillator's: the Shaper
