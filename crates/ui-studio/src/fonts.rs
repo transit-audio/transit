@@ -127,6 +127,67 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(definitions());
 }
 
+/// The bundled faces (ADR 0045) over `defs`: `faces` are (face name, data) for
+/// `plex-sans-regular`, `plex-sans-medium`, `plex-sans-semibold`, `plex-mono-regular` and
+/// `plex-mono-medium`. Plex for the UI and the numbers, the weights as named families (`bold`
+/// stays, as an alias of the semibold family, for the code that already names it), whatever was in
+/// `defs` behind each family (fallbacks for emoji, icons, Hangul). The app installs this with the
+/// faces it bundles; the layout tests install the same files through [`bundled_for_tests`].
+#[must_use]
+pub fn with_faces(mut defs: FontDefinitions, faces: [(&'static str, Arc<FontData>); 5]) -> FontDefinitions {
+    use crate::tokens::{FAMILY_MONO, FAMILY_MONO_MEDIUM, FAMILY_SANS, FAMILY_SANS_MEDIUM, FAMILY_SANS_SEMIBOLD};
+    for (name, data) in faces {
+        defs.font_data.insert(name.into(), data);
+    }
+    // Each family: its face first, then whatever was there (fallbacks for emoji, icons, Hangul).
+    let mut put = |family: FontFamily, face: &str| {
+        let rest = defs.families.get(&family).cloned().unwrap_or_default();
+        let mut list = vec![face.to_string()];
+        list.extend(rest.into_iter().filter(|f| f != face));
+        defs.families.insert(family, list);
+    };
+    put(FontFamily::Proportional, "plex-sans-regular");
+    put(FontFamily::Monospace, "plex-mono-regular");
+    let proportional = defs.families[&FontFamily::Proportional].clone();
+    let monospace = defs.families[&FontFamily::Monospace].clone();
+    let mut named = |name: &str, face: &str, base: &[String]| {
+        let mut list = vec![face.to_string()];
+        list.extend(base.iter().filter(|f| *f != face).cloned());
+        defs.families.insert(FontFamily::Name(name.into()), list);
+    };
+    named(FAMILY_SANS, "plex-sans-regular", &proportional);
+    named(FAMILY_SANS_MEDIUM, "plex-sans-medium", &proportional);
+    named(FAMILY_SANS_SEMIBOLD, "plex-sans-semibold", &proportional);
+    named(FAMILY_MONO, "plex-mono-regular", &monospace);
+    named(FAMILY_MONO_MEDIUM, "plex-mono-medium", &monospace);
+    named("bold", "plex-sans-semibold", &proportional);
+    defs
+}
+
+/// The app's bundled Plex files (`apps/transit/assets/fonts`), installed as the app installs them
+/// ([`with_faces`]) over egui's default fonts instead of the system's (so a layout test measures
+/// the same text on every platform; the system fonts only stand behind Plex for glyphs it lacks).
+/// The fonts apply from the next frame.
+#[cfg(test)]
+pub fn bundled_for_tests() -> FontDefinitions {
+    macro_rules! font {
+        ($path:literal) => {
+            Arc::new(FontData::from_static(include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/transit/assets/fonts/", $path))))
+        };
+    }
+    let faces = [
+        ("plex-sans-regular", font!("ibm-plex-sans/IBMPlexSans-Regular.ttf")),
+        ("plex-sans-medium", font!("ibm-plex-sans/IBMPlexSans-Medium.ttf")),
+        ("plex-sans-semibold", font!("ibm-plex-sans/IBMPlexSans-SemiBold.ttf")),
+        ("plex-mono-regular", font!("ibm-plex-mono/IBMPlexMono-Regular.ttf")),
+        ("plex-mono-medium", font!("ibm-plex-mono/IBMPlexMono-Medium.ttf")),
+    ];
+    let mut defs = FontDefinitions::default();
+    let base = defs.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    defs.families.insert(FontFamily::Name("bold".into()), base);
+    with_faces(defs, faces)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4,9 +4,8 @@
 //! shared definitions (egui's built-in fonts, the system fonts, the Hangul fallback) stay behind
 //! each family.
 
-use egui::{FontData, FontDefinitions, FontFamily};
+use egui::{FontData, FontDefinitions};
 use std::sync::Arc;
-use transit_ui_studio::tokens::{FAMILY_MONO, FAMILY_MONO_MEDIUM, FAMILY_SANS, FAMILY_SANS_MEDIUM, FAMILY_SANS_SEMIBOLD};
 
 macro_rules! font {
     ($path:literal) => {
@@ -25,42 +24,18 @@ fn faces() -> [(&'static str, Arc<FontData>); 5] {
     ]
 }
 
-/// Plex for the UI and the numbers, the weights as named families (`bold` stays, as an alias of
-/// the semibold family, for the code that already names it), the shared definitions behind them.
+/// Plex for the UI and the numbers, the weights as named families, the shared definitions behind
+/// them (`transit_ui_studio::fonts::with_faces`, which the studio's layout tests install too).
 pub fn definitions() -> FontDefinitions {
-    let mut defs = transit_ui_studio::fonts::definitions();
-    for (name, data) in faces() {
-        defs.font_data.insert(name.into(), data);
-    }
-    // Each family: its face first, then whatever was there (fallbacks for emoji, icons, Hangul).
-    let mut put = |family: FontFamily, face: &str| {
-        let rest = defs.families.get(&family).cloned().unwrap_or_default();
-        let mut list = vec![face.to_string()];
-        list.extend(rest.into_iter().filter(|f| f != face));
-        defs.families.insert(family, list);
-    };
-    put(FontFamily::Proportional, "plex-sans-regular");
-    put(FontFamily::Monospace, "plex-mono-regular");
-    let proportional = defs.families[&FontFamily::Proportional].clone();
-    let monospace = defs.families[&FontFamily::Monospace].clone();
-    let mut named = |name: &str, face: &str, base: &[String]| {
-        let mut list = vec![face.to_string()];
-        list.extend(base.iter().filter(|f| *f != face).cloned());
-        defs.families.insert(FontFamily::Name(name.into()), list);
-    };
-    named(FAMILY_SANS, "plex-sans-regular", &proportional);
-    named(FAMILY_SANS_MEDIUM, "plex-sans-medium", &proportional);
-    named(FAMILY_SANS_SEMIBOLD, "plex-sans-semibold", &proportional);
-    named(FAMILY_MONO, "plex-mono-regular", &monospace);
-    named(FAMILY_MONO_MEDIUM, "plex-mono-medium", &monospace);
-    named("bold", "plex-sans-semibold", &proportional);
-    defs
+    transit_ui_studio::fonts::with_faces(transit_ui_studio::fonts::definitions(), faces())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::FontFamily;
     use transit_ui_studio::tokens;
+    use transit_ui_studio::tokens::{FAMILY_MONO, FAMILY_MONO_MEDIUM, FAMILY_SANS, FAMILY_SANS_MEDIUM, FAMILY_SANS_SEMIBOLD};
 
     fn ctx() -> egui::Context {
         let ctx = egui::Context::default();
