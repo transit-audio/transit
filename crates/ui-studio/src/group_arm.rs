@@ -9,6 +9,8 @@
 //! bar); a press turns all on unless all are on. With no member whose button works, the button
 //! is unavailable, as a track's R is on a track that cannot record. A rack's header is not a
 //! group header here: its I is the rack's own monitor (ADR 0034).
+//!
+//! Arm changes are accepted during recording and count-in. They update session flags and live-input behavior, but the prepared pass keeps its original capture targets; newly armed tracks are recorded only when a subsequent pass is prepared.
 
 use crate::widgets::toggle::Lit;
 use transit_model::{Session, Track};

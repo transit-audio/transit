@@ -1,8 +1,9 @@
-//! A group's R and I (#779) through real pointer clicks on the arrangement's group header and the
-//! group's mixer strip, at 1.0 and 1.5 pixels per point: none, some and all on; nested groups; a
-//! group with MIDI and audio members; a group with nothing to arm; the state after a member is
-//! pressed on its own; the command on a selected group; a press during a recording; the header's
-//! controls apart at the narrowest header.
+//! A group's R and I (#779) through real pointer clicks on the arrangement's group header (full
+//! and compact) and the group's mixer strip, at 1.0 and 1.5 pixels per point: none, some and all
+//! on; nested groups; a group with MIDI and audio members; a group with nothing to arm; the state
+//! after a member is pressed on its own; a record edit group reaching outside the folder; the
+//! command on a selected group; a press during a recording; the header's controls apart at the
+//! narrowest header.
 #![allow(clippy::unwrap_used)]
 
 use crate::StudioApp;
@@ -10,7 +11,7 @@ use crate::arrange::{R4, TrackRow};
 use crate::widgets::toggle::Lit;
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use serde_json::json;
-use transit_model::{TrackId, TrackKind};
+use transit_model::{Group, GroupId, TrackHeight, TrackId, TrackKind};
 
 struct Rig {
     app: StudioApp,
@@ -231,7 +232,7 @@ fn the_groups_mixer_strip_shows_and_drives_the_same_state() {
 }
 
 #[test]
-fn group_header_controls_stay_apart_at_the_narrowest_header() {
+fn group_header_controls_stay_apart_at_160_except_the_existing_deep_a_disclosure_overlap() {
     for zoom in [1.0, 1.5] {
         let mut b = band(zoom);
         // A third level: Gtr becomes a group holding Amp.
@@ -266,6 +267,67 @@ fn group_header_controls_stay_apart_at_the_narrowest_header() {
     }
 }
 
+#[test]
+fn the_compact_group_headers_r_and_i_drive_the_members() {
+    for zoom in [1.0, 1.5] {
+        let mut b = band(zoom);
+        let mut s = b.r.app.engine.session().clone();
+        for t in [b.band, b.kick, b.snare, b.keys, b.guitars, b.gtr, b.click] {
+            s.track_mut(t).unwrap().height = TrackHeight::Mini;
+        }
+        b.r.app.engine.replace_session(s);
+        b.r.frames(3);
+        assert_eq!(b.r.row(b.band).height, 24.0, "{zoom}x: the compact header");
+        let members = [b.kick, b.snare, b.keys, b.gtr];
+        b.r.click(b.r.row(b.band).arm);
+        assert!(members.iter().all(|t| b.r.armed(*t)) && !b.r.armed(b.click), "{zoom}x: the compact R armed every member");
+        assert_eq!(b.r.row(b.band).arm_lit, Lit::On, "{zoom}x");
+        b.r.click(b.r.row(b.snare).arm);
+        assert_eq!(b.r.row(b.band).arm_lit, Lit::Partial, "{zoom}x: partial after a member's own R");
+        b.r.click(b.r.row(b.band).arm);
+        assert!(members.iter().all(|t| b.r.armed(*t)), "{zoom}x: partial: the rest armed");
+        b.r.click(b.r.row(b.band).arm);
+        assert!(members.iter().all(|t| !b.r.armed(*t)), "{zoom}x: all off");
+        b.r.click(b.r.row(b.band).monitor);
+        assert!([b.kick, b.snare, b.gtr].iter().all(|t| b.r.monitored(*t)) && !b.r.monitored(b.keys), "{zoom}x: the compact I");
+        assert_eq!(b.r.app.status.last_text(), "Skipped 1 track in Group 1 without input monitoring: Keys.", "{zoom}x");
+        assert_eq!(b.r.row(b.band).monitor_lit, Lit::On, "{zoom}x");
+    }
+}
+
+/// A record edit group linking Kick (in the folder) to Click (outside it): Click follows the
+/// group's press, but the group's button shows and decides from the folder's members only.
+#[test]
+fn a_record_edit_group_reaches_outside_the_folder_but_not_into_the_groups_state() {
+    for zoom in [1.0, 1.5] {
+        let mut b = band(zoom);
+        let mut s = b.r.app.engine.session().clone();
+        let id = GroupId(s.alloc());
+        s.groups.push(Group {
+            id,
+            name: "Drums".into(),
+            letter: 'a',
+            members: vec![b.kick, b.click],
+            edit: true,
+            mix: true,
+            active: true,
+            color: [0, 0, 0],
+            attributes: vec!["record".into()],
+        });
+        b.r.app.engine.replace_session(s);
+        b.r.frames(2);
+        let members = [b.kick, b.snare, b.keys, b.gtr];
+        b.r.click(b.r.row(b.band).arm);
+        assert!(members.iter().all(|t| b.r.armed(*t)) && b.r.armed(b.click), "{zoom}x: Click follows Kick");
+        // Every folder member armed, Click disarmed: the group shows all on, and a press disarms both.
+        b.r.app.engine.session_mut().track_mut(b.click).unwrap().mixer.record_arm = false;
+        b.r.frames(2);
+        assert_eq!(b.r.row(b.band).arm_lit, Lit::On, "{zoom}x: Click is not part of the group's state");
+        b.r.click(b.r.row(b.band).arm);
+        assert!(members.iter().all(|t| !b.r.armed(*t)) && !b.r.armed(b.click), "{zoom}x: the press disarmed both");
+    }
+}
+
 /// A device-free host, a few blocks in.
 fn host() -> StudioApp {
     let engine = transit_engine::Engine::default();
@@ -284,7 +346,8 @@ fn step(app: &mut StudioApp) {
 }
 
 /// While recording, a group's press is applied as a track's own R press is (neither refuses):
-/// a group of two MIDI tracks, one armed and recording, and a lone MIDI track.
+/// a group of two MIDI tracks, one armed and recording, and a lone MIDI track. Arm changes are accepted during recording and count-in. They update session flags and live-input behavior, but the prepared pass keeps its original capture targets; newly armed tracks are recorded only when a subsequent pass is prepared. This
+/// test checks acceptance and the flags only.
 #[test]
 fn a_group_press_during_a_recording_follows_the_tracks_own_button() {
     use crate::host::lifecycle::TransportPhase;
