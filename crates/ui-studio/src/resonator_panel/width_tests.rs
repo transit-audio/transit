@@ -91,9 +91,9 @@ pub fn open_at(width: f32, ppp: f32, min: Option<f32>) -> (T, TrackId) {
 pub fn each_state(t: &mut T, tr: TrackId, mut check: impl FnMut(&T, String)) {
     for voices in 0..3 {
         t.set(tr, "polyphony", voices as f32);
-        for m in 0..MODEL_TEXT.len() {
+        for (m, text) in MODEL_TEXT.iter().enumerate() {
             t.set(tr, "model", m as f32);
-            check(t, format!("{} at {} voices", MODEL_TEXT[m].name, super::sections::VOICES[voices]));
+            check(t, format!("{} at {} voices", text.name, super::sections::VOICES[voices]));
         }
     }
 }
