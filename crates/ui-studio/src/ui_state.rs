@@ -83,6 +83,13 @@ pub struct UiState {
     pub midi_profile: transit_model::MappingSet,
     /// Transport button settings and assignments by exact device name, never session data.
     pub midi_transport: transit_model::TransportProfiles,
+    /// MIDI sync preferences by port (ADR 0043 section 6), never session data. Written only when
+    /// something differs from the defaults, so a machine that never set one writes the same
+    /// `ui.json` as before; the app's loader and save accept the key through
+    /// [`UiState::OMITTED_WHEN_DEFAULT`]. Nothing acts on it before the activation of ADR 0043
+    /// slice 1: its effective accessors answer Off.
+    #[serde(skip_serializing_if = "transit_model::SyncPrefs::is_empty")]
+    pub midi_sync: transit_model::SyncPrefs,
     /// How a mapped knob takes over a control it is not at: scaled, jump or pickup (ADR 0028,
     /// amendment 2026-10-25). Per machine, with the profile; one setting for every mapping.
     #[serde(default = "transit_model::MapMode::takeover_default")]
@@ -164,6 +171,11 @@ pub struct UiState {
 }
 
 impl UiState {
+    /// The known keys the default state does not write (`skip_serializing_if` at their default).
+    /// A loader that keeps only the keys the default state names must also keep these, and a
+    /// save must remove one that went back to its default.
+    pub const OMITTED_WHEN_DEFAULT: &'static [&'static str] = &["midi_sync"];
+
     /// What a device opens with: the monitoring set and Monitor Armed Tracks, both per machine.
     #[must_use]
     pub fn monitor_settings(&self) -> transit_playback::monitor_path::MonitorSettings {
@@ -201,6 +213,7 @@ impl Default for UiState {
             midi_mappings: midi_learn::Prefs::default(),
             midi_profile: Default::default(),
             midi_transport: Default::default(),
+            midi_sync: Default::default(),
             midi_takeover: transit_model::MapMode::takeover_default(),
             mixer_full: false,
             mixer_height: crate::mixer::default_pane_height(),
@@ -428,5 +441,33 @@ mod round_trip_tests {
         assert_eq!(load(&c4).unwrap().middle_c, transit_midi::MiddleC::C4);
         c4["middle_c"] = json!("C5");
         assert!(load(&c4).is_err(), "a third convention does not load");
+    }
+}
+
+#[cfg(test)]
+mod sync_prefs_tests {
+    use super::UiState;
+    use serde_json::json;
+
+    /// ADR 0043 slice 1: the default state writes no sync key, so the default serialization is
+    /// the one before the field existed; a restored nonempty configuration is kept as stored and
+    /// written back, and nothing in it is effective before the slice's activation.
+    #[test]
+    fn the_default_state_writes_no_sync_key_and_a_restored_configuration_is_kept_inactive() {
+        let default = serde_json::to_value(UiState::default()).unwrap();
+        assert!(default.get("midi_sync").is_none(), "the default serialization is unchanged");
+        let reread: UiState = serde_json::from_value(default.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&reread).unwrap(), default);
+        let stored = json!({
+            "inputs": [{"port": {"backend": "fake", "name": "In", "ordinal": 0, "id": ""}, "mode": "transport_and_clock", "input_delay_ms": 0.0}],
+            "outputs": [{"port": {"backend": "fake", "name": "Out", "ordinal": 0, "id": ""}, "clock": true, "transport": true,
+                         "song_position": true, "idle_clock": false, "output_delay_ms": 0.0}],
+        });
+        let restored: UiState = serde_json::from_value(json!({"midi_sync": stored})).unwrap();
+        assert_eq!(serde_json::to_value(&restored).unwrap()["midi_sync"], stored, "written back as stored");
+        assert!(restored.midi_sync.requested_source().is_some());
+        assert!(restored.midi_sync.effective_source().is_none());
+        let out = &restored.midi_sync.outputs[0].port;
+        assert_eq!(restored.midi_sync.effective_output(out), transit_model::midi_sync::EffectiveOutput::OFF);
     }
 }

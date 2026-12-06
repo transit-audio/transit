@@ -148,8 +148,9 @@ fn decode_ui(value: serde_json::Value) -> Result<transit_ui_studio::UiState, Str
     let mut ui = transit_ui_studio::UiState::default();
     let defaults = serde_json::to_value(&ui).map_err(|error| error.to_string())?;
     for (key, value) in fields {
-        // Unknown fields stay in the raw file; do not repeatedly deserialize them.
-        if defaults.get(key).is_none() {
+        // Unknown fields stay in the raw file; do not repeatedly deserialize them. A known key the
+        // default state omits (written only when it differs from its default) is not unknown.
+        if defaults.get(key).is_none() && !transit_ui_studio::UiState::OMITTED_WHEN_DEFAULT.contains(&key.as_str()) {
             continue;
         }
         accepted.insert(key.clone(), value.clone());
@@ -227,6 +228,15 @@ pub fn save_ui(path: &Path, ui: &transit_ui_studio::UiState) -> Result<(), Strin
     let current = serde_json::to_value(saved).map_err(|error| error.to_string())?;
     let original = raw.clone();
     merge_ui(&mut raw, &previous, &current);
+    // A known key this version read and now omits went back to its default: the merge, which
+    // keeps every key a save leaves out, must not bring the old value back.
+    if let Some(fields) = raw.as_object_mut() {
+        for key in transit_ui_studio::UiState::OMITTED_WHEN_DEFAULT {
+            if previous.get(*key).is_some() && current.get(*key).is_none() {
+                fields.remove(*key);
+            }
+        }
+    }
     // ADR 0044 retires this known preference; preserve unknown future fields.
     if let Some(fields) = raw.as_object_mut() {
         fields.remove("track_height");
@@ -636,5 +646,53 @@ mod array_preservation_tests {
         paths.sort();
         paths.dedup();
         assert_eq!(paths.len(), 16 * 50);
+    }
+}
+
+#[cfg(test)]
+mod sync_preference_tests {
+    use super::*;
+    use transit_engine::model::midi_sync::{SyncChange, SyncMode, SyncPort, SyncPrefs, SyncSwitch};
+
+    fn configured() -> SyncPrefs {
+        let input = SyncPort { backend: "fake".into(), name: "In".into(), ..Default::default() };
+        let output = SyncPort { backend: "fake".into(), name: "Out".into(), ..Default::default() };
+        let mut prefs = SyncPrefs::default();
+        let changes = [
+            SyncChange::InputMode { port: input, mode: SyncMode::Transport },
+            SyncChange::OutputSwitch { port: output, switch: SyncSwitch::Transport, on: true },
+        ];
+        prefs.transact(&changes, true).unwrap();
+        prefs
+    }
+
+    /// ADR 0043 slice 1: the sync preferences are written only when set, and a set configuration
+    /// is read back by the app's loader, which keeps only keys it knows (negative control: without
+    /// the omitted-key list, the loader dropped the saved configuration here).
+    #[test]
+    fn sync_preferences_are_written_only_when_set_and_load_back() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        save_ui(&path, &transit_ui_studio::UiState::default()).unwrap();
+        assert!(read_ui(&path).unwrap().unwrap().get("midi_sync").is_none(), "the default state writes no sync key");
+        assert!(load_ui(&path).unwrap().unwrap().midi_sync.is_empty());
+        let ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        assert!(read_ui(&path).unwrap().unwrap()["midi_sync"]["inputs"].is_array());
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, configured(), "the loader keeps the omitted-when-default key");
+    }
+
+    /// A configuration set back to its defaults leaves `ui.json` (negative control: without the
+    /// removal, the merge that keeps every key a save leaves out brought the old value back).
+    #[test]
+    fn a_sync_configuration_back_at_its_defaults_leaves_ui_json() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        ui.midi_sync = SyncPrefs::default();
+        save_ui(&path, &ui).unwrap();
+        assert!(read_ui(&path).unwrap().unwrap().get("midi_sync").is_none());
+        assert!(load_ui(&path).unwrap().unwrap().midi_sync.is_empty(), "the old configuration is not revived");
     }
 }
