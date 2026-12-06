@@ -583,8 +583,8 @@ pub fn stretch_available() -> bool {
 pub use win::stretch;
 #[cfg(windows)]
 pub use win::{
-    EditorWindow, apply, current_thread_id, group, hide_thread_windows, place_next, place_of, raise_window, resize_content, take_created,
-    window_state,
+    EditorWindow, apply, current_thread_id, group, hide_thread_windows, minimize_window, place_next, place_of, raise_window, resize_content,
+    take_created, window_state,
 };
 
 #[cfg(target_os = "linux")]
@@ -727,6 +727,13 @@ pub fn place_of(_window: usize) -> Option<(i32, i32)> {
 /// Nothing to place here (see [`place_of`]).
 #[cfg(not(windows))]
 pub fn place_next(_at: Option<(i32, i32)>) {}
+
+/// A reopen does not minimize a window here (see the Windows version): false.
+#[cfg(not(windows))]
+#[must_use = "false: nothing was minimized"]
+pub fn minimize_window(_window: usize) -> bool {
+    false
+}
 
 #[cfg(test)]
 mod tests {

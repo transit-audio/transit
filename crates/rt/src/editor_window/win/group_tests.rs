@@ -272,3 +272,66 @@ fn a_frame_made_after_place_next_is_created_at_the_old_frames_place() {
         w.close();
     }
 }
+
+/// Issue #153 review: the reach rule is pure. A frame's grab point (48, 8 in from its top-left
+/// corner) must be inside a work area; negative coordinates are ordinary for a monitor left of or
+/// above the primary one and are never clamped; the place Windows parks minimized windows at is
+/// on no monitor.
+#[test]
+fn a_place_is_kept_only_where_its_title_bar_can_be_grabbed() {
+    let primary = (0, 0, 1920, 1040);
+    let left_monitor = (-2560, -200, 0, 1240);
+    assert!(grabbable((611, 377), primary));
+    assert!(grabbable((-1500, 100), left_monitor), "on a monitor left of the primary one");
+    assert!(grabbable((-1000, -150), left_monitor), "and above the primary one's top");
+    assert!(!grabbable((-1500, 100), primary), "not on the primary one");
+    assert!(grabbable((-40, 100), primary), "partly off the left edge: the grab point is on screen");
+    assert!(!grabbable((-60, 100), primary), "the grab point is off the left edge");
+    assert!(!grabbable((1880, 100), primary), "the grab point is past the right edge");
+    assert!(!grabbable((100, 1035), primary), "the grab point is below the work area (on the taskbar)");
+    assert!(!grabbable((-32000, -32000), primary) && !grabbable((-32000, -32000), left_monitor), "the minimized parking place");
+    assert!(!grabbable((i32::MAX, i32::MAX), primary), "no overflow at the edge of the range");
+}
+
+/// Workspace coordinates are relative to the primary monitor's work area: with the taskbar on the
+/// left (work area starting at 48) or at the top, a restored place moves by that much on screen.
+#[test]
+fn workspace_coordinates_are_moved_by_the_primary_work_areas_offset() {
+    let monitor = (0, 0, 1920, 1080);
+    assert_eq!(workspace_to_screen((611, 377), monitor, (0, 0, 1920, 1040)), (611, 377), "taskbar at the bottom: the same");
+    assert_eq!(workspace_to_screen((611, 377), monitor, (48, 0, 1920, 1080)), (659, 377), "taskbar on the left");
+    assert_eq!(workspace_to_screen((-1500, 100), monitor, (0, 40, 1920, 1080)), (-1500, 140), "taskbar at the top, a place on a left monitor");
+}
+
+/// Issue #153 review: a minimized editor frame's place is where it is when restored, for an
+/// ordinary frame (workspace coordinates) and a tool frame (an editor that follows the main window;
+/// screen coordinates) alike; a frame whose title bar is on no monitor has no place to keep.
+#[test]
+fn a_minimized_frame_keeps_its_restored_place_and_an_unreachable_one_none() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SW_SHOWNOACTIVATE};
+    for follow in [false, true] {
+        let _g = Globals::follow(follow);
+        place_next(Some((611, 377)));
+        let w = EditorWindow::new("minimized", 240.0, 120.0, None).unwrap();
+        place_next(None);
+        assert_eq!(ex_style(w.raw()) & TOOL != 0, follow, "a tool frame while following");
+        // SAFETY: a live window of this thread.
+        unsafe { ShowWindow(w.raw(), SW_SHOWNOACTIVATE) };
+        assert_eq!(place_of(w.raw() as usize), Some((611, 377)), "shown (follow {follow})");
+        // SAFETY: as above.
+        unsafe { ShowWindow(w.raw(), SW_MINIMIZE) };
+        assert_eq!(window_state(w.raw() as usize), Some(WindowState::Minimized));
+        assert_ne!((rect(w.raw()).0, rect(w.raw()).1), (611, 377), "Windows moved the minimized frame (follow {follow})");
+        assert_eq!(place_of(w.raw() as usize), Some((611, 377)), "its restored place (follow {follow})");
+        assert!(minimize_window(w.raw() as usize), "minimizing it again is a no-op that succeeds");
+        w.close();
+    }
+    let _g = Globals::follow(false);
+    place_next(Some((30_000, 30_000)));
+    let far = EditorWindow::new("far", 240.0, 120.0, None).unwrap();
+    place_next(None);
+    assert_eq!((rect(far.raw()).0, rect(far.raw()).1), (30_000, 30_000), "made there");
+    assert_eq!(place_of(far.raw() as usize), None, "on no monitor: Windows places the replacement");
+    assert!(!minimize_window(0), "not an editor frame");
+    far.close();
+}

@@ -913,7 +913,7 @@ pub fn resize_content(window: *mut c_void, w: f64, h: f64) -> bool {
 }
 
 mod group;
-pub use group::{apply, group, place_next, place_of, raise_window, take_created, window_state};
+pub use group::{apply, group, minimize_window, place_next, place_of, raise_window, take_created, window_state};
 #[cfg(test)]
 #[path = "win/scale_tests.rs"]
 mod scale_tests;

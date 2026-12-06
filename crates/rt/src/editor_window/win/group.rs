@@ -10,12 +10,15 @@
 use super::{data, set_content};
 use crate::editor_window::{Group, WindowState, note_group};
 use std::cell::RefCell;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY, MONITOR_FROM_FLAGS, MONITORINFO, MonitorFromPoint,
+};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_HIDE, SW_SHOWNA,
-    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-    WS_EX_TOOLWINDOW,
+    EnumThreadWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible,
+    SW_HIDE, SW_SHOWMINNOACTIVE, SW_SHOWNA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WS_EX_TOOLWINDOW,
 };
 
 /// The extended style of an editor that follows the main window: no taskbar button, not in
@@ -43,21 +46,125 @@ thread_local! {
     static PLACE: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
 }
 
-/// The top-left corner, in screen pixels, of the editor window `window` (a handle from
-/// [`take_created`]); `None` when it is not a live editor window of the calling thread. What a
-/// reopen keeps (issue #153, [`place_next`]).
+/// Where a window replacing the editor window `window` (a handle from [`take_created`]) is made
+/// (issue #153, [`place_next`]): the top-left corner of the frame, in screen pixels. For a
+/// minimized frame it is where the frame is when restored (its normal placement), not the
+/// off-screen place Windows parks minimized windows at. `None` when `window` is not a live editor
+/// window of the calling thread, or when a frame made there would have no title bar the user can
+/// reach on a monitor's current work area ([`grabbable`]; a monitor may have gone since): Windows
+/// then places the new window. Negative coordinates are kept: they are on screen for a monitor to
+/// the left of or above the primary one.
 #[must_use]
 pub fn place_of(window: usize) -> Option<(i32, i32)> {
     let hwnd = window as HWND;
     data(hwnd)?;
+    // SAFETY: accepts any handle; a style read that sends no message.
+    let at = if unsafe { IsIconic(hwnd) } != 0 { restored_place(hwnd)? } else { window_place(hwnd)? };
+    on_a_work_area(at).then_some(at)
+}
+
+/// The top-left corner of the frame `hwnd` (a live frame of this thread) as it is now.
+fn window_place(hwnd: HWND) -> Option<(i32, i32)> {
     let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: a live frame of this thread (checked above) and a valid out-pointer to a local.
+    // SAFETY: a live frame of this thread (the caller checked it) and a valid out-pointer to a local.
     (unsafe { GetWindowRect(hwnd, &raw mut r) } != 0).then_some((r.left, r.top))
 }
 
+/// The top-left corner, in screen pixels, of the minimized frame `hwnd` (a live frame of this
+/// thread) when restored. `WINDOWPLACEMENT.rcNormalPosition` is in workspace coordinates for a
+/// top-level window without `WS_EX_TOOLWINDOW` (relative to the primary monitor's work area) and
+/// in screen coordinates for a tool window (an editor that follows the main window).
+fn restored_place(hwnd: HWND) -> Option<(i32, i32)> {
+    let mut wp = WINDOWPLACEMENT {
+        length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+        flags: 0,
+        showCmd: 0,
+        ptMinPosition: POINT { x: 0, y: 0 },
+        ptMaxPosition: POINT { x: 0, y: 0 },
+        rcNormalPosition: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+    };
+    // SAFETY: a live frame of this thread (the caller checked it); `wp` is a writable local whose
+    // `length` is set as the call requires.
+    if unsafe { GetWindowPlacement(hwnd, &raw mut wp) } == 0 {
+        return None;
+    }
+    let at = (wp.rcNormalPosition.left, wp.rcNormalPosition.top);
+    // SAFETY: a style read of a live frame of this thread.
+    let tool = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32 & TOOL != 0;
+    if tool {
+        return Some(at);
+    }
+    let (monitor, work) = monitor_and_work(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)?;
+    Some(workspace_to_screen(at, monitor, work))
+}
+
+/// A point in workspace coordinates (relative to the primary monitor's work area `work`, whose
+/// monitor is `monitor`; both `(left, top, right, bottom)` in screen pixels) in screen coordinates.
+pub(super) fn workspace_to_screen(at: (i32, i32), monitor: (i32, i32, i32, i32), work: (i32, i32, i32, i32)) -> (i32, i32) {
+    (at.0.saturating_add(work.0 - monitor.0), at.1.saturating_add(work.1 - monitor.1))
+}
+
+/// Where on its title bar a frame is grabbed to move it, from the frame's top-left corner: far
+/// enough right of the left edge and below the top edge to be past the resize border, short of the
+/// caption buttons of any frame an editor gets.
+const GRAB: (i32, i32) = (48, 8);
+
+/// Whether a frame whose top-left corner is at `at` has its grab point ([`GRAB`]) inside the work
+/// area `work` (`(left, top, right, bottom)` in screen pixels, right and bottom exclusive): the
+/// user can then reach its title bar there. Negative coordinates are ordinary screen coordinates
+/// (a monitor to the left of or above the primary one).
+pub(super) fn grabbable(at: (i32, i32), work: (i32, i32, i32, i32)) -> bool {
+    let (x, y) = (at.0.saturating_add(GRAB.0), at.1.saturating_add(GRAB.1));
+    x >= work.0 && x < work.2 && y >= work.1 && y < work.3
+}
+
+/// Whether a frame made with its top-left corner at `at` is [`grabbable`] in the work area of the
+/// monitor its grab point is on (none: off every monitor).
+fn on_a_work_area(at: (i32, i32)) -> bool {
+    let grab = POINT { x: at.0.saturating_add(GRAB.0), y: at.1.saturating_add(GRAB.1) };
+    monitor_and_work(grab, MONITOR_DEFAULTTONULL).is_some_and(|(_, work)| grabbable(at, work))
+}
+
+/// The rectangle and the work area of the monitor `MonitorFromPoint(point, flags)` names, as
+/// `(left, top, right, bottom)` in screen pixels; `None` when it names none.
+fn monitor_and_work(point: POINT, flags: MONITOR_FROM_FLAGS) -> Option<((i32, i32, i32, i32), (i32, i32, i32, i32))> {
+    // SAFETY: a plain query by value; it touches no window.
+    let monitor = unsafe { MonitorFromPoint(point, flags) };
+    if monitor.is_null() {
+        return None;
+    }
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        rcMonitor: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+        rcWork: RECT { left: 0, top: 0, right: 0, bottom: 0 },
+        dwFlags: 0,
+    };
+    // SAFETY: a monitor handle `MonitorFromPoint` just returned; `info` is a writable local whose
+    // `cbSize` is set as the call requires.
+    if unsafe { GetMonitorInfoW(monitor, &raw mut info) } == 0 {
+        return None;
+    }
+    let r = |r: RECT| (r.left, r.top, r.right, r.bottom);
+    Some((r(info.rcMonitor), r(info.rcWork)))
+}
+
+/// Minimizes the editor window `window` (a handle from [`take_created`]) without activating it:
+/// a reopen keeps a minimized editor minimized (issue #153). False when `window` is not a live
+/// editor window of the calling thread.
+#[must_use = "false: nothing was minimized"]
+pub fn minimize_window(window: usize) -> bool {
+    let hwnd = window as HWND;
+    if data(hwnd).is_none() {
+        return false;
+    }
+    // SAFETY: a live frame of this thread (checked above); only its show state changes.
+    unsafe { ShowWindow(hwnd, SW_SHOWMINNOACTIVE) };
+    true
+}
+
 /// The editor frames made on this thread from now on are created at `at` (their top-left corner,
-/// from [`place_of`]), so they open on the same monitor at the same place; `None` again: where
-/// Windows puts a new window. The plug-in host sets it around an editor's reopen only (issue #153).
+/// from [`place_of`]); `None` again: where Windows puts a new window. The plug-in host sets it
+/// around an editor's reopen only (issue #153).
 pub fn place_next(at: Option<(i32, i32)>) {
     PLACE.with(|p| p.set(at));
 }
