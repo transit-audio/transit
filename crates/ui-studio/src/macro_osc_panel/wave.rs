@@ -5,11 +5,12 @@
 //! - **The request:** the newest voice's published note, Harmonics, Timbre and Morph while a key
 //!   holds a voice, else the knobs at note 60 (C3); the model, Decay, color and seed from the
 //!   instance ([`request`]).
-//! - **The worker:** one thread per app, owned by the editor state and started on first use. The
-//!   panel sends a request only when it differs from the last one it sent for that instance; the
-//!   worker renders the newest request per instance (an older one still queued is dropped), stores
-//!   the result and asks for a repaint. The panel never waits: it draws the last result it has.
-//!   The thread ends when the app drops the editor state (its channel closes). In unit tests the
+//! - **The worker:** the family's ([`crate::instrument_editor::preview`]): the panel posts a request
+//!   only when it differs from the last one it posted for that instance; the mailbox keeps the
+//!   newest request per instance (a newer one replaces the waiting one), the worker renders it,
+//!   stores the result and asks for a repaint. The panel does not wait for a render to finish: it
+//!   draws the last result available. A closed editor's requests and results go; the thread ends
+//!   when no Macro Oscillator editor is open or the app drops the editor state. In unit tests the
 //!   render runs inline at the request, so a test reads the result in the same frame.
 
 #[cfg(test)]

@@ -14,6 +14,8 @@
 pub(crate) mod hero;
 pub(crate) mod modulation;
 pub(crate) mod preview;
+#[cfg(test)]
+mod preview_tests;
 pub(crate) mod shaper;
 pub(crate) mod strike_well;
 #[cfg(test)]

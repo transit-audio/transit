@@ -388,6 +388,9 @@ pub(crate) fn end_frame(app: &mut StudioApp, ctx: &egui::Context) {
     st.pending.retain(|u, _| now.iter().any(|s| s.0 == *u));
     st.collapsed.retain(|u| now.iter().any(|s| s.0 == *u));
     st.typing.retain(|u| now.iter().any(|s| s.0 == u.0));
+    // A closed editor's preview requests and renders go (the workers end with no editor open).
+    st.wave.retain(|u| now.iter().any(|s| s.0 == u));
+    st.strike.retain(|u| now.iter().any(|s| s.0 == u));
     if st.picker.is_some_and(|u| !now.iter().any(|s| s.0 == u)) {
         st.picker = None;
     }
