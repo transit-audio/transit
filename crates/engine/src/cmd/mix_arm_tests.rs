@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use transit_model::{ChannelFormat, Rack, TrackKind};
+use transit_model::{ChannelFormat, Frozen, Group, GroupId, Rack, SourceId, TrackKind};
 
 /// "Band": Kick and Snare (audio), Keys (MIDI), Verb (aux), and the nested group "Guitars"
 /// holding Gtr (audio) and Synth Rack (a rack, with its instrument chain). Click (audio) is outside.
@@ -160,4 +160,97 @@ fn long_skip_lists_name_three_and_count_the_rest() {
     assert_eq!(names(&list), "A, B, C and 2 more");
     assert_eq!(names(&list[..3]), "A, B and C");
     assert_eq!(names(&list[..1]), "A");
+}
+
+/// The replies of both commands without a group target, whole: exactly `{value}` as before groups
+/// were accepted (no `tracks`, `skipped` or `notice`).
+#[test]
+fn without_a_group_target_both_commands_reply_exactly_as_before() {
+    let mut s = Session::default();
+    let kick = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+    let keys = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
+    let verb = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Verb"));
+    let rack = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Rack"));
+    s.track_mut(rack).unwrap().rack = Some(Rack::default());
+    let mut e = Engine::new(s);
+    let mut run = |id: &str, p: Value| e.execute(id, &p).unwrap();
+    assert_eq!(run("mix.record_arm", json!({"tracks": [kick.0]})), json!({"value": true}));
+    assert_eq!(run("mix.record_arm", json!({"tracks": [kick.0]})), json!({"value": false}));
+    assert_eq!(run("mix.record_arm", json!({"tracks": [kick.0, keys.0], "value": true})), json!({"value": true}));
+    assert_eq!(run("mix.record_arm", json!({"tracks": [verb.0]})), json!({"value": true}));
+    assert_eq!(run("mix.input_monitor", json!({"tracks": [keys.0]})), json!({"value": true}));
+    assert_eq!(run("mix.input_monitor", json!({"tracks": [verb.0, kick.0], "value": false})), json!({"value": false}));
+    assert_eq!(run("mix.input_monitor", json!({"tracks": [rack.0]})), json!({"value": true}));
+    e.session_mut().edit.selected_tracks = vec![kick];
+    assert_eq!(e.execute("mix.input_monitor", &json!({})).unwrap(), json!({"value": true}));
+    assert_eq!(e.execute("mix.record_arm", &json!({})).unwrap(), json!({"value": false}));
+}
+
+#[test]
+fn two_skipped_members_of_one_name_are_two_tracks() {
+    let mut b = band();
+    let mut s = b.e.session().clone();
+    let verb2 = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Verb"));
+    // add_track makes names unique; a file or a rename can still repeat one.
+    s.track_mut(verb2).unwrap().name = "Verb".into();
+    s.track_mut(verb2).unwrap().folder = Some(b.band);
+    b.e.replace_session(s);
+    let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
+    assert_eq!(r["notice"], "Skipped 3 tracks in Band that cannot record: Verb, Synth Rack and Verb.");
+    assert_eq!(r["skipped"], json!(["Verb", "Synth Rack", "Verb"]));
+}
+
+/// A group and a member it would skip, given together: the member is set by its own rule, and
+/// the notice is about the group expansion only, so it does not name that member.
+#[test]
+fn a_directly_given_track_is_not_named_as_skipped_by_the_group() {
+    let mut b = band();
+    let r = b.run("mix.input_monitor", json!({"tracks": [b.band.0, b.keys.0]}));
+    assert!(b.monitored(b.keys), "Keys given directly is monitored as its own command does: {r}");
+    assert_eq!(r["notice"], "Skipped 1 track in Band without input monitoring: Verb.");
+    assert_eq!(r["skipped"], json!(["Verb"]));
+    assert_eq!((r["value"].as_bool(), r["tracks"].as_u64()), (Some(true), Some(5)));
+}
+
+/// A record edit group linking Kick (in the folder) to Click (outside it): Click follows every
+/// press, but the folder's none/some/all decision counts only the folder's members. Every folder
+/// member armed and Click disarmed: the group press disarms both.
+#[test]
+fn a_record_edit_group_reaches_outside_the_folder_without_joining_its_state() {
+    let mut b = band();
+    let mut s = b.e.session().clone();
+    let id = GroupId(s.alloc());
+    s.groups.push(Group {
+        id,
+        name: "Drums".into(),
+        letter: 'a',
+        members: vec![b.kick, b.click],
+        edit: true,
+        mix: true,
+        active: true,
+        color: [0, 0, 0],
+        attributes: vec!["record".into()],
+    });
+    b.e.replace_session(s);
+    let members = [b.kick, b.snare, b.keys, b.gtr];
+    b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
+    assert!(members.iter().all(|t| b.armed(*t)) && b.armed(b.click), "Click follows Kick's arm");
+    b.e.session_mut().track_mut(b.click).unwrap().mixer.record_arm = false;
+    let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
+    assert_eq!(r["value"], false, "all folder members were armed: the press disarms ({r})");
+    assert!(members.iter().all(|t| !b.armed(*t)) && !b.armed(b.click), "Click follows the disarm");
+}
+
+#[test]
+fn a_frozen_member_is_armed_as_its_own_button_arms_it() {
+    let mut b = band();
+    b.e.session_mut().track_mut(b.kick).unwrap().freeze =
+        Some(Frozen { source: SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+    let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
+    assert!(b.armed(b.kick), "{r}");
+    assert_eq!(r["tracks"].as_u64(), Some(4));
+    b.run("mix.record_arm", json!({"tracks": [b.kick.0], "value": false}));
+    let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
+    assert_eq!(r["value"], true, "a frozen member counts toward the group's state: some armed, so the rest arm");
+    assert!(b.armed(b.kick));
 }

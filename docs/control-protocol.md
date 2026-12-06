@@ -97,6 +97,14 @@ stops at the first refused transport command unless `keep_going` is set.
 | `measure.rows` | `{}` | `{state, lines}`: the table of finished rows, each row's counters, conservation and slice 4 terms, and the acceptance lines (serial and graph rows with one label are a pair). Copy diagnostics prints the same lines under "Render measurement". |
 | `app.quit` | `{}` | Quit. |
 
+## Record arm and input monitor on a group
+
+`mix.record_arm` and `mix.input_monitor` take `{tracks?, value?: bool}` (the selection when `tracks` is absent). Without a group target the reply is `{value}`, as it always was.
+
+For a plain group target, `mix.record_arm` and `mix.input_monitor` expand nested plain groups and treat racks as leaves. Without `value`, all eligible targets are turned on unless all are already on. An explicit `value` sets them uniformly. Group replies include `tracks`; skipped members add `skipped` and `notice`. With no eligible targets, the reply is `{value:null, tracks:0, notice}`. Both commands remain non-undoable.
+
+Arm changes are accepted during recording and count-in. They update session flags and live-input behavior, but the prepared pass keeps its original capture targets; newly armed tracks are recorded only when a subsequent pass is prepared.
+
 ## Positions and references
 
 - Tracks: id (number) or name (`"Kick"`).

@@ -7,7 +7,11 @@
 //! button would set them, and the others are skipped and named in the reply's `notice`. The group
 //! itself gets no state. Without a `value`, a press turns every target on unless all of them are
 //! already on (none or some on: all on; all on: all off). Both are runtime state, not undo steps
-//! (`noundo`; undo and redo keep them, `Engine::keep_runtime_state`).
+//! (`noundo`; undo and redo keep them, `Engine::keep_runtime_state`). A call without a group target
+//! replies `{value}` exactly as the commands did before groups were accepted; a reply with a group
+//! target adds `tracks`, and `skipped` and `notice` when the group expansion passed members by.
+//!
+//! Arm changes are accepted during recording and count-in. They update session flags and live-input behavior, but the prepared pass keeps its original capture targets; newly armed tracks are recorded only when a subsequent pass is prepared.
 
 use super::*;
 use serde_json::json;
@@ -29,7 +33,9 @@ pub(super) const MONITOR: Words = Words { cmd: "mix.input_monitor", lacks: "with
 struct Targets {
     tracks: Vec<TrackId>,
     groups: Vec<String>,
-    skipped: Vec<String>,
+    /// Members the group expansion passed by, each once (two tracks of one name are two), in the
+    /// order reached; a track also given directly is not among them.
+    skipped: Vec<TrackId>,
 }
 
 fn targets(s: &Session, given: &[TrackId], can: fn(&Track) -> bool) -> Targets {
@@ -50,11 +56,14 @@ fn targets(s: &Session, given: &[TrackId], can: fn(&Track) -> bool) -> Targets {
             let Some(member) = s.track(m) else { continue };
             if can(member) {
                 add(&mut out, m);
-            } else if !out.skipped.contains(&member.name) {
-                out.skipped.push(member.name.clone());
+            } else if !out.skipped.contains(&m) {
+                out.skipped.push(m);
             }
         }
     }
+    // A track given directly was set by its own rule: the notice is about the expansion only.
+    let direct = out.tracks.clone();
+    out.skipped.retain(|m| !direct.contains(m));
     out
 }
 
@@ -89,11 +98,16 @@ pub(super) fn toggle_members(
     for x in &t.tracks {
         set(s, *x, v);
     }
+    if t.groups.is_empty() {
+        // No group target: the reply the command always gave.
+        return Ok(json!({"value": v}));
+    }
     let mut reply = json!({"value": v, "tracks": t.tracks.len()});
-    if !t.groups.is_empty() && !t.skipped.is_empty() {
-        let n = t.skipped.len();
-        reply["notice"] = json!(format!("Skipped {} in {place} {}: {}.", transit_model::counted(n, "track"), w.lacks, names(&t.skipped)));
-        reply["skipped"] = json!(t.skipped);
+    if !t.skipped.is_empty() {
+        let skipped: Vec<String> = t.skipped.iter().filter_map(|m| s.track(*m)).map(|m| m.name.clone()).collect();
+        let n = skipped.len();
+        reply["notice"] = json!(format!("Skipped {} in {place} {}: {}.", transit_model::counted(n, "track"), w.lacks, names(&skipped)));
+        reply["skipped"] = json!(skipped);
     }
     Ok(reply)
 }
