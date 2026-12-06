@@ -186,6 +186,8 @@ pub mod alpha {
     pub const PAD_HALO: f32 = 0.14;
     /// A voice light while its voice's release fades ("half lit", the older panel's 45 percent).
     pub const VOICE_RELEASING: f32 = 0.45;
+    /// A partial's bar in a strike well (`signal`, #778, the mockup's 65 percent).
+    pub const PARTIAL_BAR: f32 = 0.65;
     pub const ALL: &[(&str, f32)] = &[
         ("curveFill", CURVE_FILL),
         ("scopeFill", SCOPE_FILL),
@@ -198,6 +200,7 @@ pub mod alpha {
         ("loopScaleRow", LOOP_SCALE_ROW),
         ("padHalo", PAD_HALO),
         ("voiceReleasing", VOICE_RELEASING),
+        ("partialBar", PARTIAL_BAR),
     ];
 }
 
@@ -276,6 +279,12 @@ pub const LABEL_HERO: TypeRole = role(Family::Sans, 500, 13.0, 0.0, false, Some(
 pub const VALUE: TypeRole = role(Family::Mono, 500, 11.0, 0.0, false, Some(Ink::Text));
 pub const READOUT_DISPLAY: TypeRole = role(Family::Mono, 400, 11.0, 0.0, false, Some(Ink::TextFaint));
 pub const TAG: TypeRole = role(Family::Mono, 500, 10.0, 0.06, false, None);
+/// A knob's context sub-label, a derived caption under a control and a section header's hint
+/// (#778): Sans 400 11 in `text.faint`.
+pub const LABEL_CAPTION: TypeRole = role(Family::Sans, 400, 11.0, 0.0, false, Some(Ink::TextFaint));
+/// The time or scale labels along a display well's axis (#778, the strike well's seconds): Mono
+/// 400 10 in `text.faint`.
+pub const READOUT_AXIS: TypeRole = role(Family::Mono, 400, 10.0, 0.0, false, Some(Ink::TextFaint));
 
 /// Every type role by its tokens.json name.
 pub const TYPE_ROLES: &[(&str, TypeRole)] = &[
@@ -288,6 +297,8 @@ pub const TYPE_ROLES: &[(&str, TypeRole)] = &[
     ("value", VALUE),
     ("readout.display", READOUT_DISPLAY),
     ("tag", TAG),
+    ("label.caption", LABEL_CAPTION),
+    ("readout.axis", READOUT_AXIS),
 ];
 
 /// The egui font families apps/transit installs (with the system and Hangul fallbacks behind

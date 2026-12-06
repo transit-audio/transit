@@ -15,6 +15,9 @@ pub(crate) mod hero;
 pub(crate) mod modulation;
 pub(crate) mod preview;
 pub(crate) mod shaper;
+pub(crate) mod strike_well;
+#[cfg(test)]
+mod strike_well_tests;
 
 use crate::StudioApp;
 use crate::builtin_editor::{EditorLayout, RowLayout};
@@ -28,6 +31,7 @@ use transit_dsp::plugins::macro_osc::matrix::ROWS;
 use transit_dsp::plugins::macro_osc::row_param;
 
 pub use modulation::{ChipRecord, RouteRecord};
+pub(crate) use shaper::segments;
 
 /// What a family member tells the shared sections about itself.
 pub(crate) struct Family {
@@ -56,6 +60,8 @@ pub(crate) fn family(_plugin: &str) -> &'static Family {
 pub struct KnobRecord {
     pub param: String,
     pub label: String,
+    /// The context sub-label it printed (empty without one).
+    pub sub: String,
     pub knob: knob::KnobLayout,
 }
 
@@ -80,6 +86,33 @@ pub struct ToggleRecord {
 pub struct WellRecord {
     pub name: String,
     pub well: widgets::display_well::WellLayout,
+}
+
+/// A strike well as last drawn ([`strike_well`]).
+#[derive(Debug, Clone, Default)]
+pub struct StrikeLayout {
+    pub well: [f32; 4],
+    pub plot: [f32; 4],
+    pub strip: [f32; 4],
+    /// The readouts as printed: what is drawn, and the note and the window.
+    pub readout: String,
+    pub right: String,
+    /// The outline's pixel columns, and its highest and lowest screen y.
+    pub columns: usize,
+    pub outline: [f32; 2],
+    /// The seconds under the plot and where they sit.
+    pub ticks: Vec<(String, [f32; 4])>,
+    /// The partials' bars.
+    pub bars: Vec<[f32; 4]>,
+}
+
+/// A line of text a panel derived and where it sits: a caption under a control (by the parameter
+/// it explains) or a section header's hint (by its panel).
+#[derive(Debug, Clone, Default)]
+pub struct CaptionRecord {
+    pub owner: String,
+    pub text: String,
+    pub rect: [f32; 4],
 }
 
 /// The hero row's oscillator panel as last drawn.
@@ -154,6 +187,13 @@ pub struct InstrumentLayout {
     pub credit: String,
     pub credit_rect: [f32; 4],
     pub load: String,
+    /// The hero's strike well (`None` for a panel without one).
+    pub strike: Option<StrikeLayout>,
+    /// Captions under controls and hints in section headers.
+    pub captions: Vec<CaptionRecord>,
+    pub hints: Vec<CaptionRecord>,
+    /// Lines of text in the hero (the Resonator's strums and rate) and where they sit.
+    pub notes: Vec<(String, [f32; 4])>,
 }
 
 impl InstrumentLayout {
@@ -325,7 +365,23 @@ pub(crate) fn knob_at(
     lay: &mut EditorLayout,
     out: &mut InstrumentLayout,
 ) -> Rect {
-    let cell = Rect::from_min_size(at, knob::cell(size));
+    knob_at_sub(app, ui, dev, (id, label, None), size, at, lay, out)
+}
+
+/// [`knob_at`] with a context sub-label under the label (`item`: parameter, label, sub-label).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knob_at_sub(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    item: (&str, &str, Option<&str>),
+    size: knob::Size,
+    at: Pos2,
+    lay: &mut EditorLayout,
+    out: &mut InstrumentLayout,
+) -> Rect {
+    let (id, label, sub) = item;
+    let cell = Rect::from_min_size(at, knob::cell_with(size, sub.is_some()));
     let Some(p) = dev.param(id) else { return cell };
     let v = dev.value(app, id);
     let text = crate::middle_c::param_text(p, v, app.ui.middle_c);
@@ -340,6 +396,7 @@ pub(crate) fn knob_at(
         bipolar: bipolar(p),
         modulation: dest.and_then(|d| ring_depth(app, dev, d)),
         disabled: false,
+        sub,
     };
     let mut c = child(ui, cell);
     let shown = knob::show(&mut c, egui::Id::new(("macro_osc_knob", dev.uid(), p.id)), &k);
@@ -356,7 +413,7 @@ pub(crate) fn knob_at(
         modulation::drop_route(app, dev, chip.0, d);
     }
     finish(app, &c, dev, p.id, &shown.response, new, lay);
-    out.knobs.push(KnobRecord { param: p.id.to_string(), label: label.to_string(), knob: shown.layout });
+    out.knobs.push(KnobRecord { param: p.id.to_string(), label: label.to_string(), sub: sub.unwrap_or_default().to_string(), knob: shown.layout });
     cell
 }
 
@@ -379,6 +436,62 @@ pub(crate) fn knob_row(
         knob_at(app, ui, dev, id, label, size, pos2(x, rect.min.y), lay, out);
     }
     cell.y
+}
+
+/// Knobs with context sub-labels spread across `rect` as [`knob_row`] spreads them (`items`:
+/// parameter, label, sub-label).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knob_row_with(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    rect: Rect,
+    items: &[(&str, &str, &str)],
+    size: knob::Size,
+    lay: &mut EditorLayout,
+    out: &mut InstrumentLayout,
+) -> f32 {
+    let cell = knob::cell_with(size, true);
+    let slot = rect.width() / items.len().max(1) as f32;
+    for (i, (id, label, sub)) in items.iter().enumerate() {
+        let x = rect.min.x + slot * i as f32 + (slot - cell.x) / 2.0;
+        knob_at_sub(app, ui, dev, (id, label, Some(sub)), size, pos2(x, rect.min.y), lay, out);
+    }
+    cell.y
+}
+
+/// A derived caption under a control (README, Derived caption): what the control's current
+/// choice does, in `label.caption`, its right edge and top at `right_top`, with the control's
+/// help entry. Recorded by the parameter it explains.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn caption(ui: &Ui, right_top: Pos2, text: &str, param: &str, help: crate::help::Id, dev: Dev, out: &mut InstrumentLayout) -> Rect {
+    let r = widgets::role_text(ui.painter(), &tokens::LABEL_CAPTION, text, TOKENS.text_faint, Align2::RIGHT_TOP, right_top);
+    let resp = ui.interact(r, egui::Id::new(("instrument_caption", dev.uid(), param)), Sense::hover());
+    crate::help::hover(ui, &resp, help);
+    out.captions.push(CaptionRecord { owner: param.to_string(), text: text.to_string(), rect: r4(r) });
+    r
+}
+
+/// A section header's hint (README, Section header hint): a short line on what the section does,
+/// in `label.caption`, right-aligned in the header row `head` (vertically on the section label
+/// `label`), with a help entry. Recorded by its panel.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn section_hint(
+    ui: &Ui,
+    head: Rect,
+    label: Rect,
+    text: &str,
+    panel: &str,
+    help: crate::help::Id,
+    dev: Dev,
+    out: &mut InstrumentLayout,
+) -> Rect {
+    let r =
+        widgets::role_text(ui.painter(), &tokens::LABEL_CAPTION, text, TOKENS.text_faint, Align2::RIGHT_CENTER, pos2(head.max.x, label.center().y));
+    let resp = ui.interact(r, egui::Id::new(("instrument_hint", dev.uid(), panel)), Sense::hover());
+    crate::help::hover(ui, &resp, help);
+    out.hints.push(CaptionRecord { owner: panel.to_string(), text: text.to_string(), rect: r4(r) });
+    r
 }
 
 /// The footer: the credit on the left (with its help entry), the audio load on the right

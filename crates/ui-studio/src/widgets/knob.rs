@@ -25,6 +25,8 @@ pub const NUDGE: f32 = 0.01;
 /// Rows under the dial: the label and the value.
 pub const LABEL_H: f32 = 16.0;
 pub const VALUE_H: f32 = 15.0;
+/// The context sub-label's row between the label and the value (README, Knob: hero knobs).
+pub const SUB_H: f32 = 14.0;
 
 /// The three sizes of the design (diameters from tokens.json).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -75,11 +77,14 @@ pub struct Knob<'a> {
     /// section is disabled).
     pub modulation: Option<f32>,
     pub disabled: bool,
+    /// The context sub-label under the label (`label.caption`): what the knob does for the
+    /// current model; `None` leaves the row out.
+    pub sub: Option<&'a str>,
 }
 
 impl<'a> Knob<'a> {
     pub fn new(label: &'a str, value_text: &'a str, value: f32) -> Knob<'a> {
-        Knob { size: Size::M, label, value_text, value, default: 0.0, bipolar: false, modulation: None, disabled: false }
+        Knob { size: Size::M, label, value_text, value, default: 0.0, bipolar: false, modulation: None, disabled: false, sub: None }
     }
 }
 
@@ -90,6 +95,8 @@ pub struct KnobLayout {
     pub rect: [f32; 4],
     pub dial: [f32; 4],
     pub label: [f32; 4],
+    /// The sub-label's row (`None` without one).
+    pub sub: Option<[f32; 4]>,
     pub value: [f32; 4],
     pub size: Size,
     pub state: State,
@@ -172,14 +179,20 @@ pub fn cell(size: Size) -> egui::Vec2 {
     vec2(d.max(56.0), d + LABEL_H + VALUE_H)
 }
 
+/// The cell size with the sub-label's row when `sub`.
+pub fn cell_with(size: Size, sub: bool) -> egui::Vec2 {
+    cell(size) + vec2(0.0, if sub { SUB_H } else { 0.0 })
+}
+
 /// Draws the knob and handles its gestures.
 pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
     let t = &TOKENS;
     let d = k.size.diameter();
-    let (rect, _) = ui.allocate_exact_size(cell(k.size), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(cell_with(k.size, k.sub.is_some()), Sense::hover());
     let dial = Rect::from_center_size(pos2(rect.center().x, rect.min.y + d / 2.0), vec2(d, d));
     let label = Rect::from_min_size(pos2(rect.min.x, dial.max.y), vec2(rect.width(), LABEL_H));
-    let value_r = Rect::from_min_size(pos2(rect.min.x, label.max.y), vec2(rect.width(), VALUE_H));
+    let sub_r = k.sub.map(|_| Rect::from_min_size(pos2(rect.min.x, label.max.y), vec2(rect.width(), SUB_H)));
+    let value_r = Rect::from_min_size(pos2(rect.min.x, sub_r.map_or(label.max.y, |r| r.max.y)), vec2(rect.width(), VALUE_H));
     let sense = if k.disabled { Sense::hover() } else { Sense::click_and_drag() };
     let response = ui.interact(dial, id, sense);
     let value_resp = ui.interact(value_r, id.with("value"), if k.disabled { Sense::hover() } else { Sense::click() });
@@ -266,6 +279,9 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
     let label_role = if k.size == Size::L { tokens::LABEL_HERO } else { tokens::LABEL_CONTROL };
     let label_ink = if k.disabled { t.text_faint } else { label_role.color() };
     super::role_text(p, &label_role, k.label, label_ink, Align2::CENTER_CENTER, label.center());
+    if let (Some(text), Some(r)) = (k.sub, sub_r) {
+        super::role_text(p, &tokens::LABEL_CAPTION, text, t.text_faint, Align2::CENTER_CENTER, r.center());
+    }
     if editing.is_none() {
         let ink = if k.disabled { t.text_faint } else { tokens::VALUE.color() };
         super::role_text(p, &tokens::VALUE, k.value_text, ink, Align2::CENTER_CENTER, value_r.center());
@@ -274,6 +290,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
         rect: r4(rect),
         dial: r4(dial),
         label: r4(label),
+        sub: sub_r.map(r4),
         value: r4(value_r),
         size: k.size,
         state,

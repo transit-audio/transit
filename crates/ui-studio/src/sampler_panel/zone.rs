@@ -270,6 +270,7 @@ fn output_knob(app: &mut StudioApp, ui: &mut Ui, dev: Dev, at: egui::Pos2, slot:
         bipolar: bipolar(p),
         modulation: None,
         disabled: false,
+        sub: None,
     };
     let mut c = child(ui, cell);
     let shown = knob::show(&mut c, output_knob_id(dev.uid()), &k);
@@ -323,6 +324,7 @@ fn knob_at(
         bipolar: bipolar(p),
         modulation: None,
         disabled: !live,
+        sub: None,
     };
     let id = knob_id(dev.uid(), p.id);
     // A value typed for another zone (the selected pad or slice changed while it was typed) is
