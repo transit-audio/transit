@@ -279,10 +279,8 @@ the newest when you stop. Takes work the same for audio and MIDI.
   the MIDI under it on a frozen track as the previous take, and a frozen track's playlist cannot
   be copied), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
   as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
-  says "Recording kept but not placed:" and why. The recording stays on offer in the recovery list
-  of every later launch, whatever you record, save or close in the meantime, until you recover or
-  discard it there. Crash recovery of such a recording places neither its audio nor its MIDI and
-  keeps the recovery on offer.
+  says "Recording kept but not placed:" and why.
+  When transit successfully retains the recording in its autosave folder, it offers that refusal-time session again on later launches. Recovering it can refuse placement again; unfreezing or editing the recovered session does not update the retained snapshot. Without an autosave folder, or if retention fails, the original recording files remain on disk, but no separate recovery offer is guaranteed.
 
 Swipe comping (picking a range from one take and the next range from another, with crossfades),
 renaming or coloring takes and auditioning a lane are not in this version. Logic's Take Folder and
