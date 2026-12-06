@@ -35,9 +35,11 @@
 //!   row, the output is the part's, bit for bit.
 //! - Rate and blocks: the part runs at its firmware rate, 32 kHz, in 16-frame blocks (its control
 //!   block), whatever the host's block size. Events take effect at the first 16-frame block that
-//!   starts at or after their offset (at most 15 engine frames, 0.47 ms, late); the matrix sets the
-//!   part's controls once per block; the shaper and its matrix rows run on their own 12-frame grid at
-//!   32 kHz, which the 16-frame blocks cross (three part blocks per four shaper blocks). At every
+//!   starts at or after their offset (at most 15 engine frames, 0.47 ms, late).
+//!   One instrument-wide matrix, evaluated on the part and shaper control grids.
+//!   It sets the part's controls at each 16-frame block; the shaper and its matrix rows run on
+//!   their own 12-frame grid at 32 kHz, which the 16-frame blocks cross (three part blocks per four
+//!   shaper blocks). At every
 //!   session rate the output goes through the shared edge converter ([`super::resample`]) from
 //!   32 kHz to the session rate, and the instrument reports its delay (`latency`); at a 32 kHz
 //!   session nothing is converted and the latency is 0. Blocks are rendered as the converter needs
