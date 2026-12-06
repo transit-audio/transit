@@ -14,9 +14,17 @@
 //!   within the next `n` renders.
 //! - **The worker:** one thread per kind of picture, owned by the editor state. It starts when a
 //!   request waits and none is running, renders the waiting requests one at a time, stores each
-//!   result (unless a newer request for that instance arrived during the render, or its editor
-//!   closed) and asks for a repaint.
+//!   result (unless its editor closed) and asks for a repaint.
 //!   The panel does not wait for a render to finish. It locks the completed-results map to collect results, then draws the last result available.
+//! - **Following a drag:** a render is stored even when a newer request for its editor arrived
+//!   while it rendered (#778: a drag posts one during every render, and discarding them froze the
+//!   picture until the pointer paused). The newer request renders next and replaces it, so the
+//!   picture trails the pointer by one render and lands on the newest request: renders of one
+//!   editor finish in the order they were posted, and a stored result always comes from a request
+//!   newer than the one shown before it. The readouts that describe the picture are read from the
+//!   result (the Macro Oscillator's note and kind from the rendered request, the Resonator's window
+//!   from the rendered strike), so they match the picture while it trails; the model and chord
+//!   names follow the controls, as before.
 //! - **Starting:** taking a request in and making sure a thread runs are separate steps. Every
 //!   [`Worker::show`] checks, whether or not its request changed, that a thread runs while a
 //!   request waits. If the thread cannot be started, the request stays waiting and the panel asks
@@ -35,7 +43,8 @@
 //! - **Determinism** is repeatability on one platform and build: the same request renders the same
 //!   values there, not necessarily bit-identical values on another platform.
 //! - In unit tests the render runs inline at the request, through the same mailbox, so a test reads
-//!   the result in the same frame, with no thread and no waiting.
+//!   the result in the same frame, with no thread and no waiting; a test that posts while a render
+//!   is in hand uses a worker that spawns the real thread ([`Worker::threaded`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
@@ -153,12 +162,13 @@ impl<R> Inbox<R> {
         Step::Wait
     }
 
-    /// Whether a render of `uid` that just finished is stored: not when a newer request for it
-    /// arrived during the render (that one renders next), when its editor closed, or when the
-    /// owner is gone.
+    /// Whether a render of `uid` that just finished is stored: yes while its editor is open, even
+    /// when a newer request for it arrived during the render (that one renders next and replaces
+    /// it, so a drag shows a picture one render behind the pointer instead of none); not when its
+    /// editor closed or the owner is gone.
     #[must_use]
     pub fn keep(&self, uid: u64) -> bool {
-        !self.closed && self.wanted.contains(&uid) && !self.waiting.contains_key(&uid)
+        !self.closed && self.wanted.contains(&uid)
     }
 
     /// The requests waiting (at most one per instance; for the tests).
@@ -208,6 +218,9 @@ pub struct Worker<R: Render> {
     /// Tests: how many times a failed start asked for a retry frame.
     #[cfg(test)]
     retries: u32,
+    /// Tests: starts spawn the real worker thread instead of rendering inline.
+    #[cfg(test)]
+    threaded: bool,
 }
 
 impl<R: Render> Default for Worker<R> {
@@ -220,6 +233,8 @@ impl<R: Render> Default for Worker<R> {
             fail_starts: 0,
             #[cfg(test)]
             retries: 0,
+            #[cfg(test)]
+            threaded: false,
         }
     }
 }
@@ -343,14 +358,27 @@ impl<R: Render> Worker<R> {
         }
     }
 
+    /// Tests: a worker whose starts spawn the real thread, so a test can post while a render is in
+    /// hand (its render signals and waits on the test).
+    #[cfg(test)]
+    #[must_use]
+    pub fn threaded() -> Self {
+        let mut w = Worker::default();
+        w.threaded = true;
+        w
+    }
+
     /// Unit tests run the thread's loop inline, through the same mailbox, until nothing waits: the
     /// result is there in the same frame, no thread, no waiting. `fail_next_starts` makes a start
-    /// fail.
+    /// fail; a [`Worker::threaded`] worker spawns the real thread.
     #[cfg(test)]
-    fn start(&mut self, _ctx: &egui::Context) -> bool {
+    fn start(&mut self, ctx: &egui::Context) -> bool {
         if self.fail_starts > 0 {
             self.fail_starts -= 1;
             return false;
+        }
+        if self.threaded {
+            return self.spawn(ctx);
         }
         let Ok(mut inbox) = self.shared.inbox.lock() else { return false };
         while let Step::Render(uid, req) = inbox.next() {
@@ -366,9 +394,14 @@ impl<R: Render> Worker<R> {
         true
     }
 
-    /// Spawns the worker thread; `false` when the system cannot start one.
+    /// Starts the worker thread; `false` when the system cannot start one.
     #[cfg(not(test))]
     fn start(&mut self, ctx: &egui::Context) -> bool {
+        self.spawn(ctx)
+    }
+
+    /// Spawns the worker thread; `false` when the system cannot start one.
+    fn spawn(&self, ctx: &egui::Context) -> bool {
         let shared = Arc::clone(&self.shared);
         let ctx = ctx.clone();
         std::thread::Builder::new().name(R::THREAD.into()).spawn(move || work(&shared, &ctx)).is_ok()
@@ -388,7 +421,6 @@ pub fn latest<R>(queued: &mut HashMap<u64, R>, rx: &Receiver<(u64, R)>) {
 /// The worker thread: takes the next waiting request, renders it outside the lock, stores it when
 /// it is still wanted and repaints; waits while an editor is open and nothing waits; ends when no
 /// editor is open or the owner is gone.
-#[cfg_attr(test, allow(dead_code))]
 fn work<R: Render>(shared: &Shared<R>, ctx: &egui::Context) {
     let Ok(mut inbox) = shared.inbox.lock() else { return };
     loop {

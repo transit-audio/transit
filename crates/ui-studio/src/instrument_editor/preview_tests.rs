@@ -1,10 +1,12 @@
 //! The preview worker's mailbox and lifetime (#778), driven step by step through [`Inbox`] (the
-//! policy the thread runs) and [`Worker`] (inline in tests): no thread, no clock.
+//! policy the thread runs) and [`Worker`] (inline in tests): no clock. The drag tests run the real
+//! worker thread, each step a handshake (the render says it started and waits to be let go).
 //!
 //! - A newer request for an instance replaces the waiting one: dragging posts many, the mailbox
 //!   holds one per instance, and only the newest renders.
-//! - A render overtaken by a newer request for its instance is not stored; the newer one renders
-//!   next.
+//! - A render overtaken by a newer request for its instance is still stored, and the newer one
+//!   renders next: during a drag (posts while a render is in hand, on the real worker thread) the
+//!   picture trails the pointer by one render, never goes back, and lands on the newest request.
 //! - Closing an editor drops its waiting request and its results, and a render in hand for it is
 //!   not stored; the thread ends when no editor is open and when the owner is gone.
 //! - The editors are served first come, first served: a replaced request keeps its place, a
@@ -14,6 +16,8 @@
 //!   request, which is then rendered and collected.
 
 use super::preview::{Inbox, Render, Step, Worker};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 
 /// A request whose render is its own value, so a test can tell which request a result came from.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -25,6 +29,110 @@ impl Render for Req {
     fn render(&self) -> u32 {
         self.0
     }
+}
+
+/// A request rendered on the real worker thread that holds its render until the test lets it go:
+/// it says which request started rendering, then waits, so the test posts while a render is in
+/// hand and knows when the worker moved on. Equal when the values are (the gate is shared).
+#[derive(Debug, Clone)]
+struct Held {
+    v: u32,
+    gate: Arc<Gate>,
+}
+
+#[derive(Debug)]
+struct Gate {
+    started: Mutex<Sender<u32>>,
+    release: Mutex<Receiver<()>>,
+}
+
+impl PartialEq for Held {
+    fn eq(&self, other: &Held) -> bool {
+        self.v == other.v
+    }
+}
+
+impl Render for Held {
+    type Out = u32;
+    const THREAD: &'static str = "test-preview-held";
+    fn render(&self) -> u32 {
+        if let Ok(tx) = self.gate.started.lock() {
+            let _ = tx.send(self.v);
+        }
+        if let Ok(rx) = self.gate.release.lock() {
+            let _ = rx.recv();
+        }
+        self.v
+    }
+}
+
+/// The gate, the signal of each render starting (its value) and the handle that lets one go.
+fn gate() -> (Arc<Gate>, Receiver<u32>, Sender<()>) {
+    let (started_tx, started) = channel();
+    let (release, release_rx) = channel();
+    (Arc::new(Gate { started: Mutex::new(started_tx), release: Mutex::new(release_rx) }), started, release)
+}
+
+/// The value the next render that starts was asked for (blocks until one starts).
+fn starts(rx: &Receiver<u32>) -> u32 {
+    rx.recv().expect("the worker thread runs")
+}
+
+#[test]
+fn a_drag_shows_each_finished_render_while_newer_requests_keep_arriving() {
+    // #778: dragging the pad posts a newer request during every render. Each finished render is
+    // shown, so the picture trails the pointer by one render instead of freezing until it stops.
+    let ctx = egui::Context::default();
+    let (g, started, release) = gate();
+    let held = |v| Held { v, gate: Arc::clone(&g) };
+    let mut w: Worker<Held> = Worker::threaded();
+    assert_eq!(w.show(&ctx, 1, held(0)), None, "nothing rendered yet");
+    assert_eq!(starts(&started), 0, "the first request renders");
+    for v in 1..=5 {
+        // The pointer moves while the render of v - 1 is in hand.
+        w.show(&ctx, 1, held(v));
+        release.send(()).expect("the render waits");
+        assert_eq!(starts(&started), v, "the newer request renders next");
+        // The render of v - 1 finished with a newer request already waiting: it is shown.
+        assert_eq!(w.show(&ctx, 1, held(v)), Some(&(v - 1)), "the picture trails the pointer by one render");
+    }
+    // The pointer stops: the last render finishes. Another editor's request is the signal that the
+    // worker moved on (it is served after the last render is stored).
+    w.show(&ctx, 2, held(100));
+    release.send(()).expect("the render waits");
+    assert_eq!(starts(&started), 100);
+    assert_eq!(w.show(&ctx, 1, held(5)), Some(&5), "the picture lands on the final request");
+    release.send(()).expect("the render waits");
+}
+
+#[test]
+fn the_final_picture_is_the_newest_requests_and_never_goes_back() {
+    // A drag whose requests replace one another while a render is in hand and while the panel
+    // does not look: what is shown only moves forward, and lands on the newest request.
+    let ctx = egui::Context::default();
+    let (g, started, release) = gate();
+    let held = |v| Held { v, gate: Arc::clone(&g) };
+    let mut w: Worker<Held> = Worker::threaded();
+    w.show(&ctx, 1, held(0));
+    assert_eq!(starts(&started), 0);
+    let mut last = None;
+    let mut newest = 0;
+    for step in 1..=4 {
+        // Three moves during each render: only the newest of them renders next.
+        for d in 1..=3 {
+            newest = step * 10 + d;
+            let shown = w.show(&ctx, 1, held(newest)).copied();
+            assert!(shown >= last, "the picture never goes back to an older request ({shown:?} after {last:?})");
+            last = shown;
+        }
+        release.send(()).expect("the render waits");
+        assert_eq!(starts(&started), newest, "a replaced request never renders");
+    }
+    w.show(&ctx, 2, held(1000));
+    release.send(()).expect("the render waits");
+    assert_eq!(starts(&started), 1000);
+    assert_eq!(w.show(&ctx, 1, held(newest)), Some(&newest), "the final picture is the newest request's");
+    release.send(()).expect("the render waits");
 }
 
 #[test]
@@ -53,14 +161,14 @@ fn a_newer_request_replaces_the_waiting_one_and_the_mailbox_stays_bounded() {
 }
 
 #[test]
-fn a_render_overtaken_by_a_newer_request_is_not_stored() {
+fn a_render_overtaken_by_a_newer_request_is_stored_and_the_newest_renders_next() {
     let mut inbox = Inbox::default();
     inbox.post(1, Req(10));
     assert_eq!(inbox.next(), Step::Render(1, Req(10)));
     // While 10 renders, the knob moves twice.
     inbox.post(1, Req(11));
     inbox.post(1, Req(12));
-    assert!(!inbox.keep(1), "the render of 10 is dropped: a newer request waits");
+    assert!(inbox.keep(1), "the render of 10 is shown while 12 waits (#778: the picture follows a drag)");
     assert_eq!(inbox.next(), Step::Render(1, Req(12)), "the newest renders next");
     assert!(inbox.keep(1), "nothing newer: the render of 12 is stored");
 }
