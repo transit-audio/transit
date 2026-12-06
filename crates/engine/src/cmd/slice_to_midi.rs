@@ -292,13 +292,24 @@ fn answer(e: &Engine, t: TrackId, prm: &Params, plan: &Plan) -> Value {
     })
 }
 
-/// Places the planned clip on the track's active playlist; an overlap becomes a new take by
-/// ADR 0039's path (the active playlist duplicated, the covered material numbered, the clip
-/// placed and settled). The settling makes the original playlist play again (ADR 0041: "keep the
-/// original playlist active"), so its clips keep their ids and the old clips stay whole on the
-/// duplicate, the alternate playlist.
-fn place(s: &mut Session, t: TrackId, plan: &Plan) -> transit_model::ClipId {
+/// The clip as a pass of its own for the take numbering (ADR 0039 amendment, B.5): one track,
+/// lap 0, keeping what it overlaps as the previous take.
+fn description(t: TrackId, plan: &Plan) -> crate::takes::pass::Description {
+    crate::takes::pass::Description {
+        pieces: vec![crate::takes::pass::Piece { track: t, range: plan.range, lap: 0 }],
+        merges: Vec::new(),
+        preserving: if plan.overlap { vec![t] } else { Vec::new() },
+    }
+}
+
+/// Places the planned clip on the track's active playlist, numbered as `numbers` says; an overlap
+/// becomes a new take by ADR 0039's path (the active playlist duplicated, the covered material
+/// numbered, the clip placed and settled). The settling makes the original playlist play again
+/// (ADR 0041: "keep the original playlist active"), so its clips keep their ids and the old clips
+/// stay whole on the duplicate, the alternate playlist.
+fn place(s: &mut Session, t: TrackId, plan: &Plan, numbers: &crate::takes::pass::Numbers) -> transit_model::ClipId {
     let previous = s.track(t).map_or(0, |tr| tr.active_playlist);
+    crate::takes::materialize_over(s, t, &[plan.range]);
     if plan.overlap {
         // Duplicate Playlist (`track.playlist_duplicate`), inside this command's one step.
         let mut clips = s.track(t).map(|tr| tr.clips().to_vec()).unwrap_or_default();
@@ -310,15 +321,15 @@ fn place(s: &mut Session, t: TrackId, plan: &Plan) -> transit_model::ClipId {
             tr.playlists.push(transit_model::Playlist { name, clips });
             tr.active_playlist = tr.playlists.len() - 1;
         }
-        crate::takes::number_covered(s, t, plan.range, previous);
+        crate::takes::number_covered(s, t, &[plan.range], previous, numbers.baseline(t));
     }
     let id = s.new_clip_id();
     let name = s.track(t).map(|tr| tr.name.clone()).unwrap_or_default();
     let mut sequence = Sequence { notes: plan.notes.clone(), ..Sequence::default() };
     sequence.sort();
     crate::edit::place_clip(s, t, Clip::midi(id, name, plan.range.start, plan.range.len(), sequence));
-    if plan.overlap {
-        crate::takes::settle_new_takes(s, t, previous, &[id]);
+    if plan.overlap || numbers.take(0).is_some() {
+        crate::takes::settle_new_takes(s, t, previous, &[(id, numbers.take(0))]);
     }
     id
 }
@@ -327,12 +338,15 @@ fn slice_to_midi(e: &mut Engine, p: &Value) -> Result<Value> {
     let prm = params(p)?;
     let t = instrument_track(e, ID, p)?;
     let plan = plan(e, t, &prm)?;
+    // Numbered as a one-track pass before anything changes; one with no number left is refused,
+    // and so is its preview (ADR 0039 amendment, B.4, B.5).
+    let numbers = crate::takes::pass::number(e.session(), &description(t, &plan)).map_err(|why| bad(ID, why))?;
     let mut out = answer(e, t, &prm, &plan);
     if prm.preview {
         out["overlap"] = json!(plan.overlap);
         return Ok(out);
     }
-    let id = place(e.session_mut(), t, &plan);
+    let id = place(e.session_mut(), t, &plan, &numbers);
     out["clip"] = json!(id);
     Ok(out)
 }

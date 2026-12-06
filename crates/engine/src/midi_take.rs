@@ -298,8 +298,67 @@ fn midi_pass_end(e: &Engine, plan: &Recording, events: &[RecEvent], stop: Sample
 
 /// As [`place_midi_recording`], with `wrap` the loop the transport actually cycled over during the
 /// pass (`None`: it played straight through). The host knows it: Cycle toggled or the region moved
-/// while a take records does not change the loop that take was recorded with (#81).
+/// while a take records does not change the loop that take was recorded with (#81). Numbered as a
+/// pass of its own ([`crate::takes::pass`]); a refused pass places nothing.
 pub fn place_midi_recording_wrapping(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samples, wrap: Option<Range>) -> Vec<ClipId> {
+    let midi = crate::io::MidiPass { plan, events, stop, wrap };
+    match crate::io::place_pass(e, plan, Vec::new(), false, Some(midi)).midi {
+        crate::io::MidiOutcome::Placed(ids) => ids,
+        crate::io::MidiOutcome::Empty | crate::io::MidiOutcome::Refused => Vec::new(),
+    }
+}
+
+/// Where one track's clips of a prepared MIDI pass go.
+struct TrackPlan {
+    track: TrackId,
+    /// One clip in the way of an unlooped take: the notes merge into it (overdub, no new take).
+    merge_into: Option<ClipId>,
+    /// Several clips in the way, or a loop over one: the playlist is duplicated first, and the old
+    /// material stays as the previous take.
+    duplicate: bool,
+}
+
+/// A finished MIDI pass, built and planned but not placed (ADR 0039 amendment, B.2).
+pub struct PreparedMidi {
+    built: Vec<Built>,
+    tracks: Vec<TrackPlan>,
+    journal: Option<std::path::PathBuf>,
+}
+
+impl PreparedMidi {
+    /// Nothing was played: nothing to place.
+    pub fn is_empty(&self) -> bool {
+        self.built.is_empty()
+    }
+
+    /// The journal its plan names (the MIDI's copy on disk while it is not placed).
+    pub fn journal(&self) -> Option<std::path::PathBuf> {
+        self.journal.clone()
+    }
+
+    /// Its new pieces and merge destinations, for the pass's numbering.
+    pub fn description(&self) -> crate::takes::pass::Description {
+        let mut d = crate::takes::pass::Description::default();
+        for t in &self.tracks {
+            if let Some(id) = t.merge_into {
+                d.merges.push((t.track, id));
+                continue;
+            }
+            if t.duplicate {
+                d.preserving.push(t.track);
+            }
+            for b in self.built.iter().filter(|b| b.track == t.track) {
+                d.pieces.push(crate::takes::pass::Piece { track: t.track, range: b.range, lap: i64::try_from(b.pass).unwrap_or(i64::MAX) });
+            }
+        }
+        d
+    }
+}
+
+/// Build a finished MIDI pass and decide, from the session as it is, where each track's clips go,
+/// placing nothing. `stop` is the samples from the latch to Stop; `wrap` the loop the transport
+/// cycled over.
+pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samples, wrap: Option<Range>) -> PreparedMidi {
     let cut = Cut { start: plan.start, pass: plan.pass, punch: plan.punch, stop, count_in: plan.count_in };
     let end = midi_pass_end(e, plan, events, stop);
     let (built, merged) = {
@@ -309,50 +368,63 @@ pub fn place_midi_recording_wrapping(e: &mut Engine, plan: &Recording, events: &
     if merged > 0 {
         e.warn(crate::take_laps::over_limit_note(merged));
     }
-    if built.is_empty() {
-        return Vec::new();
-    }
-    let before = e.session_arc();
-    let n0 = e.undo_pushes();
-    let mut ids = Vec::new();
-    let mut tracks: Vec<TrackId> = Vec::new();
+    let mut tracks: Vec<TrackPlan> = Vec::new();
+    let looped = plan.pass.is_some() || built.iter().any(|b| b.pass > 0);
     for b in &built {
-        if !tracks.contains(&b.track) {
-            tracks.push(b.track);
+        if tracks.iter().any(|t| t.track == b.track) {
+            continue;
         }
-    }
-    for track in tracks {
-        let mine: Vec<&Built> = built.iter().filter(|b| b.track == track).collect();
-        let overlapping = |e: &Engine, range: Range| -> Vec<ClipId> {
-            e.session()
-                .track(track)
-                .map(|t| {
-                    t.clips()
-                        .iter()
-                        .filter(|c| matches!(c.content, ClipContent::Midi { .. }) && c.range().intersect(&range).is_some())
-                        .map(|c| c.id)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
-        let looped = plan.pass.is_some() || built.iter().any(|b| b.pass > 0);
-        let span = mine.iter().map(|b| b.range).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
+        let track = b.track;
+        let span = built.iter().filter(|b| b.track == track).map(|b| b.range).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
         let Some(span) = span else { continue };
-        let covered = overlapping(e, span);
+        let covered: Vec<ClipId> = e
+            .session()
+            .track(track)
+            .map(|t| {
+                t.clips()
+                    .iter()
+                    .filter(|c| matches!(c.content, ClipContent::Midi { .. }) && c.range().intersect(&span).is_some())
+                    .map(|c| c.id)
+                    .collect()
+            })
+            .unwrap_or_default();
         // One clip in the way merges (overdub); several, or a loop, keep the old material as the
         // previous take on a duplicated playlist.
         let merge_into = match (looped, covered.as_slice()) {
             (false, [only]) => Some(*only),
             _ => None,
         };
-        if merge_into.is_none() && !covered.is_empty() {
+        tracks.push(TrackPlan { track, merge_into, duplicate: merge_into.is_none() && !covered.is_empty() });
+    }
+    PreparedMidi { built, tracks, journal: plan.midi_journal.clone() }
+}
+
+/// Place a prepared MIDI pass with the pass's `numbers` as one undo step ("Record"). Returns the
+/// clips it created or merged into, and the lap of each new (not merged) clip.
+pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pass::Numbers) -> (Vec<ClipId>, Vec<i64>) {
+    let PreparedMidi { built, tracks, .. } = prepared;
+    if built.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let before = e.session_arc();
+    let n0 = e.undo_pushes();
+    let mut ids = Vec::new();
+    let mut laps = Vec::new();
+    for TrackPlan { track, merge_into, duplicate } in tracks {
+        let mine: Vec<&Built> = built.iter().filter(|b| b.track == track).collect();
+        let coverage: Vec<Range> = mine.iter().map(|b| b.range).collect();
+        if merge_into.is_none() {
+            // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
+            crate::takes::materialize_over(e.session_mut(), track, &coverage);
+        }
+        if duplicate {
             let previous = e.session().track(track).map_or(0, |t| t.active_playlist);
             if e.execute("track.playlist_duplicate", &json!({"track": track.0})).is_ok() {
-                crate::takes::number_covered(e.session_mut(), track, span, previous);
+                crate::takes::number_covered(e.session_mut(), track, &coverage, previous, numbers.baseline(track));
             }
         }
         let base = e.session().track(track).map_or(0, |t| t.active_playlist);
-        let first = ids.len();
+        let mut new = Vec::new();
         // Each take after the track's first goes on a new playlist, as audio's do: the first one
         // goes where the track plays, so a pass whose first lap held nothing is still heard.
         for (k, b) in mine.into_iter().enumerate() {
@@ -373,13 +445,14 @@ pub fn place_midi_recording_wrapping(e: &mut Engine, plan: &Recording, events: &
                 let name = format!("{}_{n:02}", s.track(track).map_or_else(|| "Take".to_string(), |t| crate::io::sanitize_name(&t.name)));
                 crate::edit::place_clip(s, track, Clip::midi(cid, name, b.range.start, b.range.len(), b.sequence.clone()));
                 ids.push(cid);
+                let lap = i64::try_from(b.pass).unwrap_or(i64::MAX);
+                laps.push(lap);
+                new.push((cid, numbers.take(lap)));
             }
         }
         // The track plays what it played before the passes, with the newest pass on top (#25).
-        if merge_into.is_none()
-            && let Some(new) = ids.get(first..)
-        {
-            crate::takes::settle_new_takes(e.session_mut(), track, base, new);
+        if merge_into.is_none() {
+            crate::takes::settle_new_takes(e.session_mut(), track, base, &new);
         }
     }
     if !ids.is_empty() {
@@ -389,7 +462,7 @@ pub fn place_midi_recording_wrapping(e: &mut Engine, plan: &Recording, events: &
             let _ = e.squash_undo(added, "Record");
         }
     }
-    ids
+    (ids, laps)
 }
 
 /// Overdub: the new notes join the clip, which grows to cover the take (nothing else is in the

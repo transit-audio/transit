@@ -313,7 +313,8 @@ const APPROXIMATE_TAKE: &str = "Recorded with approximate alignment: the audio d
 /// A finished pass's MIDI journal, kept until the autosaver has the clips.
 pub(crate) struct PlacedJournal {
     journal: transit_engine::midi_journal::Writer,
-    /// The recording plan the autosave carries meanwhile: the clips are already placed.
+    /// The recording plan the autosave carries meanwhile: the clips are already placed (or, for a
+    /// refused pass, the plan that names the journal unplaced).
     plan: transit_engine::io::Recording,
     step: JournalStep,
 }
@@ -329,6 +330,9 @@ pub(crate) enum JournalStep {
     Release,
     /// That one is handed over; once it lands the journal goes.
     Cleared(transit_engine::autosave::Ticket),
+    /// The pass was refused (ADR 0039 amendment, A.4): the journal is never deleted here, and the
+    /// autosave names it unplaced until another recording's plan takes its place.
+    Refused,
 }
 
 /// The Player's notice buffer and the error text accumulated for the status line. The requests

@@ -300,11 +300,30 @@ pub fn recover(e: &mut Engine, path: &Path) -> Result<Vec<ClipId>> {
 pub struct Recovered {
     pub clips: Vec<ClipId>,
     pub before_count_in: usize,
+    /// Why the pass was kept but not placed (ADR 0039 amendment, A.4), when it was refused.
+    pub refused: Option<String>,
 }
 
-/// [`recover`] for a pass that also recorded the audio `takes` (the recording plan's), so its laps
-/// are cut through the same end as its audio recovery cuts them.
-pub fn recover_with_takes(e: &mut Engine, path: &Path, takes: Vec<crate::io::Take>) -> Result<Recovered> {
+/// A journal read back as a pass to place: the plan it was recorded with (its header's, naming
+/// the journal), its events since the latch, where its held notes end and the loop it was cut by.
+pub struct JournalPass {
+    pub plan: Recording,
+    pub events: Vec<RecEvent>,
+    pub stop: Samples,
+    pub loop_range: Option<Range>,
+}
+
+impl JournalPass {
+    /// The pass's MIDI side, for [`crate::io::place_pass`].
+    pub fn midi(&self) -> crate::io::MidiPass<'_> {
+        crate::io::MidiPass { plan: &self.plan, events: &self.events, stop: self.stop, wrap: self.loop_range }
+    }
+}
+
+/// Read the journal at `path` as a pass to place, for a pass that also recorded the audio `takes`
+/// (the recording plan's), so its laps are cut through the same end as its audio recovery cuts
+/// them. An unreadable header is an error.
+pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass> {
     let journal = read(path)?;
     let events = journal.events();
     let h = &journal.header;
@@ -323,9 +342,13 @@ pub fn recover_with_takes(e: &mut Engine, path: &Path, takes: Vec<crate::io::Tak
         end: None,
         count_in: h.count_in,
     };
-    let before = e.session_arc();
-    let ids = crate::midi_take::place_midi_recording_wrapping(e, &plan, &events, stop, h.loop_range);
-    let before_count_in = crate::midi_take::played_before_count_in(&plan, &events);
+    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range })
+}
+
+/// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips
+/// are named `<Track>_recovered`, and the note-ons played before the count-in are counted.
+pub fn recovered(e: &mut Engine, before: &transit_model::Session, pass: &JournalPass, ids: Vec<ClipId>) -> Recovered {
+    let before_count_in = crate::midi_take::played_before_count_in(&pass.plan, &pass.events);
     let mut named: Vec<(TrackId, usize)> = Vec::new();
     for id in &ids {
         if before.find_clip(*id).is_some() {
@@ -348,7 +371,21 @@ pub fn recover_with_takes(e: &mut Engine, path: &Path, takes: Vec<crate::io::Tak
             clip.name = name;
         }
     }
-    Ok(Recovered { clips: ids, before_count_in })
+    Recovered { clips: ids, before_count_in, refused: None }
+}
+
+/// [`recover`] for a pass that also recorded the audio `takes` (the recording plan's), so its laps
+/// are cut through the same end as its audio recovery cuts them. A pass refused for its numbers
+/// places nothing and says why in [`Recovered::refused`]; the journal is left as it is.
+pub fn recover_with_takes(e: &mut Engine, path: &Path, takes: Vec<crate::io::Take>) -> Result<Recovered> {
+    let pass = read_pass(path, takes)?;
+    let before = e.session_arc();
+    let placed = crate::io::place_pass(e, &pass.plan, Vec::new(), false, Some(pass.midi()));
+    Ok(match placed.midi {
+        crate::io::MidiOutcome::Placed(ids) => recovered(e, &before, &pass, ids),
+        crate::io::MidiOutcome::Empty => recovered(e, &before, &pass, Vec::new()),
+        crate::io::MidiOutcome::Refused => Recovered { clips: Vec::new(), before_count_in: 0, refused: placed.refused },
+    })
 }
 
 #[cfg(test)]

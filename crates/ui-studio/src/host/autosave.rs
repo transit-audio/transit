@@ -37,6 +37,7 @@ impl StudioApp {
                 JournalStep::Queue | JournalStep::Placed(_) if carries => JournalStep::Placed(ticket),
                 JournalStep::Queue | JournalStep::Placed(_) | JournalStep::Release => JournalStep::Cleared(ticket),
                 JournalStep::Cleared(t) => JournalStep::Cleared(t),
+                JournalStep::Refused => JournalStep::Refused,
             };
         }
     }
@@ -53,7 +54,18 @@ impl StudioApp {
         }
         let plan = transit_engine::io::Recording { midi_journal: Some(journal.path().to_path_buf()), midi_placed: true, ..plan.clone() };
         if let Some(old) = self.placed_journal.replace(PlacedJournal { journal, plan, step: JournalStep::Queue }) {
-            old.journal.discard();
+            release_journal(old);
+        }
+    }
+
+    /// A pass refused for its take numbers (ADR 0039 amendment, A.4) keeps its flushed journal:
+    /// the autosave carries a plan that names it unplaced (never `midi_placed`), so a crash still
+    /// offers it, and nothing here deletes it: not a save, a later recording or closing. The
+    /// session lists it as a take kept but not placed.
+    pub(super) fn keep_refused_journal(&mut self, journal: transit_engine::midi_journal::Writer, plan: &transit_engine::io::Recording) {
+        let plan = transit_engine::io::Recording { midi_journal: Some(journal.path().to_path_buf()), midi_placed: false, ..plan.clone() };
+        if let Some(old) = self.placed_journal.replace(PlacedJournal { journal, plan, step: JournalStep::Refused }) {
+            release_journal(old);
         }
     }
 
@@ -61,6 +73,9 @@ impl StudioApp {
     pub(crate) fn poll_journal(&mut self) {
         let Some(root) = self.autosave_dir.clone() else { return };
         let Some(step) = self.placed_journal.as_ref().map(|p| p.step) else { return };
+        if matches!(step, JournalStep::Refused) {
+            return;
+        }
         let landed = |app: &StudioApp, t| app.autosaver.as_ref().is_some_and(|w| w.landed(t));
         if !self.engine.is_dirty() {
             // Saved (or undone): the session file holds the clips, or nothing wants them.
@@ -82,7 +97,7 @@ impl StudioApp {
                     p.journal.discard();
                 }
             }
-            JournalStep::Placed(_) | JournalStep::Cleared(_) | JournalStep::Release => {}
+            JournalStep::Placed(_) | JournalStep::Cleared(_) | JournalStep::Release | JournalStep::Refused => {}
         }
     }
 
@@ -119,10 +134,12 @@ impl StudioApp {
         // A journal still held stays on disk with the autosave that names it, or goes with it.
         if let Some(mut held) = self.placed_journal.take() {
             if keep {
-                held.step = JournalStep::Queue;
+                if !matches!(held.step, JournalStep::Refused) {
+                    held.step = JournalStep::Queue;
+                }
                 self.placed_journal = Some(held);
             } else {
-                held.journal.discard();
+                release_journal(held);
             }
         }
         let written = keep && self.capture_plugin_states().is_ok() && self.write_autosave();
@@ -158,15 +175,16 @@ impl StudioApp {
         self.close_autosave();
         // What the engine says while it places the interrupted pass; its lap notes end the line.
         let said = self.lap_mark();
-        let recovered = transit_engine::autosave::recover(&mut self.engine, left);
+        let recovered = transit_engine::autosave::recover_pass(&mut self.engine, left);
         // The recovered session's reset is admitted now (ADR 0062 section 7).
         let _ = self.admit(super::Cause::Commands);
         match recovered {
-            Ok(missing) => {
-                let midi = transit_engine::autosave::recover_midi(&mut self.engine, left);
+            Ok(transit_engine::autosave::Recovery { missing, midi, refused }) => {
                 // A journal that can't be used (damaged, not ours) was deleted or is left alone: either
-                // way it would only be offered again. One that may open next time keeps the leftover.
-                let retry = midi.is_err() && transit_engine::autosave::midi_journal_usable(left);
+                // way it would only be offered again. One that may open next time keeps the leftover,
+                // and so does a pass refused for its take numbers (ADR 0039 amendment, A.4): its
+                // journal and take files stay as they are, and the next launch offers it again.
+                let retry = (midi.is_err() && transit_engine::autosave::midi_journal_usable(left)) || refused.is_some();
                 if !retry && self.write_autosave() {
                     transit_engine::autosave::discard(left);
                 }
@@ -187,11 +205,21 @@ impl StudioApp {
                     }
                     Err(e) => report = format!("{report} The MIDI take couldn't be recovered: {e}"),
                 }
+                if let Some(why) = refused {
+                    report = format!("{report} {}.", transit_engine::takes::pass::refused_note(&why));
+                }
                 self.report_lap_notes(&mut report, said);
                 self.status.set(report);
             }
             Err(e) => self.status.set(format!("Couldn't recover “{}”: {e}", left.name)),
         }
+    }
+}
+
+/// Let a held journal go: deleted, unless its pass was refused (A.4), whose journal stays on disk.
+fn release_journal(held: PlacedJournal) {
+    if !matches!(held.step, JournalStep::Refused) {
+        held.journal.discard();
     }
 }
 

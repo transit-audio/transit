@@ -221,25 +221,31 @@ pub fn delete_take(s: &mut Session, track: TrackId, number: u32, index: Option<u
     Ok(removed)
 }
 
-/// Before a take is placed over material: the playlist was just duplicated (`previous` is the one
-/// that was active), and the active copy's clips under `range` are about to be replaced. Number
-/// them (a stack keeps its numbers; material that was no take yet becomes the lowest free number,
-/// 1 for a first take) and give the same number to their originals on `previous`, so the old
-/// material is one take, wherever its pieces end up.
-pub fn number_covered(s: &mut Session, track: TrackId, range: Range, previous: usize) {
+/// Before a pass is placed on `track`: write the numbers of the stacks that overlap `coverage`
+/// onto their clips that have none, from the session as it is before anything is duplicated or
+/// moved, so the derived identities stay what they were (ADR 0039 amendment, B.3).
+pub fn materialize_over(s: &mut Session, track: TrackId, coverage: &[Range]) {
     let Ok(all) = stacks(s, track) else { return };
-    for st in all.iter().filter(|st| st.range.overlaps(&range)) {
+    for st in all.iter().filter(|st| coverage.iter().any(|c| st.range.overlaps(c))) {
         materialize(s, track, st);
     }
+}
+
+/// Before a take is placed over material: the playlist was just duplicated (`previous` is the one
+/// that was active), and the active copy's clips under `coverage` are about to be replaced. Their
+/// stacks keep their numbers; material that was no take yet becomes take `baseline` (the pass's
+/// numbering chose it: the lowest number free there, 1 for a first take), and its original on
+/// `previous` gets the same number, so the old material is one take, wherever its pieces end up.
+pub fn number_covered(s: &mut Session, track: TrackId, coverage: &[Range], previous: usize, baseline: Option<u32>) {
+    materialize_over(s, track, coverage);
     let Some(t) = s.track_mut(track) else { return };
     let active = t.active_playlist;
-    let used: Vec<u32> = t.playlists.iter().flat_map(|p| p.clips.iter()).filter(|c| c.range().overlaps(&range)).filter_map(|c| c.take).collect();
-    let free = (1..).find(|n| !used.contains(n)).unwrap_or(1);
+    let over = |c: &transit_model::Clip| coverage.iter().any(|r| c.range().overlaps(r));
     let mut numbered = Vec::new();
     if let Some(p) = t.playlists.get_mut(active) {
-        for c in p.clips.iter_mut().filter(|c| c.range().overlaps(&range)) {
+        for c in p.clips.iter_mut().filter(|c| over(c)) {
             if c.take.is_none() {
-                c.take = Some(free);
+                c.take = baseline;
             }
             numbered.push(c.clone());
         }
@@ -256,43 +262,25 @@ pub fn number_covered(s: &mut Session, track: TrackId, range: Range, previous: u
     }
 }
 
-/// After a recording placed `new` clips (in pass order) on `track`: the playlist the track played
-/// before the passes (`base`) plays again, the new clips are numbered after the takes already
-/// there, and each pass is made to play in turn, so the newest plays over its range and an
-/// earlier, longer one around it (Live's main lane; Logic's newest take). A single new clip over
-/// nothing gets no number: it is no take stack.
-pub fn settle_new_takes(s: &mut Session, track: TrackId, base: usize, new: &[ClipId]) {
-    let Some(t) = s.track(track) else { return };
-    if base < t.playlists.len()
-        && let Some(t) = s.track_mut(track)
-    {
+/// After a recording placed `new` clips (in pass order, each with the number the pass gave its
+/// lap; `None` for a first recording over nothing) on `track`: the playlist the track played
+/// before the passes (`base`) plays again, the new clips carry their numbers, and each is made to
+/// play in turn, so the newest plays over its range and an earlier, longer one around it (Live's
+/// main lane; Logic's newest take).
+pub fn settle_new_takes(s: &mut Session, track: TrackId, base: usize, new: &[(ClipId, Option<u32>)]) {
+    let Some(t) = s.track_mut(track) else { return };
+    if base < t.playlists.len() {
         t.active_playlist = base;
     }
-    let Some(t) = s.track(track) else { return };
-    let ranges: Vec<Range> = new.iter().filter_map(|id| t.playlists.iter().find_map(|p| p.clip(*id)).map(transit_model::Clip::range)).collect();
-    let Some(span) = ranges.iter().copied().reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end))) else { return };
-    let before = t.take_stacks_except(new);
-    for st in before.iter().filter(|st| st.range.overlaps(&span)) {
-        materialize(s, track, st);
-    }
-    let Some(t) = s.track_mut(track) else { return };
-    let max = t
-        .playlists
-        .iter()
-        .flat_map(|p| p.clips.iter())
-        .filter(|c| !new.contains(&c.id) && c.range().overlaps(&span))
-        .filter_map(|c| c.take)
-        .max()
-        .unwrap_or(0);
-    if new.len() < 2 && max == 0 {
+    if new.iter().all(|(_, n)| n.is_none()) {
         return;
     }
-    for (k, id) in new.iter().enumerate() {
+    for (id, n) in new {
         if let Some(c) = t.playlists.iter_mut().find_map(|p| p.clip_mut(*id)) {
-            c.take = Some(max.saturating_add(u32::try_from(k).unwrap_or(u32::MAX)).saturating_add(1));
+            c.take = *n;
         }
     }
-    for id in new {
+    for (id, _) in new {
         let _ = activate_clip(s, track, *id);
     }
 }
@@ -306,3 +294,4 @@ mod join;
 #[cfg(test)]
 #[path = "takes_tests.rs"]
 mod tests;
+
