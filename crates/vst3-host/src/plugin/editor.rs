@@ -13,10 +13,15 @@ impl PluginEditor for Vst3Editor {
         self.conv.link.open(self.conv.info.name)
     }
 
-    /// Issue #153: the open of a reopen keeps the queued edits for the next `idle` (which reports
-    /// them), also when it fails.
+    /// Issue #153: the open of a reopen keeps the queued edits (made before the close or during
+    /// it) for the next `idle`, which reports them, also when it fails. The `performEdit` calls the
+    /// controller makes on this thread inside this open (the new view's initialization reports)
+    /// are dropped and never replace a queued edit ([`HostContext::while_reopening`]). A
+    /// `performEdit` after this returns is an edit, as after the user's open.
     fn open_again(&mut self) -> Result<(), String> {
-        self.conv.link.open(self.conv.info.name)
+        let link = &self.conv.link;
+        let name = self.conv.info.name;
+        self.host.while_reopening(|| link.open(name))
     }
 
     fn close(&mut self) {

@@ -99,6 +99,20 @@ impl PluginEditor for ClapEditor {
 
     /// Issue #153: the open of a reopen keeps the queued edits for the next `idle` (which reports
     /// them), also when it fails.
+    ///
+    /// Compatibility policy for reports around the new GUI. A CLAP plug-in reports a parameter
+    /// value only as an output event of a block, which the audio thread appends to the edit
+    /// queue (`HostState::edits`, `try_lock`, never blocking or growing) after its `process`
+    /// returns; the only other writer is the value rescan of `Shared::service`, which runs in the
+    /// next `idle` on this thread, never inside this call. So no report reaches the queue from
+    /// the GUI calls themselves (`create`, `set_scale`, `set_parent`, `show`): there is no
+    /// synchronous initialization report to drop. A report the audio side queues while this
+    /// open runs, or after it returns, cannot be told from an edit (a GUI that hands its values
+    /// to the audio side as it is made looks like an edit made before the close and reported a
+    /// block late) and is treated as one, as after the user's open: queued after the edits
+    /// already there, and the latest value per parameter is reported. That is also the value
+    /// the plug-in's audio side now runs with (it emitted the event), so the session follows the
+    /// plug-in.
     fn open_again(&mut self) -> Result<(), String> {
         self.link.open(self.info.name)
     }

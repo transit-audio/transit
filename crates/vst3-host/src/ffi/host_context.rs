@@ -36,6 +36,10 @@ pub(crate) struct HostContext {
     pub other_flags: AtomicU32,
     /// `performEdit` values (normalized), bounded by `EDIT_CAP`.
     pub edits: Mutex<Vec<(u32, f64)>>,
+    /// Issue #153: an automatic reopen's open of this instance's editor is running
+    /// ([`HostContext::while_reopening`]); with [`REOPENING`] it marks the `performEdit` calls the
+    /// new view makes inside that open.
+    reopening: AtomicBool,
     /// `IComponentHandler2::setDirty(true)` since the editor handle last took it (issue #574).
     pub dirty: AtomicBool,
     /// The instance's number in the host call trace (#651).
@@ -58,13 +62,49 @@ impl Default for HostContext {
             reload_requested: AtomicBool::new(false),
             other_flags: AtomicU32::new(0),
             edits,
+            reopening: AtomicBool::new(false),
             dirty: AtomicBool::new(false),
             trace_id: crate::trace::next_instance(),
         }
     }
 }
 
+thread_local! {
+    /// Issue #153: this thread is inside an automatic reopen's open ([`HostContext::while_reopening`]).
+    static REOPENING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl HostContext {
+    /// Issue #153: runs `open`, the open of an automatic reopen of this instance's editor, on the
+    /// instance's main thread. The `performEdit` calls this instance's controller makes on this
+    /// thread meanwhile (the new view's `createView`, `setFrame`, `attached` and the other calls of
+    /// that open, a failed one included) are the view's initialization reports: they are dropped,
+    /// for every parameter, and never replace an edit already queued. Edits queued before (before
+    /// the close or during it) stay as they are; a `performEdit` from another thread meanwhile
+    /// (an audio thread, against the specification) and every call after `open` returns are
+    /// queued as always.
+    pub fn while_reopening<R>(&self, open: impl FnOnce() -> R) -> R {
+        /// Ends the marking however `open` ends.
+        struct Marked<'a>(&'a AtomicBool);
+        impl Drop for Marked<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Relaxed);
+                REOPENING.with(|r| r.set(false));
+            }
+        }
+        REOPENING.with(|r| r.set(true));
+        self.reopening.store(true, Ordering::Relaxed);
+        let _marked = Marked(&self.reopening);
+        open()
+    }
+
+    /// A `performEdit` made inside [`HostContext::while_reopening`] on its thread. The instance's
+    /// flag is read first, so other threads read the thread-local only while a reopen runs (a
+    /// constant-initialized `Cell`: no allocation or lock).
+    fn initialization_report(&self) -> bool {
+        self.reopening.load(Ordering::Relaxed) && REOPENING.with(std::cell::Cell::get)
+    }
+
     /// Takes the queued editor edits.
     pub fn take_edits(&self) -> Vec<(u32, f64)> {
         let mut e = self.edits.lock().unwrap_or_else(PoisonError::into_inner);
@@ -128,6 +168,11 @@ impl IComponentHandlerTrait for HostContext {
     }
     unsafe fn performEdit(&self, id: sv::ParamID, value: sv::ParamValue) -> sb::tresult {
         trace::record(self.trace_id, trace::Call::PerformEdit, id, value, 0);
+        if self.initialization_report() {
+            // Issue #153: a view made again reports its values; that is not an edit.
+            log::debug!("vst3: performEdit({id}) inside an automatic reopen's open: an initialization report, dropped");
+            return sb::kResultOk;
+        }
         if value.is_finite() {
             let mut e = self.edits.lock().unwrap_or_else(PoisonError::into_inner);
             let v = value.clamp(0.0, 1.0);
@@ -279,3 +324,7 @@ impl<C: Class> Wrapper<C> for HostObject<C> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "host_context_tests.rs"]
+mod tests;

@@ -787,7 +787,11 @@ pub trait PluginEditor: Send {
     /// editor for [`PluginEditor::take_reopen`], never for the user's open. It opens the editor as
     /// [`PluginEditor::open`] does, except that parameter edits still queued (reported before the
     /// close or during it) are kept for the next [`PluginEditor::idle`] to report, also when this
-    /// open fails; `open` may drop them as stale. The default calls `open`.
+    /// open fails; `open` may drop them as stale. Reports the new editor makes synchronously on
+    /// this thread inside this call are its initialization, not edits: they are dropped and never
+    /// replace a queued edit. What a plug-in reports after this returns, or from another thread,
+    /// is handled as after the user's open (each format documents its case). The default calls
+    /// `open`.
     fn open_again(&mut self) -> Result<(), String> {
         self.open()
     }
