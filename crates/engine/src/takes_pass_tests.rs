@@ -17,6 +17,9 @@ const L: i64 = 48_000;
 mod files;
 use files::{read, write_take};
 
+#[path = "tests_takes_pass_whole.rs"]
+mod whole;
+
 fn track(e: &mut Engine, name: &str, kind: &str) -> TrackId {
     let id = e.execute("track.new", &json!({"name": name, "kind": kind})).unwrap()["tracks"][0].as_u64().unwrap();
     TrackId(id)

@@ -267,14 +267,15 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
     // The take files become sources first: a placed pass and a refused one keep them alike. The
     // whole pass is one "Record" step against the history as it is now.
     let start = e.checkpoint();
-    let staged = stage_audio(e, prepared);
-    let description = staged.description(e.session()).join(midi.as_ref().map(crate::midi_take::PreparedMidi::description).unwrap_or_default());
-    // Numbers, MIDI destinations and the playlists MIDI must copy, all checked before anything is
-    // committed (A.4, B.4).
-    let checked = crate::takes::pass::number(e.session(), &description).and_then(|n| match &midi {
-        Some(m) => m.validate(e.session()).map(|()| n),
-        None => Ok(n),
-    });
+    let mut staged = stage_audio(e, prepared);
+    let description = staged.description().join(midi.as_ref().map(crate::midi_take::PreparedMidi::description).unwrap_or_default());
+    // Numbers, the audio and MIDI destinations and the playlists either must copy, all checked
+    // before anything is committed (A.4, B.4): a pass that cannot be placed whole is refused whole.
+    let checked =
+        crate::takes::pass::number(e.session(), &description).and_then(|n| staged.validate(e.session()).map(|()| n)).and_then(|n| match &midi {
+            Some(m) => m.validate(e.session()).map(|()| n),
+            None => Ok(n),
+        });
     let numbers = match checked {
         Ok(numbers) => numbers,
         Err(why) => return refuse(e, staged, midi.is_some(), journal.as_deref(), start, why),
@@ -282,7 +283,13 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
     // Whatever can still fail is committed against this point; a failure puts the document and
     // its history back as they were here (not every engine field: see `Checkpoint`).
     let point = e.checkpoint();
-    let (ids, laps) = place_audio(e, &staged, &numbers);
+    let (ids, laps) = match place_audio(e, &staged, &numbers) {
+        Ok(placed) => placed,
+        Err(why) => {
+            e.roll_back(point);
+            return refuse(e, staged, midi.is_some(), journal.as_deref(), start, why);
+        }
+    };
     if let Placement::Folded { .. } = how {
         fold_punch(e, plan, &ids);
     }
@@ -310,10 +317,15 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
     PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None }
 }
 
+/// Why a pass is kept but not placed when an audio track it recorded on is gone.
+const AUDIO_TRACK_GONE: &str = "an audio track it was recorded on was deleted";
+
 /// A refused pass (A.4, B.4): nothing placed, its take files kept as sources and listed as unplaced
 /// takes with the reason, in one "Record" step against `start` (the document and history before
-/// the pass); its MIDI journal, when it has MIDI, listed and never touched. Said once.
+/// the pass); its MIDI journal, when it has MIDI, listed and never touched. Said once, before what
+/// each take that could not be placed says of itself.
 fn refuse(e: &mut Engine, staged: StagedAudio, midi: bool, journal: Option<&Path>, start: crate::Checkpoint, why: String) -> PassPlaced {
+    e.warn(format!("{}.", crate::takes::pass::refused_note(&why)));
     let unreadable = refuse_audio(e, staged, &why);
     e.one_step_since(start, "Record");
     e.remember_unplaced_takes(&unreadable);
@@ -326,7 +338,6 @@ fn refuse(e: &mut Engine, staged: StagedAudio, midi: bool, journal: Option<&Path
     } else {
         MidiOutcome::Empty
     };
-    e.warn(format!("{}.", crate::takes::pass::refused_note(&why)));
     PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why) }
 }
 
@@ -403,17 +414,13 @@ struct StagedAudio {
 }
 
 impl StagedAudio {
-    /// The pieces this side places, for the pass's numbering. A take whose playlist cannot be
-    /// duplicated (a frozen track) places nothing and takes no part. Active material a take covers
-    /// is the baseline take whether or not the placement keeps it on a playlist copy (B.5:
+    /// The pieces this side places, for the pass's numbering. A take that cannot be placed refuses
+    /// the whole pass ([`StagedAudio::validate`]), so every take takes part. Active material a take
+    /// covers is the baseline take whether or not the placement keeps it on a playlist copy (B.5:
     /// recovery numbers as Stop does).
-    fn description(&self, s: &transit_model::Session) -> crate::takes::pass::Description {
+    fn description(&self) -> crate::takes::pass::Description {
         let mut d = crate::takes::pass::Description::default();
         for StagedTake { track, cut, .. } in self.takes.iter().filter(|t| t.cut.not_placed.is_none()) {
-            let frozen = s.track(*track).is_some_and(|tr| tr.freeze.is_some());
-            if cut.over && frozen {
-                continue;
-            }
             if cut.covers {
                 d.preserving.push(*track);
             }
@@ -422,6 +429,31 @@ impl StagedAudio {
             }
         }
         d
+    }
+
+    /// Can every take of the pass be placed in `s` (ADR 0039 amendment, A.4)? Checked before
+    /// anything of the pass is committed, as the MIDI side is
+    /// ([`crate::midi_take::PreparedMidi::validate`]): each take's track is still there, and each
+    /// playlist a take must copy to keep the material under it as the previous take can be copied
+    /// (a frozen track's cannot). A take that cannot be placed keeps its own reason, listed with
+    /// it; the pass's reason, for the first such take, when not.
+    fn validate(&mut self, s: &transit_model::Session) -> std::result::Result<(), String> {
+        let mut why = None;
+        for t in &mut self.takes {
+            let refused = match s.track(t.track) {
+                None => Some((t.cut.not_placed.clone().unwrap_or_else(|| "track was deleted".into()), AUDIO_TRACK_GONE.to_string())),
+                Some(track) if t.cut.over && !crate::midi_take::copy_allowed(track) => {
+                    let frozen = crate::EngineError::TrackFrozen.to_string();
+                    Some((format!("playlist could not be copied: {frozen}"), crate::midi_take::copy_refused(&track.name, &frozen)))
+                }
+                Some(_) => None,
+            };
+            if let Some((own, pass)) = refused {
+                t.cut.not_placed = Some(own);
+                why.get_or_insert(pass);
+            }
+        }
+        why.map_or(Ok(()), Err)
     }
 }
 
@@ -523,34 +555,32 @@ fn unlist_source(s: &mut transit_model::Session, src: transit_model::SourceId) {
 }
 
 /// Place the staged audio with the pass's `numbers` (the caller makes the pass one undo step).
-/// Returns the clips placed and the lap of each.
-fn place_audio(e: &mut Engine, staged: &StagedAudio, numbers: &crate::takes::pass::Numbers) -> (Vec<transit_model::ClipId>, Vec<i64>) {
+/// Returns the clips placed and the lap of each. [`StagedAudio::validate`] checked every take
+/// first; `Err` with the reason when a take's track is gone or its playlist could not be copied
+/// all the same: the session is then left part way, and the caller rolls the whole pass back.
+fn place_audio(
+    e: &mut Engine,
+    staged: &StagedAudio,
+    numbers: &crate::takes::pass::Numbers,
+) -> std::result::Result<(Vec<transit_model::ClipId>, Vec<i64>), String> {
     let mut out = Vec::new();
     let mut laps = Vec::new();
     for StagedTake { track: tid, path, src, cut } in &staged.takes {
         let (tid, src) = (*tid, *src);
-        let Cut { mut not_placed, pieces, merged, short, hidden, early_laps, over, coverage, .. } = cut.clone();
-        if not_placed.is_none() {
-            // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
-            crate::takes::materialize_over(e.session_mut(), tid, &coverage);
-        }
+        let Cut { pieces, merged, short, hidden, early_laps, over, coverage, .. } = cut.clone();
+        let track_name = e.session().track(tid).map(|t| t.name.clone()).ok_or_else(|| AUDIO_TRACK_GONE.to_string())?;
+        // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
+        crate::takes::materialize_over(e.session_mut(), tid, &coverage);
         if over {
             let previous = e.session().track(tid).map_or(0, |t| t.active_playlist);
-            if let Err(err) = e.execute("track.playlist_duplicate", &json!({"track": tid.0})) {
-                not_placed = Some(format!("playlist could not be copied: {err}"));
-            } else {
-                crate::takes::number_covered(e.session_mut(), tid, &coverage, previous, numbers.baseline(tid));
-            }
+            e.execute("track.playlist_duplicate", &json!({"track": tid.0}))
+                .map_err(|err| crate::midi_take::copy_refused(&track_name, &err.to_string()))?;
+            crate::takes::number_covered(e.session_mut(), tid, &coverage, previous, numbers.baseline(tid));
         }
         let base = e.session().track(tid).map_or(0, |t| t.active_playlist);
         let first = out.len();
         let s = e.session_mut();
         unlist_source(s, src);
-        if let Some(reason) = not_placed {
-            s.unplaced_takes.push(transit_model::UnplacedTake::new(path.display().to_string(), reason.clone(), Some(src), false));
-            e.warn(format!("Take kept at {} but not placed: {reason}.", path.display()));
-            continue;
-        }
         if pieces.is_empty() && hidden > 0 {
             let entry = transit_model::UnplacedTake::new(path.display().to_string(), "recorded before bar 1".into(), Some(src), false);
             if !s.unplaced_takes.contains(&entry) {
@@ -587,7 +617,7 @@ fn place_audio(e: &mut Engine, staged: &StagedAudio, numbers: &crate::takes::pas
             e.warn(early_laps.map_or_else(|| before_bar_one_note(seconds, &file), |laps| before_bar_one_laps_note(laps, seconds, &file)));
         }
     }
-    (out, laps)
+    Ok((out, laps))
 }
 
 /// A refused pass's audio (B.4, A.4): every staged take file is listed as an unplaced take, with

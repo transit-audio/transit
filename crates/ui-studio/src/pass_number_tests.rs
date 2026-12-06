@@ -630,3 +630,37 @@ fn discarding_an_older_autosave_does_not_delete_a_retained_pass_journal() {
         }
     }
 }
+
+/// A.4 for the audio side: an audio track deleted while its pass records (deleting a track is not
+/// refused while recording) refuses the whole live pass at Stop, with the reason: the other audio
+/// track's take is not placed alone, the MIDI is not placed, every take file and the journal stay,
+/// no checkpoint marks the pass placed, and the pass stays on offer with its whole plan.
+#[test]
+fn an_audio_track_deleted_while_recording_refuses_the_whole_live_pass() {
+    let root = folder("audio-track-deleted");
+    let (mut app, m) = app_with(&root, "midi");
+    let (a, b) = (audio_track(&mut app, "A"), audio_track(&mut app, "B"));
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let (fa, fb) = (takes_of(&app, &root).join("A_01.wav"), takes_of(&app, &root).join("B_01.wav"));
+    with_audio(&mut app, a, &fa);
+    write_take(&fb, usize::try_from(8 * BEAT).unwrap());
+    app.take_plan.as_mut().unwrap().takes.push(transit_engine::io::Take { track: b, path: fb.clone(), channels: 1 });
+    app.finished_test_takes = Some((vec![(a, fa.clone()), (b, fb.clone())], None));
+    app.run("track.delete", json!({"tracks": [b.0]})).unwrap();
+    app.stop_play();
+    assert_eq!(app.status.to_string(), "Recording kept but not placed: an audio track it was recorded on was deleted.");
+    assert_eq!(clips_on(app.engine.session(), a), 0, "A's take is not placed alone");
+    assert_eq!(clips_on(app.engine.session(), m), 0, "the MIDI is not placed");
+    for _ in 0..3 {
+        app.poll_journal();
+        app.autosave_changes();
+        app.autosaver.as_ref().unwrap().flush().unwrap();
+    }
+    for (k, (_, plan)) in app.checkpoints.iter().enumerate() {
+        assert!(plan.as_ref().is_none_or(|p| !p.midi_placed), "checkpoint {k} marks the refused pass placed");
+    }
+    assert!(journal.is_file() && fa.is_file() && fb.is_file());
+    let (left, plan) = offer(&root, &journal);
+    assert_eq!((plan.takes.len(), plan.midi_placed, left.midi_placed), (2, false, false));
+}

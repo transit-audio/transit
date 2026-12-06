@@ -383,13 +383,13 @@ fn overdub_gone(track: &str) -> String {
 }
 
 /// Why a pass is kept but not placed when `track`'s playlist could not be copied (`why`).
-fn copy_refused(track: &str, why: &str) -> String {
+pub(crate) fn copy_refused(track: &str, why: &str) -> String {
     format!("the playlist of {track} could not be copied ({why})")
 }
 
 /// Would `track.playlist_duplicate` copy `track`'s playlist? It refuses only an edit to a frozen
 /// track's rendered material (`cmd::edits_frozen`), so the copy is tried on the track alone.
-fn copy_allowed(track: &transit_model::Track) -> bool {
+pub(crate) fn copy_allowed(track: &transit_model::Track) -> bool {
     if track.freeze.is_none() {
         return true;
     }

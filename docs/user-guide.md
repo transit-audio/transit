@@ -275,9 +275,9 @@ the newest when you stop. Takes work the same for audio and MIDI.
   audio and MIDI together. It does not yet keep the audio a recovered take covers as the previous
   take, as Stop does: that audio is replaced on the track's playing playlist.
 - **A recording that cannot be placed.** A recording that would need a take number past
-  4,294,967,295, or whose MIDI cannot go where it was recorded (its track was deleted, or it would keep
-  the MIDI under it on a frozen track as the previous take, and a frozen track's playlist cannot
-  be copied), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
+  4,294,967,295, or whose audio or MIDI cannot go where it was recorded (its track was deleted, or it
+  would keep the material under it on a frozen track as the previous take, and a frozen track's
+  playlist cannot be copied), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
   as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
   says "Recording kept but not placed:" and why.
   When transit successfully retains the recording in its autosave folder, it offers that refusal-time session again on later launches. Recovering it can refuse placement again; unfreezing or editing the recovered session does not update the retained snapshot. Without an autosave folder, or if retention fails, the original recording files remain on disk, but no separate recovery offer is guaranteed.
