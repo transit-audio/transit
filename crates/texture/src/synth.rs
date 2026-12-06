@@ -22,7 +22,7 @@ use crate::{Controls, MAX_BLOCK_SIZE};
 pub const SYNTH_SAMPLE_RATE: u32 = 48_000;
 
 /// The oscillator's root note, Hz (`kWavetableRootNote`).
-const ROOT_NOTE: f32 = 130.81;
+pub(crate) const ROOT_NOTE: f32 = 130.81;
 
 /// The synth's resolution (`Synth::Resolution`): the quality setting picks how coarsely the
 /// oscillator and the grains are quantized.
@@ -71,20 +71,20 @@ fn hermite(start: usize, index_integral: i32, f: F) -> F {
 
 /// Two adjacent waves at `phase`, crossfaded by `fraction`.
 #[inline(always)]
-fn read_waves(start: usize, phase: F, fraction: F) -> F {
+pub(crate) fn read_waves(start: usize, phase: F, fraction: F) -> F {
     let (pi, pf) = integral_fractional(phase * F::from_usize(TABLE_SIZE));
     let x0 = hermite(start, pi, pf);
     let x1 = hermite(start + WAVE_STRIDE, pi, pf);
     x0 + (x1 - x0) * fraction
 }
 
-fn wave_start(bank: usize, wave: usize) -> usize {
+pub(crate) fn wave_start(bank: usize, wave: usize) -> usize {
     (bank.min(BANKS - 1) * WAVES_PER_BANK + wave) * WAVE_STRIDE
 }
 
 /// `Differentiator`: the derivative of the integrated waves, through two one-poles.
 #[derive(Clone, Copy, Debug, Default)]
-struct Differentiator {
+pub(crate) struct Differentiator {
     previous: F,
     lp: F,
     lp_2: F,
@@ -93,11 +93,11 @@ struct Differentiator {
 }
 
 impl Differentiator {
-    fn init(&mut self, value: F, scale: F, cutoff: F) {
+    pub(crate) fn init(&mut self, value: F, scale: F, cutoff: F) {
         *self = Self { previous: value, lp: F::ZERO, lp_2: F::ZERO, cutoff, scale };
     }
 
-    fn process(&mut self, s: F) -> F {
+    pub(crate) fn process(&mut self, s: F) -> F {
         one_pole(&mut self.lp, (s - self.previous) * self.scale, self.cutoff);
         one_pole(&mut self.lp_2, self.lp, self.cutoff);
         self.previous = s;
@@ -386,6 +386,12 @@ impl Synth {
     #[must_use]
     pub fn rng_state(&self) -> u32 {
         self.rng.state()
+    }
+
+    /// The bank the oscillator plays (tests read it to check the editor's bank readout).
+    #[cfg(test)]
+    pub(crate) fn playing_bank(&self) -> usize {
+        self.voice.bank
     }
 
     /// Renders `output.len()` stereo frames at 48 kHz ([`SYNTH_SAMPLE_RATE`]). `freeze` holds one

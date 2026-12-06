@@ -10,6 +10,8 @@
 //!   input seed grains or clock the delay; FREEZE stops the recording.
 //! - [`Synth`] is what the module plays with nothing patched in: a wavetable oscillator and grains
 //!   of wavetables, then the limiters and the reverb.
+//! - [`view`] is what the Texture Synth's editor reads to draw the synth (its wavetables, grain
+//!   lengths and envelopes, grain streams and banks); the synth never calls it.
 //! - [`InputStage`] is the module's input stage: raw 32-bit codec frames to floats, with its
 //!   automatic gain and the tape qualities' soft clipping.
 //!
@@ -42,6 +44,9 @@ mod sine;
 pub mod stmlib;
 mod synth;
 mod trigger;
+pub mod view;
+#[cfg(test)]
+mod view_tests;
 mod wavetables;
 #[cfg(test)]
 mod wavetables_tests;

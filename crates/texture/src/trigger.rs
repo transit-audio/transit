@@ -24,13 +24,13 @@ pub struct TriggerOutput {
     pub phase: F,
 }
 
-const MAX_GRAIN_FREQUENCY: f32 = 130.812_78;
+pub(crate) const MAX_GRAIN_FREQUENCY: f32 = 130.812_78;
 const DIVIDER_RESET_INTERVAL: f32 = 4.0;
-const DIVISION_RATIOS: [i32; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
+pub(crate) const DIVISION_RATIOS: [i32; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
 
 /// `LogOneMinusX(x)`: a fourth-order series for `ln(1 - x)`.
 #[inline(always)]
-fn log_one_minus_x(x: F) -> F {
+pub(crate) fn log_one_minus_x(x: F) -> F {
     -x * (1.0 + x * (0.5 + x * (0.3333 + x * 0.25)))
 }
 

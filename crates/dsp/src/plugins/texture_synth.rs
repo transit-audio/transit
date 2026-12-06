@@ -65,6 +65,10 @@ use crate::{Category, Plugin, PluginInfo, Transport, db_to_gain};
 use transit_texture::stmlib::extract_gate_flags;
 use transit_texture::{Controls, Parameter, SYNTH_SAMPLE_RATE, SeedButton, Synth, SynthResolution};
 
+/// What the editor reads to draw the synth (#778): its wavetables, grain lengths and envelopes,
+/// grain streams and banks, from the synth's own code. The instrument never calls it.
+pub use transit_texture::view;
+
 #[path = "texture_synth_params.rs"]
 mod params;
 #[path = "texture_synth_state.rs"]
