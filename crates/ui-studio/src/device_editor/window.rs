@@ -1,6 +1,6 @@
 //! The floating window of a device panel in the design language (326-M; the maintainer decided on
 //! 2026-11-06 that devices stay floating windows): one window per insert, keyed by `Insert.uid`.
-//! Every migrated panel (the Macro Oscillator, the Compressor, the Sampler, the Resonator) draws through [`show`] with its own
+//! Every migrated panel (the Macro Oscillator, the Compressor, the Sampler, the Resonator, the Modal Voice) draws through [`show`] with its own
 //! [`Panel`]; the state between frames ([`State`]) and the frame logic (Escape, follow selection,
 //! Close All Editors, the remembered positions) are this one implementation.
 //!
@@ -72,6 +72,7 @@ pub fn handles(plugin: &str) -> bool {
         || crate::sampler_panel::handles(plugin)
         || crate::resonator_panel::handles(plugin)
         || crate::texture_synth_panel::handles(plugin)
+        || crate::modal_voice_panel::handles(plugin)
 }
 
 /// The windows' memory between frames.

@@ -59,6 +59,7 @@ pub(crate) fn family(plugin: &str) -> &'static Family {
     match plugin {
         crate::resonator_panel::RESONATOR => &crate::resonator_panel::FAMILY,
         crate::texture_synth_panel::TEXTURE_SYNTH => &crate::texture_synth_panel::FAMILY,
+        crate::modal_voice_panel::MODAL_VOICE => &crate::modal_voice_panel::FAMILY,
         _ => &crate::macro_osc_panel::FAMILY,
     }
 }

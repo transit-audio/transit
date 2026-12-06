@@ -6,77 +6,97 @@ link = "user-guide.md#modal-voice"
 [[entry]]
 id = "modal_voice.model"
 name = "Model"
-text = "Chooses what rings: Modal (a bank of 52 tuned modes, like a bar, a plate or a bell), String (one string with stiffness or a buzzing bridge) or Chord Strings (five strings tuned to a chord). FM Pair is the module's hidden voice: two FM oscillators through a swept filter, which replace the exciters and the resonator, the panel's controls taking other roles (see the user guide)."
+text = "Chooses what rings: Modal (a bank of 52 tuned modes, like a bar, a plate or a bell), String (one string with stiffness or a buzzing bridge) or Chord Strings (five strings tuned to a chord). FM Pair is the module's hidden voice: two FM oscillators through a swept filter, which replace the exciters and the resonator; the editor's knobs keep their places and take that voice's names (see the user guide)."
+
+[[entry]]
+id = "modal_voice.excite_well"
+name = "Exciter Display"
+text = "What excites the resonator for one note, drawn from the settings (not from the notes you play): the envelope the bow and the blow follow (Contour), from silence to its peak, for a key held two seconds in a four-second window, and the strike as a bar at the key down as tall as Strike's level. The envelope is drawn faint while neither the bow nor the blow sounds, since it then moves nothing. With the FM Pair it is that voice's own envelope, which opens its filter and its VCA."
+
+[[entry]]
+id = "modal_voice.modes_well"
+name = "Modes Display"
+text = "What rings at the key C3 (Tune applied, the modulation at rest), on an axis of frequency ratios to the key, an octave per grid line. Modal: one bar per mode of the bank that sounds (up to 52, those under 0.49 of the voice's 32 kHz rate), its height its weight at the pickup (Position) times how long it rings compared with the lowest mode, under a dashed line of that ring time (Geometry, Brightness, and Damping as set on its knob; some strikes and the bow damp it further while you play); a route to Brightness shades its reach. String: one bar per harmonic, its height its weight at the string's pickup; a stiff string (Geometry above 26%) stretches its partials above these places, and the readout names the string's dispersion. Chord Strings: the same for each of the five strings at its place in the chord (the octave string below the key included), and the chord's name; near the middle between two chords the one playing may still be the previous one. The weights are those of the center output: Space's spread mixes in the side channel."
+
+[[entry]]
+id = "modal_voice.filter_well"
+name = "FM Pair Filter Display"
+text = "The FM Pair's filter at the knobs and the key C3 (Tune applied): its response from 20 Hz to 16 kHz (the voice's limit) with the cutoff as a point, and the envelope's sweep from closed to its peak (set by Damping) as a shaded band. A loud note opens it further: the strength adds to the envelope from half strength up (velocity 64 and above at the default Velocity). The second oscillator's filter sits a tenth higher and a quarter more resonant."
+
+[[entry]]
+id = "modal_voice.pad"
+name = "Brightness and Damping Pad"
+text = "Brightness across and Damping up, the same two controls as their knobs: drag to set both, hold Shift to drag finely, double-click to reset both. With the FM Pair they are the filter's cutoff and how far its envelope opens it. A route to either shows its reach as a dashed trail."
 
 [[entry]]
 id = "modal_voice.contour"
 name = "Contour"
-text = "The envelope the bow and the blow follow while a key is held. Up to 40% it is a short attack and decay, louder toward 0%; from 40% to 60% the sustain rises to full; above 60% the sound sustains, its attack and release shortening toward 100% (the default)."
+text = "The envelope the bow and the blow follow while a key is held. Up to 40% it is a short attack and decay, louder toward 0%; from 40% to 60% the sustain rises to full; above 60% the sound sustains, its attack and release shortening toward 100% (the default). With the FM Pair it shapes that voice's envelope over the same ranges, without an attack."
 
 [[entry]]
 id = "modal_voice.bow_level"
 name = "Bow"
-text = "How much the bow drives the resonator while the gate is up: a scratchy noise that also feeds eight bowed waveguides in the Modal model, so it can sustain the modes as a bow does. 0% by default."
+text = "How much the bow drives the resonator while the gate is up: a scratchy noise that also feeds eight bowed waveguides in the Modal model, so it can sustain the modes as a bow does. 0% by default. With the FM Pair it detunes the second oscillator, in steps from two octaves down to two octaves up."
 
 [[entry]]
 id = "modal_voice.bow_timbre"
 name = "Bow Timbre"
-text = "The bow's tone: the cutoff of the filter on its noise, from dark to bright (Brightness opens it further)."
+text = "The bow's tone: the cutoff of the filter on its noise, from dark to bright (Brightness opens it further). With the FM Pair it sets both oscillators' feedback."
 
 [[entry]]
 id = "modal_voice.blow_level"
 name = "Blow"
-text = "How much breath reaches the resonator while the gate is up: the module's noise sample, played as grains and diffused. From two thirds of its travel a reed-and-pipe model joins in and overblows. 0% by default."
+text = "How much breath reaches the resonator while the gate is up: the module's noise sample, played as grains and diffused. From two thirds of its travel a reed-and-pipe model joins in and overblows. 0% by default. With the FM Pair it is the first oscillator's level."
 
 [[entry]]
 id = "modal_voice.flow"
 name = "Flow"
-text = "Where in its noise sample the blow restarts its grains, which changes the breath's texture."
+text = "Where in its noise sample the blow restarts its grains, which changes the breath's texture. With the FM Pair it sets the first oscillator's ratio, the modulator's frequency to the carrier's, in steps from 0.5 to 8; the knob prints the ratio."
 
 [[entry]]
 id = "modal_voice.blow_timbre"
 name = "Blow Timbre"
-text = "How fast the blow plays its noise sample: from a low rumble to a bright hiss."
+text = "How fast the blow plays its noise sample: from a low rumble to a bright hiss. With the FM Pair it is the first oscillator's FM amount."
 
 [[entry]]
 id = "modal_voice.strike_level"
 name = "Strike"
-text = "How hard each note strikes (on the gate's rising edge). Up to 80% it gets louder; past that the raw strike also bleeds into the output, as a click or a thump. 80% by default."
+text = "How hard each note strikes (on the gate's rising edge). Up to 80% it gets louder; past that the raw strike also bleeds into the output, as a click or a thump. 80% by default. With the FM Pair it is the second oscillator's level."
 
 [[entry]]
 id = "modal_voice.mallet"
 name = "Mallet"
-text = "What strikes: up to 40% the module's nine percussion samples (blended between neighbors), 40% to 60% a mallet, 60% to 80% a plectrum (a short scrape, then the pluck), 80% to 100% bouncing particles that keep hitting while the key is held. Some of them mute the resonator when the key comes up."
+text = "What strikes: up to 40% the module's nine percussion samples (blended between neighbors), 40% to 60% a mallet, 60% to 80% a plectrum (a short scrape, then the pluck), 80% to 100% bouncing particles that keep hitting while the key is held. Some of them mute the resonator when the key comes up. The strip under the knobs shows the four ranges and where the knob sits. With the FM Pair it sets the second oscillator's ratio, as Flow does the first's."
 
 [[entry]]
 id = "modal_voice.strike_timbre"
 name = "Strike Timbre"
-text = "The strike's tone: the filter on the mallet, plectrum and particles, or the playback rate of the samples."
+text = "The strike's tone: the filter on the mallet, plectrum and particles, or the playback rate of the samples. With the FM Pair it is the second oscillator's FM amount."
 
 [[entry]]
 id = "modal_voice.geometry"
 name = "Geometry"
-text = "The resonator's shape: on Modal the stiffness, from a soft membrane through a bar and a plate to a bell; on String its dispersion (a buzzing curved bridge below 24%, plain from 24% to 26%, then stiffness and finally a noisy, unstable string); on Chord Strings which of eleven chords the five strings play. It stops just short of 100%, as on the module."
+text = "The resonator's shape: on Modal the stiffness, from a soft membrane through a bar and a plate to a bell; on String its dispersion (a buzzing curved bridge below 24%, plain from 24% to 26%, then stiffness and finally a noisy, unstable string); on Chord Strings which of eleven chords the five strings play. It stops just short of 100%, as on the module. With the FM Pair it sets the filter's shape (low pass at 0%, high pass at 50%, band pass at 100%, blends between) and its resonance (highest at 60%)."
 
 [[entry]]
 id = "modal_voice.brightness"
 name = "Brightness"
-text = "How bright the ringing is: how fast the high modes die away, and the bow's filter."
+text = "How bright the ringing is: how fast the high modes die away, and the bow's filter. With the FM Pair it is the filter's cutoff."
 
 [[entry]]
 id = "modal_voice.damping"
 name = "Damping"
-text = "How long the resonator rings: short at 0%, very long toward 100%. A released key can mute it sooner with some strikes."
+text = "How long the resonator rings: short at 0%, very long toward 100%. A released key can mute it sooner with some strikes. With the FM Pair it sets how far the envelope opens the filter (and the VCA a little)."
 
 [[entry]]
 id = "modal_voice.position"
 name = "Position"
-text = "Where the resonator is excited and picked up, which brings out or hides partials (a comb across the modes)."
+text = "Where the resonator is excited and picked up, which brings out or hides partials (a comb across the modes). With the FM Pair it sets how fast and how widely the two oscillators circle in the stereo field."
 
 [[entry]]
 id = "modal_voice.space"
 name = "Space"
-text = "Up to 5% the left output is the dry exciter, crossfading to the resonator by 10%; then the stereo spread opens up to 80%, and from 60% a reverb grows, at its largest at 100%. From 100% to 175% nothing more changes; from 175% the reverb freezes, holding what it heard. 50% by default. With the FM Pair model the dry sound is its two oscillators, which nothing gates, so the instrument closes that dry share (over 100 ms) once no key is held; the Space setting itself is untouched and a held key sounds as on the module."
+text = "Up to 5% the left output is the dry exciter, crossfading to the resonator by 10%; then the stereo spread opens up to 80%, and from 60% a reverb grows, at its largest at 100%. From 100% to 175% nothing more changes; from 175% the reverb freezes, holding what it heard (the mark outside the knob). 50% by default. With the FM Pair model the dry sound is its two oscillators, which nothing gates, so the instrument closes that dry share (over 100 ms) once no key is held; the Space setting itself is untouched and a held key sounds as on the module."
 
 [[entry]]
 id = "modal_voice.velocity"

@@ -265,6 +265,10 @@ ids! {
     TextureSynthEnvelopeWell => "texture_synth.envelope_well",
     // help\modal-voice.toml
     ModalVoiceModel => "modal_voice.model",
+    ModalVoiceExciteWell => "modal_voice.excite_well",
+    ModalVoiceModesWell => "modal_voice.modes_well",
+    ModalVoiceFilterWell => "modal_voice.filter_well",
+    ModalVoicePad => "modal_voice.pad",
     ModalVoiceContour => "modal_voice.contour",
     ModalVoiceBowLevel => "modal_voice.bow_level",
     ModalVoiceBowTimbre => "modal_voice.bow_timbre",
