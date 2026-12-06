@@ -5,12 +5,14 @@
 //! modulation matrix's reading (a [`Route`], its ring depth) and the footer. The Macro
 //! Oscillator was the first of the family (326-M); its pieces moved here unchanged.
 
+pub(crate) mod shaper;
+
 use crate::StudioApp;
 use crate::builtin_editor::{EditorLayout, RowLayout};
 use crate::device_editor::title_bar::TitleLayout;
 use crate::device_editor::{Dev, bipolar, child, set};
 use crate::macro_osc_panel::modulation;
-use crate::macro_osc_panel::{CREDIT, ChipRecord, RouteRecord, destination_of, help};
+use crate::macro_osc_panel::{CREDIT, ChipRecord, MACRO_OSC, RouteRecord, destination_of, help};
 use crate::theme::TOKENS;
 use crate::tokens::{self, layout as space, radius};
 use crate::widgets::{self, knob, r4};

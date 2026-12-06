@@ -47,7 +47,7 @@ use transit_model::TrackId;
 #[cfg(test)]
 pub(crate) use crate::device_editor::parse;
 pub use crate::device_editor::title_bar::TitleLayout;
-pub(crate) use crate::device_editor::{Dev, Lead, child, dropdown, set, value_at};
+pub(crate) use crate::device_editor::{Dev, Lead, child, dropdown, value_at};
 #[cfg(test)]
 pub(crate) use crate::instrument_editor::division_norm;
 pub use crate::instrument_editor::{HeroLayout, KnobRecord, MacroLayout, Route, SegmentRecord, ToggleRecord, WellRecord, active, division_order};
