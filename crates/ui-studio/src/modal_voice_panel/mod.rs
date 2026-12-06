@@ -116,6 +116,11 @@ pub fn handles(plugin: &str) -> bool {
     plugin == MODAL_VOICE
 }
 
+/// Drops what editor `uid` kept between frames (its window closed): the wells' computed data.
+pub(crate) fn forget_editor(ctx: &egui::Context, uid: u64) {
+    hero::forget(ctx, uid);
+}
+
 /// The help entry of a Modal Voice control: its own for the module's controls and for the shaper's
 /// and matrix's entries that say something different here, the Macro Oscillator's for the rest
 /// (the same controls doing the same thing).

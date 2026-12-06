@@ -73,9 +73,10 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let ex = Rect::from_min_size(pos2(inner.min.x, y), vec2(EXCITE_W, dh));
     let pad_x = inner.max.x - PAD;
     let modes = Rect::from_min_max(pos2(ex.max.x + ARROW_SPACE, y), pos2(pad_x - space::PANEL_GAP, y + dh));
-    excite(app, ui, dev, ex, model, out);
+    let data = displays(app, ui.ctx(), dev, model);
+    excite(app, ui, dev, ex, model, &data.blocks, out);
     out.arrow = marks::flow_arrow(ui.painter(), pos2(ex.max.x + ARROW_SPACE / 2.0, y + dh / 2.0));
-    spectrum(app, ui, dev, modes, model, out);
+    spectrum(app, ui, dev, modes, &data.spectrum, out);
     let fm = model == FM_PAIR;
     let spec = PadSpec {
         params: ["brightness", "damping"],
@@ -107,12 +108,91 @@ fn k(app: &StudioApp, dev: Dev, id: &str) -> f32 {
     knob(dev.value(app, id))
 }
 
-/// The exciter well's readouts and picture.
-fn excite(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, model: usize, out: &mut ModalVoiceLayout) {
+/// What the wells draw that takes computing: the gate envelope's blocks (about 7,500 for the
+/// four-second window) and the modes, strings or filters. Kept per editor while the parameters it
+/// is computed from stay the same ([`displays`]); dropped when the editor's window closes
+/// ([`forget`]).
+pub(crate) struct Displays {
+    key: Key,
+    /// The envelope's value per control block ([`display::contour`]).
+    pub blocks: Vec<f32>,
+    pub spectrum: SpectrumData,
+}
+
+/// The modes well's data, or the FM Pair's filters.
+pub(crate) enum SpectrumData {
+    Bars { left: String, low: f32, bars: Vec<[f32; 2]>, ghost: Vec<[f32; 2]>, reach: Option<Vec<[f32; 2]>> },
+    Filter { closed: display::FmFilter, open: display::FmFilter },
+}
+
+/// Everything [`Displays`] is computed from, bit for bit: the model, Contour, the key with Tune,
+/// the four resonator knobs, Brightness as stored, and a route's reach on it.
+#[derive(Clone, Copy, PartialEq)]
+struct Key {
+    model: usize,
+    bits: [u32; 7],
+    reach: Option<u32>,
+}
+
+fn key(app: &StudioApp, dev: Dev, model: usize) -> Key {
+    let reach = if model == 0 { ring_depth(app, dev, dst::TIMBRE) } else { None };
+    let b = |x: f32| x.to_bits();
+    Key {
+        model,
+        bits: [
+            b(k(app, dev, "contour")),
+            b(pitch(app, dev)),
+            b(k(app, dev, "geometry")),
+            b(k(app, dev, "brightness")),
+            b(k(app, dev, "damping")),
+            b(k(app, dev, "position")),
+            b(dev.value(app, "brightness")),
+        ],
+        reach: reach.map(b),
+    }
+}
+
+/// Where editor `uid`'s [`Displays`] are kept.
+fn displays_id(uid: u64) -> egui::Id {
+    egui::Id::new(("modal_voice_displays", uid))
+}
+
+/// The wells' data for this editor: the kept one while its parameters are unchanged, else computed
+/// afresh and kept.
+pub(crate) fn displays(app: &StudioApp, ctx: &egui::Context, dev: Dev, model: usize) -> std::sync::Arc<Displays> {
+    let id = displays_id(dev.uid());
+    let k = key(app, dev, model);
+    if let Some(d) = ctx.data(|m| m.get_temp::<std::sync::Arc<Displays>>(id)).filter(|d| d.key == k) {
+        return d;
+    }
+    let d = std::sync::Arc::new(compute(app, dev, k));
+    ctx.data_mut(|m| m.insert_temp(id, d.clone()));
+    d
+}
+
+/// Drops editor `uid`'s kept [`Displays`] (its window closed).
+pub(crate) fn forget(ctx: &egui::Context, uid: u64) {
+    ctx.data_mut(|m| m.remove::<std::sync::Arc<Displays>>(displays_id(uid)));
+}
+
+/// Editor `uid`'s kept [`Displays`], if any.
+#[cfg(test)]
+pub(crate) fn kept(ctx: &egui::Context, uid: u64) -> Option<std::sync::Arc<Displays>> {
+    ctx.data(|m| m.get_temp::<std::sync::Arc<Displays>>(displays_id(uid)))
+}
+
+fn compute(app: &StudioApp, dev: Dev, key: Key) -> Displays {
+    let model = key.model;
     let fm = model == FM_PAIR;
     let block = display::BLOCK_SECONDS;
     let held = (wells::HELD_S / block).round() as usize;
     let blocks = display::contour(k(app, dev, "contour"), fm, held, ((wells::WINDOW_S - wells::KEY_DOWN_S) / block).round() as usize);
+    Displays { key, blocks, spectrum: spectrum_data(app, dev, model, key.reach.map(f32::from_bits)) }
+}
+
+/// The exciter well's readouts and picture.
+fn excite(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, model: usize, blocks: &[f32], out: &mut ModalVoiceLayout) {
+    let fm = model == FM_PAIR;
     let contour = dev.text(app, "contour");
     let top0 = if fm { format!("ENVELOPE · Contour {contour}") } else { format!("EXCITE · Contour {contour}") };
     let top1 = format!("held {} s", wells::HELD_S);
@@ -123,7 +203,7 @@ fn excite(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, model: usize, out:
     };
     let live = fm || dev.value(app, "bow_level") > 0.0 || dev.value(app, "blow_level") > 0.0;
     let strike = (!fm).then(|| dev.value(app, "strike_level") / 100.0);
-    let w = wells::Excite { top: [&top0, &top1], bottom: [&b0, &b1], blocks: &blocks, live, strike };
+    let w = wells::Excite { top: [&top0, &top1], bottom: [&b0, &b1], blocks, live, strike };
     out.excite = wells::excite(ui, rect, &w, Id::ModalVoiceExciteWell, egui::Id::new(("modal_voice_excite", dev.uid())));
 }
 
@@ -146,18 +226,13 @@ fn note_name(app: &StudioApp) -> String {
     transit_midi::note_name(NOTE, app.ui.middle_c)
 }
 
-/// The modes, partials or strings well (the FM Pair's filter well).
-fn spectrum(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, model: usize, out: &mut ModalVoiceLayout) {
+/// The modes, partials or strings well's data (the FM Pair's filters), from the parameters;
+/// `reach`: a route's depth on Brightness (the Modal model's band).
+fn spectrum_data(app: &StudioApp, dev: Dev, model: usize, reach: Option<f32>) -> SpectrumData {
     let note = pitch(app, dev);
     let (g, b, d, p) = (k(app, dev, "geometry"), k(app, dev, "brightness"), k(app, dev, "damping"), k(app, dev, "position"));
-    let right = format!("{} · at rest", note_name(app));
-    let id = egui::Id::new(("modal_voice_spectrum", dev.uid()));
     if model == FM_PAIR {
-        let closed = display::fm_filter(note, g, b, d, 0.0);
-        let open = display::fm_filter(note, g, b, d, 1.0);
-        let left = format!("FILTER · {}", hz_text(closed.cutoff * transit_dsp::plugins::modal_voice::ENGINE_RATE as f32));
-        out.spectrum = wells::filter(ui, rect, [&left, &right], &closed, &open, Id::ModalVoiceFilterWell, id);
-        return;
+        return SpectrumData::Filter { closed: display::fm_filter(note, g, b, d, 0.0), open: display::fm_filter(note, g, b, d, 1.0) };
     }
     let frequency = display::note_frequency(note);
     let (left, low, bars, ghost, reach) = match model {
@@ -168,7 +243,7 @@ fn spectrum(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, model: usize, ou
             let bars: Vec<[f32; 2]> = modes.iter().map(|x| [x.ratio, x.weight * x.ring_s / ring0]).collect();
             let ghost: Vec<[f32; 2]> = modes.iter().map(|x| [x.ratio, x.ring_s / ring0]).collect();
             // A route to Brightness: the relative ring times at its reach.
-            let reach = ring_depth(app, dev, dst::TIMBRE).map(|depth| {
+            let reach = reach.map(|depth| {
                 let m2 = display::modes(note, g, (dev.value(app, "brightness") / 100.0 + depth).clamp(0.0, CONTROL_MAX), d, p);
                 m2.modes[..m.count].iter().zip(modes).map(|(y, x)| [x.ratio, y.ring_s / m2.modes[0].ring_s]).collect::<Vec<_>>()
             });
@@ -188,8 +263,23 @@ fn spectrum(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, model: usize, ou
             (format!("PARTIALS · {}", dispersion_name(g)), 1.0, bars, Vec::new(), None)
         }
     };
-    let w = wells::Spectrum { top: [&left, &right], low, bars: &bars, ghost: &ghost, reach: reach.as_deref() };
-    out.spectrum = wells::spectrum(ui, rect, &w, Id::ModalVoiceModesWell, id);
+    SpectrumData::Bars { left, low, bars, ghost, reach }
+}
+
+/// The modes, partials or strings well (the FM Pair's filter well), from the kept data.
+fn spectrum(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, data: &SpectrumData, out: &mut ModalVoiceLayout) {
+    let right = format!("{} · at rest", note_name(app));
+    let id = egui::Id::new(("modal_voice_spectrum", dev.uid()));
+    match data {
+        SpectrumData::Filter { closed, open } => {
+            let left = format!("FILTER · {}", hz_text(closed.cutoff * transit_dsp::plugins::modal_voice::ENGINE_RATE as f32));
+            out.spectrum = wells::filter(ui, rect, [&left, &right], closed, open, Id::ModalVoiceFilterWell, id);
+        }
+        SpectrumData::Bars { left, low, bars, ghost, reach } => {
+            let w = wells::Spectrum { top: [left, &right], low: *low, bars, ghost, reach: reach.as_deref() };
+            out.spectrum = wells::spectrum(ui, rect, &w, Id::ModalVoiceModesWell, id);
+        }
+    }
 }
 
 /// A string's harmonics (1, 2, ...) at `ratio` times the key's `frequency` that sound (below 0.49 of

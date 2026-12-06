@@ -256,3 +256,28 @@ fn grouped_steps_keep_the_column_and_the_macro_oscillators_are_unchanged() {
         }
     }
 }
+
+#[test]
+fn the_wells_data_is_kept_while_its_parameters_stay_and_goes_with_the_editor() {
+    use std::sync::Arc;
+    let (mut t, tr) = T::open();
+    let uid = t.window(tr).uid;
+    let a = hero::kept(&t.ctx, uid).expect("an open editor keeps its wells' data");
+    t.frames(3);
+    let b = hero::kept(&t.ctx, uid).unwrap();
+    assert!(Arc::ptr_eq(&a, &b), "unchanged frames reuse the kept data, nothing is computed again");
+    // Each parameter it is computed from computes it afresh: the resonator, Contour, Tune.
+    let mut last = b;
+    for (param, v) in [("geometry", 40.0), ("contour", 30.0), ("tune", 5.0)] {
+        t.set(tr, param, v);
+        let now = hero::kept(&t.ctx, uid).unwrap();
+        assert!(!Arc::ptr_eq(&last, &now), "a changed {param} computes the data afresh");
+        last = now;
+    }
+    t.run("window.close_editors", serde_json::json!({}));
+    t.frames(2);
+    assert!(t.app.builtin_editor.windows.is_empty(), "the editor closed");
+    assert!(hero::kept(&t.ctx, uid).is_none(), "its kept data went with it");
+    t.open_card(0);
+    assert!(hero::kept(&t.ctx, uid).is_some(), "reopened, it is computed again");
+}

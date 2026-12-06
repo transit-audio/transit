@@ -375,6 +375,8 @@ pub(crate) fn end_frame(app: &mut StudioApp, ctx: &egui::Context) {
         app.ui.device_windows.insert(gone.3.to_string(), [gone.1.min.x, gone.1.min.y]);
         // The Texture Synth's kept display data goes with its editor.
         crate::texture_synth_panel::forget_editor(ctx, gone.0);
+        // The Modal Voice's kept display data goes with its editor.
+        crate::modal_voice_panel::forget_editor(ctx, gone.0);
     }
     let st = &mut app.builtin_editor.devices;
     if let Some(at) = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()) {
