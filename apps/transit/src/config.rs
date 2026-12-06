@@ -169,23 +169,30 @@ fn decode_ui(value: serde_json::Value) -> Result<transit_ui_studio::UiState, Str
 /// Only preferences actually changed by this version replace their saved representation.
 ///
 /// A key the state writes only when set (`UiState::OMITTED_WHEN_DEFAULT`) is a subtree where a
-/// missing known value means "back at its default": inside it, a value this version read (it is
-/// in `previous`) and no longer writes (it is not in `current`) is removed from the raw file at
-/// every level, unknown fields stay, and an object the removal leaves empty goes too. Every other
-/// key writes all its known fields every time, so for them this rule never applies.
+/// missing known value means "at its default": inside it, a value this version read (it is in
+/// `previous`) and no longer writes (it is not in `current`) is removed from the raw file at every
+/// level, unknown fields stay, and an object the removal leaves empty goes too. Symmetrically, an
+/// object this version writes again where it read nothing known (absent from `previous`) is merged
+/// into the stored object as if it had read an empty one, so the unknown fields kept by an earlier
+/// reset stay. Every other key writes all its known fields every time, so for them this rule never
+/// applies.
 fn merge_ui(raw: &mut serde_json::Value, previous: &serde_json::Value, current: &serde_json::Value) {
     merge_object(raw, previous, current, None);
 }
 
 /// [`merge_ui`] inside the top-level key `scope` (`None` at the top level).
 fn merge_object(raw: &mut serde_json::Value, previous: &serde_json::Value, current: &serde_json::Value, scope: Option<&str>) {
+    let nothing_known = serde_json::json!({});
     if let (Some(raw), Some(previous), Some(current)) = (raw.as_object_mut(), previous.as_object(), current.as_object()) {
         for (key, value) in current {
             let scope = scope.unwrap_or(key);
             if previous.get(key) == Some(value) && raw.contains_key(key) {
                 continue;
             }
-            if let (Some(raw), Some(previous)) = (raw.get_mut(key), previous.get(key)) {
+            // Inside an omitted-when-default subtree, a value absent from `previous` was at its
+            // default: this version read nothing known there.
+            let read = previous.get(key).or_else(|| transit_ui_studio::UiState::OMITTED_WHEN_DEFAULT.contains(&scope).then_some(&nothing_known));
+            if let (Some(raw), Some(previous)) = (raw.get_mut(key), read) {
                 if raw.is_object() && previous.is_object() && value.is_object() {
                     merge_object(raw, previous, value, Some(scope));
                 } else {
@@ -268,6 +275,25 @@ fn merge_entries(
     )
 }
 
+/// An omitted-when-default key whose stored value this version could not read is absent from
+/// `previous`, so the merge cannot tell its known fields from unknown ones and may keep a value
+/// that still fails to load. When the merged key would not load back as the state being saved, it
+/// is written from that state alone, so a save always reloads as what was saved.
+fn write_unreadable_back(raw: &mut serde_json::Value, current: &serde_json::Value) -> Result<(), String> {
+    let loaded = serde_json::to_value(decode_ui(raw.clone())?).map_err(|error| error.to_string())?;
+    let Some(fields) = raw.as_object_mut() else { return Ok(()) };
+    for key in transit_ui_studio::UiState::OMITTED_WHEN_DEFAULT {
+        if loaded.get(key) == current.get(key) {
+            continue;
+        }
+        match current.get(key) {
+            Some(value) => fields.insert((*key).to_owned(), value.clone()),
+            None => fields.remove(*key),
+        };
+    }
+    Ok(())
+}
+
 /// Write settings atomically (temporary file, then rename). Unreadable files are left intact.
 pub fn save_ui(path: &Path, ui: &transit_ui_studio::UiState) -> Result<(), String> {
     use std::io::Write as _;
@@ -278,6 +304,7 @@ pub fn save_ui(path: &Path, ui: &transit_ui_studio::UiState) -> Result<(), Strin
     let current = serde_json::to_value(saved).map_err(|error| error.to_string())?;
     let original = raw.clone();
     merge_ui(&mut raw, &previous, &current);
+    write_unreadable_back(&mut raw, &current)?;
     // ADR 0044 retires this known preference; preserve unknown future fields.
     if let Some(fields) = raw.as_object_mut() {
         fields.remove("track_height");
@@ -845,5 +872,94 @@ mod sync_preference_tests {
         ui.midi_sync = SyncPrefs::default();
         save_ui(&path, &ui).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), default_file);
+    }
+
+    fn future_setting(path: &Path) -> serde_json::Value {
+        read_ui(path).unwrap().unwrap()["midi_sync"]["future_setting"].clone()
+    }
+
+    /// Configured, reset, reloaded, enabled again and reloaded: the unknown sibling a newer version
+    /// wrote inside `midi_sync` stays at every step (negative control: when the known part read
+    /// nothing, the save replaced the stored object whole and lost the sibling at the re-enable).
+    #[test]
+    fn unknown_sync_data_kept_by_a_reset_stays_when_sync_is_enabled_again() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        let mut raw = read_ui(&path).unwrap().unwrap();
+        raw["midi_sync"]["future_setting"] = 7.into();
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        ui.midi_sync = SyncPrefs::default();
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(read_ui(&path).unwrap().unwrap()["midi_sync"], serde_json::json!({"future_setting": 7}), "the reset keeps the sibling");
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        assert!(ui.midi_sync.is_empty(), "the reset configuration is not revived");
+        assert_eq!(future_setting(&path), 7, "a reload writes nothing");
+        ui.midi_sync.transact(&[SyncChange::InputMode { port: input(), mode: SyncMode::Transport }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(future_setting(&path), 7, "enabling an input again keeps the sibling");
+        assert!(read_ui(&path).unwrap().unwrap()["midi_sync"]["inputs"].is_array());
+        let mut back = load_ui(&path).unwrap().unwrap();
+        assert_eq!(back.midi_sync, ui.midi_sync, "the enabled input loads back");
+        assert_eq!(future_setting(&path), 7);
+        back.midi_sync.transact(&[SyncChange::OutputSwitch { port: output(), switch: SyncSwitch::Transport, on: true }], true).unwrap();
+        save_ui(&path, &back).unwrap();
+        assert_eq!(future_setting(&path), 7, "enabling an output keeps the sibling");
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, back.midi_sync);
+    }
+
+    /// The first activation over a `midi_sync` object holding only data this version does not know
+    /// keeps that data (negative control: the activation replaced the object whole).
+    #[test]
+    fn the_first_activation_over_unknown_only_sync_data_keeps_it() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let future = serde_json::json!({"future_setting": 7, "future_block": {"keep": [1, 2]}});
+        std::fs::write(&path, serde_json::to_vec(&serde_json::json!({"midi_sync": future})).unwrap()).unwrap();
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        assert!(ui.midi_sync.is_empty());
+        ui.midi_sync.transact(&[SyncChange::OutputSwitch { port: output(), switch: SyncSwitch::Transport, on: true }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert_eq!(saved["midi_sync"]["future_setting"], future["future_setting"]);
+        assert_eq!(saved["midi_sync"]["future_block"], future["future_block"]);
+        assert!(saved["midi_sync"]["outputs"].is_array());
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync);
+    }
+
+    /// The rule at a nested level, on synthetic values (this version's sync schema has no nested
+    /// object written only when set): an object written again where nothing known was read, at
+    /// the container and below it, keeps the unknown fields stored there (negative control: the
+    /// write replaced the stored object whole).
+    #[test]
+    fn an_object_written_again_where_nothing_known_was_read_keeps_unknown_fields_at_every_level() {
+        let mut raw = serde_json::json!({"midi_sync": {"known": 1, "nested": {"future": 2}}, "future_top": 3});
+        let previous = serde_json::json!({"midi_sync": {"known": 1}});
+        let current = serde_json::json!({"midi_sync": {"known": 1, "nested": {"value": 4}}});
+        merge_ui(&mut raw, &previous, &current);
+        assert_eq!(raw, serde_json::json!({"midi_sync": {"known": 1, "nested": {"future": 2, "value": 4}}, "future_top": 3}));
+        let mut raw = serde_json::json!({"midi_sync": {"nested": {"future": 2}}});
+        merge_ui(&mut raw, &serde_json::json!({}), &current);
+        assert_eq!(raw, serde_json::json!({"midi_sync": {"known": 1, "nested": {"future": 2, "value": 4}}}));
+    }
+
+    /// A stored `midi_sync` this version cannot read is absent from what the save read, so the
+    /// merge cannot tell its known fields from unknown ones: the enabled output still loads back
+    /// (negative control: without the load-back check, the unreadable value stayed and the reload
+    /// lost the output).
+    #[test]
+    fn an_unreadable_sync_value_never_hides_a_new_configuration() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        std::fs::write(&path, br#"{"midi_sync":{"inputs":"future-format","future_setting":7},"future_top":3}"#).unwrap();
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        assert!(ui.midi_sync.is_empty());
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(read_ui(&path).unwrap().unwrap()["midi_sync"]["inputs"], "future-format", "an untouched unreadable value stays");
+        ui.midi_sync.transact(&[SyncChange::OutputSwitch { port: output(), switch: SyncSwitch::Transport, on: true }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync, "the enabled output loads back");
+        assert_eq!(read_ui(&path).unwrap().unwrap()["future_top"], 3);
     }
 }
