@@ -1271,20 +1271,20 @@ firmware (MIT license), checked sample by sample against her C++ code
 - **What sounds**: a wavetable oscillator and grains of the same wavetables. **Time** picks where
   in the bank's 16 waves they read, **Bank** one of 12 banks (the module's Feedback knob), **Size**,
   **Shape** and **Pitch** the grains' length, envelope and transposition, each with a **Random**
-  amount. **Dry/Wet** balances the oscillator (dry) and the grains (wet); it is 100% wet by
+  amount (right of center an even spread for each grain, left of center jumps). **Dry/Wet** balances the oscillator (dry) and the grains (wet); it is 100% wet by
   default, because the oscillator has no gate on the module and plays on at the last note's pitch.
   There is no recording buffer: the grains read the wavetables.
 - **Playing**: one pitch at a time, with up to 32 grains inside. A key sets the pitch (MIDI 69 at
   440 Hz with **Pitch** at 0) and holds the module's seed gate while any key is held. **Density**
   decides what the gate does: left of center a steady stream of grains while the key is held (the
   first on the note), at the center one grain per note, right of center a random stream. With
-  **Latch** on, the notes become a clock that Density divides. A new key while one is held starts
+  **Latch** on, the notes become a clock that Density divides (at the center no grain starts). A new key while one is held starts
   again at its pitch; letting it go returns to the newest key still held without restarting. Grains
   already started play out after the gate falls.
 - **Freeze** holds the cloud: no new grains, the sounding ones keep their level. Saving with Freeze
   on stores the cloud with the session; it sounds again when the session opens (with the shaper on,
   it waits for a note to open the amp envelope). **Seed** is the module's button: held, grains flow
-  whatever the keys do. Freeze and Seed are parameters: automate them or map them to a pedal or a
+  whatever the keys do (with Latch on it does nothing). Freeze and Seed are parameters: automate them or map them to a pedal or a
   pad with MIDI Learn.
 - **Quality** sets the resolution of the oscillator and the grains (Dirty Tape 4-bit, Clean Tape a
   16-bit oscillator with 6-bit grains, Vintage Digital 7-bit, Digital 16-bit). **Velocity** sets
@@ -1294,6 +1294,17 @@ firmware (MIT license), checked sample by sample against her C++ code
   default), on the instrument's output: the amp envelope opens at each note and closes when no key
   is held (the pedal holds it), which also gates the oscillator. The matrix reaches the module's
   controls: Time, Size, Shape, Density, Bank, Dry/Wet, Reverb and Pitch.
+- **The editor** (the device card's editor button) is laid out like the Macro Oscillator's. The
+  Cloud panel names the bank and says what the notes do at the current Density, Seed and Latch; it
+  shows one cycle of the wave the grains read with the bank's 16 waves under it (and the range the
+  grains' Random spreads them over), the grains a held key starts over two seconds with each
+  grain's envelope, a pad that sets Time (across) and Size (up), one grain's envelope, and two rows
+  of buttons: Bank (a button picks its bank; on the line between two banks, where the 25% default
+  sits, the synth keeps the bank it came from, so both are marked) and Quality. The pictures are
+  drawn from your settings through the synth's own code, not from the notes you play. Beside it:
+  Grains (Time, Size, Shape and Pitch, each with a line saying what it does now, over its Random
+  knob; Mono Grains), Play (Density with its stream, Velocity, Bend, then Seed, which is on only
+  while you hold it, Latch and Freeze) and Mix · Output.
 
 The synth runs at 48 kHz in the module's 12-frame blocks; in a 48 kHz session nothing is converted,
 and at other rates its output is converted at the edge and the delay (35 samples at 22.05, 32 and
