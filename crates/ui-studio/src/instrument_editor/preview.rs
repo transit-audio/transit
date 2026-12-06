@@ -7,17 +7,29 @@
 //! - **The mailbox** ([`Inbox`]) holds at most one waiting request per instance: a newer request
 //!   for the same editor replaces the waiting one, so dragging a knob never grows a queue. It is
 //!   bounded by the number of open editors of that kind.
+//! - **Fairness:** the editors with a waiting request are served first come, first served. A
+//!   newer request replacing a waiting one keeps that editor's place in line, and a request posted
+//!   while that editor's own render is in hand goes behind the editors already waiting, so a busy
+//!   editor cannot starve another: with `n` editors waiting, each one's newest request renders
+//!   within the next `n` renders.
 //! - **The worker:** one thread per kind of picture, owned by the editor state. It starts when a
-//!   request arrives and none is running, renders the waiting requests one at a time, stores each
+//!   request waits and none is running, renders the waiting requests one at a time, stores each
 //!   result (unless a newer request for that instance arrived during the render, or its editor
 //!   closed) and asks for a repaint.
 //!   The panel does not wait for a render to finish. It locks the completed-results map to collect results, then draws the last result available.
+//! - **Starting:** taking a request in and making sure a thread runs are separate steps. Every
+//!   [`Worker::show`] checks, whether or not its request changed, that a thread runs while a
+//!   request waits. If the thread cannot be started, the request stays waiting and the panel asks
+//!   for another frame within [`RETRY`]; the next frame's `show` tries again. So a start is tried at
+//!   most once per `show` call (one per open editor per frame), never in a loop, and the tries stop
+//!   once a thread runs or nothing waits (its editor closed).
 //! - **Lifetime:** closing an editor ([`Worker::retain`], from the device window's end of frame)
 //!   drops its waiting request, its cached results and any result still rendering for it. The
 //!   thread ends when no editor of its kind is open and nothing waits, and when the editor state is
 //!   dropped (app shutdown): then it finishes the render in hand, if any, discards it and ends.
-//!   Nothing joins it, so closing never blocks the UI; a render in hand is bounded by its kind's
-//!   budget.
+//!   Nothing joins it, so closing does not wait for a render; a render in hand is bounded by its
+//!   kind's budget. The panel and the thread share the mailbox and the results under mutexes, each
+//!   held only briefly (the render runs outside them), so the UI can wait that long for a lock.
 //! - **The budget** is the render's own: each kind bounds its work per request (one cycle, a 50 ms
 //!   burst, a strike of at most four seconds).
 //! - **Determinism** is repeatability on one platform and build: the same request renders the same
@@ -25,10 +37,15 @@
 //! - In unit tests the render runs inline at the request, through the same mailbox, so a test reads
 //!   the result in the same frame, with no thread and no waiting.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+/// How soon the panel asks for another frame after the worker thread could not be started, so the
+/// next `show` tries again even when nothing else repaints.
+pub const RETRY: Duration = Duration::from_millis(500);
 
 /// A request a worker renders.
 pub trait Render: Clone + PartialEq + Send + 'static {
@@ -40,12 +57,15 @@ pub trait Render: Clone + PartialEq + Send + 'static {
     fn render(&self) -> Self::Out;
 }
 
-/// The worker's mailbox: the waiting requests (one per instance), the instances whose results are
-/// still wanted, whether the thread runs, and whether the owner is gone. The worker's whole policy
-/// lives here, so the tests drive it step by step without a thread or a clock.
+/// The worker's mailbox: the waiting requests (one per instance), the order the instances with a
+/// waiting request are served in, the instances whose results are still wanted, whether the thread
+/// runs, and whether the owner is gone. The worker's whole policy lives here, so the tests drive it
+/// step by step without a thread or a clock.
 #[derive(Debug)]
 pub struct Inbox<R> {
     waiting: HashMap<u64, R>,
+    /// The instances with a waiting request, each once, first come first served.
+    order: VecDeque<u64>,
     wanted: HashSet<u64>,
     running: bool,
     closed: bool,
@@ -53,7 +73,7 @@ pub struct Inbox<R> {
 
 impl<R> Default for Inbox<R> {
     fn default() -> Self {
-        Inbox { waiting: HashMap::new(), wanted: HashSet::new(), running: false, closed: false }
+        Inbox { waiting: HashMap::new(), order: VecDeque::new(), wanted: HashSet::new(), running: false, closed: false }
     }
 }
 
@@ -69,23 +89,42 @@ pub enum Step<R> {
 }
 
 impl<R> Inbox<R> {
-    /// Posts `req` for `uid`: it replaces a request still waiting for that instance. Returns
-    /// whether a thread must be started (none runs).
-    pub fn post(&mut self, uid: u64, req: R) -> bool {
+    /// Takes `req` in for `uid`: it replaces a request still waiting for that instance, which keeps
+    /// its place in line; otherwise the instance joins the end of the line. Starting a thread is a
+    /// separate step ([`Inbox::claim_start`]).
+    pub fn post(&mut self, uid: u64, req: R) {
         if self.closed {
-            return false;
+            return;
         }
-        self.waiting.insert(uid, req);
+        if self.waiting.insert(uid, req).is_none() {
+            self.order.push_back(uid);
+        }
         self.wanted.insert(uid);
-        let start = !self.running;
-        self.running = true;
-        start
     }
 
-    /// The editor of `uid` closed: its waiting request goes, and a render in hand for it is not
-    /// stored.
+    /// Whether the caller must start a thread now: a request waits and no thread runs (or has been
+    /// asked to start). A `true` marks the thread as running; when the start fails the caller says
+    /// so with [`Inbox::start_failed`].
+    pub fn claim_start(&mut self) -> bool {
+        if self.closed || self.running || self.waiting.is_empty() {
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    /// The thread claimed by [`Inbox::claim_start`] could not be started: the requests stay waiting
+    /// and the next claim tries again.
+    pub fn start_failed(&mut self) {
+        self.running = false;
+    }
+
+    /// The editor of `uid` closed: its waiting request and its place in line go, and a render in
+    /// hand for it is not stored.
     pub fn forget(&mut self, uid: u64) {
-        self.waiting.remove(&uid);
+        if self.waiting.remove(&uid).is_some() {
+            self.order.retain(|u| *u != uid);
+        }
         self.wanted.remove(&uid);
     }
 
@@ -93,17 +132,19 @@ impl<R> Inbox<R> {
     pub fn close(&mut self) {
         self.closed = true;
         self.waiting.clear();
+        self.order.clear();
         self.wanted.clear();
     }
 
-    /// The worker's next step (the lowest instance first); an `Exit` marks the thread as stopped,
-    /// so a later post starts one.
+    /// The worker's next step (the instance first in line); an `Exit` marks the thread as stopped,
+    /// so a later request starts one.
     pub fn next(&mut self) -> Step<R> {
-        if !self.closed
-            && let Some(uid) = self.waiting.keys().min().copied()
-            && let Some(req) = self.waiting.remove(&uid)
-        {
-            return Step::Render(uid, req);
+        if !self.closed {
+            while let Some(uid) = self.order.pop_front() {
+                if let Some(req) = self.waiting.remove(&uid) {
+                    return Step::Render(uid, req);
+                }
+            }
         }
         if self.closed || self.wanted.is_empty() {
             self.running = false;
@@ -127,7 +168,14 @@ impl<R> Inbox<R> {
         self.waiting.len()
     }
 
-    /// Whether the worker thread runs (or has been asked to start).
+    /// The instances in line, first served first (for the tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn order(&self) -> Vec<u64> {
+        self.order.iter().copied().collect()
+    }
+
+    /// Whether the worker thread runs (or has been claimed to start).
     #[must_use]
     pub fn running(&self) -> bool {
         self.running
@@ -154,11 +202,25 @@ pub struct Worker<R: Render> {
     shared: Arc<Shared<R>>,
     sent: HashMap<u64, R>,
     shown: HashMap<u64, R::Out>,
+    /// Tests: how many of the next thread starts fail.
+    #[cfg(test)]
+    fail_starts: u32,
+    /// Tests: how many times a failed start asked for a retry frame.
+    #[cfg(test)]
+    retries: u32,
 }
 
 impl<R: Render> Default for Worker<R> {
     fn default() -> Self {
-        Worker { shared: Arc::default(), sent: HashMap::new(), shown: HashMap::new() }
+        Worker {
+            shared: Arc::default(),
+            sent: HashMap::new(),
+            shown: HashMap::new(),
+            #[cfg(test)]
+            fail_starts: 0,
+            #[cfg(test)]
+            retries: 0,
+        }
     }
 }
 
@@ -181,13 +243,16 @@ impl<R: Render> Drop for Worker<R> {
 }
 
 impl<R: Render> Worker<R> {
-    /// Posts `req` for instance `uid` when it differs from the last one posted, takes in any result
-    /// the worker finished, and returns the last result for `uid` (`None` before the first).
+    /// Posts `req` for instance `uid` when it differs from the last one posted, makes sure a thread
+    /// runs while a request waits (changed or not: a start that failed is tried again here), takes
+    /// in any result the worker finished, and returns the last result for `uid` (`None` before the
+    /// first).
     pub fn show(&mut self, ctx: &egui::Context, uid: u64, req: R) -> Option<&R::Out> {
         if self.sent.get(&uid) != Some(&req) {
             self.sent.insert(uid, req.clone());
-            self.post(ctx, uid, req);
+            self.post(uid, req);
         }
+        self.ensure_running(ctx);
         if let Ok(mut done) = self.shared.done.lock() {
             self.shown.extend(done.drain());
         }
@@ -234,12 +299,60 @@ impl<R: Render> Worker<R> {
         self.sent.contains_key(&uid) || self.shown.contains_key(&uid) || done || waiting
     }
 
+    /// Tests: the next `n` thread starts fail.
     #[cfg(test)]
-    fn post(&mut self, _ctx: &egui::Context, uid: u64, req: R) {
-        // Unit tests render inline, through the same mailbox: the result is there in the same
-        // frame, no thread, no waiting.
-        let Ok(mut inbox) = self.shared.inbox.lock() else { return };
-        inbox.post(uid, req);
+    pub fn fail_next_starts(&mut self, n: u32) {
+        self.fail_starts = n;
+    }
+
+    /// Tests: how many times a failed start asked for a retry frame.
+    #[cfg(test)]
+    #[must_use]
+    pub fn retries(&self) -> u32 {
+        self.retries
+    }
+
+    /// Whether a request waits in the mailbox for `uid` (for the tests).
+    #[cfg(test)]
+    #[must_use]
+    pub fn waiting(&self, uid: u64) -> bool {
+        self.shared.inbox.lock().is_ok_and(|i| i.waiting.contains_key(&uid))
+    }
+
+    /// Takes `req` in for `uid` and wakes a waiting thread.
+    fn post(&mut self, uid: u64, req: R) {
+        if let Ok(mut inbox) = self.shared.inbox.lock() {
+            inbox.post(uid, req);
+        }
+        self.shared.wake.notify_all();
+    }
+
+    /// Starts a thread when a request waits and none runs. A start that fails leaves the request
+    /// waiting and asks for a frame within [`RETRY`], whose `show` tries again.
+    fn ensure_running(&mut self, ctx: &egui::Context) {
+        let claimed = self.shared.inbox.lock().is_ok_and(|mut i| i.claim_start());
+        if claimed && !self.start(ctx) {
+            if let Ok(mut inbox) = self.shared.inbox.lock() {
+                inbox.start_failed();
+            }
+            #[cfg(test)]
+            {
+                self.retries += 1;
+            }
+            ctx.request_repaint_after(RETRY);
+        }
+    }
+
+    /// Unit tests run the thread's loop inline, through the same mailbox, until nothing waits: the
+    /// result is there in the same frame, no thread, no waiting. `fail_next_starts` makes a start
+    /// fail.
+    #[cfg(test)]
+    fn start(&mut self, _ctx: &egui::Context) -> bool {
+        if self.fail_starts > 0 {
+            self.fail_starts -= 1;
+            return false;
+        }
+        let Ok(mut inbox) = self.shared.inbox.lock() else { return false };
         while let Step::Render(uid, req) = inbox.next() {
             let r = req.render();
             if inbox.keep(uid)
@@ -248,25 +361,17 @@ impl<R: Render> Worker<R> {
                 done.insert(uid, r);
             }
         }
+        // The inline "thread" ends here; the next waiting request starts it again.
+        inbox.running = false;
+        true
     }
 
+    /// Spawns the worker thread; `false` when the system cannot start one.
     #[cfg(not(test))]
-    fn post(&mut self, ctx: &egui::Context, uid: u64, req: R) {
-        let start = match self.shared.inbox.lock() {
-            Ok(mut inbox) => inbox.post(uid, req),
-            Err(_) => return,
-        };
-        self.shared.wake.notify_all();
-        if start {
-            let shared = Arc::clone(&self.shared);
-            let ctx = ctx.clone();
-            if std::thread::Builder::new().name(R::THREAD.into()).spawn(move || work(&shared, &ctx)).is_err()
-                && let Ok(mut inbox) = self.shared.inbox.lock()
-            {
-                // No thread: the next post tries again.
-                inbox.running = false;
-            }
-        }
+    fn start(&mut self, ctx: &egui::Context) -> bool {
+        let shared = Arc::clone(&self.shared);
+        let ctx = ctx.clone();
+        std::thread::Builder::new().name(R::THREAD.into()).spawn(move || work(&shared, &ctx)).is_ok()
     }
 }
 
