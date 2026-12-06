@@ -411,6 +411,21 @@ pub mod knob {
     pub const ZONE_MARK_FROM: f32 = 35.0;
     pub const ZONE_MARK_TO: f32 = 45.0;
     pub const ZONE_MARK_STROKE: f32 = 2.0;
+    /// A scale mark outside the dial at a value the parameter changes behavior (`text.faint`).
+    pub const MARK_FROM: f32 = 45.0;
+    pub const MARK_TO: f32 = 50.0;
+    pub const MARK_STROKE: f32 = 2.5;
+}
+
+/// The range map (`rangeMap` in tokens.json): an inset strip naming a control's ranges, with a
+/// `signal` marker at its value.
+pub mod range_map {
+    use super::{Family, Ink, TypeRole, role};
+    pub const HEIGHT: f32 = 18.0;
+    pub const MARK_WIDTH: f32 = 2.0;
+    /// How far the marker reaches above and below the strip.
+    pub const MARK_OVERHANG: f32 = 3.0;
+    pub const FONT: TypeRole = role(Family::Mono, 500, 9.0, 0.06, false, Some(Ink::TextFaint));
 }
 
 /// The section switch (`switch` in tokens.json).

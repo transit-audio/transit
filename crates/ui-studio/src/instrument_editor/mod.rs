@@ -4,7 +4,8 @@
 //! record of a control: [`knob_at`], [`knob_row`], [`panel`], [`section_label`], [`finish`]), the
 //! modulation matrix's reading (a [`Route`], its ring depth), the footer, the Shaper
 //! ([`shaper`]) and Modulation ([`modulation`]) sections, the hero's pad and model picker
-//! ([`hero`]) and the worker that renders a hero well's picture ([`preview`]).
+//! ([`hero`]), the marks drawn on and between controls ([`marks`]: the range map, the knob scale
+//! mark, the flow arrow) and the worker that renders a hero well's picture ([`preview`]).
 //!
 //! The family's instruments share the Shaper's and the matrix's parameter ids (#243); what differs
 //! by instrument (the help entries, which knob a destination is, the destinations' names and
@@ -12,6 +13,7 @@
 //! was the first of the family (326-M), the Resonator the second (#778).
 
 pub(crate) mod hero;
+pub mod marks;
 pub(crate) mod modulation;
 pub(crate) mod preview;
 #[cfg(test)]
