@@ -307,8 +307,9 @@ pub fn faults(t: &T, tr: TrackId) -> Vec<String> {
 /// A fault of the family's shared Shaper row (the Macro Oscillator's too), not of the Resonator's
 /// own layout: in the shipped fonts at the 1192 minimum the `Key track` and `Env amt` labels' text
 /// boxes meet by 0.3 px. Recorded as a known fault for the change that covers both editors (the
-/// Macro Oscillator's rig still measures fallback fonts); everything else must be clean.
-const SHAPER_KNOWN: &str = "label key_track meets filter_env_amount";
+/// Macro Oscillator's rig still measures fallback fonts); everything else must be clean. Only this
+/// exact fault is excused, overlap included: the same labels meeting by more fail the test.
+const SHAPER_KNOWN: &str = "label key_track meets filter_env_amount (0.3 px)";
 
 #[test]
 fn nothing_crowds_or_clips_at_the_design_width_and_the_minimum_at_both_scales() {
@@ -323,7 +324,7 @@ fn nothing_crowds_or_clips_at_the_design_width_and_the_minimum_at_both_scales() 
             each_state(&mut t, tr, |t, state| {
                 states += 1;
                 for f in faults(t, tr).into_iter().chain(clipped(t, tr)) {
-                    if width == super::MIN_WIDTH && f.starts_with(SHAPER_KNOWN) {
+                    if width == super::MIN_WIDTH && f == SHAPER_KNOWN {
                         known += 1;
                         continue;
                     }
