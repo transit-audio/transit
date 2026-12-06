@@ -410,6 +410,9 @@ pub mod toggle {
     pub const HEIGHT: f32 = 24.0;
     pub const RADIUS: f32 = 4.0;
     pub const FONT: TypeRole = role(Family::Sans, 600, 11.0, 0.0, false, None);
+    /// The partial state's bar (#779): its height and its inset from the sides and the bottom.
+    pub const PARTIAL_BAR: f32 = 2.0;
+    pub const PARTIAL_INSET: f32 = 3.0;
 }
 
 /// Faders and meters (`fader` in tokens.json).

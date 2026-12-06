@@ -182,6 +182,8 @@ fn component_metrics_match_tokens_json() {
         ("switch/knob", s::KNOB),
         ("toggle/height", t::HEIGHT),
         ("toggle/radius", t::RADIUS),
+        ("toggle/partial/bar", t::PARTIAL_BAR),
+        ("toggle/partial/inset", t::PARTIAL_INSET),
         ("fader/inset", f::INSET),
         ("fader/track/width", f::TRACK_WIDTH),
         ("fader/track/radius", f::TRACK_RADIUS),

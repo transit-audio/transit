@@ -191,6 +191,9 @@ Used for M / S / R / I, option toggles (SYNC, RETRIG, HZ) and any on/off that is
 | Monitor / option | — | fill `#1E2A38`, text + 1 px border `signal` |
 | Cycle | — | fill `loop`, glyph `ink.dark` (a role color, like solo or arm) |
 | Unavailable | fill `#1E2125`, text `ink.arrow`, disabled | — |
+| Partial | the off look plus a bar in the role's on accent | — |
+
+**Partial** (#779): a toggle that stands for several (a group's R and I, over its members) shows that only some of them are on. It keeps the off look (fill, letter and border) and adds a bar along its bottom edge in the role's on accent, the color its on state uses for its border: `meter.hot` for arm, `signal` for monitor and solo, `text` for mute. The bar is 2 high, inset 3 from the sides and the bottom (`toggle.partial` in `tokens.json`). The arrangement's track-header toggles, which fill with the state colors when on, take the bar in that fill color (`record`, `monitor`). No bar while unavailable. A click turns all on (none or some on) or all off (all on). In code `toggle::Lit` (Off, Partial, On), `toggle::paint_lit` and `toggle::partial_bar`; `ToggleLayout::partial` records the bar.
 
 Height 24, radius 4, Sans 600 11. Unavailable toggles stay visible (ghosted) so strips keep the same layout. A muted channel also dims its name and fader fill. A toggle is at least square and otherwise fits its label plus 12 px (`widgets/toggle.rs`); `toggle::paint` draws one without its click, for a caller that owns it (the strip's M S / R I).
 
