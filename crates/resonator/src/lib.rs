@@ -30,6 +30,7 @@ mod reverb;
 pub mod stmlib;
 mod string;
 
+pub use chords::{CHORD_NAMES, INTERVAL_NAMES, chord_name};
 pub use part::{Patch, PerformanceState, Resonator, ResonatorModel};
 
 /// The firmware's sample rate (`kSampleRate` in `rings/dsp/dsp.h`), the only rate the resonator

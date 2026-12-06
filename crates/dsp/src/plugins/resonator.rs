@@ -56,8 +56,13 @@ use crate::util::{Smoother, frames_in, sane_channels, sane_sr};
 use crate::{Category, Plugin, PluginInfo, Transport, db_to_gain};
 use transit_resonator::{CHORD_COUNT, MAX_BLOCK_SIZE, Patch, PerformanceState, Resonator, ResonatorModel};
 
+/// The chord table's names (transit's wording), for the panel's readout.
+pub use transit_resonator::{CHORD_NAMES, INTERVAL_NAMES, chord_name};
+
 #[path = "resonator_params.rs"]
 mod params;
+#[path = "resonator_preview.rs"]
+pub mod preview;
 
 use params::*;
 
@@ -906,6 +911,10 @@ mod tests;
 #[cfg(test)]
 #[path = "resonator_r1b_tests.rs"]
 mod r1b_tests;
+
+#[cfg(test)]
+#[path = "resonator_preview_tests.rs"]
+mod preview_tests;
 
 /// Test seam (feature `testing`): the semantic state the delivery log records after each call.
 #[cfg(feature = "testing")]
