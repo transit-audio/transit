@@ -406,6 +406,11 @@ pub mod knob {
     pub const POINTER_FROM: f32 = 9.0;
     pub const POINTER_TO: f32 = 24.0;
     pub const POINTER_STROKE: f32 = 4.0;
+    /// Zone marks (#778, the Texture Synth's Density): `text.faint` ticks across the track at fixed
+    /// positions, from radius 35 to 45 of the box, 2 px wide.
+    pub const ZONE_MARK_FROM: f32 = 35.0;
+    pub const ZONE_MARK_TO: f32 = 45.0;
+    pub const ZONE_MARK_STROKE: f32 = 2.0;
 }
 
 /// The section switch (`switch` in tokens.json).
