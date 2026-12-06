@@ -5,20 +5,22 @@
 //! modulation matrix's reading (a [`Route`], its ring depth) and the footer. The Macro
 //! Oscillator was the first of the family (326-M); its pieces moved here unchanged.
 
+pub(crate) mod modulation;
 pub(crate) mod shaper;
 
 use crate::StudioApp;
 use crate::builtin_editor::{EditorLayout, RowLayout};
 use crate::device_editor::title_bar::TitleLayout;
-use crate::device_editor::{Dev, bipolar, child, set};
-use crate::macro_osc_panel::modulation;
-use crate::macro_osc_panel::{CREDIT, ChipRecord, MACRO_OSC, RouteRecord, destination_of, help};
+use crate::device_editor::{Dev, Lead, bipolar, child, dropdown, set};
+use crate::macro_osc_panel::{CREDIT, MACRO_OSC, destination_of, help};
 use crate::theme::TOKENS;
 use crate::tokens::{self, layout as space, radius};
 use crate::widgets::{self, knob, r4};
 use egui::{Align2, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use transit_dsp::plugins::macro_osc::matrix::ROWS;
 use transit_dsp::plugins::macro_osc::row_param;
+
+pub use modulation::{ChipRecord, RouteRecord};
 
 /// One knob as last drawn: the parameter it reads, the text it printed and the kit's record.
 #[derive(Debug, Clone)]
