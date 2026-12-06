@@ -2,7 +2,8 @@
 //! too: an audio take that cannot be placed, because its track was deleted or because the
 //! playlist it must copy cannot be copied (a frozen track with material under the take), refuses
 //! the whole pass, with or without MIDI, live and at crash recovery, as a refused MIDI placement
-//! does. Nothing opens a device.
+//! does; an audio clip that does not land after earlier audio was committed rolls the whole pass
+//! back. Nothing opens a device.
 
 use super::*;
 
@@ -131,4 +132,40 @@ fn recovery_of_a_pass_whose_audio_track_is_gone_refuses_the_whole_pass() {
     assert!(shown.iter().any(|u| u.contains("A_01.wav") && u.contains("track was deleted")), "{shown:?}");
     assert!(shown.iter().any(|u| *u == format!("{} ({AUDIO_GONE})", journal.display())), "{shown:?}");
     assert!(journal.is_file() && left.dir.exists(), "the journal and the leftover are kept");
+}
+
+/// A.4: an audio clip that does not land on the playlist it was placed on (a damaged track B whose
+/// active playlist names no playlist) after an earlier audio take of the pass was committed (A's,
+/// over a stack, so its playlist was copied and its takes numbered) is never taken for placed by
+/// its allocated id: the whole pass, A's committed take and the MIDI included, is rolled back and
+/// refused, every take file and the journal kept and listed, the take numbering as it was.
+#[test]
+fn an_audio_clip_that_does_not_land_rolls_the_whole_pass_back() {
+    let dir = transit_test_support::TestDir::new("pass-whole-audio-lost");
+    let mut e = Engine::default();
+    let (a, b, m) = (track(&mut e, "A", "audio"), track(&mut e, "B", "audio"), track(&mut e, "M", "midi"));
+    stack(&mut e, a, &[None, None], false);
+    e.session_mut().track_mut(b).unwrap().active_playlist = 9;
+    let (before, history) = (e.session().clone(), e.undo_history());
+    let (numbered, clips) = (numbers(&e, a), e.session().all_clips().count());
+    let (fa, fb) = (take(&dir, a, 1, L), take(&dir, b, 1, L));
+    let files = [kept(&fa), kept(&fb)];
+    let journal = dir.join("Audio Files/Song_1.midijournal");
+    let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, None, L) };
+    let events = notes(m, &[0], 1_000);
+    let mark = e.message_pushes();
+    let placed = place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+    let why = "the audio clip could not be placed on B";
+    assert_eq!(placed.refused.as_deref(), Some(why), "the whole pass is refused");
+    assert_eq!((placed.audio.len(), &placed.midi), (0, &MidiOutcome::Refused), "no audio and no MIDI placed");
+    assert!(
+        e.messages_since(mark).iter().any(|x| *x == format!("Recording kept but not placed: {why}.")),
+        "the refusal is reported: {:?}",
+        e.messages_since(mark)
+    );
+    assert_eq!(e.session().all_clips().count(), clips, "no clip of the pass anywhere");
+    assert_eq!(numbers(&e, a), numbered, "A's take numbering as it was");
+    assert!(e.session().track(m).unwrap().playlists.iter().all(|p| p.clips.is_empty()), "no MIDI clip on M");
+    let listed = [(fa.1.as_path(), why), (fb.1.as_path(), why), (journal.as_path(), why)];
+    kept_whole(&mut e, &before, &history, &files, &listed);
 }

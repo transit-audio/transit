@@ -557,7 +557,9 @@ fn unlist_source(s: &mut transit_model::Session, src: transit_model::SourceId) {
 /// Place the staged audio with the pass's `numbers` (the caller makes the pass one undo step).
 /// Returns the clips placed and the lap of each. [`StagedAudio::validate`] checked every take
 /// first; `Err` with the reason when a take's track is gone or its playlist could not be copied
-/// all the same: the session is then left part way, and the caller rolls the whole pass back.
+/// all the same, or when a clip does not land on the playlist it was placed on (a damaged track
+/// whose active playlist names no playlist): the session is then left part way, and the caller
+/// rolls the whole pass back. A clip is never taken for placed by its allocated id alone.
 fn place_audio(
     e: &mut Engine,
     staged: &StagedAudio,
@@ -597,6 +599,9 @@ fn place_audio(
             }
             let cid = s.new_clip_id();
             crate::edit::place_clip(s, tid, Clip::audio(cid, name, src, piece.offset, piece.at, piece.len));
+            if !s.track(tid).is_some_and(|t| t.clips().iter().any(|c| c.id == cid)) {
+                return Err(format!("the audio clip could not be placed on {track_name}"));
+            }
             out.push(cid);
             laps.push(piece.lap);
         }
