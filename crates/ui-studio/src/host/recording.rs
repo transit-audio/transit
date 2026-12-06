@@ -536,7 +536,7 @@ impl StudioApp {
         let events: Vec<_> =
             midi.as_ref().map(|m| m.timed(rate).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect()).unwrap_or_default();
         let midi_end = tracked.map_or_else(|| self.position().max(plan.start), |c| c.reach.max(plan.start));
-        let (takes, problem) = finished.map_or((Vec::new(), None), |(takes, problem)| (takes, problem));
+        let (takes, problem) = finished.unwrap_or((Vec::new(), None));
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is
         // placed (ADR 0039 amendment, B.5).
