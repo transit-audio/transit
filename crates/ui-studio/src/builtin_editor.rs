@@ -60,6 +60,8 @@ pub struct EditorLayout {
     pub macro_osc: Option<Box<crate::macro_osc_panel::MacroLayout>>,
     /// The Resonator's panel in the design language as last drawn (#778; `None` elsewhere).
     pub resonator: Option<Box<crate::instrument_editor::InstrumentLayout>>,
+    /// The Texture Synth's panel in the design language as last drawn (#778; `None` elsewhere).
+    pub texture_synth: Option<Box<crate::texture_synth_panel::TextureLayout>>,
     /// The Compressor's panel in the design language as last drawn (326-K; `None` elsewhere).
     pub compressor: Option<Box<crate::compressor_panel::CompressorLayout>>,
     /// The Sampler's panel in the design language as last drawn (326-S; `None` elsewhere).
@@ -163,6 +165,7 @@ pub fn windows(app: &mut StudioApp, ctx: &egui::Context) {
             tuner: Default::default(),
             macro_osc: None,
             resonator: None,
+            texture_synth: None,
             compressor: None,
             sampler: None,
         };
@@ -174,6 +177,8 @@ pub fn windows(app: &mut StudioApp, ctx: &egui::Context) {
                 crate::device_editor::window::show::<crate::sampler_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             } else if crate::resonator_panel::handles(&ins.plugin) {
                 crate::device_editor::window::show::<crate::resonator_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
+            } else if crate::texture_synth_panel::handles(&ins.plugin) {
+                crate::device_editor::window::show::<crate::texture_synth_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             } else {
                 crate::device_editor::window::show::<crate::macro_osc_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             };

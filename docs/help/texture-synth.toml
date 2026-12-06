@@ -7,12 +7,12 @@ link = "user-guide.md#texture-synth"
 [[entry]]
 id = "texture_synth.time"
 name = "Time"
-text = "Where in the bank's 16 waves the oscillator and each new grain read, from the first wave to the last. Its Random knob wanders the position (right of center smoothly, left of center in jumps)."
+text = "Where in the bank's 16 waves the oscillator and each new grain read, from the first wave to the last. Its Random knob spreads the grains over the waves and makes the oscillator's position wander (see Random)."
 
 [[entry]]
 id = "texture_synth.size"
 name = "Size"
-text = "How long each grain lasts: from about 4 seconds at the top down nine octaves, with grains played backward below a third. 75% gives grains of about a third of a second."
+text = "How long each grain lasts: about 4 seconds at both ends of the travel, shorter toward a third (about 8 ms between 28% and 35%) and longer again below it. The grain's envelope keeps the shortest grains at about 10 to 20 ms, by Shape. 75% gives grains of about a third of a second."
 
 [[entry]]
 id = "texture_synth.shape"
@@ -27,17 +27,17 @@ text = "Transposes the instrument by up to two octaves either way, the module's 
 [[entry]]
 id = "texture_synth.random"
 name = "Random"
-text = "The module's attenuverters: how much each grain's Time, Size, Shape or Pitch wanders. Right of center the value drifts smoothly; left of center it jumps now and then. At the center nothing wanders."
+text = "How far each new grain's Time, Size, Shape or Pitch strays from its knob (the module's attenuverters). Right of center each grain picks evenly from a window as wide as the amount (Pitch: up to 24 semitones either way); left of center each grain moves a random part of the way, up to three times the amount, toward a random value, so most stay near the knob and some jump far. On Time the oscillator's position also wanders smoothly by the amount, 16 times slower left of center; at the center nothing strays."
 
 [[entry]]
 id = "texture_synth.density"
 name = "Density"
-text = "How the notes start grains. Left of center a steady stream runs while a key is held, the first grain at the note and faster toward the left; at the center each note starts one grain; right of center grains come at random while a key is held, denser toward the right. With Latch on, the notes clock grains that Density divides."
+text = "How the notes start grains. Left of center a steady stream runs while a key is held, the first grain at the note and faster toward the left (up to about 131 a second); at the center each note starts one grain; right of center grains come at random while a key is held, denser toward the right. With Latch on the notes are a clock instead: left of center every note to every 16th note starts one, at the center none, right of center each note at random, more often toward the right."
 
 [[entry]]
 id = "texture_synth.bank"
 name = "Bank"
-text = "Picks one of 12 wavetable banks for the oscillator and the grains (the module's Feedback knob, which chooses the bank when it plays its synth). A change crossfades over 25 ms."
+text = "Picks one of 12 wavetable banks for the oscillator and the grains (the module's Feedback knob, which chooses the bank when it plays its synth); a change crossfades over 25 ms. A button writes its bank's center; automation, MIDI Learn and the matrix move the value underneath. On the line between two banks (the 25% default is between 3 and 4) the synth keeps the bank it came from and a fresh instance plays the lower, so the picker marks both."
 
 [[entry]]
 id = "texture_synth.dry_wet"
@@ -57,12 +57,12 @@ text = "Holds the cloud: new grains stop and the grains sounding keep their leve
 [[entry]]
 id = "texture_synth.seed"
 name = "Seed"
-text = "The module's Seed button: held, it raises the gate as a held key would, so grains flow whatever the keys do. Map it with MIDI Learn to play grains from a button."
+text = "The module's Seed button: held, it raises the gate as a held key would, so grains flow whatever the keys do (at the center of Density a press starts one grain). With Latch on it does nothing: the latch takes its place. Map it with MIDI Learn to play grains from a button."
 
 [[entry]]
 id = "texture_synth.seed_latch"
 name = "Latch"
-text = "Latches the Seed button: the notes then become a clock, and Density divides it (left of center every second, third, fourth note and so on, right of center at random). Off by default."
+text = "Latches the Seed button: the notes then become a clock that Density divides, from every note at the far left to every 16th note near the center (every 2nd, 3rd, 4th, 6th, 8th or 12th between); at the center none; right of center each note at random, more often toward the right. Off by default."
 
 [[entry]]
 id = "texture_synth.quality"
@@ -133,6 +133,26 @@ text = "One voice with up to 32 grains inside: the instrument plays one pitch at
 id = "texture_synth.rate"
 name = "Rate and Latency"
 text = "The synth runs at the module's 48 kHz in 12-frame blocks, and a note takes effect at the next block (at most 0.23 ms later at 48 kHz). In a 48 kHz session nothing is converted or delayed. At other rates its output is converted to the session rate and delay compensation takes the delay: 35 samples at 22.05, 32 and 44.1 kHz, 65 at 88.2 kHz, 70 at 96 kHz, 129 at 176.4 kHz, 140 at 192 kHz."
+
+[[entry]]
+id = "texture_synth.pad"
+name = "Time and Size Pad"
+text = "Time across and Size up, the same parameters as their knobs: drag to set both, Shift for fine, double-click to reset both. A route to either draws its reach as a dashed trail, and the grains' random range on Time and Size shows as a shaded box."
+
+[[entry]]
+id = "texture_synth.wave_well"
+name = "Wave Display"
+text = "One cycle of the wave the grains read at Time, drawn from the synth's own wavetable, with the waves at the two ends of the grains' random range as faint traces. Under it the bank's 16 waves, with Time's place, the grains' range shaded and a route's reach dashed. On the line between two banks it draws the lower one, which a fresh instance plays."
+
+[[entry]]
+id = "texture_synth.grain_lane"
+name = "Grain Display"
+text = "The grains a held key starts over two seconds at the current Density, Size and Shape, each drawn with its envelope and smaller as more overlap (equal power); a random stream is one draw of the synth's own trigger generator, and the picture does not follow the notes you play. With Latch on it counts notes instead, with a bar on each note that starts a grain. With Freeze on no grain starts after the dashed line and the sounding ones hold their level."
+
+[[entry]]
+id = "texture_synth.envelope_well"
+name = "Grain Envelope"
+text = "One grain's envelope over its whole length, as the synth renders it from Size and Shape, with how long it sounds and Shape's rise or hold share. The envelope's shortest rise and fall make a very short grain longer than Size alone asks."
 
 [[entry]]
 id = "texture_synth.credits"

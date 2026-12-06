@@ -259,6 +259,10 @@ ids! {
     TextureSynthNotes => "texture_synth.notes",
     TextureSynthRate => "texture_synth.rate",
     TextureSynthCredits => "texture_synth.credits",
+    TextureSynthPad => "texture_synth.pad",
+    TextureSynthWaveWell => "texture_synth.wave_well",
+    TextureSynthGrainLane => "texture_synth.grain_lane",
+    TextureSynthEnvelopeWell => "texture_synth.envelope_well",
     // help\modal-voice.toml
     ModalVoiceModel => "modal_voice.model",
     ModalVoiceContour => "modal_voice.contour",

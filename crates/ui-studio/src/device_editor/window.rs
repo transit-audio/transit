@@ -71,6 +71,7 @@ pub fn handles(plugin: &str) -> bool {
         || crate::compressor_panel::handles(plugin)
         || crate::sampler_panel::handles(plugin)
         || crate::resonator_panel::handles(plugin)
+        || crate::texture_synth_panel::handles(plugin)
 }
 
 /// The windows' memory between frames.

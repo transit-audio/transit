@@ -904,8 +904,6 @@ mod slice6_tests;
 #[cfg(test)]
 mod texture_panel_tests;
 #[cfg(test)]
-mod texture_synth_panel_tests;
-#[cfg(test)]
 mod time_stretcher_panel_tests;
 #[cfg(test)]
 mod tokens_tests;

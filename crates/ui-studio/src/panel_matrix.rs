@@ -1,5 +1,5 @@
 //! The modulation matrix (#243) of the panels still in the older system (the ported voices; the
-//! Macro Oscillator draws routing rows since 326-M, the Resonator since #778): a compact grid
+//! Macro Oscillator draws routing rows since 326-M, the Resonator and the Texture Synth since #778): a compact grid
 //! below the shaper, the sixteen rows in two columns of eight, each row a source, a via, a destination and a curve
 //! dropdown and an amount you drag (-100% to +100%). Every cell is a parameter of its own
 //! (`mod<n>_<field>`), so it takes MIDI Learn, automation and undo like the panel's knobs; values go
@@ -38,9 +38,7 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, key: (TrackId, usize), ins: &Inser
 
 fn grid(app: &mut StudioApp, ui: &mut Ui, key: (TrackId, usize), ins: &Insert, info: &'static PluginInfo, lay: &mut EditorLayout) {
     // The ported voices are one sound source each: their matrix runs once for the instrument.
-    let (text, help) = if info.id == crate::texture_synth_panel::TEXTURE_SYNTH {
-        ("Each row adds amount × curve(source) × via to its destination", crate::help::Id::TextureSynthMatrix)
-    } else if info.id == crate::modal_voice_panel::MODAL_VOICE {
+    let (text, help) = if info.id == crate::modal_voice_panel::MODAL_VOICE {
         ("Each row adds amount × curve(source) × via to its destination", crate::help::Id::ModalVoiceMatrix)
     } else {
         // Reached by no panel since the Macro Oscillator moved to `crate::macro_osc_panel` (326-M);
