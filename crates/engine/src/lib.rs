@@ -166,7 +166,8 @@ struct TempoGesture {
 }
 
 /// The document and its history at one moment, to put back when a composite edit fails part way
-/// ([`Engine::checkpoint`], [`Engine::roll_back`]).
+/// ([`Engine::checkpoint`], [`Engine::roll_back`]). Only these: it is not a transaction over every
+/// engine field (the command log and other command bookkeeping are outside it).
 pub(crate) struct Checkpoint {
     doc: Arc<Session>,
     undo: Vec<HistoryEntry>,

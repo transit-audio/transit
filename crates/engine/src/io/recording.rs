@@ -236,9 +236,10 @@ pub struct PassPlaced {
 /// Place a finished pass, its audio take files and its MIDI, numbered as one pass (ADR 0039
 /// amendment, section B): both are prepared and numbered from the session before either is
 /// placed, so a refusal places neither. The audio is placed as [`place_recording_take`] places it
-/// (as [`place_recording`] does without `new_take`, for crash recovery), then the MIDI, each its
-/// own "Record" step as before; a refused pass keeps its take files as unplaced takes and its MIDI
-/// journal (the plan's) listed and untouched.
+/// (as [`place_recording`] does without `new_take`, for crash recovery), then the MIDI, the two
+/// together one "Record" step (crash recovery's punch trim a step of its own after it); a refused
+/// pass keeps its take files as unplaced takes and its MIDI journal (the plan's) listed and
+/// untouched.
 pub fn place_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, new_take: bool, midi: Option<MidiPass<'_>>) -> PassPlaced {
     let how = if new_take { Placement::Folded { new_take } } else { Placement::Merged };
     place(e, plan, audio, how, midi)
@@ -278,7 +279,8 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
         Ok(numbers) => numbers,
         Err(why) => return refuse(e, staged, midi.is_some(), journal.as_deref(), start, why),
     };
-    // Whatever can still fail is committed against this point and rolled back whole.
+    // Whatever can still fail is committed against this point; a failure puts the document and
+    // its history back as they were here (not every engine field: see `Checkpoint`).
     let point = e.checkpoint();
     let (ids, laps) = place_audio(e, &staged, &numbers);
     if let Placement::Folded { .. } = how {

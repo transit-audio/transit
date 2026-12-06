@@ -34,8 +34,9 @@ pub struct Description {
     pub pieces: Vec<Piece>,
     /// MIDI overdubs: the new material joins this existing clip on the track (no new take).
     pub merges: Vec<(TrackId, ClipId)>,
-    /// Tracks whose placement keeps the active material it covers as the previous take (their
-    /// playlist is duplicated first): that material is the baseline take.
+    /// Tracks whose takes cover active material: that material is the baseline take, whether the
+    /// placement keeps it on a copy of the playlist (Stop) or not (crash recovery, whose playlists
+    /// are not copied; B.5: recovery numbers as Stop does).
     pub preserving: Vec<TrackId>,
 }
 

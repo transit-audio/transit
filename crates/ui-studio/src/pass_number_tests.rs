@@ -319,10 +319,11 @@ fn no_half_checkpoint(app: &StudioApp, (a, a0): (TrackId, usize), (m, m0): (Trac
     }
 }
 
-/// The leftover whose plan names `journal`, with that plan.
+/// The leftover whose plan names `journal`, or the copy of it a retained pass owns, with that plan.
 fn offer(root: &Path, journal: &Path) -> (transit_engine::autosave::Leftover, transit_engine::io::Recording) {
     let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
-    let found = left.into_iter().find(|l| l.midi_journal.as_deref() == Some(journal)).expect("a leftover offers the pass");
+    let names = |l: &transit_engine::autosave::Leftover| l.midi_journal.as_deref().and_then(Path::file_name) == journal.file_name();
+    let found = left.into_iter().find(names).expect("a leftover offers the pass");
     let plan = serde_json::from_str(&std::fs::read_to_string(found.dir.join("recording.json")).unwrap()).unwrap();
     (found, plan)
 }
@@ -431,7 +432,9 @@ fn a_refused_pass_stays_on_offer_through_another_recording_a_save_and_a_close() 
     let (left, plan) = offer(&root, &journal);
     assert!(left.recording && !left.midi_placed, "{left:?}");
     assert_eq!(plan.takes, vec![transit_engine::io::Take { track: a, path: file.clone(), channels: 1 }], "the whole plan");
-    assert_eq!((plan.midi_journal.as_deref(), plan.midi_placed), (Some(journal.as_path()), false));
+    let owned = left.dir.join(journal.file_name().unwrap());
+    assert_eq!((plan.midi_journal.as_deref(), plan.midi_placed), (Some(owned.as_path()), false), "the retained folder owns its journal");
+    assert_eq!(std::fs::read(&owned).unwrap(), std::fs::read(&journal).unwrap(), "a whole copy");
     let next = recover_in_new_app(&root, &left);
     recovered_refused(&next, a, m, &file, &journal, &left);
 }
@@ -560,4 +563,70 @@ fn a_pass_of_audio_over_a_clip_and_midi_is_one_step_after_the_last_edit() {
     let mut expected = history;
     expected.push("Record".into());
     assert_eq!(app.engine.undo_history(), expected);
+}
+
+/// Which of a refused pass's two offers a later launch discards.
+#[derive(Clone, Copy, Debug)]
+enum Discard {
+    Older,
+    Retained,
+}
+
+/// A.4: a refused pass whose session autosave still holds its recording plan (a crash after the
+/// pass was retained, before that autosave dropped the plan) is offered twice: the session's
+/// autosave names the original journal, the retained folder the copy it owns. Discarding either
+/// offer never deletes the other's MIDI: the survivor recovers as the whole pass, refused again
+/// (numbers exhausted on the MIDI track only, the audio on an empty track), twice, and stays on
+/// offer with its plan and its journal whole.
+#[test]
+fn discarding_an_older_autosave_does_not_delete_a_retained_pass_journal() {
+    for order in [Discard::Older, Discard::Retained] {
+        let root = folder(&format!("retained-journal-{order:?}"));
+        let (mut app, m) = app_with(&root, "midi");
+        let a = audio_track(&mut app, "A");
+        stack_at_the_limit(&mut app, m);
+        let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+        journaled_loop_pass(&mut app, m, &journal);
+        let file = takes_of(&app, &root).join("A_01.wav");
+        with_audio(&mut app, a, &file);
+        assert!(app.write_autosave(), "the recording checkpoint names the take file and the journal");
+        let older = checkpoints(&root);
+        assert_eq!(older.len(), 1);
+        let older = older[0].0.clone();
+        app.stop_play();
+        assert!(app.status.contains(REFUSED), "{order:?}: {}", app.status);
+        // A crash: the session's autosave never dropped the pass's plan.
+        drop(app);
+        let notes = std::fs::read(&journal).unwrap();
+        let plans = checkpoints(&root);
+        assert_eq!(plans.len(), 2, "{order:?}: two offers name the pass: {plans:?}");
+        let retained = plans.iter().map(|(d, _)| d.clone()).find(|d| *d != older).unwrap();
+        let (gone, survivor) = match order {
+            Discard::Older => (&older, &retained),
+            Discard::Retained => (&retained, &older),
+        };
+        let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
+        transit_engine::autosave::discard(left.iter().find(|l| l.dir == *gone).unwrap());
+        let owned = if survivor == &retained { retained.join(journal.file_name().unwrap()) } else { journal.clone() };
+        let whole = vec![transit_engine::io::Take { track: a, path: file.clone(), channels: 1 }];
+        for round in 0..3 {
+            let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
+            let kept = left.iter().find(|l| l.dir == *survivor);
+            let kept = kept.unwrap_or_else(|| panic!("{order:?} round {round}: the survivor is still offered: {left:?}"));
+            assert!(kept.recording && !kept.midi_placed, "{order:?} round {round}: {kept:?}");
+            assert_eq!(kept.midi_journal.as_deref(), Some(owned.as_path()), "{order:?} round {round}: the survivor's journal is there");
+            let plan: transit_engine::io::Recording =
+                serde_json::from_str(&std::fs::read_to_string(survivor.join("recording.json")).unwrap()).unwrap();
+            assert_eq!(plan.takes, whole, "{order:?} round {round}: the whole plan");
+            assert_eq!((plan.midi_journal.as_deref(), plan.midi_placed), (Some(owned.as_path()), false), "{order:?} round {round}");
+            assert_eq!(std::fs::read(&owned).unwrap(), notes, "{order:?} round {round}: the journal is whole");
+            if round == 2 {
+                break;
+            }
+            let next = recover_in_new_app(&root, kept);
+            assert!(next.status.contains(REFUSED), "{order:?} round {round}: {}", next.status);
+            assert_eq!(clips_on(next.engine.session(), a), 0, "{order:?} round {round}: the audio is not placed");
+            assert_eq!(numbers(&next, m), vec![Some(u32::MAX - 1), Some(u32::MAX)], "{order:?} round {round}: the MIDI is not placed");
+        }
+    }
 }

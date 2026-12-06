@@ -581,7 +581,8 @@ impl StudioApp {
                 journal.discard();
             }
         }
-        // An audio take and a MIDI take of the same pass are one undo step.
+        // `place_pass` already makes the pass, audio and MIDI, one "Record" step (it counts as one
+        // push); this only folds in a step something else pushed while it was placed.
         if let Ok(added) = usize::try_from(self.engine.undo_pushes() - pushes)
             && added > 1
         {

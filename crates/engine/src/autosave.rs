@@ -400,8 +400,8 @@ pub struct Recovery {
 /// from the audio just recovered, and a refusal places neither. A take file the autosave already
 /// holds as a recording kept but not placed takes part again, on the source it has.
 ///
-/// This is the only recovery entry point: it places the audio and the MIDI of the pass together,
-/// so nothing places either of them a second time.
+/// This is the single autosave recovery coordinator: it places the audio and the MIDI of the pass
+/// together, so nothing places either of them a second time.
 pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let mut r = Engine::default();
     let session = session_in(&left.dir);
@@ -549,7 +549,8 @@ fn plan_of(dir: &Path) -> Option<Recording> {
 }
 
 /// `path`, which `left`'s plan names as its MIDI journal, is one transit wrote: a regular file
-/// with the journal extension in a folder it records into (as [`repair_take`] checks a take).
+/// with the journal extension in a folder it records into (as [`repair_take`] checks a take), or
+/// the copy a retained pass owns in `left`'s own folder ([`retain`]).
 /// The plan is only a file in a folder, so nothing it names is trusted further than that.
 fn trusted_journal(left: &Leftover, path: &Path) -> std::io::Result<()> {
     let refuse = |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: {why}", path.display()));
@@ -560,7 +561,8 @@ fn trusted_journal(left: &Leftover, path: &Path) -> std::io::Result<()> {
         return Err(refuse("not a regular file"));
     }
     let folder = path.parent().and_then(|d| std::fs::canonicalize(d).ok());
-    if !folder.is_some_and(|d| take_folders(left).contains(&d)) {
+    let owned = std::fs::canonicalize(&left.dir).ok();
+    if !folder.is_some_and(|d| owned.as_ref() == Some(&d) || take_folders(left).contains(&d)) {
         return Err(refuse("not in a folder transit records into"));
     }
     Ok(())
@@ -598,15 +600,33 @@ fn journal_pass(left: &Leftover) -> Result<Option<crate::midi_journal::JournalPa
 /// No open session holds the folder, so every later launch offers it (a recording plan keeps it
 /// from ever being taken for outdated) until it is recovered or discarded, whatever the session's
 /// own autosave does meanwhile: another recording, a save, a close. Returns the folder.
+///
+/// The folder owns its MIDI: the plan's journal, complete and closed by its caller, is copied into
+/// the folder and synced before the plan is written, and the plan names that copy, so discarding
+/// another offer that names the original (the session's own autosave, left by a crash before it
+/// dropped the pass's plan) never takes this pass's MIDI, and discarding this folder deletes only
+/// its copy. If anything fails, no plan is published, the folder is removed and the original
+/// journal is left as it is.
 pub fn retain(root: &Path, session: &Session, origin: Option<&str>, plan: &Recording) -> Result<PathBuf> {
     let mut a = Autosave::create(root, &session.name)?;
-    match a.write(session, origin, Some(plan)) {
+    match own_journal(&a.dir, plan).and_then(|owned| a.write(session, origin, Some(&owned))) {
         Ok(()) => Ok(a.dir.clone()),
         Err(err) => {
             a.discard();
             Err(err)
         }
     }
+}
+
+/// `plan` with its MIDI journal copied, whole and synced, into the retained folder `dir`, under
+/// its own file name; the plan names the copy.
+fn own_journal(dir: &Path, plan: &Recording) -> Result<Recording> {
+    let Some(journal) = plan.midi_journal.as_deref() else { return Ok(plan.clone()) };
+    let name = journal.file_name().ok_or_else(|| EngineError::Io(format!("{}: not a MIDI journal file name", journal.display())))?;
+    let copy = dir.join(name);
+    let bytes = std::fs::read(journal).map_err(|err| io_error(journal, err))?;
+    write_synced(&copy, &bytes).map_err(|err| io_error(&copy, err))?;
+    Ok(Recording { midi_journal: Some(copy), ..plan.clone() })
 }
 
 /// Delete a leftover autosave, and the MIDI journal it names if it is one transit wrote.
@@ -1004,6 +1024,8 @@ mod tests {
             inside.join("notes.txt"),
             inside.join("../Song_2.midijournal"),
             inside.join("sub/Song_3.midijournal"),
+            // Another folder's own copy (a retained pass's) is that folder's alone.
+            root.join("Song 1-1/Song_4.midijournal"),
         ];
         for v in &victims {
             std::fs::create_dir_all(v.parent().unwrap()).unwrap();
@@ -1017,6 +1039,41 @@ mod tests {
             discard(&left);
             assert_eq!(std::fs::read(v).unwrap(), b"precious", "{} untouched", v.display());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A.4: a retained pass owns its MIDI. `retain` copies the closed journal, byte for byte, into
+    /// the retained folder before the plan is published, and the plan names that copy; discarding
+    /// the retained folder deletes only the copy. A copy that fails publishes nothing and leaves
+    /// the original as it is.
+    #[test]
+    fn a_retained_pass_owns_a_whole_copy_of_its_journal() {
+        let dir = folder("autosave-retain-owns-journal");
+        let root = dir.join("Autosave");
+        let journal = takes_folder(&root).join("Song_1.midijournal");
+        journal_with_a_note(&journal, transit_model::TrackId(1));
+        let original = std::fs::read(&journal).unwrap();
+        let e = Engine::default();
+        let plan = Recording { midi_journal: Some(journal.clone()), ..Recording::new(0) };
+        let kept = retain(&root, e.session(), None, &plan).unwrap();
+        let left = leftovers(&root);
+        assert_eq!(left.len(), 1);
+        let copy = kept.join("Song_1.midijournal");
+        assert_eq!(left[0].dir, kept);
+        assert_eq!(left[0].midi_journal.as_deref(), Some(copy.as_path()), "the plan names the folder's own copy");
+        assert_eq!(std::fs::read(&copy).unwrap(), original, "the copy is whole");
+        assert!(midi_journal_usable(&left[0]), "recovery trusts the owned copy");
+        discard(&left[0]);
+        assert!(!kept.exists());
+        assert_eq!(std::fs::read(&journal).unwrap(), original, "discarding the retained pass leaves the original journal");
+        // A journal that cannot be read: nothing is published, the original is left as it is.
+        let unreadable = takes_folder(&root).join("Song_2.midijournal");
+        std::fs::create_dir_all(unreadable.join("inside")).unwrap();
+        let plan = Recording { midi_journal: Some(unreadable.clone()), ..plan };
+        assert!(retain(&root, e.session(), None, &plan).is_err());
+        assert!(leftovers(&root).is_empty(), "no plan was published");
+        assert!(unreadable.join("inside").is_dir());
+        assert_eq!(std::fs::read(&journal).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

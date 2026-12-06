@@ -60,13 +60,16 @@ impl StudioApp {
     }
 
     /// A pass kept but not placed (ADR 0039 amendment, A.4) stays recoverable on its own: its
-    /// session as the refusal left it and its `plan`, naming its take files and its flushed journal
+    /// session as the refusal left it and its `plan`, naming its take files and its journal
     /// unplaced, go into a folder of their own under the autosave root
-    /// ([`transit_engine::autosave::retain`]). Nothing the session does afterwards (another
-    /// recording, its journal handoff, a save, a close) touches that folder; every later launch
-    /// offers it until it is recovered or discarded. The journal file is never deleted here. The
-    /// reason when it could not be written (the journal and the take files stay on disk and are
-    /// listed in the session all the same).
+    /// ([`transit_engine::autosave::retain`]), which owns a copy of the journal. The journal is
+    /// complete here: Stop appended the pass's last events and flushed them before placing, and
+    /// the writer is dropped (the file closed) before the copy is read. Nothing the session does
+    /// afterwards (another recording, its journal handoff, a save, a close) touches that folder;
+    /// every later launch offers it until it is recovered or discarded. The original journal file
+    /// is never deleted here. The reason when the folder could not be written: then no plan is
+    /// published (the journal and the take files stay on disk and are listed in the session all
+    /// the same).
     pub(super) fn retain_refused(
         &mut self,
         journal: Option<transit_engine::midi_journal::Writer>,
@@ -74,7 +77,8 @@ impl StudioApp {
     ) -> Option<String> {
         let plan =
             transit_engine::io::Recording { midi_journal: journal.as_ref().map(|j| j.path().to_path_buf()), midi_placed: false, ..plan.clone() };
-        // The writer only lets go of the file: a refused pass's journal stays on disk.
+        // The writer only closes the file: a refused pass's journal stays on disk, complete, for
+        // `retain` to copy.
         drop(journal);
         let root = self.autosave_dir.clone()?;
         #[cfg(test)]
