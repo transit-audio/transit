@@ -25,9 +25,10 @@ fn calls(log: &Log) -> Vec<&'static str> {
     log.calls.lock().unwrap().iter().map(|(c, _)| *c).collect()
 }
 
-/// Waits until every job sent so far has run on the host thread (one queue, in order).
+/// Waits until every job sent so far has run on the host thread (one queue, in order): a completion
+/// signal with a stall bound, never a measured time.
 fn settle(host: &Host) {
-    assert!(host.submit(|_| ()).wait(WAIT).is_some(), "the host thread ran the queue");
+    assert!(host.submit(|_| ()).wait(Duration::from_secs(10)).is_some(), "the host thread ran the queue");
 }
 
 fn header(title: &str) -> EditorHeader {
