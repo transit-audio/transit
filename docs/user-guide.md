@@ -659,8 +659,10 @@ percentage such a plug-in cannot draw itself is not applied: it keeps its own si
 line and the hint say that the size needs **Stretched by Windows**. Some plug-ins take the scale and still draw at their own size: if one opens too
 small, choose **Stretched by Windows** or **The plug-in's own zoom** in the same submenu (a hint
 line appears when the plug-in kept its size). A new percentage applies at once where the plug-in
-allows it; a change between drawn and stretched applies the next time you open the editor, and the submenu says so
-("Next open: ..."). A plug-in is never scaled twice. On macOS the system scales plug-in windows
+allows it; a change between drawn and stretched needs the editor's window made again, so transit
+closes and reopens that editor by itself (the plug-in, its sound and its settings are not
+touched; the window comes back where it was). If the plug-in still does not draw as picked, the
+submenu's first line says what it draws. A plug-in is never scaled twice. On macOS the system scales plug-in windows
 itself, and on Linux only plug-ins that take a scale from transit can be scaled; neither has the
 header strip's menu yet.
 
