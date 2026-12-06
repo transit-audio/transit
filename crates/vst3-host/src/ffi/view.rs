@@ -775,9 +775,10 @@ impl EditorLink {
 
     /// Issue #153: whether the open editor is to be closed and opened again for its Scale setting,
     /// once per setting ([`ScaleState::take_reopen`]); the plug-in host thread then runs its close
-    /// and its open. Not for a window the user just closed (it is not visible; the next idle tears
-    /// it down) nor while the header strip is disabled (a preset operation runs, or the host
-    /// thread is not responding): the reopen then waits for a header that is not disabled.
+    /// and its open. It answers true only for an editor considered open, including one parked with the main window.
+    /// Not for a window the user just closed (it is not visible; the next idle tears it down) nor
+    /// while the header strip is disabled (a preset operation runs, or the host thread is not
+    /// responding): the reopen then waits for a header that is not disabled.
     pub fn take_reopen(&self) -> bool {
         if self.header.view().disabled.is_some() {
             return false;

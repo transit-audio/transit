@@ -661,7 +661,7 @@ small, choose **Stretched by Windows** or **The plug-in's own zoom** in the same
 line appears when the plug-in kept its size). A new percentage applies at once where the plug-in
 allows it; a change between drawn and stretched needs the editor's window made again, so transit
 closes and reopens that editor by itself (the plug-in, its sound and its settings are not
-touched; the window comes back where it was). If the plug-in still does not draw as picked, the
+touched). transit attempts to preserve the editor window’s position. If the plug-in still does not draw as picked, the
 submenu's first line says what it draws. A plug-in is never scaled twice. On macOS the system scales plug-in windows
 itself, and on Linux only plug-ins that take a scale from transit can be scaled; neither has the
 header strip's menu yet.

@@ -203,8 +203,9 @@ fn on_macos_the_menu_says_the_system_scales_and_disables_every_choice() {
     assert!(m.contains(&ScaleEntry::Info("macOS scales plug-in editors itself: transit does not change their size".into())));
 }
 
-/// An open editor takes a new factor at once; a stretch turned on or off, or a factor withdrawn,
-/// waits for the next open, and the menu says so.
+/// An open editor takes a new factor at once. A stretch turned on or off, or a factor withdrawn:
+/// Requires a new window; until the automatic reopen runs, the current window keeps its existing scale.
+/// The menu says so.
 #[test]
 fn a_new_factor_applies_at_once_and_a_stretch_or_a_withdrawn_factor_on_the_next_open() {
     let w = win(ScaleSupport::Accepts, 1.5);
@@ -352,8 +353,9 @@ fn first_line(s: &mut ScaleState) -> String {
     }
 }
 
-/// Review of #153, item 2: a stretch picked while open waits for the next open, and a DPI change
-/// meanwhile acts on what is applied (the host factor), not on the pending choice: moved to a
+/// Review of #153, item 2: a stretch picked while open.
+/// Requires a new window; until the automatic reopen runs, the current window keeps its existing scale.
+/// A DPI change meanwhile acts on what is applied (the host factor), not on the pending choice: moved to a
 /// 200% monitor and back, the editor gets 2 and then 1.5 again, and the menu and the log say host
 /// factor throughout.
 #[test]
@@ -512,7 +514,9 @@ fn the_kept_size_hint_follows_a_dpi_change() {
 
 /// Auto never stretches, through the per-editor state: a refusing editor opened under Auto keeps
 /// its own drawing, its menu says Automatic is its own drawing and hints at the stretch; the user's
-/// pick of Stretched by Windows waits for the next open and then stretches it, as before.
+/// pick of Stretched by Windows:
+/// Requires a new window; until the automatic reopen runs, the current window keeps its existing scale.
+/// The open after it stretches the editor, as before.
 #[test]
 fn under_auto_a_refusing_editor_keeps_its_own_drawing_and_the_stretch_is_the_users_pick() {
     let mut s = ScaleState { stretch_available: true, platform: Platform::Windows, ..ScaleState::default() };
