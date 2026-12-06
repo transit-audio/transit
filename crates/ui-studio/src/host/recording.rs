@@ -559,19 +559,27 @@ impl StudioApp {
             };
             self.report_midi_pass(&mut report, &plan, midi, &events, &ids, pass.midi_takes);
             placed.extend(ids);
-            if let Some(journal) = journal {
-                if pass.midi == transit_engine::io::MidiOutcome::Refused {
-                    self.keep_refused_journal(journal, &plan);
-                } else {
-                    self.hold_journal(journal, &plan);
+        }
+        if let Some(why) = &pass.refused {
+            // A refused pass places nothing: its report says so, and the pass, its take files and
+            // its journal, stays recoverable on its own (A.4).
+            let journal = match journal {
+                Some(j) if pass.midi != transit_engine::io::MidiOutcome::Refused => {
+                    j.discard();
+                    None
                 }
+                j => j,
+            };
+            report = format!("{}.", transit_engine::takes::pass::refused_note(why));
+            if let Some(failed) = self.retain_refused(journal, &plan) {
+                report = format!("{report} Autosave failed: {failed}");
             }
         } else if let Some(journal) = journal {
-            journal.discard();
-        }
-        // A refused pass places nothing: its report says so and where the recording is kept (A.4).
-        if let Some(why) = &pass.refused {
-            report = format!("{}.", transit_engine::takes::pass::refused_note(why));
+            if midi.is_some() {
+                self.hold_journal(journal, &plan);
+            } else {
+                journal.discard();
+            }
         }
         // An audio take and a MIDI take of the same pass are one undo step.
         if let Ok(added) = usize::try_from(self.engine.undo_pushes() - pushes)

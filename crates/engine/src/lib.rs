@@ -165,6 +165,17 @@ struct TempoGesture {
     journal_len: usize,
 }
 
+/// The document and its history at one moment, to put back when a composite edit fails part way
+/// ([`Engine::checkpoint`], [`Engine::roll_back`]).
+pub(crate) struct Checkpoint {
+    doc: Arc<Session>,
+    undo: Vec<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
+    undo_pushes: u64,
+    merge_key: Option<String>,
+    dirty: bool,
+}
+
 #[derive(Debug, Clone)]
 struct HistoryEntry {
     label: String,
@@ -794,6 +805,46 @@ impl Engine {
         if self.undo.len() > self.history_limit {
             let excess = self.undo.len() - self.history_limit;
             self.undo.drain(..excess);
+        }
+    }
+
+    /// The document and its history as they are now, for [`Engine::roll_back`].
+    pub(crate) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            doc: Arc::clone(&self.doc),
+            undo: self.undo.clone(),
+            redo: self.redo.clone(),
+            undo_pushes: self.undo_pushes,
+            merge_key: self.merge_key.clone(),
+            dirty: self.dirty,
+        }
+    }
+
+    /// Put the document and its history back as `c` holds them: every edit and undo step since is
+    /// gone. The revision moves on, as for any document change.
+    pub(crate) fn roll_back(&mut self, c: Checkpoint) {
+        self.doc = c.doc;
+        self.undo = c.undo;
+        self.redo = c.redo;
+        self.undo_pushes = c.undo_pushes;
+        self.merge_key = c.merge_key;
+        self.dirty = c.dirty;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// Make everything done since `c` (taken before a composite began) one undo step labeled
+    /// `label`, whose snapshot is the document `c` holds: the history goes back to what `c` holds
+    /// and the step is pushed on it (none when the document is the same). Steps the composite
+    /// pushed on its own (a playlist copy, a trim) are dropped, so a step from before it is never
+    /// folded in, and the composite counts as one push.
+    pub(crate) fn one_step_since(&mut self, c: Checkpoint, label: &str) {
+        self.undo = c.undo;
+        self.redo = c.redo;
+        self.undo_pushes = c.undo_pushes;
+        self.merge_key = c.merge_key;
+        if *c.doc != *self.doc {
+            self.merge_key = None;
+            self.push_undo(label, c.doc);
         }
     }
 

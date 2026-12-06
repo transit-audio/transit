@@ -254,6 +254,10 @@ pub struct StudioApp {
     /// Synthetic MIDI capture for tests that must not run the audio thread.
     #[cfg(test)]
     finished_test_midi: Option<transit_playback::MidiTake>,
+    /// Every recovery checkpoint handed to the disk, in order, as it was handed over (the session
+    /// and the recording plan): what the autosaver was asked to write, before any coalescing.
+    #[cfg(test)]
+    checkpoints: Vec<(std::sync::Arc<transit_model::Session>, Option<transit_engine::io::Recording>)>,
     record_start: Samples,
     /// Where the pass under way has got to, counting laps of the cycle: the transport position
     /// wraps, the capture's device time does not.
@@ -467,6 +471,8 @@ impl StudioApp {
             finished_test_takes: None,
             #[cfg(test)]
             finished_test_midi: None,
+            #[cfg(test)]
+            checkpoints: Vec::new(),
             record_start: 0,
             record_clock: None,
             take_cycle: None,

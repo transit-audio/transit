@@ -296,3 +296,268 @@ fn empty_unplaced_and_merged_passes_report_actual_counts() {
     assert!(app.status.to_string().starts_with("Recorded 1 MIDI clip (1 note) on M"), "{}", app.status);
     assert_eq!(app.engine.session().track(m).unwrap().clips().len(), 1, "merged");
 }
+
+/// The take files of `a`'s pass go with the pass under way: written, planned and finished.
+fn with_audio(app: &mut StudioApp, a: TrackId, file: &Path) {
+    write_take(file, usize::try_from(8 * BEAT).unwrap());
+    app.take_plan.as_mut().unwrap().takes = vec![transit_engine::io::Take { track: a, path: file.to_path_buf(), channels: 1 }];
+    app.finished_test_takes = Some((vec![(a, file.to_path_buf())], None));
+}
+
+/// Every clip on `t`, on every playlist.
+fn clips_on(s: &transit_model::Session, t: TrackId) -> usize {
+    s.track(t).map_or(0, |tr| tr.playlists.iter().map(|p| p.clips.len()).sum())
+}
+
+/// B.5 at the submission boundary: every checkpoint handed to the autosaver (or retained) so far
+/// holds both media kinds of the pass or neither, `a` holding `a0` clips and `m` `m0` before it.
+fn no_half_checkpoint(app: &StudioApp, (a, a0): (TrackId, usize), (m, m0): (TrackId, usize)) {
+    assert!(!app.checkpoints.is_empty());
+    for (k, (s, plan)) in app.checkpoints.iter().enumerate() {
+        let (audio, midi) = (clips_on(s, a) > a0, clips_on(s, m) > m0);
+        assert_eq!(audio, midi, "checkpoint {k} holds half a pass (audio {audio}, MIDI {midi}; plan {plan:?})");
+    }
+}
+
+/// The leftover whose plan names `journal`, with that plan.
+fn offer(root: &Path, journal: &Path) -> (transit_engine::autosave::Leftover, transit_engine::io::Recording) {
+    let left = transit_engine::autosave::leftovers(&root.join("Autosave"));
+    let found = left.into_iter().find(|l| l.midi_journal.as_deref() == Some(journal)).expect("a leftover offers the pass");
+    let plan = serde_json::from_str(&std::fs::read_to_string(found.dir.join("recording.json")).unwrap()).unwrap();
+    (found, plan)
+}
+
+/// Recover `left` in a new app, as a later launch does, and run its next frame's autosave.
+fn recover_in_new_app(root: &Path, left: &transit_engine::autosave::Leftover) -> StudioApp {
+    let mut next = StudioApp::new(Engine::default(), None, Services::default());
+    next.autosave_dir = Some(root.join("Autosave"));
+    next.recover(left);
+    next.autosave_changes();
+    next.autosaver.as_ref().unwrap().flush().unwrap();
+    next
+}
+
+/// Two audio clips of `[0, 4 beats)` on `a`, numbered `u32::MAX - 1` and `u32::MAX`.
+fn audio_at_the_limit(app: &mut StudioApp, a: TrackId) {
+    let s = app.engine.session_mut();
+    let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; usize::try_from(8 * BEAT).unwrap()]] };
+    let src = transit_engine::io::add_source(s, "Old", buf, None, transit_audio_io::FileFormat::Wav);
+    let (x, y) = (s.new_clip_id(), s.new_clip_id());
+    let mut old = Clip::audio(x, "Old", src, 0, 0, 4 * BEAT);
+    old.take = Some(u32::MAX - 1);
+    let mut newest = Clip::audio(y, "Old", src, BEAT, 0, 4 * BEAT);
+    newest.take = Some(u32::MAX);
+    let tr = s.track_mut(a).unwrap();
+    tr.playlists[0].clips.push(newest);
+    tr.playlists.push(transit_model::Playlist::new("A.02"));
+    tr.playlists[1].clips.push(old);
+}
+
+/// A recovered refused pass: neither kind placed, `a`'s old takes as they were, the take file
+/// listed once on one source and the journal listed, the files and the leftover kept.
+fn recovered_refused(next: &StudioApp, a: TrackId, m: TrackId, file: &Path, journal: &Path, left: &transit_engine::autosave::Leftover) {
+    assert!(next.status.contains(REFUSED), "{}", next.status);
+    assert_eq!(numbers(next, a), vec![Some(u32::MAX - 1), Some(u32::MAX)], "the audio is not placed");
+    assert_eq!(clips_on(next.engine.session(), m), 0, "the MIDI is not placed alone");
+    let s = next.engine.session();
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    let sources = s.sources.iter().filter(|src| src.path.ends_with(&name)).count();
+    let listed: Vec<String> = s.unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(sources, 1, "the take file has one source: {:?}", s.sources.iter().map(|x| &x.path).collect::<Vec<_>>());
+    assert_eq!(listed.iter().filter(|u| u.contains(&name)).count(), 1, "{listed:?}");
+    assert!(listed.iter().any(|u| u.contains(&journal.display().to_string())), "{listed:?}");
+    assert!(file.is_file() && journal.is_file() && left.dir.exists(), "nothing is discarded");
+}
+
+/// A.4 and B.5 (MUST-FIX 1): a pass refused live (audio on a track out of numbers, MIDI on an
+/// empty track), autosaved and left behind by a crash, recovers as a whole pass: its take file,
+/// already a source of the autosaved session, still takes part, so the MIDI is never placed alone,
+/// twice over, and the offer stays.
+#[test]
+fn a_live_refused_pass_recovers_whole_after_its_autosave() {
+    let root = folder("live-refused-recovery");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    audio_at_the_limit(&mut app, a);
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    app.stop_play();
+    assert!(app.status.contains(REFUSED), "{}", app.status);
+    app.autosave_changes();
+    app.autosaver.as_ref().unwrap().flush().unwrap();
+    drop(app);
+    for round in 0..2 {
+        let (left, plan) = offer(&root, &journal);
+        assert_eq!(plan.takes.len(), 1, "round {round}: the offer names the take file");
+        let next = recover_in_new_app(&root, &left);
+        recovered_refused(&next, a, m, &file, &journal, &left);
+        no_half_checkpoint(&next, (a, 2), (m, 0));
+    }
+}
+
+/// A.4 (MUST-FIX 2): a refused pass stays on offer, with its whole plan, while another recording
+/// begins and is placed, its journal handed off, the session saved and closed: a later launch still
+/// offers it, and recovering it gives back the pass, kept but not placed.
+#[test]
+fn a_refused_pass_stays_on_offer_through_another_recording_a_save_and_a_close() {
+    let root = folder("refused-retained");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    audio_at_the_limit(&mut app, a);
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    app.stop_play();
+    assert!(app.status.contains(REFUSED), "{}", app.status);
+    // Another recording, on an empty MIDI track: placed, its journal handed off and deleted.
+    let n = TrackId(app.run("track.new", json!({"kind": "midi", "name": "N"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let second = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, n, &second);
+    app.stop_play();
+    assert!(clips_on(app.engine.session(), n) > 0, "{}", app.status);
+    for _ in 0..4 {
+        app.poll_journal();
+        app.autosaver.as_ref().unwrap().flush().unwrap();
+    }
+    assert!(!second.exists() && app.placed_journal.is_none(), "the second pass's journal was handed off");
+    let saved = root.join("Song.transit").to_string_lossy().into_owned();
+    app.run("session.save", json!({"path": saved})).unwrap();
+    app.autosave_changes();
+    app.close_autosave();
+    drop(app);
+    let (left, plan) = offer(&root, &journal);
+    assert!(left.recording && !left.midi_placed, "{left:?}");
+    assert_eq!(plan.takes, vec![transit_engine::io::Take { track: a, path: file.clone(), channels: 1 }], "the whole plan");
+    assert_eq!((plan.midi_journal.as_deref(), plan.midi_placed), (Some(journal.as_path()), false));
+    let next = recover_in_new_app(&root, &left);
+    recovered_refused(&next, a, m, &file, &journal, &left);
+}
+
+/// A.4 (MUST-FIX 3): a live pass whose MIDI track is frozen with MIDI under a looped pass (its
+/// playlist cannot be copied) is refused whole before anything is committed, with the reason: the
+/// old MIDI clip stays, the audio is not placed alone, both are kept and listed, the pass stays on
+/// offer with its journal never marked placed, and the history gains only the pass's one step.
+#[test]
+fn a_frozen_midi_track_refuses_the_whole_live_pass() {
+    let root = folder("frozen-midi");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let s = app.engine.session_mut();
+    let old = s.new_clip_id();
+    s.track_mut(m).unwrap().playlists[0].clips.push(Clip::midi(old, "Old", 0, 4 * BEAT, transit_midi::Sequence::default()));
+    let frozen = transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 };
+    s.track_mut(m).unwrap().freeze = Some(frozen);
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    let (before, history) = (app.engine.session().clone(), app.engine.undo_history());
+    app.stop_play();
+    let why = "Recording kept but not placed: the playlist of Keys could not be copied (Track is frozen; unfreeze to edit).";
+    let name = before.track(m).unwrap().name.clone();
+    assert_eq!(app.status.to_string(), why.replace("Keys", &name));
+    assert_eq!(app.engine.session().track(m), before.track(m), "the old MIDI clip stays");
+    assert_eq!(app.engine.session().track(a), before.track(a), "the audio is not placed alone");
+    let mut expected = history.clone();
+    expected.push("Record".into());
+    assert_eq!(app.engine.undo_history(), expected);
+    for _ in 0..3 {
+        app.poll_journal();
+        app.autosave_changes();
+        app.autosaver.as_ref().unwrap().flush().unwrap();
+    }
+    for (k, (_, plan)) in app.checkpoints.iter().enumerate() {
+        assert!(plan.as_ref().is_none_or(|p| !p.midi_placed), "checkpoint {k} marks the refused pass placed");
+    }
+    assert!(journal.is_file() && file.is_file());
+    let (left, plan) = offer(&root, &journal);
+    assert_eq!((plan.takes.len(), plan.midi_placed, left.midi_placed), (1, false, false));
+}
+
+/// A.4 (MUST-FIX 3): crash recovery of a pass whose journal names a MIDI track the autosaved
+/// session no longer has is refused whole, with the reason: the old audio clip under the take stays,
+/// the take file and the journal are kept and listed, the leftover stays on offer unplaced, and no
+/// checkpoint holds half the pass.
+#[test]
+fn a_journal_whose_track_is_gone_refuses_the_whole_recovered_pass() {
+    let root = folder("journal-track-gone");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let s = app.engine.session_mut();
+    let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; usize::try_from(8 * BEAT).unwrap()]] };
+    let src = transit_engine::io::add_source(s, "Old", buf, None, transit_audio_io::FileFormat::Wav);
+    let old = s.new_clip_id();
+    s.track_mut(a).unwrap().playlists[0].clips.push(Clip::audio(old, "Old", src, 0, 0, 8 * BEAT));
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    app.engine.session_mut().tracks.retain(|t| t.id != m);
+    assert!(app.write_autosave());
+    drop(app);
+    let (left, _) = offer(&root, &journal);
+    let next = recover_in_new_app(&root, &left);
+    let why = "Recording kept but not placed: a MIDI track it was recorded on was deleted.";
+    assert!(next.status.contains(why), "{}", next.status);
+    let track = next.engine.session().track(a).unwrap();
+    assert_eq!((clips_on(next.engine.session(), a), track.clips()[0].id), (1, old), "the old clip stays");
+    let listed: Vec<String> = next.engine.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert!(listed.iter().any(|u| u.contains("A_01.wav") && u.contains("a MIDI track it was recorded on was deleted")), "{listed:?}");
+    assert!(listed.iter().any(|u| u.contains(&journal.display().to_string())), "{listed:?}");
+    assert!(file.is_file() && journal.is_file() && left.dir.exists());
+    let (again, plan) = offer(&root, &journal);
+    assert_eq!((again.dir, plan.midi_placed, plan.takes.len()), (left.dir.clone(), false, 1));
+    no_half_checkpoint(&next, (a, 1), (m, 0));
+}
+
+/// B.5 at the submission boundary: a successful pass of audio and MIDI hands the autosaver no
+/// checkpoint that holds one kind without the other, through the recording, Stop and its journal
+/// handoff (requests coalesce, so the files written afterwards cannot show this).
+#[test]
+fn no_checkpoint_handed_over_holds_half_a_pass() {
+    let root = folder("whole-checkpoints");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    assert!(app.write_autosave());
+    app.stop_play();
+    assert!(clips_on(app.engine.session(), a) > 0 && clips_on(app.engine.session(), m) > 0, "{}", app.status);
+    for _ in 0..4 {
+        app.poll_journal();
+        app.autosave_changes();
+        app.autosaver.as_ref().unwrap().flush().unwrap();
+    }
+    assert!(app.checkpoints.iter().any(|(s, _)| clips_on(s, a) > 0), "a checkpoint after Stop was handed over");
+    no_half_checkpoint(&app, (a, 0), (m, 0));
+}
+
+/// A pass is one undo step on top of the edits before it: audio over a clip (its playlist copied
+/// first) and MIDI recorded together never fold the edit before them into "Record".
+#[test]
+fn a_pass_of_audio_over_a_clip_and_midi_is_one_step_after_the_last_edit() {
+    let root = folder("one-step");
+    let (mut app, m) = app_with(&root, "midi");
+    let a = audio_track(&mut app, "A");
+    let s = app.engine.session_mut();
+    let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; usize::try_from(8 * BEAT).unwrap()]] };
+    let src = transit_engine::io::add_source(s, "Old", buf, None, transit_audio_io::FileFormat::Wav);
+    let old = s.new_clip_id();
+    s.track_mut(a).unwrap().playlists[0].clips.push(Clip::audio(old, "Old", src, 0, 0, 8 * BEAT));
+    audio_track(&mut app, "Z");
+    let history = app.engine.undo_history();
+    let journal = midi_journal::journal_path(&takes_of(&app, &root), "Song");
+    journaled_loop_pass(&mut app, m, &journal);
+    let file = takes_of(&app, &root).join("A_01.wav");
+    with_audio(&mut app, a, &file);
+    app.stop_play();
+    assert!(clips_on(app.engine.session(), a) > 1 && clips_on(app.engine.session(), m) > 0, "{}", app.status);
+    let mut expected = history;
+    expected.push("Record".into());
+    assert_eq!(app.engine.undo_history(), expected);
+}

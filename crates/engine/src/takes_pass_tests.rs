@@ -294,31 +294,39 @@ fn existing_explicit_and_derived_take_identities_do_not_change() {
 /// The leftover autosave of a pass that crashed while recording audio on `a` and MIDI on `m` in
 /// two laps, the session before it `s`: written as the host writes it.
 fn crashed_pass(root: &Path, s: &transit_model::Session, a: TrackId, m: TrackId) -> crate::autosave::Leftover {
+    crashed(root, s, a, Some(m), Some(L), 2 * L)
+}
+
+/// The leftover autosave of a pass that crashed while recording a take of `frames` frames on `a`
+/// (in laps of `pass` when given) and, with `m`, a note in each of two laps on `m`.
+fn crashed(root: &Path, s: &transit_model::Session, a: TrackId, m: Option<TrackId>, pass: Option<i64>, frames: i64) -> crate::autosave::Leftover {
     let takes = root.join(crate::io::sanitize_name(&s.name)).join("Audio Files");
     let audio = takes.join("A_01.wav");
-    write_take(&audio, 2 * L);
+    write_take(&audio, frames);
     let journal = takes.join("Song_1.midijournal");
     let plan = Recording {
         takes: vec![crate::io::Take { track: a, path: audio, channels: 1 }],
-        midi_journal: Some(journal.clone()),
+        midi_journal: m.map(|_| journal.clone()),
         end: None,
-        ..plan(0, Some(L), 2 * L)
+        ..plan(0, pass, frames)
     };
-    let latch = crate::midi_journal::Latch { output_frame: 10_000, position: 0, device_rate: 48_000, session_rate: 48_000 };
-    let header = crate::midi_journal::Header::new(latch, &plan, None, vec![m]);
-    let mut writer = crate::midi_journal::Writer::new(journal);
-    let records: Vec<crate::midi_journal::Record> = notes(m, &[0, 1], 1_000)
-        .iter()
-        .map(|r| crate::midi_journal::Record {
-            frame: u64::try_from(10_000 + r.offset).unwrap(),
-            track: m,
-            channel: 0,
-            approximate: false,
-            msg: r.msg,
-        })
-        .collect();
-    writer.append(&header, &records, records.len()).unwrap();
-    writer.flush().unwrap();
+    if let Some(m) = m {
+        let latch = crate::midi_journal::Latch { output_frame: 10_000, position: 0, device_rate: 48_000, session_rate: 48_000 };
+        let header = crate::midi_journal::Header::new(latch, &plan, None, vec![m]);
+        let mut writer = crate::midi_journal::Writer::new(journal);
+        let records: Vec<crate::midi_journal::Record> = notes(m, &[0, 1], 1_000)
+            .iter()
+            .map(|r| crate::midi_journal::Record {
+                frame: u64::try_from(10_000 + r.offset).unwrap(),
+                track: m,
+                channel: 0,
+                approximate: false,
+                msg: r.msg,
+            })
+            .collect();
+        writer.append(&header, &records, records.len()).unwrap();
+        writer.flush().unwrap();
+    }
     let w = crate::autosave::Autosaver::new(root.to_path_buf());
     w.write(std::sync::Arc::new(s.clone()), None, Some(plan));
     drop(w);
@@ -328,7 +336,9 @@ fn crashed_pass(root: &Path, s: &transit_model::Session, a: TrackId, m: TrackId)
 }
 
 /// B.5: crash recovery numbers a pass as live placement numbers it, one number per lap on the
-/// audio and the MIDI track.
+/// audio and the MIDI track; over one bare existing audio clip (no take yet) too, straight through
+/// and in two laps: that clip is the baseline take 1 and the pass starts at 2, though recovery does
+/// not yet keep the clip on a playlist copy as Stop does.
 #[test]
 fn crash_recovery_numbers_a_pass_as_placement_does() {
     let mut e = Engine::default();
@@ -338,7 +348,7 @@ fn crash_recovery_numbers_a_pass_as_placement_does() {
     let root = transit_test_support::TestDir::new("pass-recovery");
     let left = crashed_pass(&root, &session, a, m);
     let mut r = Engine::default();
-    let rec = crate::autosave::recover_pass(&mut r, &left).unwrap();
+    let rec = crate::autosave::recover(&mut r, &left).unwrap();
     assert!(rec.refused.is_none() && rec.midi.as_ref().unwrap().clips.len() == 2, "{rec:?}");
     // The same pass placed live, from the same session.
     let dir = transit_test_support::TestDir::new("pass-recovery-live");
@@ -348,6 +358,21 @@ fn crash_recovery_numbers_a_pass_as_placement_does() {
     assert_eq!(numbers(&r, a), [Some(3), Some(4)], "recovered audio");
     assert_eq!(numbers(&r, m), [Some(1), Some(2), Some(3), Some(4)], "recovered MIDI");
     assert_eq!((numbers(&r, a), numbers(&r, m)), (numbers(&e, a), numbers(&e, m)), "as placement numbers it");
+    // One bare audio clip under the pass: Stop reserves 1 for it and gives the pass 2 (and 3).
+    for (pass, frames, expected) in [(None, L, vec![Some(2)]), (Some(L), 2 * L, vec![Some(2), Some(3)])] {
+        let mut e = Engine::default();
+        let a = track(&mut e, "A", "audio");
+        stack(&mut e, a, &[None], false);
+        let root = transit_test_support::TestDir::new("pass-recovery-bare");
+        let left = crashed(&root, &e.session().clone(), a, None, pass, frames);
+        let mut r = Engine::default();
+        assert!(crate::autosave::recover(&mut r, &left).unwrap().refused.is_none());
+        let dir = transit_test_support::TestDir::new("pass-recovery-bare-live");
+        let live = place_recording_take(&mut e, &plan(0, pass, frames), vec![take(&dir, a, 1, frames)], true);
+        assert_eq!(of(&e, &live), expected, "{pass:?}: live Stop");
+        let recovered: Vec<Option<u32>> = numbers(&r, a).into_iter().filter(Option::is_some).collect();
+        assert_eq!(recovered, expected, "{pass:?}: recovery numbers the pass as Stop does");
+    }
 }
 
 /// B.5: recovery places the audio first, but the MIDI takes the number prepared from the session
@@ -360,9 +385,87 @@ fn recovery_audio_then_midi_uses_one_preplacement_number() {
     let root = transit_test_support::TestDir::new("pass-recovery-order");
     let left = crashed_pass(&root, &e.session().clone(), a, m);
     let mut r = Engine::default();
-    let rec = crate::autosave::recover_pass(&mut r, &left).unwrap();
+    let rec = crate::autosave::recover(&mut r, &left).unwrap();
     let ids = rec.midi.unwrap().clips;
     assert_eq!(of(&r, &ids), [Some(6), Some(7)], "the MIDI laps take the pass's numbers");
     let new_audio: Vec<Option<u32>> = numbers(&r, a).into_iter().filter(|n| *n > Some(5)).collect();
     assert_eq!(new_audio, [Some(6), Some(7)]);
+}
+
+/// A frozen MIDI track of the pass (`m`), with the clip of `[0, L)` on it.
+fn frozen_midi(e: &mut Engine, m: TrackId) {
+    stack(e, m, &[None], true);
+    let frozen = transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 };
+    e.session_mut().track_mut(m).unwrap().freeze = Some(frozen);
+}
+
+/// What a refused pass with audio leaves (A.4): its tracks as they were, its take file kept as it
+/// was and listed with `why`, its journal listed with `why`, and one "Record" step on top of the
+/// history it found, whose undo gives back the session before the pass.
+fn refused_whole(
+    e: &mut Engine,
+    before: &transit_model::Session,
+    history: &[String],
+    file: &(TrackId, PathBuf),
+    bytes: &[u8],
+    journal: &Path,
+    why: &str,
+) {
+    for t in &before.tracks {
+        assert_eq!(e.session().track(t.id), Some(t), "track {} untouched", t.name);
+    }
+    assert_eq!(read(&file.1), bytes, "the take file is kept as it was");
+    let listed: Vec<String> = e.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed, [format!("{} ({why})", file.1.display()), format!("{} ({why})", journal.display())]);
+    let mut expected = history.to_vec();
+    expected.push("Record".into());
+    assert_eq!(e.undo_history(), expected, "one step on top of the history it found");
+    assert!(e.undo());
+    assert_eq!(e.session().tracks, before.tracks, "undo gives back the session before the pass");
+    assert_eq!(e.session().sources.len(), before.sources.len());
+}
+
+/// A.4: a pass whose MIDI must copy a playlist that cannot be copied (a frozen track holding MIDI
+/// under a looped pass) is refused before anything is committed: no MIDI clip overwrites the old
+/// one, the audio of the pass is not placed alone, both kinds stay listed, and the whole pass is
+/// one "Record" step that undoes to the session before it.
+#[test]
+fn a_midi_playlist_that_cannot_be_copied_refuses_the_whole_pass() {
+    let dir = transit_test_support::TestDir::new("pass-frozen-midi");
+    let mut e = Engine::default();
+    let (a, m) = (track(&mut e, "A", "audio"), track(&mut e, "M", "midi"));
+    frozen_midi(&mut e, m);
+    let (before, history) = (e.session().clone(), e.undo_history());
+    let file = take(&dir, a, 1, 2 * L);
+    let bytes = read(&file.1);
+    let journal = dir.join("Audio Files/Song_1.midijournal");
+    let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, Some(L), 2 * L) };
+    let events = notes(m, &[0, 1], 1_000);
+    let placed = place_pass(&mut e, &p, vec![file.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: 2 * L, wrap: None }));
+    let why = "the playlist of M could not be copied (Track is frozen; unfreeze to edit)";
+    assert_eq!(placed.refused.as_deref(), Some(why));
+    assert_eq!((placed.audio.len(), &placed.midi), (0, &MidiOutcome::Refused));
+    refused_whole(&mut e, &before, &history, &file, &bytes, &journal, why);
+}
+
+/// A.4: a MIDI clip that does not land on its track after the audio was placed (a damaged track
+/// whose active playlist names no playlist) is never taken for placed by its allocated id: the
+/// whole pass, the audio placed and its undo step included, is rolled back and refused.
+#[test]
+fn a_midi_clip_that_does_not_land_rolls_the_whole_pass_back() {
+    let dir = transit_test_support::TestDir::new("pass-midi-lost");
+    let mut e = Engine::default();
+    let (a, m) = (track(&mut e, "A", "audio"), track(&mut e, "M", "midi"));
+    e.session_mut().track_mut(m).unwrap().active_playlist = 9;
+    let (before, history) = (e.session().clone(), e.undo_history());
+    let file = take(&dir, a, 1, L);
+    let bytes = read(&file.1);
+    let journal = dir.join("Audio Files/Song_1.midijournal");
+    let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, None, L) };
+    let events = notes(m, &[0], 1_000);
+    let placed = place_pass(&mut e, &p, vec![file.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+    let why = "the MIDI clip could not be placed on M";
+    assert_eq!(placed.refused.as_deref(), Some(why));
+    assert_eq!((placed.audio.len(), &placed.midi), (0, &MidiOutcome::Refused));
+    refused_whole(&mut e, &before, &history, &file, &bytes, &journal, why);
 }

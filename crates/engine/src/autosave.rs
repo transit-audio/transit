@@ -377,12 +377,16 @@ fn session_in(dir: &Path) -> PathBuf {
     dir.join(SESSION)
 }
 
-/// What recovering a leftover autosave did ([`recover_pass`]).
+/// What recovering a leftover autosave did ([`recover`]).
 #[derive(Debug)]
 pub struct Recovery {
     /// The media that couldn't be loaded.
     pub missing: Vec<String>,
-    /// The interrupted pass's MIDI, rebuilt from its journal (as [`recover_midi`] says it).
+    /// The interrupted pass's MIDI, rebuilt from its journal: the clips made and the notes left out
+    /// for playing before the count-in; none when it left no journal, nothing was played, or the
+    /// autosave already holds the clips (the journal is then deleted). A journal that cannot be
+    /// read is an error and is deleted with it, so recovery doesn't offer it again; one that isn't
+    /// a journal in a recording folder is an error and left alone.
     pub midi: Result<crate::midi_journal::Recovered>,
     /// Why the interrupted pass was kept but not placed (ADR 0039 amendment, A.4): its take files
     /// are listed as unplaced takes, and its journal and this leftover stay as they are.
@@ -393,8 +397,12 @@ pub struct Recovery {
 /// with the takes of a recording that never finished placed as Stop would have: its audio take
 /// files and the MIDI its journal holds, prepared and numbered as one pass from the recovered
 /// session before either is placed (ADR 0039 amendment, B.5), so the MIDI never takes its numbers
-/// from the audio just recovered, and a refusal places neither.
-pub fn recover_pass(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
+/// from the audio just recovered, and a refusal places neither. A take file the autosave already
+/// holds as a recording kept but not placed takes part again, on the source it has.
+///
+/// This is the only recovery entry point: it places the audio and the MIDI of the pass together,
+/// so nothing places either of them a second time.
+pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let mut r = Engine::default();
     let session = session_in(&left.dir);
     let links = left.origin.as_deref().map_or(session.as_path(), Path::new);
@@ -431,26 +439,43 @@ pub fn recover_pass(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     Ok(Recovery { missing, midi, refused: placed.refused })
 }
 
-/// [`recover_pass`], returning the media that couldn't be loaded.
-pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Vec<String>> {
-    recover_pass(e, left).map(|r| r.missing)
-}
-
 fn no_midi() -> crate::midi_journal::Recovered {
     crate::midi_journal::Recovered { clips: Vec::new(), before_count_in: 0, refused: None }
 }
 
-/// The takes of the recording `left` holds the plan of, repaired, minus those already in `s`.
-/// A take the plan names that isn't a take file transit recorded, in a folder it records into,
-/// is left untouched and added to `skipped`.
+/// The takes of the recording `left` holds the plan of, repaired, minus those already placed in
+/// `s`. A take file `s` already holds as the source of a recording kept but not placed (an
+/// unplaced take names that source) is not placed: it stays in the pass, unrepaired (Stop finished
+/// it), and is placed or refused with the rest ([`crate::io::place_pass`] reuses its source). A take
+/// the plan names that isn't a take file transit recorded, in a folder it records into, is left
+/// untouched and added to `skipped`.
 fn unfinished_takes(left: &Leftover, s: &Session, skipped: &mut Vec<String>) -> Option<(Recording, Vec<(transit_model::TrackId, PathBuf)>)> {
     let plan: Recording = serde_json::from_str(&std::fs::read_to_string(left.dir.join(RECORDING)).ok()?).ok()?;
-    let known: Vec<PathBuf> =
-        s.sources.iter().filter(|src| s.pool.get(src.id).is_some()).filter_map(|src| std::fs::canonicalize(&src.path).ok()).collect();
+    let kept: Vec<SourceId> = s
+        .unplaced_takes
+        .iter()
+        .filter_map(|u| match u {
+            transit_model::UnplacedTake::File { source: Some(id), .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    let loaded = |unplaced: bool| -> Vec<PathBuf> {
+        s.sources
+            .iter()
+            .filter(|src| s.pool.get(src.id).is_some() && kept.contains(&src.id) == unplaced)
+            .filter_map(|src| std::fs::canonicalize(&src.path).ok())
+            .collect()
+    };
+    let (placed, unplaced) = (loaded(false), loaded(true));
     let folders = take_folders(left);
     let mut takes = Vec::new();
     for t in &plan.takes {
-        if std::fs::canonicalize(&t.path).is_ok_and(|p| known.contains(&p)) {
+        let file = std::fs::canonicalize(&t.path).ok();
+        if file.as_ref().is_some_and(|p| unplaced.contains(p)) {
+            takes.push((t.track, t.path.clone()));
+            continue;
+        }
+        if file.is_some_and(|p| placed.contains(&p)) {
             continue;
         }
         match repair_take(&t.path, &folders, t.channels, plan.rate) {
@@ -541,7 +566,7 @@ fn trusted_journal(left: &Leftover, path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Is `left`'s MIDI journal still there and one [`recover_midi`] may use? After a failed
+/// Is `left`'s MIDI journal still there and one [`recover`] may use? After a failed
 /// recovery this says the failure may pass (a locked file) and the leftover is worth keeping.
 pub fn midi_journal_usable(left: &Leftover) -> bool {
     left.midi_journal.as_deref().is_some_and(|j| trusted_journal(left, j).is_ok())
@@ -567,22 +592,19 @@ fn journal_pass(left: &Leftover) -> Result<Option<crate::midi_journal::JournalPa
     })
 }
 
-/// Rebuild the MIDI clips of the recording `left` was running, from its journal alone, into `e`
-/// ([`recover_pass`] does this together with the pass's audio). Returns the clips made and the notes
-/// left out for playing before the count-in; no clips when it left no journal, nothing was played,
-/// or the autosave already holds the clips (the journal is then deleted). A journal that cannot
-/// be read is an error and is deleted with it, so recovery doesn't offer it again; one that isn't
-/// a journal in a recording folder is an error and left alone. A pass refused for its numbers is
-/// an error that leaves the journal as it is.
-pub fn recover_midi(e: &mut Engine, left: &Leftover) -> Result<crate::midi_journal::Recovered> {
-    let Some(pass) = journal_pass(left)? else { return Ok(no_midi()) };
-    let before = e.session_arc();
-    let placed = crate::io::place_pass(e, &pass.plan, Vec::new(), false, Some(pass.midi()));
-    match placed.midi {
-        crate::io::MidiOutcome::Placed(ids) => Ok(crate::midi_journal::recovered(e, &before, &pass, ids)),
-        crate::io::MidiOutcome::Empty => Ok(crate::midi_journal::recovered(e, &before, &pass, Vec::new())),
-        crate::io::MidiOutcome::Refused => {
-            Err(EngineError::Io(crate::takes::pass::refused_note(placed.refused.as_deref().unwrap_or(crate::takes::pass::EXHAUSTED))))
+/// Keep a refused pass recoverable on its own (ADR 0039 amendment, A.4): a new folder under `root`
+/// in the autosave format, holding `session` (opened from the session file `origin`) as the
+/// refusal left it and the pass's `plan`, which names its take files and its MIDI journal unplaced.
+/// No open session holds the folder, so every later launch offers it (a recording plan keeps it
+/// from ever being taken for outdated) until it is recovered or discarded, whatever the session's
+/// own autosave does meanwhile: another recording, a save, a close. Returns the folder.
+pub fn retain(root: &Path, session: &Session, origin: Option<&str>, plan: &Recording) -> Result<PathBuf> {
+    let mut a = Autosave::create(root, &session.name)?;
+    match a.write(session, origin, Some(plan)) {
+        Ok(()) => Ok(a.dir.clone()),
+        Err(err) => {
+            a.discard();
+            Err(err)
         }
     }
 }
@@ -676,7 +698,7 @@ mod tests {
         drop(a);
         let left = leftovers(&dir.join("Autosave"));
         let mut r = Engine::default();
-        assert_eq!(recover(&mut r, &left[0]).unwrap(), Vec::<String>::new());
+        assert_eq!(recover(&mut r, &left[0]).unwrap().missing, Vec::<String>::new());
         let paths: Vec<_> = r.session().sources.iter().map(|s| (s.path.starts_with("Audio Files/"), s.unsaved)).collect();
         assert_eq!(paths, [(true, false), (false, true)]);
         assert_eq!(levels(&r), [0.5, -0.25]);
@@ -728,7 +750,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(autosave.dir.join("Audio Files")).unwrap().count(), 2, "unchanged media is reused");
         drop(autosave);
         let mut recovered = Engine::default();
-        assert!(recover(&mut recovered, &leftovers(&dir)[0]).unwrap().is_empty());
+        assert!(recover(&mut recovered, &leftovers(&dir)[0]).unwrap().missing.is_empty());
         let saved = recovered.session().tracks[0].mixer.inserts[0].as_ref().unwrap().frozen_recording.as_ref().unwrap();
         assert_eq!(saved.data.as_deref(), Some(data.as_slice()));
         let _ = std::fs::remove_dir_all(dir);
@@ -882,7 +904,7 @@ mod tests {
         w.write(e.session_arc(), None, Some(plan));
         drop(w);
         let mut r = Engine::default();
-        let skipped = recover(&mut r, &leftovers(&root)[0]).unwrap();
+        let skipped = recover(&mut r, &leftovers(&root)[0]).unwrap().missing;
         assert_eq!(skipped.len(), paths.len(), "{skipped:?}");
         assert!(r.session().sources.is_empty());
         for (path, bytes) in &files {
@@ -891,9 +913,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A leftover whose plan names `journal`, for an unsaved session under `root`.
-    fn left_with_journal(root: &Path, journal: &Path, placed: bool) -> Leftover {
-        let e = Engine::default();
+    /// A leftover of the unsaved session `e` under `root`, whose plan names `journal`.
+    fn left_with_journal(root: &Path, journal: &Path, placed: bool, e: &Engine) -> Leftover {
         let plan = Recording {
             start: 0,
             pass: None,
@@ -948,12 +969,13 @@ mod tests {
         let root = dir.join("Autosave");
         let journal = takes_folder(&root).join("Song_1.midijournal");
         journal_with_a_note(&journal, transit_model::TrackId(1));
-        let left = left_with_journal(&root, &journal, true);
-        assert!(left.midi_placed && left.midi_journal.as_deref() == Some(journal.as_path()));
         let mut e = Engine::default();
         e.execute("track.new", &json!({"kind": "midi"})).unwrap();
-        assert_eq!(recover_midi(&mut e, &left).unwrap().clips, Vec::new());
-        assert!(e.session().tracks[0].clips().is_empty(), "nothing rebuilt");
+        let left = left_with_journal(&root, &journal, true, &e);
+        assert!(left.midi_placed && left.midi_journal.as_deref() == Some(journal.as_path()));
+        let mut r = Engine::default();
+        assert_eq!(recover(&mut r, &left).unwrap().midi.unwrap().clips, Vec::new());
+        assert!(r.session().tracks[0].clips().is_empty(), "nothing rebuilt");
         assert!(!journal.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -966,8 +988,9 @@ mod tests {
         let mut e = Engine::default();
         let track = transit_model::TrackId(e.execute("track.new", &json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
         journal_with_a_note(&journal, track);
-        let left = left_with_journal(&root, &journal, false);
-        assert_eq!(recover_midi(&mut e, &left).unwrap().clips.len(), 1);
+        let left = left_with_journal(&root, &journal, false, &e);
+        let mut r = Engine::default();
+        assert_eq!(recover(&mut r, &left).unwrap().midi.unwrap().clips.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -987,9 +1010,9 @@ mod tests {
             std::fs::write(v, b"precious").unwrap();
         }
         for v in &victims {
-            let left = left_with_journal(&root, v, false);
+            let left = left_with_journal(&root, v, false, &Engine::default());
             let mut e = Engine::default();
-            let err = recover_midi(&mut e, &left).unwrap_err().to_string();
+            let err = recover(&mut e, &left).unwrap().midi.unwrap_err().to_string();
             assert!(err.contains("not used"), "{}: {err}", v.display());
             discard(&left);
             assert_eq!(std::fs::read(v).unwrap(), b"precious", "{} untouched", v.display());
@@ -1003,9 +1026,9 @@ mod tests {
         let root = dir.join("Autosave");
         let journal = takes_folder(&root).join("Song_1.midijournal");
         std::fs::write(&journal, b"{\"version\":1,\"output_fr").unwrap();
-        let left = left_with_journal(&root, &journal, false);
+        let left = left_with_journal(&root, &journal, false, &Engine::default());
         let mut e = Engine::default();
-        let err = recover_midi(&mut e, &left).unwrap_err().to_string();
+        let err = recover(&mut e, &left).unwrap().midi.unwrap_err().to_string();
         assert!(err.contains("not a MIDI journal") && err.contains("discarded"), "{err}");
         assert!(!journal.exists());
         let _ = std::fs::remove_dir_all(&dir);

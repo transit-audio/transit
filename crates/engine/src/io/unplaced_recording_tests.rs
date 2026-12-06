@@ -277,7 +277,7 @@ fn crash_recovery_keeps_a_finished_or_interrupted_early_take_listed() {
         writer.flush().unwrap();
         drop(writer);
         let mut recovered = Engine::default();
-        assert!(recover(&mut recovered, &leftovers(&root)[0]).unwrap().is_empty());
+        assert!(recover(&mut recovered, &leftovers(&root)[0]).unwrap().missing.is_empty());
         let s = recovered.session();
         assert_eq!(s.unplaced_takes.len(), 1);
         assert_eq!(s.unplaced_takes[0].to_string(), format!("{} (recorded before bar 1)", path.display()));

@@ -261,46 +261,80 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
         Placement::Merged => false,
     };
     let prepared = prepare_audio(e, plan, audio, new_take);
-    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.stop, m.wrap));
+    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.stop, m.wrap)).filter(|m| !m.is_empty());
     let journal = plan_journal(plan, midi.as_ref());
-    let description = prepared.description(e.session()).join(midi.as_ref().map(crate::midi_take::PreparedMidi::description).unwrap_or_default());
-    let numbers = match crate::takes::pass::number(e.session(), &description) {
+    // The take files become sources first: a placed pass and a refused one keep them alike. The
+    // whole pass is one "Record" step against the history as it is now.
+    let start = e.checkpoint();
+    let staged = stage_audio(e, prepared);
+    let description = staged.description(e.session()).join(midi.as_ref().map(crate::midi_take::PreparedMidi::description).unwrap_or_default());
+    // Numbers, MIDI destinations and the playlists MIDI must copy, all checked before anything is
+    // committed (A.4, B.4).
+    let checked = crate::takes::pass::number(e.session(), &description).and_then(|n| match &midi {
+        Some(m) => m.validate(e.session()).map(|()| n),
+        None => Ok(n),
+    });
+    let numbers = match checked {
         Ok(numbers) => numbers,
-        Err(why) => {
-            refuse_audio(e, prepared, &why);
-            let refused = match &midi {
-                Some(m) if !m.is_empty() => {
-                    // The journal is the MIDI's only copy: listed, never touched (A.4).
-                    if let Some(journal) = journal {
-                        e.remember_unplaced_takes(&[transit_model::UnplacedTake::new(journal.display().to_string(), why.clone(), None, false)]);
-                    }
-                    MidiOutcome::Refused
-                }
-                _ => MidiOutcome::Empty,
-            };
-            e.warn(format!("{}.", crate::takes::pass::refused_note(&why)));
-            return PassPlaced { audio: Vec::new(), audio_takes: 0, midi: refused, midi_takes: 0, refused: Some(why) };
-        }
+        Err(why) => return refuse(e, staged, midi.is_some(), journal.as_deref(), start, why),
     };
-    let (ids, laps) = commit_audio(e, prepared, &numbers);
-    match how {
-        Placement::Untrimmed { .. } => {}
-        Placement::Folded { .. } => fold_punch(e, plan, &ids),
-        Placement::Merged => {
-            if let Some(p) = plan.punch {
-                let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
-                let _ = e.execute_merged("edit.trim_to_fill_selection", &json!({"clips": clips, "start": p.start, "end": p.end}), "record");
-            }
-        }
+    // Whatever can still fail is committed against this point and rolled back whole.
+    let point = e.checkpoint();
+    let (ids, laps) = place_audio(e, &staged, &numbers);
+    if let Placement::Folded { .. } = how {
+        fold_punch(e, plan, &ids);
     }
-    let (midi, midi_takes) = match midi {
-        Some(m) if !m.is_empty() => {
-            let (placed, new) = crate::midi_take::commit(e, m, &numbers);
+    let (midi, midi_takes) = match midi.map(|m| crate::midi_take::commit(e, m, &numbers)) {
+        None => (MidiOutcome::Empty, 0),
+        Some(Ok((placed, new))) => {
+            if let Some(j) = &journal {
+                unlist_journal(e, j);
+            }
             (MidiOutcome::Placed(placed), crate::takes::pass::takes_placed(new))
         }
-        _ => (MidiOutcome::Empty, 0),
+        Some(Err(why)) => {
+            e.roll_back(point);
+            return refuse(e, staged, true, journal.as_deref(), start, why);
+        }
     };
+    e.one_step_since(start, "Record");
+    // Crash recovery's punch trim stays a step of its own after the "Record" step, as before.
+    if let (Placement::Merged, Some(p)) = (how, plan.punch) {
+        let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
+        let _ = e.execute_merged("edit.trim_to_fill_selection", &json!({"clips": clips, "start": p.start, "end": p.end}), "record");
+    }
+    // Refused files have no source to undo; their references survive every history step (#192).
+    e.remember_unplaced_takes(&staged.unplaced);
     PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None }
+}
+
+/// A refused pass (A.4, B.4): nothing placed, its take files kept as sources and listed as unplaced
+/// takes with the reason, in one "Record" step against `start` (the document and history before
+/// the pass); its MIDI journal, when it has MIDI, listed and never touched. Said once.
+fn refuse(e: &mut Engine, staged: StagedAudio, midi: bool, journal: Option<&Path>, start: crate::Checkpoint, why: String) -> PassPlaced {
+    let unreadable = refuse_audio(e, staged, &why);
+    e.one_step_since(start, "Record");
+    e.remember_unplaced_takes(&unreadable);
+    let midi = if midi {
+        // The journal is the MIDI's only copy: listed, never touched (A.4).
+        if let Some(journal) = journal {
+            e.remember_unplaced_takes(&[transit_model::UnplacedTake::new(journal.display().to_string(), why.clone(), None, false)]);
+        }
+        MidiOutcome::Refused
+    } else {
+        MidiOutcome::Empty
+    };
+    e.warn(format!("{}.", crate::takes::pass::refused_note(&why)));
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why) }
+}
+
+/// A placed journal is no longer a recording kept but not placed.
+fn unlist_journal(e: &mut Engine, journal: &Path) {
+    let shown = journal.display().to_string();
+    let listed = |u: &transit_model::UnplacedTake| matches!(u, transit_model::UnplacedTake::File { path, source: None, .. } if *path == shown);
+    if e.session().unplaced_takes.iter().any(listed) {
+        e.session_mut().unplaced_takes.retain(|u| !listed(u));
+    }
 }
 
 /// The MIDI journal a refused pass keeps: the MIDI plan's (recovery's names its journal), else the
@@ -309,19 +343,11 @@ fn plan_journal(plan: &Recording, midi: Option<&crate::midi_take::PreparedMidi>)
     midi.and_then(crate::midi_take::PreparedMidi::journal).or_else(|| plan.midi_journal.clone())
 }
 
-/// The punch trim of `ids`, folded into the "Record" step the placement pushed.
+/// The punch trim of `ids` (the caller makes the pass one undo step).
 fn fold_punch(e: &mut Engine, plan: &Recording, ids: &[transit_model::ClipId]) {
-    let n0 = e.undo_pushes();
-    if !ids.is_empty() {
-        if let Some(p) = plan.punch {
-            let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
-            let _ = e.execute("edit.trim_to_fill_selection", &json!({"clips": clips, "start": p.start, "end": p.end}));
-        }
-        // The add above is already one "Record" step; fold in the trim pushed since.
-        let added = usize::try_from(e.undo_pushes() - n0).unwrap_or(0);
-        if added > 0 {
-            let _ = e.squash_undo(added + 1, "Record");
-        }
+    if let (false, Some(p)) = (ids.is_empty(), plan.punch) {
+        let clips: Vec<u64> = ids.iter().map(|c| c.0).collect();
+        let _ = e.execute("edit.trim_to_fill_selection", &json!({"clips": clips, "start": p.start, "end": p.end}));
     }
 }
 
@@ -332,14 +358,22 @@ struct AudioTake {
     path: PathBuf,
     got: Got,
     resampled: bool,
-    /// Why it cannot be placed (said when its source is added).
+    cut: Cut,
+}
+
+/// Where a take's clips go, worked out before anything is placed.
+#[derive(Clone)]
+struct Cut {
+    /// Why it cannot be placed (said when it is listed).
     not_placed: Option<String>,
     pieces: Vec<Piece>,
     merged: i64,
     short: Samples,
     hidden: Samples,
     early_laps: Option<usize>,
-    /// Its track has clips under it, so its playlist is duplicated first (with `new_take`).
+    /// Its track has clips under it.
+    covers: bool,
+    /// ... so its playlist is duplicated first (with `new_take`).
     over: bool,
     /// Where its clips lie once placed, punch applied: what the pass numbers it by.
     coverage: Vec<Range>,
@@ -352,21 +386,37 @@ struct PreparedAudio {
     unplaced: Vec<transit_model::UnplacedTake>,
 }
 
-impl PreparedAudio {
+/// One take file whose source is in the session, not placed yet.
+struct StagedTake {
+    track: TrackId,
+    path: PathBuf,
+    src: transit_model::SourceId,
+    cut: Cut,
+}
+
+/// The audio side of a pass with its sources in the session ([`stage_audio`]).
+struct StagedAudio {
+    takes: Vec<StagedTake>,
+    unplaced: Vec<transit_model::UnplacedTake>,
+}
+
+impl StagedAudio {
     /// The pieces this side places, for the pass's numbering. A take whose playlist cannot be
-    /// duplicated (a frozen track) places nothing and takes no part.
+    /// duplicated (a frozen track) places nothing and takes no part. Active material a take covers
+    /// is the baseline take whether or not the placement keeps it on a playlist copy (B.5:
+    /// recovery numbers as Stop does).
     fn description(&self, s: &transit_model::Session) -> crate::takes::pass::Description {
         let mut d = crate::takes::pass::Description::default();
-        for t in self.takes.iter().filter(|t| t.not_placed.is_none()) {
-            let frozen = s.track(t.track).is_some_and(|tr| tr.freeze.is_some());
-            if t.over && frozen {
+        for StagedTake { track, cut, .. } in self.takes.iter().filter(|t| t.cut.not_placed.is_none()) {
+            let frozen = s.track(*track).is_some_and(|tr| tr.freeze.is_some());
+            if cut.over && frozen {
                 continue;
             }
-            if t.over {
-                d.preserving.push(t.track);
+            if cut.covers {
+                d.preserving.push(*track);
             }
-            for (p, range) in t.pieces.iter().zip(&t.coverage) {
-                d.pieces.push(crate::takes::pass::Piece { track: t.track, range: *range, lap: p.lap });
+            for (p, range) in cut.pieces.iter().zip(&cut.coverage) {
+                d.pieces.push(crate::takes::pass::Piece { track: *track, range: *range, lap: p.lap });
             }
         }
         d
@@ -375,18 +425,23 @@ impl PreparedAudio {
 
 /// Read and cut the take files of a pass without placing anything (B.2): each file read or
 /// refused (said), converted to the session rate, and cut into its pieces as [`take_pieces`] and
-/// [`from_bar_one`] cut it, through the pass's end.
+/// [`from_bar_one`] cut it, through the pass's end. A file the session already holds as the source
+/// of a recording kept but not placed is that source, not read again ([`kept_source`]).
 fn prepare_audio(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>, new_take: bool) -> PreparedAudio {
     let (start, pass, punch, cycle) = (plan.start, plan.pass, plan.punch, plan.cycle);
     let end = pass_end(e, plan);
     let mut out = PreparedAudio { takes: Vec::new(), unplaced: Vec::new() };
     for (tid, path) in takes {
-        let mut got = match take_audio(e, &path) {
-            Ok(got) => got,
-            Err(entry) => {
-                out.unplaced.extend(entry);
-                continue;
-            }
+        let kept = kept_source(e.session(), &path);
+        let mut got = match kept {
+            Some(found) => found,
+            None => match take_audio(e, &path) {
+                Ok(got) => got,
+                Err(entry) => {
+                    out.unplaced.extend(entry);
+                    continue;
+                }
+            },
         };
         // Every length below is in session samples, the take's length on the timeline: a take the
         // interface recorded at another rate is converted before it is measured (#442). A take
@@ -398,7 +453,7 @@ fn prepare_audio(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)
                 super::to_rate(buf, rate);
                 other
             }
-            Got::Disk(_) => false,
+            Got::Disk(_) | Got::Kept(..) => false,
         };
         if got.frames() == 0 {
             e.message(format!("The take {} is empty; no audio was recorded.", path.display()));
@@ -414,10 +469,9 @@ fn prepare_audio(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)
         let span = span.unwrap_or(Range::point(start));
         let from = punch.map_or(span.start, |p| p.start.max(span.start));
         let to = punch.map_or(span.end, |p| p.end.min(span.end));
-        let over = new_take
-            && not_placed.is_none()
-            && to > from
-            && e.session().track(tid).is_some_and(|t| t.clips().iter().any(|c| c.start < to && c.end() > from));
+        let covers =
+            not_placed.is_none() && to > from && e.session().track(tid).is_some_and(|t| t.clips().iter().any(|c| c.start < to && c.end() > from));
+        let over = new_take && covers;
         let coverage = pieces
             .iter()
             .map(|p| {
@@ -428,20 +482,52 @@ fn prepare_audio(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)
                 }
             })
             .collect();
-        out.takes.push(AudioTake { track: tid, path, got, resampled, not_placed, pieces, merged, short, hidden, early_laps, over, coverage });
+        let cut = Cut { not_placed, pieces, merged, short, hidden, early_laps, covers, over, coverage };
+        out.takes.push(AudioTake { track: tid, path, got, resampled, cut });
     }
     out
 }
 
-/// Place the prepared audio with the pass's `numbers` as one undo step ("Record"). Returns the
-/// clips placed and the lap of each.
-fn commit_audio(e: &mut Engine, prepared: PreparedAudio, numbers: &crate::takes::pass::Numbers) -> (Vec<transit_model::ClipId>, Vec<i64>) {
-    let before = e.session_arc();
-    let n0 = e.undo_pushes();
+/// The source the session already holds for the take file at `path` as a recording kept but not
+/// placed (a refused pass's, autosaved and recovered): an unplaced take names it, and its audio is
+/// loaded. Placing or refusing the pass again reuses it, never adding a second source.
+fn kept_source(s: &transit_model::Session, path: &Path) -> Option<Got> {
+    let wanted = std::fs::canonicalize(path).ok()?;
+    let folder = s.folder.as_deref().unwrap_or_else(|| Path::new(""));
+    s.unplaced_takes.iter().find_map(|u| {
+        let transit_model::UnplacedTake::File { source: Some(id), .. } = u else { return None };
+        let src = s.source(*id)?;
+        let audio = s.pool.get(*id)?;
+        let file = Path::new(&src.path);
+        let file = if file.is_absolute() { file.to_path_buf() } else { folder.join(file) };
+        (std::fs::canonicalize(file).ok()? == wanted).then(|| Got::Kept(*id, audio.frames()))
+    })
+}
+
+/// The take files of a prepared pass as sources in the session (added, or the source a kept
+/// recording already has), nothing placed: what a placed pass and a refused one both keep.
+fn stage_audio(e: &mut Engine, prepared: PreparedAudio) -> StagedAudio {
+    let mut takes = Vec::new();
+    for AudioTake { track, path, got, resampled, cut } in prepared.takes {
+        let src = add_take_source(e.session_mut(), &path, got, resampled);
+        takes.push(StagedTake { track, path, src, cut });
+    }
+    StagedAudio { takes, unplaced: prepared.unplaced }
+}
+
+/// The unplaced takes listed for `src`, which this pass places or lists again.
+fn unlist_source(s: &mut transit_model::Session, src: transit_model::SourceId) {
+    s.unplaced_takes.retain(|u| !matches!(u, transit_model::UnplacedTake::File { source: Some(id), .. } if *id == src));
+}
+
+/// Place the staged audio with the pass's `numbers` (the caller makes the pass one undo step).
+/// Returns the clips placed and the lap of each.
+fn place_audio(e: &mut Engine, staged: &StagedAudio, numbers: &crate::takes::pass::Numbers) -> (Vec<transit_model::ClipId>, Vec<i64>) {
     let mut out = Vec::new();
     let mut laps = Vec::new();
-    for take in prepared.takes {
-        let AudioTake { track: tid, path, got, resampled, mut not_placed, pieces, merged, short, hidden, early_laps, over, coverage } = take;
+    for StagedTake { track: tid, path, src, cut } in &staged.takes {
+        let (tid, src) = (*tid, *src);
+        let Cut { mut not_placed, pieces, merged, short, hidden, early_laps, over, coverage, .. } = cut.clone();
         if not_placed.is_none() {
             // The stacks' derived numbers, written before anything is duplicated or moved (B.3).
             crate::takes::materialize_over(e.session_mut(), tid, &coverage);
@@ -456,8 +542,8 @@ fn commit_audio(e: &mut Engine, prepared: PreparedAudio, numbers: &crate::takes:
         }
         let base = e.session().track(tid).map_or(0, |t| t.active_playlist);
         let first = out.len();
-        let src = add_take_source(e.session_mut(), &path, got, resampled);
         let s = e.session_mut();
+        unlist_source(s, src);
         if let Some(reason) = not_placed {
             s.unplaced_takes.push(transit_model::UnplacedTake::new(path.display().to_string(), reason.clone(), Some(src), false));
             e.warn(format!("Take kept at {} but not placed: {reason}.", path.display()));
@@ -499,33 +585,28 @@ fn commit_audio(e: &mut Engine, prepared: PreparedAudio, numbers: &crate::takes:
             e.warn(early_laps.map_or_else(|| before_bar_one_note(seconds, &file), |laps| before_bar_one_laps_note(laps, seconds, &file)));
         }
     }
-    push_record_step(e, before, n0, !out.is_empty());
-    // Refused files have no source to undo; their references survive every history step (#192).
-    e.remember_unplaced_takes(&prepared.unplaced);
     (out, laps)
 }
 
-/// A refused pass's audio (B.4, A.4): every take file is kept as a source and listed as an
-/// unplaced take, with the pass's refusal (or its own reason), in one "Record" step; nothing is
-/// placed and no file is touched.
-fn refuse_audio(e: &mut Engine, prepared: PreparedAudio, why: &str) {
-    let before = e.session_arc();
-    let n0 = e.undo_pushes();
-    for take in prepared.takes {
-        let AudioTake { path, got, resampled, not_placed, .. } = take;
-        let src = add_take_source(e.session_mut(), &path, got, resampled);
-        let reason = not_placed.clone().unwrap_or_else(|| why.to_string());
-        e.session_mut().unplaced_takes.push(transit_model::UnplacedTake::new(path.display().to_string(), reason.clone(), Some(src), false));
-        if not_placed.is_some() {
+/// A refused pass's audio (B.4, A.4): every staged take file is listed as an unplaced take, with
+/// the pass's refusal (or its own reason); nothing is placed and no file is touched. Returns the
+/// entries of the files that could not be read at all, for the caller to keep in every history step.
+fn refuse_audio(e: &mut Engine, staged: StagedAudio, why: &str) -> Vec<transit_model::UnplacedTake> {
+    for StagedTake { path, src, cut, .. } in staged.takes {
+        let reason = cut.not_placed.clone().unwrap_or_else(|| why.to_string());
+        let s = e.session_mut();
+        unlist_source(s, src);
+        s.unplaced_takes.push(transit_model::UnplacedTake::new(path.display().to_string(), reason.clone(), Some(src), false));
+        if cut.not_placed.is_some() {
             e.warn(format!("Take kept at {} but not placed: {reason}.", path.display()));
         }
     }
-    push_record_step(e, before, n0, false);
-    e.remember_unplaced_takes(&prepared.unplaced);
+    staged.unplaced
 }
 
 /// The source of a take file, added to the session: decoded audio (marked unsaved when it was
-/// converted from another rate), or played from its file when long (ADR 0035).
+/// converted from another rate), or played from its file when long (ADR 0035); a kept recording's
+/// source is the one it has.
 fn add_take_source(s: &mut transit_model::Session, path: &Path, got: Got, resampled: bool) -> transit_model::SourceId {
     let name = path.file_stem().and_then(|x| x.to_str()).unwrap_or("Take");
     match got {
@@ -538,18 +619,7 @@ fn add_take_source(s: &mut transit_model::Session, path: &Path, got: Got, resamp
         }
         // A long take is one clip on one source played from its file (ADR 0035).
         Got::Disk(audio) => super::disk::add_disk_source(s, name, audio, &path.to_string_lossy()),
-    }
-}
-
-/// One "Record" undo step for the placement since `before`, when it placed a clip or added a
-/// source; the playlist duplicates pushed since `n0` are folded into it.
-fn push_record_step(e: &mut Engine, before: Arc<transit_model::Session>, n0: u64, placed: bool) {
-    if placed || e.session().sources.len() > before.sources.len() {
-        e.push_undo("Record", before);
-        let added = usize::try_from(e.undo_pushes() - n0).unwrap_or(0);
-        if added > 1 {
-            let _ = e.squash_undo(added, "Record");
-        }
+        Got::Kept(src, _) => src,
     }
 }
 
@@ -632,10 +702,12 @@ fn take_pieces(start: Samples, pass: Option<Samples>, cycle: Option<Range>, fram
     (pieces, laps.merged, short)
 }
 
-/// A take's audio: decoded, or played from its file.
+/// A take's audio: decoded, played from its file, or the source a kept recording already has
+/// (with its frames).
 enum Got {
     Memory(AudioBuffer),
     Disk(Arc<SourceAudio>),
+    Kept(transit_model::SourceId, usize),
 }
 
 impl Got {
@@ -643,6 +715,7 @@ impl Got {
         match self {
             Got::Memory(buf) => buf.frames(),
             Got::Disk(audio) => audio.frames(),
+            Got::Kept(_, frames) => *frames,
         }
     }
 }

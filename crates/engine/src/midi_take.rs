@@ -353,6 +353,52 @@ impl PreparedMidi {
         }
         d
     }
+
+    /// Can every track of the pass take its clips in `s` (ADR 0039 amendment, A.4)? Checked before
+    /// anything of the pass is committed: each track is still there, each overdub's clip is still
+    /// on it, and each playlist the pass must copy to keep the old material as the previous take
+    /// can be copied (a frozen track's cannot). The reason when not.
+    pub fn validate(&self, s: &transit_model::Session) -> Result<(), String> {
+        for t in &self.tracks {
+            let Some(track) = s.track(t.track) else { return Err(TRACK_GONE.into()) };
+            if let Some(id) = t.merge_into
+                && !track.clips().iter().any(|c| c.id == id)
+            {
+                return Err(overdub_gone(&track.name));
+            }
+            if t.duplicate && !copy_allowed(track) {
+                return Err(copy_refused(&track.name, &crate::EngineError::TrackFrozen.to_string()));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Why a pass is kept but not placed when a track it recorded MIDI on is gone.
+pub const TRACK_GONE: &str = "a MIDI track it was recorded on was deleted";
+
+/// Why a pass is kept but not placed when the clip it overdubs on `track` is gone.
+fn overdub_gone(track: &str) -> String {
+    format!("the MIDI clip it overdubs on {track} was deleted")
+}
+
+/// Why a pass is kept but not placed when `track`'s playlist could not be copied (`why`).
+fn copy_refused(track: &str, why: &str) -> String {
+    format!("the playlist of {track} could not be copied ({why})")
+}
+
+/// Would `track.playlist_duplicate` copy `track`'s playlist? It refuses only an edit to a frozen
+/// track's rendered material (`cmd::edits_frozen`), so the copy is tried on the track alone.
+fn copy_allowed(track: &transit_model::Track) -> bool {
+    if track.freeze.is_none() {
+        return true;
+    }
+    let mut copy = track.clone();
+    let clips: Vec<Clip> =
+        track.clips().iter().enumerate().map(|(k, c)| Clip { id: ClipId(u64::MAX - u64::try_from(k).unwrap_or(0)), ..c.clone() }).collect();
+    copy.playlists.push(transit_model::Playlist { name: String::new(), clips });
+    copy.active_playlist = copy.playlists.len() - 1;
+    track.same_freeze_inputs(&copy)
 }
 
 /// Build a finished MIDI pass and decide, from the session as it is, where each track's clips go,
@@ -399,18 +445,20 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samp
     PreparedMidi { built, tracks, journal: plan.midi_journal.clone() }
 }
 
-/// Place a prepared MIDI pass with the pass's `numbers` as one undo step ("Record"). Returns the
-/// clips it created or merged into, and the lap of each new (not merged) clip.
-pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pass::Numbers) -> (Vec<ClipId>, Vec<i64>) {
+/// Place a prepared MIDI pass with the pass's `numbers` (the caller makes the pass one undo step,
+/// [`crate::io::place_pass`]). Returns the clips it created or merged into, and the lap of each new (not merged) clip. A clip counts as
+/// placed only once it is found on its track, never because its id was allocated. `Err` with the
+/// reason when a playlist could not be copied or a clip did not land: the session is then left part
+/// way, and the caller rolls the whole pass back ([`crate::io::place_pass`]).
+pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pass::Numbers) -> Result<(Vec<ClipId>, Vec<i64>), String> {
     let PreparedMidi { built, tracks, .. } = prepared;
     if built.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
-    let before = e.session_arc();
-    let n0 = e.undo_pushes();
     let mut ids = Vec::new();
     let mut laps = Vec::new();
     for TrackPlan { track, merge_into, duplicate } in tracks {
+        let name = e.session().track(track).map(|t| t.name.clone()).ok_or_else(|| TRACK_GONE.to_string())?;
         let mine: Vec<&Built> = built.iter().filter(|b| b.track == track).collect();
         let coverage: Vec<Range> = mine.iter().map(|b| b.range).collect();
         if merge_into.is_none() {
@@ -419,9 +467,8 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
         }
         if duplicate {
             let previous = e.session().track(track).map_or(0, |t| t.active_playlist);
-            if e.execute("track.playlist_duplicate", &json!({"track": track.0})).is_ok() {
-                crate::takes::number_covered(e.session_mut(), track, &coverage, previous, numbers.baseline(track));
-            }
+            e.execute("track.playlist_duplicate", &json!({"track": track.0})).map_err(|err| copy_refused(&name, &err.to_string()))?;
+            crate::takes::number_covered(e.session_mut(), track, &coverage, previous, numbers.baseline(track));
         }
         let base = e.session().track(track).map_or(0, |t| t.active_playlist);
         let mut new = Vec::new();
@@ -437,13 +484,19 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
             let s = e.session_mut();
             let (sr, tempo) = (s.sample_rate, s.tempo.clone());
             if let Some(id) = merge_into {
+                if !s.track(track).is_some_and(|t| t.clips().iter().any(|c| c.id == id)) {
+                    return Err(overdub_gone(&name));
+                }
                 merge(s, id, b, &tempo, sr);
                 ids.push(id);
             } else {
                 let cid = s.new_clip_id();
                 let n = s.track(track).map_or(0, |t| t.playlists.iter().map(|p| p.clips.len()).sum::<usize>()) + 1;
-                let name = format!("{}_{n:02}", s.track(track).map_or_else(|| "Take".to_string(), |t| crate::io::sanitize_name(&t.name)));
-                crate::edit::place_clip(s, track, Clip::midi(cid, name, b.range.start, b.range.len(), b.sequence.clone()));
+                let clip_name = format!("{}_{n:02}", crate::io::sanitize_name(&name));
+                crate::edit::place_clip(s, track, Clip::midi(cid, clip_name, b.range.start, b.range.len(), b.sequence.clone()));
+                if !s.track(track).is_some_and(|t| t.clips().iter().any(|c| c.id == cid)) {
+                    return Err(format!("the MIDI clip could not be placed on {name}"));
+                }
                 ids.push(cid);
                 let lap = i64::try_from(b.pass).unwrap_or(i64::MAX);
                 laps.push(lap);
@@ -455,14 +508,7 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
             crate::takes::settle_new_takes(e.session_mut(), track, base, &new);
         }
     }
-    if !ids.is_empty() {
-        e.push_undo("Record", before);
-        let added = usize::try_from(e.undo_pushes() - n0).unwrap_or(0);
-        if added > 1 {
-            let _ = e.squash_undo(added, "Record");
-        }
-    }
-    (ids, laps)
+    Ok((ids, laps))
 }
 
 /// Overdub: the new notes join the clip, which grows to cover the take (nothing else is in the
