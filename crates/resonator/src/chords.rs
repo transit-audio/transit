@@ -85,46 +85,85 @@ pub fn chord_name(polyphony: usize, chord: i32) -> &'static str {
 mod tests {
     use super::*;
 
-    /// The pitch classes over the note (0 to 11) a row's strings play, the slight detunings (0.01,
-    /// 11.99) read as the interval they detune.
-    fn classes(row: &[f32; 8], strings: usize) -> Vec<i32> {
-        let mut c: Vec<i32> = row[..strings].iter().map(|x| (x.round() as i32).rem_euclid(12)).collect();
+    /// The strings a voice plays at `polyphony` (`2 * kMaxPolyphony / polyphony` in `part.cc`).
+    fn strings(polyphony: usize) -> usize {
+        2 * crate::MAX_POLYPHONY / polyphony
+    }
+
+    /// A row's first `n` offsets rounded to whole semitones (the slight detunings, -0.01, 6.99,
+    /// 11.99 and so on, read as the interval they detune).
+    fn rounded(row: &[f32; 8], n: usize) -> Vec<i32> {
+        row[..n].iter().map(|x| x.round() as i32).collect()
+    }
+
+    /// The pitch classes over the note (0 to 11) of `offsets`, sorted, without repeats.
+    fn classes(offsets: &[i32]) -> Vec<i32> {
+        let mut c: Vec<i32> = offsets.iter().map(|x| x.rem_euclid(12)).collect();
         c.sort_unstable();
         c.dedup();
         c
     }
 
+    /// The expected name and the voicing a voice's strings play, for every row at every polyphony,
+    /// written out independently of the tables: the name's chord tones as pitch classes (one voice,
+    /// eight strings), the four strings at polyphony 2, the two strings at polyphony 3 and 4.
     #[test]
-    fn every_chord_name_is_the_rows_intervals() {
-        // The intervals each name says, as pitch classes over the note.
-        let said: [&[i32]; 11] = [
-            &[0],
-            &[0, 7],
-            &[0, 5, 7],
-            &[0, 3, 7],
-            &[0, 3, 7, 10],
-            &[0, 2, 3, 7, 10],
-            &[0, 3, 5, 7, 10],
-            &[0, 2, 4, 7, 9],
-            &[0, 2, 4, 7, 11],
-            &[0, 4, 7, 11],
-            &[0, 4, 7],
+    fn every_row_has_its_expected_name_and_voicing() {
+        // (name, chord tones as pitch classes, the eight strings at polyphony 1, the four at 2).
+        let chords: [(&str, &[i32], [i32; 8], [i32; 4]); 11] = [
+            ("Octave", &[0], [-12, 0, 0, 0, 0, 12, 12, 12], [-12, 0, 0, 12]),
+            ("5", &[0, 7], [-12, -5, 0, 7, 7, 12, 12, 19], [-12, 7, 7, 12]),
+            ("sus4", &[0, 5, 7], [-12, -5, 0, 5, 7, 12, 12, 17], [-12, 5, 7, 12]),
+            ("m", &[0, 3, 7], [-12, -5, 0, 3, 7, 3, 12, 19], [-12, 3, 12, 12]),
+            ("m7", &[0, 3, 7, 10], [-12, -5, 0, 3, 7, 3, 10, 19], [-12, 3, 10, 12]),
+            ("m9", &[0, 2, 3, 7, 10], [-12, -5, 0, 3, 14, 3, 10, 19], [-12, 3, 10, 14]),
+            ("m11", &[0, 3, 5, 7, 10], [-12, -5, 0, 3, 7, 3, 10, 17], [-12, 3, 10, 17]),
+            ("6/9", &[0, 2, 4, 7, 9], [-12, -5, 0, 2, 7, 9, 16, 19], [-12, 2, 9, 16]),
+            ("maj9", &[0, 2, 4, 7, 11], [-12, -5, 0, 4, 7, 11, 14, 19], [-12, 4, 11, 14]),
+            ("maj7", &[0, 4, 7, 11], [-12, -5, 0, 4, 7, 11, 11, 19], [-12, 4, 7, 11]),
+            ("maj", &[0, 4, 7], [-12, -5, 0, 4, 7, 12, 12, 19], [-12, 4, 7, 12]),
         ];
-        for (i, name) in CHORD_NAMES.iter().enumerate() {
-            // Polyphony 1: eight strings a voice; polyphony 2: four (`2 * 4 / polyphony`).
-            assert_eq!(classes(&CHORDS[0][i], 8), said[i], "{name} at polyphony 1");
-            let four = classes(&CHORDS[1][i], 4);
-            assert!(four.iter().all(|c| said[i].contains(c)), "{name} at polyphony 2: {four:?}");
+        // (name, the two strings at polyphony 3 and 4: the note and the interval over it).
+        let intervals: [(&str, [i32; 2]); 11] = [
+            ("Octave down", [0, -12]),
+            ("Major 2nd", [0, 2]),
+            ("Minor 3rd", [0, 3]),
+            ("Major 3rd", [0, 4]),
+            ("4th", [0, 5]),
+            ("5th", [0, 7]),
+            ("Major 6th", [0, 9]),
+            ("Minor 7th", [0, 10]),
+            ("Major 7th", [0, 11]),
+            ("Octave", [0, 12]),
+            ("Octaves", [-12, 12]),
+        ];
+        assert_eq!([strings(1), strings(2), strings(3), strings(4)], [8, 4, 2, 2]);
+        for (i, (name, tones, eight, four)) in chords.iter().enumerate() {
+            let chord = i32::try_from(i).unwrap();
+            for polyphony in [1, 2] {
+                assert_eq!(chord_name(polyphony, chord), *name, "row {i} at polyphony {polyphony}");
+            }
+            let one = rounded(&CHORDS[0][i], strings(1));
+            assert_eq!(one, eight, "{name}: the eight strings at polyphony 1");
+            assert_eq!(classes(&one), *tones, "{name}: the chord tones at polyphony 1");
+            let two = rounded(&CHORDS[1][i], strings(2));
+            assert_eq!(two, four, "{name}: the four strings at polyphony 2");
+            assert!(classes(&two).iter().all(|c| tones.contains(c)), "{name} at polyphony 2 plays only its chord's tones: {two:?}");
         }
-        // At polyphony 3 and 4 the second string's interval, in semitones over the note.
-        let intervals = [-12.0, 2.0, 3.0, 4.0, 5.0, 7.0, 9.0, 10.0, 11.0, 12.0];
-        for (i, want) in intervals.iter().enumerate() {
-            assert_eq!(CHORDS[3][i][..2], [0.0, *want], "{}", INTERVAL_NAMES[i]);
-            assert_eq!(CHORDS[2][i], CHORDS[3][i]);
+        for (i, (name, pair)) in intervals.iter().enumerate() {
+            let chord = i32::try_from(i).unwrap();
+            for polyphony in [3, 4] {
+                assert_eq!(chord_name(polyphony, chord), *name, "row {i} at polyphony {polyphony}");
+                assert_eq!(rounded(&CHORDS[polyphony - 1][i], strings(polyphony)), pair, "{name} at polyphony {polyphony}");
+            }
         }
-        assert_eq!(CHORDS[3][10][..2], [-12.0, 12.0], "Octaves");
-        // Negative control: m7's row is not the minor triad's.
-        assert_ne!(classes(&CHORDS[0][4], 8), said[3]);
+        // The detunings are slight: no offset sits more than 0.02 semitones off its whole interval.
+        for row in CHORDS.iter().flatten() {
+            assert!(row.iter().all(|x| (x - x.round()).abs() <= 0.02 + 1e-6), "{row:?}");
+        }
+        // Negative control: a wrong name fails the comparison (m7's row is not called m).
+        assert_ne!(chord_name(1, 4), chords[3].0);
+        assert_ne!(classes(&rounded(&CHORDS[0][4], 8)), chords[3].1);
     }
 
     #[test]
