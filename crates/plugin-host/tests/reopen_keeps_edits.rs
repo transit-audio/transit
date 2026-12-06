@@ -1,11 +1,15 @@
-//! Issue #153: the automatic reopen for a Scale setting loses no parameter edit. Real fixture
-//! plug-ins of both formats, hosted on a plug-in host thread as the app hosts them, through the
-//! format hosts' own editor handles: an edit the plug-in queued just before the reopen, and one
-//! it makes while its editor is being closed for the reopen, each reach the UI exactly once with
-//! its value, through the editor handle's next idle (the path that reports an edit, its echo
-//! note included, and publishes it), whether the editor opens again or not. The instance is the
-//! same running one throughout: no activation, state load or `prepare` (its lifecycle generation
-//! is unchanged).
+//! Issue #153: the automatic reopen for a Scale setting loses no parameter edit and takes no
+//! initialization report for one. Real fixture plug-ins of both formats, hosted on a plug-in host
+//! thread as the app hosts them, through the format hosts' own editor handles: an edit the
+//! plug-in queued just before the reopen, and one it makes while its editor is being closed for
+//! the reopen, each reach the UI exactly once with its value, through the editor handle's next
+//! idle (the path that reports an edit, its echo note included, and publishes it), whether the
+//! editor opens again or not. What reaches the UI is what the session takes (each value an
+//! automation touch); several ticks with processing are checked after the reopen. VST3: the
+//! reopened view's stale reports inside its open never reach it. CLAP: the reopened GUI's report
+//! through the audio side after the open is the format's compatibility policy (see `clap_case`).
+//! The instance is the same running one throughout: no activation, state load or `prepare` (its
+//! lifecycle generation is unchanged).
 //!
 //! Windows only: the reopen is asked for by an editor whose embedded window is shown, which these
 //! fixtures get on Windows (a Linux test machine without an X server gets floating editors).
@@ -122,13 +126,36 @@ fn make(
 }
 
 /// Holds the host thread until the returned sender is dropped, so the jobs sent meanwhile run in
-/// one go after it, with no tick between them.
+/// one go after it, with no tick between them. Returns once the hold job has started: no tick
+/// runs from then until the release.
 fn hold(host: &Host) -> (mpsc::Sender<()>, transit_plugin_host::Pending<()>) {
     let (release, held) = mpsc::channel::<()>();
+    let (started, has_started) = mpsc::channel::<()>();
     let hold = host.submit(move |_| {
+        let _ = started.send(());
         let _ = held.recv();
     });
+    // timing: stall-bound the host thread starts the hold job once the jobs and the tick before it ran; 10 s only ends a broken test
+    has_started.recv_timeout(Duration::from_secs(10)).expect("the host thread runs the hold");
     (release, hold)
+}
+
+/// What the UI gets from the editor (the edits it writes into the session, each an automation
+/// touch) over `ticks` whole host ticks after this call, one list per tick; `before_each` runs
+/// before each tick's wait (a block of processing, or nothing).
+fn reported_over(
+    editor: &mut Box<dyn PluginEditor>,
+    ticks: &Receiver<()>,
+    rounds: usize,
+    mut before_each: impl FnMut(usize),
+) -> Vec<Vec<(String, f32)>> {
+    (0..rounds)
+        .map(|k| {
+            before_each(k);
+            idled(ticks);
+            editor.idle()
+        })
+        .collect()
 }
 
 /// The editor after the reopen: open again with no error, or closed with the failed reopen's
@@ -190,9 +217,18 @@ fn clap_queued(edit: f64) -> bool {
     transit_clap_host::queued_edits().contains(&(7, edit))
 }
 
+/// The gain a reopened CLAP GUI's `show` edits to (`CMD:show-edit`), told apart from every other.
+const CLAP_SHOWN: f64 = 0.125;
+
 /// One CLAP case. The fixture's GUI "edits" the gain when shown, reported by the next block;
 /// `CMD:edit:<gain>` queues such an edit, `CMD:gui-destroy-edit:<gain>` makes one in the GUI's
 /// destroy, and `create_false` makes its next GUI fail to be made.
+///
+/// After the reopen, processing and ticks go on. The genuine edit reaches the UI once, at the
+/// first tick. The reopened GUI's show edit is the asynchronous report of the CLAP compatibility
+/// policy (`ClapEditor::open_again`): the audio side reports it at the first block after the open
+/// returned, the plug-in runs with it (the output follows it), and it reaches the UI as an edit,
+/// once, at the next tick, as after the user's open. Nothing else arrives.
 fn clap_case(host: &Host, ticks: &Receiver<()>, case: (When, Again)) {
     let (when, again) = case;
     let mut plugin = make(host, CLAP_GAIN, transit_clap_host::create, |p| assert!(p.load_state(b"CMD:gui-embedded")));
@@ -204,57 +240,59 @@ fn clap_case(host: &Host, ticks: &Receiver<()>, case: (When, Again)) {
     block(&mut plugin);
     idled(ticks);
     assert_eq!(editor.idle(), [("7".to_string(), 0.25)], "{case:?}: the GUI's own edit");
+    assert!(plugin.load_state(format!("CMD:show-edit:{CLAP_SHOWN}").as_bytes()));
     let edit = match when {
         When::BeforeTheReopen => {
             assert!(plugin.load_state(b"CMD:edit:0.375"));
             0.375
         }
         When::DuringTheClose => {
-            // The GUI's show edit takes another value first (as `CMD:edit` sets it), so a reopened
-            // GUI's show edit below is told apart from a new instance's (0.25).
-            assert!(plugin.load_state(b"CMD:edit:0.5"));
-            block(&mut plugin);
-            idled(ticks);
-            assert_eq!(editor.idle(), [("7".to_string(), 0.5)], "{case:?}");
             assert!(plugin.load_state(b"CMD:gui-destroy-edit:0.625"));
             0.625
         }
     };
-    // A GUI shown again edits the gain once more, to its show edit's value, at the next block.
-    let shown = if when == When::BeforeTheReopen { 0.375 } else { 0.5 };
     if again == Again::Fails {
         assert!(plugin.load_state(b"CMD:create_false"));
     }
     let life = plugin.lifecycle();
     let (release, held) = hold(host);
     if when == When::BeforeTheReopen {
+        // The host thread is in the hold: no tick drains this before the reopen.
         block(&mut plugin);
         assert!(clap_queued(edit), "{case:?}: queued before the reopen");
     }
     editor.set_header(&stretch_picked());
     drop(release);
     if when == When::DuringTheClose {
+        // The fixture's handshake (`destroy_edit`): blocks skip, touching only atomics, until the
+        // destroy released the plug-in's state and waits; the next block reports the edit; the
+        // one after it acknowledges that the host queued it, and the destroy returns. No block
+        // runs from then until the reopen has finished.
         let deadline = Instant::now() + WAIT;
         // timing: stall-bound the host thread's reopen waits in the GUI's destroy until these blocks reported the edit; 10 s only ends a broken test
         while !clap_queued(edit) {
             assert!(Instant::now() < deadline, "{case:?}: the edit made in the destroy was never queued");
             block(&mut plugin);
         }
-        // The block after the one that reported it lets the destroy return.
         block(&mut plugin);
     }
     assert!(held.wait(WAIT).is_some());
     settle(host);
     check_outcome(&mut editor, again, case);
-    idled(ticks);
-    assert_eq!(editor.idle(), [("7".to_string(), edit as f32)], "{case:?}: reported after the reopen");
-    idled(ticks);
-    assert_eq!(editor.idle(), [], "{case:?}: reported once");
+    let mut out = Vec::new();
+    let reported = reported_over(&mut editor, ticks, 5, |k| {
+        if k >= 2 {
+            out.push(block(&mut plugin)[0][10]);
+        }
+    });
+    let one = |v: f64| vec![("7".to_string(), v as f32)];
+    let shown = if again == Again::Opens { one(CLAP_SHOWN) } else { Vec::new() };
+    assert_eq!(reported, [one(edit), Vec::new(), shown, Vec::new(), Vec::new()], "{case:?}: what the UI got, tick by tick");
     assert_eq!(plugin.lifecycle(), life, "{case:?}: no activation, state load or prepare");
     // The same instance: out = in × the gain its edits set (a new one would play 1.0, or 0.25 once
     // its GUI showed).
-    let gain = if again == Again::Opens { shown } else { edit };
-    assert!((block(&mut plugin)[0][10] - gain as f32).abs() < 1e-6, "{case:?}: the same instance");
+    let gain = if again == Again::Opens { CLAP_SHOWN } else { edit } as f32;
+    assert!(out.iter().all(|o| (o - gain).abs() < 1e-6), "{case:?}: the same instance, at gain {gain}: {out:?}");
     editor.close();
     drop((editor, plugin));
     settle(host);
@@ -285,16 +323,33 @@ fn vst3_fixture() -> String {
 
 /// The Gain fixture's state: component gain 0.75 (normalized); controller Freq 0.5, no preset,
 /// no timer, then the pick armed for the next `getState` (`arm`: 1 is preset 0 announced by
-/// `performEdit`, 0 none), the Gain its view's next `removed` edits to (normalized; -1 none), and
-/// whether the controller gives no view after that `removed` (1) or does (0).
-fn vst3_state(arm: f64, removed_edit: f64, no_view_after: bool) -> Vec<u8> {
-    let ctrl: Vec<u8> = [0.5f64, -1.0, -1.0, arm, removed_edit, if no_view_after { 1.0 } else { 0.0 }].iter().flat_map(|v| v.to_le_bytes()).collect();
+/// `performEdit`, 0 none), the Gain its view's next `removed` edits to (normalized; -1 none),
+/// whether the reopened view's `attached` fails after its reports (1) or not (0), and the Gain
+/// and Freq that `attached` reports through `performEdit` ([`VST3_STALE`]).
+fn vst3_state(arm: f64, removed_edit: f64, attach_fails: bool) -> Vec<u8> {
+    let (gain, freq) = VST3_STALE;
+    let ctrl: Vec<u8> =
+        [0.5f64, -1.0, -1.0, arm, removed_edit, if attach_fails { 1.0 } else { 0.0 }, gain, freq].iter().flat_map(|v| v.to_le_bytes()).collect();
     transit_vst3_host::preset::join_state(&0.75f64.to_le_bytes(), &ctrl).unwrap()
+}
+
+/// What the reopened view reports as it is made (normalized Gain, Freq): stale values, unlike
+/// every genuine edit of these cases. Plain, they are Gain 1.6 and Freq 20 × 1000^0.7.
+const VST3_STALE: (f64, f64) = (0.8, 0.7);
+
+/// Freq's plain value for a normalized one (the fixture's curve, 20 Hz to 20 kHz).
+fn vst3_freq(n: f64) -> f32 {
+    (20.0 * 1000f64.powf(n)) as f32
 }
 
 /// One VST3 case. Before the reopen: preset 0 picked in the plug-in at the controller's
 /// `getState` (a state save queued just before the header), announced by `performEdit` for Gain
 /// (0.3), Mode (0.45) and Freq (0.3). During the close: the view's `removed` edits Gain to 0.25.
+/// Either way the reopened view's `attached` then reports a stale Gain and Freq
+/// ([`VST3_STALE`]); in the failing cases `attached` fails after that report. Freq has a genuine
+/// edit queued before the reopen, not during the close: a report for a parameter with no pending
+/// edit. The stale reports are initialization reports, dropped: across several ticks with
+/// processing, the UI gets each genuine edit once, with its value, and never a stale one.
 fn vst3_case(host: &Host, ticks: &Receiver<()>, id: &'static str, case: (When, Again)) {
     let (when, again) = case;
     let state = match when {
@@ -322,25 +377,32 @@ fn vst3_case(host: &Host, ticks: &Receiver<()>, id: &'static str, case: (When, A
         assert!(matches!(save.poll(), JobPoll::Ready(Some(_))), "{case:?}: the save before the reopen ran");
     }
     check_outcome(&mut editor, again, case);
-    idled(ticks);
-    let mut edits = editor.idle();
-    edits.sort_by(|a, b| a.0.cmp(&b.0));
-    let ids: Vec<&str> = edits.iter().map(|(i, _)| i.as_str()).collect();
-    let gain = edits.iter().find(|(i, _)| i == "7").map(|(_, v)| *v);
-    match when {
-        When::BeforeTheReopen => {
-            assert_eq!(ids, ["12", "3", "7"], "{case:?}: the preset's three edits, once each: {edits:?}");
-            assert!(gain.is_some_and(|g| (g - 0.6).abs() < 1e-4), "{case:?}: Gain 0.3 is 0.6 plain: {edits:?}");
+    let mut outs = Vec::new();
+    let mut reported = reported_over(&mut editor, ticks, 4, |k| {
+        if k >= 1 {
+            outs.push(block(&mut plugin)[0][10]);
         }
-        When::DuringTheClose => {
-            assert_eq!(ids, ["7"], "{case:?}: the edit made in `removed`, once: {edits:?}");
-            assert!(gain.is_some_and(|g| (g - 0.5).abs() < 1e-4), "{case:?}: Gain 0.25 is 0.5 plain: {edits:?}");
-        }
+    });
+    let first = {
+        let mut edits = std::mem::take(&mut reported[0]);
+        edits.sort_by(|a, b| a.0.cmp(&b.0));
+        edits
+    };
+    let expected: Vec<(&str, f32)> = match when {
+        // Freq 0.3, Mode 0.45 (step 1 of 0..2), Gain 0.3 (0.6 plain).
+        When::BeforeTheReopen => vec![("12", vst3_freq(0.3)), ("3", 1.0), ("7", 0.6)],
+        // Gain 0.25 (0.5 plain).
+        When::DuringTheClose => vec![("7", 0.5)],
+    };
+    let ids: Vec<&str> = first.iter().map(|(i, _)| i.as_str()).collect();
+    let wanted: Vec<&str> = expected.iter().map(|(i, _)| *i).collect();
+    assert_eq!(ids, wanted, "{case:?}: the genuine edits at the first tick, once each: {first:?}");
+    for ((i, v), (_, w)) in first.iter().zip(&expected) {
+        assert!((v - w).abs() <= w.abs() * 1e-4, "{case:?}: {i} is {v}, not its genuine {w}: {first:?}");
     }
-    idled(ticks);
-    assert_eq!(editor.idle(), [], "{case:?}: reported once");
+    assert!(reported[1..].iter().all(Vec::is_empty), "{case:?}: nothing more, no stale report: {reported:?}");
     assert_eq!(plugin.lifecycle(), life, "{case:?}: no activation, state load or prepare");
-    assert_eq!(block(&mut plugin)[0][10], out, "{case:?}: the same instance, processing as before");
+    assert!(outs.iter().all(|&o| o == out), "{case:?}: the same instance, processing as before: {outs:?} vs {out}");
     editor.close();
     drop((reader, editor, plugin));
     settle(host);

@@ -662,11 +662,15 @@ static HANDLER: AtomicPtr<IComponentHandler> = AtomicPtr::new(std::ptr::null_mut
 /// Issue #153: the Gain (normalized, f64 bits) the editor view's next `removed` edits to;
 /// `u64::MAX`: none. Set by a controller state's fifth f64.
 static REMOVED_EDIT: AtomicU64 = AtomicU64::new(u64::MAX);
-/// Issue #153: the view's next `removed` makes the controller give no view from then on (a
-/// controller state's sixth f64).
-static NO_VIEW_AFTER_REMOVED: AtomicBool = AtomicBool::new(false);
-/// Issue #153: `createView` gives no view (until a controller state with a sixth f64).
-static NO_VIEW: AtomicBool = AtomicBool::new(false);
+/// Issue #153: a view's `removed` ran since the controller state was set; the next `attached`
+/// (the reopened view's) takes it and makes the reports below.
+static AFTER_REMOVED: AtomicBool = AtomicBool::new(false);
+/// Issue #153: the Gain and Freq (normalized, f64 bits; `u64::MAX` none) the next `attached` after
+/// a `removed` reports through `performEdit` (a controller state's seventh and eighth f64).
+static ATTACH_GAIN: AtomicU64 = AtomicU64::new(u64::MAX);
+static ATTACH_FREQ: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Issue #153: that `attached` fails after its reports (a controller state's sixth f64).
+static ATTACH_FAILS: AtomicBool = AtomicBool::new(false);
 
 fn probes() -> bool {
     match PROBES.load(Ordering::Relaxed) {

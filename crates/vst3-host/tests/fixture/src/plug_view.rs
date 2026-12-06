@@ -33,26 +33,49 @@ impl IPlugViewTrait for View {
         if parent.is_null() {
             return kInvalidArgument;
         }
+        // Issue #153: the reopened view announces its values as it is made (see `setState`).
+        if AFTER_REMOVED.swap(false, Ordering::SeqCst) {
+            for (id, value) in [(7, &ATTACH_GAIN), (12, &ATTACH_FREQ)] {
+                let v = value.load(Ordering::SeqCst);
+                if v == u64::MAX {
+                    continue;
+                }
+                // SAFETY: the handler the host gave the controller, alive with it (the host
+                // clears it only when the controller goes, after its views).
+                if let Some(h) = unsafe { ComRef::from_raw(HANDLER.load(Ordering::SeqCst)) } {
+                    // SAFETY: plain calls into the host's live handler, on the host's thread.
+                    unsafe {
+                        h.beginEdit(id);
+                        h.performEdit(id, f64::from_bits(v));
+                        h.endEdit(id);
+                    }
+                }
+            }
+            if ATTACH_FAILS.load(Ordering::SeqCst) {
+                return kResultFalse;
+            }
+        }
         self.attached.store(true, Ordering::Relaxed);
         kResultOk
     }
     unsafe fn removed(&self) -> tresult {
         assert!(self.attached.swap(false, Ordering::Relaxed), "removed without attached");
         // Issue #153: an edit as the view goes (armed by the controller state's fifth f64), and
-        // no view from now on (its sixth).
+        // the next `attached` is the reopened view's.
         let edit = REMOVED_EDIT.swap(u64::MAX, Ordering::SeqCst);
+        // SAFETY: the handler the host gave the controller, alive with it (the host clears it
+        // only when the controller goes, after its views).
         if edit != u64::MAX
             && let Some(h) = unsafe { ComRef::from_raw(HANDLER.load(Ordering::SeqCst)) }
         {
+            // SAFETY: plain calls into the host's live handler, on the host's thread.
             unsafe {
                 h.beginEdit(7);
                 h.performEdit(7, f64::from_bits(edit));
                 h.endEdit(7);
             }
         }
-        if NO_VIEW_AFTER_REMOVED.swap(false, Ordering::SeqCst) {
-            NO_VIEW.store(true, Ordering::SeqCst);
-        }
+        AFTER_REMOVED.store(true, Ordering::SeqCst);
         kResultOk
     }
     unsafe fn onWheel(&self, _d: f32) -> tresult {

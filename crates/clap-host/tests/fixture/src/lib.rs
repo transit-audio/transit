@@ -10,7 +10,8 @@
 //! floating-only `clap.gui` without a real window: showing it "edits" the gain to 0.25 in the GUI,
 //! reported as an output parameter event by the next `process` (`CMD:edit:<gain>` makes such an
 //! edit to any gain, as a preset picked in its editor would, issue #651; `CMD:gui-destroy-edit:<gain>`
-//! makes one as the GUI is destroyed, issue #153). After `CMD:log-start`
+//! makes one as the GUI is destroyed, issue #153, and `CMD:show-edit:<gain>` sets the gain a later
+//! `show` edits to). After `CMD:log-start`
 //! its saved state carries, after the two f64s, a log of every parameter event the host sends it
 //! (`param(<id>)=<value>@<time>`, the value in Rust's shortest round-trip form), cleared as read.
 //! `CMD:mark-dirty` calls the host's `clap_host_state.mark_dirty` (issue #574). Embedded (`CMD:gui-embedded`), its
@@ -206,8 +207,9 @@ struct Fx {
     gui_edit_pending: bool,
     /// The gain the pending GUI edit sets (0.25 unless `CMD:edit:<gain>` said otherwise).
     gui_edit_value: f64,
-    /// `CMD:gui-destroy-edit:<gain>`: the next `gui.destroy` edits the gain (see `destroy_edit`).
-    gui_destroy_edit: Option<f64>,
+    /// `CMD:show-edit:<gain>`: the gain a GUI's `show` edits to from then on (issue #153: the
+    /// reopened GUI's edit told apart from the others); `None`: the pending GUI edit's value.
+    gui_show_value: Option<f64>,
     /// The parameter events the host sent since `CMD:log-start` (see the crate docs).
     param_log: Option<Vec<String>>,
     /// Issue #68: 0 floating only (the default), 1 embedded too, 2 embedded reported but its
@@ -442,6 +444,25 @@ fn apply(f: &mut Fx, h: &clap_event_header) {
 }
 
 unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> clap_process_status {
+    // Issue #153's destroy handshake decides first, touching only its atomics, whether this block
+    // may touch the plug-in's state at all (see `destroy_edit`).
+    let report = match destroy_edit::at_block_start() {
+        destroy_edit::Block::Normal => None,
+        destroy_edit::Block::Report(gain) => Some(gain),
+        destroy_edit::Block::Skip => return CLAP_PROCESS_CONTINUE,
+    };
+    // SAFETY: the host's live instance and its process data for this call.
+    let status = unsafe { process_fx(p, pr, report) };
+    // `process_fx` returned: no borrow of the plug-in's state is left.
+    if report.is_some() {
+        destroy_edit::reported();
+    }
+    status
+}
+
+/// `process` for a block that may touch the plug-in's state; `report` is the destroy edit's gain
+/// it reports.
+unsafe fn process_fx(p: *const clap_plugin, pr: *const clap_process, report: Option<f64>) -> clap_process_status {
     let f = unsafe { fx(p) };
     let pr = unsafe { &*pr };
     assert!(f.processing, "process while not processing");
@@ -501,7 +522,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
         };
         assert!(unsafe { (out.try_push.unwrap())(pr.out_events, &note.header) });
     }
-    if let Some(gain) = destroy_edit::take_for_block() {
+    if let Some(gain) = report {
         f.gain = gain;
         destroy_edit::report(pr, gain);
     }
@@ -869,7 +890,12 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
     }
     // A GUI edit as the GUI is destroyed (issue #153).
     if let Some(gain) = std::str::from_utf8(&bytes[..got]).ok().and_then(|t| t.strip_prefix("CMD:gui-destroy-edit:")).and_then(|g| g.parse::<f64>().ok()) {
-        f.gui_destroy_edit = Some(gain);
+        destroy_edit::arm(gain);
+        return true;
+    }
+    // The gain a GUI's `show` edits to from now on (issue #153).
+    if let Some(gain) = std::str::from_utf8(&bytes[..got]).ok().and_then(|t| t.strip_prefix("CMD:show-edit:")).and_then(|g| g.parse::<f64>().ok()) {
+        f.gui_show_value = Some(gain);
         return true;
     }
     if std::str::from_utf8(&bytes[..got]).ok() == Some("CMD:log-start") {
@@ -1014,20 +1040,22 @@ unsafe extern "C" fn gui_set_parent(p: *const clap_plugin, window: *const clap_w
 }
 
 unsafe extern "C" fn gui_destroy(p: *const clap_plugin) {
-    // SAFETY: the host passes this live fixture instance on its main thread.
-    let f = unsafe { fx(p) };
-    assert!(f.gui_created, "destroy without create");
-    gui_note(f, || "destroy".into());
-    f.gui_created = false;
-    f.gui_visible = false;
-    editor_modes::unregister_timer(f);
-    if let Some(gain) = f.gui_destroy_edit.take() {
-        destroy_edit::during_destroy(gain);
+    {
+        // SAFETY: the host passes this live fixture instance on its main thread.
+        let f = unsafe { fx(p) };
+        assert!(f.gui_created, "destroy without create");
+        gui_note(f, || "destroy".into());
+        f.gui_created = false;
+        f.gui_visible = false;
+        editor_modes::unregister_timer(f);
+        #[cfg(target_os = "linux")]
+        if let Some(plug) = f.xembed_plug.take() {
+            plug.close();
+        }
     }
-    #[cfg(target_os = "linux")]
-    if let Some(plug) = f.xembed_plug.take() {
-        plug.close();
-    }
+    // Issue #153: no borrow of the plug-in's state from here on; an armed destroy edit waits for
+    // the audio side (see `destroy_edit`).
+    destroy_edit::during_destroy();
 }
 
 unsafe extern "C" fn gui_set_scale(p: *const clap_plugin, scale: f64) -> bool {
@@ -1071,6 +1099,9 @@ unsafe extern "C" fn gui_show(p: *const clap_plugin) -> bool {
     }
     f.gui_visible = true;
     f.gui_edit_pending = true;
+    if let Some(gain) = f.gui_show_value {
+        f.gui_edit_value = gain;
+    }
     if f.gui_quiet_show {
         return true;
     }
@@ -1234,7 +1265,7 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         gui_visible: false,
         gui_edit_pending: false,
         gui_edit_value: 0.25,
-        gui_destroy_edit: None,
+        gui_show_value: None,
         param_log: None,
         gui_embed: 0,
         gui_floating: false,

@@ -49,17 +49,23 @@ impl IEditControllerTrait for GainController {
         if unsafe { s.read(bytes.as_mut_ptr().cast(), 8, &mut n) } == kResultOk && n == 8 {
             ARMED_PICK.store(f64::from_le_bytes(bytes).max(0.0) as u64, Ordering::SeqCst);
         }
-        // A fifth f64 (issue #153): when it is 0..=1, the editor view's next `removed` edits the
-        // Gain to it (normalized), as a GUI that commits a pending change when it closes does. A
-        // sixth: when it is 1, the controller gives no view from that `removed` on.
-        if unsafe { s.read(bytes.as_mut_ptr().cast(), 8, &mut n) } == kResultOk && n == 8 {
-            let v = f64::from_le_bytes(bytes);
-            REMOVED_EDIT.store(if (0.0..=1.0).contains(&v) { v.to_bits() } else { u64::MAX }, Ordering::SeqCst);
-        }
-        if unsafe { s.read(bytes.as_mut_ptr().cast(), 8, &mut n) } == kResultOk && n == 8 {
-            NO_VIEW_AFTER_REMOVED.store(f64::from_le_bytes(bytes) == 1.0, Ordering::SeqCst);
-            NO_VIEW.store(false, Ordering::SeqCst);
-        }
+        // Issue #153, the automatic reopen: a fifth f64, when it is 0..=1, is the Gain (normalized)
+        // the editor view's next `removed` edits to, as a GUI that commits a pending change when
+        // it closes does. The next view's `attached` after that `removed` (the reopened view's)
+        // reports the Gain in a seventh f64 and the Freq in an eighth (each when 0..=1) through
+        // `performEdit`, as a view that announces its values as it is made does, and fails after
+        // those reports when a sixth f64 is 1. Missing values: none.
+        let mut next = || {
+            // SAFETY: `s` is the host's live stream for this call; `bytes` and `n` are writable
+            // locals of the sizes passed.
+            (unsafe { s.read(bytes.as_mut_ptr().cast(), 8, &mut n) } == kResultOk && n == 8).then(|| f64::from_le_bytes(bytes))
+        };
+        let edit = |v: Option<f64>| v.filter(|v| (0.0..=1.0).contains(v)).map_or(u64::MAX, f64::to_bits);
+        REMOVED_EDIT.store(edit(next()), Ordering::SeqCst);
+        ATTACH_FAILS.store(next() == Some(1.0), Ordering::SeqCst);
+        ATTACH_GAIN.store(edit(next()), Ordering::SeqCst);
+        ATTACH_FREQ.store(edit(next()), Ordering::SeqCst);
+        AFTER_REMOVED.store(false, Ordering::SeqCst);
         // Like many plug-ins, it tells the host its values changed while it loads a state.
         if let Some(h) = unsafe { ComRef::from_raw(self.handler.load(Ordering::SeqCst)) } {
             unsafe { h.restartComponent(RestartFlags_::kParamValuesChanged as i32) };
@@ -156,7 +162,7 @@ impl IEditControllerTrait for GainController {
     }
     unsafe fn createView(&self, name: FIDString) -> *mut IPlugView {
         ctrl_call("createView");
-        if NO_VIEW.load(Ordering::SeqCst) || name.is_null() || unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() != b"editor" {
+        if name.is_null() || unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() != b"editor" {
             return std::ptr::null_mut();
         }
         match ComWrapper::new(View::new()).to_com_ptr::<IPlugView>() {
