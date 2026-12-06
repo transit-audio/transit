@@ -100,7 +100,8 @@ impl HostContext {
 
     /// A `performEdit` made inside [`HostContext::while_reopening`] on its thread. The instance's
     /// flag is read first, so other threads read the thread-local only while a reopen runs (a
-    /// constant-initialized `Cell`: no allocation or lock).
+    /// constant-initialized `Cell`: no allocation or lock). The added check takes no lock; an
+    /// accepted report still locks the queue as before.
     fn initialization_report(&self) -> bool {
         self.reopening.load(Ordering::Relaxed) && REOPENING.with(std::cell::Cell::get)
     }

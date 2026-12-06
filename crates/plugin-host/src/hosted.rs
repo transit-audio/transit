@@ -370,14 +370,15 @@ fn close_here(editor: Option<&mut Box<dyn PluginEditor>>, shared: &EditorShared)
 
 /// Issue #153: the editor closed and opened again on its host thread, for a Scale setting its open
 /// window can take only that way, through the same close and open bookkeeping the user's requests
-/// run ([`close_here`], [`open_here`]). The plug-in instance, its state and its audio are not
-/// touched: only the editor window goes and comes back. Parameter edits the plug-in queued before
-/// or during the close are reported as usual; reports the new editor makes on this thread inside
-/// its open are dropped ([`PluginEditor::open_again`]). On Windows the new window is made at the
-/// place [`transit_rt::editor_window::place_of`] gives for the old one (its restored place when it
-/// was minimized; none, so Windows places it, when its title bar would be out of reach). A
-/// minimized editor is reopened at its restored position and is minimized again after opening. An
-/// editor that does not open again is closed, and the UI shows why as for any failed open.
+/// run ([`close_here`], [`open_here`]). The host does not deactivate the plug-in instance, reload
+/// its state or prepare it again: only the editor window goes and comes back. Parameter edits the
+/// plug-in queued before or during the close are reported as usual; reports the new editor makes on
+/// this thread inside its open are dropped ([`PluginEditor::open_again`]). On Windows the new
+/// window is made at the place [`transit_rt::editor_window::place_of`] gives for the old one (its
+/// restored place when it was minimized; none, so Windows places it, when its title bar would be
+/// out of reach). A minimized editor is reopened at its restored position and is minimized again
+/// after opening. An editor that does not open again is closed, and the UI shows why as for any
+/// failed open.
 ///
 /// `closes` is [`EditorShared::close_requests`] as the header job read it before it asked for the
 /// reopen. A close the UI requests after that and before the check between the close and the open

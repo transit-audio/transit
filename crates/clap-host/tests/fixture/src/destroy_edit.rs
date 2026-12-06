@@ -17,7 +17,8 @@
 //!   calls; blocks skip until `destroy` set idle again. The test runs no block from the
 //!   acknowledging one until the reopen has finished.
 //!
-//! The wait in `destroy` gives up after a stall bound, which only ends a broken test.
+//! The wait in `destroy` has a stall bound that aborts the test process: it never returns, and
+//! never resets the stage, before QUEUED, since another thread may still hold the plug-in's state.
 
 use super::*;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -60,11 +61,18 @@ pub fn during_destroy() {
         return;
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    // timing: stall-bound the test's processing thread runs blocks until the edit is queued; 10 s only ends a broken test
-    while STAGE.load(Ordering::SeqCst) != QUEUED && std::time::Instant::now() < deadline {
+    // timing: stall-bound the test's processing thread runs blocks until the edit is queued
+    // The stall bound aborts the test process without releasing exclusion; only QUEUED permits destruction to return.
+    loop {
+        if STAGE.load(Ordering::SeqCst) == QUEUED {
+            STAGE.store(IDLE, Ordering::SeqCst);
+            return;
+        }
+        if std::time::Instant::now() >= deadline {
+            std::process::abort();
+        }
         std::thread::yield_now();
     }
-    STAGE.store(IDLE, Ordering::SeqCst);
 }
 
 /// At the start of `process`, before it touches the plug-in's state.

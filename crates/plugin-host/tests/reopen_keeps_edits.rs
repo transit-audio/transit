@@ -1,15 +1,15 @@
 //! Issue #153: the automatic reopen for a Scale setting loses no parameter edit and takes no
 //! initialization report for one. Real fixture plug-ins of both formats, hosted on a plug-in host
-//! thread as the app hosts them, through the format hosts' own editor handles: an edit the
-//! plug-in queued just before the reopen, and one it makes while its editor is being closed for
-//! the reopen, each reach the UI exactly once with its value, through the editor handle's next
-//! idle (the path that reports an edit, its echo note included, and publishes it), whether the
-//! editor opens again or not. What reaches the UI is what the session takes (each value an
-//! automation touch); several ticks with processing are checked after the reopen. VST3: the
-//! reopened view's stale reports inside its open never reach it. CLAP: the reopened GUI's report
-//! through the audio side after the open is the format's compatibility policy (see `clap_case`).
-//! The instance is the same running one throughout: no activation, state load or `prepare` (its
-//! lifecycle generation is unchanged).
+//! thread as the app hosts them, through the format hosts' own editor handles: an edit the plug-in
+//! queued just before the reopen, and one it makes while its editor is being closed for the reopen,
+//! each reach the UI exactly once with its value, through the editor handle's next idle (the path
+//! that reports an edit, its echo note included, and publishes it), whether the editor opens again
+//! or not. What reaches the UI is what the session takes (each changed session value an automation
+//! touch); several ticks with processing are checked after the reopen. VST3: the reopened view's
+//! stale reports inside its open never reach it. CLAP: the reopened GUI's report through the audio
+//! side after the open is the format's compatibility policy (see `clap_case`). The instance is the
+//! same running one throughout: no activation, state load or `prepare` (its lifecycle generation is
+//! unchanged).
 //!
 //! Windows only: the reopen is asked for by an editor whose embedded window is shown, which these
 //! fixtures get on Windows (a Linux test machine without an X server gets floating editors).
@@ -140,9 +140,10 @@ fn hold(host: &Host) -> (mpsc::Sender<()>, transit_plugin_host::Pending<()>) {
     (release, hold)
 }
 
-/// What the UI gets from the editor (the edits it writes into the session, each an automation
-/// touch) over `ticks` whole host ticks after this call, one list per tick; `before_each` runs
-/// before each tick's wait (a block of processing, or nothing).
+/// What the UI gets from the editor (the edits it writes into the session, each changed session
+/// value an automation touch) over `rounds` successive observation intervals, each spanning
+/// completed host ticks, one list per interval; `before_each` runs before each interval's wait (a
+/// block of processing, or nothing).
 fn reported_over(
     editor: &mut Box<dyn PluginEditor>,
     ticks: &Receiver<()>,
@@ -271,7 +272,12 @@ fn clap_case(host: &Host, ticks: &Receiver<()>, case: (When, Again)) {
         let deadline = Instant::now() + WAIT;
         // timing: stall-bound the host thread's reopen waits in the GUI's destroy until these blocks reported the edit; 10 s only ends a broken test
         while !clap_queued(edit) {
-            assert!(Instant::now() < deadline, "{case:?}: the edit made in the destroy was never queued");
+            if Instant::now() >= deadline {
+                // The host thread may still hold the plug-in's state in its GUI call: end the
+                // process (as the fixture's destroy does) instead of unwinding into its teardown.
+                eprintln!("{case:?}: the edit made in the destroy was never queued");
+                std::process::abort();
+            }
             block(&mut plugin);
         }
         block(&mut plugin);

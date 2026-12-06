@@ -451,7 +451,11 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
         destroy_edit::Block::Report(gain) => Some(gain),
         destroy_edit::Block::Skip => return CLAP_PROCESS_CONTINUE,
     };
-    // SAFETY: the host's live instance and its process data for this call.
+    // SAFETY: the host's live instance and its process data for this call. Exclusive access to
+    // the plug-in's state: the reporting call (`Report`) owns fixture access until `process_fx`
+    // returns (the stage stays REPORTING until `reported`); `destroy_edit::during_destroy` waits
+    // using atomics only, and its stall bound aborts the process, so a timeout cannot resume GUI
+    // access while this call holds the state.
     let status = unsafe { process_fx(p, pr, report) };
     // `process_fx` returned: no borrow of the plug-in's state is left.
     if report.is_some() {
