@@ -52,8 +52,13 @@ pub(crate) use crate::device_editor::value_at;
 pub(crate) use crate::device_editor::{Dev, Lead, child, dropdown};
 #[cfg(test)]
 pub(crate) use crate::instrument_editor::division_norm;
-pub use crate::instrument_editor::{HeroLayout, KnobRecord, MacroLayout, Route, SegmentRecord, ToggleRecord, WellRecord, active, division_order};
-pub(crate) use crate::instrument_editor::{finish, footer, knob_row, panel, section_label};
+pub use crate::instrument_editor::{
+    HeroLayout, InstrumentLayout, KnobRecord, Route, SegmentRecord, ToggleRecord, WellRecord, active, division_order,
+};
+
+/// The Macro Oscillator's record: the family's.
+pub type MacroLayout = InstrumentLayout;
+pub(crate) use crate::instrument_editor::{Family, finish, knob_row, panel, section_label};
 pub use modulation::{ChipRecord, RouteRecord};
 
 /// The Macro Oscillator's plug-in id (ADR 0033, #195).
@@ -61,6 +66,20 @@ pub const MACRO_OSC: &str = "macro_oscillator";
 
 /// The credit line in the footer (ADR 0033: the credit is required).
 pub const CREDIT: &str = "A port of Émilie Gillet's open-source macro oscillator (MIT)";
+
+/// The formula over the routing rows: the Macro Oscillator's matrix runs for every voice.
+pub const FORMULA: &str = "out = amount × curve(source) × via · per voice";
+
+/// What the family's shared sections need to know about the Macro Oscillator.
+pub(crate) static FAMILY: Family = Family {
+    help,
+    destination_of,
+    group_of: modulation::group_of,
+    destinations: &transit_dsp::plugins::macro_osc::matrix::DESTINATIONS,
+    formula: FORMULA,
+    formula_help: crate::help::Id::MacroOscMatrix,
+    addition_help: crate::help::Id::MacroOscAddition,
+};
 
 /// The board's width: the content lays out on its 12-column grid at this width and narrower
 /// windows shrink the fractional columns down to [`MIN_WIDTH`].
@@ -190,4 +209,9 @@ pub(crate) fn body(app: &mut StudioApp, ui: &mut Ui, dev: Dev, lay: &mut EditorL
     y += modulation::show(app, ui, dev, Rect::from_min_size(pos2(x, y), vec2(w, 0.0)), lay, out);
     y += space::WINDOW_PADDING;
     ui.allocate_rect(Rect::from_min_max(origin, pos2(origin.x + width, y)), Sense::hover());
+}
+
+/// The footer: the credit on the left, the audio load on the right (`text.faint`, 11).
+pub(crate) fn footer(app: &StudioApp, ui: &mut Ui, rect: Rect, lay: &mut EditorLayout, out: &mut MacroLayout) {
+    crate::instrument_editor::footer(app, ui, rect, CREDIT, crate::help::Id::MacroOscCredits, lay, out);
 }

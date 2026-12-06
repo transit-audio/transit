@@ -12,15 +12,14 @@
 //!   source (dot and name), the arrow, destination with its group, via with `×`, curve icon and
 //!   name, the bipolar amount bar with its value, remove (the row back to its defaults).
 
-use super::{Dev, Lead, MacroLayout, active, dropdown, finish, panel, route};
+use super::{Dev, InstrumentLayout, Lead, active, dropdown, finish, panel, route};
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
-use crate::macro_osc_panel::modulation::group_of;
 use crate::theme::TOKENS;
 use crate::tokens::{self, layout as space, radius};
 use crate::widgets::{self, bipolar_amount, r4, section_bar};
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use transit_dsp::plugins::macro_osc::matrix::{CURVES, DESTINATIONS, ROWS, SOURCES, fade_gain};
+use transit_dsp::plugins::macro_osc::matrix::{CURVES, ROWS, SOURCES, fade_gain};
 use transit_dsp::plugins::macro_osc::row_param;
 
 /// A source chip being dragged: the source's index into the matrix's sources.
@@ -59,7 +58,6 @@ const ROW_GAP: f32 = tokens::SPACE[0];
 const CHIP_H: f32 = 2.0 * radius::CHIP;
 const CHIP_GAP: f32 = 6.0;
 const HEADER_H: f32 = 16.0;
-const FORMULA: &str = "out = amount × curve(source) × via · per voice";
 const CHIPS_LABEL: &str = "Sources — drag onto any knob";
 /// The routing row's columns at the board's width: #, source, arrow, destination (the rest), via,
 /// curve, amount, remove; they shrink together below it.
@@ -80,7 +78,7 @@ pub fn columns(width: f32) -> [f32; 8] {
 
 /// The collapse state: the user's choice, else collapsed until a row is in use.
 pub(crate) fn collapsed(app: &StudioApp, dev: Dev) -> bool {
-    let key = super::shaper::section_key("modulation");
+    let key = super::shaper::section_key(dev.info.id, "modulation");
     app.ui.device_sections.get(&key).copied().unwrap_or_else(|| !(0..ROWS).any(|r| active(&route(app, dev, r))))
 }
 
@@ -128,10 +126,11 @@ fn body_h(rows: usize, chips: f32) -> f32 {
 
 /// The collapsed summary: the first three routes, then how many more.
 pub(crate) fn summary(app: &StudioApp, dev: Dev) -> String {
+    let destinations = super::family(dev.info.id).destinations;
     let routes: Vec<String> = (0..ROWS)
         .map(|r| route(app, dev, r))
         .filter(|r| r.source != 0 && r.dest != 0)
-        .map(|r| format!("{} → {}", SOURCES.get(r.source).copied().unwrap_or(""), DESTINATIONS.get(r.dest).copied().unwrap_or("")))
+        .map(|r| format!("{} → {}", SOURCES.get(r.source).copied().unwrap_or(""), destinations.get(r.dest).copied().unwrap_or("")))
         .collect();
     let mut s: Vec<String> = routes.iter().take(3).cloned().collect();
     if routes.len() > 3 {
@@ -171,8 +170,9 @@ pub(crate) fn add_route(app: &mut StudioApp, dev: Dev) -> Option<usize> {
 }
 
 /// The bar and, when open, the body, from `rect`'s top. Returns the height drawn.
-pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut MacroLayout) -> f32 {
+pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut InstrumentLayout) -> f32 {
     let t = &TOKENS;
+    let fam = super::family(dev.info.id);
     let collapsed = collapsed(app, dev);
     let in_use = (0..ROWS).filter(|r| route(app, dev, *r).source != 0).count();
     let count = format!("{in_use} / {ROWS} routes");
@@ -191,11 +191,11 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let mut c = super::child(ui, bar_r);
     let b = section_bar::show(&mut c, id, bar_r.width(), &bar);
     if b.toggle_collapse {
-        app.ui.device_sections.insert(super::shaper::section_key("modulation"), !collapsed);
+        app.ui.device_sections.insert(super::shaper::section_key(dev.info.id, "modulation"), !collapsed);
     }
     if let Some(tag) = b.layout.tag {
         let r = ui.interact(super::shaper::rect_of(tag), id.with("tag"), Sense::hover());
-        crate::help::hover(ui, &r, crate::help::Id::MacroOscAddition);
+        crate::help::hover(ui, &r, fam.addition_help);
     }
     out.modulation_bar = Some(b.layout);
     let top = super::shaper::BAR_TOP + section_bar::HEIGHT;
@@ -213,10 +213,10 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     out.modulation_body = Some(r4(body));
     let inner = panel(ui, body, "modulation", out);
     // The formula, right-aligned.
-    let fr = widgets::role_text(&p, &tokens::READOUT_DISPLAY, FORMULA, t.text_faint, Align2::RIGHT_TOP, inner.right_top());
+    let fr = widgets::role_text(&p, &tokens::READOUT_DISPLAY, fam.formula, t.text_faint, Align2::RIGHT_TOP, inner.right_top());
     let fresp = ui.interact(fr, id.with("formula"), Sense::hover());
-    crate::help::hover(ui, &fresp, crate::help::Id::MacroOscMatrix);
-    out.formula = FORMULA.to_string();
+    crate::help::hover(ui, &fresp, fam.formula_help);
+    out.formula = fam.formula.to_string();
     // The chips.
     widgets::role_text(&p, &tokens::LABEL_CONTROL, CHIPS_LABEL, t.text_faint, Align2::LEFT_CENTER, label.left_center());
     let routes: Vec<super::Route> = (0..ROWS).map(|r| route(app, dev, r)).collect();
@@ -270,7 +270,7 @@ fn dashed_rect(p: &egui::Painter, r: Rect, color: egui::Color32) {
 
 /// One source chip: a pill on `surface.raised` with a `line.strong` edge, the dot, the name, the
 /// badge. Dragging it carries the source to a knob.
-fn chip(ui: &mut Ui, dev: Dev, r: Rect, source: usize, uses: usize, out: &mut MacroLayout) {
+fn chip(ui: &mut Ui, dev: Dev, r: Rect, source: usize, uses: usize, out: &mut InstrumentLayout) {
     let t = &TOKENS;
     let resp = ui.interact(r, egui::Id::new(("macro_osc_chip", dev.uid(), source)), Sense::drag());
     resp.dnd_set_drag_payload(Chip(source));
@@ -310,8 +310,18 @@ fn curve_icon(p: &egui::Painter, at: Pos2, curve: usize, color: egui::Color32) {
 
 /// One routing row.
 #[allow(clippy::too_many_arguments)]
-fn route_row(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, row: usize, cols: &[f32; 8], lay: &mut EditorLayout, out: &mut MacroLayout) {
+fn route_row(
+    app: &mut StudioApp,
+    ui: &mut Ui,
+    dev: Dev,
+    rect: Rect,
+    row: usize,
+    cols: &[f32; 8],
+    lay: &mut EditorLayout,
+    out: &mut InstrumentLayout,
+) {
     let t = &TOKENS;
+    let fam = super::family(dev.info.id);
     let p = ui.painter().clone();
     p.rect(rect, radius::DISPLAY, t.bg_titlebar, Stroke::new(1.0, t.line_inset), StrokeKind::Inside);
     let r = route(app, dev, row);
@@ -335,9 +345,9 @@ fn route_row(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, row: usize,
     p.line_segment([a0, a1], Stroke::new(1.5, t.ink_arrow));
     p.add(Shape::line(vec![a1 + vec2(-4.0, -4.0), a1, a1 + vec2(-4.0, 4.0)], Stroke::new(1.5, t.ink_arrow)));
     // Destination with its group.
-    let (group, dname) = group_of(r.dest);
+    let (group, dname) = (fam.group_of)(r.dest);
     let lead = if group.is_empty() { Lead::None } else { Lead::Text(group) };
-    let (resp, pick) = dropdown(ui, id("dest"), dstr, t.surface_raised, lead, dname, false, &DESTINATIONS, r.dest);
+    let (resp, pick) = dropdown(ui, id("dest"), dstr, t.surface_raised, lead, dname, false, fam.destinations, r.dest);
     finish(app, ui, dev, did, &resp, pick.map(|i| i as f32), lay);
     // Via.
     let vname = if r.via == 0 { "None" } else { SOURCES.get(r.via).copied().unwrap_or("") };

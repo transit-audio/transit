@@ -12,10 +12,10 @@
 //!   The thread ends when the app drops the editor state (its channel closes). In unit tests the
 //!   render runs inline at the request, so a test reads the result in the same frame.
 
+#[cfg(test)]
+pub use crate::instrument_editor::preview::latest;
+use crate::instrument_editor::preview::{Render, Worker};
 use egui::{Pos2, Rect, pos2};
-use std::collections::HashMap;
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use transit_dsp::VoiceShape;
 use transit_dsp::plugins::macro_osc::preview::{self, INSTANCE_SEED, Kind, Request};
 
@@ -65,63 +65,15 @@ pub fn trace(plot: Rect, samples: &[f32]) -> Vec<Pos2> {
         .collect()
 }
 
-/// The well's renders: the worker, what was last sent and the last result per instance (by uid).
-#[derive(Default)]
-pub struct Preview {
-    tx: Option<Sender<(u64, Request)>>,
-    done: Arc<Mutex<HashMap<u64, Rendered>>>,
-    sent: HashMap<u64, Request>,
-    shown: HashMap<u64, Rendered>,
-}
+/// The well's renders: the family's worker ([`crate::instrument_editor::preview`]).
+pub type Preview = Worker<Request>;
 
-impl std::fmt::Debug for Preview {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Preview").field("running", &self.tx.is_some()).field("sent", &self.sent.len()).finish_non_exhaustive()
-    }
-}
+impl Render for Request {
+    type Out = Rendered;
+    const THREAD: &'static str = "macro-osc-preview";
 
-impl Preview {
-    /// Sends `req` for instance `uid` when it differs from the last one sent, takes in any result
-    /// the worker finished, and returns the last result for `uid` (`None` before the first).
-    pub fn show(&mut self, ctx: &egui::Context, uid: u64, req: Request) -> Option<&Rendered> {
-        if self.sent.get(&uid) != Some(&req) {
-            self.sent.insert(uid, req);
-            self.send(ctx, uid, req);
-        }
-        if let Ok(mut done) = self.done.lock() {
-            self.shown.extend(done.drain());
-        }
-        self.shown.get(&uid)
-    }
-
-    /// The request last sent for `uid`.
-    #[must_use]
-    pub fn sent(&self, uid: u64) -> Option<Request> {
-        self.sent.get(&uid).copied()
-    }
-
-    #[cfg(test)]
-    fn send(&mut self, _ctx: &egui::Context, uid: u64, req: Request) {
-        // Unit tests render inline: the result is there in the same frame, no thread, no waiting.
-        if let Ok(mut done) = self.done.lock() {
-            done.insert(uid, render(req));
-        }
-    }
-
-    #[cfg(not(test))]
-    fn send(&mut self, ctx: &egui::Context, uid: u64, req: Request) {
-        if let Some(tx) = &self.tx
-            && tx.send((uid, req)).is_ok()
-        {
-            return;
-        }
-        let (tx, rx) = std::sync::mpsc::channel();
-        let done = Arc::clone(&self.done);
-        let ctx = ctx.clone();
-        let spawned = std::thread::Builder::new().name("macro-osc-preview".into()).spawn(move || work(&rx, &done, &ctx));
-        if spawned.is_ok() && tx.send((uid, req)).is_ok() {
-            self.tx = Some(tx);
-        }
+    fn render(&self) -> Rendered {
+        render(*self)
     }
 }
 
@@ -131,36 +83,4 @@ pub fn render(req: Request) -> Rendered {
     let mut out = Vec::new();
     let kind = preview::render(&req, &mut out);
     (req, kind, out)
-}
-
-/// The newest request per instance among `queued` and whatever else waits in `rx`.
-pub fn latest(queued: &mut HashMap<u64, Request>, rx: &Receiver<(u64, Request)>) {
-    for (uid, req) in rx.try_iter() {
-        queued.insert(uid, req);
-    }
-}
-
-/// The worker: waits for a request, renders the newest per instance, stores and repaints (a result
-/// a newer request overtook is dropped); ends when the channel closes.
-#[cfg_attr(test, allow(dead_code))]
-fn work(rx: &Receiver<(u64, Request)>, done: &Mutex<HashMap<u64, Rendered>>, ctx: &egui::Context) {
-    let mut queued = HashMap::new();
-    while let Ok((uid, req)) = rx.recv() {
-        queued.insert(uid, req);
-        latest(&mut queued, rx);
-        while let Some(uid) = queued.keys().next().copied() {
-            let Some(req) = queued.remove(&uid) else { break };
-            let r = render(req);
-            // A newer request for the instance that came in during the render drops this result:
-            // the panel keeps the previous one until the newer render lands.
-            latest(&mut queued, rx);
-            if queued.contains_key(&uid) {
-                continue;
-            }
-            if let Ok(mut d) = done.lock() {
-                d.insert(uid, r);
-            }
-            ctx.request_repaint();
-        }
-    }
 }

@@ -24,13 +24,14 @@ use crate::theme::TOKENS;
 use crate::tokens::{self, alpha, layout as space};
 use crate::widgets::{self, display_well, r4};
 use egui::{Align2, Mesh, Rect, Shape, Stroke, Ui, pos2, vec2};
+use transit_dsp::plugins::macro_osc::matrix::dst;
 use transit_dsp::plugins::macro_osc::models::{ModelInfo, model_info};
 use transit_dsp::plugins::macro_osc::{MODELS, preview};
 
-use crate::instrument_editor::hero::{GROUP_GAP, MODEL_GAP, PAD_READOUT, pad, picker};
-pub use crate::instrument_editor::hero::{MODEL_H, PAD};
+use crate::instrument_editor::hero::{GROUP_GAP, MODEL_GAP, PAD_READOUT, PadSpec, PickerSpec, pad, picker};
+pub use crate::instrument_editor::hero::{MODEL_H, NOISE_FROM, PAD};
 #[cfg(test)]
-pub use crate::instrument_editor::hero::{NOISE_FROM, model_step, name_slot, pad_drag};
+pub use crate::instrument_editor::hero::{model_step, name_slot, pad_drag};
 
 /// The display row: the pad column's height.
 pub const DISPLAY_H: f32 = PAD + 6.0 + PAD_READOUT;
@@ -89,9 +90,21 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let y = inner.min.y + HEADER_H + space::PANEL_GAP;
     let pad_x = inner.max.x - PAD;
     scope(app, ui, dev, Rect::from_min_max(pos2(inner.min.x, y), pos2(pad_x - space::PANEL_GAP, y + DISPLAY_H)), model, out);
-    pad(app, ui, dev, Rect::from_min_size(pos2(pad_x, y), vec2(PAD, PAD)), out);
+    // The pad's axes carry the model's names for the two controls.
+    let spec = PadSpec {
+        params: ["timbre", "morph"],
+        dests: [dst::TIMBRE, dst::MORPH],
+        labels: [format!("{} →", info.timbre.to_uppercase()), format!("↑ {}", info.morph.to_uppercase())],
+        letters: ["T", "M"],
+        help: crate::help::Id::MacroOscTimbre,
+        salt: "macro_osc_pad",
+    };
+    pad(app, ui, dev, Rect::from_min_size(pos2(pad_x, y), vec2(PAD, PAD)), &spec, out);
     let py = y + DISPLAY_H + space::PANEL_GAP;
-    picker(app, ui, dev, Rect::from_min_max(pos2(inner.min.x, py), pos2(inner.max.x, py + picker_h())), model, lay, out);
+    let names: Vec<(&str, &str)> = (0..MODELS.len()).map(|m| (model_info(m).short_name, model_info(m).name)).collect();
+    let groups = [("Pitched", 0usize, 2usize), ("Noise · Perc", NOISE_FROM, 1)];
+    let spec = PickerSpec { models: &names, groups: &groups, help: crate::help::Id::MacroOscModel, salt: "macro_osc_picker" };
+    picker(app, ui, dev, Rect::from_min_max(pos2(inner.min.x, py), pos2(inner.max.x, py + picker_h())), model, &spec, lay, out);
 }
 
 /// The well and its readouts: one cycle of the model (a burst for the noise and percussion group)

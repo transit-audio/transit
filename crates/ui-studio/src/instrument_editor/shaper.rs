@@ -22,7 +22,7 @@
 //!   kit has no shape icons), the trace in `mod` with the fade-in as a dashed `ink.ghost` envelope;
 //!   the Rate knob sets the division while SYNC is on and the rate in Hz otherwise.
 
-use super::{Dev, MacroLayout, knob_row, panel, section_label};
+use super::{Dev, InstrumentLayout, knob_row, panel, section_label};
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
 use crate::theme::TOKENS;
@@ -71,14 +71,14 @@ fn db_y(db: f32) -> f32 {
 /// The scale's marks.
 pub const SCALE: [(f32, &str); 5] = [(20.0, "20"), (100.0, "100"), (1000.0, "1k"), (10_000.0, "10k"), (20_000.0, "20k")];
 
-/// The collapse key of a section in `UiState::device_sections`.
-pub fn section_key(section: &str) -> String {
-    format!("{}/{section}", super::MACRO_OSC)
+/// The collapse key of `plugin`'s section in `UiState::device_sections`.
+pub fn section_key(plugin: &str, section: &str) -> String {
+    format!("{plugin}/{section}")
 }
 
 /// Whether the Shaper is collapsed: the user's choice, else collapsed while it is off.
 pub(crate) fn collapsed(app: &StudioApp, dev: Dev) -> bool {
-    app.ui.device_sections.get(&section_key("shaper")).copied().unwrap_or(!dev.on(app, "shaper"))
+    app.ui.device_sections.get(&section_key(dev.info.id, "shaper")).copied().unwrap_or(!dev.on(app, "shaper"))
 }
 
 /// Each card's content height: Amp Envelope, Filter, an LFO.
@@ -268,7 +268,7 @@ pub(crate) fn summary(app: &StudioApp, dev: Dev) -> String {
 }
 
 /// The bar and, when open, Row C, from `rect`'s top. Returns the height drawn.
-pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut MacroLayout) -> f32 {
+pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut InstrumentLayout) -> f32 {
     let collapsed = collapsed(app, dev);
     let on = dev.on(app, "shaper");
     let bar_r = Rect::from_min_size(pos2(rect.min.x + 2.0, rect.min.y + BAR_TOP), vec2(rect.width() - 4.0, section_bar::HEIGHT));
@@ -285,11 +285,11 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let mut c = super::child(ui, bar_r);
     let b = section_bar::show(&mut c, id, bar_r.width(), &bar);
     if b.toggle_collapse {
-        app.ui.device_sections.insert(section_key("shaper"), !collapsed);
+        app.ui.device_sections.insert(section_key(dev.info.id, "shaper"), !collapsed);
     }
     if let Some(tag) = b.layout.tag {
         let r = ui.interact(rect_of(tag), id.with("tag"), egui::Sense::hover());
-        crate::help::hover(ui, &r, crate::help::Id::MacroOscAddition);
+        crate::help::hover(ui, &r, super::family(dev.info.id).addition_help);
     }
     if let Some(sw) = &b.layout.switch {
         // The switch's own response (same id and rect): help, MIDI Learn and the row.
@@ -327,7 +327,7 @@ pub(crate) fn rect_of(r: [f32; 4]) -> Rect {
 }
 
 /// A display well at `r` with `curve`, recorded under `name`.
-fn well(ui: &mut Ui, dev: Dev, r: Rect, name: &str, w: &display_well::Well, out: &mut MacroLayout) -> display_well::WellOut {
+fn well(ui: &mut Ui, dev: Dev, r: Rect, name: &str, w: &display_well::Well, out: &mut InstrumentLayout) -> display_well::WellOut {
     let mut c = super::child(ui, r);
     let shown = display_well::show(&mut c, egui::Id::new(("macro_osc_well", dev.uid(), name.to_string())), r.size(), w);
     out.wells.push(super::WellRecord { name: name.to_string(), well: shown.layout.clone() });
@@ -340,7 +340,7 @@ fn norm(app: &StudioApp, dev: Dev, id: &str) -> f32 {
 
 /// A segmented control for a choice parameter, recorded.
 #[allow(clippy::too_many_arguments)]
-fn segments(
+pub(crate) fn segments(
     app: &mut StudioApp,
     ui: &mut Ui,
     dev: Dev,
@@ -349,7 +349,7 @@ fn segments(
     at: Rect,
     width: Option<f32>,
     lay: &mut EditorLayout,
-    out: &mut MacroLayout,
+    out: &mut InstrumentLayout,
 ) {
     let sel = dev.index(app, id).min(options.len().saturating_sub(1));
     let mut c = super::child(ui, at);
@@ -372,7 +372,7 @@ fn option(
     sets: Option<bool>,
     at: Rect,
     lay: &mut EditorLayout,
-    out: &mut MacroLayout,
+    out: &mut InstrumentLayout,
 ) {
     let value = dev.on(app, id);
     let on = sets.map_or(value, |s| s == value);
@@ -392,7 +392,7 @@ fn option(
     });
     let name = if sets == Some(false) { format!("{id}:hz") } else { id.to_string() };
     if sets == Some(false) {
-        if let Some(h) = super::help(id) {
+        if let Some(h) = (super::family(dev.info.id).help)(id) {
             crate::help::hover(ui, &tg.response, h);
         }
         if let Some(v) = new {
@@ -404,7 +404,7 @@ fn option(
     out.toggles.push(super::ToggleRecord { param: name, toggle: tg.layout });
 }
 
-fn amp(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut MacroLayout) {
+fn amp(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut InstrumentLayout) {
     let t = &TOKENS;
     let inner = panel(ui, rect, "amp_env", out);
     section_label(ui, inner, "Amp Envelope");
@@ -418,7 +418,7 @@ fn amp(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorL
     knob_row(app, ui, dev, row, &items, knob::Size::S, lay, out);
 }
 
-fn filter(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut MacroLayout) {
+fn filter(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut EditorLayout, out: &mut InstrumentLayout) {
     let t = &TOKENS;
     let inner = panel(ui, rect, "filter", out);
     let head = Rect::from_min_size(inner.min, vec2(inner.width(), segmented::HEIGHT));
@@ -496,7 +496,7 @@ fn filter(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: &mut Edit
     knob_row(app, ui, dev, right, &items, knob::Size::S, lay, out);
 }
 
-fn lfo(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, n: usize, lay: &mut EditorLayout, out: &mut MacroLayout) {
+fn lfo(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, n: usize, lay: &mut EditorLayout, out: &mut InstrumentLayout) {
     let t = &TOKENS;
     let id = |f: &str| format!("lfo{n}_{f}");
     let inner = panel(ui, rect, &format!("lfo{n}"), out);

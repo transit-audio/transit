@@ -1,19 +1,25 @@
 //! What the family of instrument editors in the design language shares (#326, #778): the
-//! records a panel keeps of what it drew ([`MacroLayout`] and its parts), the controls every
+//! records a panel keeps of what it drew ([`InstrumentLayout`] and its parts), the controls every
 //! panel draws through (a knob, a row of knobs, a panel card, a section label, the write and
 //! record of a control: [`knob_at`], [`knob_row`], [`panel`], [`section_label`], [`finish`]), the
-//! modulation matrix's reading (a [`Route`], its ring depth) and the footer. The Macro
-//! Oscillator was the first of the family (326-M); its pieces moved here unchanged.
+//! modulation matrix's reading (a [`Route`], its ring depth), the footer, the Shaper
+//! ([`shaper`]) and Modulation ([`modulation`]) sections, the hero's pad and model picker
+//! ([`hero`]) and the worker that renders a hero well's picture ([`preview`]).
+//!
+//! The family's instruments share the Shaper's and the matrix's parameter ids (#243); what differs
+//! by instrument (the help entries, which knob a destination is, the destinations' names and
+//! groups, the formula) is its [`Family`], found by plug-in id ([`family`]). The Macro Oscillator
+//! was the first of the family (326-M), the Resonator the second (#778).
 
 pub(crate) mod hero;
 pub(crate) mod modulation;
+pub(crate) mod preview;
 pub(crate) mod shaper;
 
 use crate::StudioApp;
 use crate::builtin_editor::{EditorLayout, RowLayout};
 use crate::device_editor::title_bar::TitleLayout;
-use crate::device_editor::{Dev, Lead, bipolar, child, dropdown, set, value_at};
-use crate::macro_osc_panel::{CREDIT, MACRO_OSC, destination_of, help};
+pub(crate) use crate::device_editor::{Dev, Lead, bipolar, child, dropdown, set, value_at};
 use crate::theme::TOKENS;
 use crate::tokens::{self, layout as space, radius};
 use crate::widgets::{self, knob, r4};
@@ -22,6 +28,28 @@ use transit_dsp::plugins::macro_osc::matrix::ROWS;
 use transit_dsp::plugins::macro_osc::row_param;
 
 pub use modulation::{ChipRecord, RouteRecord};
+
+/// What a family member tells the shared sections about itself.
+pub(crate) struct Family {
+    /// The help entry of a control, by parameter id.
+    pub help: fn(&str) -> Option<crate::help::Id>,
+    /// The matrix destination a knob's parameter is (`None`: no destination modulates it).
+    pub destination_of: fn(&str) -> Option<usize>,
+    /// A destination's group (the routing row's prefix) and its name without the group.
+    pub group_of: fn(usize) -> (&'static str, &'static str),
+    /// The destinations' names, in the order of the `mod<n>_dest` choices.
+    pub destinations: &'static [&'static str],
+    /// The formula over the routing rows and its help entry.
+    pub formula: &'static str,
+    pub formula_help: crate::help::Id,
+    /// The help entry of the sections' TRANSIT EXTENSION tag.
+    pub addition_help: crate::help::Id,
+}
+
+/// The family member `plugin` is (the Macro Oscillator for any other id).
+pub(crate) fn family(_plugin: &str) -> &'static Family {
+    &crate::macro_osc_panel::FAMILY
+}
 
 /// One knob as last drawn: the parameter it reads, the text it printed and the kit's record.
 #[derive(Debug, Clone)]
@@ -91,7 +119,7 @@ pub struct HeroLayout {
 
 /// The whole panel as last drawn, for `ui.inspect`-style checks and the tests.
 #[derive(Debug, Clone, Default)]
-pub struct MacroLayout {
+pub struct InstrumentLayout {
     pub window: [f32; 4],
     pub title: TitleLayout,
     pub hero: HeroLayout,
@@ -128,7 +156,7 @@ pub struct MacroLayout {
     pub load: String,
 }
 
-impl MacroLayout {
+impl InstrumentLayout {
     /// The knob that reads `param`.
     pub fn knob(&self, param: &str) -> Option<&KnobRecord> {
         self.knobs.iter().find(|k| k.param == param)
@@ -224,7 +252,7 @@ pub(crate) fn set_many(app: &mut StudioApp, dev: Dev, values: &[(&str, f32)]) {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn finish(app: &mut StudioApp, ui: &Ui, dev: Dev, id: &str, resp: &egui::Response, new: Option<f32>, lay: &mut EditorLayout) {
     let Some(p) = dev.param(id) else { return };
-    if let Some(h) = help(id) {
+    if let Some(h) = (family(dev.info.id).help)(id) {
         crate::help::hover(ui, resp, h);
     }
     if let Some(control) = crate::midi_learn::plugin_control(dev.key.1, p.id) {
@@ -242,7 +270,7 @@ pub(crate) fn finish(app: &mut StudioApp, ui: &Ui, dev: Dev, id: &str, resp: &eg
 
 /// A panel card: `surface.panel`, 1 px `line`, the panel radius. Returns the inner rect (the
 /// panel padding, 14 by 16, inside).
-pub(crate) fn panel(ui: &Ui, rect: Rect, name: &str, out: &mut MacroLayout) -> Rect {
+pub(crate) fn panel(ui: &Ui, rect: Rect, name: &str, out: &mut InstrumentLayout) -> Rect {
     let t = &TOKENS;
     ui.painter().rect(rect, radius::PANEL, t.surface_panel, Stroke::new(1.0, t.line), StrokeKind::Inside);
     out.panels.push((name.to_string(), r4(rect)));
@@ -295,13 +323,13 @@ pub(crate) fn knob_at(
     size: knob::Size,
     at: Pos2,
     lay: &mut EditorLayout,
-    out: &mut MacroLayout,
+    out: &mut InstrumentLayout,
 ) -> Rect {
     let cell = Rect::from_min_size(at, knob::cell(size));
     let Some(p) = dev.param(id) else { return cell };
     let v = dev.value(app, id);
     let text = crate::middle_c::param_text(p, v, app.ui.middle_c);
-    let dest = destination_of(id);
+    let dest = (family(dev.info.id).destination_of)(id);
     let synced = division_param(id);
     let k = knob::Knob {
         size,
@@ -342,7 +370,7 @@ pub(crate) fn knob_row(
     items: &[(&str, &str)],
     size: knob::Size,
     lay: &mut EditorLayout,
-    out: &mut MacroLayout,
+    out: &mut InstrumentLayout,
 ) -> f32 {
     let cell = knob::cell(size);
     let slot = rect.width() / items.len().max(1) as f32;
@@ -353,18 +381,28 @@ pub(crate) fn knob_row(
     cell.y
 }
 
-/// The footer: the credit on the left, the audio load on the right (`text.faint`, 11).
-pub(crate) fn footer(app: &StudioApp, ui: &mut Ui, rect: Rect, lay: &mut EditorLayout, out: &mut MacroLayout) {
+/// The footer: the credit on the left (with its help entry), the audio load on the right
+/// (`text.faint`, 11).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn footer(
+    app: &StudioApp,
+    ui: &mut Ui,
+    rect: Rect,
+    credit: &str,
+    help: crate::help::Id,
+    lay: &mut EditorLayout,
+    out: &mut InstrumentLayout,
+) {
     let t = &TOKENS;
     let p = ui.painter();
     p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, t.line));
     let at = pos2(rect.min.x + space::WINDOW_PADDING, rect.center().y);
-    let r = widgets::role_text(p, &tokens::LABEL_CONTROL, CREDIT, t.text_faint, Align2::LEFT_CENTER, at);
+    let r = widgets::role_text(p, &tokens::LABEL_CONTROL, credit, t.text_faint, Align2::LEFT_CENTER, at);
     let resp = ui.interact(r, egui::Id::new(("macro_osc_credit", out.title.uid)), Sense::hover());
-    crate::help::hover(ui, &resp, crate::help::Id::MacroOscCredits);
-    out.credit = CREDIT.to_string();
+    crate::help::hover(ui, &resp, help);
+    out.credit = credit.to_string();
     out.credit_rect = r4(r);
-    lay.credit = CREDIT.to_string();
+    lay.credit = credit.to_string();
     out.load = format!("Audio load {}", crate::load_readout::percent_text(app.telemetry.snap.current_load_ppm));
     widgets::role_text(
         p,
