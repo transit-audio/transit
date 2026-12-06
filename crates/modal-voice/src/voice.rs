@@ -38,6 +38,24 @@ const CHORDS: [[f32; NUM_STRINGS]; 11] = [
     [0.0, -12.0, 5.0, 7.0, 12.0],
 ];
 
+/// The gate envelope's attack, decay, sustain and release for the envelope shape control, and the
+/// gain the envelope is scaled by: short and percussive (and louder toward 0) below 0.4, the
+/// sustain rising to full from 0.4 to 0.6, sustained with a shortening attack and release above.
+pub(crate) fn contour_adsr(shape: F) -> ([F; 4], F) {
+    if shape < 0.4 {
+        let a = shape * 0.75 + 0.15;
+        let dr = a * 1.8;
+        ([a, dr, F::ZERO, dr], 5.0 - shape * 10.0)
+    } else if shape < 0.6 {
+        let s = (shape - 0.4) * 5.0;
+        ([F(0.45), F(0.81), s, F(0.81)], F(1.0))
+    } else {
+        let a = (1.0 - shape) * 0.75 + 0.15;
+        let dr = a * 1.8;
+        ([a, dr, F(1.0), dr], F(1.0))
+    }
+}
+
 /// The scratch buffers the voice renders a block into (one block of [`MAX_BLOCK_SIZE`] frames).
 #[derive(Clone, Copy, Debug, Default)]
 struct Buffers {
@@ -174,21 +192,8 @@ impl Voice {
         let flags = self.gate_flags(gate_in);
 
         // The envelope.
-        let shape = patch.exciter_envelope_shape;
-        let mut envelope_gain = F(1.0);
-        if shape < 0.4 {
-            let a = shape * 0.75 + 0.15;
-            let dr = a * 1.8;
-            self.envelope.set_adsr(a, dr, F::ZERO, dr);
-            envelope_gain = 5.0 - shape * 10.0;
-        } else if shape < 0.6 {
-            let s = (shape - 0.4) * 5.0;
-            self.envelope.set_adsr(F(0.45), F(0.81), s, F(0.81));
-        } else {
-            let a = (1.0 - shape) * 0.75 + 0.15;
-            let dr = a * 1.8;
-            self.envelope.set_adsr(a, dr, F(1.0), dr);
-        }
+        let ([a, d, s, r], envelope_gain) = contour_adsr(patch.exciter_envelope_shape);
+        self.envelope.set_adsr(a, d, s, r);
         let envelope_value = self.envelope.process(flags) * envelope_gain;
         let envelope_increment = (envelope_value - self.envelope_value) / F::from_usize(size);
 

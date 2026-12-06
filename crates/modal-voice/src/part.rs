@@ -149,6 +149,14 @@ pub struct PerformanceState {
     pub strength: f32,
 }
 
+/// The MIDI pitch as a frequency (a fraction of the rate): the voice's tables, as the part reads
+/// them for the exciters and the resonators.
+pub(crate) fn note_frequency(midi_pitch: F) -> F {
+    let pitch = ((midi_pitch + 48.0) * 256.0).trunc_i32().clamp(0, 65535);
+    let pitch = usize::try_from(pitch).unwrap_or(0);
+    F(LUT_MIDI_TO_F_HIGH[pitch >> 8]) * F(LUT_MIDI_TO_F_LOW[pitch & 0xff])
+}
+
 /// The part's scratch buffers (one block of [`MAX_BLOCK_SIZE`] frames).
 #[derive(Clone, Copy, Debug, Default)]
 struct Buffers {
@@ -442,10 +450,7 @@ impl ModalVoice {
         if self.easter_egg {
             self.fm_pair.process(p, midi_pitch, strength, performance.gate, &b.blow[..size], &b.strike[..size], raw, center, sides);
         } else {
-            // The MIDI pitch as a frequency.
-            let pitch = ((midi_pitch + 48.0) * 256.0).trunc_i32().clamp(0, 65535);
-            let pitch = usize::try_from(pitch).unwrap_or(0);
-            let frequency = F(LUT_MIDI_TO_F_HIGH[pitch >> 8]) * F(LUT_MIDI_TO_F_LOW[pitch & 0xff]);
+            let frequency = note_frequency(midi_pitch);
             self.voice.set_resonator_model(self.resonator_model);
             self.voice.process(p, frequency, strength, performance.gate, &b.blow[..size], &b.strike[..size], raw, center, sides, &mut self.random);
         }

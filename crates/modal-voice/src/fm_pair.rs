@@ -298,6 +298,22 @@ fn upsample(state: &mut F, source: &[F], destination: &mut [F]) {
     *state = s;
 }
 
+/// The FM pair's envelope's attack, decay, sustain and release for the envelope shape control
+/// (`ConfigureEnvelope`): no attack; percussive below 0.4, the sustain rising to full from 0.4 to
+/// 0.6, sustained with a shortening release above.
+pub(crate) fn contour_adsr(shape: F) -> [F; 4] {
+    if shape < 0.4 {
+        let dr = (shape * 0.625 + 0.2) * 1.8;
+        [F::ZERO, dr, F::ZERO, dr]
+    } else if shape < 0.6 {
+        let s = (shape - 0.4) * 5.0;
+        [F::ZERO, F(0.80), s, F(0.80)]
+    } else {
+        let dr = ((1.0 - shape) * 0.75 + 0.15) * 1.8;
+        [F::ZERO, dr, F(1.0), dr]
+    }
+}
+
 /// `midi_to_frequency(midi_pitch)`, at least MIDI -12.
 fn midi_to_frequency(midi_pitch: F) -> F {
     let midi_pitch = if midi_pitch < -12.0 { F(-12.0) } else { midi_pitch };
@@ -342,17 +358,8 @@ impl FmPairVoice {
     }
 
     fn configure_envelope(&mut self, patch: &Patch) {
-        let shape = patch.exciter_envelope_shape;
-        if shape < 0.4 {
-            let dr = (shape * 0.625 + 0.2) * 1.8;
-            self.envelope.set_adsr(F::ZERO, dr, F::ZERO, dr);
-        } else if shape < 0.6 {
-            let s = (shape - 0.4) * 5.0;
-            self.envelope.set_adsr(F::ZERO, F(0.80), s, F(0.80));
-        } else {
-            let dr = ((1.0 - shape) * 0.75 + 0.15) * 1.8;
-            self.envelope.set_adsr(F::ZERO, dr, F(1.0), dr);
-        }
+        let [a, d, s, r] = contour_adsr(patch.exciter_envelope_shape);
+        self.envelope.set_adsr(a, d, s, r);
     }
 
     /// `Process(patch, frequency, strength, gate_in, blow_in, strike_in, raw, center, sides, size)`;
