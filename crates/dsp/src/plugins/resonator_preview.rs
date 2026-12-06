@@ -15,12 +15,15 @@
 //!   it has fallen [`FLOOR_DB`] below its peak for [`QUIET`] frames, and the window is that time
 //!   rounded up to a whole second, at least [`MIN_SECONDS`] and at most [`MAX_SECONDS`] (the render
 //!   stops there: the budget of one request).
-//! - **The outline** is the render's minimum and maximum over [`COLUMNS`] equal spans of the window.
+//! - **The outline** is the render's own minimum and maximum over each of [`COLUMNS`] equal spans of
+//!   the window (zero only for a span past the render's end).
 //! - **The partials** are the peaks of the spectrum of the first [`FFT_SIZE`] frames (Hann window):
 //!   local maxima between [`PARTIALS_LOW_HZ`] and [`PARTIALS_HIGH_HZ`] no more than
 //!   [`PARTIALS_FLOOR_DB`] below the strongest, at most [`MAX_PARTIALS`] of them, in dB relative to
 //!   the strongest.
-//! - Deterministic: the same request renders the same values.
+//! - Deterministic: the same request renders the same values on the same platform and build
+//!   (repeatability, not cross-platform equality: the render uses the platform's floating-point
+//!   library, so another platform may differ in the last bits).
 
 use super::{BLOCK, RESONATOR_INFO, ResonatorInstrument};
 use crate::Plugin;
@@ -145,15 +148,19 @@ pub fn window(x: &[f32]) -> (Option<f32>, usize) {
     (Some(ring), window_of(ring))
 }
 
-/// The minimum and maximum of each of [`COLUMNS`] equal spans of the first `frames` of `x` (a span
-/// past the render's end reads 0).
+/// The minimum and maximum of each of [`COLUMNS`] equal spans of the first `frames` of `x`: the
+/// span's own extremes (an all-positive span's minimum is above zero, an all-negative span's
+/// maximum below it); an empty span (past the render's end) reads 0.
 #[must_use]
 pub fn outline(x: &[f32], frames: usize) -> Vec<[f32; 2]> {
     (0..COLUMNS)
         .map(|c| {
             let (a, b) = (c * frames / COLUMNS, ((c + 1) * frames / COLUMNS).max(c * frames / COLUMNS + 1));
             let span = x.get(a.min(x.len())..b.min(x.len())).unwrap_or(&[]);
-            span.iter().fold([0.0f32, 0.0f32], |[lo, hi], v| [lo.min(*v), hi.max(*v)])
+            match span.split_first() {
+                None => [0.0, 0.0],
+                Some((first, rest)) => rest.iter().fold([*first, *first], |[lo, hi], v| [lo.min(*v), hi.max(*v)]),
+            }
         })
         .collect()
 }

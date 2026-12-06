@@ -1,5 +1,5 @@
 //! The panel's strike preview (#778): the render is the instrument's own output for one strike at
-//! C3, deterministic, its window follows how long the strike rings, its partials are the render's
+//! C3, deterministic on one platform and build, its window follows how long the strike rings, its partials are the render's
 //! spectral peaks, and rendering one leaves a playing instrument alone.
 
 use super::preview::{
@@ -86,6 +86,35 @@ fn the_outline_is_the_min_and_max_of_each_span() {
     assert_eq!(o[COLUMNS - 1], [-4095.0 / 4096.0, 4094.0 / 4096.0]);
     // Past the render's end a span reads zero.
     assert_eq!(outline(&x, 8192)[COLUMNS - 1], [0.0, 0.0]);
+}
+
+/// A span on one side of zero reports its own extremes: an all-positive span's minimum is its
+/// smallest value, not zero, and an all-negative span's maximum its largest.
+#[test]
+fn a_one_sided_span_reports_its_own_extremes() {
+    // Four frames a span: span c holds 0.25 + k/16 + c/8192 for k = 0..3 (all positive) in the
+    // first half, the negatives of the same in the second half.
+    let x: Vec<f32> = (0..4096)
+        .map(|i| {
+            let v = 0.25 + (i % 4) as f32 / 16.0 + (i / 4) as f32 / 8192.0;
+            if i < 2048 { v } else { -v }
+        })
+        .collect();
+    let o = outline(&x, 4096);
+    for (c, got) in o.iter().enumerate() {
+        // The same sums as the samples, in the same order (the smallest and the largest of the span).
+        let (lo, hi) = (0.25 + 0.0 / 16.0 + c as f32 / 8192.0, 0.25 + 3.0 / 16.0 + c as f32 / 8192.0);
+        let want = if c < 512 { [lo, hi] } else { [-hi, -lo] };
+        assert_eq!(*got, want, "span {c}");
+    }
+    assert!(o[..512].iter().all(|s| s[0] > 0.0), "an all-positive span's minimum is above zero");
+    assert!(o[512..].iter().all(|s| s[1] < 0.0), "an all-negative span's maximum is below zero");
+    // A constant span reads that value twice; an empty one (past the end) zero.
+    let flat = outline(&[0.5f32; 4096], 4096);
+    assert!(flat.iter().all(|s| *s == [0.5, 0.5]));
+    let short = outline(&[-0.5f32; 2048], 4096);
+    assert_eq!(short[0], [-0.5, -0.5]);
+    assert_eq!(short[COLUMNS - 1], [0.0, 0.0], "past the render's end");
 }
 
 #[test]
