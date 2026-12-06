@@ -15,7 +15,8 @@
 //! once per transition (`status_line`).
 //!
 //! ADR 0043 slice 1 groundwork (unused by the app until that slice's activation): the typed
-//! ingress of the selected sync source's transport messages (`source`).
+//! ingress of the selected sync source's transport messages (`source`) and the slice-1
+//! selected-source matrix as a literal table (`source_matrix`).
 //!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
@@ -29,6 +30,7 @@ mod phase;
 mod readers;
 mod reducer;
 mod source;
+mod source_matrix;
 mod status_line;
 mod types;
 
@@ -46,6 +48,7 @@ use reducer::next;
 pub use source::{
     Decoded, Ineligible, IngressCutoff, SelectedSource, SongPosition, SourceEvent, SourceMessage, continue_target, decode, followed_start_target,
 };
+pub use source_matrix::{Resolved, SourceCell, SourceRow, StartKind, resolve, source_row, spp_suppression_eligible};
 pub use status_line::{MessageKind, Shows, StatusLine, StatusMessage, StatusState};
 pub use types::{
     DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Speed,

@@ -5,7 +5,7 @@
 //! still decode every message through `midi_transport::decode` and dispatch it as a local control.
 //! Slice 1's activation routes the selected source's Start, Continue, Stop and Song Position
 //! Pointer through [`decode`], [`SelectedSource::check`] and the selected-source matrix
-//! (slice 1 groundwork as well) instead, exactly once and never also through the button path.
+//! ([`super::source_matrix`]) instead, exactly once and never also through the button path.
 //!
 //! What is here:
 //! - [`decode`]: a complete transport envelope's bytes to a [`SourceMessage`]. The input parser
