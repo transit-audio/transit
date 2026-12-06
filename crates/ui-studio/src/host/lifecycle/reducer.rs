@@ -57,52 +57,16 @@ pub fn cell(row: Row, col: Col) -> &'static [Op] {
 pub fn next(phase: &TransportPhase, event: &Event, facts: &Facts) -> Step {
     let mut run = Run { col: Col::of(phase), phase: *phase, effects: Vec::new(), event, facts };
     let result = if run.holds() { run.row_ops(event.row()) } else { Ok(false) };
-    match result {
-        // A refusal keeps the phase and has no effect (record section 9: refused cells do not
-        // write retained).
-        Err(refusal) => Step { phase: *phase, effects: Vec::new(), result: Err(refusal) },
-        Ok(_) => {
-            // Stop first (tables A legend, `!`): for a pass-ending transition that requests Stop,
-            // the Stop submission is attempted first and the pass finalization (with its
-            // record-off) follows it.
-            if let (Some(finish), Some(stop)) =
-                (run.effects.iter().position(|e| *e == Effect::FinishPass), run.effects.iter().position(|e| *e == Effect::SubmitStop))
-                && finish < stop
-            {
-                let effect = run.effects.remove(finish);
-                run.effects.insert(stop, effect);
-            }
-            // B7: leaving StartPending or Playing sets speed Normal first.
-            let normal = Effect::SetSpeed(Speed::Normal);
-            let left_start_or_play = matches!(phase, TransportPhase::StartPending | TransportPhase::Playing)
-                && !matches!(run.phase, TransportPhase::StartPending | TransportPhase::Playing);
-            if left_start_or_play && !run.effects.contains(&normal) {
-                run.effects.insert(0, normal);
-            }
-            let has = |f: fn(&Effect) -> bool| run.effects.iter().any(f);
-            let disposition = if has(|e| matches!(e, Effect::Hold(_))) {
-                Disposition::Held
-            } else if has(|e| matches!(e, Effect::Defer)) {
-                Disposition::Deferred
-            } else if has(|e| {
-                matches!(
-                    e,
-                    Effect::SubmitStart(_)
-                        | Effect::SubmitStop
-                        | Effect::SubmitRecord(_)
-                        | Effect::SubmitLocate(_)
-                        | Effect::SubmitRelease
-                        | Effect::SubmitSetLoop
-                        | Effect::SubmitRenderPlay
-                )
-            }) {
-                Disposition::Submitted
-            } else {
-                Disposition::NoEffect
-            };
-            Step { phase: run.phase, effects: run.effects, result: Ok(disposition) }
-        }
-    }
+    run.finish(phase, result)
+}
+
+/// The transition for `event` in `phase` with `facts`, applying `ops` (cells of the matrix named
+/// by another table, ADR 0043's selected-source matrix) in place of the event's own row, with the
+/// same refusal, ordering and speed rules as [`next`].
+pub(super) fn next_ops(phase: &TransportPhase, event: &Event, facts: &Facts, ops: &[Op]) -> Step {
+    let mut run = Run { col: Col::of(phase), phase: *phase, effects: Vec::new(), event, facts };
+    let result = run.ops(ops);
+    run.finish(phase, result)
 }
 
 /// The ticket of the current pass, in the phases that carry one.
@@ -135,6 +99,58 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// The step a run ends in: a refusal keeps `began` with no effect; otherwise the effects in
+    /// order (Stop first, then the speed invariant) and the command's result.
+    fn finish(mut self, began: &TransportPhase, result: Result<bool, Refusal>) -> Step {
+        let phase = began;
+        match result {
+            // A refusal keeps the phase and has no effect (record section 9: refused cells do not
+            // write retained).
+            Err(refusal) => Step { phase: *phase, effects: Vec::new(), result: Err(refusal) },
+            Ok(_) => {
+                // Stop first (tables A legend, `!`): for a pass-ending transition that requests Stop,
+                // the Stop submission is attempted first and the pass finalization (with its
+                // record-off) follows it.
+                if let (Some(finish), Some(stop)) =
+                    (self.effects.iter().position(|e| *e == Effect::FinishPass), self.effects.iter().position(|e| *e == Effect::SubmitStop))
+                    && finish < stop
+                {
+                    let effect = self.effects.remove(finish);
+                    self.effects.insert(stop, effect);
+                }
+                // B7: leaving StartPending or Playing sets speed Normal first.
+                let normal = Effect::SetSpeed(Speed::Normal);
+                let left_start_or_play = matches!(phase, TransportPhase::StartPending | TransportPhase::Playing)
+                    && !matches!(self.phase, TransportPhase::StartPending | TransportPhase::Playing);
+                if left_start_or_play && !self.effects.contains(&normal) {
+                    self.effects.insert(0, normal);
+                }
+                let has = |f: fn(&Effect) -> bool| self.effects.iter().any(f);
+                let disposition = if has(|e| matches!(e, Effect::Hold(_))) {
+                    Disposition::Held
+                } else if has(|e| matches!(e, Effect::Defer)) {
+                    Disposition::Deferred
+                } else if has(|e| {
+                    matches!(
+                        e,
+                        Effect::SubmitStart(_)
+                            | Effect::SubmitStop
+                            | Effect::SubmitRecord(_)
+                            | Effect::SubmitLocate(_)
+                            | Effect::SubmitRelease
+                            | Effect::SubmitSetLoop
+                            | Effect::SubmitRenderPlay
+                    )
+                }) {
+                    Disposition::Submitted
+                } else {
+                    Disposition::NoEffect
+                };
+                Step { phase: self.phase, effects: self.effects, result: Ok(disposition) }
+            }
+        }
+    }
+
     fn push(&mut self, effect: Effect) {
         if !self.effects.contains(&effect) {
             self.effects.push(effect);

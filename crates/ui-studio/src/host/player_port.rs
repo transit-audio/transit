@@ -89,8 +89,9 @@ impl Port<Sequence> for PlayerPort<'_> {
                 StartCommand::Play | StartCommand::TogglePlay | StartCommand::HalfSpeed => app.cursor_start(),
                 StartCommand::PlayExact(at) => (at, None, app.wanted_loop()),
                 StartCommand::PlaySelection => app.selection_start(),
-                // Record is never a Play-family submission.
-                StartCommand::Record => return Submitted::Refused(NOT_A_START.into()),
+                // Record is never a Play-family submission, and a held selected-source start is
+                // resolved to an exact start before it is submitted (ADR 0043 slice 1).
+                StartCommand::Record | StartCommand::Source(_) => return Submitted::Refused(NOT_A_START.into()),
             };
             let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
             let result = submit::play(p, app.engine.session(), from, end, looped);
@@ -251,6 +252,13 @@ impl Port<Sequence> for PlayerPort<'_> {
 
     fn admit_held(&mut self, held: Held) {
         let request = match held.start {
+            // ADR 0043 slice 1: a selected-source start is held only through the source-aware
+            // events, which the app does not reach before the slice's activation; its release
+            // (target resolution and the recheck of its generations) arrives with that activation.
+            StartCommand::Source(_) => {
+                log::warn!("transport: a held selected-source start was dropped before sync activation");
+                return;
+            }
             StartCommand::Play => TransportRequest::Play,
             StartCommand::PlayExact(at) => TransportRequest::PlayExact(at),
             StartCommand::PlaySelection => TransportRequest::PlaySelection,

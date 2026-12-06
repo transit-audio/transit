@@ -3,6 +3,7 @@
 
 use super::matrix::{Refusal, Row};
 use super::phase::{CancelReason, RenderOutcome, TransportPhase};
+use super::source_reducer::SourceStart;
 use std::time::Duration;
 use transit_playback::CountIn;
 use transit_playback::record::start::{Point, StartFailure, Ticket};
@@ -63,6 +64,10 @@ pub enum StartCommand {
     TogglePlay,
     Record,
     HalfSpeed,
+    /// ADR 0043 slice 1: a selected-source Start or Continue held in Park's one held-start slot,
+    /// with its kind and generations, its target not yet resolved (resolved only when Park
+    /// completes and the held request is admitted). Never submitted as itself.
+    Source(SourceStart),
 }
 
 /// Park's one held start, stamped with the reset generation current when it was held.

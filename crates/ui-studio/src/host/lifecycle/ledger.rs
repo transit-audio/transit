@@ -29,6 +29,7 @@
 //!   does close the current start group, as every Stop does; closing a group retires none of its
 //!   members.
 
+use super::intent::{AppliedEvidence, ContinuationKind, EvidenceOutcome, Intentions, PendingPosition, PositionOrigin, PositionTarget};
 use super::types::{OWED_STOP_DEADLINE, StartGroup, Tracked};
 use std::time::Duration;
 use transit_playback::record::start::Ticket;
@@ -58,6 +59,9 @@ pub struct Ledger<S> {
     render_stops: Vec<S>,
     /// When the owed Stop was first owed; repeated stop requirements keep the earliest.
     owed_since: Option<Duration>,
+    /// ADR 0043 slice 1: the pending position intentions, observational only (`super::intent`).
+    /// Nothing that submits, retires, counts or blocks reads them.
+    intentions: Intentions<S>,
     /// Tests: the newest Stop (ordinary or the render's) ever submitted to this runtime, kept after
     /// it retires, so the invariant check can tell an executable Record from a cancelled one.
     #[cfg(test)]
@@ -84,6 +88,7 @@ impl<S> Default for Ledger<S> {
             render_play: None,
             render_stops: Vec::new(),
             owed_since: None,
+            intentions: Intentions::default(),
             #[cfg(test)]
             newest_submitted_stop: None,
             #[cfg(test)]
@@ -163,9 +168,17 @@ impl<S: Copy + Ord> Ledger<S> {
         }
     }
 
-    /// A submitted Locate is tracked with its target.
+    /// A submitted Locate is tracked with its target (a local one of reset generation zero; the
+    /// host's adapter uses [`Ledger::locate_from`]).
     pub fn locate(&mut self, s: S, at: Samples) {
+        self.locate_from(s, at, PositionOrigin::default());
+    }
+
+    /// A submitted Locate is tracked with its target; its position intention is kept with
+    /// `origin`, its runtime and an unresolved applied epoch (observational).
+    pub fn locate_from(&mut self, s: S, at: Samples, origin: PositionOrigin) {
         self.locates.push((s, at));
+        self.intentions.locate(self.runtime, s, at, origin);
     }
 
     pub fn release(&mut self, s: S) {
@@ -236,6 +249,7 @@ impl<S: Copy + Ord> Ledger<S> {
         }
         if let Some(i) = self.locates.iter().position(|(x, _)| *x == s) {
             self.locates.remove(i);
+            self.intentions.retire_locate(runtime, s);
             return Retired::Locate;
         }
         if take(&mut self.set_loops, &s) {
@@ -284,6 +298,36 @@ impl<S: Copy + Ord> Ledger<S> {
         *self = Self { runtime: self.runtime.wrapping_add(1), ..Self::default() };
     }
 
+    /// Observational: the continuation the phase carries after a transition
+    /// ([`super::intent::continuation_of`]), with the reset and source generations it was admitted
+    /// under. Changes nothing the ledger submits, retires, counts or blocks on.
+    pub fn observe_continuation(
+        &mut self,
+        continuation: Option<(ContinuationKind, PositionTarget)>,
+        reset_generation: u64,
+        source_generation: Option<u64>,
+    ) {
+        self.intentions.observe(continuation, reset_generation, source_generation);
+    }
+
+    /// Application evidence (ruling 7): the matching live Locate's applied epoch is filled from
+    /// it; evidence of another runtime or of a retired Locate creates nothing.
+    pub fn applied_evidence(&mut self, evidence: &AppliedEvidence<S>) -> EvidenceOutcome {
+        self.intentions.applied(evidence)
+    }
+
+    /// The effective latest position intention (record section 2, pending-locate equivalence):
+    /// the live position operation admitted last, a tracked Locate or Park's or Resume's
+    /// continuation. An older outstanding operation to the same position is not it.
+    pub fn effective_position_intention(&self) -> Option<&PendingPosition<S>> {
+        self.intentions.effective()
+    }
+
+    /// Every live position operation: the tracked Locates oldest first, then the continuation.
+    pub fn pending_positions(&self) -> impl Iterator<Item = &PendingPosition<S>> {
+        self.intentions.pending()
+    }
+
     /// The tracked requests, counted, as the matrix reads them.
     pub fn tracked(&self) -> Tracked {
         let n = |v: &Vec<S>| u32::try_from(v.len()).unwrap_or(u32::MAX);
@@ -305,6 +349,13 @@ impl<S: Copy + Ord> Ledger<S> {
     #[cfg(test)]
     pub fn locates(&self) -> &[(S, Samples)] {
         &self.locates
+    }
+
+    /// Tests: forget every position intention (the observational-invariant test compares a ledger
+    /// that keeps them with one that does not).
+    #[cfg(test)]
+    pub fn forget_intentions(&mut self) {
+        self.intentions = Intentions::default();
     }
 
     /// Tests: the tickets of the tracked Records, oldest first.

@@ -17,6 +17,9 @@
 //! ADR 0043 slice 1 groundwork (unused by the app until that slice's activation): the typed
 //! ingress of the selected sync source's transport messages (`source`) and the slice-1
 //! selected-source matrix as a literal table (`source_matrix`).
+//! Installment 1b: the pending position intentions beside the ledger, observational only
+//! (`intent`), and the source-aware lifecycle events decided through that table (`source_reducer`),
+//! unreached by the host until the activation.
 //!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
@@ -24,6 +27,7 @@
 mod capabilities;
 mod driver;
 mod held;
+mod intent;
 mod ledger;
 mod matrix;
 mod phase;
@@ -31,11 +35,18 @@ mod readers;
 mod reducer;
 mod source;
 mod source_matrix;
+mod source_reducer;
 mod status_line;
 mod types;
 
-pub use driver::{Applied, Host, HostEvent, Lifecycle, Observed, Port, ReceiptKind, Stage, Submission, Submitted, Tagged, admit_on, deliver_on};
+pub use driver::{
+    Applied, Host, HostEvent, Lifecycle, Observed, Port, ReceiptKind, Stage, Submission, Submitted, Tagged, admit_on, admit_source_on, deliver_on,
+};
 pub use held::{Deferred, DeferredFull, HeldStart};
+pub use intent::{
+    AppliedEpoch, AppliedEvidence, Continuation, ContinuationKind, EvidenceOutcome, Operation, PendingPosition, PlayerLocate, PositionOrigin,
+    PositionTarget, continuation_of,
+};
 pub use ledger::{FrontierRetired, Ledger, Retired};
 pub use matrix::{Col, Op, Refusal, Row, header, row};
 pub use phase::{AfterStop, CancelReason, Observation, ParkEnd, PassObservation, RenderJob, RenderOutcome, StopReason, TransportPhase, state_text};
@@ -49,6 +60,7 @@ pub use source::{
     Decoded, Ineligible, IngressCutoff, SelectedSource, SongPosition, SourceEvent, SourceMessage, continue_target, decode, followed_start_target,
 };
 pub use source_matrix::{Resolved, SourceCell, SourceRow, StartKind, resolve, source_row, spp_suppression_eligible};
+pub use source_reducer::{SourceAction, SourceStart, StartTargets};
 pub use status_line::{MessageKind, Shows, StatusLine, StatusMessage, StatusState};
 pub use types::{
     DEFERRED_LIMIT, Disposition, Effect, Event, Facts, Held, Message, OWED_STOP_DEADLINE, Outcome, PlayOf, RecordPrep, RecordStart, Speed,
@@ -65,5 +77,7 @@ mod effects_testing;
 mod grid_tests;
 #[cfg(test)]
 mod matrix_tests;
+#[cfg(test)]
+mod sync_settings_tests;
 #[cfg(test)]
 mod tests;

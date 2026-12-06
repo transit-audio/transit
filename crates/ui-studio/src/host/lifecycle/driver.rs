@@ -56,8 +56,10 @@
 //!   belonged to the retired runtime.
 
 use super::held::{Deferred, HeldStart};
+use super::intent::{PositionOrigin, continuation_of};
 use super::ledger::{Ledger, Retired};
 use super::phase::{AfterStop, TransportPhase};
+use super::source_reducer::{SourceAction, StartTargets, next_source};
 use super::types::{Effect, Event, Facts, Held, PlayOf, RecordStart, Speed, StartCommand, Step};
 use std::time::Duration;
 use transit_playback::CountIn;
@@ -319,6 +321,19 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
         admit_on(&mut Pair { lifecycle: self, port }, event, o, command, now)
     }
 
+    /// ADR 0043 slice 1 (unreached by the host until the slice's activation): the step for the
+    /// source-aware event `action` with the current facts.
+    pub fn next_source(&self, action: &SourceAction, targets: &StartTargets, o: Observed) -> Step {
+        next_source(&self.phase, action, &self.facts(o), targets)
+    }
+
+    /// ADR 0043 slice 1 (unreached by the host until the slice's activation): admit the
+    /// source-aware event `action`, decided and applied in one call like [`Lifecycle::admit`]. It
+    /// carries no host command, so it never defers one.
+    pub fn admit_source(&mut self, action: SourceAction, targets: StartTargets, o: Observed, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
+        admit_source_on(&mut Pair { lifecycle: self, port }, action, targets, o, now)
+    }
+
     /// Deliver an event drained from a Player: checked against the current runtime, then decided
     /// and applied in the same call, so no decision made from it can outlive a replacement. `None`
     /// (nothing applied) when it was drained under another runtime (a retired Player's), however
@@ -339,7 +354,11 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             Submission::Record(start) => self.requests.record(s, start.ticket),
             Submission::RecordOff => self.requests.record_off(s),
             Submission::Stop => self.requests.stop(s),
-            Submission::Locate(at) => self.requests.locate(s, at),
+            Submission::Locate(at) => {
+                // ADR 0043 slice 1: the Locate's position intention is kept with its reset
+                // generation (observational; a local Locate has no source generation).
+                self.requests.locate_from(s, at, PositionOrigin { reset_generation: self.reset_generation, ..PositionOrigin::default() })
+            }
             Submission::Release => self.requests.release(s),
             Submission::SetLoop => self.requests.set_loop(s),
             Submission::RenderPlay => self.requests.render_play(s),
@@ -445,6 +464,19 @@ pub fn admit_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, event: HostEvent, o:
     apply(h, step, command, now)
 }
 
+/// Admit the source-aware event `action` on the lifecycle `h` holds (ADR 0043 slice 1, unreached
+/// by the host until the slice's activation): decided and applied in one call.
+pub fn admit_source_on<S: Copy + Ord, C, H: Host<S, C>>(
+    h: &mut H,
+    action: SourceAction,
+    targets: StartTargets,
+    o: Observed,
+    now: Duration,
+) -> Applied<C> {
+    let step = h.lifecycle().next_source(&action, &targets, o);
+    apply(h, step, None, now)
+}
+
 /// Deliver an event drained from a Player on the lifecycle `h` holds: checked against the current
 /// runtime, then decided and applied in the same call. `None` (nothing applied) for another
 /// runtime's.
@@ -463,6 +495,9 @@ pub fn deliver_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, tagged: Tagged<Eve
 fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration) -> Applied<C> {
     let out = apply_effects(h, step, command, now);
     let l = h.lifecycle();
+    // ADR 0043 slice 1, observational: the continuation (Park's or Resume's target) the phase now
+    // carries; it changes nothing the ledger submits, retires, counts or blocks on.
+    l.requests.observe_continuation(continuation_of(&l.phase), l.reset_generation, None);
     if l.speed == Speed::Half && !matches!(l.phase, TransportPhase::StartPending | TransportPhase::Playing) {
         l.speed = Speed::Normal;
         host_effect(h, Effect::SetSpeed(Speed::Normal));

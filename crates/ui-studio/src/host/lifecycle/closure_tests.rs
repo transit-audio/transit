@@ -160,6 +160,7 @@ fn command(start: StartCommand, prep: RecordPrep) -> Event {
         StartCommand::TogglePlay => Event::TogglePlay,
         StartCommand::Record => Event::Record(prep),
         StartCommand::HalfSpeed => Event::HalfSpeed,
+        StartCommand::Source(_) => panic!("the closure's held starts are the ordinary commands"),
     }
 }
 
