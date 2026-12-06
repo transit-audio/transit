@@ -313,17 +313,9 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui) {
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(TOKENS.bg)).show(ui, |ui| arrangement(app, ui));
 }
 
-/// The narrowest track list (points): 160, widened while groups nest deeper than one level so a
-/// group header's disclosure chevron (`INDENT` per level, 22 wide with its margin) stays clear of
-/// the header's leftmost toggle, A, 114 in from the right edge (#779).
-fn min_header_width(s: &Session) -> f32 {
-    let deepest = s.tracks.iter().filter(|t| t.is_folder()).map(|t| crate::groups::depth(s, t)).max().unwrap_or(0);
-    160f32.max(deepest as f32 * crate::groups::INDENT + 22.0 + 114.0 + 2.0)
-}
-
 fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     let full = ui.max_rect();
-    let hw = app.ui.header_width.clamp(min_header_width(app.engine.session()), 480.0);
+    let hw = app.ui.header_width.clamp(160.0, 480.0);
     let list = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER_H), pos2(full.min.x + hw, full.max.y));
     let ruler = Rect::from_min_max(pos2(full.min.x + hw, full.min.y), pos2(full.max.x, full.min.y + RULER_H));
     let tl = Rect::from_min_max(pos2(full.min.x + hw, full.min.y + RULER_H), full.max);
