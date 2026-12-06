@@ -110,9 +110,16 @@ fn a_close_requested_during_the_reopen_keeps_the_editor_closed() {
     settle(&host);
     // The UI's handle of the same editor, closing it from inside the reopen's close.
     let mut ui = plugin.editor().unwrap();
-    *log.on_close.lock().unwrap() = Some(Box::new(move || ui.close()));
+    let (queued, close_queued) = mpsc::channel::<()>();
+    *log.on_close.lock().unwrap() = Some(Box::new(move || {
+        ui.close();
+        let _ = queued.send(());
+    }));
     log.reopen.store(true, Ordering::SeqCst);
     editor.set_header(&header("picked"));
+    // The UI's close is queued from inside the header job: wait until it is in the queue before
+    // settling, or the settling job could be queued ahead of it and return before it has run.
+    assert!(close_queued.recv_timeout(WAIT).is_ok(), "the reopen's close ran the UI's close");
     settle(&host);
     assert_eq!(calls(&log), ["create", "editor_open", "set_header", "take_reopen", "editor_close", "editor_close"], "not opened again");
     assert!(!editor.is_open());
