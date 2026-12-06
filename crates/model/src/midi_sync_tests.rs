@@ -1,0 +1,199 @@
+//! ADR 0043 slice 1 (installment 1b): the MIDI sync preferences, their defaults and persistence,
+//! the single-source transaction and its refusals, and the effective accessors forced Off.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use serde_json::json;
+
+fn port(name: &str) -> SyncPort {
+    SyncPort { backend: "fake".into(), name: name.into(), ordinal: 0, id: String::new() }
+}
+
+fn mode(name: &str, mode: SyncMode) -> SyncChange {
+    SyncChange::InputMode { port: port(name), mode }
+}
+
+/// A configuration with something in every field: two inputs (one requesting a source), an
+/// output with every switch changed and both delays.
+fn configured() -> SyncPrefs {
+    let mut p = SyncPrefs::default();
+    p.transact(
+        &[
+            mode("A", SyncMode::Transport),
+            SyncChange::InputDelay { port: port("B"), ms: -12.5 },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Clock, on: true },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Transport, on: true },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::SongPosition, on: false },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::IdleClock, on: false },
+            SyncChange::OutputDelay { port: port("Out"), ms: 7.0 },
+        ],
+        true,
+    )
+    .unwrap();
+    p
+}
+
+#[test]
+fn sync_preference_defaults_and_an_empty_configuration_writes_nothing() {
+    let none = SyncPrefs::default();
+    assert!(none.is_empty());
+    assert_eq!(serde_json::to_value(&none).unwrap(), json!({}), "nothing stored writes nothing");
+    assert_eq!(serde_json::from_value::<SyncPrefs>(json!({})).unwrap(), none);
+    // Absent fields of an entry take the record's defaults: mode Off, delays zero, Clock and
+    // Transport off, Song Position and Idle clock on.
+    let read: SyncPrefs = serde_json::from_value(json!({
+        "inputs": [{"port": {"backend": "fake", "name": "A"}}],
+        "outputs": [{"port": {"backend": "fake", "name": "Out"}}],
+    }))
+    .unwrap();
+    let (input, output) = (&read.inputs[0], &read.outputs[0]);
+    assert_eq!((input.mode, input.input_delay_ms), (SyncMode::Off, 0.0));
+    assert_eq!((output.clock, output.transport, output.song_position, output.idle_clock, output.output_delay_ms), (false, false, true, true, 0.0));
+    // Every value back at its default: the entries go, and the preferences write nothing again.
+    let mut p = configured();
+    p.transact(
+        &[
+            mode("A", SyncMode::Off),
+            SyncChange::InputDelay { port: port("B"), ms: 0.0 },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Clock, on: false },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Transport, on: false },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::SongPosition, on: true },
+            SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::IdleClock, on: true },
+            SyncChange::OutputDelay { port: port("Out"), ms: 0.0 },
+        ],
+        true,
+    )
+    .unwrap();
+    assert_eq!(serde_json::to_value(&p).unwrap(), json!({}));
+}
+
+#[test]
+fn sync_preferences_persist_and_hostile_delays_read_in_range() {
+    let p = configured();
+    let saved = serde_json::to_value(&p).unwrap();
+    assert_eq!(
+        saved,
+        json!({
+            "inputs": [
+                {"port": {"backend": "fake", "name": "A", "ordinal": 0, "id": ""}, "mode": "transport", "input_delay_ms": 0.0},
+                {"port": {"backend": "fake", "name": "B", "ordinal": 0, "id": ""}, "mode": "off", "input_delay_ms": -12.5},
+            ],
+            "outputs": [
+                {"port": {"backend": "fake", "name": "Out", "ordinal": 0, "id": ""}, "clock": true, "transport": true,
+                 "song_position": false, "idle_clock": false, "output_delay_ms": 7.0},
+            ],
+        })
+    );
+    assert_eq!(serde_json::from_value::<SyncPrefs>(saved).unwrap(), p, "the preferences round trip");
+    // A hand-edited file: the stored value is kept as read, the app reads it in range.
+    let hostile: SyncPrefs = serde_json::from_value(json!({
+        "inputs": [{"port": {"backend": "fake", "name": "A"}, "input_delay_ms": 9000.0}],
+        "outputs": [{"port": {"backend": "fake", "name": "Out"}, "output_delay_ms": -9000.0}],
+    }))
+    .unwrap();
+    assert_eq!((hostile.inputs[0].input_delay_ms(), hostile.outputs[0].output_delay_ms()), (MAX_SYNC_DELAY_MS, -MAX_SYNC_DELAY_MS));
+    // A change stores a finite in-range value, so a save never writes a non-number.
+    let mut p = SyncPrefs::default();
+    p.transact(&[SyncChange::InputDelay { port: port("A"), ms: f32::NAN }, SyncChange::OutputDelay { port: port("Out"), ms: 600.0 }], true).unwrap();
+    assert_eq!(p.outputs[0].output_delay_ms, MAX_SYNC_DELAY_MS);
+    assert!(p.input(&port("A")).is_none(), "a NaN delay is stored as the default zero");
+}
+
+#[test]
+fn a_transaction_without_exclusive_ok_changes_nothing() {
+    let before = configured();
+    let mut p = before.clone();
+    let changes = [
+        mode("B", SyncMode::Transport),
+        SyncChange::InputDelay { port: port("A"), ms: 3.0 },
+        SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Clock, on: false },
+        SyncChange::OutputDelay { port: port("Other"), ms: 1.0 },
+    ];
+    assert_eq!(p.transact(&changes, false), Err(SyncRefusal::NotExclusive));
+    assert_eq!(p, before, "the entire transaction is left unchanged");
+    assert_eq!(SyncRefusal::NotExclusive.text(), "Stop the transport and finish pending work before changing sync settings.");
+    // Each single change is refused alike.
+    for change in &changes {
+        assert_eq!(p.transact(std::slice::from_ref(change), false), Err(SyncRefusal::NotExclusive));
+        assert_eq!(p, before);
+    }
+}
+
+#[test]
+fn transport_and_clock_is_refused_and_a_stored_request_stays_inactive() {
+    // An attempted activation is refused, even with exclusive_ok and beside valid changes.
+    let before = configured();
+    let mut p = before.clone();
+    let attempt = [SyncChange::InputDelay { port: port("A"), ms: 2.0 }, mode("B", SyncMode::TransportAndClock)];
+    assert_eq!(p.transact(&attempt, true), Err(SyncRefusal::ClockFollowUnavailable));
+    assert_eq!(p, before);
+    assert_eq!(SyncRefusal::ClockFollowUnavailable.text(), "Transport and Clock is not available in this build.");
+    // A restored request stays stored: it occupies the requested-source slot, contributes no
+    // effective source, and saving writes it back unchanged (never silently Transport-only).
+    let restored: SyncPrefs =
+        serde_json::from_value(json!({"inputs": [{"port": {"backend": "fake", "name": "C"}, "mode": "transport_and_clock"}]})).unwrap();
+    assert_eq!(restored.requested_source().map(|i| (i.port.name.as_str(), i.mode)), Some(("C", SyncMode::TransportAndClock)));
+    assert!(restored.effective_source().is_none());
+    assert_eq!(serde_json::to_value(&restored).unwrap()["inputs"][0]["mode"], json!("transport_and_clock"));
+    // Changing something else keeps it stored.
+    let mut kept = restored.clone();
+    kept.transact(&[SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Clock, on: true }], true).unwrap();
+    assert_eq!(kept.input(&port("C")).map(|i| i.mode), Some(SyncMode::TransportAndClock));
+}
+
+#[test]
+fn choosing_a_source_turns_every_other_input_off() {
+    let mut p: SyncPrefs =
+        serde_json::from_value(json!({"inputs": [{"port": {"backend": "fake", "name": "C"}, "mode": "transport_and_clock", "input_delay_ms": 4.0}]}))
+            .unwrap();
+    // Another port's available mode replaces the stored inactive request in the same transaction.
+    p.transact(&[mode("A", SyncMode::Transport)], true).unwrap();
+    assert_eq!(p.input(&port("C")).map(|i| (i.mode, i.input_delay_ms)), Some((SyncMode::Off, 4.0)), "turned Off, its delay kept");
+    assert_eq!(p.requested_source().map(|i| i.port.name.as_str()), Some("A"));
+    p.transact(&[mode("B", SyncMode::Transport)], true).unwrap();
+    assert!(p.input(&port("A")).is_none(), "A turned Off (and, all default, no longer stored)");
+    assert_eq!(p.requested_source().map(|i| i.port.name.as_str()), Some("B"));
+    // Off on the source leaves no source.
+    p.transact(&[mode("B", SyncMode::Off)], true).unwrap();
+    assert!(p.requested_source().is_none());
+    // Two non-Off inputs in a hand-edited file request nothing until one is chosen.
+    let mut two: SyncPrefs = serde_json::from_value(json!({"inputs": [
+        {"port": {"backend": "fake", "name": "A"}, "mode": "transport"},
+        {"port": {"backend": "fake", "name": "B"}, "mode": "transport"},
+    ]}))
+    .unwrap();
+    assert!(two.requested_source().is_none());
+    two.transact(&[mode("B", SyncMode::Transport)], true).unwrap();
+    assert_eq!(two.requested_source().map(|i| i.port.name.as_str()), Some("B"));
+    // Identity: an id names the port whatever its name; without an id, name plus ordinal.
+    let with_id = SyncPort { id: "usb#1".into(), ..port("Renamed") };
+    assert!(with_id.same_port(&SyncPort { id: "usb#1".into(), ..port("A") }));
+    assert!(!with_id.same_port(&port("Renamed")), "an identified port is not an anonymous one");
+    assert!(!port("A").same_port(&SyncPort { ordinal: 1, ..port("A") }));
+    assert!(!port("A").same_port(&SyncPort { backend: "alsa".into(), ..port("A") }));
+}
+
+#[test]
+fn an_explicit_idle_clock_off_survives_clock_off_and_on() {
+    let mut p = SyncPrefs::default();
+    let out = port("Out");
+    let switch = |switch, on| SyncChange::OutputSwitch { port: out.clone(), switch, on };
+    p.transact(&[switch(SyncSwitch::Clock, true), switch(SyncSwitch::IdleClock, false)], true).unwrap();
+    p.transact(&[switch(SyncSwitch::Clock, false)], true).unwrap();
+    assert_eq!(p.output(&out).map(|o| (o.clock, o.idle_clock)), Some((false, false)), "kept while Clock is off");
+    p.transact(&[switch(SyncSwitch::Clock, true)], true).unwrap();
+    assert_eq!(p.output(&out).map(|o| (o.clock, o.idle_clock)), Some((true, false)));
+}
+
+#[test]
+fn the_effective_accessors_are_off_whatever_is_stored() {
+    // Before the activation of slice 1, a restored nonempty configuration activates nothing.
+    let p = configured();
+    assert!(p.requested_source().is_some() && p.output(&port("Out")).is_some_and(|o| o.clock && o.transport));
+    assert!(p.effective_source().is_none());
+    assert_eq!(p.effective_output(&port("Out")), EffectiveOutput::OFF);
+    let restored: SyncPrefs = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+    assert!(restored.effective_source().is_none());
+    assert_eq!(restored.effective_output(&port("Out")), EffectiveOutput::OFF);
+}

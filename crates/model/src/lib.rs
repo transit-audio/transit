@@ -34,6 +34,8 @@ pub mod midi_transport;
 pub use midi_transport::{TransportControl, TransportPrefs, TransportProfiles};
 mod midi_output;
 mod midi_route;
+pub mod midi_sync;
+pub use midi_sync::SyncPrefs;
 mod mixer;
 pub mod pad_notes;
 #[cfg(test)]
