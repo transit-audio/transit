@@ -22,28 +22,36 @@ impl Track {
 }
 
 impl Session {
-    /// The tracks inside the plain group `g` (a routing folder that is not a rack), at any depth,
-    /// in session order: the walk goes on through the plain groups inside it, which are not
-    /// members themselves. A rack inside it is one member: its instruments are its chains, played
-    /// from the rack's own input, so the walk does not enter it. Empty when `g` is not a plain
-    /// group.
+    /// The tracks inside the plain group `g` (a routing folder that is not a rack), nested up to
+    /// 64 folder levels deep (`g` at most the 64th folder above the track), in session order: the
+    /// walk goes on through the plain groups inside it, which are not members themselves. A rack
+    /// inside it is one member: its instruments are its chains, played from the rack's own input,
+    /// so the walk does not enter it. A track nested deeper than 64 levels, or whose folder chain
+    /// loops (a hostile file), is not reached. Empty when `g` is not a plain group.
     #[must_use]
     pub fn group_members_deep(&self, g: TrackId) -> Vec<TrackId> {
+        self.group_members_counted(g, &mut || {})
+    }
+
+    /// [`Self::group_members_deep`], calling `step` once for every folder link the walk follows
+    /// (a test bounds the walk through it).
+    fn group_members_counted(&self, g: TrackId, step: &mut impl FnMut()) -> Vec<TrackId> {
         if !self.track(g).is_some_and(|t| t.is_folder() && !t.is_rack()) {
             return Vec::new();
         }
         self.tracks
             .iter()
-            .filter(|t| t.id != g && !(t.is_folder() && !t.is_rack()) && self.reaches_through_groups(t.folder, t.id, g))
+            .filter(|t| t.id != g && !(t.is_folder() && !t.is_rack()) && self.reaches_through_groups(t.folder, t.id, g, step))
             .map(|t| t.id)
             .collect()
     }
 
     /// Whether the folder chain from `start` (the folder of track `from`) reaches `g` through
-    /// plain groups only.
-    fn reaches_through_groups(&self, start: Option<TrackId>, from: TrackId, g: TrackId) -> bool {
+    /// plain groups only, looking at no more than [`MAX_DEPTH`] folders.
+    fn reaches_through_groups(&self, start: Option<TrackId>, from: TrackId, g: TrackId, step: &mut impl FnMut()) -> bool {
         let mut cur = start.filter(|f| *f != from);
         for _ in 0..MAX_DEPTH {
+            step();
             let Some(f) = cur else { return false };
             if f == g {
                 return true;
@@ -60,7 +68,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
-    use crate::{ChannelFormat, Rack, Session, TrackKind};
+    use crate::{ChannelFormat, Rack, Session, TrackId, TrackKind};
 
     #[test]
     fn a_group_reaches_its_nested_members_but_not_a_racks_chains_or_itself() {
@@ -82,8 +90,57 @@ mod tests {
         assert!(s.group_members_deep(rack).is_empty(), "a rack is not a plain group");
         assert!(s.group_members_deep(a).is_empty(), "a track is not a group");
         assert!(!s.group_members_deep(outer).contains(&outside));
-        // A cycle in a hostile file ends the walk.
-        s.track_mut(outer).unwrap().folder = Some(inner);
-        assert!(s.group_members_deep(outer).len() <= 4);
+    }
+
+    /// The walk over `s` for group `g`, failing the test instead of hanging once it has followed
+    /// more folder links than the depth guard allows for every track together.
+    fn bounded_members(s: &Session, g: TrackId) -> (Vec<TrackId>, usize) {
+        let bound = s.tracks.len() * super::MAX_DEPTH;
+        let mut steps = 0usize;
+        let members = s.group_members_counted(g, &mut || {
+            steps += 1;
+            assert!(steps <= bound, "the folder walk followed more than {bound} links: a cycle was not stopped");
+        });
+        (members, steps)
+    }
+
+    #[test]
+    fn a_folder_cycle_that_never_reaches_the_queried_group_ends_the_walk() {
+        let mut s = Session::default();
+        // The queried group, unrelated to the cycle, with one member.
+        let band = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Band"));
+        let kick = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+        // A hostile file: two groups that are each other's folder, and a track inside the loop.
+        let left = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Left"));
+        let right = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Right"));
+        let lost = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Lost"));
+        for (t, f) in [(kick, band), (left, right), (right, left), (lost, left)] {
+            s.track_mut(t).unwrap().folder = Some(f);
+        }
+        let (members, steps) = bounded_members(&s, band);
+        assert_eq!(members, vec![kick]);
+        // Kick reaches Band in one link; Lost goes round the loop until the guard stops it.
+        assert_eq!(steps, 1 + super::MAX_DEPTH, "Lost's walk is cut at the depth guard");
+        // Inside the loop each group still reaches the track below it.
+        assert_eq!(bounded_members(&s, left).0, vec![lost]);
+        assert_eq!(bounded_members(&s, right).0, vec![lost]);
+    }
+
+    #[test]
+    fn a_group_reaches_a_track_64_folders_down_but_not_65() {
+        let mut s = Session::default();
+        let mut folders = Vec::new();
+        for i in 0..65 {
+            let f = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some(&format!("G{i}")));
+            if let Some(&above) = folders.last() {
+                s.track_mut(f).unwrap().folder = Some(above);
+            }
+            folders.push(f);
+        }
+        let leaf = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Deep"));
+        s.track_mut(leaf).unwrap().folder = folders.last().copied();
+        // folders[64] is the first folder above the leaf, folders[1] the 64th, folders[0] the 65th.
+        assert_eq!(s.group_members_deep(folders[1]), vec![leaf]);
+        assert!(s.group_members_deep(folders[0]).is_empty(), "beyond the 64-level bound");
     }
 }
