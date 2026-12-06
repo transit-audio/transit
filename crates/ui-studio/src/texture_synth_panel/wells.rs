@@ -14,8 +14,10 @@
 //!   envelope at the equal-power height of the grains already sounding (1 / √(n + 1)), the first
 //!   in `signal` with its fill, the rest in `ink.ghost`; seconds under it in `readout.axis`. With
 //!   Latch on the axis counts notes: a tick per note and a bar on each note that starts a grain.
-//!   With Freeze on, a dashed `signal` line at one second: after it no grain starts and the ones
-//!   sounding hold their level (dashed).
+//!   With Freeze on, a dashed `signal` line (at one second in the free stream, halfway across the
+//!   note axis with Latch on): after it no grain starts. In the free stream the grains sounding at
+//!   the line hold their level (dashed); with Latch on only the line and the bars before it are
+//!   drawn, because note spacing is unknown.
 //! - **Envelope well:** one grain's envelope over its whole length, as the synth renders it;
 //!   readouts `GRAIN · 949 ms` and Shape's share.
 //!
