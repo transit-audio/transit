@@ -1205,3 +1205,46 @@ Decided 2026-12-05 on the maintainer's delegation, each with its alternative:
 2. **Song Position output in the zone.** Keep the receiver stopped without sending a fabricated SPP, then automatically attempt section 5’s prepared-sixteenth recovery after re-entry. Pattern mode remains independently available. Alternative: on entering the zone, transmit SPP 0 once while keeping the receiver stopped, explicitly displaying a clamped receiver position; retain the same recovery timing after re-entry. That alternative permits a clamped display and must replace the prohibition on clamped SPP. Neither choice changes the local Start target or cycle.
 
 3. **Output during real-time render.** An Internal-mode real-time render may send configured transport and clock from its applied transport evidence; offline render sends none. Incoming transport remains refused under ADR 0062’s Rendering rules. Alternative: suppress all sync output for the duration of Rendering while retaining those same incoming-command refusals and settlement rules. Making incoming Stop cancel a render is a separate change to ADR 0062, not part of this output alternative.
+
+## Amendment 2026-12-06: slice 1 rulings on silent points
+
+Proposed 2026-12-06; not yet judged. Each entry names the question it answers, followed by the added rule.
+
+1. **Fault in a NoEffect cell.** Question: does a faulted lifecycle refuse a selected-source Start or Continue in Reset and in the phases whose ordinary cell is NoEffect?
+
+   After ingress validation and supersession, Rendering refuses with Tn first; otherwise a faulted lifecycle refuses every selected-source Start or Continue with the existing fault text, including messages whose ordinary phase cell is NoEffect and messages received in Reset; only then do the remaining phase cells apply.
+
+2. **Reopen pending.** Question: does a selected-source exact start in Stopped obey the reopen-pending Tr refusal, and is a Park-held request checked again at release?
+
+   A selected-source Start or Continue admitted as an exact start in Stopped obeys the same reopen-pending Tr refusal as C2; a Park-held request is rechecked at release, with Rendering and fault precedence unchanged.
+
+3. **Retained position.** Question: does a followed Start or Continue write the retained position, and when?
+
+   A followed Start or Continue writes retained to its resolved, floored target when admitted as an exact start under C2’s position-effect rules; holding the request does not write retained, and refused or NoEffect requests leave it unchanged.
+
+4. **Stopped source Stop.** Question: what does a selected-source Stop do in Stopped, where no held or deferred work can exist?
+
+   In Stopped, selected-source Stop applies the ingress cutoff and cancellation supersession before resolving to NoEffect; it submits no Player Stop and changes neither cursor nor retained position.
+
+5. **Cutoff generation.** Question: which generation does `IngressCutoff` carry?
+
+   IngressCutoff.generation identifies the input-port opening whose offered sequence it bounds; source-selection generation and session-reset generation are validated separately, and sequence values from different openings are never compared.
+
+6. **Selected-source feedback eligibility.** Question: what can make the selected source itself ineligible under the feedback guard?
+
+   Selecting a sync input suspends effective sync sending to every same-device output, so that output does not in turn suspend the selected input; ingress feedback eligibility is derived from the acknowledged guard configuration and its cutoffs, and any unresolved guard transition fails closed until that configuration is established.
+
+7. **Applied transport epoch.** Question: which transport epoch does a pending Player position operation carry?
+
+   A pending Player position operation carries an unresolved applied epoch until matching application evidence supplies the epoch produced by that operation; a submission-time epoch may be retained separately but must never be labeled or used as its applied epoch, and late evidence must not recreate a retired position intention.
+
+8. **Stored inactive Transport and Clock.** Question: does a restored but unavailable Transport and Clock request count as the selected source in the single-source transaction?
+
+   A restored but unavailable Transport and Clock request occupies the single requested-source slot while contributing no effective source, wait or feedback-send suspension; selecting another port’s available non-Off mode turns that stored request Off in the same transaction, whereas an attempted unavailable activation is refused without changing the transaction.
+
+### Decided by delegation; the maintainer may overturn
+
+- Item 1: the visible fault refusal, rather than silence, of a selected-source Start or Continue in Reset and in the phases whose ordinary cell is NoEffect.
+- Item 3: the retained-position writes of a followed Start or Continue.
+- Item 6, only its behavior during an unresolved guard transition: failing closed until the acknowledged guard configuration is established.
+- Item 8: the preferences policy for a restored but unavailable Transport and Clock request.
