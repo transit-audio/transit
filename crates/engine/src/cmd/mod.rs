@@ -34,6 +34,7 @@ mod midi_map;
 mod midi_output;
 mod midi_time;
 mod mix;
+mod mix_arm;
 mod more_util;
 mod options;
 mod plugin_presets;

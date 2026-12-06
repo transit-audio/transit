@@ -40,26 +40,32 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
-        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool}", has_selection, |e, p| toggle(
-            e,
-            p,
-            "mix.record_arm",
-            |s, t, v| set_grouped(s, t, "record", |tr| if tr.kind.has_playlist() {
-                tr.mixer.record_arm = v
-            }),
-            |tr| tr.mixer.record_arm
-        )),
-        cmd!(noundo "mix.input_monitor", "Input Monitoring", [], Some("Shift+I"), "{tracks?, value?: bool}", has_selection, |e, p| toggle(
-            e,
-            p,
-            "mix.input_monitor",
-            |s, t, v| {
-                if let Some(tr) = s.track_mut(t) {
-                    tr.mixer.input_monitor = v
-                }
-            },
-            |tr| tr.mixer.input_monitor
-        )),
+        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool} (a group arms its members)", has_selection, |e, p| {
+            super::mix_arm::toggle_members(
+                e,
+                p,
+                &super::mix_arm::ARM,
+                |s, t, v| set_grouped(s, t, "record", |tr| if tr.kind.has_playlist() {
+                    tr.mixer.record_arm = v
+                }),
+                |tr| tr.mixer.record_arm,
+                transit_model::Track::can_record_arm,
+            )
+        }),
+        cmd!(noundo "mix.input_monitor", "Input Monitoring", [], Some("Shift+I"), "{tracks?, value?: bool} (a group monitors its members)", has_selection, |e, p| {
+            super::mix_arm::toggle_members(
+                e,
+                p,
+                &super::mix_arm::MONITOR,
+                |s, t, v| {
+                    if let Some(tr) = s.track_mut(t) {
+                        tr.mixer.input_monitor = v
+                    }
+                },
+                |tr| tr.mixer.input_monitor,
+                transit_model::Track::can_input_monitor,
+            )
+        }),
         cmd!("mix.phase_invert", "Phase Invert", [], None, "{tracks?, value?: bool}", has_selection, |e, p| toggle(
             e,
             p,
