@@ -4,16 +4,17 @@
 //!   on; it does not move the played pitch, so it is not under Pitch) as a mono dropdown, then the
 //!   four macros at size L, each with its per-model sub-label ([`super::models`]) and its ring when
 //!   a route moves it.
-//! - **Strike** (Accent, with the header hint `Soft notes strike darker`) and **Pitch** (Tune, Bend)
+//! - **Strike** (Accent, with the header hint `Soft notes darker`) and **Pitch** (Tune, Bend)
 //!   side by side at size M.
 //! - **Output:** Spread and Level, the divider, then Voices as a segmented `1 2 4` and under it the
-//!   caption that says what the count does to the two sides (derived from `polyphony`).
+//!   caption that says what the count does to the two sides (derived from `polyphony`), wrapped to
+//!   the column's width.
 
 use super::models::model_text;
 use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
 use crate::device_editor::{Lead, dropdown};
-use crate::instrument_editor::{Dev, InstrumentLayout, caption, finish, knob_row, knob_row_with, panel, section_hint, section_label, segments};
+use crate::instrument_editor::{self, Dev, InstrumentLayout, caption, finish, knob_row, knob_row_with, panel, section_hint, section_label, segments};
 use crate::theme::TOKENS;
 use crate::tokens::layout as space;
 use crate::widgets::{knob, r4, segmented};
@@ -27,7 +28,7 @@ pub const TONIC_W: f32 = 64.0;
 /// The Voices segments.
 pub const VOICES: [&str; 3] = ["1", "2", "4"];
 /// The Strike section's hint.
-pub const HINT: &str = "Soft notes strike darker";
+pub const HINT: &str = "Soft notes darker";
 /// The gap between a control and its caption.
 const CAPTION_GAP: f32 = 6.0;
 
@@ -115,9 +116,11 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let cx = inner.min.x + knobs_w + 8.0;
     ui.painter().line_segment([pos2(cx, inner.min.y), pos2(cx, inner.max.y)], Stroke::new(1.0, t.line));
     let col = Rect::from_min_max(pos2(cx + 8.0, inner.min.y), inner.max);
-    // Voices and its caption, centered in the column as one block.
-    let cap_h = crate::widgets::role_size(ui.painter(), &crate::tokens::LABEL_CAPTION, "Hg").y;
-    let block = segmented::HEIGHT + CAPTION_GAP + cap_h;
+    // Voices and its caption, centered in the column as one block (the caption wraps to the
+    // column's width: the one-voice caption takes two lines at the minimum width).
+    let text = voices_caption(dev.index(app, "polyphony"));
+    let lines = instrument_editor::caption_lines(ui, text, col.width()).len().max(1);
+    let block = segmented::HEIGHT + CAPTION_GAP + lines as f32 * instrument_editor::caption_line_h(ui);
     let vy = col.center().y - block / 2.0;
     crate::widgets::role_text(
         ui.painter(),
@@ -129,8 +132,7 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     );
     let sw = segmented_width(ui);
     segments(app, ui, dev, "polyphony", &VOICES, Rect::from_min_size(pos2(col.max.x - sw, vy), vec2(sw, segmented::HEIGHT)), None, lay, out);
-    let text = voices_caption(dev.index(app, "polyphony"));
-    caption(ui, pos2(col.max.x, vy + segmented::HEIGHT + CAPTION_GAP), text, "polyphony", crate::help::Id::ResonatorPolyphony, dev, out);
+    caption(ui, pos2(col.max.x, vy + segmented::HEIGHT + CAPTION_GAP), col.width(), text, "polyphony", crate::help::Id::ResonatorPolyphony, dev, out);
 }
 
 /// The Voices control's width: its segments at their text.

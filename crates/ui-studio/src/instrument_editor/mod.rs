@@ -113,8 +113,11 @@ pub struct StrikeLayout {
 #[derive(Debug, Clone, Default)]
 pub struct CaptionRecord {
     pub owner: String,
+    /// The whole text, and the rect of all its lines.
     pub text: String,
     pub rect: [f32; 4],
+    /// Each painted line and its rect (one for a text that fits its width; a caption wraps).
+    pub lines: Vec<(String, [f32; 4])>,
 }
 
 /// The hero row's oscillator panel as last drawn.
@@ -464,14 +467,57 @@ pub(crate) fn knob_row_with(
 
 /// A derived caption under a control (README, Derived caption): what the control's current
 /// choice does, in `label.caption`, its right edge and top at `right_top`, with the control's
-/// help entry. Recorded by the parameter it explains.
+/// help entry, wrapped at spaces to lines no wider than `max_w` (right-aligned, one under the
+/// other; [`caption_lines`]). Recorded by the parameter it explains, with each line.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn caption(ui: &Ui, right_top: Pos2, text: &str, param: &str, help: crate::help::Id, dev: Dev, out: &mut InstrumentLayout) -> Rect {
-    let r = widgets::role_text(ui.painter(), &tokens::LABEL_CAPTION, text, TOKENS.text_faint, Align2::RIGHT_TOP, right_top);
-    let resp = ui.interact(r, egui::Id::new(("instrument_caption", dev.uid(), param)), Sense::hover());
+pub(crate) fn caption(
+    ui: &Ui,
+    right_top: Pos2,
+    max_w: f32,
+    text: &str,
+    param: &str,
+    help: crate::help::Id,
+    dev: Dev,
+    out: &mut InstrumentLayout,
+) -> Rect {
+    let line_h = caption_line_h(ui);
+    let mut all = Rect::NOTHING;
+    let mut lines = Vec::new();
+    for (i, line) in caption_lines(ui, text, max_w).into_iter().enumerate() {
+        let at = right_top + egui::vec2(0.0, i as f32 * line_h);
+        let r = widgets::role_text(ui.painter(), &tokens::LABEL_CAPTION, line, TOKENS.text_faint, Align2::RIGHT_TOP, at);
+        all = all.union(r);
+        lines.push((line.to_string(), r4(r)));
+    }
+    let resp = ui.interact(all, egui::Id::new(("instrument_caption", dev.uid(), param)), Sense::hover());
     crate::help::hover(ui, &resp, help);
-    out.captions.push(CaptionRecord { owner: param.to_string(), text: text.to_string(), rect: r4(r) });
-    r
+    out.captions.push(CaptionRecord { owner: param.to_string(), text: text.to_string(), rect: r4(all), lines });
+    all
+}
+
+/// A caption's line height (`label.caption`).
+pub fn caption_line_h(ui: &Ui) -> f32 {
+    widgets::role_size(ui.painter(), &tokens::LABEL_CAPTION, "Hg").y
+}
+
+/// `text` broken at spaces into the fewest lines no wider than `max_w` in `label.caption`, filled
+/// greedily (a single word wider than `max_w` keeps a line to itself).
+pub fn caption_lines<'a>(ui: &Ui, text: &'a str, max_w: f32) -> Vec<&'a str> {
+    let width = |s: &str| widgets::role_size(ui.painter(), &tokens::LABEL_CAPTION, s).x;
+    let mut lines = Vec::new();
+    let mut start = 0;
+    let mut end = 0;
+    for (i, _) in text.match_indices(' ').chain(std::iter::once((text.len(), ""))) {
+        if end > start && width(&text[start..i]) > max_w {
+            lines.push(&text[start..end]);
+            start = end + 1;
+        }
+        end = i;
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
 }
 
 /// A section header's hint (README, Section header hint): a short line on what the section does,
@@ -492,7 +538,7 @@ pub(crate) fn section_hint(
         widgets::role_text(ui.painter(), &tokens::LABEL_CAPTION, text, TOKENS.text_faint, Align2::RIGHT_CENTER, pos2(head.max.x, label.center().y));
     let resp = ui.interact(r, egui::Id::new(("instrument_hint", dev.uid(), panel)), Sense::hover());
     crate::help::hover(ui, &resp, help);
-    out.hints.push(CaptionRecord { owner: panel.to_string(), text: text.to_string(), rect: r4(r) });
+    out.hints.push(CaptionRecord { owner: panel.to_string(), text: text.to_string(), rect: r4(r), lines: vec![(text.to_string(), r4(r))] });
     r
 }
 

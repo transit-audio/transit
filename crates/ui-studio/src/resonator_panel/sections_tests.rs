@@ -88,7 +88,7 @@ fn the_strike_header_carries_its_hint() {
     let (t, tr) = T::open();
     let p = t.panel(tr);
     let hint = p.hints.iter().find(|h| h.owner == "strike").expect("the Strike hint");
-    assert_eq!(hint.text, "Soft notes strike darker");
+    assert_eq!(hint.text, "Soft notes darker");
     let strike = p.panels.iter().find(|x| x.0 == "strike").unwrap().1;
     assert!(hint.rect[0] >= strike[0] && hint.rect[2] <= strike[2] && hint.rect[3] < p.knob("accent").unwrap().knob.dial[1], "{:?}", hint.rect);
 }

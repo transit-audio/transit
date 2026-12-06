@@ -1,6 +1,6 @@
-//! The harness of the Resonator panel's tests (the Macro Oscillator's): the app driven the way a
-//! user drives it,
-//! synthetic input one frame at a time (no player, no sleeps, no wall clock: each frame advances
+//! The harness of the Resonator panel's tests (the Macro Oscillator's, with the shipped IBM Plex
+//! fonts installed as the app installs them): the app driven the way a user drives it, synthetic
+//! input one frame at a time (no player, no sleeps, no wall clock: each frame advances
 //! a fixed 1/60 s).
 
 use crate::builtin_editor::{EditorLayout, RowLayout};
@@ -31,7 +31,10 @@ impl T {
         let mut app = StudioApp::new(transit_engine::Engine::default(), None, Services::default());
         app.ui.show_mixer = true;
         app.ui.show_devices = true;
-        let mut t = T { app, ctx: egui::Context::default(), time: 0.0, shapes: Vec::new(), screen: egui::vec2(1400.0, 900.0) };
+        let ctx = egui::Context::default();
+        // The shipped fonts, as the app installs them (they apply from the next frame).
+        ctx.set_fonts(crate::fonts::bundled_for_tests());
+        let mut t = T { app, ctx, time: 0.0, shapes: Vec::new(), screen: egui::vec2(1400.0, 900.0) };
         t.frames(3);
         t
     }
