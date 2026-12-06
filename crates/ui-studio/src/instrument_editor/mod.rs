@@ -398,6 +398,12 @@ pub(crate) fn knob_at_sub(
 /// [`knob_at_sub`] printing `shown_text` in place of the parameter's value text when given: a value
 /// the instrument derives from the parameter for the current model (the Modal Voice's FM Pair
 /// prints its quantized ratio). The control's row records the text printed.
+///
+/// The printed text is for display only. Its value field opens on the parameter's own value
+/// ([`exact_entry`]: it reads back to the stored value bit for bit, so an unchanged Enter or a
+/// click elsewhere writes nothing and adds no undo step), and accepts only a plain number in the
+/// parameter's unit ([`strict_entry`]): a derived syntax typed there (`3:1`) is refused, never read
+/// as its leading number.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn knob_at_shown(
     app: &mut StudioApp,
@@ -415,12 +421,14 @@ pub(crate) fn knob_at_shown(
     let Some(p) = dev.param(id) else { return cell };
     let v = dev.value(app, id);
     let text = shown_text.map_or_else(|| crate::middle_c::param_text(p, v, app.ui.middle_c), str::to_string);
+    let entry = shown_text.map(|_| exact_entry(p, v));
     let dest = (family(dev.info.id).destination_of)(id);
     let synced = division_param(id);
     let k = knob::Knob {
         size,
         label,
         value_text: &text,
+        edit_text: entry.as_deref(),
         value: if synced { division_norm(v) } else { p.to_normalized(v) },
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),
@@ -433,6 +441,8 @@ pub(crate) fn knob_at_shown(
     let new = match shown.value {
         // A sync division's knob travels the divisions in duration order, not table order.
         Some(n) if synced && !shown.reset => Some(division_at(n)),
+        // A derived text's field takes a plain number only.
+        None if shown_text.is_some() => shown.typed.as_deref().and_then(|t| strict_entry(p, t)),
         _ => crate::device_editor::knob_value(p, &shown, app.ui.middle_c),
     };
     if shown.wheeled {
@@ -448,6 +458,22 @@ pub(crate) fn knob_at_shown(
     }
     out.knobs.push(KnobRecord { param: p.id.to_string(), label: label.to_string(), sub: sub.unwrap_or_default().to_string(), knob: shown.layout });
     cell
+}
+
+/// The text a derived-value knob's field opens with: the stored value `v` in the parameter's unit,
+/// written in the shortest form that reads back to the same `f32` (`46.875%`, where the knob's own
+/// text rounds to `46.9%`).
+pub(crate) fn exact_entry(p: &transit_dsp::ParamInfo, v: f32) -> String {
+    if p.unit == transit_dsp::Unit::Percent { format!("{v}%") } else { format!("{v}") }
+}
+
+/// A number typed into a derived-value knob's field: the whole text, after an optional `%` on a
+/// percentage, must be a number; anything else (a ratio `3:1`, a unit the parameter does not have)
+/// is refused rather than read as its leading number.
+pub(crate) fn strict_entry(p: &transit_dsp::ParamInfo, text: &str) -> Option<f32> {
+    let t = text.trim();
+    let t = if p.unit == transit_dsp::Unit::Percent { t.strip_suffix('%').map_or(t, str::trim_end) } else { t };
+    t.parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| p.clamp(v))
 }
 
 /// Knobs spread across `rect` (centered in equal slots, the board's `space-around`), from its top.

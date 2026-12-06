@@ -67,6 +67,9 @@ pub struct Knob<'a> {
     pub label: &'a str,
     /// The value as the caller formats it, in real units (`1.20 kHz`).
     pub value_text: &'a str,
+    /// The text the value field opens with for typing, when it is not `value_text` (a knob that
+    /// prints a derived value opens on its parameter's own value); `None` opens on `value_text`.
+    pub edit_text: Option<&'a str>,
     /// Normalized position, 0..1.
     pub value: f32,
     /// Where double-click returns (normalized).
@@ -84,7 +87,7 @@ pub struct Knob<'a> {
 
 impl<'a> Knob<'a> {
     pub fn new(label: &'a str, value_text: &'a str, value: f32) -> Knob<'a> {
-        Knob { size: Size::M, label, value_text, value, default: 0.0, bipolar: false, modulation: None, disabled: false, sub: None }
+        Knob { size: Size::M, label, value_text, edit_text: None, value, default: 0.0, bipolar: false, modulation: None, disabled: false, sub: None }
     }
 }
 
@@ -237,7 +240,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
             }
         }
         if value_resp.clicked() && editing.is_none() {
-            editing = Some(k.value_text.to_string());
+            editing = Some(k.edit_text.unwrap_or(k.value_text).to_string());
             opened = true;
         }
     }
