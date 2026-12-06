@@ -180,9 +180,12 @@ pub fn banks(value: f32) -> (usize, usize) {
 /// The mean of a random stream's interval factor: the trigger generator draws each interval as
 /// `-LogOneMinusX(0.1 + 0.9 u)` periods (u uniform in 0 to 1), its series for `-ln(1 - x)`.
 fn mean_interval() -> f32 {
-    const N: usize = 4096;
-    let sum: f32 = (0..N).map(|i| (-log_one_minus_x(F(0.1) + F(0.9) * F((i as f32 + 0.5) / N as f32))).0).sum();
-    sum / N as f32
+    static MEAN: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *MEAN.get_or_init(|| {
+        const N: usize = 4096;
+        let sum: f32 = (0..N).map(|i| (-log_one_minus_x(F(0.1) + F(0.9) * F((i as f32 + 0.5) / N as f32))).0).sum();
+        sum / N as f32
+    })
 }
 
 /// What the gate does at DENSITY `density` (0 to 1), latched or not.

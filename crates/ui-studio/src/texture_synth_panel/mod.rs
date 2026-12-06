@@ -50,6 +50,12 @@ use transit_model::TrackId;
 
 pub use pickers::ButtonState;
 
+/// Drops the data editor `uid` kept for its displays; called with the shared window cleanup when an
+/// editor closes (a no-op for any other instrument's editor).
+pub(crate) fn forget_editor(ctx: &egui::Context, uid: u64) {
+    wells::forget(ctx, uid);
+}
+
 /// The Texture Synth's id (#241).
 pub const TEXTURE_SYNTH: &str = "texture_synth";
 

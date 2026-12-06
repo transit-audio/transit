@@ -171,6 +171,14 @@ fn the_grain_lane_draws_the_trigger_generators_stream_with_each_grains_envelope(
     }
     t.set(tr, "density", 50.0);
     assert!(t.panel(tr).cloud.lane.grains.is_empty(), "latched at the center: no grain");
+    // Latch and Freeze: the marker at the middle of the sixteen notes and the stopped future bars
+    // (notes 1 and 7 only); no held-level line, the note spacing being unknown.
+    t.set(tr, "density", 28.0);
+    t.set(tr, "freeze", 1.0);
+    let l = t.panel(tr).cloud.lane;
+    assert!(l.freeze_x.is_some(), "the Freeze marker stays");
+    assert_eq!(l.grains.len(), 2, "notes 1 and 7 start before the freeze, 13 does not");
+    assert_eq!(l.held, 0, "a latched lane draws no held level");
 }
 
 #[test]

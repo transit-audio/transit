@@ -7,6 +7,23 @@
 use super::test_rig::{T, info, mid};
 use super::window::window_size;
 use egui::{Rect, pos2};
+use serde_json::json;
+
+#[test]
+fn closing_the_editor_drops_the_displays_kept_data() {
+    let (mut t, tr) = T::open();
+    let uid = t.window(tr).uid;
+    assert!(super::wells::kept(&t.ctx, uid), "an open editor keeps the data its displays drew");
+    t.frames(2);
+    assert!(super::wells::kept(&t.ctx, uid), "it stays while the editor is open");
+    t.run("window.close_editors", json!({}));
+    t.frames(2);
+    assert!(t.app.builtin_editor.windows.is_empty(), "the editor closed");
+    assert!(!super::wells::kept(&t.ctx, uid), "its data went with it");
+    // Reopening draws it afresh.
+    t.open_card(0);
+    assert!(super::wells::kept(&t.ctx, uid));
+}
 
 #[test]
 fn the_window_is_the_device_window_with_its_own_bar_and_footer() {

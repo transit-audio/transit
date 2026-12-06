@@ -58,7 +58,7 @@ fn the_sub_labels_follow_the_synths_rules() {
     // minimum rise of 0.5 ms x 2.2 lengthens 53.4 ms to 54.5 ms; the default is 364 ms; the
     // shortest, a decay at a third, 10.5 ms).
     for (size, shape, s) in [(85.0, 60.0, "949 ms"), (55.0, 20.0, "54.5 ms"), (75.0, 50.0, "364 ms"), (100.0 / 3.0, 100.0 / 3.0, "10.5 ms")] {
-        assert_eq!(size_sub(size, shape), s, "{size} {shape}");
+        assert_eq!(size_sub(super::wells::compute(size, shape, 25.0, false).seconds), s, "{size} {shape}");
     }
     // Shape: the hold share below a third, then the rise share.
     for (v, s) in
@@ -124,7 +124,7 @@ fn the_streams_read_as_the_trigger_generator_runs() {
     assert_eq!(lane_left(stream(50.0, false)), "GRAINS · ONE PER NOTE");
     // 0.949 s at 14.23 per second: 13.5 overlapping, the mockup's "≈14 overlap of 32".
     assert_eq!(lane_right(stream(20.0, false), 0.9494, false), "949 ms each · ≈14 overlap of 32");
-    assert_eq!(lane_right(stream(0.0, false), 4.0, false), "4.00 s each · pool of 32 full");
+    assert_eq!(lane_right(stream(0.0, false), 4.0, false), "4.00 s each · nominal overlap exceeds 32");
     assert_eq!(lane_right(stream(20.0, false), 0.9494, true), "FROZEN · no new grains, levels hold");
     assert_eq!(lane_right(stream(50.0, false), 0.9494, false), "949 ms each");
     assert_eq!(lane_axis(stream(28.0, true)).as_deref(), Some("each tick a note · a grain on every 6th note"));

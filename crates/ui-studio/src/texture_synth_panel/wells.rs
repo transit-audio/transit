@@ -152,10 +152,26 @@ fn key(size: f32, shape: f32, density: f32, latched: bool) -> [u32; 4] {
     [size.to_bits(), shape.to_bits(), density.to_bits(), u32::from(latched)]
 }
 
+/// Where editor `uid`'s displays' data is kept.
+fn cloud_id(uid: u64) -> egui::Id {
+    egui::Id::new(("texture_synth_cloud", uid))
+}
+
+/// Drops editor `uid`'s kept data (its window closed).
+pub(crate) fn forget(ctx: &egui::Context, uid: u64) {
+    ctx.data_mut(|d| d.remove::<Arc<Cloud>>(cloud_id(uid)));
+}
+
+/// Whether editor `uid` has kept data.
+#[cfg(test)]
+pub(crate) fn kept(ctx: &egui::Context, uid: u64) -> bool {
+    ctx.data(|d| d.get_temp::<Arc<Cloud>>(cloud_id(uid))).is_some()
+}
+
 /// The displays' data for editor `uid` at these values: kept from the last frame while they do not
 /// change.
 pub(crate) fn cloud(ctx: &egui::Context, uid: u64, size: f32, shape: f32, density: f32, latched: bool) -> Arc<Cloud> {
-    let id = egui::Id::new(("texture_synth_cloud", uid));
+    let id = cloud_id(uid);
     let k = key(size, shape, density, latched);
     if let Some(c) = ctx.data(|d| d.get_temp::<Arc<Cloud>>(id)).filter(|c| c.key == k) {
         return c;
@@ -338,11 +354,8 @@ pub(crate) fn lane(p: &egui::Painter, rect: Rect, cloud: &Cloud, stream: Stream,
             clip.line_segment([pos2(x, base), pos2(x, top)], Stroke::new(2.0, if i == 0 { t.signal } else { t.ink_ghost }));
             grains.push([x - 1.0, x + 1.0, top, *share]);
         }
-        if frozen && let Some(last) = grains.last() {
-            // Frozen: the last grain started holds its level.
-            clip.extend(Shape::dashed_line(&[pos2(last[1], last[2]), pos2(plot.max.x, last[2])], Stroke::new(1.5, t.signal), 4.0, 3.0));
-            held = 1;
-        }
+        // Frozen: the Freeze marker and the stopped future bars only; the note spacing is not known,
+        // so no sounding grain's level is drawn held.
         let ay = plot.max.y + 4.0;
         let l = widgets::role_text(p, &tokens::READOUT_AXIS, "notes →", t.text_faint, Align2::LEFT_TOP, pos2(plot.min.x, ay));
         ticks.push(("notes →".to_string(), r4(l)));

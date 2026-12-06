@@ -372,6 +372,8 @@ pub(crate) fn end_frame(app: &mut StudioApp, ctx: &egui::Context) {
     // A window that closed leaves its position as its device's, for instances never opened before.
     for gone in st.shown.iter().filter(|s| !now.iter().any(|n| n.0 == s.0)) {
         app.ui.device_windows.insert(gone.3.to_string(), [gone.1.min.x, gone.1.min.y]);
+        // The Texture Synth's kept display data goes with its editor.
+        crate::texture_synth_panel::forget_editor(ctx, gone.0);
     }
     let st = &mut app.builtin_editor.devices;
     if let Some(at) = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten()) {

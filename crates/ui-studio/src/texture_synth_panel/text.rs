@@ -60,9 +60,9 @@ pub fn seconds_text(s: f32) -> String {
     }
 }
 
-/// Size's sub-label: how long a grain sounds at Size and Shape (percent).
-pub fn size_sub(size: f32, shape: f32) -> String {
-    seconds_text(view::grain_seconds(size / 100.0, shape / 100.0))
+/// Size's sub-label: how long a grain sounds (the displays' kept length, [`super::wells::Cloud`]).
+pub fn size_sub(seconds: f32) -> String {
+    seconds_text(seconds)
 }
 
 /// Shape's sub-label: the hold share below a third, else the rise share (`hold 55%`, `rise 26%`).
@@ -190,7 +190,7 @@ pub fn lane_right(s: Stream, seconds: f32, frozen: bool) -> String {
             if n <= view::GRAINS {
                 format!("{each} · ≈{n} overlap of {}", view::GRAINS)
             } else {
-                format!("{each} · pool of {} full", view::GRAINS)
+                format!("{each} · nominal overlap exceeds {}", view::GRAINS)
             }
         }
         _ => each,

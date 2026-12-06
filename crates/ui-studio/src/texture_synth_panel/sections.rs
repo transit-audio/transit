@@ -90,7 +90,10 @@ pub(crate) fn show(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, lay: 
     let mw = toggle::width(ui, MONO);
     option(app, ui, dev, "mono_grains", MONO, Rect::from_min_size(pos2(head.max.x - mw, head.min.y), vec2(mw, HEADER_H)), lay, base);
     let (time, size, shape, pitch) = (dev.value(app, "time"), dev.value(app, "size"), dev.value(app, "shape"), dev.value(app, "pitch"));
-    let subs = [text::time_sub(time), text::size_sub(size, shape), text::shape_sub(shape), text::pitch_sub(pitch, app.ui.middle_c)];
+    // The grain length is the displays' kept one (the hero drew them with the same values this frame).
+    let (density, latched) = (dev.value(app, "density"), dev.on(app, "seed_latch"));
+    let seconds = super::wells::cloud(ui.ctx(), dev.uid(), size, shape, density, latched).seconds;
+    let subs = [text::time_sub(time), text::size_sub(seconds), text::shape_sub(shape), text::pitch_sub(pitch, app.ui.middle_c)];
     let row = Rect::from_min_max(pos2(inner.min.x, head.max.y + LABEL_GAP), inner.max);
     let items = [
         ("time", "Time", subs[0].as_str()),
