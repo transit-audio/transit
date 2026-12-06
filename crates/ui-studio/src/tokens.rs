@@ -425,7 +425,7 @@ pub mod range_map {
     pub const MARK_WIDTH: f32 = 2.0;
     /// How far the marker reaches above and below the strip.
     pub const MARK_OVERHANG: f32 = 3.0;
-    pub const FONT: TypeRole = role(Family::Mono, 500, 9.0, 0.06, false, Some(Ink::TextFaint));
+    pub const FONT: TypeRole = role(Family::Mono, 500, 9.0, 0.0, false, Some(Ink::TextFaint));
 }
 
 /// The section switch (`switch` in tokens.json).
