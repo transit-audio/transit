@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
-use transit_dsp::{EditorHeader, PluginEditor};
+use transit_dsp::EditorHeader;
 use transit_plugin_host::{Config, Host};
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -124,7 +124,7 @@ mod windows {
     //! window of ours (no plug-in code), on the host thread.
     use super::*;
     use std::sync::Mutex;
-    use transit_dsp::{Category, Plugin, PluginInfo};
+    use transit_dsp::{Category, Plugin, PluginEditor, PluginInfo};
     use transit_rt::editor_window::{self as window, EditorWindow};
 
     static INFO: PluginInfo = PluginInfo {
