@@ -11,7 +11,7 @@ text = "Chooses what rings: Modal (a bank of tuned modes, like a bar, a bell or 
 [[entry]]
 id = "resonator.strike_well"
 name = "Strike Display"
-text = "One strike at C3 at full velocity, rendered from the current settings by a copy of the instrument (the shaper and the matrix included): its outline over the time it rings, and under it the strongest partials from 50 Hz to 12 kHz. It follows every control, not the notes you play. The window is how long the strike takes to fall 60 dB, rounded up to a whole second from 1 to 4."
+text = "A fresh note at C3 at full velocity, held through the picture, rendered from the current settings by a copy of the instrument: through the Shaper and the modulation as they are set now (the mod wheel, pitch bend and aftertouch at rest). It shows the note's outline over time, and under it the strongest partials from 50 Hz to 12 kHz. It follows every control, not the notes you play. The display shows up to the first four seconds. It ends earlier when the strike has remained at least 60 dB below its peak for 100 ms, rounding the window up to a whole second with a minimum of one second. A four-second window may end while the strike is still ringing."
 
 [[entry]]
 id = "resonator.pad"
@@ -36,12 +36,12 @@ text = "How bright the strike and the ringing are: the exciter's filter and how 
 [[entry]]
 id = "resonator.damping"
 name = "Damping"
-text = "How long a strike rings: short at 0%, nearly forever at 100%. On String and Reverb it also sets the reverb's size and amount."
+text = "How long a strike rings: short at 0%, nearly forever at 100%. On String and Reverb it also sets the reverb's amount and decay time."
 
 [[entry]]
 id = "resonator.position"
 name = "Position"
-text = "Where the voice is struck or picked up, which brings out or hides partials (the feedback on FM Voice, the dry/reverb balance on String and Reverb)."
+text = "Where the voice is struck or picked up, which brings out or hides partials. On FM Voice it controls feedback. On String and Reverb it also crossmixes the two outputs before reverb."
 
 [[entry]]
 id = "resonator.accent"

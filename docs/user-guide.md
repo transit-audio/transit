@@ -1222,8 +1222,9 @@ open-source resonator firmware (MIT license), checked sample by sample against h
   is held (the pedal holds it). In the editor they sit behind the **Shaper** and **Modulation**
   section bars, open while in use; the matrix runs once for the whole instrument.
 - **The editor** (the device card's editor button) is laid out like the Macro Oscillator's. The
-  Model panel shows the model's name and description, a display of one strike at C3 rendered from
-  your current settings (its outline over the time it rings, and its strongest partials; on Chord
+  Model panel shows the model's name and description, a display of a fresh note at C3 held and
+  rendered from your current settings, through the Shaper and the modulation as they are set (its
+  outline over up to its first four seconds, and its strongest partials; on Chord
   Strings the readout names the chord Structure picks, such as `CHORD m7`), a pad that sets
   Brightness (across) and Damping (up), and the six models in a row. Beside it: Resonator (Tonic
   in its header, then the four macros, each with a line saying what it does for the model),
