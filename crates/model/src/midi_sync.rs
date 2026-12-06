@@ -30,7 +30,9 @@ pub const MAX_SYNC_DELAY_MS: f32 = 500.0;
 /// backend's stable id when it has one. Identity ([`SyncPort::same_port`]): within one backend a
 /// nonempty id identifies the port; without one, name plus ordinal does. A port with an id and a
 /// port without one are never the same. Every field defaults (the new-field rule of the model's
-/// serialized structs): an entry missing one loads, and simply names no present port.
+/// serialized structs): an entry missing one loads with that field at its default and is matched
+/// as such, so an entry without `id` and `ordinal` names the anonymous port of that name at
+/// ordinal zero.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SyncPort {

@@ -120,6 +120,19 @@ fn a_transaction_without_exclusive_ok_changes_nothing() {
     }
 }
 
+/// An attempted Transport and Clock activation while not `exclusive_ok` reports the unavailability
+/// text: no host state makes it available, so it is tested first (ADR 0043 slice 1, refusal
+/// order).
+#[test]
+fn transport_and_clock_without_exclusive_ok_reports_the_unavailability() {
+    let before = configured();
+    let mut p = before.clone();
+    let refusal = p.transact(&[mode("B", SyncMode::TransportAndClock)], false).unwrap_err();
+    assert_eq!(refusal, SyncRefusal::ClockFollowUnavailable);
+    assert_eq!(refusal.text(), "Transport and Clock is not available in this build.");
+    assert_eq!(p, before);
+}
+
 #[test]
 fn transport_and_clock_is_refused_and_a_stored_request_stays_inactive() {
     // An attempted activation is refused, even with exclusive_ok and beside valid changes.

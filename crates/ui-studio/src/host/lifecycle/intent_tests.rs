@@ -102,6 +102,23 @@ fn a_receipt_retires_only_its_own_position_intention() {
     assert!(l.idle());
 }
 
+/// Evidence matches its operation by runtime and action, never by position: a Player may apply a
+/// position other than the one requested, and the matching evidence still fills the epoch.
+#[test]
+fn matching_evidence_at_another_applied_position_fills_the_epoch() {
+    let mut l = Ledger::<u64>::default();
+    l.locate_from(5, A, origin(1));
+    let evidence = AppliedEvidence { runtime: 0, action: Some(5), epoch: 12, position: A + 37, playing: false };
+    assert_eq!(l.applied_evidence(&evidence), EvidenceOutcome::Resolved);
+    match l.effective_position_intention().map(|p| (p.target, p.operation)) {
+        Some((PositionTarget::At(target), Operation::Locate(locate))) => {
+            assert_eq!(locate.applied, AppliedEpoch::Applied(12));
+            assert_eq!(target, A, "the requested target is kept as requested");
+        }
+        other => panic!("the Locate is still pending: {other:?}"),
+    }
+}
+
 #[test]
 fn the_applied_epoch_stays_unresolved_until_matching_evidence_and_stale_evidence_creates_nothing() {
     let mut l = Ledger::<u64>::default();
