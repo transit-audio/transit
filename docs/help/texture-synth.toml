@@ -147,7 +147,7 @@ text = "One cycle of the wave the grains read at Time, drawn from the synth's ow
 [[entry]]
 id = "texture_synth.grain_lane"
 name = "Grain Display"
-text = "The grains a held key starts over two seconds at the current Density, Size and Shape, each drawn with its envelope and smaller as more overlap (equal power); a random stream is one draw of the synth's own trigger generator, and the picture does not follow the notes you play. With Latch on it counts notes instead, with a bar on each note that starts a grain. With Freeze on no grain starts after the dashed line and the sounding ones hold their level. The lane uses the base Size and Shape and does not model their randomness, Mono Grains or early grain stealing; its heights and overlap are illustrative."
+text = "The grains a held key starts over two seconds at the current Density, Size and Shape, each drawn with its envelope and smaller as more overlap (equal power); a random stream is one draw of the synth's own trigger generator, and the picture does not follow the notes you play. With Latch on it counts notes instead, with a bar on each note that starts a grain. With Freeze on no grain starts after the dashed line. With Latch off, grains still sounding at that line are drawn holding their level; with Latch on, the lane shows only the Freeze marker and the bars before it, because note spacing is unknown. The lane uses the base Size and Shape and does not model their randomness, Mono Grains or early grain stealing; its heights and overlap are illustrative."
 
 [[entry]]
 id = "texture_synth.envelope_well"
