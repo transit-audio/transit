@@ -297,6 +297,9 @@ pub fn settle_new_takes(s: &mut Session, track: TrackId, base: usize, new: &[Cli
     }
 }
 
+#[path = "takes_pass.rs"]
+pub mod pass;
+
 #[path = "takes_join.rs"]
 mod join;
 
