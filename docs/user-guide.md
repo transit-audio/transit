@@ -1341,12 +1341,26 @@ C++ code ([ADR 0033](adr/0033-built-in-instruments-mutable-instruments-port.md))
 - **Tune**, **Bend Range** and the matrix's Pitch move the voice. The mod wheel and aftertouch work
   through the matrix; Aftertouch to Strength plays the module's pressure input.
 - **FM Pair** (the last model) is the module's hidden voice: two FM oscillators through a filter
-  swept by the envelope, slowly circling in the stereo field. The panel keeps its knobs: Blow's
-  Level, Flow and Timbre set the first oscillator's level, ratio and FM amount, Strike's the
-  second's, Bow Level its detune and Bow Timbre the feedback; Geometry sets the filter's shape and
-  resonance, Brightness its cutoff, Damping how much the envelope opens it, Position the rotation.
+  swept by the envelope, slowly circling in the stereo field. The editor keeps every knob in its
+  place and gives it that voice's name: Blow becomes **Osc 1** (Level, Ratio and FM amount from
+  Level, Flow and Timbre), Strike **Osc 2**, Bow **Pair** (Detune from Bow Level, Feedback from Bow
+  Timbre); the Resonator panel becomes **Filter · Motion**: Geometry the filter's shape (low pass,
+  high pass, band pass) and resonance, Brightness its cutoff, Damping how much the envelope opens
+  it, Position the rotation. The two Ratio knobs print the ratio they land on (`2.00:1`).
 - The shaper and the modulation matrix are the Macro Oscillator's (transit's addition, off by
   default), on the instrument's output, following the gate.
+- **The editor** opens in the same kind of window as the Macro Oscillator's. The **Voice** panel
+  shows the model, and two displays drawn from your settings at C3 (not from the notes you play):
+  what excites the resonator (the envelope the bow and the blow follow, and the strike) and, past
+  the arrow, what rings (the modal bank's modes, each bar its weight at the pickup times how long
+  it rings next to the lowest mode; the string's harmonics at its pickup; the chord's strings,
+  named; on the FM Pair its filter). A pad sets Brightness and Damping together, and the model buttons put the three
+  resonators on one row and the hidden FM Pair on its own. Beside it, the four resonator knobs
+  say what they do for the current model, over **Play** (Velocity, Tune, Bend) and **Output**
+  (Space, which names its range and marks the freeze at 175%, and Level). Under them sit
+  **Contour** (with the gate line), **Bow**, **Blow** and **Strike**, the Mallet with a strip
+  showing its four strike types. The Shaper and Modulation sections follow; the credit and the
+  rate line are in the footer.
 
 The firmware runs at 32 kHz; its output is converted to the session rate and the delay (49 samples
 at 44.1 kHz, 53 at 48 kHz, 97 at 88.2 kHz, 105 at 96 kHz) goes to delay compensation. An instrument
