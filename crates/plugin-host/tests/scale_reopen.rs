@@ -35,9 +35,10 @@ fn header(title: &str) -> EditorHeader {
     EditorHeader { title: title.into(), ..EditorHeader::default() }
 }
 
-/// The editor asks for a reopen after its header: the host thread runs its close and then its
-/// open, once each, on the thread that made it, right after the header; the editor is open
-/// afterwards and the UI saw no error. A header that asks for nothing closes nothing.
+/// The editor asks for a reopen after its header: the host thread runs its close and then the
+/// reopen's open (`open_again`, which keeps the queued edits; never the user's `open`), once each,
+/// on the thread that made it, right after the header; the editor is open afterwards and the UI
+/// saw no error. A header that asks for nothing closes nothing.
 #[test]
 fn a_reopen_runs_the_editors_close_then_its_open_once_on_its_host_thread() {
     let host = host();
@@ -50,7 +51,7 @@ fn a_reopen_runs_the_editors_close_then_its_open_once_on_its_host_thread() {
     log.reopen.store(true, Ordering::SeqCst);
     editor.set_header(&header("picked"));
     settle(&host);
-    assert_eq!(calls(&log), ["create", "editor_open", "set_header", "take_reopen", "editor_close", "editor_open"]);
+    assert_eq!(calls(&log), ["create", "editor_open", "set_header", "take_reopen", "editor_close", "editor_open_again"]);
     let threads: Vec<_> = log.calls.lock().unwrap().iter().map(|(_, t)| *t).collect();
     assert!(threads.iter().all(|t| *t == threads[0]), "all on the host thread");
     assert!(editor.is_open());
@@ -58,7 +59,7 @@ fn a_reopen_runs_the_editors_close_then_its_open_once_on_its_host_thread() {
     editor.set_header(&header("nothing to reopen"));
     settle(&host);
     assert_eq!(calls(&log).iter().filter(|c| **c == "editor_close").count(), 1, "no second close");
-    assert_eq!(calls(&log).iter().filter(|c| **c == "editor_open").count(), 2, "no third open");
+    assert_eq!(calls(&log).iter().filter(|c| c.starts_with("editor_open")).count(), 2, "no third open");
     editor.close();
     drop((editor, plugin));
     assert!(host.shutdown(WAIT));
@@ -94,6 +95,32 @@ fn a_close_queued_behind_the_header_wins_over_the_reopen() {
     assert!(host.shutdown(WAIT));
 }
 
+/// The UI closes the editor while the reopen runs, after the header job asked for it (here from
+/// inside the reopen's close): the editor is not opened again, and the UI's queued close finds it
+/// closed. A close requested once the reopen's open has begun is not caught (`reopen_here`): the
+/// editor opens, and the queued close then closes it.
+#[test]
+fn a_close_requested_during_the_reopen_keeps_the_editor_closed() {
+    let host = host();
+    let log = Arc::new(Log::default());
+    let l = Arc::clone(&log);
+    let mut plugin = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(WAIT).unwrap();
+    let mut editor = plugin.editor().unwrap();
+    editor.open().unwrap();
+    settle(&host);
+    // The UI's handle of the same editor, closing it from inside the reopen's close.
+    let mut ui = plugin.editor().unwrap();
+    *log.on_close.lock().unwrap() = Some(Box::new(move || ui.close()));
+    log.reopen.store(true, Ordering::SeqCst);
+    editor.set_header(&header("picked"));
+    settle(&host);
+    assert_eq!(calls(&log), ["create", "editor_open", "set_header", "take_reopen", "editor_close", "editor_close"], "not opened again");
+    assert!(!editor.is_open());
+    assert_eq!(editor.take_error(), None);
+    drop((editor, plugin));
+    assert!(host.shutdown(WAIT));
+}
+
 /// The plug-in does not open its editor the second time: no window is left open, the editor
 /// reads closed, and the UI gets the failure as for any failed open (its status line shows it and
 /// the editor is no longer wanted), saying that it was the reopen after the Scale change.
@@ -110,7 +137,7 @@ fn an_editor_that_does_not_open_again_is_reported_as_a_failed_open() {
     log.reopen.store(true, Ordering::SeqCst);
     editor.set_header(&header("picked"));
     settle(&host);
-    assert_eq!(calls(&log), ["create", "editor_open", "set_header", "take_reopen", "editor_close", "editor_open"], "one try, no loop");
+    assert_eq!(calls(&log), ["create", "editor_open", "set_header", "take_reopen", "editor_close", "editor_open_again"], "one try, no loop");
     assert!(!editor.is_open());
     assert_eq!(editor.take_error().as_deref(), Some("it did not open again after the Scale change: no window today"));
     assert_eq!(editor.take_open_report(), None, "a failed open is not reported as an open");
@@ -138,11 +165,14 @@ mod windows {
         pages: &[],
     };
 
-    /// Where each window its editor opened was made, and whether it asks for a reopen.
+    /// Where each window its editor opened was made, its handle, whether it asks for a reopen,
+    /// and whether the reopen's open fails once its window is made.
     #[derive(Default)]
     struct Seen {
         places: Mutex<Vec<Option<(i32, i32)>>>,
+        windows: Mutex<Vec<usize>>,
         reopen: std::sync::atomic::AtomicBool,
+        again_fails: std::sync::atomic::AtomicBool,
     }
 
     struct Placed(Arc<Seen>);
@@ -186,6 +216,11 @@ mod windows {
             }
             let w = w?;
             self.seen.places.lock().unwrap().push(window::place_of(w.raw() as usize));
+            self.seen.windows.lock().unwrap().push(w.raw() as usize);
+            if !first && self.seen.again_fails.load(Ordering::SeqCst) {
+                w.close();
+                return Err("no window today".into());
+            }
             w.raise();
             self.window = Some(w);
             Ok(())
@@ -231,6 +266,67 @@ mod windows {
             at
         });
         assert_ne!(later.wait(WAIT).unwrap(), Some(MOVED_TO));
+        editor.close();
+        drop((editor, plugin));
+        assert!(host.shutdown(WAIT));
+    }
+
+    /// A window made on the host thread after a job: where Windows puts a new one, or not.
+    fn later_window_place(host: &Host) -> Option<(i32, i32)> {
+        host.submit(|_| {
+            let w = EditorWindow::new("later", 200.0, 100.0, None).unwrap();
+            let at = window::place_of(w.raw() as usize);
+            w.close();
+            at
+        })
+        .wait(WAIT)
+        .unwrap()
+    }
+
+    /// A reopen whose open fails after its window was made there leaves no placement behind: a
+    /// window made on that thread afterwards goes where Windows puts it.
+    #[test]
+    fn a_failed_reopen_leaves_no_placement_behind() {
+        let host = host();
+        let seen = Arc::new(Seen::default());
+        let s = Arc::clone(&seen);
+        let mut plugin = host.submit(move |ctx| ctx.adopt(Box::new(Placed(s)))).wait(WAIT).unwrap();
+        let mut editor = plugin.editor().unwrap();
+        editor.open().unwrap();
+        settle(&host);
+        seen.again_fails.store(true, Ordering::SeqCst);
+        seen.reopen.store(true, Ordering::SeqCst);
+        editor.set_header(&header("picked"));
+        settle(&host);
+        assert_eq!(*seen.places.lock().unwrap(), [Some(MOVED_TO), Some(MOVED_TO)], "the failed open's window was made in place");
+        assert!(!editor.is_open());
+        assert!(editor.take_error().is_some_and(|e| e.starts_with("it did not open again after the Scale change")));
+        assert_ne!(later_window_place(&host), Some(MOVED_TO), "no placement left for later windows");
+        drop((editor, plugin));
+        assert!(host.shutdown(WAIT));
+    }
+
+    /// A minimized editor is reopened where it is when restored (not where Windows parks minimized
+    /// windows) and is minimized again.
+    #[test]
+    fn a_minimized_editor_is_reopened_at_its_restored_place_and_stays_minimized() {
+        let host = host();
+        let seen = Arc::new(Seen::default());
+        let s = Arc::clone(&seen);
+        let mut plugin = host.submit(move |ctx| ctx.adopt(Box::new(Placed(s)))).wait(WAIT).unwrap();
+        let mut editor = plugin.editor().unwrap();
+        editor.open().unwrap();
+        settle(&host);
+        let first = seen.windows.lock().unwrap()[0];
+        let minimized = host.submit(move |_| (window::minimize_window(first), window::window_state(first), window::place_of(first)));
+        assert_eq!(minimized.wait(WAIT).unwrap(), (true, Some(window::WindowState::Minimized), Some(MOVED_TO)), "minimized; its restored place");
+        seen.reopen.store(true, Ordering::SeqCst);
+        editor.set_header(&header("picked"));
+        settle(&host);
+        assert_eq!(*seen.places.lock().unwrap(), [Some(MOVED_TO), Some(MOVED_TO)], "made at the restored place");
+        let again = seen.windows.lock().unwrap()[1];
+        let state = host.submit(move |_| (window::window_state(again), window::place_of(again)));
+        assert_eq!(state.wait(WAIT).unwrap(), (Some(window::WindowState::Minimized), Some(MOVED_TO)), "minimized again, restoring to the place");
         editor.close();
         drop((editor, plugin));
         assert!(host.shutdown(WAIT));

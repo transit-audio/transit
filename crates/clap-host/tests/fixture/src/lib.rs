@@ -9,7 +9,8 @@
 //! The gain plugin also implements `clap.state` (gain and mode as two little-endian f64s) and a
 //! floating-only `clap.gui` without a real window: showing it "edits" the gain to 0.25 in the GUI,
 //! reported as an output parameter event by the next `process` (`CMD:edit:<gain>` makes such an
-//! edit to any gain, as a preset picked in its editor would, issue #651). After `CMD:log-start`
+//! edit to any gain, as a preset picked in its editor would, issue #651; `CMD:gui-destroy-edit:<gain>`
+//! makes one as the GUI is destroyed, issue #153). After `CMD:log-start`
 //! its saved state carries, after the two f64s, a log of every parameter event the host sends it
 //! (`param(<id>)=<value>@<time>`, the value in Rust's shortest round-trip form), cleared as read.
 //! `CMD:mark-dirty` calls the host's `clap_host_state.mark_dirty` (issue #574). Embedded (`CMD:gui-embedded`), its
@@ -52,6 +53,7 @@ use clap_sys::stream::*;
 use clap_sys::version::CLAP_VERSION;
 use std::ffi::{CStr, c_char, c_void};
 
+mod destroy_edit;
 mod editor_modes;
 mod generator;
 mod notes;
@@ -204,6 +206,8 @@ struct Fx {
     gui_edit_pending: bool,
     /// The gain the pending GUI edit sets (0.25 unless `CMD:edit:<gain>` said otherwise).
     gui_edit_value: f64,
+    /// `CMD:gui-destroy-edit:<gain>`: the next `gui.destroy` edits the gain (see `destroy_edit`).
+    gui_destroy_edit: Option<f64>,
     /// The parameter events the host sent since `CMD:log-start` (see the crate docs).
     param_log: Option<Vec<String>>,
     /// Issue #68: 0 floating only (the default), 1 embedded too, 2 embedded reported but its
@@ -496,6 +500,10 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
             velocity: 0.0,
         };
         assert!(unsafe { (out.try_push.unwrap())(pr.out_events, &note.header) });
+    }
+    if let Some(gain) = destroy_edit::take_for_block() {
+        f.gain = gain;
+        destroy_edit::report(pr, gain);
     }
     f.processes += 1;
     if f.rescan_every_block {
@@ -859,6 +867,11 @@ unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istre
         f.gui_edit_pending = true;
         return true;
     }
+    // A GUI edit as the GUI is destroyed (issue #153).
+    if let Some(gain) = std::str::from_utf8(&bytes[..got]).ok().and_then(|t| t.strip_prefix("CMD:gui-destroy-edit:")).and_then(|g| g.parse::<f64>().ok()) {
+        f.gui_destroy_edit = Some(gain);
+        return true;
+    }
     if std::str::from_utf8(&bytes[..got]).ok() == Some("CMD:log-start") {
         f.param_log = Some(Vec::new());
         return true;
@@ -1008,6 +1021,9 @@ unsafe extern "C" fn gui_destroy(p: *const clap_plugin) {
     f.gui_created = false;
     f.gui_visible = false;
     editor_modes::unregister_timer(f);
+    if let Some(gain) = f.gui_destroy_edit.take() {
+        destroy_edit::during_destroy(gain);
+    }
     #[cfg(target_os = "linux")]
     if let Some(plug) = f.xembed_plug.take() {
         plug.close();
@@ -1218,6 +1234,7 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         gui_visible: false,
         gui_edit_pending: false,
         gui_edit_value: 0.25,
+        gui_destroy_edit: None,
         param_log: None,
         gui_embed: 0,
         gui_floating: false,

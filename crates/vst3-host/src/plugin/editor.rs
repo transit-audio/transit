@@ -13,6 +13,12 @@ impl PluginEditor for Vst3Editor {
         self.conv.link.open(self.conv.info.name)
     }
 
+    /// Issue #153: the open of a reopen keeps the queued edits for the next `idle` (which reports
+    /// them), also when it fails.
+    fn open_again(&mut self) -> Result<(), String> {
+        self.conv.link.open(self.conv.info.name)
+    }
+
     fn close(&mut self) {
         self.conv.link.close();
     }

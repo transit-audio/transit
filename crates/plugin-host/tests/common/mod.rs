@@ -39,6 +39,9 @@ pub struct Log {
     pub reopen: std::sync::atomic::AtomicBool,
     /// The editor's opens fail from now on (as `editor_fails`, set while it lives).
     pub open_fails: std::sync::atomic::AtomicBool,
+    /// Runs inside the editor's next close, on the host thread (issue #153: the UI's close
+    /// requested while a reopen runs).
+    pub on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Log {
@@ -151,9 +154,8 @@ pub struct FakeEditor {
     sent: bool,
 }
 
-impl PluginEditor for FakeEditor {
-    fn open(&mut self) -> Result<(), String> {
-        self.log.note("editor_open");
+impl FakeEditor {
+    fn opened(&mut self) -> Result<(), String> {
         let gate = self.log.open_gate.lock().unwrap().take();
         if let Some(rx) = gate {
             let _ = rx.recv();
@@ -164,9 +166,25 @@ impl PluginEditor for FakeEditor {
         self.open = true;
         Ok(())
     }
+}
+
+impl PluginEditor for FakeEditor {
+    fn open(&mut self) -> Result<(), String> {
+        self.log.note("editor_open");
+        self.opened()
+    }
+    /// A reopen's open (issue #153), noted apart from the user's.
+    fn open_again(&mut self) -> Result<(), String> {
+        self.log.note("editor_open_again");
+        self.opened()
+    }
     fn close(&mut self) {
         self.log.note("editor_close");
         self.open = false;
+        let hook = self.log.on_close.lock().unwrap().take();
+        if let Some(f) = hook {
+            f();
+        }
     }
     fn is_open(&self) -> bool {
         self.open

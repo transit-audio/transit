@@ -659,6 +659,14 @@ static LAST_FREQ: AtomicU64 = AtomicU64::new(0);
 static FREQ_SQUARE: AtomicBool = AtomicBool::new(false);
 /// The component handler the last Gain controller was given (the host's, alive with it).
 static HANDLER: AtomicPtr<IComponentHandler> = AtomicPtr::new(std::ptr::null_mut());
+/// Issue #153: the Gain (normalized, f64 bits) the editor view's next `removed` edits to;
+/// `u64::MAX`: none. Set by a controller state's fifth f64.
+static REMOVED_EDIT: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Issue #153: the view's next `removed` makes the controller give no view from then on (a
+/// controller state's sixth f64).
+static NO_VIEW_AFTER_REMOVED: AtomicBool = AtomicBool::new(false);
+/// Issue #153: `createView` gives no view (until a controller state with a sixth f64).
+static NO_VIEW: AtomicBool = AtomicBool::new(false);
 
 fn probes() -> bool {
     match PROBES.load(Ordering::Relaxed) {

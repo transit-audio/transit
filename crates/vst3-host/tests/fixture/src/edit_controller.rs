@@ -49,6 +49,17 @@ impl IEditControllerTrait for GainController {
         if unsafe { s.read(bytes.as_mut_ptr().cast(), 8, &mut n) } == kResultOk && n == 8 {
             ARMED_PICK.store(f64::from_le_bytes(bytes).max(0.0) as u64, Ordering::SeqCst);
         }
+        // A fifth f64 (issue #153): when it is 0..=1, the editor view's next `removed` edits the
+        // Gain to it (normalized), as a GUI that commits a pending change when it closes does. A
+        // sixth: when it is 1, the controller gives no view from that `removed` on.
+        if unsafe { s.read(bytes.as_mut_ptr().cast(), 8, &mut n) } == kResultOk && n == 8 {
+            let v = f64::from_le_bytes(bytes);
+            REMOVED_EDIT.store(if (0.0..=1.0).contains(&v) { v.to_bits() } else { u64::MAX }, Ordering::SeqCst);
+        }
+        if unsafe { s.read(bytes.as_mut_ptr().cast(), 8, &mut n) } == kResultOk && n == 8 {
+            NO_VIEW_AFTER_REMOVED.store(f64::from_le_bytes(bytes) == 1.0, Ordering::SeqCst);
+            NO_VIEW.store(false, Ordering::SeqCst);
+        }
         // Like many plug-ins, it tells the host its values changed while it loads a state.
         if let Some(h) = unsafe { ComRef::from_raw(self.handler.load(Ordering::SeqCst)) } {
             unsafe { h.restartComponent(RestartFlags_::kParamValuesChanged as i32) };
@@ -145,7 +156,7 @@ impl IEditControllerTrait for GainController {
     }
     unsafe fn createView(&self, name: FIDString) -> *mut IPlugView {
         ctrl_call("createView");
-        if name.is_null() || unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() != b"editor" {
+        if NO_VIEW.load(Ordering::SeqCst) || name.is_null() || unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes() != b"editor" {
             return std::ptr::null_mut();
         }
         match ComWrapper::new(View::new()).to_com_ptr::<IPlugView>() {

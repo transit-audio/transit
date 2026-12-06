@@ -779,9 +779,17 @@ pub trait PluginEditor: Send {
     /// from the last [`PluginEditor::set_header`] that the open window can take only by being made
     /// again, such as turning the Windows stretch on or off). The plug-in host thread asks right
     /// after `set_header` and then runs this editor's [`PluginEditor::close`] and
-    /// [`PluginEditor::open`], as for the user's own close and open. The default: never.
+    /// [`PluginEditor::open_again`]. The default: never.
     fn take_reopen(&mut self) -> bool {
         false
+    }
+    /// The open of a reopen (issue #153): called only right after the host itself closed this
+    /// editor for [`PluginEditor::take_reopen`], never for the user's open. It opens the editor as
+    /// [`PluginEditor::open`] does, except that parameter edits still queued (reported before the
+    /// close or during it) are kept for the next [`PluginEditor::idle`] to report, also when this
+    /// open fails; `open` may drop them as stale. The default calls `open`.
+    fn open_again(&mut self) -> Result<(), String> {
+        self.open()
     }
     /// `Err(reason)` while the editor cannot be driven now (its plug-in host thread is not
     /// responding, ADR 0018): the header shows its controls disabled with the reason. Editors

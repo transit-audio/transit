@@ -38,6 +38,21 @@ impl IPlugViewTrait for View {
     }
     unsafe fn removed(&self) -> tresult {
         assert!(self.attached.swap(false, Ordering::Relaxed), "removed without attached");
+        // Issue #153: an edit as the view goes (armed by the controller state's fifth f64), and
+        // no view from now on (its sixth).
+        let edit = REMOVED_EDIT.swap(u64::MAX, Ordering::SeqCst);
+        if edit != u64::MAX
+            && let Some(h) = unsafe { ComRef::from_raw(HANDLER.load(Ordering::SeqCst)) }
+        {
+            unsafe {
+                h.beginEdit(7);
+                h.performEdit(7, f64::from_bits(edit));
+                h.endEdit(7);
+            }
+        }
+        if NO_VIEW_AFTER_REMOVED.swap(false, Ordering::SeqCst) {
+            NO_VIEW.store(true, Ordering::SeqCst);
+        }
         kResultOk
     }
     unsafe fn onWheel(&self, _d: f32) -> tresult {

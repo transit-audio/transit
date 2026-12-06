@@ -97,6 +97,12 @@ impl PluginEditor for ClapEditor {
         self.link.open(self.info.name)
     }
 
+    /// Issue #153: the open of a reopen keeps the queued edits for the next `idle` (which reports
+    /// them), also when it fails.
+    fn open_again(&mut self) -> Result<(), String> {
+        self.link.open(self.info.name)
+    }
+
     fn close(&mut self) {
         self.link.close();
     }
