@@ -148,16 +148,19 @@ fn monitor_and_work(point: POINT, flags: MONITOR_FROM_FLAGS) -> Option<((i32, i3
     Some((r(info.rcMonitor), r(info.rcWork)))
 }
 
-/// Minimizes the editor window `window` (a handle from [`take_created`]) without activating it:
-/// a reopen keeps a minimized editor minimized (issue #153). False when `window` is not a live
-/// editor window of the calling thread.
+/// Minimizes the editor window `window` (a handle from [`take_created`]) without activating it,
+/// for a reopen (issue #153). A minimized editor is reopened at its restored position and is
+/// minimized again after opening. False when `window` is not a live editor window of the calling
+/// thread.
 #[must_use = "false: nothing was minimized"]
 pub fn minimize_window(window: usize) -> bool {
     let hwnd = window as HWND;
     if data(hwnd).is_none() {
         return false;
     }
-    // SAFETY: a live frame of this thread (checked above); only its show state changes.
+    // SAFETY: a live frame of this thread (checked above), passed by value; the call may send
+    // this thread's window procedures messages before it returns, and no reference into frame
+    // data is held across it.
     unsafe { ShowWindow(hwnd, SW_SHOWMINNOACTIVE) };
     true
 }

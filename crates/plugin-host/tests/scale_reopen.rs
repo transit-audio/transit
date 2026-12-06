@@ -306,10 +306,11 @@ mod windows {
         assert!(host.shutdown(WAIT));
     }
 
-    /// A minimized editor is reopened where it is when restored (not where Windows parks minimized
-    /// windows) and is minimized again.
+    /// A minimized editor is reopened at its restored position and is minimized again after
+    /// opening. (Its restored position, not where Windows parks minimized windows; the final state
+    /// is checked, not what shows while it opens.)
     #[test]
-    fn a_minimized_editor_is_reopened_at_its_restored_place_and_stays_minimized() {
+    fn a_minimized_editor_is_reopened_at_its_restored_place_and_minimized_again() {
         let host = host();
         let seen = Arc::new(Seen::default());
         let s = Arc::clone(&seen);
