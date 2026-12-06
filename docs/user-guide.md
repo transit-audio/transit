@@ -258,6 +258,25 @@ the newest when you stop. Takes work the same for audio and MIDI.
 - **Delete Take** (the lane menu) removes a take that is not playing, after asking: the
   question's **Delete Take** button, or Enter, confirms.
 - A frozen track's takes cannot be changed: unfreeze it first.
+- **One number per recording.** Every track recorded together gives the same take number to the
+  same lap, audio and MIDI alike: the next recording's first lap gets one more than the highest
+  take number already under any of its tracks, and each later lap one more again. A track can
+  therefore skip numbers (Take 1, Take 2, Take 4): a track added after the first recording, or one
+  that sat out a recording, starts at the recording's number; a MIDI lap in which nothing was
+  played, or an audio last lap too short to be a take, leaves its number unused on that track. The
+  status line counts the recording's takes as the laps that made one, on every track. A first
+  recording over empty space, one clip per track, makes no take stack and gets no number. A MIDI
+  recording that merges into the one clip under it keeps that clip's number.
+- **Sessions recorded before this build** keep their take numbers. Those were counted per track,
+  so tracks recorded together may show different numbers for the same recording, and two
+  recordings may carry the same number on two tracks; check the lanes. The next recording gets one
+  number on all its tracks.
+- **Crash recovery** numbers the interrupted recording as Stop would have, audio and MIDI together.
+- **Out of take numbers.** A recording that would need a take number past 4,294,967,295 is not
+  placed: its take files are kept and listed as kept but not placed, its MIDI journal is kept on
+  disk (and listed too), and the status line says "Recording kept but not placed: take numbers are
+  exhausted". Crash recovery of such a recording places neither its audio nor its MIDI and keeps
+  the recovery on offer.
 
 Swipe comping (picking a range from one take and the next range from another, with crossfades),
 renaming or coloring takes and auditioning a lane are not in this version. Logic's Take Folder and

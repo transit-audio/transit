@@ -295,3 +295,6 @@ mod join;
 #[path = "takes_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "takes_pass_tests.rs"]
+mod pass_tests;

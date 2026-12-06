@@ -518,3 +518,39 @@ fn keep_first_boundary_is_the_placement() {
     assert_eq!(ticks(&out)[0], 2, "the first boundary is the placement");
     assert_eq!(notes_of(&clip_of(&e, &out))[0].start, 0, "the first note starts with the clip");
 }
+
+/// ADR 0039 amendment, B.5: Slice to MIDI numbers its clip as a one-track, lap-0 recording pass:
+/// over an unnumbered take stack the stack keeps the identities it had (playlist order, before the
+/// placement duplicates anything) and the clip is one more than the highest; with no number left
+/// it is refused, its preview too, before any change.
+#[test]
+fn slice_to_midi_numbers_as_a_one_track_pass() {
+    for top in [None, Some(u32::MAX)] {
+        let (mut e, t) = gate_loop();
+        let playing = old_clip(&mut e, t, 48_000, 192_000, 50);
+        let other = {
+            let s = e.session_mut();
+            let id = s.new_clip_id();
+            let mut c = Clip::midi(id, "older", 48_000, 192_000, Sequence::default());
+            c.take = top;
+            let tr = s.track_mut(t).unwrap();
+            tr.playlists.push(transit_model::Playlist::new("older"));
+            tr.playlists[1].clips.push(c);
+            id
+        };
+        let params = json!({"track": t, "timing": "fit", "beat_length": 4.0, "at": 4 * Q});
+        if top.is_some() {
+            assert!(refused(&mut e, params).contains("take numbers are exhausted"));
+            continue;
+        }
+        let stacks = e.session().track(t).unwrap().take_stacks();
+        let derived = |id: ClipId| stacks[0].takes.iter().find(|k| k.clips.iter().any(|(_, c)| *c == id)).unwrap().number;
+        let (p, o) = (derived(playing), derived(other));
+        assert_eq!((p, o), (1, 2), "playlist order");
+        let out = one_step(&mut e, params);
+        let new: ClipId = serde_json::from_value(out["clip"].clone()).unwrap();
+        // Any playlist: a take that does not play lives off the active one.
+        let take = |id: ClipId| e.session().all_clips().find(|c| c.id == id).unwrap().take;
+        assert_eq!((take(playing), take(other), take(new)), (Some(p), Some(o), Some(3)));
+    }
+}
