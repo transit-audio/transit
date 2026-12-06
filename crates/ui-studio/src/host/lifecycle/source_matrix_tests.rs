@@ -27,11 +27,14 @@ const GRID: [(SourceRow, [&str; 11]); 4] = [
     (SourceRow::SongPosition, ["Cursor Position Retained", "Cursor Retained", "LocatePlayer Cursor Retained", TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, "EndTarget Cursor", "Retarget Retained", "—",          "Tn"]),
 ];
 
-/// The same with `faulted`: only the cells that would start or hold a start change.
+/// The same with `faulted`, from "A fault refuses every start with the existing fault text" and
+/// the precedence (Rendering's Tn first, then the fault, then the phase cells): every Start and
+/// Continue outside Rendering refuses with the fault, in Reset and in the phases whose cell is no
+/// effect too; Stop and Song Position are unchanged.
 #[rustfmt::skip]
 const FAULTED: [(SourceRow, [&str; 11]); 4] = [
-    (SourceRow::Start,        ["Faulted",                  "—",               "—",                            "—",       "—",       "—",       "—",       "Faulted",          "—",                 "—",          "Tn"]),
-    (SourceRow::Continue,     ["Faulted",                  "—",               "—",                            "—",       "—",       "—",       "—",       "Faulted",          "—",                 "—",          "Tn"]),
+    (SourceRow::Start,        ["Faulted",                  "Faulted",         "Faulted",                      "Faulted", "Faulted", "Faulted", "Faulted", "Faulted",          "Faulted",           "Faulted",    "Tn"]),
+    (SourceRow::Continue,     ["Faulted",                  "Faulted",         "Faulted",                      "Faulted", "Faulted", "Faulted", "Faulted", "Faulted",          "Faulted",           "Faulted",    "Tn"]),
     (SourceRow::Stop,         ["—",                        "Park CloseGroup", "Park",                         PASS_STOP, PASS_STOP, PASS_STOP, PASS_STOP, "DropHeld",         "Park",              "ResendStop", "Tn"]),
     (SourceRow::SongPosition, ["Cursor Position Retained", "Cursor Retained", "LocatePlayer Cursor Retained", TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, "EndTarget Cursor", "Retarget Retained", "—",          "Tn"]),
 ];
@@ -102,21 +105,24 @@ fn every_phase_and_message_has_a_cell() {
     assert_eq!(messages.iter().map(SourceRow::of).collect::<Vec<_>>(), SourceRow::ALL);
 }
 
-/// Record section 2's precedence: Rendering's refusal, then the fault's refusal of a start, then
-/// Reset's cells, all before duplicate filtering.
+/// Record section 2's precedence: Rendering's refusal first, then the fault's refusal of every
+/// start (Reset included), then the phase cells (Reset's among them), all before duplicate
+/// filtering.
 #[test]
-fn rendering_fault_and_reset_take_precedence() {
+fn rendering_then_fault_then_phase_cells() {
     for row in SourceRow::ALL {
         for faulted in [false, true] {
             assert_eq!(resolve(row, Col::Rnd, faulted), Resolved::Refused(Refusal::Tn), "{row:?}: Rendering refuses with Tn, even faulted");
         }
     }
-    for row in [SourceRow::Start, SourceRow::Continue, SourceRow::SongPosition] {
-        for faulted in [false, true] {
-            assert_eq!(resolve(row, Col::Stz, faulted), Resolved::Ops(&[Op::Dash]), "{row:?}: Reset ignores it, even faulted");
-        }
+    for row in [SourceRow::Start, SourceRow::Continue] {
+        assert_eq!(resolve(row, Col::Stz, false), Resolved::Ops(&[Op::Dash]), "{row:?}: Reset ignores it");
+        assert_eq!(resolve(row, Col::Stz, true), Resolved::Refused(Refusal::Faulted), "{row:?}: the fault refuses it in Reset");
     }
-    assert_eq!(resolve(SourceRow::Stop, Col::Stz, true), Resolved::Ops(&[Op::ResendStop]), "Reset re-sends Stop, even faulted");
+    for faulted in [false, true] {
+        assert_eq!(resolve(SourceRow::SongPosition, Col::Stz, faulted), Resolved::Ops(&[Op::Dash]), "Reset ignores Song Position, faulted {faulted}");
+        assert_eq!(resolve(SourceRow::Stop, Col::Stz, faulted), Resolved::Ops(&[Op::ResendStop]), "Reset re-sends Stop, faulted {faulted}");
+    }
     for col in Col::ALL {
         let eligible = !matches!(col, Col::Stz | Col::Rnd);
         assert_eq!(spp_suppression_eligible(col, false), eligible, "{col:?}");

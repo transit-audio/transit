@@ -21,11 +21,12 @@
 //!
 //! Precedence (record section 2: "Rendering refusals, faulted-start refusals and Reset's cells take
 //! precedence" over duplicate filtering), applied by [`resolve`] after ingress validation and the
-//! cancellation supersession of admission step 1: Rendering's cells are its refusal; while
-//! `faulted`, a cell that would start or hold a start refuses with the fault's text, as ADR 0062's
-//! reducer refuses its own starts; Reset's cells are no effect or the re-sent Stop. Duplicate
-//! filtering follows, and only a Song Position in a column where it is eligible can be suppressed
-//! ([`spp_suppression_eligible`]).
+//! cancellation supersession of admission step 1: Rendering's cells are its refusal (Tn) first;
+//! then, while `faulted`, every selected-source Start or Continue refuses with the fault's text in
+//! every other phase ("A fault refuses every start"), including the phases whose cell is no effect
+//! and Reset; only then do the phase cells apply, so Reset's cells are no effect or the re-sent
+//! Stop. The fault changes no Stop or Song Position cell. Duplicate filtering follows, and only a
+//! Song Position in a column where it is eligible can be suppressed ([`spp_suppression_eligible`]).
 
 use super::matrix::{self, Col, Op, Refusal, Row};
 use super::source::SourceMessage;
@@ -111,8 +112,9 @@ pub enum Resolved {
     Hold(StartKind),
 }
 
-/// The selected-source cell of `row` in `col`, resolved with the record's precedence. `faulted` is
-/// the lifecycle's fault fact.
+/// The selected-source cell of `row` in `col`, resolved with the record's precedence: Rendering's
+/// Tn, then the fault's refusal of every Start and Continue, then the phase cell. `faulted` is the
+/// lifecycle's fault fact.
 pub fn resolve(row: SourceRow, col: Col, faulted: bool) -> Resolved {
     let kind = match row {
         SourceRow::Continue => StartKind::Continue,
@@ -122,14 +124,23 @@ pub fn resolve(row: SourceRow, col: Col, faulted: bool) -> Resolved {
         [Op::Refuse(refusal)] => Resolved::Refused(*refusal),
         _ => Resolved::Ops(ops),
     };
-    match source_row(row)[col.index()] {
+    let cell = match source_row(row)[col.index()] {
         SourceCell::Ops(cell) => ops(cell),
         AsC5 => ops(matrix::row(Row::C5)[col.index()]),
         AsC8 => ops(matrix::row(Row::C8)[col.index()]),
-        ExactStart | Hold if faulted => Resolved::Refused(Refusal::Faulted),
         ExactStart => Resolved::ExactStart(kind),
         Hold => Resolved::Hold(kind),
+    };
+    // Rendering's cells (its Tn refusal) come first, even when faulted.
+    if col == Col::Rnd {
+        return cell;
     }
+    // Then the fault refuses every start: Start and Continue in every other phase, including the
+    // ones whose cell is no effect and Reset. Stop and Song Position keep their cells.
+    if faulted && matches!(row, SourceRow::Start | SourceRow::Continue) {
+        return Resolved::Refused(Refusal::Faulted);
+    }
+    cell
 }
 
 /// A Song Position in `col` may be compared with the pending position intentions and the current
