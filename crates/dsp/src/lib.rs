@@ -775,6 +775,14 @@ pub trait PluginEditor: Send {
     fn take_header_actions(&mut self) -> Vec<HeaderAction> {
         Vec::new()
     }
+    /// Whether the open editor asks to be closed and opened again, once (issue #153: a Scale setting
+    /// from the last [`PluginEditor::set_header`] that the open window can take only by being made
+    /// again, such as turning the Windows stretch on or off). The plug-in host thread asks right
+    /// after `set_header` and then runs this editor's [`PluginEditor::close`] and
+    /// [`PluginEditor::open`], as for the user's own close and open. The default: never.
+    fn take_reopen(&mut self) -> bool {
+        false
+    }
     /// `Err(reason)` while the editor cannot be driven now (its plug-in host thread is not
     /// responding, ADR 0018): the header shows its controls disabled with the reason. Editors
     /// driven on the calling thread are always available (the default).

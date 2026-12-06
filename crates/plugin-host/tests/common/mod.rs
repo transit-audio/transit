@@ -35,6 +35,10 @@ pub struct Log {
     /// The plug-in's "state changed" notice, which the editor's next `take_state_changed` takes
     /// (issue #574).
     pub state_changed: std::sync::atomic::AtomicBool,
+    /// The editor asks to be reopened on its next `take_reopen` (issue #153).
+    pub reopen: std::sync::atomic::AtomicBool,
+    /// The editor's opens fail from now on (as `editor_fails`, set while it lives).
+    pub open_fails: std::sync::atomic::AtomicBool,
 }
 
 impl Log {
@@ -154,7 +158,7 @@ impl PluginEditor for FakeEditor {
         if let Some(rx) = gate {
             let _ = rx.recv();
         }
-        if self.fails {
+        if self.fails || self.log.open_fails.load(std::sync::atomic::Ordering::SeqCst) {
             return Err("no window today".into());
         }
         self.open = true;
@@ -189,5 +193,12 @@ impl PluginEditor for FakeEditor {
     }
     fn take_state_changed(&mut self) -> bool {
         self.log.state_changed.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+    fn take_reopen(&mut self) -> bool {
+        let wanted = self.log.reopen.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if wanted {
+            self.log.note("take_reopen");
+        }
+        wanted
     }
 }

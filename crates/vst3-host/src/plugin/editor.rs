@@ -66,6 +66,11 @@ impl PluginEditor for Vst3Editor {
         self.conv.link.set_header(header_view(header), header.scale);
     }
 
+    /// Issue #153: a Scale setting the open window can take only by opening again.
+    fn take_reopen(&mut self) -> bool {
+        self.conv.link.take_reopen()
+    }
+
     fn take_header_actions(&mut self) -> Vec<transit_dsp::HeaderAction> {
         let link = &self.conv.link;
         link.header()

@@ -614,8 +614,10 @@ mod tests {
 
     /// Issue #153 through the fixture's GUI link: the user's own-zoom mode sends no `set_scale`
     /// (the GUI keeps 400×300) and nothing is stretched; a percentage while open is sent at once
-    /// and the window takes the size the GUI then reports; a change to the stretch waits for the
-    /// next open, and the Scale submenu says so.
+    /// and the window takes the size the GUI then reports; a change to the stretch cannot reach the
+    /// open window, so it asks for the reopen (the host thread's close and open, tested in
+    /// `a_stretch_picked_while_open_reopens_the_gui_once`), and until that runs the Scale submenu
+    /// says what the next open applies.
     #[cfg(windows)]
     #[test]
     fn the_scale_setting_reaches_the_gui_before_the_open_and_at_once_while_open() {
@@ -639,9 +641,129 @@ mod tests {
         link.set_header(HeaderView::default(), EditorScale { step: ScaleStep::Percent(200), mode: None });
         assert_eq!(size(), (800, 600), "200% at once");
         link.set_header(HeaderView::default(), EditorScale { step: ScaleStep::Auto, mode: Some(ScaleMode::WindowsStretch) });
-        assert_eq!(size(), (800, 600), "the stretch waits for the next open");
-        assert_eq!(link.header().view().scale[1], MenuItem::Heading("Next open: stretched by Windows to 150%".into()));
+        assert_eq!(size(), (800, 600), "the stretch is not applied live");
+        assert_eq!(link.header().view().scale[1], MenuItem::Heading("Next open: stretched by Windows to 150%".into()), "until the reopen runs");
+        assert!(!link.take_reopen(), "a hidden window (the user closed it) is not reopened");
         link.close();
+    }
+
+    /// Shows the open embedded window without activating it (the app raises it; `open_with` does
+    /// not): what the user sees, and what `take_reopen` asks for.
+    #[cfg(windows)]
+    fn show(link: &GuiLink) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, ShowWindow};
+        let g = link.lock();
+        // SAFETY: a live window of this thread.
+        unsafe { ShowWindow(g.window.as_ref().expect("embedded").raw().cast(), SW_SHOWNOACTIVATE) };
+    }
+
+    /// The GUI calls the fixture saw since the last call (`CMD:gui-trace` runs).
+    #[cfg(windows)]
+    fn trace_of(link: &GuiLink) -> Vec<String> {
+        let state = link.save_state().unwrap();
+        String::from_utf8(state[16..].to_vec()).unwrap().lines().map(str::to_owned).collect()
+    }
+
+    /// The Scale submenu's "Next open" line, if it has one.
+    #[cfg(windows)]
+    fn next_open_line(link: &GuiLink) -> Option<String> {
+        use transit_rt::editor_window::MenuItem;
+        link.header().view().scale.into_iter().find_map(|m| match m {
+            MenuItem::Heading(t) if t.starts_with("Next open: ") => Some(t),
+            _ => None,
+        })
+    }
+
+    /// Issue #153, the maintainer's decision: Stretched by Windows picked while the editor is open
+    /// asks for one reopen; the host thread's close (`destroy`) and open (the stretched open: the
+    /// GUI made, refused for the stretch and made again in the DPI-unaware container, shown once)
+    /// run once each, in that order; the picked mode is then in use, the submenu's first line says
+    /// so and no "Next open" line is left; nothing asks for a second reopen.
+    #[cfg(windows)]
+    #[test]
+    fn a_stretch_picked_while_open_reopens_the_gui_once() {
+        use transit_dsp::editor_scale::EditorScale;
+        use transit_rt::editor_window::{HeaderView, MenuItem};
+        let inst = embedded_gain(&[]);
+        assert!(inst.load_state(b"CMD:gui-trace"));
+        let link = inst.gui().unwrap();
+        link.set_header(HeaderView::default(), EditorScale::default());
+        link.open_with("before", |w| set_dpi(w, 144)).unwrap();
+        show(&link);
+        let _ = trace_of(&link);
+        link.set_header(HeaderView::default(), stretch_picked());
+        assert_eq!(next_open_line(&link).as_deref(), Some("Next open: stretched by Windows to 150%"), "until the reopen runs");
+        assert!(link.take_reopen(), "asked once");
+        assert!(!link.take_reopen(), "only once");
+        // What the plug-in host thread runs next: the editor's close, then its open.
+        link.close();
+        assert_eq!(trace_of(&link), ["destroy"], "the close");
+        link.open_with("reopened", |w| set_dpi(w, 144)).unwrap();
+        show(&link);
+        let opened = trace_of(&link);
+        assert_eq!(opened.first().map(String::as_str), Some("create"), "{opened:?}");
+        assert_eq!(opened.last().map(String::as_str), Some("show"), "{opened:?}");
+        assert_eq!(opened.iter().filter(|c| *c == "show").count(), 1, "one open: {opened:?}");
+        {
+            let g = link.lock();
+            let w = g.window.as_ref().unwrap();
+            // The window made again for the stretch is not the one the test hook set to 144 DPI,
+            // so only whether it is stretched is read from it; its content area is the plan's.
+            assert_eq!((hostwin::content_size(w), w.stretch().is_some()), ((600, 450), true), "stretched: 400×300 times 1.5");
+        }
+        assert_eq!(link.header().view().scale[0], MenuItem::Heading("In use: stretched by Windows to 150%".into()));
+        assert_eq!(next_open_line(&link), None);
+        link.set_header(HeaderView::default(), stretch_picked());
+        assert!(!link.take_reopen(), "the same setting again asks for nothing");
+        link.close();
+    }
+
+    /// The reopen waits while the header strip is disabled (a preset operation runs, or the host
+    /// thread is not responding: the strip's own "try again" state) and is asked for by the next
+    /// header that is not disabled, once.
+    #[cfg(windows)]
+    #[test]
+    fn the_reopen_waits_for_a_header_that_is_not_disabled() {
+        use transit_dsp::editor_scale::EditorScale;
+        use transit_rt::editor_window::HeaderView;
+        let inst = embedded_gain(&[]);
+        let link = inst.gui().unwrap();
+        link.set_header(HeaderView::default(), EditorScale::default());
+        link.open_with("busy", |w| set_dpi(w, 144)).unwrap();
+        show(&link);
+        let busy = HeaderView { disabled: Some("Loading preset\u{2026}".into()), ..HeaderView::default() };
+        link.set_header(busy.clone(), stretch_picked());
+        assert!(!link.take_reopen(), "not while disabled");
+        assert_eq!(next_open_line(&link).as_deref(), Some("Next open: stretched by Windows to 150%"), "pending, and the menu says so");
+        link.set_header(busy, stretch_picked());
+        assert!(!link.take_reopen());
+        link.set_header(HeaderView::default(), stretch_picked());
+        assert!(link.take_reopen(), "the strip is enabled again");
+        assert!(!link.take_reopen());
+        link.close();
+    }
+
+    /// The plug-in refuses to open its GUI the second time: the open fails and no window is left
+    /// behind (not even an empty frame); the editor reads closed.
+    #[cfg(windows)]
+    #[test]
+    fn a_gui_that_does_not_open_again_leaves_no_window() {
+        use transit_dsp::editor_scale::EditorScale;
+        use transit_rt::editor_window::HeaderView;
+        let inst = embedded_gain(&[]);
+        let link = inst.gui().unwrap();
+        link.set_header(HeaderView::default(), EditorScale::default());
+        link.open_with("first", |w| set_dpi(w, 144)).unwrap();
+        show(&link);
+        link.set_header(HeaderView::default(), stretch_picked());
+        assert!(link.take_reopen());
+        assert!(inst.load_state(b"CMD:create_false"));
+        link.close();
+        assert!(link.open_with("again", |w| set_dpi(w, 144)).is_err());
+        let g = link.lock();
+        assert!(g.window.is_none() && !g.created, "no frame left behind");
+        drop(g);
+        assert!(!link.is_open());
     }
 }
 

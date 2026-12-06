@@ -148,6 +148,11 @@ impl PluginEditor for ClapEditor {
         self.link.set_header(header_view(header), header.scale);
     }
 
+    /// Issue #153: a Scale setting the open window can take only by opening again.
+    fn take_reopen(&mut self) -> bool {
+        self.link.take_reopen()
+    }
+
     fn take_header_actions(&mut self) -> Vec<transit_dsp::HeaderAction> {
         let link = &self.link;
         link.header()

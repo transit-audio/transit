@@ -588,3 +588,121 @@ fn automatic_after_a_picked_stretch_at_150_percent_does_not_stretch_also_on_the_
     s.before_open(1.5, false);
     assert_eq!(s.opened(None).stretch, None, "nor on the one after");
 }
+
+/// The "Next open" line, if any, of the state's menu.
+fn next_open_line(s: &mut ScaleState) -> Option<String> {
+    s.menu().iter().find_map(|e| match e {
+        ScaleEntry::Info(t) if t.starts_with("Next open: ") => Some(t.clone()),
+        _ => None,
+    })
+}
+
+/// A refusing editor open under Auto on a 150% display (its own drawing).
+fn open_refusing() -> ScaleState {
+    let mut s = ScaleState { stretch_available: true, platform: Platform::Windows, ..ScaleState::default() };
+    s.before_open(1.5, true);
+    s.opened(Some((false, false)));
+    s
+}
+
+/// Issue #153, the maintainer's decision: a pick the open editor can take only by opening again
+/// asks for exactly one reopen. Before it is taken the menu still says what the next open applies
+/// (the reopen has not run); after the reopen the picked mode is in use and the line is gone; the
+/// same setting sent again asks for nothing more.
+#[test]
+fn a_pick_that_needs_a_new_window_asks_for_one_reopen() {
+    let mut s = open_refusing();
+    assert_eq!(s.reopen, Reopen::Idle);
+    let stretch = set(ScaleStep::Auto, Some(ScaleMode::WindowsStretch));
+    assert_eq!(s.set_setting(stretch).0, Applies::NextOpen);
+    assert_eq!(s.reopen, Reopen::Wanted);
+    assert_eq!(next_open_line(&mut s).as_deref(), Some("Next open: stretched by Windows to 150%"), "not reopened yet");
+    assert!(s.take_reopen(), "asked once");
+    assert!(!s.take_reopen(), "and only once");
+    // The host closes and opens the editor through its usual close and open.
+    s.closed();
+    assert_eq!(s.reopen, Reopen::Reopening, "the reopen's own close keeps it going");
+    assert_eq!(s.before_open(1.5, true).factor, None);
+    let plan = s.opened(None);
+    assert_eq!((plan.factor, plan.stretch), (None, Some(1.5)), "the pick is in use");
+    assert_eq!(s.reopen, Reopen::Reopened);
+    assert_eq!(first_line(&mut s), "In use: stretched by Windows to 150%");
+    assert_eq!(next_open_line(&mut s), None);
+    assert_eq!(s.set_setting(stretch).0, Applies::Unchanged, "the same setting again");
+    assert!(!s.take_reopen());
+}
+
+/// No reopen when the pick applies at once or changes nothing on screen, nor for a setting that
+/// reaches a closed editor (its next open applies it).
+#[test]
+fn no_reopen_for_a_live_pick_an_unchanged_one_or_a_closed_editor() {
+    let mut s = open_accepting(1.5);
+    assert_eq!(s.set_setting(set(ScaleStep::Percent(200), None)).0, Applies::Now);
+    s.applied(true, false);
+    assert!(!s.take_reopen(), "applied at once");
+    assert_eq!(s.set_setting(set(ScaleStep::Percent(200), Some(ScaleMode::HostFactor))).0, Applies::Unchanged);
+    assert!(!s.take_reopen(), "nothing changes on screen");
+    s.closed();
+    assert_eq!(s.set_setting(set(ScaleStep::Auto, Some(ScaleMode::WindowsStretch))).0, Applies::NextOpen);
+    assert!(!s.take_reopen(), "closed: the next open applies it");
+}
+
+/// The plug-in refused (its window could not be stretched after all): after the one reopen the
+/// in-use line says what it draws, no "Next open" line promises another try, and no second
+/// reopen is asked for, not even when the header is sent again.
+#[test]
+fn after_a_refused_reopen_the_in_use_line_stays_and_nothing_reopens_again() {
+    let mut s = open_refusing();
+    let stretch = set(ScaleStep::Auto, Some(ScaleMode::WindowsStretch));
+    let _ = s.set_setting(stretch);
+    assert!(s.take_reopen());
+    s.closed();
+    s.before_open(1.5, true);
+    s.opened(None);
+    s.stretch_failed();
+    assert_eq!(first_line(&mut s), "In use: the plug-in's own drawing (100%; the stretch failed)");
+    assert_eq!(next_open_line(&mut s), None, "no promise of another try");
+    assert!(!s.take_reopen(), "never a second reopen for one pick");
+    let _ = s.set_setting(stretch);
+    assert!(!s.take_reopen());
+    // Picking what is on screen (its own zoom) changes nothing and asks for nothing.
+    assert_eq!(s.set_setting(set(ScaleStep::Auto, Some(ScaleMode::PluginZoom))).0, Applies::Unchanged, "own drawing is what is on screen");
+    assert!(!s.take_reopen());
+}
+
+/// The editor closed for another reason before the reopen ran: nothing is reopened, and its next
+/// open (by the user) applies the setting. A pick back to what is on screen before the reopen
+/// runs cancels it.
+#[test]
+fn a_reopen_not_taken_is_dropped_by_a_close_or_a_pick_back() {
+    let mut s = open_refusing();
+    let stretch = set(ScaleStep::Auto, Some(ScaleMode::WindowsStretch));
+    let _ = s.set_setting(stretch);
+    s.closed();
+    assert!(!s.take_reopen(), "closed meanwhile");
+    s.before_open(1.5, true);
+    assert_eq!(s.opened(None).stretch, Some(1.5), "the user's next open applies it");
+    assert_eq!(s.reopen, Reopen::Idle);
+    let mut s = open_refusing();
+    let _ = s.set_setting(stretch);
+    assert_eq!(s.set_setting(EditorScale::default()).0, Applies::Unchanged, "picked back");
+    assert!(!s.take_reopen());
+    assert_eq!(next_open_line(&mut s), None);
+}
+
+/// A DPI change (a monitor move or a new display scale) while the reopen is on its way: the
+/// reopen still runs once, and the reopened editor is decided for the display it opens on.
+#[test]
+fn a_dpi_change_before_the_reopen_runs_leaves_one_reopen_for_the_new_display() {
+    let mut s = open_accepting(1.5);
+    let _ = s.set_setting(set(ScaleStep::Auto, Some(ScaleMode::WindowsStretch)));
+    assert_eq!(s.dpi_changed(2.0), Some(2.0), "the open editor at the host factor follows the move");
+    s.dpi_answer(true, false);
+    assert_eq!(next_open_line(&mut s).as_deref(), Some("Next open: stretched by Windows to 200%"));
+    assert!(s.take_reopen());
+    assert!(!s.take_reopen());
+    s.closed();
+    s.before_open(2.0, true);
+    assert_eq!(s.opened(None).stretch, Some(2.0));
+    assert_eq!(next_open_line(&mut s), None);
+}

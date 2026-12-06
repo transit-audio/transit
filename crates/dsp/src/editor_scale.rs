@@ -391,9 +391,10 @@ pub enum Applies {
     Unchanged,
     /// At once: a new factor sent to an editor that can take one.
     Now,
-    /// The next time the editor opens: a stretch turned on or off (the content container's DPI
+    /// Only by opening the editor again: a stretch turned on or off (the content container's DPI
     /// awareness is fixed when the plug-in's window is made), or a factor withdrawn (a factor the
-    /// plug-in took cannot be taken back).
+    /// plug-in took cannot be taken back). For an open editor the host closes and opens it again
+    /// itself, once ([`ScaleState::take_reopen`]).
     NextOpen,
 }
 
@@ -440,10 +441,18 @@ pub enum ScaleEntry {
 /// hint. `in_use` is the open editor's plan (`None`: the plan for `setting` is the one in use).
 #[must_use]
 pub fn menu(setting: EditorScale, inputs: ScaleInputs, in_use: Option<&ScalePlan>) -> Vec<ScaleEntry> {
+    menu_with(setting, inputs, in_use, true)
+}
+
+/// [`menu`], with the "Next open" line only when `next_open_line` (the editor was not just opened
+/// again for this setting: after that reopen a difference left is the editor's refusal, which the
+/// in-use line already says).
+fn menu_with(setting: EditorScale, inputs: ScaleInputs, in_use: Option<&ScalePlan>, next_open_line: bool) -> Vec<ScaleEntry> {
     let wanted = decide(setting, inputs);
     let now = in_use.unwrap_or(&wanted);
     let mut out = vec![ScaleEntry::Info(now.in_use.clone())];
     if let Some(p) = in_use
+        && next_open_line
         && applies(p, &wanted) == Applies::NextOpen
     {
         out.push(ScaleEntry::Info(format!("Next open: {}", wanted.in_use.trim_start_matches("In use: "))));
@@ -488,14 +497,20 @@ pub fn menu(setting: EditorScale, inputs: ScaleInputs, in_use: Option<&ScalePlan
 
 /// One editor's scale state on its own thread: the format hosts keep one per editor and drive it
 /// through an open (`before_open`, then `opened` with the editor's answer, and for VST3
-/// `after_attach`), a setting change while open (`set_setting`, then `applied`), a DPI change
-/// (`dpi_changed`, then `dpi_answer`) and the menu (`menu`, `pick`).
+/// `after_attach`), a setting change while open (`set_setting`, then `applied`, or the reopen:
+/// `take_reopen`), a DPI change (`dpi_changed`, then `dpi_answer`) and the menu (`menu`, `pick`).
 ///
 /// Two things are kept apart (review of #153): `in_use` is what is really applied to the open
 /// window (the factor the editor took, whether its window is stretched), and `setting` is the
 /// user's choice, which may be pending until the next open. Only an open, an accepted live factor
 /// and an accepted DPI factor change `in_use`; a refusal is recorded in `support` and changes
 /// nothing on screen, and no factor is sent to an editor whose last answer was a refusal.
+///
+/// A new setting that the open editor can take only by opening again ([`Applies::NextOpen`]) asks
+/// for one reopen ([`ScaleState::take_reopen`]): the plug-in host thread then closes the editor and
+/// opens it again the way the user's own close and open do, so the setting simply appears. One
+/// reopen per setting: if the plug-in still does not end up as the setting asks (it refused), the
+/// in-use line says what it draws and nothing is tried again until the next setting.
 #[derive(Debug)]
 pub struct ScaleState {
     /// The user's setting (from the app's header).
@@ -515,6 +530,24 @@ pub struct ScaleState {
     pub stretch_available: bool,
     /// The platform the editor runs on ([`Platform::current`]; tests set another).
     pub platform: Platform,
+    /// Where the one reopen for the current setting stands.
+    pub reopen: Reopen,
+}
+
+/// Where the reopen a setting asked for stands ([`ScaleState::take_reopen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reopen {
+    /// None asked for.
+    #[default]
+    Idle,
+    /// The current setting reaches the open editor only by opening it again; not taken yet (the
+    /// menu's "Next open" line says what the next open applies).
+    Wanted,
+    /// Taken: the host closes the editor and opens it again.
+    Reopening,
+    /// The open editor was opened again for the current setting: what it draws now is the
+    /// plug-in's answer, and no second reopen is asked for.
+    Reopened,
 }
 
 impl Default for ScaleState {
@@ -528,6 +561,7 @@ impl Default for ScaleState {
             entries: Vec::new(),
             stretch_available: false,
             platform: Platform::current(),
+            reopen: Reopen::Idle,
         }
     }
 }
@@ -558,6 +592,8 @@ impl ScaleState {
     /// refuses. Send its factor (if any) and report the answer to [`ScaleState::opened`].
     pub fn before_open(&mut self, display: f64, has_call: bool) -> ScalePlan {
         self.display = display;
+        // The open the reopen asked for (whatever it brings), or any other: nothing is wanted.
+        self.reopen = if self.reopen == Reopen::Reopening { Reopen::Reopened } else { Reopen::Idle };
         if !has_call {
             self.support = Some(ScaleSupport::Refuses);
         }
@@ -585,14 +621,30 @@ impl ScaleState {
         }
     }
 
-    /// The editor closed.
+    /// The editor closed. A reopen not taken yet is dropped (the editor closed for another reason:
+    /// its next open applies the setting anyway); the reopen's own close keeps it going.
     pub fn closed(&mut self) {
         self.in_use = None;
+        if self.reopen == Reopen::Wanted {
+            self.reopen = Reopen::Idle;
+        }
+    }
+
+    /// Whether the open editor is to be closed and opened again for the current setting, once: true
+    /// the first time after a setting the open editor can take only that way
+    /// ([`Applies::NextOpen`]); the host then closes and opens it through its usual close and open.
+    pub fn take_reopen(&mut self) -> bool {
+        let wanted = self.reopen == Reopen::Wanted && self.in_use.is_some();
+        if wanted {
+            self.reopen = Reopen::Reopening;
+        }
+        wanted
     }
 
     /// A new setting. While the editor is open: [`Applies::Now`] means send the plan's factor now
     /// (the caller then calls [`ScaleState::applied`]); [`Applies::NextOpen`] leaves the editor as
-    /// it is. While it is closed: [`Applies::NextOpen`] (or `Unchanged`).
+    /// it is and asks for one reopen ([`ScaleState::take_reopen`]). While it is closed:
+    /// [`Applies::NextOpen`] (or `Unchanged`), which its next open applies.
     ///
     /// A pick that changes nothing on screen (the same factor and the same stretch state, say Auto
     /// on a 150% display and then 150%) is in use at once: the editor's policy (Auto follows the
@@ -608,6 +660,9 @@ impl ScaleState {
         };
         if changed && applies == Applies::Unchanged && self.in_use.is_some() {
             self.in_use = Some(wanted.clone());
+        }
+        if changed {
+            self.reopen = if applies == Applies::NextOpen && self.in_use.is_some() { Reopen::Wanted } else { Reopen::Idle };
         }
         (applies, wanted)
     }
@@ -688,7 +743,7 @@ impl ScaleState {
 
     /// Builds the Scale submenu (kept for [`ScaleState::pick`]).
     pub fn menu(&mut self) -> &[ScaleEntry] {
-        self.entries = menu(self.setting, self.inputs(), self.in_use.as_ref());
+        self.entries = menu_with(self.setting, self.inputs(), self.in_use.as_ref(), self.reopen != Reopen::Reopened);
         &self.entries
     }
 

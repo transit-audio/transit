@@ -734,7 +734,8 @@ impl EditorLink {
 
     /// The header the app sent (issue #68) with this plug-in's Scale setting (issue #153): a new
     /// setting reaches an open editor at once where the plug-in allows (a new factor for an editor
-    /// that takes one) and otherwise on the next open, and the log says which.
+    /// that takes one) and otherwise by opening the editor again ([`EditorLink::take_reopen`]), and
+    /// the log says which.
     pub fn set_header(&self, mut view: transit_rt::editor_window::HeaderView, setting: EditorScale) {
         let mut g = self.lock();
         let (applies, wanted) = g.scale.set_setting(setting);
@@ -753,8 +754,13 @@ impl EditorLink {
                 }
                 log::info!("vst3 editor \"{name}\": Scale {setting:?} applied at once; scale: {}", g.scale.log_line());
             }
-            Applies::Now | Applies::NextOpen if open => {
-                log::info!("vst3 editor \"{name}\": Scale {setting:?} applies the next time the editor opens");
+            Applies::NextOpen if open => {
+                log::info!("vst3 editor \"{name}\": Scale {setting:?} reaches the open editor only by opening it again: a reopen is asked for");
+            }
+            Applies::Now if open => {
+                log::info!(
+                    "vst3 editor \"{name}\": Scale {setting:?} not sent now (not on the editor's thread); it applies the next time the editor opens"
+                );
             }
             _ => {}
         }
@@ -765,6 +771,20 @@ impl EditorLink {
     /// The Scale setting the menu entry at `index` stores (issue #153).
     pub fn scale_pick(&self, index: usize) -> Option<EditorScale> {
         self.lock().scale.pick(index)
+    }
+
+    /// Issue #153: whether the open editor is to be closed and opened again for its Scale setting,
+    /// once per setting ([`ScaleState::take_reopen`]); the plug-in host thread then runs its close
+    /// and its open. Not for a window the user just closed (it is not visible; the next idle tears
+    /// it down) nor while the header strip is disabled (a preset operation runs, or the host
+    /// thread is not responding): the reopen then waits for a header that is not disabled.
+    pub fn take_reopen(&self) -> bool {
+        if self.header.view().disabled.is_some() {
+            return false;
+        }
+        let mut g = self.lock();
+        let shown = g.view.is_some() && g.window.as_ref().is_some_and(|w| w.is_visible());
+        shown && g.scale.take_reopen()
     }
 
     pub(super) fn teardown(g: &mut EditorInner) {

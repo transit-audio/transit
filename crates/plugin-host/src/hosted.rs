@@ -316,6 +316,85 @@ impl Plugin for Hosted {
     }
 }
 
+/// An editor open on its host thread, as the UI's open request runs it ([`RemoteEditor::open`]) and
+/// as a reopen does ([`reopen_here`]): the window it made is noted for the grouping requests
+/// (issue #173), the result goes to the shared state (a failure as the error the UI shows), and a
+/// successful open is timed. Whether it opened.
+fn open_here(editor: Option<&mut Box<dyn PluginEditor>>, shared: &EditorShared, clock: &Clock) -> bool {
+    lock(&shared.timing).started = Some(clock());
+    crate::editor_windows::forget_created();
+    let result = editor.map(|e| e.open());
+    // The window this open made, for the grouping requests (issue #173).
+    crate::editor_windows::note_opened(shared);
+    let opened = match result {
+        Some(Ok(())) => {
+            shared.open.store(true, Ordering::Release);
+            true
+        }
+        Some(Err(e)) => {
+            shared.open.store(false, Ordering::Release);
+            *lock(&shared.error) = Some(e);
+            false
+        }
+        None => {
+            *lock(&shared.error) = Some("this plug-in instance is gone".into());
+            false
+        }
+    };
+    let done = clock();
+    let mut timing = lock(&shared.timing);
+    // Only a successful open is reported: a failed one keeps its error for the status line.
+    if let (Some(requested), Some(started)) = (timing.requested.take(), timing.started.take())
+        && opened
+    {
+        timing.report =
+            Some(EditorOpenReport { queued: started.saturating_duration_since(requested), opening: done.saturating_duration_since(started) });
+    }
+    drop(timing);
+    shared.opening.store(false, Ordering::Release);
+    opened
+}
+
+/// An editor close on its host thread, as the UI's close request runs it ([`RemoteEditor::close`])
+/// and as a reopen does ([`reopen_here`]).
+fn close_here(editor: Option<&mut Box<dyn PluginEditor>>, shared: &EditorShared) {
+    if let Some(e) = editor {
+        e.close();
+    }
+    shared.closing.store(false, Ordering::Release);
+}
+
+/// Issue #153: the editor closed and opened again on its host thread, for a Scale setting its open
+/// window can take only that way, through the same close and open the user's requests run
+/// ([`close_here`], [`open_here`]). The plug-in instance, its state, its audio and its parameters
+/// are not touched: only the editor window goes and comes back. The new window is made where the
+/// old one was (same monitor, same top-left corner) where the platform allows. An editor that does
+/// not open again is closed, and the UI shows why as for any failed open.
+fn reopen_here(e: &mut Box<dyn PluginEditor>, shared: &EditorShared, clock: &Clock, name: &str) {
+    /// Clears the placement however the open ends (a panic in the plug-in's open included), so no
+    /// later window on this thread is made there.
+    struct Placed;
+    impl Drop for Placed {
+        fn drop(&mut self) {
+            transit_rt::editor_window::place_next(None);
+        }
+    }
+    log::info!("plug-in host: {name}: its editor closes and opens again for the new Scale setting");
+    let at = transit_rt::editor_window::place_of(shared.window.load(Ordering::Acquire));
+    close_here(Some(&mut *e), shared);
+    *lock(&shared.timing) = OpenTiming { requested: Some(clock()), started: None, report: None };
+    transit_rt::editor_window::place_next(at);
+    let placed = Placed;
+    let opened = open_here(Some(e), shared, clock);
+    drop(placed);
+    if !opened {
+        let mut error = lock(&shared.error);
+        let why = error.take().unwrap_or_default();
+        log::warn!("plug-in host: {name}: its editor did not open again after the Scale change: {why}");
+        *error = Some(format!("it did not open again after the Scale change: {why}"));
+    }
+}
+
 /// The UI's handle to an editor on the host thread. Open, close and parameter echoes are sent and
 /// not waited for; the window state and the edits come back through [`EditorShared`].
 struct RemoteEditor {
@@ -339,37 +418,7 @@ impl PluginEditor for RemoteEditor {
         shared.opening.store(true, Ordering::Release);
         let clock = Arc::clone(&self.token.clock);
         self.token.with_editor(call::EDITOR_OPEN, move |editor, shared| {
-            lock(&shared.timing).started = Some(clock());
-            crate::editor_windows::forget_created();
-            let result = editor.map(|e| e.open());
-            // The window this open made, for the grouping requests (issue #173).
-            crate::editor_windows::note_opened(shared);
-            let opened = match result {
-                Some(Ok(())) => {
-                    shared.open.store(true, Ordering::Release);
-                    true
-                }
-                Some(Err(e)) => {
-                    shared.open.store(false, Ordering::Release);
-                    *lock(&shared.error) = Some(e);
-                    false
-                }
-                None => {
-                    *lock(&shared.error) = Some("this plug-in instance is gone".into());
-                    false
-                }
-            };
-            let done = clock();
-            let mut timing = lock(&shared.timing);
-            // Only a successful open is reported: a failed one keeps its error for the status line.
-            if let (Some(requested), Some(started)) = (timing.requested.take(), timing.started.take())
-                && opened
-            {
-                timing.report =
-                    Some(EditorOpenReport { queued: started.saturating_duration_since(requested), opening: done.saturating_duration_since(started) });
-            }
-            drop(timing);
-            shared.opening.store(false, Ordering::Release);
+            let _opened = open_here(editor, shared, &clock);
         });
         Ok(())
     }
@@ -379,12 +428,7 @@ impl PluginEditor for RemoteEditor {
         shared.opening.store(false, Ordering::Release);
         shared.closing.store(true, Ordering::Release);
         shared.open.store(false, Ordering::Release);
-        self.token.with_editor(call::EDITOR_CLOSE, |editor, shared| {
-            if let Some(e) = editor {
-                e.close();
-            }
-            shared.closing.store(false, Ordering::Release);
-        });
+        self.token.with_editor(call::EDITOR_CLOSE, close_here);
     }
 
     fn is_open(&self) -> bool {
@@ -419,9 +463,15 @@ impl PluginEditor for RemoteEditor {
         }
         self.header = Some(header.clone());
         let header = header.clone();
-        self.token.with_editor(call::EDITOR_HEADER, move |editor, _| {
-            if let Some(e) = editor {
-                e.set_header(&header);
+        let (clock, name) = (Arc::clone(&self.token.clock), Arc::clone(&self.token.name));
+        self.token.with_editor(call::EDITOR_HEADER, move |editor, shared| {
+            let Some(e) = editor else { return };
+            e.set_header(&header);
+            // Issue #153: a Scale setting the open window can take only by opening again. Not for
+            // an editor the UI already asked to close (its close is queued behind this job; the
+            // editor's next open applies the setting).
+            if !shared.closing.load(Ordering::Acquire) && e.take_reopen() {
+                reopen_here(e, shared, &clock, &name);
             }
         });
     }

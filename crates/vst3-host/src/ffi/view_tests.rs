@@ -630,15 +630,23 @@ fn no_factor_is_applied_twice_through_the_fake_views() {
 }
 
 /// Through the fixture's editor link: the Scale submenu is in the header strip's view; a new
-/// percentage applies at once; a change to the stretch applies on the next open and the menu says
-/// so; a click on a Scale entry maps to the setting it stores; reopened, the editor is stretched
-/// and gets no factor.
+/// percentage applies at once; a change to the stretch cannot reach the open window, so it asks
+/// for one reopen (not for a hidden window: the user closed it), and until the reopen runs the
+/// menu says what the next open applies; a click on a Scale entry maps to the setting it stores;
+/// reopened by the host thread's close and open, the editor is stretched, gets no factor, and the
+/// menu's first line says so with no "Next open" line left.
 #[cfg(windows)]
 #[test]
-fn a_scale_change_applies_at_once_or_on_the_next_open_through_the_editor_link() {
+fn a_scale_change_applies_at_once_or_by_a_reopen_through_the_editor_link() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNOACTIVATE, ShowWindow};
     let inst = gain_instance();
     let link = inst.editor().unwrap();
     link.open_with("menu", |w| set_dpi(w, 144)).unwrap();
+    let show = |how| {
+        let g = link.lock();
+        // SAFETY: a live window of this thread.
+        unsafe { ShowWindow(g.window.as_ref().unwrap().raw().cast(), how) };
+    };
     let size = || link.lock().window.as_ref().unwrap().content_size();
     let rows = || link.header().view().scale;
     assert_eq!(size(), (480, 360));
@@ -647,8 +655,13 @@ fn a_scale_change_applies_at_once_or_on_the_next_open_through_the_editor_link() 
     assert_eq!(size(), (640, 480), "200% applied at once");
     assert_eq!(rows()[0], MenuItem::Heading("In use: drawn by the plug-in at 200%".into()));
     link.set_header(HeaderView::default(), setting(ScaleStep::Auto, Some(ScaleMode::WindowsStretch)));
-    assert_eq!(size(), (640, 480), "unchanged until the next open");
-    assert_eq!(rows()[1], MenuItem::Heading("Next open: stretched by Windows to 150%".into()));
+    assert_eq!(size(), (640, 480), "not applied live");
+    assert_eq!(rows()[1], MenuItem::Heading("Next open: stretched by Windows to 150%".into()), "until the reopen runs");
+    assert!(!link.take_reopen(), "hidden (the user closed it): not reopened");
+    show(SW_SHOWNOACTIVATE);
+    assert!(link.take_reopen(), "shown: asked once");
+    assert!(!link.take_reopen(), "only once");
+    show(SW_HIDE);
     let auto = rows().iter().position(|m| matches!(m, MenuItem::Item { label, .. } if label.starts_with("Automatic"))).unwrap();
     link.header().click(HeaderClick::Scale(auto));
     assert_eq!(link.header().take_clicks(), [HeaderClick::Scale(auto)]);
@@ -661,6 +674,10 @@ fn a_scale_change_applies_at_once_or_on_the_next_open_through_the_editor_link() 
         assert!(w.stretch().is_some(), "stretched now");
         assert_eq!(w.content_size(), (320, 240), "its own pixels: the view got no factor");
     }
+    assert_eq!(rows()[0], MenuItem::Heading("In use: stretched by Windows to 150%".into()));
+    assert!(!rows().iter().any(|m| matches!(m, MenuItem::Heading(t) if t.starts_with("Next open"))), "{:?}", rows());
+    show(SW_SHOWNOACTIVATE);
+    assert!(!link.take_reopen(), "nothing asks for a second reopen");
     link.close();
 }
 

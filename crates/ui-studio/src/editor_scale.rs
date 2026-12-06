@@ -3,9 +3,10 @@
 //!
 //! The editor window's Scale menu (drawn on the plug-in host thread, `transit_rt::editor_window`)
 //! reports a pick as `HeaderAction::Scale`; the app stores it for the plug-in id and writes it into
-//! `ui.json` at once (no save step), and the next header the app sends carries it back to the
-//! editor, which applies it at once where the plug-in allows and otherwise on the next open
-//! (`transit_dsp::editor_scale`). The default (Auto, automatic mode) is not stored.
+//! `ui.json` at once (no save step), and the next header the app sends carries it back to each
+//! open editor of that plug-in id, which applies it at once where the plug-in allows and otherwise
+//! is closed and opened again by its plug-in host thread, once (`transit_dsp::editor_scale`,
+//! `PluginEditor::take_reopen`). The default (Auto, automatic mode) is not stored.
 
 use crate::StudioApp;
 use serde_json::json;
@@ -158,6 +159,27 @@ mod tests {
         );
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&dir).unwrap();
+    }
+
+    /// Issue #153, several editors of one plug-in id: the setting is per plug-in id, so after a
+    /// pick in one window the header for every editor of that id carries it (the frame sends it to
+    /// each open one, and each one that can take it only by opening again is reopened by its own
+    /// host thread), while an editor of another plug-in keeps its own.
+    #[test]
+    fn a_pick_reaches_the_header_of_every_editor_of_that_plugin_id() {
+        let mut app = crate::tests::app();
+        let new_track =
+            |app: &mut StudioApp| transit_model::TrackId(app.run("track.new", json!({"kind": "audio"})).unwrap()["tracks"][0].as_u64().unwrap());
+        let (a, b) = (new_track(&mut app), new_track(&mut app));
+        for (t, slot, id) in [(a, 0, ID), (a, 1, "clap:other"), (b, 2, ID)] {
+            app.engine.session_mut().track_mut(t).unwrap().mixer.inserts[slot] = Some(transit_model::Insert::new(id));
+        }
+        let pick = EditorScale { step: ScaleStep::Auto, mode: Some(ScaleMode::WindowsStretch) };
+        app.set_editor_scale(ID, pick);
+        let scale = |app: &mut StudioApp, key| app.editor_header(key).unwrap().scale;
+        assert_eq!(scale(&mut app, (a, 0)), pick);
+        assert_eq!(scale(&mut app, (b, 2)), pick, "the other editor of that id too");
+        assert_eq!(scale(&mut app, (a, 1)), EditorScale::default(), "another plug-in keeps its own");
     }
 
     /// The setting is a machine preference: it round-trips through `UiState` (an older file
