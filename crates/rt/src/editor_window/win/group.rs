@@ -10,11 +10,12 @@
 use super::{data, set_content};
 use crate::editor_window::{Group, WindowState, note_group};
 use std::cell::RefCell;
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, GWL_EXSTYLE, GetWindowLongPtrW, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_HIDE, SW_SHOWNA, SWP_FRAMECHANGED,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow, WS_EX_TOOLWINDOW,
+    EnumThreadWindows, GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_HIDE, SW_SHOWNA,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    WS_EX_TOOLWINDOW,
 };
 
 /// The extended style of an editor that follows the main window: no taskbar button, not in
@@ -34,6 +35,36 @@ pub(super) fn created(hwnd: HWND) {
             c.push(hwnd as usize);
         }
     });
+}
+
+thread_local! {
+    /// Where the next editor frames made on this thread go ([`place_next`]); `None`: where Windows
+    /// puts a new window.
+    static PLACE: std::cell::Cell<Option<(i32, i32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// The top-left corner, in screen pixels, of the editor window `window` (a handle from
+/// [`take_created`]); `None` when it is not a live editor window of the calling thread. What a
+/// reopen keeps (issue #153, [`place_next`]).
+#[must_use]
+pub fn place_of(window: usize) -> Option<(i32, i32)> {
+    let hwnd = window as HWND;
+    data(hwnd)?;
+    let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: a live frame of this thread (checked above) and a valid out-pointer to a local.
+    (unsafe { GetWindowRect(hwnd, &raw mut r) } != 0).then_some((r.left, r.top))
+}
+
+/// The editor frames made on this thread from now on are created at `at` (their top-left corner,
+/// from [`place_of`]), so they open on the same monitor at the same place; `None` again: where
+/// Windows puts a new window. The plug-in host sets it around an editor's reopen only (issue #153).
+pub fn place_next(at: Option<(i32, i32)>) {
+    PLACE.with(|p| p.set(at));
+}
+
+/// Where [`super::EditorWindow`]'s next frame is created ([`place_next`]).
+pub(super) fn next_place() -> Option<(i32, i32)> {
+    PLACE.with(std::cell::Cell::get)
 }
 
 /// The editor windows made on the calling thread since the last call (handles as numbers, for

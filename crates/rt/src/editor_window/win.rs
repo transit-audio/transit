@@ -667,17 +667,19 @@ impl EditorWindow {
         let ex = if super::follows() { group::TOOL } else { 0 };
         // A stretched editor's frame hosts a child of another DPI awareness (issue #153).
         let mixed = if stretched { Some(stretch::Mixed::enter().ok_or_else(|| "cannot host a DPI-unaware editor".to_string())?) } else { None };
+        // Where Windows puts a new window, or where the window a reopen replaces was (issue #153).
+        let (x, y) = group::next_place().unwrap_or((CW_USEDEFAULT, CW_USEDEFAULT));
         // SAFETY: a registered class and NUL-terminated strings that outlive the call; `ex` is an
         // extended-style value only (0 or `WS_EX_TOOLWINDOW`); no owner and no parent (a top-level
-        // window). Created hidden at a placeholder size.
+        // window). Created hidden at a placeholder size, at plain coordinates.
         let hwnd = unsafe {
             CreateWindowExW(
                 ex,
                 usize::from(classes.frame) as *const u16,
                 title.as_ptr(),
                 FRAME_STYLE,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
                 100,
                 100,
                 std::ptr::null_mut(),
@@ -911,7 +913,7 @@ pub fn resize_content(window: *mut c_void, w: f64, h: f64) -> bool {
 }
 
 mod group;
-pub use group::{apply, group, raise_window, take_created, window_state};
+pub use group::{apply, group, place_next, place_of, raise_window, take_created, window_state};
 #[cfg(test)]
 #[path = "win/scale_tests.rs"]
 mod scale_tests;

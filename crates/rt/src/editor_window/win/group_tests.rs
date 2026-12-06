@@ -243,3 +243,32 @@ fn front_and_raise_bring_an_editor_above_the_foreground_window_of_another_thread
     assert!(not_topmost(&a));
     a.close();
 }
+
+/// Issue #153: a reopen keeps the window's place. `place_of` reads an editor frame's top-left
+/// corner; a frame made while `place_next` holds a place is created there, stretched or not; with
+/// it cleared, frames go where Windows puts them again. Not for a window of another kind.
+#[test]
+fn a_frame_made_after_place_next_is_created_at_the_old_frames_place() {
+    let _g = Globals::follow(false);
+    place_next(Some((611, 377)));
+    let first = EditorWindow::new("placed", 240.0, 120.0, None).unwrap();
+    place_next(None);
+    let at = place_of(first.raw() as usize);
+    assert_eq!(at, Some((611, 377)), "made at the place");
+    assert_eq!(at, Some((rect(first.raw()).0, rect(first.raw()).1)), "the frame's window rectangle");
+    place_next(at);
+    let again = EditorWindow::new("again", 300.0, 200.0, None).unwrap();
+    let stretched = super::super::stretch::available().then(|| EditorWindow::new_stretched("stretched", 300.0, 200.0, None).unwrap());
+    place_next(None);
+    assert_eq!(place_of(again.raw() as usize), at, "the reopened frame at the old one's place");
+    if let Some(s) = &stretched {
+        assert_eq!(place_of(s.raw() as usize), at, "a stretched frame too");
+    }
+    let unplaced = EditorWindow::new("unplaced", 240.0, 120.0, None).unwrap();
+    assert_ne!(place_of(unplaced.raw() as usize), at, "cleared: where Windows puts it");
+    assert_eq!(place_of(0), None);
+    assert_eq!(place_of(first.parent() as usize), None, "the content container is not an editor frame");
+    for w in [first, again, unplaced].into_iter().chain(stretched) {
+        w.close();
+    }
+}

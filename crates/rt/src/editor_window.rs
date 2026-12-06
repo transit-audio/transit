@@ -582,7 +582,10 @@ pub fn stretch_available() -> bool {
 #[cfg(windows)]
 pub use win::stretch;
 #[cfg(windows)]
-pub use win::{EditorWindow, apply, current_thread_id, group, hide_thread_windows, raise_window, resize_content, take_created, window_state};
+pub use win::{
+    EditorWindow, apply, current_thread_id, group, hide_thread_windows, place_next, place_of, raise_window, resize_content, take_created,
+    window_state,
+};
 
 #[cfg(target_os = "linux")]
 mod x11;
@@ -712,6 +715,18 @@ mod other {
 pub use other::{EditorWindow, resize_content};
 #[cfg(not(any(windows, target_os = "linux")))]
 pub use other::{apply, current_thread_id, group, hide_thread_windows, raise_window, take_created, window_state};
+
+/// Elsewhere a new editor window goes where the window system puts it (an X11 window manager places
+/// it itself): a reopen does not carry the old window's place (see the Windows version).
+#[cfg(not(windows))]
+#[must_use]
+pub fn place_of(_window: usize) -> Option<(i32, i32)> {
+    None
+}
+
+/// Nothing to place here (see [`place_of`]).
+#[cfg(not(windows))]
+pub fn place_next(_at: Option<(i32, i32)>) {}
 
 #[cfg(test)]
 mod tests {
