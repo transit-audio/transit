@@ -6,7 +6,17 @@ link = "user-guide.md#resonator"
 [[entry]]
 id = "resonator.model"
 name = "Model"
-text = "Chooses what rings: Modal (a bank of tuned modes, like a bar, a bell or a plate), Sympathetic Strings (a plucked string with strings ringing in sympathy), Inharmonic String (a string with stiffness or a buzzing bridge), FM Voice (two sine operators), Chord Strings (sympathetic strings tuned to a chord) or String and Reverb. Structure, Brightness, Damping and Position mean something different for each."
+text = "Chooses what rings: Modal (a bank of tuned modes, like a bar, a bell or a plate), Sympathetic Strings (a plucked string with strings ringing in sympathy), Inharmonic String (a string with stiffness or a buzzing bridge), FM Voice (two sine operators), Chord Strings (sympathetic strings tuned to a chord) or String and Reverb. Structure, Brightness, Damping and Position mean something different for each: the four knobs' sub-labels say what, and the model card describes the model (the picker prints short names; hover a button for the full one)."
+
+[[entry]]
+id = "resonator.strike_well"
+name = "Strike Display"
+text = "One strike at C3 at full velocity, rendered from the current settings by a copy of the instrument (the shaper and the matrix included): its outline over the time it rings, and under it the strongest partials from 50 Hz to 12 kHz. It follows every control, not the notes you play. The window is how long the strike takes to fall 60 dB, rounded up to a whole second from 1 to 4."
+
+[[entry]]
+id = "resonator.pad"
+name = "Brightness and Damping Pad"
+text = "Brightness across and Damping up, the same two controls as their knobs: drag to set both, hold Shift to drag finely, double-click to reset both. A route to either shows its reach as a dashed trail."
 
 [[entry]]
 id = "resonator.polyphony"

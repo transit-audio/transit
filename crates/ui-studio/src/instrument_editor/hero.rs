@@ -67,6 +67,12 @@ pub fn columns(count: usize) -> usize {
     count.clamp(1, MAX_COLUMNS)
 }
 
+/// The height of a one-group picker of `count` models.
+pub fn picker_height(count: usize) -> f32 {
+    let rows = count.div_ceil(columns(count)).max(1);
+    rows as f32 * MODEL_H + (rows - 1) as f32 * MODEL_GAP
+}
+
 /// A picker's button width at `inner_w` with `columns` columns, beside a group column or not.
 pub fn button_width_for(inner_w: f32, columns: usize, grouped: bool) -> f32 {
     let label = if grouped { GROUP_W + 10.0 } else { 0.0 };

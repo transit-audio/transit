@@ -51,8 +51,8 @@ pub(crate) struct Family {
 }
 
 /// The family member `plugin` is (the Macro Oscillator for any other id).
-pub(crate) fn family(_plugin: &str) -> &'static Family {
-    &crate::macro_osc_panel::FAMILY
+pub(crate) fn family(plugin: &str) -> &'static Family {
+    if plugin == crate::resonator_panel::RESONATOR { &crate::resonator_panel::FAMILY } else { &crate::macro_osc_panel::FAMILY }
 }
 
 /// One knob as last drawn: the parameter it reads, the text it printed and the kit's record.

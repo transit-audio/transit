@@ -58,6 +58,8 @@ pub struct EditorLayout {
     pub tuner: crate::tuner_panel::TunerLayout,
     /// The Macro Oscillator's panel in the design language as last drawn (326-M; `None` elsewhere).
     pub macro_osc: Option<Box<crate::macro_osc_panel::MacroLayout>>,
+    /// The Resonator's panel in the design language as last drawn (#778; `None` elsewhere).
+    pub resonator: Option<Box<crate::instrument_editor::InstrumentLayout>>,
     /// The Compressor's panel in the design language as last drawn (326-K; `None` elsewhere).
     pub compressor: Option<Box<crate::compressor_panel::CompressorLayout>>,
     /// The Sampler's panel in the design language as last drawn (326-S; `None` elsewhere).
@@ -160,15 +162,18 @@ pub fn windows(app: &mut StudioApp, ctx: &egui::Context) {
             addition_rect: [0.0; 4],
             tuner: Default::default(),
             macro_osc: None,
+            resonator: None,
             compressor: None,
             sampler: None,
         };
         if crate::device_editor::window::handles(&ins.plugin) {
-            // The devices in the design language (326-M, 326-K, 326-S): the shared device window.
+            // The devices in the design language (326-M, 326-K, 326-S, #778): the shared device window.
             let open = if crate::compressor_panel::handles(&ins.plugin) {
                 crate::device_editor::window::show::<crate::compressor_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             } else if crate::sampler_panel::handles(&ins.plugin) {
                 crate::device_editor::window::show::<crate::sampler_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
+            } else if crate::resonator_panel::handles(&ins.plugin) {
+                crate::device_editor::window::show::<crate::resonator_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             } else {
                 crate::device_editor::window::show::<crate::macro_osc_panel::window::Panel>(app, ctx, key, &ins, info, n, &mut layout)
             };

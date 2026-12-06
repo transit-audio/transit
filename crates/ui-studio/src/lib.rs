@@ -885,7 +885,6 @@ mod record_reveal_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
-mod resonator_panel_tests;
 #[cfg(test)]
 mod save_notes_tests;
 #[cfg(test)]

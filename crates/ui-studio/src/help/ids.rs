@@ -199,6 +199,8 @@ ids! {
     MacroOscCredits => "macro_osc.credits",
     // help\resonator.toml
     ResonatorModel => "resonator.model",
+    ResonatorStrikeWell => "resonator.strike_well",
+    ResonatorPad => "resonator.pad",
     ResonatorPolyphony => "resonator.polyphony",
     ResonatorStructure => "resonator.structure",
     ResonatorBrightness => "resonator.brightness",

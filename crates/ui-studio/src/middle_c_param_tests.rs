@@ -83,9 +83,19 @@ fn the_resonator_tonic_in_its_editor_follows_the_setting() {
     let button = r.app.mixer.devices.cards[0].editor_button;
     r.click(button);
     assert_eq!(editor_row(&r, t, "tonic"), "C1");
+    // The editor's strike well names the note it renders at (C3 under C3): it follows the setting
+    // too (#778), and nothing else in the frame changes.
+    let strike = |r: &Rig| {
+        let w = r.app.builtin_editor.windows.iter().find(|w| w.key.0 == t).expect("the editor window");
+        w.resonator.as_ref().and_then(|p| p.strike.as_ref()).expect("the strike well").right.clone()
+    };
+    let well = strike(&r);
+    assert!(well.starts_with("C3 · "), "{well}");
     let (gone, new) = r.flip(C4);
     assert_eq!(editor_row(&r, t, "tonic"), "C2", "the next frame");
-    assert_eq!((gone, new), (vec!["C1".to_string()], vec!["C2".to_string()]), "nothing else in the frame changed");
+    let moved = well.replacen("C3", "C4", 1);
+    assert_eq!(strike(&r), moved);
+    assert_eq!((gone, new), (vec!["C1".to_string(), well], vec!["C2".to_string(), moved]), "nothing else in the frame changed");
     // The stored value is the index, untouched by the flip.
     let stored = r.app.engine.session().track(t).unwrap().instrument.as_ref().unwrap().params.get("tonic").copied();
     assert!(stored.is_none() || stored == Some(24.0), "{stored:?}");

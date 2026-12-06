@@ -25,7 +25,7 @@ pub enum Item {
     Menu(&'static str, &'static str),
     /// The sidechain key dropdown (the gate; the Compressor draws its own, 326-K).
     Key,
-    /// The modulation matrix (#243, the Resonator's and the other ported voices'): a compact grid
+    /// The modulation matrix (#243, the ported voices'): a compact grid
     /// of its sixteen rows (source, via, destination, curve, amount), every row parameter in it.
     Matrix,
 }
@@ -72,10 +72,10 @@ static PLATE: [Row; 1] = [&[
     sec("Mix", 1, &[Knob("mix", "Mix")]),
 ]];
 
-/// transit's addition (#243) in the older panel system, shared by the Resonator (#198) and the
-/// other ported voices: the shaper, the filter and both LFOs in one row of two lines, so the
+/// transit's addition (#243) in the older panel system, shared by the ported voices still in it:
+/// the shaper, the filter and both LFOs in one row of two lines, so the
 /// expanded window stays within 800 pt (1080p at 125% with the title bar). The Macro Oscillator
-/// draws its own in the design language (326-M, `crate::macro_osc_panel`).
+/// and the Resonator draw theirs in the design language (326-M, #778, `crate::instrument_editor`).
 pub(crate) const SHAPER_ROW: Row = &[
     sec(
         "Shaper",
@@ -139,7 +139,7 @@ pub(crate) const SHAPER_ROW: Row = &[
 pub(crate) const MATRIX_ROW: Row = &[sec("Modulation Matrix", 1, &[Matrix])];
 
 /// The line above the shaper and the matrix (#243: the panel labels them as transit's addition).
-/// Shared by the panels still in the older system (the Resonator and the other ported voices);
+/// Shared by the panels still in the older system (the ported voices);
 /// the name stays from when the Macro Oscillator used it too (326-M moved it to section bars).
 pub const MACRO_OSC_ADDITION: &str = "Shaper and modulation matrix: transit's addition, not part of the original module (off by default)";
 
@@ -251,16 +251,14 @@ fn help(plugin: &str, param: &str) -> Option<crate::help::Id> {
     if plugin == crate::modulator_panel::CROSS_MODULATOR {
         return crate::modulator_panel::help(param);
     }
-    if plugin == crate::resonator_panel::RESONATOR {
-        return crate::resonator_panel::help(param);
-    }
     if plugin == crate::texture_synth_panel::TEXTURE_SYNTH {
         return crate::texture_synth_panel::help(param);
     }
     if plugin == crate::modal_voice_panel::MODAL_VOICE {
         return crate::modal_voice_panel::help(param);
     }
-    // The Macro Oscillator's help moved with its panel (326-M, `crate::macro_osc_panel::help`).
+    // The Macro Oscillator's and the Resonator's help moved with their panels (326-M,
+    // `crate::macro_osc_panel::help`; #778, `crate::resonator_panel::help`).
     None
 }
 
@@ -275,7 +273,6 @@ pub fn layout(plugin: &str) -> Option<&'static [Row]> {
         crate::time_stretcher_panel::TIME_STRETCHER => Some(&crate::time_stretcher_panel::LAYOUT),
         crate::modulator_panel::CROSS_MODULATOR => Some(&crate::modulator_panel::LAYOUT),
         crate::tuner_panel::TUNER => Some(&crate::tuner_panel::LAYOUT),
-        crate::resonator_panel::RESONATOR => Some(&crate::resonator_panel::LAYOUT),
         crate::texture_synth_panel::TEXTURE_SYNTH => Some(&crate::texture_synth_panel::LAYOUT),
         crate::modal_voice_panel::MODAL_VOICE => Some(&crate::modal_voice_panel::LAYOUT),
         _ => None,
@@ -312,20 +309,6 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, key: (TrackId, usize), ins: &Inser
         let r = ui.label(RichText::new(crate::time_stretcher_panel::CREDIT).size(10.5).color(TOKENS.text_dim));
         crate::help::hover(ui, &r, crate::help::Id::TimeStretcherCredits);
         lay.credit = crate::time_stretcher_panel::CREDIT.to_string();
-    }
-    if info.id == crate::resonator_panel::RESONATOR {
-        // The strum and rate lines side by side, so the expanded window keeps within 800 pt.
-        ui.horizontal(|ui| {
-            for (text, id) in
-                [(crate::resonator_panel::STRUMS, crate::help::Id::ResonatorStrums), (crate::resonator_panel::RATE, crate::help::Id::ResonatorRate)]
-            {
-                let r = ui.label(RichText::new(text).size(10.5).color(TOKENS.text_dim));
-                crate::help::hover(ui, &r, id);
-            }
-        });
-        let r = ui.label(RichText::new(crate::resonator_panel::CREDIT).size(10.5).color(TOKENS.text_dim));
-        crate::help::hover(ui, &r, crate::help::Id::ResonatorCredits);
-        lay.credit = crate::resonator_panel::CREDIT.to_string();
     }
     if info.id == crate::texture_synth_panel::TEXTURE_SYNTH {
         // The notes and rate lines side by side, so the expanded window keeps within 800 pt.
@@ -370,14 +353,13 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, key: (TrackId, usize), ins: &Inser
 /// The row of a plug-in's layout where transit's addition (the shaper and the matrix) starts.
 fn addition_row(plugin: &str) -> Option<usize> {
     match plugin {
-        crate::resonator_panel::RESONATOR => Some(crate::resonator_panel::ADDITION_ROW),
         crate::texture_synth_panel::TEXTURE_SYNTH => Some(crate::texture_synth_panel::ADDITION_ROW),
         crate::modal_voice_panel::MODAL_VOICE => Some(crate::modal_voice_panel::ADDITION_ROW),
         _ => None,
     }
 }
 
-/// The line above the Resonator's (and the other ported voices') shaper and matrix: it labels them as transit's addition
+/// The line above the ported voices' shaper and matrix: it labels them as transit's addition
 /// and shows or hides them (a click). Until clicked, they show while they are in use (the shaper on
 /// or a matrix row with a source), so a session of defaults keeps the module's own panel size and
 /// a migrated mapping shows its rows. Returns whether they show.
@@ -574,7 +556,6 @@ mod tests {
             crate::time_stretcher_panel::TIME_STRETCHER,
             crate::modulator_panel::CROSS_MODULATOR,
             crate::tuner_panel::TUNER,
-            crate::resonator_panel::RESONATOR,
             crate::texture_synth_panel::TEXTURE_SYNTH,
             crate::modal_voice_panel::MODAL_VOICE,
         ] {
@@ -612,13 +593,6 @@ mod tests {
     fn every_texture_synth_control_has_a_help_entry() {
         for p in transit_dsp::plugin_info(crate::texture_synth_panel::TEXTURE_SYNTH).unwrap().params {
             assert!(help(crate::texture_synth_panel::TEXTURE_SYNTH, p.id).is_some(), "{}", p.id);
-        }
-    }
-
-    #[test]
-    fn every_resonator_control_has_a_help_entry() {
-        for p in transit_dsp::plugin_info(crate::resonator_panel::RESONATOR).unwrap().params {
-            assert!(help(crate::resonator_panel::RESONATOR, p.id).is_some(), "{}", p.id);
         }
     }
 
