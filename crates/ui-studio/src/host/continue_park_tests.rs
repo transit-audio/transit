@@ -7,13 +7,13 @@
 //! Stop is pending, and after the Stop completes exactly one start is submitted, at the retained
 //! position Park completion wrote.
 //!
-//! Attempts are observed, not only the phase. While the Stop is pending the Player's receipts and
-//! acknowledgment frontiers are held, so a submission the Player took could not retire: the
-//! request ledger's tracked counts at every step show every submission made. After completion the
-//! receipts are held again, and the Player's own receipts are read at the end: the actions the
-//! device-free Player applied, in order, with their payloads. Stop submissions are counted at the
-//! Player port. Commands, the device-free Player, its seams, and the MIDI transport feed's test
-//! input only; no wall clock.
+//! Accepted submissions are observed, not only the phase. While the Stop is pending,
+//! receipts and acknowledgment frontiers are held, so accepted starts and Locates
+//! remain tracked. After completion, held receipts and the Player's Action receipts
+//! check the accepted start count and applied payload. Stop attempts, including
+//! refusals, are counted at the Player port; refused start and Locate attempts are
+//! not counted. The fixture uses device-free blocks and injected stamps, with no
+//! wall-clock assertions.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::player_port::stop_attempts_for_test;
@@ -24,8 +24,8 @@ use transit_playback::{PlayerCommand, PlayerNotice};
 
 /// Where the cursor and the retained position are before Play (the start of playback).
 const BEFORE: i64 = 24_000;
-/// Where the Player stands when the Stop is submitted, and where the Stop leaves it: eight blocks
-/// after the start at `BEFORE`.
+/// Where the Player stands when Stop is submitted and applied: seven rendered
+/// playback blocks after `BEFORE`, reached by eight audio-then-host steps.
 const STOP_AT: i64 = 27_584;
 /// The device-free Player's block, in frames.
 const BLOCK: i64 = 512;
@@ -145,7 +145,7 @@ fn run(script: &[Ev]) -> Run {
     assert_eq!(
         (before.phase, before.playing, before.position, before.retained, app.cursor()),
         (TransportPhase::Playing, true, STOP_AT, BEFORE, BEFORE),
-        "playing from {BEFORE}, eight blocks in"
+        "playing from {BEFORE}, after eight audio-then-host steps"
     );
     let p = app.player.as_ref().unwrap();
     p.hold_notices(true);
