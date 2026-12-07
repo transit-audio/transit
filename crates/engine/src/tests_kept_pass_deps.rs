@@ -331,6 +331,9 @@ impl Probe for Links {
 /// - `c0 -> c1`, ..., `c32 -> <media>`: 33 links (the file system follows 40), none in the folder.
 /// - `loop1 -> loop2`, `loop2 -> loop1`: a loop.
 /// - `plain -> <media>`: one link that never touches the folder.
+/// - `up -> <media>/sub`, `<media>/b -> <f>/bridge`, `x -> <f>/bridge`: a `..` after a link, so
+///   `<outside>/up/../b` reaches the folder as Unix reads it (the parent of the link's target)
+///   and `<outside>/up/../x` as Windows reads it (the `..` folded first). Either holds.
 fn link_cases(outside: &Path, f: &Path, media: &Path) -> Vec<(PathBuf, String, PathBuf)> {
     let mut links = vec![
         (outside.to_path_buf(), "link".to_string(), f.join("bridge")),
@@ -342,6 +345,9 @@ fn link_cases(outside: &Path, f: &Path, media: &Path) -> Vec<(PathBuf, String, P
         (outside.to_path_buf(), "loop1".to_string(), outside.join("loop2")),
         (outside.to_path_buf(), "loop2".to_string(), outside.join("loop1")),
         (outside.to_path_buf(), "plain".to_string(), media.to_path_buf()),
+        (outside.to_path_buf(), "up".to_string(), media.join("sub")),
+        (media.to_path_buf(), "b".to_string(), f.join("bridge")),
+        (outside.to_path_buf(), "x".to_string(), f.join("bridge")),
     ];
     for n in 0..33 {
         let target = if n == 32 { media.to_path_buf() } else { PathBuf::from(format!("c{}", n + 1)) };
@@ -353,8 +359,9 @@ fn link_cases(outside: &Path, f: &Path, media: &Path) -> Vec<(PathBuf, String, P
 /// What the intermediate-link cases must give, through `check` (the dependencies when another
 /// snapshot's plan names the path given): a link inside the folder on the way holds it although
 /// the path and every prefix of it resolve outside (take present or not), a chain through the
-/// folder holds it, more links than the check follows and a loop are unknown, and a link that
-/// never touches the folder holds nothing.
+/// folder holds it, a `..` after a link reaching the folder as either platform reads it holds it,
+/// more links than the check follows and a loop are unknown, and a link that never touches the
+/// folder holds nothing.
 fn assert_link_cases(outside: &Path, media: &Path, check: &dyn Fn(&Path) -> Vec<Dependency>) {
     let reference = |path: PathBuf, what: &str| {
         let held = check(&path);
@@ -364,8 +371,11 @@ fn assert_link_cases(outside: &Path, media: &Path, check: &dyn Fn(&Path) -> Vec<
         let held = check(&path);
         assert!(matches!(held.as_slice(), [Dependency::Unknown(_)]), "{what}: {held:?}");
     };
+    std::fs::create_dir_all(media.join("sub")).unwrap();
     std::fs::write(media.join("take.wav"), b"take").unwrap();
     assert_eq!(check(&outside.join("plain/take.wav")), [], "a link that never touches the folder holds nothing");
+    reference(outside.join("up/../b/take.wav"), "a parent after a link, read as Unix reads it");
+    reference(outside.join("up/../x/take.wav"), "a parent after a link, read as Windows reads it");
     reference(outside.join("link/take.wav"), "the review's counterexample, the take there");
     reference(outside.join("l1/take.wav"), "a chain of links through the folder");
     unknown(outside.join("c0/take.wav"), "33 links");
@@ -379,7 +389,7 @@ fn assert_link_cases(outside: &Path, media: &Path, check: &dyn Fn(&Path) -> Vec<
 /// snapshot names `<outside>/link/take.wav`, `link -> <folder>/bridge`, `bridge -> <media>`. The
 /// path and each of its prefixes resolve outside the folder, yet deleting the folder removes
 /// `bridge` and breaks the path, so the folder holds. Also a five-link chain through the folder,
-/// 33 links, a loop, a node that may redirect but reads as no link (unknown), and a link that
+/// a `..` after a link read as each platform reads it, 33 links, a loop, a node that may redirect but reads as no link (unknown), and a link that
 /// never touches the folder.
 #[test]
 fn a_link_inside_the_folder_on_the_way_holds_it_through_the_seam() {
