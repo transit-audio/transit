@@ -229,6 +229,7 @@ fn scenario() {
     // before that worker has entered the instrument's `process` and begun the fixture's hold: wait
     // for the hold itself (`hold` and `err` stay set), with the hang ceiling as the only watchdog.
     let waited = Instant::now();
+    // timing: stall-bound waits for the fixture's hold; its only exit budget is the hang ceiling (`common::stall::HANG`)
     while !sh.holding.load(Ordering::Acquire) {
         let expired = waited.elapsed() >= common::stall::HANG;
         assert!(
