@@ -468,9 +468,9 @@ fn the_resync_mailbox_keeps_only_configured_ports_and_at_most_one_workers_ports(
 
 /// Stopped SPP through the worker (ADR 0043 section 5, installment 1d part 3): the host's stopped
 /// position reaches the worker through its mailbox and goes out at once on a confirmed stopped
-/// receiver; a revision already handed over is not handed over again; once the evidence the
-/// worker observed says playing, a later stopped publication sends nothing (negative control: with
-/// the playing check removed, the second publication's SPP went out while the receiver ran).
+/// receiver; a revision already handed over is not handed over again; once the receiver runs, a
+/// later stopped publication sends nothing (negative control: with nothing left in the mailbox,
+/// no SPP reached the wire).
 #[test]
 fn the_hosts_stopped_position_reaches_the_wire_only_while_the_receiver_is_stopped() {
     use super::sync::StoppedLocate;

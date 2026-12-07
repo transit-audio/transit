@@ -51,6 +51,19 @@ fn a_stopped_locate_sends_spp_only_to_a_confirmed_stopped_receiver() {
     // Confirmed stopped now.
     rig.sender.stopped(locate(0, 3, Some(4)), 4 * H0);
     assert_eq!(sent(&rig.run(4 * H0, 4 * H0)), [(Message::SongPosition(4), 4 * H0)]);
+
+    // A port activated while transit plays: its receiver was never started, nothing is planned on
+    // it, but the latest evidence is playing, so a stopped publication sends nothing there.
+    let mut sender = Sender::new(1, 16);
+    let port = sender.add_port().unwrap();
+    sender.bind(1, LossWatch::detached(1));
+    sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &TempoMap::default(), PlanGeneration::EMPTY, H0);
+    sender.configure(port, song());
+    let request = sender.guard_request();
+    sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
+    assert_eq!(sender.status(port, 3 * H0), Status::Stopped, "active, idle, never started");
+    sender.stopped(locate(0, 0, Some(8)), 3 * H0);
+    assert!(sender.scheduled().is_empty() && sender.next_deadline().is_none(), "transit plays: no stopped SPP");
 }
 
 /// Supersession: a publication no newer than one taken does nothing (the same revision again, an
