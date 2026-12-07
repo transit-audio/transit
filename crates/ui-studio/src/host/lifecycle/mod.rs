@@ -20,12 +20,15 @@
 //! Installment 1b: the pending position intentions beside the ledger, observational only
 //! (`intent`), and the source-aware lifecycle events decided through that table (`source_reducer`),
 //! unreached by the host until the activation.
+//! Installment 1c: application evidence into the ledger, consumed before the receipts of the same
+//! drain pass retire their operations (`evidence`), unreached until the activation.
 //!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
 mod capabilities;
 mod driver;
+mod evidence;
 mod held;
 mod intent;
 mod ledger;
@@ -42,6 +45,7 @@ mod types;
 pub use driver::{
     Applied, Host, HostEvent, Lifecycle, Observed, Port, ReceiptKind, Stage, Submission, Submitted, Tagged, admit_on, admit_source_on, deliver_on,
 };
+pub use evidence::{Drained, EvidenceIntake, IntakeReport};
 pub use held::{Deferred, DeferredFull, HeldStart};
 pub use intent::{
     AppliedEpoch, AppliedEvidence, Continuation, ContinuationKind, EvidenceOutcome, Operation, PendingPosition, PlayerLocate, PositionOrigin,

@@ -249,6 +249,21 @@ impl SyncPrefs {
         EffectiveOutput::OFF
     }
 
+    /// Whether the app wants applied transport evidence from playback (ADR 0043 section 5,
+    /// installment 1c): an effective selected source, or an output that effectively sends Clock or
+    /// Transport. A selected source with every output Off still wants it. False whatever is stored
+    /// until the activation, because both effective accessors are Off until then.
+    #[must_use]
+    pub fn evidence_wanted(&self) -> bool {
+        Self::wants_evidence(self.effective_source().is_some(), self.outputs.iter().map(|o| self.effective_output(&o.port)))
+    }
+
+    /// The rule behind [`Self::evidence_wanted`], over effective facts.
+    #[must_use]
+    pub fn wants_evidence(source: bool, outputs: impl IntoIterator<Item = EffectiveOutput>) -> bool {
+        source || outputs.into_iter().any(|o| o.clock || o.transport)
+    }
+
     /// Apply `changes` as one transaction: all of them, or (refused) none. `exclusive_ok` is the
     /// host's capability (ADR 0062 section 8). An attempted Transport and Clock activation is
     /// refused first: no host state makes it available. Then every change needs `exclusive_ok`.

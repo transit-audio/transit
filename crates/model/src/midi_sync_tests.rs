@@ -210,3 +210,22 @@ fn the_effective_accessors_are_off_whatever_is_stored() {
     assert!(restored.effective_source().is_none());
     assert_eq!(restored.effective_output(&port("Out")), EffectiveOutput::OFF);
 }
+
+#[test]
+fn evidence_is_wanted_for_a_selected_source_with_every_output_off_and_never_before_activation() {
+    let off = EffectiveOutput::OFF;
+    let transport = EffectiveOutput { transport: true, ..off };
+    let clock = EffectiveOutput { clock: true, ..off };
+    // A selected input with every output disabled still needs application identity (ADR 0043
+    // section 5, installment 1c): evidence is not tied to an output that sends.
+    assert!(SyncPrefs::wants_evidence(true, [off, off]));
+    assert!(SyncPrefs::wants_evidence(true, []));
+    assert!(SyncPrefs::wants_evidence(false, [off, transport]));
+    assert!(SyncPrefs::wants_evidence(false, [clock]));
+    assert!(!SyncPrefs::wants_evidence(false, [off, EffectiveOutput { song_position: true, idle_clock: true, ..off }]));
+    // Before the activation both effective accessors are Off, so a restored configuration that
+    // requests a source and sending outputs wants nothing.
+    let p = configured();
+    assert!(p.requested_source().is_some());
+    assert!(!p.evidence_wanted());
+}
