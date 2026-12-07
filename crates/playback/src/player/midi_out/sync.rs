@@ -613,10 +613,11 @@ impl Sender {
                 .get(i)
                 .is_some_and(|p| p.active && p.config.transport && p.config.song_position && !p.draining && !p.running && p.plan == Plan::Idle)
                 && !self.sending(i);
-            if confirmed && self.enqueue(i, Message::SongPosition(n), now_ns as i64, now_ns) {
-                if let Some(entry) = self.queue.last_mut() {
-                    entry.reset = Some(locate.reset_generation);
-                }
+            if confirmed
+                && self.enqueue(i, Message::SongPosition(n), now_ns as i64, now_ns)
+                && let Some(entry) = self.queue.last_mut()
+            {
+                entry.reset = Some(locate.reset_generation);
             }
         }
     }

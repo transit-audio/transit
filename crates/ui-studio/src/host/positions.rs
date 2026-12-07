@@ -8,7 +8,7 @@
 //! is published as a [`StoppedPosition`]: the retained position, with the session reset generation
 //! and an ordered revision, whenever it changes the position or the reset generation. A cursor move
 //! does not change the retained position and publishes nothing. The host hands it to the hosted
-//! transport sender for stopped SPP ([`StudioApp::stopped_sync_locate`]); every position is written
+//! transport sender for stopped SPP ([`StudioApp::stopped_sync_locate_unless`]); every position is written
 //! as before, and with every sync output forced Off before the record's activation nothing is sent.
 
 use crate::StudioApp;
@@ -78,19 +78,15 @@ impl StudioApp {
     }
 
     /// The latest stopped-position publication as the hosted transport sender takes it, while it
-    /// may still produce a stopped SPP (ADR 0043 section 5, slice-1 output evidence): the phase is
-    /// Stopped (no admitted start or stop continuation, no held or deferred work) with playback not
-    /// observed, and the publication was written under the current session reset generation.
-    /// Otherwise `None`: nothing is handed over, and the next ordered start carries the position.
-    /// The Song Position is the session tempo map's exact sixteenth, when representable. The
-    /// sender keeps the rest of the rule: a confirmed stopped receiver and supersession by revision.
-    pub(crate) fn stopped_sync_locate(&self) -> Option<transit_playback::player::midi_out::sync::StoppedLocate> {
-        self.stopped_sync_locate_unless(|_, _| false)
-    }
-
-    /// [`Self::stopped_sync_locate`], `None` also when `taken(reset generation, revision)` says
-    /// the sender already has that publication: checked before the Song Position is computed, so
-    /// a publication already handed over costs no conversion (round 3 review finding 6).
+    /// may still produce a stopped SPP (ADR 0043 section 5, slice-1 output evidence), when the
+    /// sender does not have it already: the phase is Stopped (no admitted start or stop
+    /// continuation, no held or deferred work) with playback not observed, the publication was
+    /// written under the current session reset generation, and `taken(reset generation, revision)`
+    /// is false. Otherwise `None`: nothing is handed over, and the next ordered start carries the
+    /// position. `taken` is asked before the Song Position is computed, so a publication already
+    /// handed over costs no conversion (round 3 review finding 6). The Song Position is the session
+    /// tempo map's exact sixteenth, when representable. The sender keeps the rest of the rule: a
+    /// confirmed stopped receiver and supersession by revision.
     pub(crate) fn stopped_sync_locate_unless(
         &self,
         taken: impl FnOnce(u64, u64) -> bool,
@@ -109,5 +105,11 @@ impl StudioApp {
             revision: stopped.revision,
             song_position: transit_playback::player::midi_out::sync::stopped_song_position(&session.tempo, session.sample_rate, stopped.position),
         })
+    }
+
+    /// [`Self::stopped_sync_locate_unless`] for a sender that has nothing yet (tests).
+    #[cfg(test)]
+    pub(crate) fn stopped_sync_locate(&self) -> Option<transit_playback::player::midi_out::sync::StoppedLocate> {
+        self.stopped_sync_locate_unless(|_, _| false)
     }
 }
