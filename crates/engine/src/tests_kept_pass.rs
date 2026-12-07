@@ -275,7 +275,37 @@ fn interrupted_retention_never_enters_destructive_legacy_cleanup() {
     std::fs::create_dir_all(&unrelated).unwrap();
     std::fs::create_dir_all(&mine).unwrap();
     write_recovered_pass(&unrelated, P).unwrap();
+    write_recovered_pass(&mine, P).unwrap();
     collides(&third, &resume(&mine));
+}
+
+/// A retention that says it resumes a recovery must prove that recovery's identity: its crash
+/// folder's `recovered-pass` names the pass. Without one, with one that cannot be read, or with
+/// another identity, an interrupted retention of the pass is a collision and nothing is published
+/// or touched; with it, the retention completes.
+#[test]
+fn a_resume_without_its_recovered_identity_is_refused() {
+    let dir = transit_test_support::TestDir::created("kept-resume-identity");
+    let k = refused(&dir.join("Takes"), &dir.join("Elsewhere"), Setup::new(P));
+    let root = dir.join("Autosave");
+    interrupted(&root, "Song 1-1", P, true);
+    let crash = root.join("Song 1-2");
+    std::fs::create_dir_all(&crash).unwrap();
+    let r = Retention { kept: &k.kept, kept_at: KEPT_AT, midi_stop: Some(FRAMES), end: Some(FRAMES), resume: Some(&crash) };
+    let q = Q.to_string();
+    for (what, marker) in [("none", None), ("malformed", Some(b"not an identity".as_slice())), ("another identity", Some(q.as_bytes()))] {
+        if let Some(bytes) = marker {
+            std::fs::write(crash.join(RECOVERED_PASS), bytes).unwrap();
+        }
+        let before = tree(&root);
+        let err = retain_kept(&root, k.e.session(), None, &k.plan, &r).unwrap_err().to_string();
+        assert!(err.contains(RECOVERED_PASS) || err.contains("names this recording's identity"), "{what}: {err}");
+        assert_eq!(tree(&root), before, "{what}: nothing published or touched");
+    }
+    std::fs::write(crash.join(RECOVERED_PASS), P.to_string()).unwrap();
+    let kept = retain_kept(&root, k.e.session(), None, &k.plan, &r).unwrap();
+    assert_eq!(discover(&root).get(P).map(|f| (f.complete.len(), f.interrupted.len())), Some((1, 1)));
+    assert_eq!(discover(&root).get(P).unwrap().complete[0].0, kept);
 }
 
 /// Opening a kept folder's snapshot repairs no take file, reads or deletes no journal, places no

@@ -214,11 +214,18 @@ pub fn retain_kept(root: &Path, session: &Session, origin: Option<&str>, plan: &
 /// `pass` in its `kept-pass`, `kept.json` or `recovered-pass`. A complete kept folder for `pass` is
 /// always a collision: a duplicate is never published. With `resume` (the crash folder whose
 /// recovery refused the pass), that folder naming the pass in its `recovered-pass`, and an
-/// interrupted retention of the same identity, are the same pass and not a collision. A root that
-/// cannot be read fails the check.
+/// interrupted retention of the same identity, are the same pass and not a collision. A `resume`
+/// folder must prove that identity: its `recovered-pass` names `pass`; a missing, unreadable or
+/// different one fails the check whatever else the root holds. A root that cannot be read fails
+/// the check.
 fn check_collision(root: &Path, own: &Path, pass: PassId, resume: Option<&Path>) -> Result<()> {
     let own = std::fs::canonicalize(own).ok();
-    let resume = resume.and_then(|d| std::fs::canonicalize(d).ok());
+    if let Some(d) = resume
+        && recovered_pass(d) != Readout::Found(pass)
+    {
+        return Err(EngineError::Io(format!("{}: its {RECOVERED_PASS} does not name this recording's identity ({pass})", d.display())));
+    }
+    let resume = resume.map(|d| std::fs::canonicalize(d).map_err(|err| io_error(d, &err))).transpose()?;
     let entries = std::fs::read_dir(root).map_err(|err| io_error(root, &err))?;
     for dir in entries.map(|d| d.map(|d| d.path()).map_err(|err| io_error(root, &err))) {
         let dir = dir?;
