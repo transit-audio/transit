@@ -3,7 +3,7 @@ title: One Sampler instrument with three views (Instrument: zones, velocity laye
 -->
 # ADR 0041: One Sampler instrument with three views (Instrument, Pads, Slices)
 
-- **Status:** accepted 2026-11-04 (proposed 2026-11-01; decided by the maintainer with the coordinator; slices filed); amended 2026-11-03; amended 2026-11-08, accepted; amended 2026-11-09, accepted, pad start note; amended 2026-11-11, accepted, the one-sample instrument retired (#455); amended 2026-11-11, accepted, kit presets (#467); amended 2026-11-11, decided by the maintainer, click plays a slice and double-click adds a marker (#469); amended 2026-11-11, decided by the maintainer, playheads on the Slices bench (#470)
+- **Status:** accepted 2026-11-04 (proposed 2026-11-01; decided by the maintainer with the coordinator; slices filed); amended 2026-11-03; amended 2026-11-08, accepted; amended 2026-11-09, accepted, pad start note; amended 2026-11-11, accepted, the one-sample instrument retired (#455); amended 2026-11-11, accepted, kit presets (#467); amended 2026-11-11, decided by the maintainer, click plays a slice and double-click adds a marker (#469); amended 2026-11-11, decided by the maintainer, playheads on the Slices bench (#470); amended 2026-12-06, accepted, the pitch row follows ADR 0061's voice reader (#605)
 - **Date:** 2026-11-01
 - **Reopen when:** a pad needs its own insert chain or output often enough that "Expand to rack" is the common path rather than the exception; the shaper and matrix cannot serve per-pad or per-zone modulation; streaming long samples ([ADR 0035](0035-disk-backed-audio-sources.md)) cannot meet the voice count on the reference hardware; or a rack-native sampler ([ADR 0034](0034-racks-layering-instruments-through-track-groups.md)) makes the Pads view redundant.
 
@@ -62,7 +62,7 @@ The maintainer made the Sampler mandatory for the composition release before the
 | Expand naming | Explicit pad name, else slice label, else sample stem, else `Pad A1` (bank and slot). Duplicate names get ` (2)`, ` (3)` in pad order. Names are labels, never event identities. |
 | Choke after expansion | Add the narrowly scoped rack choke contract below in #272, an amendment to ADR 0034's member model. Parent events, members' own clips, direct live input and pad/audition hooks all enter one choke/solo admission stage. Members keep their ordinary composition inputs; none may bypass choke. Never drop choke with a warning: that would change an open/closed hi-hat pattern. |
 | Velocity to slice start | Deferred to #273, including indirect matrix routes through Via. No Sample Start destination in the first four slices; start/end remain explicit editing controls. This avoids changing attacks on streamed notes and makes the deferral enforceable. |
-| Pitch and different sample rates | Retain native-rate PCM and resample in process with the existing four-point cubic arithmetic. Playback step is `source_rate / session_rate * 2^(semitones/12)`, bounded to the existing maximum 256 source frames/output frame. Pads default to key tracking off, zones on. Rate conversion and pitch share one interpolator; no per-slice time stretch. Already converted legacy sources keep their stored PCM. |
+| Pitch and different sample rates | Retain native-rate PCM and resample in process through ADR 0061's voice reader (octave levels per zone and ADR 0056's reader). Playback step is `source_rate / session_rate * 2^(semitones/12)`, bounded to 32 source frames/output frame (ADR 0061). Pads default to key tracking off, zones on. Rate conversion and pitch share one interpolator; no per-slice time stretch. Already converted legacy sources keep their stored PCM. |
 | Zone/layer/round-robin bounds | 256 sample-bearing zones total, including pad zones and every round-robin alternative; at most 8 velocity layers per key-map group and 8 alternatives per layer. These are nested limits, not 256 × 8 × 8 sample slots. At most 8 layer voices start for one note; reject maps that could exceed that, before publication. |
 | Loop behavior | Forward and ping-pong, half-open frame boundaries; optional linear overlap on forward loops only. Ping-pong plus crossfade is refused, not silently approximated. Exact rules below make render comparisons meaningful. |
 | Save model | Reference original paths by default, offer Copy into session; preserve session-owned/recorded media. Kits are folders with WAV/AIFF/FLAC and optional SFZ. Autosave stores the entire patch and references, and preserves newly created media before publishing the reference. No sample bytes in JSON. |
@@ -2123,3 +2123,17 @@ Slices view. The record was silent on a play position in the Slices view; everyt
   none, as no bypassed device shows a moving meter.
 - The line is 1 px in `waveform/playhead` (`text`), the token the zone waveform's playhead
   already names.
+
+## Amendment 2026-12-06: the pitch row follows ADR 0061's voice reader (#605)
+
+Amended 2026-12-06, accepted: ADR 0061 was accepted by delegation, and its section 14 names this
+amendment. It replaces two phrases in Decided questions, "Pitch and different sample rates"
+("resample in process with the existing four-point cubic arithmetic" and "bounded to the existing
+maximum 256 source frames/output frame"); everything else stands.
+
+- "resample in process with the existing four-point cubic arithmetic" becomes "resample in
+  process through ADR 0061's voice reader (octave levels per zone and ADR 0056's reader)";
+- "bounded to the existing maximum 256 source frames/output frame" becomes "bounded to 32 source
+  frames/output frame (ADR 0061)".
+
+The four-tap streaming sentences are replaced by ADR 0061's section 12 when #271 lands.
