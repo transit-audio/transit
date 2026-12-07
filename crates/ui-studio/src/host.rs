@@ -51,6 +51,8 @@ mod positions;
 pub(crate) use positions::Positions;
 pub use positions::StoppedPosition;
 #[cfg(test)]
+mod evidence_drain_tests;
+#[cfg(test)]
 mod position_tests;
 #[cfg(test)]
 mod pre_pass_play_tests;
@@ -76,8 +78,6 @@ mod step_tests;
 mod stop_ingress_tests;
 #[cfg(test)]
 mod stopped_position_tests;
-#[cfg(test)]
-mod evidence_drain_tests;
 mod submit;
 #[cfg(test)]
 mod sync_off_tests;

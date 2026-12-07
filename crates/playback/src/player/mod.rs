@@ -64,8 +64,8 @@ pub enum MapMsg {
 pub mod ingress;
 pub mod midi_map;
 pub mod midi_out;
-pub use midi_out::sync_host::{SyncOutput, SyncPortStatus, SyncStatus};
 pub use midi_map::{Heard as MapHeard, MapSpec};
+pub use midi_out::sync_host::{SyncOutput, SyncPortStatus, SyncStatus};
 pub mod monitor;
 mod native;
 pub use native::ButtonEvent;

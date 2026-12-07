@@ -333,7 +333,8 @@ impl Worker {
                 // A used port without a handle is retried on every poll, not only when the port
                 // list changes: an old output thread stuck in a driver at a device reopen may
                 // still hold it, and the open succeeds once that thread lets go.
-                let unopened = (0..self.ports.len()).any(|i| self.ports.get(i).is_some_and(|p| p.handle.is_none() && !p.foreign) && self.port_used(i));
+                let unopened =
+                    (0..self.ports.len()).any(|i| self.ports.get(i).is_some_and(|p| p.handle.is_none() && !p.foreign) && self.port_used(i));
                 if added || unopened {
                     self.open_missing(true);
                 }

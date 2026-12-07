@@ -381,7 +381,12 @@ fn sync_outputs(prefs: &transit_model::midi_sync::SyncPrefs) -> Vec<transit_play
         .filter_map(|o| {
             let effective = prefs.effective_output(&o.port);
             effective.transport.then(|| transit_playback::player::SyncOutput {
-                port: transit_model::MidiOutPort { backend: o.port.backend.clone(), name: o.port.name.clone(), ordinal: o.port.ordinal, id: o.port.id.clone() },
+                port: transit_model::MidiOutPort {
+                    backend: o.port.backend.clone(),
+                    name: o.port.name.clone(),
+                    ordinal: o.port.ordinal,
+                    id: o.port.id.clone(),
+                },
                 config: transit_playback::player::midi_out::sync::PortConfig {
                     transport: true,
                     song_position: effective.song_position,

@@ -179,16 +179,7 @@ fn lane(runtime: u64) -> (Lane, Consumer) {
 }
 
 fn publisher(runtime: u64, lanes: Vec<Lane>) -> Publisher {
-    Publisher {
-        lanes,
-        runtime,
-        next: 0,
-        plan: PlanGeneration::default(),
-        compensation: 0,
-        published: None,
-        fault_marked: false,
-        rendered: None,
-    }
+    Publisher { lanes, runtime, next: 0, plan: PlanGeneration::default(), compensation: 0, published: None, fault_marked: false, rendered: None }
 }
 
 /// A preallocated ring for the runtime `runtime`, on Main.

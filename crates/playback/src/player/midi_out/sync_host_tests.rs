@@ -63,7 +63,9 @@ impl Rig {
         let (publisher, Lanes { ledger, sender }) = fan_out(1);
         out.sync_map(transit_mix::PlanGeneration::EMPTY, Arc::new(transit_time::TempoMap::default()));
         out.sync_bind(sender);
-        out.sync_outputs(keys.iter().zip(delays).map(|(key, &delay)| sync_host::SyncOutput { port: port_of(key), config: transport(delay) }).collect());
+        out.sync_outputs(
+            keys.iter().zip(delays).map(|(key, &delay)| sync_host::SyncOutput { port: port_of(key), config: transport(delay) }).collect(),
+        );
         let rig = Self { fake, keys, clock, out, publisher, ledger };
         rig.clock.settle();
         rig
@@ -190,7 +192,8 @@ fn deactivation_drains_each_ports_owed_stop_before_its_guard_is_relinquished() {
     assert_eq!((rig.sent(0), rig.sent(1), rig.sent(2)), (vec![START], vec![START], vec![START]));
     rig.publish(AppliedKind::Stop, false, 96_000);
     let ports: Vec<MidiOutPort> = rig.keys.iter().map(port_of).collect();
-    let off = |port: &MidiOutPort, on: bool| sync_host::SyncOutput { port: port.clone(), config: sync::PortConfig { transport: on, ..transport(0.0) } };
+    let off =
+        |port: &MidiOutPort, on: bool| sync_host::SyncOutput { port: port.clone(), config: sync::PortConfig { transport: on, ..transport(0.0) } };
     // All three off; the third back on while it drains.
     rig.out.sync_outputs(vec![off(&ports[0], false), off(&ports[1], false), off(&ports[2], false)]);
     rig.clock.settle();

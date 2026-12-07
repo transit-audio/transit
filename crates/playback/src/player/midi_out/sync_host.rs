@@ -245,7 +245,12 @@ impl Worker {
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, port)| SyncPortStatus { port: port.clone(), status: sender.status(i, now), label: sender.label(i, now), counts: sender.counts(i) })
+            .map(|(i, port)| SyncPortStatus {
+                port: port.clone(),
+                status: sender.status(i, now),
+                label: sender.label(i, now),
+                counts: sender.counts(i),
+            })
             .collect();
         SyncStatus { guard, ports, runtime: self.sync.runtime, stale: sender.stale(), untrusted: sender.untrusted() }
     }
