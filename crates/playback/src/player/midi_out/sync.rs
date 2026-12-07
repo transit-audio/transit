@@ -78,6 +78,8 @@ mod timing;
 
 use crate::player::MidiGuardUpdate;
 use crate::player::applied::{AppliedEvent, AppliedKind, LossWatch};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use timing::{MAX_SPP, Progression};
 use transit_mix::PlanGeneration;
 use transit_time::TempoMap;
@@ -278,6 +280,9 @@ impl Port {
 struct Entry {
     wire: Wire,
     order: u64,
+    /// A stopped SPP's reset generation (the publication's), checked against the reset fence
+    /// immediately before it is sent ([`Sender::fenced`]); `None` for every other message.
+    reset: Option<u64>,
 }
 
 /// The transport sender of one output worker.
@@ -303,6 +308,9 @@ pub struct Sender {
     untrusted: u64,
     /// The newest stopped position taken: (reset generation, revision).
     stopped: Option<(u64, u64)>,
+    /// The host's reset fence ([`Self::fenced`]): the newest session reset generation the host
+    /// has admitted, written by the host before it applies that reset.
+    fence: Arc<AtomicU64>,
 }
 
 impl Sender {
@@ -323,7 +331,26 @@ impl Sender {
             stale: 0,
             untrusted: 0,
             stopped: None,
+            fence: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// This sender reads the host's reset fence `fence` (ADR 0043 section 5, stopped SPP; round 3
+    /// review finding 3). The host stores its session reset generation there in admission step 1,
+    /// before it applies the reset (the Stop it submits, the replacement session). Stopped SPP
+    /// work older than the fence is the old session's: a stopped publication of an older reset
+    /// generation is ignored when it is taken, and a queued stopped SPP is checked against the
+    /// fence immediately before its send and canceled (counted) when it is older. An SPP whose
+    /// check came before the host's store was sent before the reset was admitted.
+    #[must_use]
+    pub fn fenced(mut self, fence: Arc<AtomicU64>) -> Self {
+        self.fence = fence;
+        self
+    }
+
+    /// The fence's reset generation now.
+    fn fence_now(&self) -> u64 {
+        self.fence.load(Ordering::Acquire)
     }
 
     /// Add a port (Transport off until [`Self::configure`]); `None` when the preallocated ports are
@@ -567,11 +594,12 @@ impl Sender {
     /// it, no start or recovery is planned or held, and it is not faulted), while the latest
     /// trustworthy evidence is not playing. A publication no newer than one already taken (by reset
     /// generation, then revision) is superseded and does nothing; so does one without a
-    /// representable Song Position. Otherwise nothing is sent: the next ordered start carries the
-    /// position (its own applied record's).
+    /// representable Song Position, and one of a reset generation older than the reset fence
+    /// ([`Self::fenced`]). Otherwise nothing is sent: the next ordered start carries the position
+    /// (its own applied record's).
     pub fn stopped(&mut self, locate: StoppedLocate, now_ns: u64) {
         let key = (locate.reset_generation, locate.revision);
-        if self.stopped.is_some_and(|taken| key <= taken) {
+        if self.stopped.is_some_and(|taken| key <= taken) || locate.reset_generation < self.fence_now() {
             return;
         }
         self.stopped = Some(key);
@@ -585,8 +613,10 @@ impl Sender {
                 .get(i)
                 .is_some_and(|p| p.active && p.config.transport && p.config.song_position && !p.draining && !p.running && p.plan == Plan::Idle)
                 && !self.sending(i);
-            if confirmed {
-                self.enqueue(i, Message::SongPosition(n), now_ns as i64, now_ns);
+            if confirmed && self.enqueue(i, Message::SongPosition(n), now_ns as i64, now_ns) {
+                if let Some(entry) = self.queue.last_mut() {
+                    entry.reset = Some(locate.reset_generation);
+                }
             }
         }
     }
@@ -629,8 +659,10 @@ impl Sender {
             let Some((index, _)) = due else { break };
             let entry = self.queue.remove(index);
             let wire = entry.wire;
+            // A stopped SPP of a session reset since it was taken: the fence, read right before the send.
+            let reset = entry.reset.is_some_and(|generation| generation < self.fence_now());
             let Some(p) = self.ports.get_mut(wire.port) else { continue };
-            if wire.generation != p.generation || !p.active || !p.sending_enabled() {
+            if reset || wire.generation != p.generation || !p.active || !p.sending_enabled() {
                 p.counts.canceled += 1;
                 continue;
             }
@@ -825,7 +857,7 @@ impl Sender {
         let at = u64::try_from(deadline).unwrap_or(0);
         let late = at < now_ns;
         let wire = Wire { port, generation: p.generation, message, deadline_ns: at.max(now_ns), late };
-        self.queue.push(Entry { wire, order: self.order });
+        self.queue.push(Entry { wire, order: self.order, reset: None });
         self.order += 1;
         true
     }

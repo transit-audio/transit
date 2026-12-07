@@ -101,9 +101,9 @@ pub(super) struct SyncHost {
 }
 
 impl SyncHost {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(reset_fence: Arc<std::sync::atomic::AtomicU64>) -> Self {
         Self {
-            sender: Some(Sender::new(SYNC_PORTS, SYNC_QUEUE)),
+            sender: Some(Sender::new(SYNC_PORTS, SYNC_QUEUE).fenced(reset_fence)),
             outputs: Vec::with_capacity(SYNC_PORTS),
             worker_ports: Vec::with_capacity(SYNC_PORTS),
             leases: Vec::with_capacity(SYNC_PORTS),
@@ -425,11 +425,32 @@ impl Out {
     /// The host's newest stopped position (ADR 0043 section 5), retained for the worker like the
     /// guard outcome (newest wins). A revision already handed over is not handed over again.
     pub fn sync_stopped(&mut self, locate: StoppedLocate) {
-        if self.sync_stopped_last.is_some_and(|last| (locate.reset_generation, locate.revision) <= last) {
+        if self.sync_stopped_taken(locate.reset_generation, locate.revision) {
             return;
         }
         self.sync_stopped_last = Some((locate.reset_generation, locate.revision));
         self.mail(|mail| mail.stopped = Some(locate));
+    }
+
+    /// A stopped position with this reset generation and revision, or a newer one, was handed over
+    /// already ([`Self::sync_stopped`] does nothing with it).
+    #[must_use]
+    pub fn sync_stopped_taken(&self, reset_generation: u64, revision: u64) -> bool {
+        self.sync_stopped_last.is_some_and(|last| (reset_generation, revision) <= last)
+    }
+
+    /// The host admitted session reset generation `reset_generation` (ADR 0043 section 5): stopped
+    /// SPP work of an older generation is never sent from here on ([`Sender::fenced`]). The
+    /// host stores it before it applies the reset; never lowered.
+    pub fn sync_fence(&self, reset_generation: u64) {
+        self.shared.reset_fence.fetch_max(reset_generation, Ordering::AcqRel);
+    }
+
+    /// The reset fence now (caller integration tests).
+    #[cfg(feature = "test-hooks")]
+    #[must_use]
+    pub fn sync_fence_now(&self) -> u64 {
+        self.shared.reset_fence.load(Ordering::Acquire)
     }
 
     /// This output worker's instance.

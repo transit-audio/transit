@@ -266,6 +266,11 @@ impl StudioApp {
         self.admission.reset_generation += resets as u64;
         self.lifecycle.reset_generation = self.admission.reset_generation;
         let reset = resets > 0;
+        // The hosted transport sender's reset fence, before the reset is applied (step 5): no
+        // stopped SPP of the old session goes out after this (ADR 0043 section 5).
+        if reset && let Some(player) = &self.player {
+            player.fence_midi_sync(self.admission.reset_generation);
+        }
         let stop = matches!(cause, Cause::Stop)
             || self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
         if reset || stop {

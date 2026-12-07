@@ -490,3 +490,30 @@ fn the_hosts_stopped_position_reaches_the_wire_only_while_the_receiver_is_stoppe
     rig.clock.settle();
     assert_eq!(rig.sent(0), [0xf2, START], "playing: no stopped SPP");
 }
+
+/// The reset fence through the worker (round 3 review finding 3): a stopped publication queues
+/// SPP on two ports and the worker is held inside the driver sending the first; the host admits a
+/// reset (the fence) before the worker resumes. The SPP already inside the driver went out before
+/// the reset; the one still queued is canceled; an old session's publication handed over after
+/// the reset sends nothing; the new session's goes out on both.
+#[test]
+fn a_stopped_spp_queued_before_a_reset_is_never_sent_after_it() {
+    use super::sync::StoppedLocate;
+    let mut rig = Rig::new(&[0.0, 0.0]);
+    rig.acknowledge();
+    rig.out.sync_fence(1);
+    rig.fake.hold_sends(true);
+    rig.out.sync_stopped(StoppedLocate { reset_generation: 1, revision: 4, song_position: Some(8) });
+    until("the worker is inside the first SPP send", || rig.fake.sends_waiting() == 1);
+    rig.out.sync_fence(2);
+    rig.fake.hold_sends(false);
+    rig.clock.settle();
+    assert_eq!((rig.sent(0), rig.sent(1)), (vec![0xf2], vec![]), "only the SPP sent before the reset");
+    assert_eq!(rig.status().ports[1].counts.canceled, 1, "the queued one canceled");
+    rig.out.sync_stopped(StoppedLocate { reset_generation: 1, revision: 5, song_position: Some(4) });
+    rig.clock.settle();
+    assert_eq!((rig.sent(0), rig.sent(1)), (vec![0xf2], vec![]), "an old session's publication after the reset");
+    rig.out.sync_stopped(StoppedLocate { reset_generation: 2, revision: 0, song_position: Some(4) });
+    rig.clock.settle();
+    assert_eq!((rig.sent(0), rig.sent(1)), (vec![0xf2, 0xf2], vec![0xf2]), "the new session's");
+}

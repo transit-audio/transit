@@ -85,10 +85,21 @@ impl StudioApp {
     /// The Song Position is the session tempo map's exact sixteenth, when representable. The
     /// sender keeps the rest of the rule: a confirmed stopped receiver and supersession by revision.
     pub(crate) fn stopped_sync_locate(&self) -> Option<transit_playback::player::midi_out::sync::StoppedLocate> {
+        self.stopped_sync_locate_unless(|_, _| false)
+    }
+
+    /// [`Self::stopped_sync_locate`], `None` also when `taken(reset generation, revision)` says
+    /// the sender already has that publication: checked before the Song Position is computed, so
+    /// a publication already handed over costs no conversion (round 3 review finding 6).
+    pub(crate) fn stopped_sync_locate_unless(
+        &self,
+        taken: impl FnOnce(u64, u64) -> bool,
+    ) -> Option<transit_playback::player::midi_out::sync::StoppedLocate> {
         let stopped = self.positions.stopped?;
         if self.engine.transport.playing
             || !matches!(self.lifecycle.phase, TransportPhase::Stopped)
             || stopped.reset_generation != self.admission.reset_generation
+            || taken(stopped.reset_generation, stopped.revision)
         {
             return None;
         }

@@ -67,6 +67,31 @@ impl Player {
         }
     }
 
+    /// Whether the hosted transport sender already has this stopped position (or a newer one), so
+    /// [`Self::stopped_midi_sync`] would do nothing with it: the caller skips converting it. Also
+    /// true without MIDI or while busy (the hand-over would do nothing either).
+    pub fn midi_sync_stopped_taken(&self, reset_generation: u64, revision: u64) -> bool {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(|m| m.sync_stopped_taken(reset_generation, revision))).unwrap_or(true)
+    }
+
+    /// The host admitted session reset generation `reset_generation` (ADR 0043 section 5): the
+    /// hosted transport sender never sends stopped SPP work of an older generation after this
+    /// returns. A shared borrow, so it is refused only inside another MIDI call on this thread.
+    pub fn fence_midi_sync(&self, reset_generation: u64) {
+        if let Ok(midi) = self.midi.try_borrow()
+            && let Some(m) = midi.as_ref()
+        {
+            m.sync_fence(reset_generation);
+        }
+    }
+
+    /// The hosted transport sender's reset fence now (caller integration tests).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn midi_sync_fence(&self) -> Option<u64> {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::sync_fence_now))
+    }
+
     /// The hosted transport sender's state as its worker last published it.
     pub fn midi_sync_status(&self) -> crate::player::SyncStatus {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(|m| m.sync_status())).unwrap_or_default()

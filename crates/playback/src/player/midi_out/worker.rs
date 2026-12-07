@@ -22,6 +22,7 @@ impl Worker {
         counters: Arc<Counters>,
         shared: Arc<Shared>,
     ) -> Self {
+        let reset_fence = Arc::clone(&shared.reset_fence);
         Self {
             io,
             origin,
@@ -43,7 +44,7 @@ impl Worker {
             monitor: None,
             #[cfg(test)]
             clock: None,
-            sync: sync_host::SyncHost::new(),
+            sync: sync_host::SyncHost::new(reset_fence),
         }
     }
 

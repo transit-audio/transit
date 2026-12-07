@@ -200,7 +200,9 @@ impl StudioApp {
         // section 5). Off until the record's activation, so the list is empty.
         player.configure_midi_buttons(self.ui.midi_transport.clone());
         player.configure_midi_sync(sync_outputs(&self.ui.midi_sync));
-        if let Some(locate) = self.stopped_sync_locate() {
+        // A replacement Player's sender starts with the current fence too.
+        player.fence_midi_sync(self.admission.reset_generation);
+        if let Some(locate) = self.stopped_sync_locate_unless(|generation, revision| player.midi_sync_stopped_taken(generation, revision)) {
             player.stopped_midi_sync(locate);
         }
         let (lost, events) = player.take_midi_buttons();

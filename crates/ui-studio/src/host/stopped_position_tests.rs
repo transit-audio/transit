@@ -143,3 +143,18 @@ fn the_host_hands_over_a_stopped_position_only_while_it_may_produce_a_stopped_sp
     d.app.admission.reset_generation += 1;
     assert!(d.app.stopped_sync_locate().is_none());
 }
+
+/// The hosted transport sender's reset fence (round 3 review finding 3): a session replacement's
+/// admission stores the new reset generation in step 1, before the reset is applied, so the fence
+/// has it when the admission returns, with no host step in between (the per-step store would
+/// come only at the next step).
+#[test]
+fn a_session_reset_stores_the_senders_reset_fence_in_its_admission() {
+    let mut d = app();
+    let before = d.app.admission.reset_generation;
+    assert_eq!(d.app.player.as_ref().unwrap().midi_sync_fence(), Some(before), "every step stores the current one");
+    d.app.engine.execute("session.new", &json!({})).unwrap();
+    let _ = d.app.admit(super::Cause::Commands);
+    assert_eq!(d.app.admission.reset_generation, before + 1);
+    assert_eq!(d.app.player.as_ref().unwrap().midi_sync_fence(), Some(before + 1), "stored by the admission itself");
+}

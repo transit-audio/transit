@@ -349,6 +349,20 @@ impl Native {
         self.out.sync_stopped(locate);
     }
 
+    pub(super) fn sync_stopped_taken(&self, reset_generation: u64, revision: u64) -> bool {
+        self.out.sync_stopped_taken(reset_generation, revision)
+    }
+
+    /// The host's reset fence, for stopped SPP.
+    pub(super) fn sync_fence(&self, reset_generation: u64) {
+        self.out.sync_fence(reset_generation);
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn sync_fence_now(&self) -> u64 {
+        self.out.sync_fence_now()
+    }
+
     pub(super) fn sync_status(&self) -> midi_out::sync_host::SyncStatus {
         self.out.sync_status()
     }

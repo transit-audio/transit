@@ -103,3 +103,24 @@ fn stopped_spp_needs_song_position_and_a_port_that_is_not_faulted() {
     rig.sender.stopped(locate(0, 0, Some(8)), now);
     assert!(rig.run(now, now).is_empty(), "a faulted port waits for its explicit recovery");
 }
+
+/// The reset fence (round 3 review finding 3): a stopped SPP queued for the old session is never
+/// sent once the host admitted a reset. Queued before the reset, with the worker resuming after it
+/// (the fence advances between the take and the dispatch): canceled and counted, nothing sent. An
+/// old session's publication taken after the reset: ignored. The new session's goes out.
+#[test]
+fn a_stopped_spp_of_a_reset_session_is_never_sent_after_the_reset() {
+    let fence = Arc::new(AtomicU64::new(3));
+    let mut rig = Rig::new(song());
+    rig.sender = std::mem::replace(&mut rig.sender, Sender::new(0, 0)).fenced(Arc::clone(&fence));
+    rig.sender.stopped(locate(3, 5, Some(2)), H0);
+    assert_eq!(rig.sender.scheduled().len(), 1, "queued for the old session");
+    // The host admits a reset; the worker resumes after it.
+    fence.store(4, Ordering::Release);
+    assert!(rig.run(H0, H0).is_empty(), "nothing is sent");
+    assert_eq!(rig.sender.counts(0).canceled, 1);
+    rig.sender.stopped(locate(3, 6, Some(3)), H0);
+    assert!(rig.sender.scheduled().is_empty() && rig.run(H0, H0).is_empty(), "an old session's publication taken after the reset");
+    rig.sender.stopped(locate(4, 0, Some(6)), H0);
+    assert_eq!(sent(&rig.run(H0, H0)), [(Message::SongPosition(6), H0)], "the new session's");
+}

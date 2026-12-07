@@ -283,6 +283,9 @@ struct Shared {
     /// holds something.
     mail: Mutex<sync_link::Mail>,
     mail_pending: AtomicBool,
+    /// The host's reset fence: the newest session reset generation it admitted
+    /// ([`sync::Sender::fenced`], [`Out::sync_fence`]).
+    reset_fence: Arc<AtomicU64>,
 }
 
 /// Control's handle (Main). Dropping it stops the thread, which first releases every held note
