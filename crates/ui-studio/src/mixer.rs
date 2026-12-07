@@ -38,6 +38,8 @@ mod meters;
 mod overflow;
 mod routing;
 pub(crate) mod scrollbar;
+#[cfg(test)]
+mod send_pair_tests;
 mod sends;
 mod short;
 mod strip;

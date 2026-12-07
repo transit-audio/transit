@@ -7,6 +7,7 @@
 //! state (enable).
 
 pub mod bipolar_amount;
+pub mod caps_pair;
 pub mod display_well;
 pub mod fader;
 pub mod hatch;
@@ -22,6 +23,8 @@ pub mod value_typing;
 
 #[cfg(test)]
 mod bipolar_amount_tests;
+#[cfg(test)]
+pub(crate) mod caps_pair_tests;
 #[cfg(test)]
 mod demo_tests;
 #[cfg(test)]

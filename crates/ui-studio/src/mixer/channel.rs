@@ -34,6 +34,16 @@ pub(super) fn text_in(p: &egui::Painter, role: &TypeRole, text: &str, color: Col
     at
 }
 
+/// [`text_in`] for one side of a two-role pair: starts at the rect's left edge (on a whole pixel) with its
+/// baseline on `base` (`widgets::caps_pair`), so the pair's caps share a center, not their line boxes.
+pub(super) fn text_in_at_baseline(p: &egui::Painter, role: &TypeRole, text: &str, color: Color32, rect: Rect, base: f32) -> Rect {
+    let mut job = role.job(p.ctx(), text, color);
+    job.wrap = egui::text::TextWrapping { max_width: rect.width().max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+    let galley = p.layout_job(job);
+    let x = crate::widgets::caps_pair::snap(p.ctx().pixels_per_point(), rect.min.x);
+    crate::widgets::caps_pair::paint_at_baseline(p, galley, x, base, color)
+}
+
 /// A boxed tag (`tag` type, 1 px `line.strong`, radius 4, 6 px padding) ending at `right`,
 /// centered on `row`; returns its rect.
 pub(super) fn tag(p: &egui::Painter, row: Rect, right: f32, text: &str, ink: Color32) -> Rect {

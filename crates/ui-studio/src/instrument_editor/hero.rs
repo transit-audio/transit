@@ -19,6 +19,7 @@ use crate::StudioApp;
 use crate::builtin_editor::EditorLayout;
 use crate::theme::TOKENS;
 use crate::tokens::{self, alpha, radius};
+use crate::widgets::caps_pair::{pair_baselines, role_text_at_baseline};
 use crate::widgets::{self, display_well, r4};
 use egui::{Align2, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2};
 
@@ -38,7 +39,7 @@ const HALO: f32 = 16.0;
 /// A picker button's inner padding left of its number and right of its short name (the clip
 /// is 2 px in), and the gap between the number and the name.
 pub const BUTTON_PAD: [f32; 2] = [5.0, 3.0];
-const NUMBER_GAP: f32 = 4.0;
+pub(crate) const NUMBER_GAP: f32 = 4.0;
 /// The Macro Oscillator's models from here on are the Noise · Perc group.
 pub const NOISE_FROM: usize = 16;
 
@@ -291,9 +292,11 @@ pub(crate) fn picker(
             } else {
                 r.min.x + BUTTON_PAD[0]
             };
-            widgets::role_text(&clip, &tokens::TAG, &number, num, Align2::LEFT_CENTER, pos2(x0, r.center().y));
-            let nr =
-                widgets::role_text(&clip, &tokens::chrome::BUTTON_FONT, short, ink, Align2::LEFT_CENTER, pos2(x0 + nw + NUMBER_GAP, r.center().y));
+            // The number and the name sit by their caps on the button's center, not by their
+            // line boxes (`widgets::caps_pair`).
+            let (nbase, tbase) = pair_baselines(clip.ctx().pixels_per_point(), r.center().y, &tokens::TAG, &tokens::chrome::BUTTON_FONT);
+            role_text_at_baseline(&clip, &tokens::TAG, &number, num, x0, nbase);
+            let nr = role_text_at_baseline(&clip, &tokens::chrome::BUTTON_FONT, short, ink, x0 + nw + NUMBER_GAP, tbase);
             out.hero.picker.push((m, r4(r), sel));
             out.hero.picker_names.push((short.to_string(), r4(nr)));
         }

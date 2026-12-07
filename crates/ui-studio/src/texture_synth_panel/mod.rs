@@ -27,6 +27,8 @@ pub mod window;
 #[cfg(test)]
 mod hero_tests;
 #[cfg(test)]
+mod picker_pair_tests;
+#[cfg(test)]
 mod sections_tests;
 #[cfg(test)]
 mod test_rig;

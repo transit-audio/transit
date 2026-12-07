@@ -23,6 +23,7 @@ use crate::instrument_editor::hero::{MODEL_GAP, MODEL_H};
 use crate::instrument_editor::{Dev, finish};
 use crate::theme::TOKENS;
 use crate::tokens::{self, radius};
+use crate::widgets::caps_pair::{pair_baselines, role_text_at_baseline};
 use crate::widgets::{self, r4};
 use egui::{Align2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 
@@ -126,12 +127,17 @@ pub(crate) fn row(
         let nw = widgets::role_size(&clip, &name_role, name).x;
         let gap = if tag.is_empty() { 0.0 } else { TAG_GAP };
         let start = (r.center().x - (tw + gap + nw) / 2.0).max(r.min.x + 5.0);
-        let tag_rect = if tag.is_empty() {
-            Rect::NOTHING
+        // A tag and a name sit by their caps on the button's center, not by their line boxes
+        // (`widgets::caps_pair`); a name alone is one role and stays centered by its box.
+        let (tag_rect, name_rect) = if tag.is_empty() {
+            (Rect::NOTHING, widgets::role_text(&clip, &name_role, name, name_ink, Align2::LEFT_CENTER, pos2(start, r.center().y)))
         } else {
-            widgets::role_text(&clip, &tokens::TAG, tag, tag_ink, Align2::LEFT_CENTER, pos2(start, r.center().y))
+            let (tbase, nbase) = pair_baselines(clip.ctx().pixels_per_point(), r.center().y, &tokens::TAG, &name_role);
+            (
+                role_text_at_baseline(&clip, &tokens::TAG, tag, tag_ink, start, tbase),
+                role_text_at_baseline(&clip, &name_role, name, name_ink, start + tw + gap, nbase),
+            )
         };
-        let name_rect = widgets::role_text(&clip, &name_role, name, name_ink, Align2::LEFT_CENTER, pos2(start + tw + gap, r.center().y));
         out.push(ButtonRecord {
             index: i,
             rect: r4(r),

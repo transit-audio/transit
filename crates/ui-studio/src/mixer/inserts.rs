@@ -10,6 +10,7 @@ use super::anatomy;
 use super::channel::{CONTROL, SMALL_VALUE, text_in};
 use super::*;
 use crate::tokens::channel_strip as cs;
+use crate::widgets::caps_pair::{paint_at_baseline, pair_baselines, snap};
 
 /// The rows a full-height inserts body holds: three slots and "+ Insert" (past three the slots
 /// scroll, [`super::overflow`]).
@@ -333,8 +334,6 @@ pub(super) fn inserts_block(app: &mut StudioApp, ui: &mut Ui, t: &Track, body: R
     sl.inserts_overflow = Some(layout);
 }
 
-/// Cap height of IBM Plex Sans and Mono, in ems (their `OS/2` `sCapHeight`, 698 of 1000).
-const PLEX_CAP_HEIGHT: f32 = 0.698;
 /// Space between a count button's label and its count.
 const COUNT_GAP: f32 = 5.0;
 
@@ -350,22 +349,15 @@ pub(super) fn count_button(ui: &mut Ui, p: &egui::Painter, clip: Rect, r: Rect, 
     p.rect_stroke(r, cs::INSERT_SLOT_RADIUS, Stroke::new(1.0, TOKENS.line), egui::StrokeKind::Inside);
     let (n, ink) = if count > 0 { (count.to_string(), TOKENS.signal) } else { ("+".to_string(), TOKENS.text_faint) };
     let ppp = p.ctx().pixels_per_point();
-    let snap = |v: f32| (v * ppp).round() / ppp;
     let lg = p.layout_job(CONTROL.job(p.ctx(), label, TOKENS.text));
     let ng = p.layout_job(SMALL_VALUE.job(p.ctx(), &n, ink));
     // The pair is one group centered on the button, its two starts on whole pixels.
-    let x = snap(r.center().x - (lg.size().x + COUNT_GAP + ng.size().x) / 2.0);
-    // Each text sits by its caps, not its line box: the caps' centers share the button's center
-    // (the 10 point count's baseline is half the size difference higher), baselines on whole pixels.
-    let lbase = snap(r.center().y + PLEX_CAP_HEIGHT * CONTROL.size / 2.0);
-    let nbase = snap(lbase - PLEX_CAP_HEIGHT * (CONTROL.size - SMALL_VALUE.size) / 2.0);
-    let draw = |g: std::sync::Arc<egui::Galley>, at_x: f32, base: f32, ink: egui::Color32| {
-        let up = g.rows.first().map_or(0.0, |row| row.pos.y + row.row.glyphs.first().map_or(0.0, |glyph| glyph.pos.y));
-        p.galley(pos2(at_x, base - up), g, ink);
-    };
-    let nx = snap(x + lg.size().x + COUNT_GAP);
-    draw(lg, x, lbase, TOKENS.text);
-    draw(ng, nx, nbase, ink);
+    let x = snap(ppp, r.center().x - (lg.size().x + COUNT_GAP + ng.size().x) / 2.0);
+    // Each text sits by its caps, not its line box (`widgets::caps_pair`).
+    let (lbase, nbase) = pair_baselines(ppp, r.center().y, &CONTROL, &SMALL_VALUE);
+    let nx = snap(ppp, x + lg.size().x + COUNT_GAP);
+    paint_at_baseline(p, lg, x, lbase, TOKENS.text);
+    paint_at_baseline(p, ng, nx, nbase, ink);
     (resp, format!("{label} {n}"))
 }
 

@@ -360,7 +360,7 @@ fn strip_send_row(
     clip: Rect,
     menu: &mut Vec<MenuItem>,
 ) -> SendRow {
-    use super::channel::{CONTROL, SMALL_VALUE, text_in};
+    use super::channel::{CONTROL, SMALL_VALUE, text_in_at_baseline};
     use crate::tokens::channel_strip as cs;
     let id = t.id;
     let salt = (id.0, slot, false);
@@ -396,15 +396,18 @@ fn strip_send_row(
     if resp.hovered() {
         p.rect_filled(target_hit.shrink(1.0), cs::INSERT_SLOT_RADIUS, TOKENS.button_hover);
     }
+    // The "P" and the name sit by their caps on the row's center, not by their line boxes
+    // (`widgets::caps_pair`); a row with no "P" places its name the same way.
+    let (name_base, p_base) = crate::widgets::caps_pair::pair_baselines(p.ctx().pixels_per_point(), r.center().y, &CONTROL, &SMALL_VALUE);
     if snd.pre_fader {
-        let at = text_in(&p, &SMALL_VALUE, "P", TOKENS.text_faint, name_r, Align2::LEFT_CENTER);
+        let at = text_in_at_baseline(&p, &SMALL_VALUE, "P", TOKENS.text_faint, name_r, p_base);
         name_r.min.x = at.max.x + 4.0;
     }
     if not_here {
         crate::icons::paint(&p, pos2(name_r.min.x + 5.0, r.center().y), crate::icons::Icon::Error, 10.0, TOKENS.meter_hot);
         name_r.min.x += 13.0;
     }
-    text_in(&p, &CONTROL, &target, if snd.mute { TOKENS.text_muted } else { TOKENS.text }, name_r, Align2::LEFT_CENTER);
+    text_in_at_baseline(&p, &CONTROL, &target, if snd.mute { TOKENS.text_muted } else { TOKENS.text }, name_r, name_base);
     row.target_rect = r4(target_hit);
     send_menus(app, s, t, slot, snd, &resp, &target, true, menu);
     if let Ok(n) = u8::try_from(slot) {
