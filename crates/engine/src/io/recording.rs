@@ -228,7 +228,7 @@ pub struct MidiPass<'a> {
 pub enum MidiOutcome {
     /// The clips it created or merged into.
     Placed(Vec<transit_model::ClipId>),
-    /// Nothing was played (or there was no MIDI side).
+    /// No MIDI events could be placed (or there was no MIDI side).
     Empty,
     /// Prepared but not placed: its journal stays as it is, and must not be marked placed.
     Refused,
@@ -458,8 +458,8 @@ fn place_core(
 const AUDIO_TRACK_GONE: &str = "an audio track it was recorded on was deleted";
 
 /// Keep a pass whole without trying to place it (#25): crash recovery whose MIDI journal cannot be
-/// used never places the audio alone. As a refused pass: nothing placed, its take files kept as
-/// sources and listed as unplaced takes with `why`, `journal` (when given) listed and never
+/// used never places the audio alone. As a refused pass: nothing placed, its supplied take files
+/// kept as sources and listed as unplaced takes with `why`, `journal` (when given) listed and never
 /// touched, in one "Record" step.
 pub(crate) fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, why: String, journal: Option<&Path>) -> PassPlaced {
     let audio = audio.into_iter().map(|(t, path)| (t, TakeInput::File(path))).collect();

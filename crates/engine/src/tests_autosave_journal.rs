@@ -1,8 +1,8 @@
 //! A pass's MIDI journal that crash recovery cannot use (#25): the journal is never deleted or
-//! rewritten, and the pass is never placed with its MIDI silently gone. Its audio is kept as
-//! unplaced takes with the reason, and the leftover still offers the pass, naming its journal.
-//! "No MIDI was recorded" (the plan names no journal, or its journal holds no event) still places
-//! the audio.
+//! rewritten, and the pass is never placed with its MIDI silently gone. Its readable audio is
+//! listed as unplaced takes with the reason; takes rejected during repair are reported as missing.
+//! The leftover still offers the pass, naming its journal.
+//! A plan naming no journal, or a journal in which no MIDI events survived, still places audio.
 
 use super::*;
 use crate::io::Take;
@@ -79,9 +79,14 @@ fn kept_unplaced(p: &Pass, why: &str) -> String {
     let reason = rec.refused.clone().unwrap_or_else(|| panic!("the pass was placed: {rec:?}"));
     assert!(reason.contains("MIDI journal") && reason.contains(why), "{reason}");
     assert!(reason.contains(&p.journal.display().to_string()), "the reason names the journal: {reason}");
+    let guidance = "Take files remain in Audio Files. Restore journal access and retry recovery to place the pass, \
+                    or import the audio by hand. Readable takes are listed as unplaced; unreadable takes are reported as missing";
+    assert!(reason.ends_with(guidance), "{reason}");
+    assert!(r.messages_since(0).iter().any(|m| *m == format!("Recording kept but not placed: {reason}.")));
     assert_eq!((clips(&r, p.audio), clips(&r, p.midi)), (0, 0), "the audio is not placed without its MIDI");
     let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
     assert!(listed.iter().any(|u| u.contains("Vox_01.wav")), "the take is listed: {listed:?}");
+    assert!(listed.iter().any(|u| u.contains("Vox_01.wav") && u.contains(&reason)), "the take carries the full reason: {listed:?}");
     assert!(p.take.is_file());
     let offered = leftovers(&p.root);
     assert_eq!(offered.len(), 1, "the leftover still offers the pass");
@@ -199,10 +204,10 @@ fn a_truncated_journal_places_its_complete_records_with_the_audio_and_is_left_as
     let _ = std::fs::remove_dir_all(&p.dir);
 }
 
-/// "No MIDI was recorded": a journal holding only its header (the MIDI tracks were armed and
-/// nothing was played) places the audio, as a plan without a journal does.
+/// A journal holding only its header has no surviving MIDI events. It places the audio,
+/// as a plan without a journal does; it cannot tell whether MIDI was played before the crash.
 #[test]
-fn a_journal_with_no_event_is_no_midi_and_the_audio_is_placed() {
+fn a_journal_with_no_surviving_events_still_places_the_audio() {
     let p = pass("journal-header-only", |takes, midi| {
         use crate::midi_journal::{Header, Latch, Writer};
         let j = takes.join("Song_1.midijournal");
@@ -218,4 +223,29 @@ fn a_journal_with_no_event_is_no_midi_and_the_audio_is_placed() {
     assert_eq!((clips(&r, p.audio), clips(&r, p.midi)), (1, 0));
     assert!(rec.midi.unwrap().clips.is_empty());
     let _ = std::fs::remove_dir_all(&p.dir);
+}
+
+#[test]
+fn a_kept_pass_lists_readable_takes_and_reports_takes_rejected_during_repair_as_missing() {
+    let p = pass("journal-missing-damaged-take", |takes, _| takes.join("Song_1.midijournal"));
+    let damaged = p.take.with_file_name("Vox_02.wav");
+    std::fs::write(&damaged, b"damaged take").unwrap();
+    let mut plan = plan_of(&p.left.dir).unwrap();
+    plan.takes.push(Take { track: p.audio, path: damaged.clone(), channels: 1 });
+    std::fs::write(p.left.dir.join(RECORDING), serde_json::to_vec(&plan).unwrap()).unwrap();
+
+    let mut r = Engine::default();
+    let rec = recover(&mut r, &p.left).unwrap();
+    let reason = rec.refused.as_deref().unwrap();
+    assert!(reason.contains("its MIDI journal is missing"));
+    assert!(reason.contains("Readable takes are listed as unplaced; unreadable takes are reported as missing"));
+    assert_eq!(rec.missing, vec![format!("{}: not a take transit recorded", damaged.display())]);
+    let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert_eq!(listed.len(), 1, "only the readable take is listed: {listed:?}");
+    assert!(listed[0].contains("Vox_01.wav") && listed[0].contains(reason));
+    assert!(!listed.iter().any(|u| u.contains("Vox_02.wav")));
+    assert_eq!((clips(&r, p.audio), clips(&r, p.midi)), (0, 0));
+    assert_eq!(std::fs::read(&damaged).unwrap(), b"damaged take");
+    assert!(p.take.is_file() && p.left.dir.join(RECORDING).is_file());
+    assert_eq!(leftovers(&p.root).len(), 1);
 }

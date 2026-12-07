@@ -334,7 +334,7 @@ pub struct Leftover {
     /// A recording was still running in it.
     pub recording: bool,
     /// The MIDI take journal that recording's plan names, if it names one: the file may be
-    /// missing or unusable, which recovery says (#25), never takes for "no MIDI was recorded".
+    /// missing or unusable, which recovery reports as unavailable MIDI (#25).
     pub midi_journal: Option<PathBuf>,
     /// Stop had already placed that recording's MIDI clips in the autosaved session.
     pub midi_placed: bool,
@@ -390,14 +390,15 @@ pub struct Recovery {
     /// The media that couldn't be loaded.
     pub missing: Vec<String>,
     /// The interrupted pass's MIDI, rebuilt from its journal: the clips made and the notes left out
-    /// for playing before the count-in; none when its plan names no journal, nothing was played,
+    /// for playing before the count-in; no clips when its plan names no journal, no MIDI events survived,
     /// or the autosave already holds the clips (the journal is then deleted). A journal the plan
     /// names that recovery cannot use (missing, not in a folder transit records into, unopenable,
     /// unreadable) is never deleted or changed: the pass is kept but not placed, with the reason
     /// in `refused` (#25).
     pub midi: Result<crate::midi_journal::Recovered>,
     /// Why the interrupted pass was kept but not placed (ADR 0039 amendment, A.4): its take files
-    /// are listed as unplaced takes, and its journal and this leftover stay as they are.
+    /// that recovery could read are listed as unplaced takes; takes rejected during repair are
+    /// reported in `missing`. Its journal and this leftover stay as they are.
     pub refused: Option<String>,
 }
 
@@ -407,6 +408,8 @@ pub struct Recovery {
 /// session before either is placed (ADR 0039 amendment, B.5), so the MIDI never takes its numbers
 /// from the audio just recovered, and a refusal places neither. A take file the autosave already
 /// holds as a recording kept but not placed takes part again, on the source it has.
+/// If the journal is unavailable, the kept pass lists the takes recovery could read as unplaced;
+/// takes rejected during repair are reported in [`Recovery::missing`], not as unplaced entries.
 ///
 /// This is the single autosave recovery coordinator: it places the audio and the MIDI of the pass
 /// together, so nothing places either of them a second time.
@@ -424,6 +427,10 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         Midi::Pass(pass) => Some(pass),
         Midi::Unavailable { why, listed } => {
             // The MIDI the pass recorded can't be had: its audio is never placed without it (#25).
+            let why = format!(
+                "{why}. Take files remain in Audio Files. Restore journal access and retry recovery to place the pass, \
+                 or import the audio by hand. Readable takes are listed as unplaced; unreadable takes are reported as missing"
+            );
             let kept = crate::io::keep_pass(e, &plan, takes, why, listed.as_deref());
             let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused.clone(), ..no_midi() });
             return Ok(Recovery { missing, midi, refused: kept.refused });
@@ -618,7 +625,7 @@ pub fn midi_journal_usable(left: &Leftover) -> bool {
 
 /// What recovery has of an interrupted pass's MIDI ([`journal_pass`]).
 enum Midi {
-    /// No MIDI to place: the plan names no journal ("no MIDI was recorded"), or the autosave
+    /// No MIDI to place: the plan names no journal, or the autosave
     /// already holds the pass's clips.
     None,
     /// The journal, read back for placing (a journal holding no event places nothing).

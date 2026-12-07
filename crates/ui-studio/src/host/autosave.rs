@@ -195,10 +195,9 @@ impl StudioApp {
         let _ = self.admit(super::Cause::Commands);
         match recovered {
             Ok(transit_engine::autosave::Recovery { missing, midi, refused }) => {
-                // A journal that can't be used (damaged, not ours) was deleted or is left alone: either
-                // way it would only be offered again. One that may open next time keeps the leftover,
-                // and so does a pass kept but not placed (ADR 0039 amendment, A.4): its journal and
-                // take files stay as they are, and every later launch offers it again.
+                // An unavailable journal is left alone, including damaged or untrusted journals.
+                // A pass kept but not placed keeps the leftover (ADR 0039 amendment, A.4), so
+                // every later launch offers recovery again.
                 let retry = (midi.is_err() && transit_engine::autosave::midi_journal_usable(left)) || refused.is_some();
                 if !retry && self.write_autosave() {
                     transit_engine::autosave::discard(left);
@@ -274,10 +273,10 @@ fn files_folders(plan: &transit_engine::io::Recording) -> Vec<std::path::PathBuf
     out
 }
 
-/// The status after recovering a session whose `n` audio files could not be found.
+/// The status after recovering a session whose `n` audio files could not be loaded or repaired.
 fn recovered_with_missing(name: &str, n: usize) -> String {
     let (count, verb) = (super::recording::counted(n, "audio file"), if n == 1 { "is" } else { "are" });
-    format!("Recovered “{name}”, but {count} {verb} missing. Save it to keep the changes.")
+    format!("Recovered “{name}”, but {count} {verb} missing or unreadable. Save it to keep the changes.")
 }
 
 /// What recovery adds when `n` MIDI clips came back from the interrupted recording.
@@ -291,8 +290,8 @@ mod plural_tests {
 
     #[test]
     fn recovery_counts_read_right_for_one_and_many() {
-        assert_eq!(recovered_with_missing("S", 1), "Recovered “S”, but 1 audio file is missing. Save it to keep the changes.");
-        assert_eq!(recovered_with_missing("S", 2), "Recovered “S”, but 2 audio files are missing. Save it to keep the changes.");
+        assert_eq!(recovered_with_missing("S", 1), "Recovered “S”, but 1 audio file is missing or unreadable. Save it to keep the changes.");
+        assert_eq!(recovered_with_missing("S", 2), "Recovered “S”, but 2 audio files are missing or unreadable. Save it to keep the changes.");
         assert_eq!(recovered_clips(1), "1 recovered MIDI clip from the interrupted recording.");
         assert_eq!(recovered_clips(2), "2 recovered MIDI clips from the interrupted recording.");
     }
