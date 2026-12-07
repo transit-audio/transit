@@ -3,6 +3,8 @@
 //! loss; a basis change while a recovery is unsent keeps the boundary Stop and plans the recovery
 //! again (or holds with only the Stop); a later stop or jump keeps an earlier queued boundary Stop;
 //! deactivation discharges an owed Stop before relinquishing; lateness is counted at dispatch.
+//! Review round 2: freshness is settled per loss, so a gap observed before a loss was reported
+//! never pays for it.
 use super::*;
 
 /// A rig whose receiver runs from song zero (Start sent a lead before `host(48_000)` plus the
@@ -205,4 +207,112 @@ fn a_message_dispatched_after_its_deadline_counts_as_late() {
     assert!(wires[0].late);
     let counts = rig.sender.counts(0);
     assert_eq!((counts.sent, counts.late), (1, 1));
+}
+
+/// The round 2 review's sequence: Start sent; publication 1 is missing with no reported loss, so
+/// the gap before publication 2 (a playing Basis) faults the port and its sticky Stop goes out;
+/// publication 3 (a playing Basis) is published but not yet delivered when the runtime faults and
+/// stops (a reported loss, no gap). Publication 3 predates that fault: the earlier unreported gap
+/// must not pay for it, so neither Resync nor a later record of that runtime restarts the receiver.
+#[test]
+fn an_earlier_unreported_gap_never_pays_for_a_later_runtime_fault() {
+    let mut rig = running_with(song());
+    let now = 2 * H0 + H0 / 2;
+    rig.feed(record(2, AppliedKind::Basis, 30_000, true, 78_000), now);
+    assert_eq!(rig.sender.status(0, now), Status::Fault, "the unreported gap is a loss");
+    assert_eq!(rig.sender.untrusted(), 0, "publication 2 follows the gap");
+    assert_eq!(sent(&rig.run(now, now)), [(Message::Stop, now)]);
+
+    rig.watch.lose();
+    let later = 3 * H0;
+    rig.feed(record(3, AppliedKind::Basis, 54_000, true, 102_000), later);
+    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, later);
+    assert!(rig.sender.scheduled().is_empty(), "no recovery from the pre-fault record: {:?}", rig.sender.scheduled());
+    assert!(rig.run(later, 20 * H0).is_empty(), "no Start, Continue or Song Position after the runtime fault");
+    assert_eq!(rig.sender.untrusted(), 1, "publication 3 may predate the fault");
+    assert_eq!(rig.sender.status(0, 20 * H0), Status::Fault);
+
+    rig.feed(record(4, AppliedKind::Start, 0, true, 1_008_000), 20 * H0);
+    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, 20 * H0);
+    assert!(rig.run(20 * H0, 40 * H0).is_empty(), "a later record of the faulted runtime restarts nothing");
+    assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 40 * H0)), (2, Status::Fault));
+}
+
+/// An ordinary overflow (publication 1 dropped and counted before publication 2 was pushed)
+/// recovers from the record after its gap whether the sender notices the count at a dispatch before
+/// that record or only when observing it. If the gap were observed before the count (a publisher
+/// that pushed before counting), the two cannot be told apart from an unreported gap followed by an
+/// unrelated loss: the sender then does not trust, and the restart planned from the gap record is
+/// canceled before it reaches the wire (a missed recovery, never a restart while stopped).
+#[test]
+fn an_overflow_recovers_after_its_gap_only_when_its_count_was_noticed_first() {
+    let now = 3 * H0;
+    let start = || record(2, AppliedKind::Start, 0, true, 480_000);
+    let at = host(480_000) - LEAD;
+
+    // The count is noticed at a dispatch, then the gap.
+    let mut rig = running_with(song());
+    rig.watch.lose();
+    assert_eq!(sent(&rig.run(now, now)), [(Message::Stop, now)]);
+    rig.feed(start(), now);
+    assert_eq!(sent(&rig.run(now, 20 * H0)), [(Message::Start, at)]);
+    assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 20 * H0)), (0, Status::Running));
+
+    // The count is noticed only when the record after the gap is observed (read before its gap).
+    let mut rig = running_with(song());
+    rig.watch.lose();
+    rig.feed(start(), now);
+    assert_eq!(sent(&rig.run(now, 20 * H0)), [(Message::Stop, now), (Message::Start, at)]);
+    assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 20 * H0)), (0, Status::Running));
+
+    // The gap is observed before the count: not trusted once the count arrives.
+    let mut rig = running_with(song());
+    rig.feed(start(), now);
+    assert_eq!(sent(&rig.sender.scheduled()), [(Message::Start, at)], "the gap record recovered");
+    rig.watch.lose();
+    assert_eq!(sent(&rig.run(now, 20 * H0)), [(Message::Stop, now)], "the restart was canceled");
+    rig.feed(record(3, AppliedKind::Start, 0, true, 1_008_000), 20 * H0);
+    assert!(rig.run(20 * H0, 40 * H0).is_empty());
+    assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 40 * H0)), (1, Status::Fault));
+}
+
+/// Two reported losses and one gap: an overflow dropped publication 1 and the runtime then faulted.
+/// Noticed together before publication 2, the one gap pays for one loss only, so publication 2 is
+/// not trusted; noticed apart (the overflow before publication 2, the fault after it), publication
+/// 2 recovers and the fault then cancels the recovery before it is sent. Two overflows noticed
+/// together need both gaps: the record between them is not trusted, the record after the second is.
+#[test]
+fn two_losses_need_a_gap_each_observed_after_they_were_noticed() {
+    let now = 3 * H0;
+    let at = host(480_000) - LEAD;
+
+    let mut rig = running_with(song());
+    rig.watch.lose();
+    rig.watch.lose();
+    rig.feed(record(2, AppliedKind::Start, 0, true, 480_000), now);
+    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, now);
+    assert_eq!(sent(&rig.run(now, 20 * H0)), [(Message::Stop, now)]);
+    assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 20 * H0)), (1, Status::Fault));
+
+    let mut rig = running_with(song());
+    rig.watch.lose();
+    assert_eq!(sent(&rig.run(now, now)), [(Message::Stop, now)]);
+    rig.feed(record(2, AppliedKind::Start, 0, true, 480_000), now);
+    assert_eq!(sent(&rig.sender.scheduled()), [(Message::Start, at)]);
+    rig.watch.lose();
+    assert!(rig.run(now, 20 * H0).is_empty(), "the runtime fault canceled the Start");
+    rig.feed(record(3, AppliedKind::Start, 0, true, 1_008_000), 20 * H0);
+    assert!(rig.run(20 * H0, 40 * H0).is_empty());
+    assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 40 * H0)), (1, Status::Fault));
+
+    let mut rig = running_with(song());
+    rig.watch.lose();
+    rig.watch.lose();
+    rig.feed(record(2, AppliedKind::Start, 0, true, 480_000), now);
+    assert_eq!(sent(&rig.run(now, 20 * H0)), [(Message::Stop, now)]);
+    assert_eq!(rig.sender.untrusted(), 1, "publication 2 may predate the second drop");
+    rig.feed(record(4, AppliedKind::Start, 0, true, 1_008_000), 20 * H0);
+    assert_eq!(rig.sender.untrusted(), 1, "after both gaps: trusted");
+    assert_eq!(sent(&rig.run(20 * H0, 40 * H0)), [(Message::Start, host(1_008_000) - LEAD)]);
+    assert_eq!(rig.sender.status(0, 40 * H0), Status::Running);
 }

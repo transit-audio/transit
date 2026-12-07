@@ -46,12 +46,14 @@
 //! Evidence after a loss: a loss invalidates what the sender knew (the latest record, which may no
 //! longer describe the transport: a runtime fault stops it without a record, an overflow may drop
 //! its final Stop). Until fresh evidence arrives the sender sends nothing but owed Stops: records
-//! are trusted again only once every reported loss is accounted for by a publication gap before
-//! them (they were published after every dropped record), or from a newly bound runtime. A loss
-//! that leaves no gap (a runtime fault, a record that could not be formed) is therefore trusted
-//! again only from a new runtime. A fresh applied start recovers a faulted port; an explicit Resync
-//! recovers it only from such trustworthy current evidence, and otherwise keeps only the Stop
-//! obligation.
+//! are trusted again only once each reported loss is accounted for by a publication gap observed
+//! after that loss was noticed (the dropped record lies before them), or from a newly bound
+//! runtime. Freshness is settled per loss, never by comparing running totals: a gap observed while
+//! no reported loss is outstanding is an unreported loss of its own, and it never pays for a loss
+//! reported later. A loss that leaves no gap (a runtime fault, a record that could not be formed)
+//! is therefore trusted again only from a new runtime. A fresh applied start recovers a faulted
+//! port; an explicit Resync recovers it only from such trustworthy current evidence, and otherwise
+//! keeps only the Stop obligation.
 //!
 //! Activation: a port whose Transport is switched on stays pending, sending nothing, until the
 //! guard-and-cutoff update covering the current configuration is acknowledged
@@ -248,11 +250,12 @@ pub struct Sender {
     watch: Option<LossWatch>,
     /// Records the watch reported lost (or runtime faults converted) so far in this runtime.
     loss_seen: u64,
-    /// Publication ids missing between records observed in this runtime.
-    gaps_seen: u64,
+    /// Reported losses noticed and not yet accounted for by a publication gap observed after they
+    /// were noticed; records are untrusted while it is nonzero.
+    owed: u64,
     last_publication: Option<u64>,
-    /// The latest trustworthy record: cleared by a loss, set only by a record published after every
-    /// reported loss.
+    /// The latest trustworthy record: cleared by a loss, set only by a record observed with no
+    /// reported loss outstanding.
     anchor: Option<AppliedEvent>,
     ports: Vec<Port>,
     queue: Vec<Entry>,
@@ -272,7 +275,7 @@ impl Sender {
             runtime: None,
             watch: None,
             loss_seen: 0,
-            gaps_seen: 0,
+            owed: 0,
             last_publication: None,
             anchor: None,
             ports: Vec::with_capacity(ports),
@@ -396,7 +399,7 @@ impl Sender {
         self.runtime = Some(runtime);
         self.watch = Some(watch);
         self.loss_seen = 0;
-        self.gaps_seen = 0;
+        self.owed = 0;
         self.last_publication = None;
         self.anchor = None;
         for i in 0..self.ports.len() {
@@ -419,24 +422,30 @@ impl Sender {
             self.stale += 1;
             return;
         }
+        // The watch was read above, before this gap is measured: a gap pays only for losses
+        // noticed by now, so it is evidence observed after each loss it pays for. A dropped record
+        // is counted before any later record is pushed, so an ordinary overflow's count is always
+        // noticed here at the latest, ahead of its own gap.
         let missing = self.last_publication.map_or(0, |last| event.publication - last - 1);
-        self.gaps_seen += missing;
-        if missing > 0 && self.gaps_seen > self.loss_seen {
-            // A gap the watch has not reported is a loss all the same (defensive: a dropped record
-            // is counted before any later record is pushed, so the watch has normally faulted the
-            // ports already). The ports fault after the record before the gap.
+        let paid = missing.min(self.owed);
+        self.owed -= paid;
+        if missing > paid {
+            // A gap no outstanding reported loss accounts for is a loss all the same (defensive).
+            // It is never kept as credit: a loss reported later cannot be paid by it. The ports
+            // fault after the record before the gap.
             self.anchor = None;
             self.fault_all();
         }
         self.last_publication = Some(event.publication);
-        if self.gaps_seen < self.loss_seen {
-            // Not every reported loss lies before this record: it may predate one, so it does not
-            // establish the current transport (a runtime fault never leaves a gap).
+        if self.owed > 0 {
+            // A reported loss is not accounted for by a gap observed after it: this record may
+            // predate it, so it does not establish the current transport (a runtime fault never
+            // leaves a gap).
             self.untrusted += 1;
             return;
         }
-        // Published after every reported loss: current evidence. A Start here recovers a port
-        // faulted by that loss.
+        // No reported loss outstanding: current evidence. A Start here recovers a port faulted by
+        // a loss its gap paid for.
         let previous = self.anchor.replace(*event);
         if plan != event.plan {
             // A dropped record, or no map to schedule this one with: nothing is known truthfully.
@@ -449,8 +458,8 @@ impl Sender {
     }
 
     /// Recover a faulted port explicitly, from trustworthy current evidence only: the latest record
-    /// observed after every reported loss, scheduled with its own plan's map. Without such evidence
-    /// (after a loss, before a record published after it or a new runtime) it does nothing: the
+    /// observed with every reported loss accounted for, scheduled with its own plan's map. Without
+    /// such evidence (after a loss, before a gap observed after it or a new runtime) it does nothing: the
     /// port stays faulted and owes only its Stop. Otherwise: a new generation; the sticky Stop still
     /// goes first; while that record plays, the ordered start sequence at its earliest qualifying
     /// sixteenth; while it is stopped, nothing more (no Start or Continue while transit is stopped).
@@ -629,6 +638,8 @@ impl Sender {
         if watch.lost() {
             let dropped = watch.dropped();
             if dropped != self.loss_seen {
+                // Each newly reported loss is owed a gap observed from now on.
+                self.owed += dropped.saturating_sub(self.loss_seen).max(1);
                 self.loss_seen = dropped;
                 // What the sender knew may no longer describe the transport.
                 self.anchor = None;
