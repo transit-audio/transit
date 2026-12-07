@@ -1,0 +1,221 @@
+//! A pass's MIDI journal that crash recovery cannot use (#25): the journal is never deleted or
+//! rewritten, and the pass is never placed with its MIDI silently gone. Its audio is kept as
+//! unplaced takes with the reason, and the leftover still offers the pass, naming its journal.
+//! "No MIDI was recorded" (the plan names no journal, or its journal holds no event) still places
+//! the audio.
+
+use super::*;
+use crate::io::Take;
+use serde_json::json;
+use transit_model::TrackId;
+
+/// A pass on an audio track and a MIDI track of a fresh session, autosaved with a take file of
+/// 480 frames and a plan naming `journal` (made by `make`, from the folder the session records
+/// into), left behind by a crash.
+struct Pass {
+    dir: transit_test_support::TestDir,
+    root: PathBuf,
+    audio: TrackId,
+    midi: TrackId,
+    take: PathBuf,
+    journal: PathBuf,
+    left: Leftover,
+}
+
+fn folder(name: &str) -> transit_test_support::TestDir {
+    let dir = transit_test_support::TestDir::new(&format!("scratch-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
+fn pass(name: &str, make: impl FnOnce(&Path, TrackId) -> PathBuf) -> Pass {
+    let dir = folder(name);
+    let root = dir.join("Autosave");
+    let mut e = Engine::default();
+    let track = |e: &mut Engine, args| TrackId(e.execute("track.new", &args).unwrap()["tracks"][0].as_u64().unwrap());
+    let audio = track(&mut e, json!({"name": "Vox", "format": "mono"}));
+    let midi = track(&mut e, json!({"kind": "midi", "name": "Keys"}));
+    let takes = root.join(sanitize_name(&e.session().name)).join("Audio Files");
+    std::fs::create_dir_all(&takes).unwrap();
+    let take = takes.join("Vox_01.wav");
+    let frames: Vec<u8> = (0..480).flat_map(|i| (i as f32 / 1000.0).to_le_bytes()).collect();
+    std::fs::write(&take, [transit_audio_io::wav_float_header(1, 48_000, 100).unwrap(), frames].concat()).unwrap();
+    let journal = make(&takes, midi);
+    let plan = Recording {
+        takes: vec![Take { track: audio, path: take.clone(), channels: 1 }],
+        midi_journal: Some(journal.clone()),
+        rate: 48_000,
+        ..Recording::new(48_000)
+    };
+    let w = Autosaver::new(root.clone());
+    w.write(e.session_arc(), None, Some(plan));
+    drop(w);
+    let mut left = leftovers(&root);
+    assert_eq!(left.len(), 1);
+    Pass { dir, root, audio, midi, take, journal, left: left.remove(0) }
+}
+
+/// A journal of one note on `track`, as the recorder writes it.
+fn note_journal(path: &Path, track: TrackId) {
+    use crate::midi_journal::{Header, Latch, Record, Writer};
+    let latch = Latch { output_frame: 0, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
+    let mut w = Writer::new(path.to_path_buf());
+    let on = Record { frame: 100, track, channel: 0, approximate: false, msg: crate::midi_take::Msg::NoteOn { pitch: 60, velocity: 90 } };
+    let off = Record { frame: 4_900, msg: crate::midi_take::Msg::NoteOff { pitch: 60, velocity: 0 }, ..on };
+    w.append(&Header::new(latch, &Recording::new(48_000), None, vec![track]), &[on, off], 2).unwrap();
+    w.flush().unwrap();
+}
+
+fn clips(e: &Engine, t: TrackId) -> usize {
+    e.session().track(t).unwrap().clips().len()
+}
+
+/// Recover `p` into a fresh engine, and check the pass was kept whole and unplaced: neither kind
+/// placed, the take listed as an unplaced take with the reason, the reason naming the journal and
+/// saying `why`, and the leftover still offering the pass by its journal. Returns the reason.
+fn kept_unplaced(p: &Pass, why: &str) -> String {
+    let mut r = Engine::default();
+    let rec = recover(&mut r, &p.left).unwrap();
+    let reason = rec.refused.clone().unwrap_or_else(|| panic!("the pass was placed: {rec:?}"));
+    assert!(reason.contains("MIDI journal") && reason.contains(why), "{reason}");
+    assert!(reason.contains(&p.journal.display().to_string()), "the reason names the journal: {reason}");
+    assert_eq!((clips(&r, p.audio), clips(&r, p.midi)), (0, 0), "the audio is not placed without its MIDI");
+    let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    assert!(listed.iter().any(|u| u.contains("Vox_01.wav")), "the take is listed: {listed:?}");
+    assert!(p.take.is_file());
+    let offered = leftovers(&p.root);
+    assert_eq!(offered.len(), 1, "the leftover still offers the pass");
+    assert_eq!((offered[0].recording, offered[0].midi_journal.as_deref()), (true, Some(p.journal.as_path())), "{:?}", offered[0]);
+    assert!(offered[0].dir.join(RECORDING).is_file(), "the pass's plan is kept");
+    reason
+}
+
+#[test]
+fn a_malformed_journal_is_kept_byte_for_byte_and_its_pass_is_not_placed_without_it() {
+    let p = pass("journal-malformed", |takes, _| {
+        let j = takes.join("Song_1.midijournal");
+        std::fs::write(&j, b"{\"version\":1,\"output_fr").unwrap();
+        j
+    });
+    kept_unplaced(&p, "could not be read");
+    assert_eq!(std::fs::read(&p.journal).unwrap(), b"{\"version\":1,\"output_fr", "the journal is kept as it was");
+    let _ = std::fs::remove_dir_all(&p.dir);
+}
+
+#[test]
+fn an_empty_journal_file_is_kept_and_its_pass_is_not_placed_without_it() {
+    let p = pass("journal-empty-file", |takes, _| {
+        let j = takes.join("Song_1.midijournal");
+        std::fs::write(&j, b"").unwrap();
+        j
+    });
+    kept_unplaced(&p, "could not be read");
+    assert_eq!(std::fs::read(&p.journal).unwrap(), b"", "the journal is kept as it was");
+    let _ = std::fs::remove_dir_all(&p.dir);
+}
+
+#[test]
+fn a_missing_journal_keeps_its_pass_unplaced_and_offered() {
+    let p = pass("journal-missing", |takes, _| takes.join("Song_1.midijournal"));
+    assert_eq!(p.left.midi_journal.as_deref(), Some(p.journal.as_path()), "the offer names the journal the plan names");
+    kept_unplaced(&p, "is missing");
+    assert!(!p.journal.exists());
+    let _ = std::fs::remove_dir_all(&p.dir);
+}
+
+#[test]
+fn a_journal_outside_the_recording_folders_is_neither_read_nor_touched_and_its_pass_is_not_placed() {
+    let p = pass("journal-untrusted", |takes, midi| {
+        // A whole journal, so a read of it would place MIDI.
+        let j = takes.parent().unwrap().parent().unwrap().parent().unwrap().join("Elsewhere/Song_1.midijournal");
+        std::fs::create_dir_all(j.parent().unwrap()).unwrap();
+        note_journal(&j, midi);
+        j
+    });
+    let before = std::fs::read(&p.journal).unwrap();
+    let reason = kept_unplaced(&p, "not in a folder transit records into");
+    assert!(reason.contains("not used"), "{reason}");
+    assert_eq!(std::fs::read(&p.journal).unwrap(), before, "untouched");
+    let mut r = Engine::default();
+    recover(&mut r, &p.left).unwrap();
+    let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
+    // Listed entries read "<path> (<reason>)": the take's reason names the journal, no entry is it.
+    let shown = p.journal.display().to_string();
+    assert!(!listed.iter().any(|u| u.starts_with(&shown)), "an untrusted path is not listed as the pass's journal: {listed:?}");
+    let _ = std::fs::remove_dir_all(&p.dir);
+}
+
+/// A journal recovery cannot open: held open without sharing (Windows), or without permissions
+/// (Unix). Kept as it is, and the pass waits for a recovery that can open it.
+#[test]
+fn a_journal_that_cannot_be_opened_is_kept_and_its_pass_is_not_placed_without_it() {
+    let p = pass("journal-unreadable", |takes, midi| {
+        let j = takes.join("Song_1.midijournal");
+        note_journal(&j, midi);
+        j
+    });
+    let before = std::fs::read(&p.journal).unwrap();
+    #[cfg(windows)]
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(&p.journal).unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p.journal, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    assert!(std::fs::File::open(&p.journal).is_err(), "precondition: the journal cannot be opened");
+    kept_unplaced(&p, "could not be opened");
+    #[cfg(windows)]
+    drop(held);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&p.journal, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    assert_eq!(std::fs::read(&p.journal).unwrap(), before, "the journal is kept as it was");
+    let _ = std::fs::remove_dir_all(&p.dir);
+}
+
+/// A journal cut off by the crash still recovers what it holds (the reader keeps the complete
+/// records): the pass is placed, and recovery leaves the journal file as it was.
+#[test]
+fn a_truncated_journal_places_its_complete_records_with_the_audio_and_is_left_as_it_was() {
+    let p = pass("journal-truncated", |takes, midi| {
+        let j = takes.join("Song_1.midijournal");
+        note_journal(&j, midi);
+        let text = std::fs::read(&j).unwrap();
+        std::fs::write(&j, &text[..text.len() - 9]).unwrap();
+        j
+    });
+    let before = std::fs::read(&p.journal).unwrap();
+    let mut r = Engine::default();
+    let rec = recover(&mut r, &p.left).unwrap();
+    assert_eq!(rec.refused, None);
+    assert_eq!(rec.midi.unwrap().clips.len(), 1, "the note-on before the cut is recovered");
+    assert_eq!(clips(&r, p.audio), 1, "the audio is placed with it");
+    assert_eq!(std::fs::read(&p.journal).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&p.dir);
+}
+
+/// "No MIDI was recorded": a journal holding only its header (the MIDI tracks were armed and
+/// nothing was played) places the audio, as a plan without a journal does.
+#[test]
+fn a_journal_with_no_event_is_no_midi_and_the_audio_is_placed() {
+    let p = pass("journal-header-only", |takes, midi| {
+        use crate::midi_journal::{Header, Latch, Writer};
+        let j = takes.join("Song_1.midijournal");
+        let latch = Latch { output_frame: 0, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
+        let mut w = Writer::new(j.clone());
+        w.append(&Header::new(latch, &Recording::new(48_000), None, vec![midi]), &[], 0).unwrap();
+        w.flush().unwrap();
+        j
+    });
+    let mut r = Engine::default();
+    let rec = recover(&mut r, &p.left).unwrap();
+    assert_eq!(rec.refused, None);
+    assert_eq!((clips(&r, p.audio), clips(&r, p.midi)), (1, 0));
+    assert!(rec.midi.unwrap().clips.is_empty());
+    let _ = std::fs::remove_dir_all(&p.dir);
+}

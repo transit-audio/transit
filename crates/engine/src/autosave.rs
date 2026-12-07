@@ -333,7 +333,8 @@ pub struct Leftover {
     pub saved: SystemTime,
     /// A recording was still running in it.
     pub recording: bool,
-    /// The MIDI take journal of that recording, if it left one.
+    /// The MIDI take journal that recording's plan names, if it names one: the file may be
+    /// missing or unusable, which recovery says (#25), never takes for "no MIDI was recorded".
     pub midi_journal: Option<PathBuf>,
     /// Stop had already placed that recording's MIDI clips in the autosaved session.
     pub midi_placed: bool,
@@ -366,7 +367,7 @@ pub fn leftovers(root: &Path) -> Vec<Leftover> {
                 let name = named.unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 let plan = recording.then(|| plan_of(&dir)).flatten();
                 let midi_placed = plan.as_ref().is_some_and(|p| p.midi_placed);
-                let midi_journal = plan.and_then(|p| p.midi_journal).filter(|j| j.is_file());
+                let midi_journal = plan.and_then(|p| p.midi_journal);
                 out.push(Leftover { dir, name, origin, saved, recording, midi_journal, midi_placed });
             }
             _ => {
@@ -389,10 +390,11 @@ pub struct Recovery {
     /// The media that couldn't be loaded.
     pub missing: Vec<String>,
     /// The interrupted pass's MIDI, rebuilt from its journal: the clips made and the notes left out
-    /// for playing before the count-in; none when it left no journal, nothing was played, or the
-    /// autosave already holds the clips (the journal is then deleted). A journal that cannot be
-    /// read is an error and is deleted with it, so recovery doesn't offer it again; one that isn't
-    /// a journal in a recording folder is an error and left alone.
+    /// for playing before the count-in; none when its plan names no journal, nothing was played,
+    /// or the autosave already holds the clips (the journal is then deleted). A journal the plan
+    /// names that recovery cannot use (missing, not in a folder transit records into, unopenable,
+    /// unreadable) is never deleted or changed: the pass is kept but not placed, with the reason
+    /// in `refused` (#25).
     pub midi: Result<crate::midi_journal::Recovered>,
     /// Why the interrupted pass was kept but not placed (ADR 0039 amendment, A.4): its take files
     /// are listed as unplaced takes, and its journal and this leftover stay as they are.
@@ -416,21 +418,26 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let unfinished = unfinished_takes(left, &s, &mut missing);
     home_relative(&mut s, left.origin.as_deref());
     install(e, s, left.origin.clone());
-    let journal = journal_pass(left);
     let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
-    let before = e.session_arc();
-    let midi = journal.as_ref().ok().and_then(Option::as_ref).map(crate::midi_journal::JournalPass::midi);
-    // Placed as Stop places it: material under the take stays as the previous take (#25).
-    let placed = crate::io::place_pass(e, &plan, takes, true, midi);
-    let midi = match journal {
-        Err(err) => Err(err),
-        Ok(None) => Ok(no_midi()),
-        Ok(Some(pass)) => Ok(match placed.midi {
-            crate::io::MidiOutcome::Placed(ids) => crate::midi_journal::recovered(e, &before, &pass, ids),
-            crate::io::MidiOutcome::Empty => crate::midi_journal::recovered(e, &before, &pass, Vec::new()),
-            crate::io::MidiOutcome::Refused => crate::midi_journal::Recovered { refused: placed.refused.clone(), ..no_midi() },
-        }),
+    let pass = match journal_pass(left) {
+        Midi::None => None,
+        Midi::Pass(pass) => Some(pass),
+        Midi::Unavailable { why, listed } => {
+            // The MIDI the pass recorded can't be had: its audio is never placed without it (#25).
+            let kept = crate::io::keep_pass(e, &plan, takes, why, listed.as_deref());
+            let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused.clone(), ..no_midi() });
+            return Ok(Recovery { missing, midi, refused: kept.refused });
+        }
     };
+    let before = e.session_arc();
+    // Placed as Stop places it: material under the take stays as the previous take (#25).
+    let placed = crate::io::place_pass(e, &plan, takes, true, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
+    let midi = Ok(match (pass, placed.midi) {
+        (None, _) => no_midi(),
+        (Some(pass), crate::io::MidiOutcome::Placed(ids)) => crate::midi_journal::recovered(e, &before, &pass, ids),
+        (Some(pass), crate::io::MidiOutcome::Empty) => crate::midi_journal::recovered(e, &before, &pass, Vec::new()),
+        (Some(_), crate::io::MidiOutcome::Refused) => crate::midi_journal::Recovered { refused: placed.refused.clone(), ..no_midi() },
+    });
     Ok(Recovery { missing, midi, refused: placed.refused })
 }
 
@@ -609,24 +616,51 @@ pub fn midi_journal_usable(left: &Leftover) -> bool {
     left.midi_journal.as_deref().is_some_and(|j| trusted_journal(left, j).is_ok())
 }
 
-/// The MIDI pass `left`'s journal holds, read back for placing: none when it left no journal or
-/// the autosave already holds its clips (the journal is then deleted). A journal that cannot be
-/// read is an error and is deleted with it, so recovery doesn't offer it again; one that isn't a
-/// journal in a recording folder is an error and left alone.
-fn journal_pass(left: &Leftover) -> Result<Option<crate::midi_journal::JournalPass>> {
-    let Some(journal) = left.midi_journal.as_deref() else { return Ok(None) };
-    trusted_journal(left, journal).map_err(|err| EngineError::Io(format!("the MIDI journal was not used: {err}")))?;
+/// What recovery has of an interrupted pass's MIDI ([`journal_pass`]).
+enum Midi {
+    /// No MIDI to place: the plan names no journal ("no MIDI was recorded"), or the autosave
+    /// already holds the pass's clips.
+    None,
+    /// The journal, read back for placing (a journal holding no event places nothing).
+    Pass(crate::midi_journal::JournalPass),
+    /// The plan names a journal recovery cannot use, said in `why`; `listed` is the journal when
+    /// it is one transit wrote, to list with the pass. The journal is left exactly as it is.
+    Unavailable { why: String, listed: Option<PathBuf> },
+}
+
+/// The MIDI of the pass `left`'s plan names (#25). A journal the plan names is expected MIDI:
+/// missing, not one transit wrote in a folder it records into, unopenable or unreadable, it is
+/// unavailable, never deleted, changed, or (when not trusted) read. A journal cut off by the crash
+/// reads back its complete records. With the clips already in the autosave, the journal transit
+/// wrote is deleted: they are placed.
+fn journal_pass(left: &Leftover) -> Midi {
+    let Some(journal) = left.midi_journal.as_deref() else { return Midi::None };
+    let trusted = trusted_journal(left, journal);
     if left.midi_placed {
-        let _ = std::fs::remove_file(journal);
-        return Ok(None);
+        match trusted {
+            Ok(()) => {
+                let _ = std::fs::remove_file(journal);
+            }
+            Err(err) => log::warn!("autosave: left the MIDI journal alone: {err}"),
+        }
+        return Midi::None;
     }
-    std::fs::File::open(journal).map_err(|err| io_error(journal, err))?;
+    let shown = journal.display();
+    let unavailable = |why: String, listed: bool| Midi::Unavailable { why, listed: listed.then(|| journal.to_path_buf()) };
+    match trusted {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return unavailable(format!("its MIDI journal is missing ({shown})"), false),
+        Err(err) => return unavailable(format!("its MIDI journal was not used ({err})"), false),
+        Ok(()) => {}
+    }
+    if let Err(err) = std::fs::File::open(journal) {
+        return unavailable(format!("its MIDI journal could not be opened ({shown}: {err})"), true);
+    }
     // The audio takes of the same pass: its laps are cut through the same end as theirs.
     let takes = plan_of(&left.dir).map(|p| p.takes).unwrap_or_default();
-    crate::midi_journal::read_pass(journal, takes).map(Some).map_err(|err| {
-        let _ = std::fs::remove_file(journal);
-        EngineError::Io(format!("{err} (the journal was discarded)"))
-    })
+    match crate::midi_journal::read_pass(journal, takes) {
+        Ok(pass) => Midi::Pass(pass),
+        Err(err) => unavailable(format!("its MIDI journal could not be read ({err})"), true),
+    }
 }
 
 /// Keep a refused pass recoverable on its own (ADR 0039 amendment, A.4): a new folder under `root`
@@ -717,3 +751,7 @@ fn io_error(path: &Path, err: std::io::Error) -> EngineError {
 #[cfg(test)]
 #[path = "tests_autosave.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests_autosave_journal.rs"]
+mod tests_journal;

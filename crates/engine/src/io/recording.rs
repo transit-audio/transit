@@ -457,6 +457,18 @@ fn place_core(
 /// Why a pass is kept but not placed when an audio track it recorded on is gone.
 const AUDIO_TRACK_GONE: &str = "an audio track it was recorded on was deleted";
 
+/// Keep a pass whole without trying to place it (#25): crash recovery whose MIDI journal cannot be
+/// used never places the audio alone. As a refused pass: nothing placed, its take files kept as
+/// sources and listed as unplaced takes with `why`, `journal` (when given) listed and never
+/// touched, in one "Record" step.
+pub(crate) fn keep_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, why: String, journal: Option<&Path>) -> PassPlaced {
+    let audio = audio.into_iter().map(|(t, path)| (t, TakeInput::File(path))).collect();
+    let prepared = prepare_audio(e, plan, audio, false);
+    let start = e.checkpoint();
+    let staged = stage_audio(e, prepared);
+    refuse(e, staged, Refusal { midi: true, journal, start, why, pass: None })
+}
+
 /// Why and how a pass is refused ([`refuse`]).
 struct Refusal<'a> {
     /// The pass has a MIDI side.

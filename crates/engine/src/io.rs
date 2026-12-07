@@ -857,7 +857,7 @@ pub use recording::{
     frozen_refusal, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
     plan_takes_with, takes_end,
 };
-pub(crate) use recording::{KeptSource, place_kept_core};
+pub(crate) use recording::{KeptSource, keep_pass, place_kept_core};
 
 #[cfg(test)]
 mod one_sample_tests;

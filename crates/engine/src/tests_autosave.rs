@@ -371,8 +371,8 @@ fn a_plan_can_only_name_a_journal_in_a_recording_folder() {
     for v in &victims {
         let left = left_with_journal(&root, v, false, &Engine::default());
         let mut e = Engine::default();
-        let err = recover(&mut e, &left).unwrap().midi.unwrap_err().to_string();
-        assert!(err.contains("not used"), "{}: {err}", v.display());
+        let why = recover(&mut e, &left).unwrap().refused.unwrap_or_default();
+        assert!(why.contains("not used"), "{}: {why}", v.display());
         discard(&left);
         assert_eq!(std::fs::read(v).unwrap(), b"precious", "{} untouched", v.display());
     }
@@ -411,20 +411,6 @@ fn a_retained_pass_owns_a_whole_copy_of_its_journal() {
     assert!(leftovers(&root).is_empty(), "no plan was published");
     assert!(unreadable.join("inside").is_dir());
     assert_eq!(std::fs::read(&journal).unwrap(), original);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn a_journal_with_a_damaged_header_is_reported_and_discarded_instead_of_offered_again() {
-    let dir = folder("autosave-journal-corrupt");
-    let root = dir.join("Autosave");
-    let journal = takes_folder(&root).join("Song_1.midijournal");
-    std::fs::write(&journal, b"{\"version\":1,\"output_fr").unwrap();
-    let left = left_with_journal(&root, &journal, false, &Engine::default());
-    let mut e = Engine::default();
-    let err = recover(&mut e, &left).unwrap().midi.unwrap_err().to_string();
-    assert!(err.contains("not a MIDI journal") && err.contains("discarded"), "{err}");
-    assert!(!journal.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

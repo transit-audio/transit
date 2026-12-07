@@ -123,7 +123,9 @@ pub fn journal_path(dir: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// Appends a pass's events to its journal file. The file is created with the first event.
+/// Appends a pass's events to its journal file. The file is created, with its header, at the first
+/// append (the pass has latched), events or not: a journal holding no event says no MIDI was
+/// played, so a journal a recording plan names that is missing was lost (#25).
 pub struct Writer {
     path: PathBuf,
     file: Option<BufWriter<std::fs::File>>,
@@ -150,12 +152,12 @@ impl Writer {
         self.consumed
     }
 
-    /// Append `records` (from the pass's events up to `consumed`), creating the file with
-    /// `header` first. Flushes when [`FLUSH_EVERY`] has passed. A failure is returned once; later
-    /// calls do nothing, so a full disk does not stop the recording.
+    /// Append `records` (from the pass's events up to `consumed`, none at all too), creating the
+    /// file with `header` first. Flushes when [`FLUSH_EVERY`] has passed. A failure is returned
+    /// once; later calls do nothing, so a full disk does not stop the recording.
     pub fn append(&mut self, header: &Header, records: &[Record], consumed: usize) -> std::io::Result<()> {
         self.consumed = self.consumed.max(consumed);
-        if self.failed || (self.file.is_none() && records.is_empty()) {
+        if self.failed {
             return Ok(());
         }
         let written = self.write(header, records).and_then(|()| if self.flushed.elapsed() >= FLUSH_EVERY { self.flush() } else { Ok(()) });
@@ -433,7 +435,9 @@ mod tests {
         let mut w = Writer::new(d.join("s.midijournal"));
         let h = header(vec![TrackId(1)]);
         w.append(&h, &[], 0).unwrap();
-        assert!(!w.path().exists(), "no file until there is an event");
+        w.flush().unwrap();
+        let empty = read(w.path()).unwrap();
+        assert_eq!((empty.header.clone(), empty.records.len()), (h.clone(), 0), "the header is written before any event");
         let records = two_notes();
         w.append(&h, &records[..2], 2).unwrap();
         w.append(&h, &records[2..], 4).unwrap();
