@@ -1,9 +1,9 @@
 <!-- transit-index
-title: Takes and comping: a take stack is clips across a track's playlists that overlap and hold two takes (copies of active clips excluded); `Clip::take` numbers takes; the active take is the one on the active playlist (all the mix renders), and choosing a take moves its clip there and what it replaces to its playlist (`takes.set_active`, one undo step); recording keeps the track's own playlist playing with the newest pass on top and opens the lanes after cycle recording; `takes.flatten`, `takes.delete`, `takes.list`; lanes per take, newest on top (Logic Take Folder, Live 11 Take Lanes); amendment 2026-12-06 (accepted by delegation): swipe comping as the take choice over a range (`takes.comp`), one take number per recording pass, comp crossfades as a recorded exception to "no unasked processing", the edit group comps together, lane audition; amendment 2026-12-07 (accepted by delegation): the swipe comping surface, take lanes at least 44 points, a lane click switches the comp section under the pointer through one logical-partition planner, crossfaded and hard boundary marks, one edge-result format named in the status line, slice 2 in five installments, recording over a comp crossfade refused and kept until the recording integration; amendment 2026-12-08 (proposed): durable ownership of a refused recording pass, one owner from the refusal until it is stored, retention as a job off the UI thread with retries on events and a quit question, a save as the destination without an autosave folder, the pass identity carried by the recording plan and members matched by index, one listing per pass, unusable MIDI journals kept whole, the kept manifest's ordered track inventory
+title: Takes and comping: a take stack is clips across a track's playlists that overlap and hold two takes (copies of active clips excluded); `Clip::take` numbers takes; the active take is the one on the active playlist (all the mix renders), and choosing a take moves its clip there and what it replaces to its playlist (`takes.set_active`, one undo step); recording keeps the track's own playlist playing with the newest pass on top and opens the lanes after cycle recording; `takes.flatten`, `takes.delete`, `takes.list`; lanes per take, newest on top (Logic Take Folder, Live 11 Take Lanes); amendment 2026-12-06 (accepted by delegation): swipe comping as the take choice over a range (`takes.comp`), one take number per recording pass, comp crossfades as a recorded exception to "no unasked processing", the edit group comps together, lane audition; amendment 2026-12-07 (accepted by delegation): the swipe comping surface, take lanes at least 44 points, a lane click switches the comp section under the pointer through one logical-partition planner, crossfaded and hard boundary marks, one edge-result format named in the status line, slice 2 in five installments, recording over a comp crossfade refused and kept until the recording integration; amendment 2026-12-08 (proposed): durable ownership of a refused recording pass, a pass description written beside the take files first and found at launch, one owner until it is stored or discarded, retention as its own job off the UI thread with retries on events and a quit question, no durable autosave folder keeps the pass owned, captured MIDI kept when its journal fails, the pass identity in a new `pass_id` plan field and members matched by original index, one listing per pass, a refused retry of a kept pass changes nothing, trusted and complete journals told apart, the kept manifest's ordered track inventory
 -->
 # ADR 0039: Takes and comping: take stacks, the active take, take lanes and Flatten
 
-- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 proposed, not yet judged: durable ownership of a refused recording pass; see the amendments at the end
+- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 proposed, not yet judged (revised after judging round 1): durable ownership of a refused recording pass; see the amendments at the end
 - **Date:** 2026-10-31
 - **Implementation:** #317 landed derived played-span labels in take-lane headers and take numbers in arrangement clip labels. The amendment of 2026-12-06 has four slices: slice 1 implemented at 7437e347, slices 2 to 4 not started (slice 2's installments: amendment 2026-12-07).
 - **Reopen when:** a user asks for saved alternate comps (several comps of one stack to switch between), which needs a comp kept apart from the takes (**Amended 2026-12-06**: this replaces "swipe comping lands", which the amendment answers); a user needs a take's material to play on two tracks at once; the "copy of a clip on the active playlist is no take" rule hides a take someone recorded on purpose; or a comp crossfade is heard as a defect on material where a hard cut was wanted and the Off setting is not enough.
@@ -1425,267 +1425,387 @@ Round 1's rulings are given in brackets.
 
 ## Amendment 2026-12-08: durable ownership of a refused recording pass
 
-**Status:** Proposed 2026-12-08, not yet judged. It settles prerequisite 4 of installment 2.1 (S.9: "durable
-ownership of a refused pass") and the follow-up lines of the tracking issue (#25) that a read-only review of the
-recording and recovery code tied to it: a retention that fails or has no autosave folder, retention file work on
-the UI thread, recovery offers told apart only by session name and time, the original and the owned journal
-listed twice, a converted take read again on every recovery, unusable MIDI journals, and the kept folder's track
-order. Two changes are treated as landed before it and are not redone here: (1) crash recovery never deletes a
-MIDI journal it cannot use and keeps such a pass whole and unplaced with the reason, and a refused pass that
+**Status:** Proposed 2026-12-08, not yet judged (revised after judging round 1). It settles prerequisite 4 of
+installment 2.1 (S.9: "durable ownership of a refused pass") and the follow-up lines of the tracking issue (#25)
+that a read-only review of the recording and recovery code tied to it: a retention that fails or has no autosave
+folder, retention file work on the UI thread, recovery offers told apart only by session name and time, the
+original and the owned journal listed twice, a converted take read again on every recovery, unusable MIDI
+journals, and the kept folder's track order. Two changes are treated as landed before it and are not redone
+here: (1) crash recovery never deletes a MIDI journal it cannot use and keeps such a pass whole and unplaced with
+the reason, the journal writer writes its header at the first append after the latch, and a refused pass that
 could not be stored says so and where its files are; (2) crash recovery keeps the earlier takes it records over,
 a frozen track refuses placement whole, and a refusal rolls back its notices, counters and internal journal
 entries. This amendment adds no storage reclamation, no salvage editor and no migration (alpha). It builds on
 the Kept Recordings design that A.4's retry follows (Transport > Kept Recordings on #25: installments 1 to 3
 landed, installment 4 brings its text into this record); where a rule below changes that design it says
-**Supersedes**. Decisions O.1 to O.8 are made on the maintainer's behalf by delegation and listed at the end;
+**Supersedes**. Decisions O.1 to O.9 are made on the maintainer's behalf by delegation and listed at the end;
 choices this record made where every source was silent are marked **(choice)** and listed for the judging round.
-Facts about the code were read at `main` e16a0225; paths are under `crates/`.
+Facts about the code were read at `main` e16a0225 (the two changes above as their result notes describe them);
+paths are under `crates/` unless they start with `apps/`.
 
 ### Context: what the code does today
 
 - **Live Stop retains on the UI thread.** After a refusal, `retain_refused` (`ui-studio/src/host/autosave.rs:73`)
   calls `autosave::retain` (`engine/src/autosave.rs:643`) in the frame: a new folder, the journal copied and
   synced (`own_journal`, `:675`), the snapshot with copies of its in-memory audio (`Autosave::write`, `:226`),
-  then the plan. A failure removes the folder and is appended to the status line once; nothing keeps the pass
-  or tries again. Without an autosave folder it returns at `:83` and nothing is stored.
+  then the plan. A failure removes the folder and is reported once; nothing keeps the pass or tries again.
+  Without an autosave folder nothing is stored.
+- **Where a pass's files are.** Every take file of a pass and its MIDI journal are written into one folder, the
+  pass's **recording folder**: the `Audio Files` folder beside the session file when the session is saved, else
+  `{autosave root}/{session name}/Audio Files`, else, with no autosave root, `Audio Files` in the system's
+  temporary folder (`engine/src/io/recording.rs:24-27`, `ui-studio/src/host/recording.rs:283-287` and `:326`).
+  The recorder and the journal writer create it. The unsaved recording folder under the autosave root holds no
+  lock file, so `leftovers` never removes it (`autosave.rs:356`).
+- **The temporary autosave root is deleted.** A run without preferences uses a fresh folder in the system's
+  temporary folder as its autosave root, and its owner's destructor removes it recursively at shutdown
+  (`apps/transit/src/config.rs:352-376`, `apps/transit/src/main.rs:538-545`), with any unsaved recording folder
+  inside it. No later run looks there.
 - **The live path has no pass identity.** Stop places with `place_pass` (`ui-studio/src/host/recording.rs:545`),
   which tags nothing. `kept_pass::retain_kept` (`engine/src/kept_pass.rs:165`), which publishes the marker first
   and the manifest last, is not called by the host: the Kept design activates it in its installment 4.
+- **`Recording.pass` is the loop length.** The plan's `pass: Option<Samples>` (`engine/src/io/recording.rs:79`)
+  is the loop length takes split into; it cannot carry an identity.
+- **The writer is not a queue.** The autosave writer (`autosave.rs:42-183`) keeps one pending snapshot and lets a
+  newer `Write` replace it; `Close(false)` drops the pending write and deletes the session's folder; `Flush`
+  writes what is pending and returns the latest result; `landed(ticket)` is true for any newer landed write.
+- **Durability of the writes.** `write_synced` syncs a file; `write_atomically` syncs a temporary file and renames
+  it over the target without syncing the folder (`autosave.rs:697-709`). The journal writer hands its lines to
+  the operating system every 250 ms (`midi_journal.rs:25`, `:211`) and never syncs them.
+- **Captured MIDI outlives a journal failure.** A journal error is reported once and the pass keeps recording
+  (`ui-studio/src/host/recording.rs:311-318`); the writer then writes nothing more, but every captured event is
+  still in the MIDI take Stop collects (`:482`, `:535`).
+- **The journal reader conflates three cases.** `midi_journal::read` sets `truncated` for a read error, a
+  malformed record anywhere and a record cut off at the end alike (`midi_journal.rs:240-265`).
 - **Offers are told apart by name.** `leftovers` (`autosave.rs:345`) lists a retained folder as it lists a crash
-  autosave, and the launch window shows the session name only (`ui-studio/src/menus.rs`, `recovery`).
+  autosave, and the launch window shows the session name only.
 - **A take is recognized by its path.** `kept_source` (`engine/src/io/recording.rs:681`) and `unfinished_takes`
-  (`autosave.rs:485`, `:495-502`) find a take file the session already holds by comparing canonical source
-  paths. An autosave moves a source that is unsaved (a take converted from the input rate) to a copy in its
-  folder (`autosave.rs:250-271`), and a save moves it into the session's `Audio Files`, so the source no longer
-  names the take file and the next recovery reads the take again as a second source.
+  (`autosave.rs:485`) find a take file the session already holds by comparing canonical source paths; an
+  autosave or a save moves an unsaved (converted) source to a copy, so the next recovery reads the take again as
+  a second source.
 - **The journal is listed twice.** `own_journal` makes the retained plan name the folder's copy while the
-  document's entry still names the original; `unlist_journal` (`io/recording.rs:487`) removes only the entry with
-  the exact path placement used, so recovering a retained pass leaves the original's entry listed.
-- **Discard deletes a shared journal.** `discard` (`autosave.rs:685`) deletes the journal a folder's plan names
-  whenever transit wrote it, whatever other folder names the same file.
-- **Track order is lost.** The manifest keeps audio members in plan order and MIDI tracks by id, with no session
-  position; Place on New Tracks makes the audio tracks first (`engine/src/kept_pass_place.rs:213`), and a track
-  id that recorded both audio and MIDI refuses only Place on New Tracks (`:237`).
+  document's entry still names the original; `unlist_journal` (`io/recording.rs:487`) removes only the entry
+  with the exact path placement used.
+- **Deletion paths.** `Autosave::discard` (`autosave.rs:301`, run by `Close(false)` and by a failed retention),
+  the replacement of an autosave folder's old audio copies (`:287-289`), `leftovers`' removal of empty and
+  outdated folders (`:373`), `journal_pass`'s removal of a placed journal (`:618`), `autosave::discard` (`:685`,
+  the user's Discard and the release after a recovery), the journal writer's `discard` and the placed-journal
+  handoff (`ui-studio/src/host/recording.rs:487`, `:579-581`, `host/autosave.rs`), and the temporary root's
+  destructor. `discard` deletes the journal a folder's plan names whenever transit wrote it.
+- **The kept-pass transaction changes nothing on refusal.** `kept_pass::place::place`
+  (`engine/src/kept_pass_place.rs:83`) rolls a refused retry back whole: document, history, notices, counters,
+  command journal; it lists nothing and adds no step.
+- **Track order is lost.** The manifest keeps audio members in plan order and MIDI tracks by id; Place on New
+  Tracks makes the audio tracks first (`kept_pass_place.rs:213`), and a track that recorded both audio and MIDI
+  refuses only Place on New Tracks (`:237`).
 
-### O.1 One owner from the refusal until the pass is stored (by delegation)
+### O.1 One owner, described on disk first (by delegation)
 
-1. **One owner.** From the moment a pass is refused (S.9's part 1, the rollback, is done) until it is stored as a
-   kept folder, or the user releases it, exactly one owner holds it: an **owner record** in the running app. Once
-   the pass is stored, the kept folder owns it under the Kept design's rules and the record ends. A refused pass
-   is never owned twice and never by nobody.
-2. **What the record holds.** An immutable retention request, made at the refusal, and a state:
-   - the pass identity (O.4);
-   - the snapshot: the document right after the refusal's "Record" step, as the shared immutable session the
-     autosave already takes (it shares the converted audio already in memory), and the session file it was opened
-     from, if any;
-   - the plan: the pass's recording plan with its identity, its take files at the paths they were recorded to,
-     its end, `midi_placed` false, and its journal at the path it was written to;
-   - what the refusal listed (`KeptPass`: each member's source or unreadable entry, and the journal entry);
-   - where held notes end (`midi_stop`), the pass end, the refusal time (`kept_at`, from the app's clock, injected
-     in tests) and the refusal's reason;
-   - the journal's standing (O.5): written and closed by this app's own journal writer (live Stop), accepted by
-     recovery's trusted-journal check (crash recovery), or unavailable with the reason;
-   - for a refusal during crash recovery, the crash folder it came from (the Kept design's resume folder).
-   States: `Storing` (handed to the job, not finished), `Failed {why}`, `NoFolder` (the app has no autosave
-   folder, O.3). Stored, the record ends.
-3. **Where it lives.** In memory, in one list on the app, in refusal order, apart from the open document.
-   Opening, creating or recovering another session, an undo of the refusal's "Record" step (#705) and any later
-   edit leave the record as it is: retention stores the refusal's snapshot, never the current document. On disk,
-   until the pass is stored, the record's material is the take files and the journal where they were recorded.
-   The record itself is not written to disk (O.2.7 says what a crash leaves).
-4. **Nothing deletes what an owner names.** While a record holds a pass, no code deletes, truncates, moves or
-   rewrites its take files or its journal:
-   - no code deletes a take file, and none may;
-   - the refusal path closes the journal of a refused MIDI side without deleting it (`recording.rs:566-571`,
-     unchanged; a journal whose MIDI side was empty holds no record and is discarded as today), and the
-     placed-journal handoff (`hold_journal`) never receives a refused pass's journal;
-   - `autosave::discard`, and the discard after a successful recovery, delete a journal outside their own folder
-     only when no owner record names it and no other folder under the autosave root names the same file in its
-     plan. **Supersedes** `discard`'s rule "and the MIDI journal it names if it is one transit wrote";
+1. **One owner.** From the moment a pass is refused until it is stored as a kept folder, or the user discards it
+   (O.1.7), exactly one owner holds it: its **pass description** on disk, with an **owner record** in the running
+   app as its cache. Once the pass is stored, the kept folder owns it under the Kept design's rules, the
+   description is removed and the record ends. A refused pass is never owned twice and never by nobody.
+2. **The pass description, written first.** At the initial refusal of a pass (live Stop, crash recovery, the
+   keep-whole path for an unusable journal; not a refused retry of a kept pass, O.4.2), right after S.9's part 2
+   has published the pass in the document and before the status message, the owner record's job or any other
+   file work, the app writes the pass description with `write_atomically`, on the UI thread (a small file; O.2.1):
+   - **Location:** the pass's recording folder (Context), as the file `pass-{identity}.json` (the identity's 32
+     hexadecimal digits) **(choice)**. That folder holds the pass's take files and journal, so it exists whenever
+     any file of the pass was written, in every case: a saved session, an unsaved session with an autosave root,
+     an unsaved session without one (the system's temporary folder), a temporary autosave root. For a pass
+     refused by crash recovery it is the folder its plan's take files are in (for a pass with no take file, the
+     folder of the journal its plan names). The one case with no folder is a pass none of whose files could be
+     written (the folder could not be created): then the description cannot be written either (O.1.6).
+   - **Content:** the identity; the plan (O.4: `pass_id`, the take files at their original paths in their
+     original order, so member i is `takes[i]`, the start, end, punch, cycle, count-in and rate, the journal it
+     names, `midi_placed` false); where held notes end (`midi_stop`); the refusal time (`kept_at`, the app's
+     clock, injected in tests) and reason; what the refusal listed (for each member its outcome, source frames
+     and channels, or unresolved or absent, as `kept_pass::members` reads it, and the journal entry); the
+     journal's standing (O.5.1); the session rate; the session file the pass was recorded in, if any, and the
+     session's name; the track inventory (O.6.1) with each member track's channel format; for a crash recovery
+     refusal, the crash folder it came from (the Kept design's resume folder).
+   - **Its MIDI first.** When the pass has MIDI and its journal writer reported a failure at any point (header,
+     append, mark or flush), the app first writes a complete journal of the pass from the captured events still
+     in memory (the same header, every record and every overrun mark) into the same folder under a new journal
+     name, with `write_synced`, and the description names that journal; the partial journal stays on disk as it
+     is, unlisted. Otherwise the original journal, closed, is synced before the description is written and the
+     description names it.
+3. **The owner record** caches the description: its path, the identity, an immutable retention request (the
+   snapshot, the document right after the refusal's "Record" step, as the shared immutable session the autosave
+   takes, and the session file it was opened from; and what the description says), and a state: `Storing`,
+   `Failed {why}`, `NoFolder {why}` (O.3), and `Damaged` for a description found damaged (O.1.5). A record made
+   at a refusal in this run holds the snapshot; a record made from a description found on disk (O.1.5) holds
+   none. Records live in one list on the app, in refusal order, apart from the open document: opening,
+   creating, recovering or closing a session, an undo of the "Record" step (#705), another recording and any
+   later edit leave them as they are.
+4. **Hygiene.** Records are looked up by the full identity. A second refusal of a pass that already has a record
+   (a crash folder recovered again, a description found again) reuses that record: its request is never
+   replaced, a job is never queued for it while it is `Storing`, and no second description is written. Two
+   different passes have two records, each with its own job results and state.
+5. **Discovery.** Before the launch scans for leftover autosaves (and before any cleanup it does), and whenever
+   a session is opened or recovered, the app looks for descriptions: at launch in every unsaved recording folder
+   under the autosave root, in `Audio Files` in the system's temporary folder, in each leftover's own folder, and
+   in the recording folder of each leftover's session file and of each recent session; on opening or
+   recovering, in that session's recording folder. For each description found whose identity has no record:
+   - when the kept folders under the autosave root hold exactly one complete folder for the identity and its
+     material validates (O.2.2), the pass is stored: the description is removed and no record is made;
+   - otherwise a record is made from it in state `Failed {why}` with "it was not stored before transit last
+     stopped", or `NoFolder` when this run has no durable autosave root (O.3); it is listed with Store Again
+     (O.2.6).
+   A description is used only when it is a regular file whose name and content name the same identity, it is at
+   most 16 MiB, and every path it names is in its own folder, except a resume folder, which must be a direct
+   child of the autosave root whose `recovered-pass` names the identity, and a journal inside that resume
+   folder. Any other description is damaged: its record is `Damaged`, listed with "The kept recording could not
+   be read. Its files were kept." and Discard only, and the app never deletes it.
+6. **When the description cannot be written.** The record is made all the same, in state `Failed {why}` with
+   "its description could not be written: {error}", holding the snapshot and, when its journal had failed, the
+   captured events and their header. Every attempt (O.2.5) first writes the description (and the complete
+   journal) again, and runs retention only once they are durable; the record releases the captured events once
+   a complete journal and a description naming it are durable, or the pass is stored. Until then the pass
+   exists only in memory, and a crash loses what never reached the disk.
+7. **Nothing deletes what an owner names.** While a description or a record holds a pass, no code deletes,
+   truncates, moves or rewrites its take files, its journal (the partial one included), its description or its
+   resume folder, or a folder that holds any of them. Every deletion path the Context lists, and the removals
+   this amendment adds (O.2.2), checks first, against the records and every description it has found, whether
+   the file it removes, or any file inside the folder it removes recursively, is named by one; if so it removes
+   nothing of that folder (for a folder) or that file, and logs why. In particular:
+   - no code deletes a take file, and none may; the refusal path closes the journal of a refused MIDI side
+     without deleting it, and the placed-journal handoff never receives a refused pass's journal;
+   - `autosave::discard` and the release after a recovery delete a journal outside their own folder only when no
+     owner names it and no other folder under the autosave root names it in its plan (**Supersedes**
+     `discard`'s rule "and the MIDI journal it names if it is one transit wrote");
+   - the temporary root's destructor leaves the root on disk when it holds a file an owner names, and logs where;
    - removing an unplaced entry from a document never deletes a file.
-5. **Release.** A record ends only when the pass is stored (O.2.3), when the user chooses Quit Anyway (O.2.7),
-   or, for a `NoFolder` record, when a save keeps the pass whole (O.3). Nothing else releases it: not a failed
-   attempt, not a session switch, not Don't Save.
+   The only deletions of owner material are the removal of a description once its pass is stored (O.2.3) or
+   found stored (O.1.5), and the user's Discard: **Discard** on an unstored pass's row in Kept Recordings asks
+   "Stop keeping this recording for crash recovery?" with the detail "Its take files and MIDI journal stay on
+   disk in {folders}; transit will not list it again." (Stop Keeping; Cancel, the default, Escape), and Stop
+   Keeping removes the description and ends the record, never a take file or journal **(choice)**.
 
-Reason: the retry state of a refused pass lived only in the frame that tried to store it once; a disk or
-permission failure, then another recording, a close or a crash, could leave the take files on disk with no plan,
-no offer and nothing trying again. Alternative: keep the pass owned by the open document (its tagged unplaced
-entries) and store it on save; not taken, because an undo of the "Record" step or Don't Save removes those
-entries (#705), and the launch cannot offer what only a document holds.
+Reason: the retry state of a refused pass lived only in the frame that tried to store it once; a disk failure,
+then another recording, a close or a crash, could leave the take files on disk with no plan, no offer and
+nothing trying again. A record in memory alone loses the pass's timing, membership and retry plan at a crash;
+the description beside the take files keeps them where the files are, in every case where any file of the pass
+exists. Alternatives: keep the pass owned by the open document (its tagged unplaced entries) and store it on
+save, not taken, because an undo of the "Record" step or Don't Save removes those entries (#705); a description
+in the autosave root, not taken, because that root is what fails or does not exist in the cases this record is
+for.
 
 ### O.2 Retention is a job (by delegation)
 
-1. **Off the UI thread.** The refusal makes the record and hands its request to the autosave writer thread, the
-   one that already writes snapshots and audio copies off the UI thread, also while recording **(choice)**. The UI
-   thread does no file work for retention. The writer runs requests one at a time, in refusal order, between
-   autosave writes, and a request it has taken is finished before the writer stops.
+1. **Off the UI thread.** A record that holds a snapshot and a durable description hands its request to the
+   autosave writer thread, the one that already writes snapshots off the UI thread, also while recording
+   **(choice)**. Retention is its own job kind, `Retain(request, attempt)`: never coalesced with a snapshot
+   write or with another retention, run in submission order between snapshot writes, and finished before the
+   writer stops. Its result goes to a result list that names the identity and the attempt; it never stores into
+   the snapshot ticket that `landed` reads, so a retention never makes an ordinary autosave count as landed (a
+   placed journal is released only by its own snapshot landing). `Close` affects only the session's own
+   autosave folder and pending snapshot, never a retention job or a retained folder. The UI thread does no file
+   work for retention; it writes the description (O.1.2) and nothing else of the pass.
 2. **What the job does.** `kept_pass::retain_kept` with the request, in the Kept design's publication order,
    unchanged: the folder created exclusively, the identity's collision check, `kept-pass` written and synced, the
-   journal copied and synced (only when its standing allows, O.5.4), the snapshot with copies of its in-memory
-   audio and the plan, the owned copy read back, `kept.json` written last and atomically. A failure removes the
-   new folder and touches nothing else. **Idempotence:** when the kept index already holds exactly one complete
-   folder for the pass, the job writes nothing and reports that folder (the Kept design's rule for a repeated
-   recovery, now for every job).
-3. **Durable completion.** The job's result, the folder or the error, comes back through a result list that the
-   UI thread drains once a frame; only then does the record change. The pass is stored when the manifest's atomic
-   write has returned. Nothing says it is stored, adds it to the kept index or enables its Place buttons before
-   that.
+   journal copied and synced (only when its standing allows, O.5.5), the snapshot with copies of its in-memory
+   audio and the plan, the owned copy read back, `kept.json` written last with `write_atomically`. A failure
+   removes the new folder and touches nothing else. Two cases first:
+   - **Already stored.** When the kept folders hold exactly one complete folder for the identity and it
+     validates (the Kept design's validation, `check::validate`: marker, manifest, plan, journal copy and member
+     audio), the job writes nothing and reports that folder. A complete folder that does not validate is not a
+     completed retention: the job fails with "its kept folder could not be read" and leaves that folder.
+   - **Interrupted.** When the only folders for the identity are interrupted retentions (a marker without its
+     manifest), and every file the description names is present, the job removes them (they hold only copies
+     of material the description names) and retains anew. **Supersedes** the Kept design's "an interrupted
+     retention is never cleaned up" for folders whose identity an unstored description names; any other
+     interrupted folder stays as that design says.
+3. **Completion.** The UI thread drains the result list once a frame; only then does a record change. The pass
+   is stored when the manifest's `write_atomically` has returned (O.10 says what that is worth after a power
+   loss). Nothing says it is stored, adds it to the kept index or enables its Place buttons before that. On a
+   stored result the app removes the description, then ends the record. A result for an attempt older than the
+   record's latest is logged and otherwise ignored.
 4. **What the user sees.**
    - At the refusal: A.4's message "Recording kept but not placed: {reason}." While a record is `Storing`, the
      status line's state text (shown when no message is) is "Storing a kept recording for crash recovery…".
    - Stored at the first attempt: if the line still shows the refusal's message, the message is said again with
-     the Kept design's suffix " Open Transport > Kept Recordings to try placing it."; otherwise nothing more is
-     said (the window lists the pass).
-   - A failed attempt: "It could not be stored for crash recovery (its recovery folder could not be written:
-     {error}); its files are still on disk in {folders}. Save the session to try again." (the not-stored text
-     landed before this, with the last sentence added). While any record is `Failed` or `NoFolder`, the state
-     text is "A kept recording is not stored for crash recovery. Save the session to try again." (with two or
-     more: "Kept recordings are not stored for crash recovery. Save the session to try again."; for `NoFolder`,
-     O.3). A retry that fails with the same error says nothing new; a different error is said.
+     the Kept design's suffix " Open Transport > Kept Recordings to try placing it."; otherwise nothing more.
+   - A failed attempt: the not-stored text (O.7). While any record is `Failed` or `NoFolder`, the state text is
+     the lasting notice (O.7), and the record's row in Kept Recordings shows its state. An automatic retry that
+     fails with the same error as the record's last says nothing new; a different error is said; an explicit
+     retry (Store Again, Try Again) always ends in a message, stored or the not-stored text.
    - Stored after a failure was said: "The kept recording is now stored for crash recovery. Open Transport >
      Kept Recordings to try placing it."
-5. **Retries.** No timers and no backoff. A `Failed` record runs its same request again, once per event, when:
-   (a) the user saves any session successfully, with Save or Save As: the explicit retry the message names;
-   (b) the autosave writer lands a write after it reported a failure since the record's last attempt (the disk
-   takes writes again); (c) the user chooses Try Again in the quit question (7); (d) the user chooses Store Again
-   on the pass's row in Kept Recordings **(choice)**. A landed autosave write alone, with no autosave failure in
-   between, is not an event: a failure that is not the disk's (a collision, an unreadable journal copy) is not
-   retried in a loop.
-6. **The window and the menu.** Kept Recordings lists, after the passes of the open document, every record of
-   the running app that is not stored, with its state (O.7) and its Place buttons disabled; a pass is offered
-   only once stored, under the Kept design's conditions. The Transport menu row counts offered passes only.
+5. **Retries.** No timers and no backoff. An attempt is one job, numbered per record. A `Failed` record that
+   holds a snapshot is tried again, once per event, when: (a) the user saves any session successfully, with Save
+   or Save As; (b) the autosave writer lands a snapshot write after reporting a failure that came after the
+   record's latest attempt was submitted (the writer counts its failures; the record keeps the count at its
+   latest attempt, so an old failure never triggers a second retry); (c) the user chooses Try Again in the quit
+   question (O.2.7); (d) the user chooses Store Again. A record without a snapshot (found on disk) is tried only
+   by Store Again: it first lists the pass in the open document when that document does not list it whole, as
+   one undo step "Restore Kept Recording", by S.9's part 2 run from the description (each take file added as a
+   source as crash recovery reads it, every entry tagged with the identity and its member index, the journal
+   entry, the description's reason; entries already tagged with the identity removed first; nothing placed),
+   and stores with the open document as its snapshot. Store Again is disabled while the record is `Storing`,
+   `NoFolder` or `Damaged`, and when the open document holds the pass's placed mark ("This recording is already
+   placed in the open session."). A worker that cannot take the job (the writer stopped, its channel closed) or
+   panics in it gives `Failed` at once with "the autosave writer is not running" or "internal error (see the
+   log)", never a lasting `Storing`.
+6. **The window and the menu.** Kept Recordings lists, after the passes of the open document, every record that
+   is not stored, with its state (O.7), its Place buttons disabled, Store Again and Discard; a pass is offered
+   for placing only once stored, under the Kept design's conditions. The Transport menu row counts offered
+   passes only.
 7. **Session switch, close, quit and crash.**
    - Creating, opening, recovering or closing a session, Don't Save in the save question, another recording:
      records stay and their jobs run; the state text stays.
-   - Quit, by every path (the menu, the main window's close button, the system's request): after the save
-     question, the quit waits until the writer has finished every request it was handed (a forced handshake, as
-     the quit order already flushes the autosave). If a record is then `Failed` or `NoFolder`, the quit asks with
-     the app's modal: question "Quit without storing the kept recording?" (two or more: "Quit without storing the
-     kept recordings?"), detail O.7's; Try Again (the default, Enter) retries and asks again when it fails,
-     Cancel (Escape) returns to the app, Quit Anyway releases the records and quits.
-   - A crash ends the records with the process. What the next launch finds:
+   - **Quit by the menu, the main window's close button or the system's request:** after the save question, the
+     quit waits until the writer has finished every retention job submitted to it and the UI thread has drained
+     their results (a forced handshake, as the quit order already flushes the autosave), before the session's
+     autosave is closed and before anything is deleted. If a record refused in this run is then `Failed` or
+     `NoFolder`, the quit asks with the app's modal (O.7's question and detail): Try Again (the default, Enter)
+     retries those records and asks again if any is still not stored; Cancel (Escape) returns to the app; Quit
+     Anyway quits. Quit Anyway releases nothing: each description stays where it is and is found as O.1.5 says.
+     Records found on disk at this run's start are not asked about: quitting changes nothing for them.
+   - **A shutdown without a question** (a lost graphics device, a panic on the UI thread): the same wait, then
+     the shutdown; descriptions stay.
+   - **A crash** ends the records with the process; the descriptions stay (O.10).
 
 | At the end of the run | The next launch |
 |---|---|
-| Stored | The kept folder: one row in the launch window, and the pass in Kept Recordings once a session that holds it is open (the Kept design), by pass identity |
-| `Storing` at an orderly quit | The quit waited for it: as Stored, or as `Failed` below |
-| `Failed` or `NoFolder`, then Quit Anyway | No offer. The take files and the journal stay where they were recorded; a saved session lists them as unplaced takes |
-| A crash while `Storing` or `Failed` | No offer of the pass (**known limit**, open point 1). The files stay. The session's own autosave, if one landed after the refusal, recovers with them listed as unplaced takes. A crash part way through publication leaves either a folder holding only its lock, which the launch removes as today, or an interrupted retention (marker without manifest), listed as unavailable and never cleaned up (the Kept design) |
+| Stored, description removed | The kept folder: one row in the launch window, and the pass in Kept Recordings once a session that lists it is open (the Kept design), by pass identity |
+| Stored, crash before the description was removed | The description is found with one complete folder that validates: removed, stored as above, one offer |
+| `Storing` or `Failed`, quit or crash, description durable | Found where O.1.5 looks: a record, `Failed` with "it was not stored before transit last stopped", listed with Store Again. An interrupted folder of the pass is removed and redone by its next retention (O.2.2); a folder holding only its lock is removed by the launch as today |
+| `Failed`, description never written (O.1.6) | Nothing is found. The take files, and the journal if it was written, stay where they were recorded; a saved session lists them as unplaced takes |
+| `NoFolder`, description durable | Found by a later run as above, `Failed` there when that run has a durable autosave root, `NoFolder` again when it has none |
+| An unsaved session's pass recorded under a temporary autosave root | The root is left on disk (O.1.7); no later run looks there, so nothing is listed. A saved session's pass is found as above |
 
 Reason: retention copies the journal, writes a snapshot and copies converted audio, which a slow drive or a long
-take turns into a stalled interface; the request is made immutable so a worker can own it while the document
-moves on. Alternative: a thread of its own for retention; not taken, because the autosave writer already
-serializes the app's recovery writes off the UI thread, runs while recording and is waited for at quit.
+take turns into a stalled interface; the request is immutable so a worker can own it while the document moves
+on. Alternative: a thread of its own for retention; not taken, because the autosave writer already serializes
+the app's recovery writes off the UI thread, runs while recording and is waited for at quit (open points 3 and 4
+say what is to be measured).
 
-### O.3 No autosave folder (by delegation)
+### O.3 No durable autosave folder (by delegation)
 
-1. **The record stays.** When the app has no autosave folder (no configuration folder), the record is
-   `NoFolder` and no job runs. The pass is never said to be stored.
-2. **What the user sees.** "It could not be stored for crash recovery (there is no autosave folder); its files are
-   still on disk in {folders}. Save the session to keep it." State text: "A kept recording is not stored for
-   crash recovery. Save the session to keep it."
-3. **A save is the destination.** When a save writes a document that lists the pass whole (an entry tagged with
-   the pass for every member and one for its journal), the save brings the journal into the saved session's
-   `Audio Files` as it brings a take (copied and synced; the original stays), the journal entry follows the copy
-   as an entry follows its source today, the record ends, and the status says "The kept recording is saved with
-   “{session}”." The take audio follows the save's existing rules (audio in memory or outside the session folder
-   is written or brought into `Audio Files`). A save of a document that does not list the pass whole (its
-   "Record" step undone, another session) leaves the record. **(choice)**: the save dialog is the only
-   destination; there is no folder picker.
-4. **A `Failed` record and a save.** The same save brings the journal in the same way, so the saved session holds
-   the pass whole, and it is a retry event (O.2.5); the record stays until the pass is stored, because only a
-   stored pass is offered at launch.
-5. **A temporary autosave folder** (a run without preferences) counts as an autosave folder; what it stores does
-   not outlive the run **(choice)**.
+1. **No separate destination.** When the app has no autosave root (no configuration folder), or its root is the
+   temporary one of a run without preferences (deleted at shutdown, never looked at again), retention has nowhere
+   durable to go: the record is `NoFolder {why}`, no job runs, and the pass is never said to be stored. Its
+   description is written beside its take files as in every other case (O.1.2), and the pass stays owned and
+   discoverable until a run with a durable autosave root stores it or the user discards it. **Supersedes** round
+   1's "a save is the destination" and "a temporary autosave folder counts as one".
+2. **What the user sees.** The not-stored text with `{why}` "there is no autosave folder" or "the autosave folder
+   is temporary" (O.7), the lasting notice, and the row in Kept Recordings with Store Again disabled and Discard.
+3. **What Save does.** A save writes the document as today, with the pass's tagged entries; it neither ends the
+   record nor moves, copies or removes the description, and it is not a retry event for a `NoFolder` record
+   (nothing has changed for it). A later launch with a durable autosave root finds the description (in the
+   saved session's recording folder when that session is opened or recent, in the system's temporary
+   `Audio Files` for an unsaved one) and offers Store Again.
 
 ### O.4 Identity (by delegation)
 
-1. **The plan carries the pass identity.** The host mints it (`kept_pass::mint`, 128 random bits) when it begins
-   a pass, before capture, and every plan of that pass carries it: the plan autosaved while it records and the
-   plan Stop falls back to when there was none (`Recording.pass`, optional, written only when set). Passes split
-   by a locate within one Record operation are separate passes with separate identities. A pass whose identity
-   cannot be minted does not start: "Recording could not start: {error}" **(choice)**. B.5's "no new persisted
-   recording or journal field is required" concerns numbering and stays true.
-2. **Every refusal tags with it.** Live Stop, crash recovery (B.5's coordinator), the keep-whole path for an
-   unusable journal, and every retry refuse with the plan's identity (`place_pass_as`). Recovery's identity is
-   the crash folder's `recovered-pass` when it has one, else its plan's, else a new one written as its
-   `recovered-pass` before anything is tagged; a later recovery of the folder therefore reuses it. **Supersedes**
-   in the Kept design: "live Stop gets a fresh one" (it gets the plan's) and recovery's "else a fresh one" (the
-   plan's comes first).
-3. **Members by index, not by path.** A tagged audio entry also carries `member`, the index of its take in the
-   plan's `takes`. Placement and recovery resolve take i of a plan with identity P to the entry tagged P with
-   member i, and reuse the source it names when its audio is loaded (no file is read and no second source is
-   added). This replaces the canonical-path comparison in `kept_source` and in `unfinished_takes`'s set of
-   unplaced sources for tagged entries; untagged entries from older builds keep today's path rule. A converted
-   take therefore keeps one source through any number of refusals, autosaves, saves and recoveries, whatever
-   the input and session rates.
-4. **One listing per pass.** A refusal of pass P first removes every entry tagged P, then lists the pass: one
-   entry per member and one journal entry, the journal entry naming the journal the attempt read (the original at
-   live Stop, the crash folder's at recovery, the folder's own copy in a retry from a kept folder) **(choice)**.
-   A placement of P removes every entry tagged P, by tag; `unlist_journal`'s path match stays only for untagged
-   entries. The original journal and the owned copy are never both listed.
-5. **Offers by identity and state.** `Leftover` gains its plan's identity; the launch window and Kept Recordings
-   name a pass by identity and state (O.7), not by session name and time. A crash folder of the recording and the
-   kept folder of its refusal may both name one pass: they are two rows, each labeled with its kind, and
-   recovering the crash folder places or refuses the pass under its identity, never a new one.
-6. **Removing an entry never deletes a file** (O.1.4); a folder's discard deletes another offer's journal never.
+1. **The plan carries the pass identity in a new field.** The recording plan gains `pass_id`, an optional pass
+   identity written only when set; `pass` keeps its meaning (the loop length). The host mints the identity
+   (`kept_pass::mint`, 128 random bits) when it begins a pass, before capture, and every plan of that pass
+   carries it: the plan autosaved while it records and the plan Stop falls back to when there was none. Passes
+   split by a locate within one Record operation are separate passes with separate identities. A pass whose
+   identity cannot be minted does not start: "Recording could not start: {error}" **(choice)**. B.5's "no new
+   persisted recording or journal field is required" concerns numbering and stays true.
+2. **Initial refusals tag; refused retries change nothing.** The initial refusal of a live or recovered pass
+   (live Stop, crash recovery, the keep-whole path for an unusable journal) refuses with the plan's identity
+   (`place_pass_as`) and is S.9's two parts: the rollback, then the publication with one "Record" entry; then
+   O.1.2. A crash folder whose plan has no `pass_id` (written by an older build) keeps today's path-based
+   behavior until an identity is durably established, and gets one before anything is tagged: its
+   `recovered-pass` when it has one, else a new identity written as its `recovered-pass` (synced) first, so a
+   later recovery of the folder reuses it. An unsuccessful placement of a pass that is already kept (Place
+   Again, Place on New Tracks) goes through the Kept design's transaction (`kept_pass::place::place`) and
+   changes nothing: no relisting, no `place_pass_as`, no new "Record" step, its listing and its owner untouched;
+   the reply says why. A failed Store Again changes only its record's state, and keeps the Restore step it made
+   (O.2.5), which lists the pass and places nothing. **Supersedes** in the Kept design:
+   "live Stop gets a fresh one" (it gets the plan's) and recovery's "else a fresh one" (the plan's comes first).
+3. **Members by original index, not by path.** A tagged audio entry also carries `member`, the index of its take
+   in the plan's original `takes` (never the index in a filtered list of takes that could be read). Placement
+   and recovery resolve take i of a plan with identity P to the entry tagged P with member i, and reuse the
+   source it names when its audio is loaded (no file is read and no second source is added). This replaces the
+   canonical-path comparison in `kept_source` and in `unfinished_takes` for tagged entries; untagged entries
+   from older builds keep today's path rule. Two entries tagged P with one member index, a member index past
+   the plan's takes, or an entry whose track is not that take's track, make the listing inconsistent: placement
+   and recovery read nothing and place nothing for P, the entries stay listed, the log names the conflict, and
+   the pass shows "The kept recording could not be read. Its files were kept." A converted take therefore keeps
+   one source through any number of refusals, autosaves, saves and recoveries, whatever the input and session
+   rates.
+4. **One listing per pass.** An initial refusal of P in a document that already holds entries tagged P (a crash
+   folder recovered again) removes them first, inside the same "Record" step, then lists the pass: one entry
+   per member and one journal entry, the journal entry naming the journal the attempt read (the original or the
+   complete journal written from memory at live Stop, O.1.2; the crash folder's at recovery) **(choice)**. A
+   successful placement of P removes every entry tagged P, by tag; `unlist_journal`'s path match stays only for
+   untagged entries. The original journal and an owned copy are never both listed.
+5. **Offers by identity and state.** `Leftover` gains its plan's `pass_id`; the launch window and Kept
+   Recordings name a pass by identity and state (O.7), not by session name and time. A crash folder of the
+   recording and the kept folder of its refusal may both name one pass: they are two rows, each labeled with
+   its kind, and recovering the crash folder places or refuses the pass under its identity, never a new one;
+   shared identity and the Kept design's placed mark keep the pass from being placed twice.
+6. **Removing an entry never deletes a file** (O.1.7).
 
-### O.5 Unusable MIDI journals (by delegation)
+### O.5 MIDI journals (by delegation)
 
-1. **Two meanings.** "No MIDI was recorded": the plan names no journal, or its journal holds the header and no
-   record (the writer writes the header when the pass latches). "Expected MIDI is unavailable": the plan names a
-   journal that is missing; untrusted (not a journal file name, not a regular file, or not in a folder transit
-   records into or the kept folder itself); cannot be opened; or cannot be read (its header or a complete record
-   is malformed). A journal whose last record is cut off is the crash case, not unavailable: crash recovery reads
-   its complete records, as it takes the audio a take file holds, and says so: "Its MIDI journal was cut off by
-   the crash; {n} MIDI events were recovered." (`{n}` the complete records read; "1 MIDI event was").
-2. **A plan names a journal only once it exists.** The journal writer writes and syncs its header when the pass
-   latches (landed before this, now synced at once rather than at the first timed flush), and only then does the
-   recording plan the host autosaves name the journal. A crash during the count-in, before the latch, therefore
-   leaves a plan that names no journal: no MIDI was recorded, and nothing is offered as missing. A plan that names
-   a journal whose file is missing, or holds zero bytes, means MIDI was lost after the latch: expected MIDI is
-   unavailable (a zero-byte journal is "could not be read"). Events not yet flushed when a crash comes are lost as
-   a cut-off tail is; a header-only journal is "no MIDI was recorded".
-3. **The default.** Expected MIDI that is unavailable keeps the pass whole and unplaced, with the reasons that
+1. **Two properties, kept apart.** A journal is **trusted** when it is a regular file with the journal name,
+   written by this app in a folder it records into (the pass's recording folder, a crash folder's own copy, or
+   the kept folder itself). It is **complete** when it reads to the end: a valid header, every line a whole
+   record or overrun mark, the last line ending with its line break, and no read error. Trust decides whether
+   the app may open a journal at all; completeness decides what it may do with one it opened. The description
+   records both for its journal (or "unavailable" with the reason), and the manifest's `journal_complete` is
+   completeness. The reader returns four results instead of `truncated` (code the first installment adds):
+   complete; **cut off** (every line but the last is whole, and the last has no line break: a crash during a
+   write), with the records before it; **malformed** (a line ending with its line break that is not a record or
+   mark, or a header that is not one); **read error** (the operating system's error while reading).
+2. **No MIDI recorded and expected MIDI unavailable.** "No MIDI was recorded": the plan names no journal, or its
+   journal is complete and holds the header and no record. "Expected MIDI is unavailable": the plan names a
+   journal that is missing; untrusted; cannot be opened; malformed; holds zero bytes; or gives a read error. A
+   cut-off journal is the crash case, not unavailable: crash recovery reads its complete records, as it takes
+   the audio a take file holds, and says so: "Its MIDI journal was cut off by the crash; {n} MIDI events were
+   recovered." (`{n}` the complete records read; "1 MIDI event was").
+3. **A plan names a journal once it exists or once it failed.** The journal writer writes and syncs its header
+   when the pass latches (the header landed before this; the sync is new), and only then does the plan the host
+   autosaves name the journal; if the writer fails before that (the header cannot be written), the plan names
+   the journal's path at once. A crash during the count-in, before the latch, therefore leaves a plan that names
+   no journal: no MIDI was recorded. A plan that names a journal that is missing, or holds zero bytes, means
+   MIDI was expected and lost: unavailable, so the pass is kept whole (O.5.4). Events not yet handed to the
+   operating system when a crash comes are lost as a cut-off tail is.
+4. **The default.** Expected MIDI that is unavailable keeps the pass whole and unplaced, with the reasons that
    landed before this ("its MIDI journal is missing ({path})", "its MIDI journal was not used ({error})", "its
    MIDI journal could not be opened ({path}: {error})", "its MIDI journal could not be read ({error})"), and the
    journal is never deleted or changed.
-4. **Retention never reads an untrusted path.** The request's journal standing decides: written by this app's
-   writer, or accepted by recovery's trusted-journal check, it is copied; unavailable, it is neither read nor
-   copied, the manifest records `midi_unavailable` with the reason (O.6.4), and the pass is listed in Kept
-   Recordings with the reason as its state; its audio is in the folder's snapshot. A kept journal that was not
-   complete at retention stays unavailable, as the Kept design says.
-5. **Partial placement is a later task (O4 in O.8).** Only the user starts it, and only when: (a) the pass is
+5. **Retention never reads an untrusted path.** The description's journal standing decides: trusted, it is
+   copied, and the manifest says whether it was complete; unavailable, it is neither read nor copied, the
+   manifest records `midi_unavailable` with the reason (O.6.4), and the pass is listed in Kept Recordings with
+   the reason as its state; its audio is in the folder's snapshot. A kept journal that was not complete stays
+   unavailable for placing, as the Kept design says. A live pass whose writer failed always has a complete
+   journal written from memory (O.1.2), so its MIDI is never retained cut off.
+6. **Partial placement is a later task (O4 in O.8).** Only the user starts it, and only when: (a) the pass is
    stored and unavailable only because of its MIDI (every audio member passes the Kept design's validation);
    (b) **Place Audio Only** places the audio members through the same transaction, numbered from the current
-   session, keeps the journal listed with the pass and its reason, and gives the pass a new "placed in part" mark
-   so it is never offered whole again and never placed twice; (c) **Place Audio and Readable MIDI** is offered
-   only for a journal inside the kept folder whose header is valid and matches the plan (the Kept design's header
-   and timing checks) and whose records were lost only at its end; it places the complete records and says how
-   many bytes were left out; (d) both say what they leave out before they run and are one undo step; (e) neither
-   reads a journal outside the kept folder. Not decided now: it needs a window control and a mark the Kept design
-   does not have.
+   session, keeps the journal listed with the pass and its reason, and gives the pass a new "placed in part"
+   mark so it is never offered whole again and never placed twice; (c) **Place Audio and Readable MIDI** is
+   offered only for a cut-off journal inside the kept folder whose header is valid and matches the plan (the
+   Kept design's header and timing checks); it places the complete records and says how many bytes were left
+   out; (d) both say what they leave out before they run and are one undo step; (e) neither reads a journal
+   outside the kept folder. Not decided now: it needs a window control and a mark the Kept design does not have.
 
 Reason: placing the audio of a pass without its MIDI silently breaks the pass and hides the missing part; the
-person who played it decides. Alternative: place what can be placed automatically; not taken for that reason.
+person who played it decides. A journal written by this app proves where it came from, not that it holds the
+whole performance. Alternative: place what can be placed automatically; not taken for that reason.
 
 ### O.6 Manifest additions before the Kept Recordings window ships (by delegation)
 
-1. **One ordered track inventory.** `kept.json` gains `tracks`: every track the pass recorded on, made at
-   retention from the snapshot, as `{track, position, name, kind}`: `position` is the track's index in the
-   session's track list at the refusal (null when the track was already gone), `name` its name then (empty when
-   gone), `kind` `audio` (a member's track) or `midi` (a track of the journal's records). Order: by position;
-   tracks without one after, audio in member order, then MIDI by track id.
+1. **One ordered track inventory.** `kept.json` gains `tracks`: every track the pass recorded on, made at the
+   refusal from the snapshot and kept in the description, as `{track, position, name, kind}`: `position` is the
+   track's index in the session's track list at the refusal (null when the track was already gone), `name` its
+   name then (empty when gone), `kind` `audio` (a member's track) or `midi` (a track of the journal's records).
+   Order: by position; tracks without one after, audio in member order, then MIDI by track id. Retention writes
+   the description's inventory, so a pass stored after a restart keeps the refusal's order.
 2. **Place on New Tracks keeps the order.** The new tracks are made in inventory order, as one contiguous group
    before the master tracks (the Kept design), so audio and MIDI tracks interleave as they did. A track deleted
-   after retention keeps its inventory place: the order is the refusal's, not the current session's.
-   **Supersedes** the Kept design's "audio tracks first".
-3. **One track, two kinds, is damage.** A track id that is both `audio` and `midi` (a member's track that also
-   has journal records) makes the pass unavailable for Place Again and Place on New Tracks alike, with "The kept
-   recording could not be read. Its files were kept." Retention still publishes such a pass (its files are kept);
-   validation refuses it. Two tracks with the same name are valid. **Supersedes** the check made only for new
-   tracks.
-4. **`midi_unavailable`.** The reason expected MIDI is unavailable (O.5.4), absent otherwise; when present,
+   after the refusal keeps its inventory place. **Supersedes** the Kept design's "audio tracks first".
+3. **One track, two kinds, is damage.** A track id that is both `audio` and `midi` makes the pass unavailable for
+   Place Again and Place on New Tracks alike, with "The kept recording could not be read. Its files were kept."
+   Retention still publishes such a pass; validation refuses it. Two tracks with the same name are valid.
+   **Supersedes** the check made only for new tracks.
+4. **`midi_unavailable`.** The reason expected MIDI is unavailable (O.5.5), absent otherwise; when present,
    `journal` is null and the pass is unavailable.
 5. **No reader of an older shape.** No build writes `kept.json` until O3 (O.8), so the manifest changes without
    a reader for its earlier form.
@@ -1696,128 +1816,210 @@ person who played it decides. Alternative: place what can be placed automaticall
 |---|---|
 | Refusal (A.4, unchanged) | "Recording kept but not placed: {reason}." |
 | Stored | the refusal's message again with " Open Transport > Kept Recordings to try placing it." (Kept design), only while the line still shows it; after a failure was said: "The kept recording is now stored for crash recovery. Open Transport > Kept Recordings to try placing it." |
-| Not stored | "It could not be stored for crash recovery ({why}); its files are still on disk in {folders}." then " Save the session to try again." (`Failed`) or " Save the session to keep it." (`NoFolder`); `{why}` is "its recovery folder could not be written: {error}" or "there is no autosave folder" |
-| Saved with the session | "The kept recording is saved with “{session}”." |
-| State texts | "Storing a kept recording for crash recovery…"; "A kept recording is not stored for crash recovery. Save the session to try again."; "Kept recordings are not stored for crash recovery. Save the session to try again."; with "Save the session to keep it." in place of the last sentence when every unstored record is `NoFolder` |
-| Quit question | question "Quit without storing the kept recording?" / "Quit without storing the kept recordings?"; detail "It could not be stored for crash recovery ({why}). Its files stay on disk in {folders}, but the next launch will not offer it."; buttons Try Again, Cancel, Quit Anyway |
+| Not stored | "It could not be stored for crash recovery ({why}); its files are still on disk in {folders}." then, for `Failed`, " Choose Store Again in Transport > Kept Recordings to try again."; for `NoFolder`, " It stays listed in Transport > Kept Recordings until it is stored or discarded." |
+| `{why}` | "its recovery folder could not be written: {error}"; "its description could not be written: {error}"; "its kept folder could not be read"; "the autosave writer is not running"; "internal error (see the log)"; "it was not stored before transit last stopped"; "there is no autosave folder"; "the autosave folder is temporary" |
+| State texts (the lasting notice) | "Storing a kept recording for crash recovery…"; "A kept recording is not stored for crash recovery. See Transport > Kept Recordings."; with two or more: "Kept recordings are not stored for crash recovery. See Transport > Kept Recordings." |
+| Quit question | question "Quit without storing the kept recording?" / "Quit without storing the kept recordings?"; detail, for one record, "It is not stored for crash recovery ({why}). Its files stay on disk in {folders}." followed by one of " transit lists it again at the next start." (its description is durable in an unsaved recording folder under a durable autosave root or in the system's temporary `Audio Files`), " transit lists it again when its session is next opened." (its description is durable in a saved session's recording folder), " transit will not list it again." (its description could not be written, or it is in an unsaved session's recording folder under a temporary autosave root); for two or more, "They are not stored for crash recovery. Their files stay on disk in {folders}. Transport > Kept Recordings says for each whether transit lists it again."; buttons Try Again, Cancel, Quit Anyway |
+| Store Again refused | "This recording is already placed in the open session." |
+| Restore step | undo step "Restore Kept Recording" |
+| Discard | question "Stop keeping this recording for crash recovery?"; detail "Its take files and MIDI journal stay on disk in {folders}; transit will not list it again."; buttons Stop Keeping, Cancel |
 | Recording start | "Recording could not start: {error}" (O.4.1) |
-| Unusable journal reasons | as landed (O.5.3); a cut-off journal's recovery note (O.5.1) |
+| Journal reasons | as landed (O.5.4); a cut-off journal's recovery note (O.5.2) |
 | Kept Recordings row, first line | "Kept {date and time} — {track names} — {reason}" (Kept design); track names in inventory order, more than three as "{a}, {b}, {c} and {k} more" |
-| Kept Recordings row, second line | "Pass {first eight digits of the identity} · {state}" with the states "Ready to place", "Storing for crash recovery…", "Not stored for crash recovery: {why}" (with Store Again), "Its MIDI could not be read: {reason}", "The kept recording could not be read. Its files were kept." |
-| Launch window row | a crash folder: "{name}" as today; a kept folder: "{name} (recording kept but not placed, {date and time})"; when two rows would read the same, each adds " · pass {first eight digits}" |
+| Kept Recordings row, second line | "Pass {label} · {state}" with the states "Ready to place", "Storing for crash recovery…", "Not stored for crash recovery: {why}." followed by the quit detail's sentence for that record (with Store Again and Discard), "Its MIDI could not be read: {reason}", "The kept recording could not be read. Its files were kept." |
+| Launch window row | a crash folder: "{name}" as today; a kept folder: "{name} (recording kept but not placed, {date and time})"; when two rows would read the same, each adds " · pass {label}" |
 
-`{date and time}` is the local date and time of `kept_at` as `YYYY-MM-DD HH:MM` **(choice)**. `{folders}` is the
+`{date and time}` is the local date and time of `kept_at` as `YYYY-MM-DD HH:MM` **(choice)**. `{label}` is the
+identity's first eight hexadecimal digits, lengthened by four digits at a time until it differs from every other
+label shown in the same list; the app matches passes by the full identity only **(choice)**. `{folders}` is the
 landed text's list of the folders the take files and the journal are in. Every string is asserted verbatim.
+**Supersedes** round 1's "Save the session to try again." and "Save the session to keep it." suffixes, its "The
+kept recording is saved with “{session}”." and its quit detail "the next launch will not offer it".
 
 ### O.8 Installments (by delegation)
 
 Each lands on its own with device-free tests: sessions built in tests, injected identities and clock, injected
-I/O failures (a root that is a file, a read-only folder, and the retention hooks), no real-time waits (the
-writer is driven with its flush handshake), and one recorded negative control per new test (break the guarded
-code, see the test fail for the right reason, restore).
+I/O failures (a root that is a file, a read-only folder, the retention and description hooks, a journal writer
+that fails at its header, an append, a mark or a flush), no real-time waits (the writer is driven with its
+flush handshake), and one recorded negative control per new test (break the guarded code, see the test fail for
+the right reason, restore). Crash tests stop at the step under test by an injected hook that ends the attempt
+without running its error cleanup or any destructor of the folders it made (the process is not ended; the test
+then runs the launch path on the files as left). Assertions compare exact bytes (take files, journals, the
+description) and the events, membership (identity, member index, track) and timing (start, end, punch, cycle,
+count-in, `midi_stop`) rebuilt from what is on disk, never only that a file exists.
 
 | # | Work | What the user sees | Tests (new) | Negative controls |
 |---|---|---|---|---|
-| O1 | Identity, engine and model: `Recording.pass` minted when a pass begins (the host's one mint point), every refusal path tagging with it, `member` on tagged entries, resolution by identity in placement and recovery (O.4.3), one listing per pass (O.4.4), `Leftover`'s identity, `discard`'s shared-journal rule (O.1.4), the journal named by the plan only once its header is synced, and the cut-off note (O.5.1, O.5.2). | A recording whose identity cannot be minted does not start. Otherwise nothing; a refused pass's entries now carry its identity. | `a_pass_identity_is_minted_with_its_plan_and_autosaved_with_it`, `every_refusal_path_tags_the_pass_with_its_plan_identity` (live Stop, crash recovery, unusable journal, retry), `repeated_recovery_of_a_converted_take_reuses_its_source` (input 44.1 kHz, session 48 kHz: refuse, autosave, recover, refuse, save, recover again: one source each time), `a_converted_take_places_after_repeated_refusals_with_one_source`, `a_refused_pass_is_listed_once_with_one_journal_entry`, `placing_a_pass_removes_every_entry_of_its_identity_and_no_other`, `discarding_an_offer_never_deletes_a_journal_another_offer_names`, `an_untagged_older_entry_keeps_the_path_rule`, `a_crash_folder_without_identity_gets_one_that_recovery_reuses`, `a_crash_during_the_count_in_offers_no_missing_journal`, `a_named_zero_byte_journal_keeps_the_pass_unplaced`, `recovering_a_cut_off_journal_says_how_many_events_it_kept` | the path comparison put back (a second source appears); placement unlisting by path (the original's entry stays); `discard` without the shared-journal check (the other offer's journal is gone); the plan naming the journal before the latch (the count-in test offers a missing journal) |
-| O2 | Manifest, engine only (`retain_kept` is still not called by the host): `tracks`, `midi_unavailable`, the two-kinds damage for both targets, retention reading no untrusted journal (O.5.4, O.6). | Nothing. | `the_manifest_lists_every_recorded_track_in_session_order`, `place_on_new_tracks_keeps_interleaved_audio_and_midi_order`, `a_track_gone_at_retention_goes_after_the_others_in_a_fixed_order`, `a_track_with_audio_and_midi_is_damage_for_both_targets`, `retention_never_reads_an_untrusted_journal`, `an_unavailable_journal_is_kept_as_unavailable_not_as_no_midi` | audio-first creation put back (the interleaving test fails); the two-kinds check only for new tracks (Place Again places); an untrusted journal read (the read counter or path guard trips) |
-| O3 | Ownership, host: the owner record and list (O.1), retention as a job on the autosave writer with its result list (O.2.1 to O.2.3), messages and state texts (O.2.4, O.7), retry events (O.2.5), the window's record rows and Store Again (O.2.6), the quit question (O.2.7), `NoFolder` and the save as destination (O.3), recovery refusals retained through the job with their crash folder (O.4.2). It is the "live Stop and recovery supply identities and publish kept folders" part of the Kept design's installment 4 and lands in that installment's landing, under its rule that nothing kept is published or reachable before then. | A refused pass is stored without stalling the interface; failures stay on the status line and are retried; Quit asks before leaving an unstored pass; with no autosave folder, a save keeps the pass. | `a_retention_failure_then_restart_offers_the_pass_once` (S.9), `retention_does_no_file_work_on_the_ui_thread`, `nothing_says_stored_before_the_manifest_lands`, `a_failed_retention_keeps_its_owner_through_a_switch_a_save_and_another_recording`, `a_landed_autosave_after_a_failure_retries_once_and_a_plain_landed_write_does_not`, `a_crash_at_each_publication_step_leaves_the_files_and_at_most_one_offer` (after the folder, the marker, the journal copy, the snapshot and plan, the manifest; then the launch scan and `discover` twice), `a_session_switch_during_storing_stores_the_refused_snapshot`, `quit_waits_for_storing_and_asks_for_an_unstored_pass`, `try_again_in_the_quit_question_retries_and_quit_anyway_releases`, `without_an_autosave_folder_a_save_brings_the_journal_and_ends_the_owner`, `a_save_that_does_not_list_the_pass_whole_keeps_the_owner`, `two_refusals_are_stored_in_refusal_order`, `the_original_journal_and_take_files_survive_every_owner_state`, `a_recovery_refusal_is_stored_with_its_crash_folder_identity`, `storing_a_pass_already_stored_writes_nothing_and_offers_it_once`, `an_undone_record_step_does_not_change_what_is_stored` | the record released on failure (the restart test offers nothing); the manifest written before the snapshot (the crash-step test offers an incomplete pass); the job run in the frame (the UI-thread test trips); "stored" said at the refusal (the message test fails); every landed write a retry (the event test counts attempts) |
-| O4 | Partial placement (O.5.5). | Place Audio Only and Place Audio and Readable MIDI on a pass whose MIDI is unavailable. | named when it is dispatched | named then |
+| O1 | Identity, engine and model: `pass_id` on the plan, minted when a pass begins (the host's one mint point), every initial refusal path tagging with it, older plans' path behavior until a `recovered-pass` is synced, `member` on tagged entries by original index with the inconsistent-listing rule, resolution by identity in placement and recovery (O.4.3), one listing per pass (O.4.4), `Leftover`'s identity, `discard`'s shared-journal rule (O.1.7), the journal reader's four results and the plan naming the journal once its header is synced or its writer failed, and the cut-off note (O.5.1 to O.5.3). | A recording whose identity cannot be minted does not start. Otherwise nothing; a refused pass's entries now carry its identity. | `a_pass_identity_is_minted_with_its_plan_and_autosaved_with_it`, `every_initial_refusal_path_tags_the_pass_with_its_plan_identity` (live Stop, crash recovery, unusable journal), `an_older_cycle_plan_with_a_numeric_pass_loads_and_recovers_by_path` (a plan whose `pass` is a loop length and has no `pass_id`: laps cut as before, `recovered-pass` written and synced before the first tag, reused by a second recovery), `repeated_recovery_of_a_converted_take_reuses_its_source` (input 44.1 kHz, session 48 kHz: refuse, autosave, recover, refuse, save, recover again: one source each time), `a_converted_take_places_after_repeated_refusals_with_one_source`, `member_indices_are_the_original_take_indices_when_a_take_is_unreadable`, `duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing`, `a_refused_pass_is_listed_once_with_one_journal_entry`, `placing_a_pass_removes_every_entry_of_its_identity_and_no_other`, `discarding_an_offer_never_deletes_a_journal_another_offer_names`, `an_untagged_older_entry_keeps_the_path_rule`, `a_crash_during_the_count_in_offers_no_missing_journal`, `a_journal_header_failure_names_the_journal_and_keeps_the_pass_whole`, `a_named_zero_byte_journal_keeps_the_pass_unplaced`, `the_journal_reader_tells_cut_off_from_malformed_from_a_read_error` (a last line without its break; a broken line with its break; a broken line before the last; an injected read error), `recovering_a_cut_off_journal_says_how_many_events_it_kept` | the path comparison put back (a second source appears); member index taken from the filtered list (the unreadable-take test fails); placement unlisting by path (the original's entry stays); `discard` without the shared-journal check (the other offer's journal is gone); the plan naming the journal before the latch (the count-in test offers a missing journal); `truncated` for all three cases (the reader test fails) |
+| O2 | Manifest, engine only (`retain_kept` is still not called by the host): `tracks`, `midi_unavailable`, the two-kinds damage for both targets, retention reading no untrusted journal (O.5.5, O.6). | Nothing. | `the_manifest_lists_every_recorded_track_in_session_order`, `place_on_new_tracks_keeps_interleaved_audio_and_midi_order`, `a_track_gone_at_retention_goes_after_the_others_in_a_fixed_order`, `a_track_with_audio_and_midi_is_damage_for_both_targets`, `retention_never_reads_an_untrusted_journal`, `an_unavailable_journal_is_kept_as_unavailable_not_as_no_midi` | audio-first creation put back (the interleaving test fails); the two-kinds check only for new tracks (Place Again places); an untrusted journal read (the read counter or path guard trips) |
+| O3 | Ownership, engine and host: the pass description (written first, its complete journal from memory, its reader and the launch and open discovery, O.1.2, O.1.5, O.1.6), the owner record and list with lookup by identity (O.1.3, O.1.4), every deletion path honoring owners (O.1.7: `Autosave::discard`, the replacement of old audio copies, `leftovers`' removals, `journal_pass`'s placed-journal removal, `autosave::discard` and the release after a recovery, the journal writer's discard and the placed-journal handoff, the temporary root's destructor, the dependency check of the Kept design), Discard, retention as its own job kind with its result list (O.2.1 to O.2.3), messages and state texts (O.2.4, O.7), retry events and Store Again with Restore (O.2.5), the window's record rows (O.2.6), the quit wait and question (O.2.7), `NoFolder` (O.3), recovery refusals retained with their crash folder (O.4.2). It is the "live Stop and recovery supply identities and publish kept folders" part of the Kept design's installment 4 and lands in that installment's landing, under its rule that nothing kept is published or reachable before then. | A refused pass is described beside its files at once and stored without stalling the interface; failures stay in the lasting notice and Kept Recordings and are retried; a crash or a quit loses no description; Quit asks before leaving a pass refused in this run unstored. | `a_retention_failure_then_restart_offers_the_pass_once` (S.9: exactly one offer, never zero), `the_description_is_written_before_any_other_work_of_the_refusal` (its bytes rebuild the plan, membership by original index, timing, listing, reason and journal standing), `a_description_is_written_in_every_recording_folder_case` (saved session; unsaved with a durable root; no root; temporary root), `retention_does_no_file_work_on_the_ui_thread_beyond_the_description`, `nothing_says_stored_before_the_manifest_lands`, `a_manifest_published_before_the_result_is_drained_is_one_stored_offer` (crash after `kept.json`, before the frame drains: launch removes the description, one offer), `a_crash_at_each_publication_step_leaves_exactly_one_offer` (after the description, the folder, the marker, the journal copy, the snapshot and plan, the manifest, the description's removal: each then launch and `discover` twice: one record or one stored offer, never zero, never two; an interrupted folder removed and redone), `a_crash_while_storing_or_after_a_failure_recreates_the_owner_with_store_again`, `store_again_without_a_snapshot_restores_the_listing_in_one_step_and_stores_it`, `a_failed_retention_keeps_its_owner_through_a_switch_a_save_and_another_recording`, `a_second_refusal_of_the_same_pass_while_storing_or_failed_reuses_its_owner` (no second job, no replaced request, no second description), `a_retention_job_never_advances_the_snapshot_ticket`, `closing_a_session_does_not_cancel_a_retention_job`, `a_landed_autosave_after_a_failure_retries_once_and_an_old_failure_does_not` (two landed writes after one failure: one retry), `a_stale_attempt_result_does_not_change_the_record`, `a_writer_that_cannot_take_the_job_fails_the_record_at_once`, `a_panic_in_a_retention_job_fails_the_record`, `every_quit_route_waits_for_retention_and_drains_its_results` (menu, close button, system request, lost graphics device, UI panic), `quit_asks_for_a_pass_refused_in_this_run_and_not_for_one_found_on_disk`, `try_again_in_the_quit_question_retries_and_quit_anyway_keeps_the_description`, `cancel_after_the_save_question_returns_to_the_app_with_records_unchanged`, `a_live_journal_failure_keeps_every_captured_event` (header, append, mark and flush failures: the complete journal written from memory holds exactly the captured events and marks; the partial journal byte-identical and unlisted), `a_description_that_cannot_be_written_keeps_the_events_in_memory_and_retries`, `without_an_autosave_folder_the_pass_stays_owned_and_a_later_run_with_one_stores_it` (no root: refuse, save, quit; a run with a root: found, Store Again, stored, one offer), `a_temporary_root_never_says_stored_and_keeps_its_files_at_shutdown`, `cleanup_never_removes_a_folder_holding_an_owned_file` (each deletion path with a take file, the journal, the description and a resume folder inside the folder it removes), `discard_removes_only_the_description`, `a_damaged_description_is_listed_and_never_deleted`, `a_complete_folder_that_does_not_validate_is_not_taken_as_stored`, `a_session_switch_during_storing_stores_the_refused_snapshot`, `two_refusals_are_stored_in_refusal_order`, `the_original_journal_and_take_files_survive_every_owner_state`, `a_recovery_refusal_is_stored_with_its_crash_folder_identity`, `a_refused_place_again_changes_nothing_and_keeps_the_owner_and_listing` (Place Again, Place on New Tracks: no new step, no relisting, document, history and messages unchanged), `an_undone_record_step_does_not_change_what_is_stored` | the description written after the job is queued (the crash-after-refusal test finds nothing); the record released on failure (the restart test offers nothing); the manifest written before the snapshot (the crash-step test offers an incomplete pass); the description kept after storing (two offers); a retention that stores into the snapshot ticket (the ticket test fails); the job run in the frame (the UI-thread test trips); "stored" said at the refusal (the message test fails); every landed write a retry (the event test counts attempts); the partial journal used when the writer failed (the event-count test fails); a deletion path without the owner check (the cleanup test finds a file gone) |
+| O4 | Partial placement (O.5.6). | Place Audio Only and Place Audio and Readable MIDI on a pass whose MIDI is unavailable. | named when it is dispatched | named then |
 
 **Order.** Before 2.1: the two changes landed before this, O1, O2, then O3 with the Kept design's installment 4;
 together they are S.9's prerequisite 4 and meet the S.9 test above. O1 is also 2.5's prerequisite (a converted
 take's identity across repeated recovery). O4 may land after 2.1, and after the window. O1 and O2 touch disjoint
-files (O1: `io/recording.rs`, `autosave.rs`, `model/src/unplaced_take.rs`, the host's pass start; O2:
-`kept_pass.rs`, `kept_pass_check.rs`, `kept_pass_place.rs`) and may run in parallel.
+files (O1: `io/recording.rs`, `autosave.rs`, `midi_journal.rs`, `model/src/unplaced_take.rs`, the host's pass
+start; O2: `kept_pass.rs`, `kept_pass_check.rs`, `kept_pass_place.rs`) and may run in parallel.
 
 **Gates.** Each installment runs the landing gates of the contributing guide; O1 and O3 change the shared
 placement and recovery path, so their builders run the full workspace test before review. The tests of O3 that
 go through the host's quit and frame paths use the existing device-free host harness; none opens a device.
 
+### O.9 The order against swipe installment 2.1 (by delegation)
+
+S.9's prerequisite 4 is met only by O3, which lands with the Kept design's installment 4, so the Kept
+Recordings window comes before swipe installment 2.1. This is an ordering decision made by delegation that the
+maintainer may overturn. The alternative a judging round named: land final-format storage (O1 to O3 without the
+window) plus one explicit command that places a stored pass in the current document, and the window later; it
+would need an explicit change to the Kept design's rule that nothing kept is published or reachable before its
+installment 4. An interim retention in today's folder format is not an alternative: it needs a second folder
+format and a second way of telling offers apart, and its retry (restart and recover a snapshot) loses the edits
+(an unlock, a moved clip) that S.11 and S.12 expect a retry to follow.
+
+### O.10 Failure model
+
+What the code gives, and so all this amendment promises:
+- **A crash of transit** (a panic that ends the process, the process killed): every write whose call returned is
+  on disk, because the operating system keeps what it was handed. A description or a manifest written with
+  `write_atomically` is there whole or not at all (a leftover `.tmp` beside it is ignored). Journal lines handed
+  to the operating system are there; a line being written may be cut off (O.5.2). A take file's audio is there,
+  its header covering up to one second less (recovery repairs it, as today). A crash between a refusal and the
+  description's rename leaves what was on disk before it: the take files and the journal as written, listed as
+  unplaced takes by any autosave that landed after the refusal, with no description.
+- **A power loss or an operating system crash:** a synced file's contents survive, but a rename, a creation or a
+  removal whose folder was not synced may be lost or undone, in any order the file system allows. So a
+  description or a manifest the app reported written may be missing afterwards, a removed description may come
+  back (then the launch finds it with its stored folder, O.1.5), and journal records written since the header
+  was synced may be lost (the journal is cut off or shorter). "Stored for crash recovery" means stored against a
+  crash of transit, not against a power loss.
+- **What no rule here can keep:** files the user or another program deletes or moves (a pass whose take files
+  are gone becomes unavailable, never "complete"); a recording folder that cannot be written at all (O.1.6);
+  the system's temporary folder emptied by the operating system.
+
 ### Supersedes, and what stays
 
 - S.9, part 2 of a refusal: "the pass is handed to its durable owner (prerequisite 4) and offered for retry"
-  becomes "the pass is handed to its owner record (O.1) and offered for retry once it is stored (O.2.3)".
-- S.9, prerequisite 4: "keeps trying to retain it" means the retry events of O.2.5, never a timer; "until the
-  user discards it" includes Quit Anyway (O.2.7); "survives ... a restart" means an orderly quit and launch, and a
-  crash while a pass is being stored or after it failed is O.2.7's known limit; "the running session" is the
-  running app, not the open document (O.1.3).
-- S.9, prerequisite 4 is met only together with the Kept design's installment 4 (O.8): installment 2.1 waits for
-  the Kept Recordings window.
-- S.9, prerequisite 4's "which every later launch offers": without an autosave folder no launch can offer
-  anything, and a save that holds the pass whole stands in for the offer (O.3).
-- The Kept design: who supplies the identity (O.4.2), the order of new tracks (O.6.2), the two-kinds check
-  (O.6.3), its manifest (O.6.1, O.6.4), and the kept folder's launch row label (O.7); its other rules stand,
-  including that nothing is deleted automatically and the conditional release of a crash folder after a
-  recovery's retention.
-- `autosave::discard`'s journal rule (O.1.4).
+  becomes "the pass is described on disk and handed to its owner record (O.1) and offered for retry once it is
+  stored (O.2.3)".
+- S.9, prerequisite 4: "durable, discoverable" is the description (O.1.2, O.1.5) with O.10's failure model;
+  "keeps trying to retain it" means the retry events of O.2.5, never a timer; "until the user discards it" is
+  Discard (O.1.7); "survives ... a restart" holds for a quit and a crash of transit wherever a description could
+  be written; "which every later launch offers" means: listed in Kept Recordings by the launch for an unsaved
+  pass and when its session is opened (or is recent) for a saved one, and offered for placing once stored; "the
+  running session" is the running app and the description, not the open document (O.1.3).
+- S.9, prerequisite 4 is met only together with the Kept design's installment 4 (O.9).
+- The Kept design: who supplies the identity (O.4.2), the removal of interrupted folders an unstored
+  description names (O.2.2), the order of new tracks (O.6.2), the two-kinds check (O.6.3), its manifest (O.6.1,
+  O.6.4), and the kept folder's launch row label (O.7); its other rules stand, including that a kept folder is
+  never deleted automatically, that a refused retry changes nothing, and the conditional release of a crash
+  folder after a recovery's retention (which now also waits until no owner names the folder, O.1.7).
+- `autosave::discard`'s journal rule and every other deletion path (O.1.7).
 - A.4's "does not enter cleanup that deletes a successfully placed or corrupt journal" becomes "does not enter
   the cleanup that deletes a placed journal; a journal recovery cannot use (missing, untrusted, unopenable,
-  unreadable) is never deleted or changed" (O.5.3): no cleanup deletes a corrupt journal any more.
+  malformed, unreadable) is never deleted or changed" (O.5.4): no cleanup deletes a corrupt journal any more.
+- Round 1 of this amendment: the owner as a record in memory only, its release by Quit Anyway and by a save, the
+  save as a destination without an autosave folder, the temporary root counted as durable, "every retry" through
+  `place_pass_as` and its relisting, and the known limits of its open points 1 and 2.
 - What stays: A.4's text and string, the two-part refusal of S.9, S.11 and S.12, 2.5's contract, and the
   behavior of the two changes landed before this.
 
 ### Delegated decisions (the maintainer may overturn any)
 
-- O.1: one owner record per refused pass in the running app, apart from the open document, released only when
-  stored, by Quit Anyway, or (no autosave folder) by a save that keeps the pass whole. Alternative: the open
-  document owns the pass and a save stores it.
-- O.2: retention runs as a job on the autosave writer, in the Kept design's publication order; retries on events
-  (a save, the disk taking autosaves again, Try Again, Store Again), never on a timer; quit waits and then asks
-  before leaving an unstored pass. Alternative: retry on a timer; quit without asking.
-- O.3: without an autosave folder, a save is the destination and brings the journal into the session folder.
-  Alternative: a folder picker.
-- O.4: the pass identity is minted when a pass begins and carried by its plan; members are matched by index; one
-  listing per pass. Alternative: mint at the refusal and keep matching by path.
-- O.5: a pass whose expected MIDI is unavailable stays whole and unplaced; partial placement is a later,
-  user-started task with the preconditions above.
-- O.6: one ordered track inventory; a track with both audio and MIDI is damage for both targets.
+- O.1: the pass description beside the take files is the durable owner, written first at the refusal; the record
+  in memory caches it; nothing deletes what an owner names; released only when stored or discarded.
+  Alternatives: the open document owns the pass and a save stores it; the description in the autosave root.
+- O.2: retention runs as its own job kind on the autosave writer, in the Kept design's publication order;
+  retries on events (a save, the disk taking autosaves again, Try Again, Store Again), never on a timer; quit
+  waits for every job and then asks before leaving a pass refused in this run unstored. Alternatives: retry on a
+  timer; quit without asking.
+- O.3: without a durable autosave folder the pass stays owned and described beside its files until a run with
+  one stores it. Alternative: a save or a folder picker as the destination.
+- O.4: the pass identity is minted when a pass begins and carried by the plan's new `pass_id`; members are matched
+  by original index; one listing per pass; a refused retry of a kept pass changes nothing. Alternative: mint at
+  the refusal and keep matching by path.
+- O.5: trust and completeness are separate; a live pass whose journal failed is kept from the events in memory;
+  a pass whose expected MIDI is unavailable stays whole and unplaced; partial placement is a later, user-started
+  task with the preconditions above.
+- O.6: one ordered track inventory, made at the refusal; a track with both audio and MIDI is damage for both
+  targets.
 - O.7: the strings, with "stored for crash recovery" as the only words that say a pass is durably kept.
-- O.8: S.9's prerequisite 4 lands with the Kept design's installment 4, so the Kept Recordings window comes
-  before installment 2.1. Alternative: an interim retention in today's folder format before the window, which
-  needs a second folder format, a second way of telling offers apart, and a retry that means restarting the app
-  and recovering a snapshot, losing the edits (an unlock, a moved clip) that S.11 and S.12 expect a retry to
-  follow.
+- O.8: the installments and their tests.
+- O.9: the Kept Recordings window comes before installment 2.1 (alternative above).
 
 ### Choices for the judging round (sources silent)
 
-1. The autosave writer thread runs retention, not a thread of its own (O.2.1).
-2. Store Again on a record's row in Kept Recordings (O.2.5).
+1. The autosave writer thread runs retention, as its own job kind, not a thread of its own (O.2.1). Round 1:
+   accepted.
+2. Store Again on a record's row in Kept Recordings (O.2.5), and for a record found on disk the "Restore Kept
+   Recording" step before it. Round 1 accepted Store Again; the Restore step is new.
 3. A pass whose identity cannot be minted does not start, with "Recording could not start: {error}" (O.4.1).
-4. The journal entry of a refused pass names the journal the attempt read (O.4.4).
-5. The save dialog is the only destination without an autosave folder; no folder picker (O.3.3).
-6. A temporary autosave folder counts as one (O.3.5).
-7. The date format, the second row line with eight digits of the identity, and the launch row's disambiguation
-   (O.7).
-8. A failed attempt with the same error says nothing new; only the state text stays (O.2.4).
+   Round 1: accepted.
+4. The journal entry of a refused pass names the journal the attempt read (O.4.4). Round 1: accepted.
+5. The description's file name `pass-{identity}.json` in the recording folder (O.1.2).
+6. Discard of an unstored pass removes only its description, after a question (O.1.7).
+7. The date format, the second row line's label of at least eight digits lengthened until unique, and the launch
+   row's disambiguation (O.7). Round 1: accepted (full identity internally).
+8. An automatic retry with the same error says nothing new; an explicit retry always ends in a message (O.2.4).
+   Round 1: accepted.
+
+### Round 1 responses
+
+The six required changes, each resolved:
+1. **Identity field:** `pass_id` is new and optional; `pass` keeps the loop length; older plans keep the path
+   rule until a synced `recovered-pass` establishes an identity (O.4.1, O.4.2); member indices are original
+   indices and inconsistent ones fail conservatively (O.4.3).
+2. **Discoverable retry information:** the description is written first, beside the take files, never removed
+   while unstored, and found at launch and on open; an interrupted folder is removed and redone (O.1, O.2.2,
+   O.2.7's table). Open points 1 and 2 of round 1 are closed by it.
+3. **Captured MIDI:** a complete journal is written from the events in memory when the writer failed, and the
+   events stay in memory until that journal is durable (O.1.2, O.1.6); trust and completeness are separate and
+   the reader returns four results (O.5.1).
+4. **No autosave folder:** not a destination; the pass stays owned and described until a run with a durable root
+   stores it or the user discards it; a save ends nothing (O.3).
+5. **Temporary root:** nondurable, `NoFolder`, never said stored, its root left on disk when it holds owned files
+   (O.3.1, O.1.7).
+6. **Two refusals:** an initial refusal publishes; a refused retry of a kept pass changes nothing (O.4.2, O.4.4).
+
+The other rulings: choice 6 (temporary root) changed as item 5; open point 3 (retention competing with a
+recording) and 4 (retention delaying autosave) kept as notes with a measurement and an admission rule (open
+points below); O.7 changed where it claimed storage that did not exist (the saved-with-session message and the
+quit detail are gone); every test the round asked for is in O.8 (exact bytes and rebuilt membership and timing;
+exactly one offer; crash hooks that bypass cleanup and destructors; manifest before polling; duplicate refusal
+while `Storing` and `Failed`; every quit route and Cancel after the save question; failed worker submission;
+live header, append, mark and flush failures; no folder then a run with one; temporary-root shutdown; cleanup of
+folders holding owned files; older cycle plans with a numeric `pass`).
 
 ### Cases the earlier change left open, ruled here
 
 1. **A crash during the count-in** was offered as a pass whose MIDI journal is missing although nothing was
-   recorded: ruled by O.5.2 (the plan names the journal only after its header is written at the latch).
-2. **A zero-byte journal** (a crash before the first flush): with O.5.2 the header is synced at the latch, so a
-   named zero-byte journal is damage and stays "could not be read", unplaced (O.5.3).
+   recorded: ruled by O.5.3 (the plan names the journal only after its header is synced at the latch, or after
+   its writer failed).
+2. **A zero-byte journal**: with O.5.3 a named zero-byte journal is damage and stays "could not be read",
+   unplaced (O.5.4).
 3. **A recovered refused pass offered twice** (the crash folder kept for retry, and the recovered session's own
    autosave listing the same takes): the session's autosave is a session row, never an offer of the pass; from
-   O3 the refusal is stored as a kept folder for the pass's identity with the crash folder as its resume folder,
-   and until the Kept design's conditional release removes the crash folder, its row and the kept folder's name
-   the same pass by kind (O.4.5) and recovering either never mints a second identity.
-4. **A lasting notice** for a pass that is not stored: the state text of O.2.4, which stays while any record is
-   `Failed` or `NoFolder` (it is shown whenever the status line has no message and no transport state), and the
-   record's row in Kept Recordings (O.2.6); the status message alone ages out.
-5. **Task lines proposed by that change** are covered: explicit partial salvage is O4 (O.5.5); the lasting
-   notice is O3; the cut-off journal's note is O1 (O.5.1).
+   O3 the refusal is described and stored as a kept folder for the pass's identity with the crash folder as its
+   resume folder, and until the Kept design's conditional release removes the crash folder, its row and the kept
+   folder's name the same pass by kind (O.4.5) and recovering either never mints a second identity.
+4. **A lasting notice** for a pass that is not stored: the state text of O.7, shown whenever the status line has
+   no message and no transport state while any record is `Failed` or `NoFolder`, and the record's row in Kept
+   Recordings (O.2.6); the status message alone ages out.
+5. **Task lines proposed by that change** are covered: explicit partial salvage is O4 (O.5.6); the lasting
+   notice is O3; the cut-off journal's note is O1 (O.5.2).
 
 ### Open points
 
-1. **A crash while a pass is being stored or after it failed** loses the launch offer (the files stay, and the
-   session's autosave may list them). Closing it would need the session's autosave to carry the plan of every
-   unstored pass, which the autosave folder format holds for one recording only. Left as a known limit, to be
-   reopened if a tester meets it.
-2. **An interrupted retention of a live Stop** (a crash between the marker and the manifest) stays unavailable;
-   only a crash recovery's retention can resume. Completing a live one would need the request on disk.
+1. **Power loss** (O.10): syncing the folder after each rename and removal of a description or manifest, where
+   the platform allows it, would extend "stored" to a power loss. Not decided here; reopen if a tester loses a
+   pass to one.
+2. **A saved session's unstored pass** is listed at launch only when its session is recent or left an autosave;
+   otherwise when the session is opened (O.1.5). Reopen if a tester misses one.
 3. **Retention during a recording** competes for the disk with the take writer, as autosave writes already do
-   (read from the code, not measured). The first measurement of a long converted take stored during a recording
-   decides whether a job waits for the recording to end.
-4. **One queue for autosaves and retention:** a large retention delays the next autosave write by its own length.
-   Not measured.
-5. **The maintainer's call on the order:** O.8 puts the Kept Recordings window before swipe installment 2.1.
+   (read from the code, not measured). O3's builder measures a retention of a long converted take while a second
+   recording runs, against the recorder's lost-input count (`Recorder::lost_ms`); if any input is lost, retention
+   jobs wait while a recording runs (the admission rule), and the measurement is recorded in the benchmark
+   decisions table.
+4. **One writer for autosaves and retention:** a large retention delays the next autosave write by its own
+   length. O3's builder measures the delay for the largest retention the tests make and records it; a separate
+   thread is considered only if it exceeds the autosave interval several times over. Neither point blocks
+   landing.
