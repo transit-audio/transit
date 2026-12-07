@@ -18,6 +18,15 @@ mod check_tests;
 #[path = "tests_kept_pass_deps.rs"]
 mod deps_tests;
 
+#[path = "tests_kept_place_scene.rs"]
+mod scene;
+
+#[path = "tests_kept_place.rs"]
+mod place_tests;
+
+#[path = "tests_kept_place_new.rs"]
+mod place_new_tests;
+
 const P: PassId = PassId::from_bits(0x1111_2222_3333_4444_5555_6666_7777_8888);
 const Q: PassId = PassId::from_bits(0x9999_aaaa_bbbb_cccc_dddd_eeee_ffff_0000);
 
