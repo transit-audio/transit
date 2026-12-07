@@ -171,6 +171,7 @@ fn a_compensation_change_faults_a_sending_port_only() {
 fn a_pending_guard_update_prevents_the_first_send() {
     let mut sender = Sender::new(1, 8);
     let port = sender.add_port().unwrap();
+    sender.set_open(port, true);
     sender.configure(port, song());
     let request = sender.guard_request();
     sender.guard_settled(request.revision, &MidiGuardUpdate::Pending(MidiGuardPending::Refused));

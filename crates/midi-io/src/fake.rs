@@ -76,6 +76,8 @@ struct State {
     input_opens: Vec<PortKey>,
     /// Every input open asked of the backend, served or refused, by the key asked for.
     input_attempts: Vec<PortKey>,
+    /// Output ports whose opens are refused (present, but the open fails): [`Fake::refuse_output`].
+    refused_outputs: Vec<PortKey>,
 }
 
 impl State {
@@ -270,6 +272,16 @@ impl Fake {
         lock(&self.hold.0).waiting
     }
 
+    /// Refuse (`true`) or serve again (`false`) every open of the present output `key`: the
+    /// backend enumerates it, but its open fails.
+    pub fn refuse_output(&self, key: &PortKey, refused: bool) {
+        let mut state = lock(&self.state);
+        state.refused_outputs.retain(|k| k != key);
+        if refused {
+            state.refused_outputs.push(key.clone());
+        }
+    }
+
     /// Everything sent to the output `key` names.
     #[must_use]
     pub fn sent(&self, key: &PortKey) -> Vec<Vec<u8>> {
@@ -342,6 +354,9 @@ impl Backend for Fake {
     fn open_output(&self, key: &PortKey) -> Result<(PortKey, Box<dyn OutputConnection>), MidiIoError> {
         let state = lock(&self.state);
         let at = resolve(&raws(&state.outputs), key).ok_or_else(|| MidiIoError::PortNotFound(key.clone()))?;
+        if state.refused_outputs.iter().any(|refused| *refused == key_at(&state.outputs, at)) {
+            return Err(MidiIoError::Open { key: key.clone(), reason: "refused by the fake".into() });
+        }
         let sent = state.outputs.get(at).map(|p| Arc::clone(&p.data)).ok_or_else(|| MidiIoError::PortNotFound(key.clone()))?;
         Ok((key_at(&state.outputs, at), Box::new(FakeOutput(sent, Arc::clone(&self.hold)))))
     }

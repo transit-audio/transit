@@ -17,7 +17,7 @@ const LOOKAHEAD: u32 = 128;
 mod handoff;
 mod transport;
 pub use transport::ButtonEvent;
-pub use transport::{GuardPending, GuardUpdate};
+pub use transport::{GuardPending, GuardUpdate, GuardView};
 
 #[derive(Default, Clone, Debug)]
 pub struct Status {
@@ -39,6 +39,9 @@ pub struct Status {
     /// device ([`transit_model::same_midi_device`], #99), and whether the track allows the echo
     /// there. Not allowed: the echo to that port is off, to prevent a feedback loop.
     pub self_echo: Vec<(transit_model::TrackId, bool)>,
+    /// The MIDI backend this side opened (`None` until enabled): ports of another backend are not
+    /// connected (ADR 0043 amendment 2026-12-07 (2), item 3, rule 2).
+    pub backend: Option<transit_midi_io::BackendId>,
 }
 
 /// An input port muted by the feedback storm detector (#99). It admits no route (no echo, no
@@ -288,6 +291,9 @@ pub(super) struct Native {
     /// request revision) ([`Native::settle_sync_guard`]): a revision means nothing without the
     /// worker that numbered it, and a #760 adoption brings a fresh worker numbering from zero.
     sync_guard: Option<(u64, u64)>,
+    /// The guard transition as control follows it (ADR 0043 amendment 2026-12-07 (2), item 3,
+    /// rule 2): revisions read, the configuration in force and the affected inputs.
+    guard_view: transport::GuardTransition,
     /// Closes the device thread's full queue refused at a handover, sent again before any open.
     closing: Vec<u64>,
 }
@@ -325,6 +331,7 @@ impl Native {
             floor: Vec::new(),
             closing: Vec::new(),
             sync_guard: None,
+            guard_view: transport::GuardTransition::default(),
         })
     }
 
@@ -339,9 +346,20 @@ impl Native {
         self.out.sync_outputs(outputs);
     }
 
-    /// An explicit Resync of a sync output.
-    pub(super) fn resync(&mut self, port: MidiOutPort) {
-        self.out.sync_resync(port);
+    /// An explicit Resync of a sync output for the fault identity (`worker`, `count`); `None`
+    /// without a running output worker.
+    pub(super) fn resync(&mut self, port: MidiOutPort, worker: u64, count: u64) -> Option<midi_out::sync_host::ResyncAdmission> {
+        self.out.sync_running().then(|| self.out.sync_resync(port, worker, count))
+    }
+
+    /// A real-time render's admission fences Resync: the requests still in the mailbox are canceled.
+    pub(super) fn cancel_resyncs(&mut self) -> usize {
+        self.out.sync_cancel_resyncs()
+    }
+
+    /// The output worker runs.
+    pub(super) fn sync_running(&self) -> bool {
+        self.out.sync_running()
     }
 
     /// The host's newest stopped position, for stopped SPP.
@@ -368,6 +386,7 @@ impl Native {
     }
 
     pub(super) fn enable(&mut self, io: MidiIo) {
+        self.status.backend = Some(io.backend());
         if let Err(error) = self.out.start(io.clone(), self.origin) {
             self.status.error = Some(error.to_string());
         }

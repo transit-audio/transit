@@ -63,6 +63,7 @@ impl Rig {
     pub fn with_queue(config: PortConfig, queue: usize) -> Self {
         let mut sender = Sender::new(2, queue);
         let port = sender.add_port().unwrap();
+        sender.set_open(port, true);
         sender.configure(port, config);
         let request = sender.guard_request();
         assert_eq!(request.sending, [0]);
@@ -365,4 +366,5 @@ fn observing_and_dispatching_allocate_nothing() {
 
 mod faults;
 mod recovery;
+mod slots;
 mod stopped;

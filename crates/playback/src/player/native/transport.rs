@@ -37,6 +37,40 @@ pub enum GuardUpdate {
     Pending(GuardPending),
 }
 
+/// The guard transition as control follows it (ADR 0043 amendment 2026-12-07 (2), item 3, rule 2;
+/// installment 1e, where the effective source never changes): each new guard request of the
+/// current output worker, when control reads it, is a new **guard revision**; the configuration
+/// **in force** is the guard set of the last revision acknowledged while it was the latest (the
+/// empty set before any); a transition is **unresolved** from a new revision until the latest
+/// revision is acknowledged, whatever the sets contain; an input port is **affected** while its
+/// route differs between any two adjacent configurations from the one in force to the latest.
+#[derive(Debug, Clone, Default)]
+pub(super) struct GuardTransition {
+    /// The latest revision read: (output worker instance, request revision).
+    read: Option<(u64, u64)>,
+    /// The latest revision's guard set.
+    requested: Option<Vec<MidiOutPort>>,
+    in_force: Vec<MidiOutPort>,
+    affected: Vec<PortKey>,
+    unresolved: bool,
+}
+
+/// The guard transition as the interface reads it, to derive each input's route (item 3, rule 2).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GuardView {
+    /// The guard set in force: an input of one of these outputs' devices is `suspended`.
+    pub in_force: Vec<MidiOutPort>,
+    /// The inputs whose route an unresolved transition moved: `blocked` until it resolves.
+    pub affected: Vec<PortKey>,
+    pub unresolved: bool,
+}
+
+/// Whether the input `key` is suspended by the guard set `set` (an output of its device sends
+/// Transport).
+fn suspended_by(key: &PortKey, set: &[MidiOutPort]) -> bool {
+    set.iter().any(|out| transit_model::same_midi_device(key.backend.as_str(), &key.name, &key.id, out))
+}
+
 /// Why a guard update is pending.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuardPending {
@@ -126,6 +160,13 @@ impl Native {
     /// revision is never lost to a full control queue. A revision is scoped to the worker instance
     /// that numbered it: after a #760 adoption the fresh worker numbers from zero again, and its
     /// requests are settled as new.
+    ///
+    /// Revisions (ADR 0043 amendment 2026-12-07 (2), item 3, rule 2, installment 1e): a request read
+    /// for the first time is a new revision; the inputs whose route it moves (compared with the
+    /// previous revision's set) join the affected set, which stays until the latest revision is
+    /// acknowledged. A request equal to the guard in force is acknowledged without a cutoff only
+    /// while no input is affected; with affected inputs the update is performed and its cutoffs
+    /// are taken, so nothing an affected input offered before the acknowledgment is admitted.
     pub(crate) fn settle_sync_guard(&mut self) {
         let status = self.out.sync_status();
         let Some((revision, sending)) = status.guard else { return };
@@ -133,15 +174,39 @@ impl Native {
         if self.sync_guard == Some(key) {
             return;
         }
-        let update = if sending == self.buttons.sending {
+        if self.guard_view.read != Some(key) {
+            let previous = self.guard_view.requested.take().unwrap_or_else(|| self.guard_view.in_force.clone());
+            // Every input port known: enumerated, or open (a suspended device's input may be
+            // closed while nothing else wants it).
+            let known = self.status.inputs.iter().map(|p| &p.key).chain(self.inputs.iter().map(|i| &i.key));
+            for key in known {
+                if suspended_by(key, &previous) != suspended_by(key, &sending) && !self.guard_view.affected.contains(key) {
+                    self.guard_view.affected.push(key.clone());
+                }
+            }
+            self.guard_view.read = Some(key);
+            self.guard_view.requested = Some(sending.clone());
+            self.guard_view.unresolved = true;
+        }
+        let update = if sending == self.buttons.sending && self.guard_view.affected.is_empty() {
             GuardUpdate::Acknowledged { revision: self.buttons.guard_revision, cutoffs: Vec::new() }
         } else {
-            self.update_guard(sending)
+            self.update_guard(sending.clone())
         };
         let acknowledged = matches!(update, GuardUpdate::Acknowledged { .. });
+        // An acknowledgment for a worker that is no longer this side's settles nothing.
         if self.out.sync_guard(status.instance, revision, update) && acknowledged {
             self.sync_guard = Some(key);
+            // Acknowledged while it is the latest revision read: in force, the transition resolved.
+            self.guard_view.in_force = sending;
+            self.guard_view.affected.clear();
+            self.guard_view.unresolved = false;
         }
+    }
+
+    /// The guard transition for the interface's routes.
+    pub(crate) fn guard_view(&self) -> GuardView {
+        GuardView { in_force: self.guard_view.in_force.clone(), affected: self.guard_view.affected.clone(), unresolved: self.guard_view.unresolved }
     }
 
     pub(crate) fn sync_buttons(&mut self) {

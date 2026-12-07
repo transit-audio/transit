@@ -47,12 +47,41 @@ impl Player {
         }
     }
 
-    /// An explicit Resync of a sync output (ADR 0043 section 5).
-    pub fn resync_midi_sync(&self, port: transit_model::MidiOutPort) {
-        if let Ok(mut midi) = self.midi.try_borrow_mut()
-            && let Some(m) = midi.as_mut()
-        {
-            m.resync(port);
+    /// An explicit Resync of a sync output (ADR 0043 section 5) for the fault identity (`worker`,
+    /// `count`) read from the worker's published record, and its admission outcome (ADR 0043
+    /// amendment 2026-12-07 (2), item 4, check 10): admitted means left in the worker's mailbox,
+    /// not that recovery happened.
+    pub fn resync_midi_sync(&self, port: transit_model::MidiOutPort, worker: u64, count: u64) -> crate::player::SyncResyncAdmission {
+        use crate::player::SyncResyncAdmission as A;
+        use crate::player::midi_out::sync_host::ResyncAdmission;
+        match self.midi.try_borrow_mut() {
+            Err(_) => A::Busy,
+            Ok(mut midi) => match midi.as_mut().and_then(|m| m.resync(port, worker, count)) {
+                None => A::NoMidi,
+                Some(ResyncAdmission::Admitted) => A::Admitted,
+                Some(ResyncAdmission::NotServed) => A::NotServed,
+                Some(ResyncAdmission::MailboxFull) => A::MailboxFull,
+            },
+        }
+    }
+
+    /// A real-time render's admission fences Resync (item 4): every request still in the output
+    /// worker's mailbox is canceled and published stale. Returns how many (0 without MIDI or busy;
+    /// the host calls it inside its admission, where nothing else borrows the MIDI side).
+    pub fn cancel_midi_sync_resyncs(&self) -> usize {
+        self.midi.try_borrow_mut().ok().and_then(|mut m| m.as_mut().map(crate::player::native::Native::cancel_resyncs)).unwrap_or(0)
+    }
+
+    /// The hosted transport sender's state as its worker last published it, telling a Player
+    /// without a MIDI output worker from a busy MIDI side (item 5, caption rows 4 and 5).
+    pub fn midi_sync_read(&self) -> crate::player::SyncRead {
+        use crate::player::SyncRead;
+        match self.midi.try_borrow() {
+            Err(_) => SyncRead::Busy,
+            Ok(midi) => match midi.as_ref() {
+                Some(m) if m.sync_running() => SyncRead::Status(m.sync_status()),
+                _ => SyncRead::NoMidi,
+            },
         }
     }
 
@@ -92,6 +121,13 @@ impl Player {
     #[doc(hidden)]
     pub fn midi_sync_fence(&self) -> Option<u64> {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::sync_fence_now))
+    }
+
+    /// The guard transition (ADR 0043 amendment 2026-12-07 (2), item 3, rule 2): the guard set in
+    /// force, the affected inputs and whether a transition is unresolved; `None` without MIDI or
+    /// while busy.
+    pub fn midi_guard_view(&self) -> Option<crate::player::MidiGuardView> {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::guard_view))
     }
 
     /// The hosted transport sender's state as its worker last published it.

@@ -26,6 +26,7 @@ pub(super) type Ctl = crate::player::Control<Command, crate::player::audio::Acti
 pub(super) fn sender_for(consumer: &Consumer) -> Sender {
     let mut sender = Sender::new(1, 16);
     let port = sender.add_port().unwrap();
+    sender.set_open(port, true);
     sender.configure(port, PortConfig { transport: true, ..PortConfig::default() });
     let request = sender.guard_request();
     sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });

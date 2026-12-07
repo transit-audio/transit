@@ -65,11 +65,38 @@ pub mod ingress;
 pub mod midi_map;
 pub mod midi_out;
 pub use midi_map::{Heard as MapHeard, MapSpec};
-pub use midi_out::sync_host::{SyncOutput, SyncPortStatus, SyncStatus};
+pub use midi_out::sync_host::{LastResync, OpenState as SyncOpenState, ResyncResult, SyncOutput, SyncPortStatus, SyncRecord, SyncStatus};
+
+/// What an explicit Resync request met at the Player (ADR 0043 amendment 2026-12-07 (2), item 4,
+/// check 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncResyncAdmission {
+    /// Left in the output worker's mailbox (not yet recovered, not yet on the wire).
+    Admitted,
+    /// No MIDI output worker runs.
+    NoMidi,
+    /// The MIDI side was in use.
+    Busy,
+    /// The sync configuration last handed to the worker does not list the port yet.
+    NotServed,
+    /// The worker's mailbox is full.
+    MailboxFull,
+}
+
+/// The hosted transport sender's state as the Player reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncRead {
+    /// No MIDI output worker runs (no MIDI side, or its output worker did not start or ended).
+    NoMidi,
+    /// The MIDI side was in use: nothing is known this time.
+    Busy,
+    /// What the current worker last published.
+    Status(SyncStatus),
+}
 pub mod monitor;
 mod native;
 pub use native::ButtonEvent;
-pub use native::{GuardPending as MidiGuardPending, GuardUpdate as MidiGuardUpdate};
+pub use native::{GuardPending as MidiGuardPending, GuardUpdate as MidiGuardUpdate, GuardView as MidiGuardView};
 pub use native::{MutedInput as MutedMidiInput, Status as MidiStatus};
 pub mod sources;
 

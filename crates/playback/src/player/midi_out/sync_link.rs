@@ -39,7 +39,6 @@ use crate::player::applied;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use transit_midi_io::PortKey;
-use transit_model::MidiOutPort;
 
 /// Control for the worker, retained until the worker takes it.
 #[derive(Default)]
@@ -48,8 +47,11 @@ pub(super) struct Mail {
     pub(super) bind: Option<(applied::Consumer, Arc<MapBook>)>,
     /// The outcome of the guard update control performed for a request revision (newest wins).
     pub(super) guard: Option<(u64, MidiGuardUpdate)>,
-    /// Explicit Resyncs, one per port.
-    pub(super) resync: Vec<MidiOutPort>,
+    /// Explicit Resyncs, one per port (the newest), each with the fault identity it was admitted for.
+    pub(super) resync: Vec<super::sync_host::ResyncRequest>,
+    /// Resyncs a real-time render's admission canceled before the worker took them: published as
+    /// stale.
+    pub(super) canceled: Vec<super::sync_host::ResyncRequest>,
     /// The host's newest stopped position (newest wins).
     pub(super) stopped: Option<super::sync::StoppedLocate>,
 }

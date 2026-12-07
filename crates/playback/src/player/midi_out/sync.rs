@@ -13,14 +13,15 @@
 //! * a playing locate, a restart or a cycle wrap sends **Stop** at the jump boundary, then **SPP,
 //!   Continue** at the earliest representable sixteenth whose lead fits after that Stop (and after
 //!   now); a skipped sixteenth is counted as a preparation gap;
-//! * an unaligned position waits for the next representable sixteenth (**Waiting for sixteenth**),
-//!   never sending a floored SPP; a position past sixteenth 16383 or before bar 1 keeps the receiver
-//!   stopped (**Position outside MIDI SPP range**); after a forward re-entry at bar 1 recovery is
+//! * an unaligned position waits for the next representable sixteenth (**Waiting for the next
+//!   sixteenth-note position**), never sending a floored SPP; a position past sixteenth 16383 or
+//!   before bar 1 keeps the receiver stopped (**Device held stopped: this position is before bar 1
+//!   or beyond MIDI Song Position's range.**); after a forward re-entry at bar 1 recovery is
 //!   automatic at the earliest sixteenth whose lead fits after the re-entry; if no qualifying
 //!   sixteenth falls before the lap ends, the receiver stays stopped for that lap;
 //! * a Stop, natural end or count-in park sends **Stop** at its boundary when the receiver runs;
 //! * with Song Position off (Pattern) an initial play sends **Start** and a locate or wrap **Stop,
-//!   Start**, labeled **Pattern restart; song position not followed**;
+//!   Start**, labeled **Restarts the device's pattern; does not send song position.**;
 //! * with Clock off nothing changes: slice 1 sends no Clock (F8) at all and never waits for one.
 //!
 //! Deadlines are host nanoseconds of the audible Main reference plus the port's output delay
@@ -42,7 +43,7 @@
 //! compensation while a port is sending, a full queue or a failed send fault the port: its
 //! generation advances, every unsent message is canceled, and a sticky Stop (unless a Stop was the
 //! last message sent) goes out before anything else, surviving queue saturation. The port shows
-//! **Sync fault: timing changed; resync required** until a fresh applied start or an explicit
+//! **MIDI sync fault: resync required** until a fresh applied start or an explicit
 //! [`Sender::resync`]. Successful sends are counted per port and never reset by faults, new
 //! runtimes or retired publications.
 //!
@@ -58,9 +59,12 @@
 //! port; an explicit Resync recovers it only from such trustworthy current evidence, and otherwise
 //! keeps only the Stop obligation.
 //!
-//! Activation: a port whose Transport is switched on stays pending, sending nothing, until the
-//! guard-and-cutoff update covering the current configuration is acknowledged
-//! ([`Sender::guard_request`], [`Sender::guard_settled`]). Deactivation never abandons an owed Stop:
+//! Activation: a port whose Transport is switched on stays pending, sending nothing, until it is open
+//! and the guard-and-cutoff update covering the current configuration is acknowledged
+//! ([`Sender::guard_request`], [`Sender::guard_settled`]). The guard set is the open ports with
+//! Transport on (and the active and draining ones), so a port that fails to open holds back no
+//! other port's acknowledgment and is never activated without its guard (ADR 0043 amendment
+//! 2026-12-07 (2), item 2, rule 6); its open joins the guard set as a new revision. Deactivation never abandons an owed Stop:
 //! a port switched off while its receiver may run keeps sending and keeps its place in the guard
 //! request until that Stop was sent (a queued boundary Stop at its deadline, otherwise at once) or
 //! its send failed; only then is it relinquished and the guard revision advanced. Clock-only ports
@@ -84,14 +88,15 @@ use timing::{MAX_SPP, Progression};
 use transit_mix::PlanGeneration;
 use transit_time::TempoMap;
 
-/// Shown while a port waits for a representable sixteenth (ADR 0043 section 5).
-pub const WAITING_FOR_SIXTEENTH: &str = "Waiting for sixteenth";
+/// Shown while a port waits for a representable sixteenth (ADR 0043 section 5; the wording of the
+/// amendment 2026-12-07 (2), item 1, entry 4).
+pub const WAITING_FOR_SIXTEENTH: &str = "Waiting for the next sixteenth-note position";
 /// Shown while the local position cannot be sent as a Song Position.
-pub const OUTSIDE_SPP_RANGE: &str = "Position outside MIDI SPP range";
-/// Shown while a port's sync is faulted.
-pub const SYNC_FAULT: &str = "Sync fault: timing changed; resync required";
+pub const OUTSIDE_SPP_RANGE: &str = "Device held stopped: this position is before bar 1 or beyond MIDI Song Position's range.";
+/// Shown while a port's sync is faulted (the fault card's text, item 5).
+pub const SYNC_FAULT: &str = "MIDI sync fault: resync required";
 /// Shown while a Pattern-mode port runs.
-pub const PATTERN_RESTART: &str = "Pattern restart; song position not followed";
+pub const PATTERN_RESTART: &str = "Restarts the device's pattern; does not send song position.";
 
 /// One output port's sync switches.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -222,8 +227,21 @@ pub struct Counts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardRequest {
     pub revision: u64,
-    /// Ports with Transport on.
+    /// The guard set: hosted ports with Transport on that are open (or already active), and ports
+    /// draining an owed Stop.
     pub sending: Vec<usize>,
+}
+
+/// What an explicit Resync did with a port the caller found faulted (ADR 0043 amendment
+/// 2026-12-07 (2), item 4, the worker-side outcomes after **stale**, which the caller decides).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResyncOutcome {
+    /// The port is not hosted with Transport on and active: nothing changed, the fault stays.
+    Inactive,
+    /// No trustworthy current evidence: the port stays faulted and owes only its Stop.
+    Uncertain,
+    /// A new generation: the sticky Stop first, then the ordered start while transit plays.
+    Recovered,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +273,10 @@ enum Plan {
 }
 
 struct Port {
+    /// The slot holds a port (a freed slot is reused by the next [`Sender::add_port`]).
+    hosted: bool,
+    /// The caller holds the port open ([`Sender::set_open`]).
+    open: bool,
     config: PortConfig,
     active: bool,
     /// Transport was switched off while a Stop was owed: the port keeps sending (that Stop only)
@@ -270,9 +292,31 @@ struct Port {
 }
 
 impl Port {
+    fn new() -> Self {
+        Self {
+            hosted: true,
+            open: false,
+            config: PortConfig::default(),
+            active: false,
+            draining: false,
+            generation: 0,
+            running: false,
+            plan: Plan::Idle,
+            sticky_stop: false,
+            counts: Counts::default(),
+            last_sent: None,
+        }
+    }
+
     /// Transport sending is on, or still discharging an owed Stop after it was switched off.
     fn sending_enabled(&self) -> bool {
         self.config.transport || self.draining
+    }
+
+    /// In the guard set: draining an owed Stop, or Transport on and open (or already active: a port
+    /// whose handle went away stays guarded until it stops being served).
+    fn in_guard(&self) -> bool {
+        self.hosted && (self.draining || (self.config.transport && (self.open || self.active)))
     }
 }
 
@@ -356,23 +400,89 @@ impl Sender {
         self.fence.load(Ordering::Acquire)
     }
 
-    /// Add a port (Transport off until [`Self::configure`]); `None` when the preallocated ports are
-    /// all in use.
+    /// Add a port (Transport off until [`Self::configure`]) in a freed slot, else a new one; `None`
+    /// when every preallocated slot holds a port.
     pub fn add_port(&mut self) -> Option<usize> {
+        if let Some(free) = self.ports.iter().position(|p| !p.hosted) {
+            if let Some(slot) = self.ports.get_mut(free) {
+                *slot = Port::new();
+            }
+            return Some(free);
+        }
         (self.ports.len() < self.ports.capacity()).then(|| {
-            self.ports.push(Port {
-                config: PortConfig::default(),
-                active: false,
-                draining: false,
-                generation: 0,
-                running: false,
-                plan: Plan::Idle,
-                sticky_stop: false,
-                counts: Counts::default(),
-                last_sent: None,
-            });
+            self.ports.push(Port::new());
             self.ports.len() - 1
         })
+    }
+
+    /// Whether the slot `port` holds a port that may be freed now: hosted, Transport off and owing
+    /// no Stop (ADR 0043 amendment 2026-12-07 (2), item 2, rule 6: a port that stops being served
+    /// keeps its slot while it drains).
+    #[must_use]
+    pub fn freeable(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(|p| p.hosted && !p.config.transport && !p.draining)
+    }
+
+    /// Free the slot `port` (see [`Self::freeable`]): its scheduled messages are canceled and it
+    /// leaves the guard set; the next [`Self::add_port`] reuses it. A port in the guard set moves
+    /// the revision.
+    pub fn free_port(&mut self, port: usize) {
+        let guarded = self.ports.get(port).is_some_and(Port::in_guard);
+        self.purge(port);
+        if let Some(p) = self.ports.get_mut(port) {
+            p.hosted = false;
+            p.active = false;
+            p.sticky_stop = false;
+        }
+        if guarded {
+            self.revision += 1;
+        }
+    }
+
+    /// The caller holds port `port` open (`true`) or does not. A port with Transport on joins the
+    /// guard set when it opens (a new revision, pending until acknowledged) and leaves it when it
+    /// closes before it was activated.
+    pub fn set_open(&mut self, port: usize, open: bool) {
+        let Some(p) = self.ports.get_mut(port) else { return };
+        if p.open == open {
+            return;
+        }
+        let was = p.in_guard();
+        p.open = open;
+        if p.in_guard() != was {
+            self.revision += 1;
+        }
+    }
+
+    /// Host a port again with its unresolved fault (ADR 0043 amendment 2026-12-07 (2), item 2,
+    /// rule 6: freeing a slot never clears a fault): the slot is faulted, owing a Stop unless
+    /// `last_sent` (the last message the port sent) was a Stop. A fresh applied start or an
+    /// explicit Resync recovers it.
+    pub fn restore_fault(&mut self, port: usize, last_sent: Option<Message>) {
+        let after = self.last_publication;
+        if let Some(p) = self.ports.get_mut(port) {
+            p.plan = Plan::Fault { after };
+            p.last_sent = last_sent;
+            p.sticky_stop = last_sent != Some(Message::Stop);
+        }
+    }
+
+    /// The slot `port` holds a port.
+    #[must_use]
+    pub fn hosted(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(|p| p.hosted)
+    }
+
+    /// The slot `port` holds a port whose sync is faulted (its fault unresolved).
+    #[must_use]
+    pub fn faulted(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(|p| p.hosted && matches!(p.plan, Plan::Fault { .. }))
+    }
+
+    /// The slot `port` holds a port with Transport on that its acknowledged guard activated.
+    #[must_use]
+    pub fn active(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(|p| p.hosted && p.active && p.config.transport)
     }
 
     /// Change a port's switches (ADR 0043: while stopped). Switching Transport on leaves the port
@@ -438,24 +548,31 @@ impl Sender {
         self.revision += 1;
     }
 
-    /// The guard update to request for the current configuration: ports with Transport on, and
-    /// ports still discharging an owed Stop after it was switched off.
+    /// The guard update to request for the current configuration: the guard set, that is the open
+    /// ports with Transport on (and the active ones), and ports still discharging an owed Stop
+    /// after it was switched off. A port with Transport on that is not open is outside it.
     #[must_use]
     pub fn guard_request(&self) -> GuardRequest {
-        let sending = self.ports.iter().enumerate().filter(|(_, p)| p.sending_enabled()).map(|(i, _)| i).collect();
+        let sending = self.ports.iter().enumerate().filter(|(_, p)| p.in_guard()).map(|(i, _)| i).collect();
         GuardRequest { revision: self.revision, sending }
+    }
+
+    /// Whether port `port` is in the guard set ([`Self::guard_request`]).
+    #[must_use]
+    pub fn guarded(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(Port::in_guard)
     }
 
     /// Whether port `port` is to send: Transport on, or still discharging an owed Stop.
     #[must_use]
     pub fn wants(&self, port: usize) -> bool {
-        self.ports.get(port).is_some_and(Port::sending_enabled)
+        self.ports.get(port).is_some_and(|p| p.hosted && p.sending_enabled())
     }
 
     /// Whether port `port` has Transport on.
     #[must_use]
     pub fn transport(&self, port: usize) -> bool {
-        self.ports.get(port).is_some_and(|p| p.config.transport)
+        self.ports.get(port).is_some_and(|p| p.hosted && p.config.transport)
     }
 
     /// The receiver on port `port` may run although this sender never started it (a previous
@@ -479,15 +596,16 @@ impl Sender {
     }
 
     /// The outcome of the guard update requested for `revision`. Only an acknowledgment of the
-    /// current configuration activates its pending ports; a pending update or a stale revision
-    /// activates nothing. A port activated while the transport plays starts its receiver at the next
-    /// applied start, locate or wrap.
+    /// current configuration activates its pending ports, and only those in the guard set it
+    /// acknowledged (open, Transport on): a port that is not open stays pending. A pending update
+    /// or a stale revision activates nothing. A port activated while the transport plays starts its
+    /// receiver at the next applied start, locate or wrap.
     pub fn guard_settled(&mut self, revision: u64, update: &MidiGuardUpdate) {
         if revision != self.revision || !matches!(update, MidiGuardUpdate::Acknowledged { .. }) {
             return;
         }
         for p in &mut self.ports {
-            if p.config.transport {
+            if p.hosted && p.config.transport && p.in_guard() {
                 p.active = true;
             }
         }
@@ -571,24 +689,42 @@ impl Sender {
         }
     }
 
-    /// Recover a faulted port explicitly, from trustworthy current evidence only: the latest record
-    /// observed with every reported loss accounted for, scheduled with its own plan's map. Without
-    /// such evidence (after a loss, before a gap observed after it or a new runtime) it does nothing: the
-    /// port stays faulted and owes only its Stop. Otherwise: a new generation; the sticky Stop still
-    /// goes first; while that record plays, the ordered start sequence at its earliest qualifying
-    /// sixteenth; while it is stopped, nothing more (no Start or Continue while transit is stopped).
-    pub fn resync(&mut self, port: usize, map: &TempoMap, plan: PlanGeneration, now_ns: u64) {
+    /// Observe every publication loss reported so far (it may fault ports), as every call that acts
+    /// on the evidence does first. An explicit Resync is compared only after this (ADR 0043
+    /// amendment 2026-12-07 (2), item 4: a newer fault is never recovered by an older request).
+    pub fn observe_loss(&mut self) {
         self.check_loss();
-        let Some(anchor) = self.anchor.filter(|a| a.plan == plan) else { return };
-        let Some(p) = self.ports.get_mut(port) else { return };
-        if !matches!(p.plan, Plan::Fault { .. }) || !p.active || !p.config.transport {
-            return;
+    }
+
+    /// Recover a faulted port explicitly, from trustworthy current evidence only: the latest record
+    /// observed with every reported loss accounted for, scheduled with its own plan's map, or, with
+    /// nothing published by the bound runtime and no loss reported, its stopped start. Without such
+    /// evidence (after a loss, before a gap observed after it or a new runtime) it does nothing
+    /// ([`ResyncOutcome::Uncertain`]): the port stays faulted and owes only its Stop. Otherwise
+    /// ([`ResyncOutcome::Recovered`]): a new generation; the sticky Stop still goes first; while that
+    /// record plays, the ordered start sequence at its earliest qualifying sixteenth; while it is
+    /// stopped, nothing more (no Start or Continue while transit is stopped). A port that is not
+    /// faulted, active and with Transport on is [`ResyncOutcome::Inactive`] and unchanged.
+    pub fn resync(&mut self, port: usize, map: &TempoMap, plan: PlanGeneration, now_ns: u64) -> ResyncOutcome {
+        self.check_loss();
+        let Some(p) = self.ports.get(port) else { return ResyncOutcome::Inactive };
+        if !p.hosted || !matches!(p.plan, Plan::Fault { .. }) || !p.active || !p.config.transport {
+            return ResyncOutcome::Inactive;
         }
+        // A runtime starts stopped and publishes every start: bound, with nothing published and no
+        // loss reported, it is stopped.
+        let quiet = self.runtime.is_some() && self.last_publication.is_none() && self.owed == 0 && self.loss_seen == 0;
+        let anchor = self.anchor.filter(|a| a.plan == plan);
+        if anchor.is_none() && !quiet {
+            return ResyncOutcome::Uncertain;
+        }
+        let Some(p) = self.ports.get_mut(port) else { return ResyncOutcome::Inactive };
         p.generation += 1;
         p.plan = Plan::Idle;
-        if anchor.playing {
+        if let Some(anchor) = anchor.filter(|a| a.playing) {
             self.start(port, &anchor, map, now_ns as i64, now_ns, false);
         }
+        ResyncOutcome::Recovered
     }
 
     /// A stopped position the host published (ADR 0043 section 5): it produces a stopped SPP, sent
@@ -704,7 +840,7 @@ impl Sender {
     /// A port's state at `now_ns`.
     #[must_use]
     pub fn status(&self, port: usize, now_ns: u64) -> Status {
-        let Some(p) = self.ports.get(port) else { return Status::Off };
+        let Some(p) = self.ports.get(port).filter(|p| p.hosted) else { return Status::Off };
         if !p.config.transport {
             return if matches!(p.plan, Plan::Fault { .. }) { Status::Fault } else { Status::Off };
         }

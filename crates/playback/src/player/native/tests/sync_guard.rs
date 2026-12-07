@@ -41,7 +41,7 @@ fn the_sync_guard_is_settled_by_the_acknowledged_update_and_button_configuration
         f.tick();
         f.native.guard_sending().is_empty()
     });
-    assert_eq!(statuses(&f.native.sync_status()), [Status::Off]);
+    assert_eq!(statuses(&f.native.sync_status()), [], "its slot freed (ADR 0043 amendment 2026-12-07 (2), item 2, rule 6)");
     f.finish();
 }
 

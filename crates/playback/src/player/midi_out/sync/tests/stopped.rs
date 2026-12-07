@@ -56,6 +56,7 @@ fn a_stopped_locate_sends_spp_only_to_a_confirmed_stopped_receiver() {
     // it, but the latest evidence is playing, so a stopped publication sends nothing there.
     let mut sender = Sender::new(1, 16);
     let port = sender.add_port().unwrap();
+    sender.set_open(port, true);
     sender.bind(1, LossWatch::detached(1));
     sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &TempoMap::default(), PlanGeneration::EMPTY, H0);
     sender.configure(port, song());
@@ -136,6 +137,7 @@ fn a_stopped_spp_past_its_fence_read_goes_out_and_a_later_read_cancels_the_next(
     let mut sender = Sender::new(2, 16).fenced(Arc::clone(&fence));
     for _ in 0..2 {
         let port = sender.add_port().unwrap();
+        sender.set_open(port, true);
         sender.configure(port, song());
     }
     let request = sender.guard_request();

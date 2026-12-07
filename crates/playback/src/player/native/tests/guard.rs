@@ -132,6 +132,7 @@ fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_
     // Transport on for the Keys output; the worker refuses the guard update: pending.
     let mut sender = Sender::new(1, 8);
     let port = sender.add_port().unwrap();
+    sender.set_open(port, true);
     let on = PortConfig { transport: true, ..PortConfig::default() };
     sender.configure(port, on);
     let request = sender.guard_request();

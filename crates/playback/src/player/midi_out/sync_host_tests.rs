@@ -93,6 +93,16 @@ impl Rig {
         revision
     }
 
+    /// An explicit Resync of port `port` for its current fault identity, as control requests it.
+    fn resync(&mut self, port: usize) -> sync_host::ResyncAdmission {
+        let status = self.status();
+        let key = port_of(&self.keys[port]);
+        let count = status.record(&key).map_or(0, |r| r.faults);
+        let admission = self.out.sync_resync(key, status.instance, count);
+        self.clock.settle();
+        admission
+    }
+
     fn statuses(&self) -> Vec<Status> {
         self.status().ports.iter().map(|p| p.status).collect()
     }
@@ -152,7 +162,7 @@ fn a_stop_dropped_by_the_sender_lane_still_reaches_the_wire_and_resync_restarts_
     assert_eq!(rig.sent(0), [START, STOP], "the dropped Stop's owed Stop");
     let status = rig.status();
     assert_eq!((status.ports[0].status, status.untrusted), (Status::Fault, CAPACITY as u64));
-    rig.out.sync_resync(port_of(&rig.keys[0]));
+    rig.resync(0);
     rig.clock.step_to(host(192_000));
     assert_eq!(rig.sent(0), [START, STOP], "no Resync from records that may predate the drop");
     rig.publish(AppliedKind::Locate, false, 192_000);
@@ -173,7 +183,7 @@ fn a_runtime_fault_cancels_a_queued_start_and_only_a_replacement_runtime_restart
     rig.publisher.fault_test();
     rig.clock.step_to(host(48_000));
     assert_eq!(rig.sent(0), [STOP], "the queued pre-fault Start never went out");
-    rig.out.sync_resync(port_of(&rig.keys[0]));
+    rig.resync(0);
     rig.publish(AppliedKind::Start, true, 96_000);
     rig.clock.step_to(host(96_000));
     assert_eq!(rig.sent(0), [STOP], "nothing restarts from the faulted runtime");
@@ -217,7 +227,7 @@ fn deactivation_drains_each_ports_owed_stop_before_its_guard_is_relinquished() {
     assert_eq!(rig.sent(0), [START, STOP]);
     let (after_two, sending) = rig.status().guard.unwrap();
     assert_eq!((after_two, sending), (revision + 2, vec![ports[2].clone()]), "the third stayed active");
-    assert_eq!(rig.statuses(), [Status::Off, Status::Off, Status::Stopped]);
+    assert_eq!(rig.statuses(), [Status::Stopped], "the relinquished ports freed their slots (ADR 0043 amendment 2026-12-07 (2))");
 }
 
 /// An output thread on `fake` reading `clock`, following runtime `runtime`'s sender lane with the
@@ -455,11 +465,14 @@ fn the_resync_mailbox_keeps_only_configured_ports_and_at_most_one_workers_ports(
     let port = |i: usize| MidiOutPort { backend: "fake".into(), name: format!("Many {i}"), ordinal: 0, id: String::new() };
     let many: Vec<_> = (0..sync_host::SYNC_PORTS + 4).map(|i| sync_host::SyncOutput { port: port(i), config: sync::PortConfig::default() }).collect();
     rig.out.sync_outputs(many);
-    assert!(!rig.out.sync_resync(port_of(&rig.keys[0])), "a port the accepted configuration no longer names");
-    assert!(!rig.out.sync_resync(port(999)), "an unknown port");
-    let left = (0..sync_host::SYNC_PORTS + 4).filter(|&i| rig.out.sync_resync(port(i))).count();
+    let admitted = sync_host::ResyncAdmission::Admitted;
+    let instance = rig.out.sync_instance();
+    assert_eq!(rig.out.sync_resync(port_of(&rig.keys[0]), instance, 1), sync_host::ResyncAdmission::NotServed, "a port the configuration no longer names");
+    assert_eq!(rig.out.sync_resync(port(999), instance, 1), sync_host::ResyncAdmission::NotServed, "an unknown port");
+    let left = (0..sync_host::SYNC_PORTS + 4).filter(|&i| rig.out.sync_resync(port(i), instance, 1) == admitted).count();
     assert_eq!(left, sync_host::SYNC_PORTS);
-    assert!(rig.out.sync_resync(port(0)), "a port already waiting is still left (once)");
+    assert_eq!(rig.out.sync_resync(port(sync_host::SYNC_PORTS), instance, 1), sync_host::ResyncAdmission::MailboxFull);
+    assert_eq!(rig.out.sync_resync(port(0), instance, 2), admitted, "a port already waiting is still left (once, the newest identity)");
     assert_eq!(rig.out.shared.mail.lock().unwrap().resync.len(), sync_host::SYNC_PORTS);
     rig.out.shared.stall.store(false, Ordering::Release);
     rig.clock.settle();

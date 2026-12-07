@@ -14,13 +14,22 @@
 //! Binding, guard outcomes and Resyncs are retained in the shared mailbox until the worker takes
 //! them ([`sync_link::Mail`]; part 1 review finding 6): none is lost to a full control queue.
 //!
+//! Slots (ADR 0043 amendment 2026-12-07 (2), item 2, rule 6): the sender has [`SYNC_PORTS`] slots.
+//! A served port is hosted in a free slot; a port that stops being served keeps its slot while it
+//! owes a Stop (it drains) and frees it then; a served port that finds no free slot waits, and
+//! waiting ports are hosted in the configuration's order whenever a slot frees. Per-port fault
+//! records live outside the slots, keyed by the port: a port's fault count only rises in this
+//! worker, and a port hosted again resumes its record (an unresolved fault is hosted faulted).
+//!
 //! The guard: the sender's ports stay pending until the guard update for the current configuration
-//! is acknowledged. The worker publishes the request ([`SyncStatus::guard`], scoped to this worker
+//! is acknowledged. The guard set holds only open ports (and draining ones): a port that failed to
+//! open stays configured and is retried by the port poll, outside the guard set. The worker publishes the request ([`SyncStatus::guard`], scoped to this worker
 //! by [`SyncStatus::instance`]); control performs the acknowledged guard-and-cutoff update on the
 //! Player and hands the outcome back with [`Out::sync_guard`], so the first send of a port follows
 //! its suppression and a relinquished port's suppression ends only after its owed Stop went out.
-//! An acknowledgment activates the ports only once this worker holds every Transport port's lease
-//! ([`sync_link::Lease`]; part 1 review finding 5): until then they stay pending and send nothing.
+//! An acknowledgment activates the ports only once this worker holds the lease of every port of the
+//! guard set ([`sync_link::Lease`]; part 1 review finding 5): until then they stay pending and send
+//! nothing.
 //! Every transport byte is sent under its port's lease.
 //!
 //! Maps (part 1 review finding 7): the plan bridge writes each plan's map into the book before the
@@ -30,7 +39,7 @@
 //! A record whose plan has no map (an older plan the book no longer keeps) is observed against a
 //! default map under a plan it cannot match, so the sender faults the ports rather than guess.
 
-use super::sync::{Counts, GuardRequest, Outcome, PortConfig, Sender, Status, StoppedLocate};
+use super::sync::{Counts, GuardRequest, Message, Outcome, PortConfig, ResyncOutcome, Sender, Status, StoppedLocate};
 use super::sync_link::{self, Claim, Lease};
 use super::*;
 use crate::plan_bridge::MapBook;
@@ -41,6 +50,12 @@ use transit_time::TempoMap;
 
 /// Sync output ports one worker can host.
 pub const SYNC_PORTS: usize = 16;
+
+/// A configured port is served (hosted, or waiting for a slot) while it sends something: in slice 1
+/// Transport (slice 2 adds Clock).
+fn serves(config: &PortConfig) -> bool {
+    config.transport
+}
 /// Transport messages scheduled at once across the sync ports.
 const SYNC_QUEUE: usize = 256;
 
@@ -51,13 +66,84 @@ pub struct SyncOutput {
     pub config: PortConfig,
 }
 
-/// One sync port as control sees it.
+/// Whether the worker holds a hosted port open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenState {
+    /// The worker holds an open handle for it.
+    Open,
+    /// The backend enumerates it but its open failed; the port poll retries it.
+    Failed,
+}
+
+/// One hosted sync port as control sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyncPortStatus {
     pub port: MidiOutPort,
     pub status: Status,
     pub label: Option<&'static str>,
+    /// The slot's counts (a slot's port starts from zero; the fault count that identifies a fault
+    /// is the record's, [`SyncRecord::faults`]).
     pub counts: Counts,
+    /// `None`: not open yet (pending or missing).
+    pub open: Option<OpenState>,
+}
+
+/// What an explicit Resync request did, as the worker published it (ADR 0043 amendment
+/// 2026-12-07 (2), item 4, the worker-side outcomes in their order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResyncResult {
+    /// Another worker's request, another fault count, or no unresolved fault: nothing changed.
+    /// Also every request a real-time render's admission canceled in the mailbox.
+    Stale,
+    /// The port is not hosted with Transport on and active: nothing changed, the fault stays.
+    Inactive,
+    /// No trustworthy current evidence: the port stays faulted and owes only its Stop.
+    Uncertain,
+    /// The fault is resolved: a new generation, the sticky Stop first, the ordered start while
+    /// transit plays.
+    Recovered,
+}
+
+/// An explicit Resync request: the port and the fault identity it was admitted for (the worker
+/// instance and that port's fault count in its record).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResyncRequest {
+    pub port: MidiOutPort,
+    pub worker: u64,
+    pub count: u64,
+}
+
+/// A port's last Resync result, with the fault identity it applied to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LastResync {
+    pub worker: u64,
+    pub count: u64,
+    pub result: ResyncResult,
+}
+
+/// The worker's record of a port it has hosted, kept outside the slots (item 2, rule 6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyncRecord {
+    pub port: MidiOutPort,
+    /// Faults so far in this worker; only rises, whatever slots the port held.
+    pub faults: u64,
+    /// The latest fault is unresolved (no Resync recovered it, no fresh applied start cleared it).
+    pub unresolved: bool,
+    pub last_resync: Option<LastResync>,
+    /// The last transport message the port sent (a port hosted again with an unresolved fault owes
+    /// a Stop unless it was a Stop).
+    pub last_sent: Option<Message>,
+}
+
+/// What an explicit Resync request met when control left it for the worker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResyncAdmission {
+    /// Left in the worker's mailbox.
+    Admitted,
+    /// The configuration last handed to the worker does not list the port.
+    NotServed,
+    /// The mailbox holds as many requests as one worker can host ports, none for this port.
+    MailboxFull,
 }
 
 /// The hosted sender as control sees it.
@@ -67,7 +153,10 @@ pub struct SyncStatus {
     pub instance: u64,
     /// The guard update control is to perform: its revision and the ports it suppresses.
     pub guard: Option<(u64, Vec<MidiOutPort>)>,
+    /// The hosted ports (a port waiting for a slot is not listed).
     pub ports: Vec<SyncPortStatus>,
+    /// Every port this worker has hosted.
+    pub records: Vec<SyncRecord>,
     /// The runtime whose evidence the sender follows.
     pub runtime: Option<u64>,
     /// Records refused as another runtime's or as old publications.
@@ -76,9 +165,30 @@ pub struct SyncStatus {
     pub untrusted: u64,
 }
 
+impl SyncStatus {
+    /// The worker's record of `port`, if it has hosted it.
+    #[must_use]
+    pub fn record(&self, port: &MidiOutPort) -> Option<&SyncRecord> {
+        self.records.iter().find(|r| r.port == *port)
+    }
+
+    /// The hosted status of `port`, if it is hosted.
+    #[must_use]
+    pub fn hosted(&self, port: &MidiOutPort) -> Option<&SyncPortStatus> {
+        self.ports.iter().find(|p| p.port == *port)
+    }
+}
+
 pub(super) struct SyncHost {
     sender: Option<Sender>,
-    /// Sender port index to its port, as configured.
+    /// The configuration last taken, in its order (the served ports).
+    config: Vec<SyncOutput>,
+    /// Per-port records, outside the slots.
+    records: Vec<SyncRecord>,
+    /// Per slot: the slot's fault count already folded into its port's record.
+    folded: Vec<u64>,
+    /// Sender port index (slot) to its port, as hosted (a freed slot keeps its last port until
+    /// reused; [`Sender::wants`] and the sender's hosting say whether it is in use).
     outputs: Vec<MidiOutPort>,
     /// Sender port index to the worker's port index.
     worker_ports: Vec<usize>,
@@ -92,7 +202,7 @@ pub(super) struct SyncHost {
     /// whatever the book evicts.
     last: Option<(PlanGeneration, Arc<TempoMap>)>,
     fallback: TempoMap,
-    records: Vec<AppliedEvent>,
+    evidence: Vec<AppliedEvent>,
     /// The guard request last published (revision), so status is republished when it moves.
     published: Option<u64>,
     /// A guard outcome not yet applied to the sender: applied once every Transport port's lease is
@@ -104,6 +214,9 @@ impl SyncHost {
     pub(super) fn new(reset_fence: Arc<std::sync::atomic::AtomicU64>) -> Self {
         Self {
             sender: Some(Sender::new(SYNC_PORTS, SYNC_QUEUE).fenced(reset_fence)),
+            config: Vec::with_capacity(SYNC_PORTS),
+            records: Vec::with_capacity(SYNC_PORTS),
+            folded: Vec::with_capacity(SYNC_PORTS),
             outputs: Vec::with_capacity(SYNC_PORTS),
             worker_ports: Vec::with_capacity(SYNC_PORTS),
             leases: Vec::with_capacity(SYNC_PORTS),
@@ -112,18 +225,56 @@ impl SyncHost {
             book: None,
             last: None,
             fallback: TempoMap::default(),
-            records: Vec::with_capacity(applied::CAPACITY),
+            evidence: Vec::with_capacity(applied::CAPACITY),
             published: None,
             guard: None,
         }
     }
 
-    /// The worker port `port` carries sync and is kept open: Transport on, or still in the guard
-    /// request (draining an owed Stop).
+    /// The worker port `port` carries sync and is kept open (or opened): a hosted slot with
+    /// Transport on, or draining an owed Stop.
     pub(super) fn uses(&self, port: usize) -> bool {
         let Some(sender) = &self.sender else { return false };
-        let request = sender.guard_request();
-        self.worker_ports.iter().enumerate().any(|(i, &p)| p == port && request.sending.contains(&i))
+        self.worker_ports.iter().enumerate().any(|(i, &p)| p == port && sender.wants(i))
+    }
+
+    /// Fold the slot `slot`'s new faults, fault state and last message into its port's record.
+    fn fold(&mut self, slot: usize) {
+        let Some(sender) = &self.sender else { return };
+        let (Some(port), Some(folded)) = (self.outputs.get(slot), self.folded.get_mut(slot)) else { return };
+        let faults = sender.counts(slot).faults;
+        let new = faults.saturating_sub(*folded);
+        *folded = faults;
+        let record = match self.records.iter().position(|r| r.port == *port) {
+            Some(at) => &mut self.records[at],
+            None => {
+                self.records.push(SyncRecord { port: port.clone(), faults: 0, unresolved: false, last_resync: None, last_sent: None });
+                let last = self.records.len() - 1;
+                &mut self.records[last]
+            }
+        };
+        record.faults += new;
+        record.unresolved = sender.faulted(slot);
+        if let Some(sent) = sender.last_sent(slot) {
+            record.last_sent = Some(sent);
+        }
+    }
+
+    fn record_mut(&mut self, port: &MidiOutPort) -> &mut SyncRecord {
+        match self.records.iter().position(|r| r.port == *port) {
+            Some(at) => &mut self.records[at],
+            None => {
+                self.records.push(SyncRecord { port: port.clone(), faults: 0, unresolved: false, last_resync: None, last_sent: None });
+                let last = self.records.len() - 1;
+                &mut self.records[last]
+            }
+        }
+    }
+
+    /// The slot hosting `port`, if it is hosted.
+    fn slot_of(&self, port: &MidiOutPort) -> Option<usize> {
+        let sender = self.sender.as_ref()?;
+        self.outputs.iter().enumerate().position(|(i, p)| p == port && sender.hosted(i))
     }
 
     /// The map of the plan `plan`: the last one read, else the book's. Without it, a default map
@@ -142,31 +293,87 @@ impl SyncHost {
 }
 
 impl Worker {
+    /// The served configuration (ADR 0043 amendment 2026-12-07 (2), item 2, rule 6): each hosted
+    /// port takes its switches, a hosted port no longer listed is switched off (its owed Stop still
+    /// goes out first, holding its slot), and the listed ports without a slot are hosted in order
+    /// as slots free ([`Self::sync_settle`]); none is skipped.
     pub(super) fn sync_outputs(&mut self, outputs: Vec<SyncOutput>) {
         let Some(mut sender) = self.sync.sender.take() else { return };
-        for output in &outputs {
-            let index = match self.sync.outputs.iter().position(|p| *p == output.port) {
-                Some(i) => i,
-                None => {
-                    let Some(i) = sender.add_port() else { continue };
-                    self.sync.outputs.push(output.port.clone());
-                    let worker = self.port_index(&output.port);
-                    self.sync.worker_ports.push(worker);
-                    self.sync.leases.push(None);
-                    i
-                }
-            };
-            sender.configure(index, output.config);
-        }
-        // A port no longer listed is switched off (its owed Stop still goes out first).
         for (i, port) in self.sync.outputs.iter().enumerate() {
-            if !outputs.iter().any(|o| o.port == *port) {
-                sender.configure(i, PortConfig::default());
+            if !sender.hosted(i) {
+                continue;
             }
+            let config = outputs.iter().find(|o| o.port == *port).map_or_else(PortConfig::default, |o| o.config);
+            sender.configure(i, config);
         }
         self.sync.sender = Some(sender);
+        self.sync.config = outputs;
+        self.sync_settle();
         self.open_missing(true);
         self.dirty = true;
+    }
+
+    /// Fold every hosted slot into its record, free the slots whose port is no longer served and
+    /// owes nothing, then host the waiting served ports in the configuration's order while slots
+    /// are free. A port hosted again with an unresolved fault is hosted faulted.
+    pub(super) fn sync_settle(&mut self) {
+        let Some(sender) = &self.sync.sender else { return };
+        let hosted: Vec<usize> = (0..self.sync.outputs.len()).filter(|&i| sender.hosted(i)).collect();
+        for &i in &hosted {
+            self.sync.fold(i);
+        }
+        let Some(mut sender) = self.sync.sender.take() else { return };
+        for i in hosted {
+            let served = self.sync.outputs.get(i).is_some_and(|port| self.sync.config.iter().any(|o| o.port == *port && serves(&o.config)));
+            if served || !sender.freeable(i) {
+                continue;
+            }
+            sender.free_port(i);
+            if let Some(lease) = self.sync.leases.get_mut(i).and_then(Option::take) {
+                lease.release(self.shared.instance);
+            }
+            self.dirty = true;
+        }
+        let waiting: Vec<SyncOutput> = self
+            .sync
+            .config
+            .iter()
+            .filter(|o| serves(&o.config) && !self.sync.outputs.iter().enumerate().any(|(i, p)| *p == o.port && sender.hosted(i)))
+            .cloned()
+            .collect();
+        let mut opened = false;
+        for output in waiting {
+            let Some(slot) = sender.add_port() else { break };
+            let worker = self.port_index(&output.port);
+            if slot == self.sync.outputs.len() {
+                self.sync.outputs.push(output.port.clone());
+                self.sync.worker_ports.push(worker);
+                self.sync.leases.push(None);
+                self.sync.folded.push(0);
+            } else {
+                if let Some(lease) = self.sync.leases.get_mut(slot).and_then(Option::take) {
+                    lease.release(self.shared.instance);
+                }
+                if let (Some(p), Some(w), Some(f)) =
+                    (self.sync.outputs.get_mut(slot), self.sync.worker_ports.get_mut(slot), self.sync.folded.get_mut(slot))
+                {
+                    *p = output.port.clone();
+                    *w = worker;
+                    *f = 0;
+                }
+            }
+            sender.configure(slot, output.config);
+            if let Some(record) = self.sync.records.iter().find(|r| r.port == output.port && r.unresolved) {
+                sender.restore_fault(slot, record.last_sent);
+            }
+            opened = true;
+            self.dirty = true;
+        }
+        self.sync.sender = Some(sender);
+        if opened {
+            // A port hosted in a freed slot is opened now, not at the next port poll.
+            self.open_missing(true);
+        }
     }
 
     /// The control retained for this worker, in order: the binding, the guard
@@ -182,8 +389,14 @@ impl Worker {
         if let Some((revision, update)) = mail.guard {
             self.sync_guard(revision, update);
         }
-        for port in &mail.resync {
-            self.sync_resync(port);
+        // Canceled by a real-time render's admission before this worker took them: stale.
+        for request in &mail.canceled {
+            self.sync.record_mut(&request.port).last_resync =
+                Some(LastResync { worker: request.worker, count: request.count, result: ResyncResult::Stale });
+            self.dirty = true;
+        }
+        for request in &mail.resync {
+            self.sync_resync(request);
         }
         if let Some(locate) = mail.stopped {
             self.sync_stopped(locate);
@@ -229,6 +442,12 @@ impl Worker {
     /// and claims the new one.
     fn sync_claim(&mut self) {
         let Some(mut sender) = self.sync.sender.take() else { return };
+        // The guard set holds only open ports: a port's open (or its loss before activation) moves
+        // the guard request.
+        for i in 0..self.sync.outputs.len() {
+            let open = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p)).is_some_and(|p| p.handle.is_some());
+            sender.set_open(i, open);
+        }
         let domain = self.io.domain();
         for i in 0..self.sync.leases.len() {
             if !sender.wants(i) {
@@ -255,7 +474,8 @@ impl Worker {
                 self.dirty = true;
             }
         }
-        let leased = (0..self.sync.leases.len()).all(|i| !sender.transport(i) || self.sync.leases.get(i).is_some_and(Option::is_some));
+        // Only the guard set waits: a configured port that is not open holds back no acknowledgment.
+        let leased = (0..self.sync.leases.len()).all(|i| !sender.guarded(i) || self.sync.leases.get(i).is_some_and(Option::is_some));
         if leased && let Some((revision, update)) = self.sync.guard.take() {
             sender.guard_settled(revision, &update);
             self.dirty = true;
@@ -263,35 +483,62 @@ impl Worker {
         self.sync.sender = Some(sender);
     }
 
-    fn sync_resync(&mut self, port: &MidiOutPort) {
+    /// One explicit Resync request, serialized with everything else (ADR 0043 amendment 2026-12-07
+    /// (2), item 4): every publication loss reported so far is observed first (it may fault ports
+    /// and raise their counts), then the request is compared with the port's record and recovered;
+    /// the outcome is the first that applies of stale, inactive, uncertain and recovered, and it is
+    /// published in the record with the identity it applied to.
+    fn sync_resync(&mut self, request: &ResyncRequest) {
         let now = self.now();
-        let Some(index) = self.sync.outputs.iter().position(|p| p == port) else { return };
-        let Some(mut sender) = self.sync.sender.take() else { return };
-        // The latest trustworthy record's own plan (no anchor: the sender does nothing anyway).
-        let anchor = sender.anchor_plan().unwrap_or_default();
-        let (map, plan) = self.sync.map_for(anchor);
-        sender.resync(index, map, plan, now);
-        self.sync.sender = Some(sender);
+        if let Some(sender) = &mut self.sync.sender {
+            sender.observe_loss();
+        }
+        self.sync_settle();
+        let instance = self.shared.instance;
+        let current = self.sync.records.iter().find(|r| r.port == request.port).is_some_and(|r| r.unresolved && r.faults == request.count);
+        let result = if request.worker != instance || !current {
+            ResyncResult::Stale
+        } else {
+            match self.sync.slot_of(&request.port) {
+                Some(slot) if self.sync.sender.as_ref().is_some_and(|s| s.active(slot)) => {
+                    let Some(mut sender) = self.sync.sender.take() else { return };
+                    // The latest trustworthy record's own plan (no anchor: no map is needed).
+                    let anchor = sender.anchor_plan().unwrap_or_default();
+                    let (map, plan) = self.sync.map_for(anchor);
+                    let outcome = sender.resync(slot, map, plan, now);
+                    self.sync.sender = Some(sender);
+                    match outcome {
+                        ResyncOutcome::Inactive => ResyncResult::Inactive,
+                        ResyncOutcome::Uncertain => ResyncResult::Uncertain,
+                        ResyncOutcome::Recovered => ResyncResult::Recovered,
+                    }
+                }
+                _ => ResyncResult::Inactive,
+            }
+        };
+        self.sync_settle();
+        self.sync.record_mut(&request.port).last_resync = Some(LastResync { worker: request.worker, count: request.count, result });
         self.dirty = true;
     }
 
     /// Drain the sender lane and observe every record with its plan's map.
     pub(super) fn sync_drain(&mut self) {
         let Some(lane) = &mut self.sync.lane else { return };
-        self.sync.records.clear();
-        lane.drain(&mut self.sync.records);
-        if self.sync.records.is_empty() {
+        self.sync.evidence.clear();
+        lane.drain(&mut self.sync.evidence);
+        if self.sync.evidence.is_empty() {
             return;
         }
         let now = self.now();
         let Some(mut sender) = self.sync.sender.take() else { return };
-        let records = std::mem::take(&mut self.sync.records);
+        let records = std::mem::take(&mut self.sync.evidence);
         for record in &records {
             let (map, plan) = self.sync.map_for(record.plan);
             sender.observe(record, map, plan, now);
         }
-        self.sync.records = records;
+        self.sync.evidence = records;
         self.sync.sender = Some(sender);
+        self.sync_settle();
         self.dirty = true;
     }
 
@@ -319,6 +566,10 @@ impl Worker {
             self.dirty = true;
         }
         self.sync.sender = Some(sender);
+        if attempts > 0 {
+            // A draining port whose Stop went (or failed) frees its slot for a waiting port.
+            self.sync_settle();
+        }
     }
 
     /// The worker's exit: every receiver that may run gets its Stop now (under its lease: a lease a
@@ -340,10 +591,11 @@ impl Worker {
 
     /// The sender follows a runtime and has a port configured: the lane is polled like the rings.
     pub(super) fn sync_live(&self) -> bool {
-        self.sync.lane.is_some() && !self.sync.outputs.is_empty()
+        self.sync.lane.is_some() && self.sync.sender.as_ref().is_some_and(|s| (0..self.sync.outputs.len()).any(|i| s.hosted(i)))
     }
 
     pub(super) fn sync_status(&mut self) -> SyncStatus {
+        self.sync_settle();
         let Some(sender) = &self.sync.sender else { return SyncStatus { instance: self.shared.instance, ..SyncStatus::default() } };
         let now = self.now();
         let GuardRequest { revision, sending } = sender.guard_request();
@@ -354,14 +606,28 @@ impl Worker {
             .outputs
             .iter()
             .enumerate()
-            .map(|(i, port)| SyncPortStatus {
-                port: port.clone(),
-                status: sender.status(i, now),
-                label: sender.label(i, now),
-                counts: sender.counts(i),
+            .filter(|(i, _)| sender.hosted(*i))
+            .map(|(i, port)| {
+                let worker = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p));
+                let open = worker.and_then(|p| {
+                    if p.handle.is_some() {
+                        Some(OpenState::Open)
+                    } else {
+                        matches!(p.state, DestinationState::Failed(_)).then_some(OpenState::Failed)
+                    }
+                });
+                SyncPortStatus { port: port.clone(), status: sender.status(i, now), label: sender.label(i, now), counts: sender.counts(i), open }
             })
             .collect();
-        SyncStatus { instance: self.shared.instance, guard, ports, runtime: self.sync.runtime, stale: sender.stale(), untrusted: sender.untrusted() }
+        SyncStatus {
+            instance: self.shared.instance,
+            guard,
+            ports,
+            records: self.sync.records.clone(),
+            runtime: self.sync.runtime,
+            stale: sender.stale(),
+            untrusted: sender.untrusted(),
+        }
     }
 }
 
@@ -402,24 +668,46 @@ impl Out {
         true
     }
 
-    /// An explicit Resync of `port` (ADR 0043 section 5). Only a port of the configuration the
-    /// worker accepted can be resynced; the mailbox keeps at most one per port and at most
-    /// [`SYNC_PORTS`] (the most one worker hosts), so it is bounded whatever control asks for.
-    /// False: nothing was left (not a configured port, or the mailbox is full).
-    pub fn sync_resync(&mut self, port: MidiOutPort) -> bool {
+    /// An explicit Resync of `port` for the fault identity (`worker`, `count`) (ADR 0043 section 5;
+    /// amendment 2026-12-07 (2), item 4). Only a port of the configuration last handed to the
+    /// worker can be resynced ([`ResyncAdmission::NotServed`] otherwise); the mailbox keeps at most
+    /// one request per port (the newest) and at most [`SYNC_PORTS`] (the most one worker hosts), so
+    /// it is bounded whatever control asks for ([`ResyncAdmission::MailboxFull`]).
+    pub fn sync_resync(&mut self, port: MidiOutPort, worker: u64, count: u64) -> ResyncAdmission {
         if !self.sync_last.as_ref().is_some_and(|outputs| outputs.iter().any(|o| o.port == port)) {
-            return false;
+            return ResyncAdmission::NotServed;
         }
-        let mut left = false;
+        let mut admission = ResyncAdmission::MailboxFull;
         self.mail(|mail| {
-            if mail.resync.contains(&port) {
-                left = true;
+            let request = ResyncRequest { port, worker, count };
+            if let Some(kept) = mail.resync.iter_mut().find(|r| r.port == request.port) {
+                *kept = request;
+                admission = ResyncAdmission::Admitted;
             } else if mail.resync.len() < SYNC_PORTS {
-                mail.resync.push(port);
-                left = true;
+                mail.resync.push(request);
+                admission = ResyncAdmission::Admitted;
             }
         });
-        left
+        admission
+    }
+
+    /// A real-time render's admission fences Resync (item 4): every request still in the mailbox
+    /// (admitted, not yet taken) is canceled, and the worker publishes each as stale. Returns how
+    /// many were canceled.
+    pub fn sync_cancel_resyncs(&mut self) -> usize {
+        let mut canceled = 0;
+        self.mail(|mail| {
+            canceled = mail.resync.len();
+            let taken = std::mem::take(&mut mail.resync);
+            mail.canceled.extend(taken);
+        });
+        canceled
+    }
+
+    /// The output worker runs: started, and its thread has not finished.
+    #[must_use]
+    pub fn sync_running(&self) -> bool {
+        self.thread.is_some() && !self.shared.finished.load(Ordering::Acquire)
     }
 
     /// The host's newest stopped position (ADR 0043 section 5), retained for the worker like the
@@ -470,3 +758,7 @@ impl Out {
 #[cfg(test)]
 #[path = "sync_host_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "sync_host_slot_tests.rs"]
+mod slot_tests;

@@ -410,6 +410,7 @@ fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
 
     let mut sender = Sender::new(1, 8);
     let port = sender.add_port().unwrap();
+    sender.set_open(port, true);
     sender.configure(port, PortConfig { transport: true, ..PortConfig::default() });
     let request = sender.guard_request();
     sender.guard_settled(request.revision, &crate::player::MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
@@ -454,6 +455,7 @@ fn a_latent_plan_adoption_publishes_one_coherent_basis() {
     control.service(&mut make);
     let mut sender = Sender::new(1, 8);
     let port = sender.add_port().unwrap();
+    sender.set_open(port, true);
     sender.configure(port, PortConfig { transport: true, ..PortConfig::default() });
     let request = sender.guard_request();
     sender.guard_settled(request.revision, &crate::player::MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
