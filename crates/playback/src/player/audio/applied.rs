@@ -192,6 +192,19 @@ impl LossWatch {
     pub fn runtime(&self) -> u64 {
         self.runtime
     }
+
+    /// Tests: a watch of a ring with no publisher, whose loss [`Self::lose`] sets.
+    #[cfg(test)]
+    pub(crate) fn detached(runtime: u64) -> Self {
+        Self { loss: Arc::new(Loss::default()), runtime }
+    }
+
+    /// Tests: one record lost, as an overflow or a runtime fault would report it.
+    #[cfg(test)]
+    pub(crate) fn lose(&self) {
+        self.loss.dropped.fetch_add(1, Ordering::Relaxed);
+        self.loss.lost.store(true, Ordering::Release);
+    }
 }
 
 impl Publisher {

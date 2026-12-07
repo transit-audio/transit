@@ -585,6 +585,7 @@ struct Worker {
     clock: Option<stepped::MidiClock>,
 }
 
+pub mod sync;
 mod worker;
 
 /// A playback ring with no thread behind it, for tests of what the audio thread pushes. Note-ons
