@@ -382,6 +382,8 @@ fn place_core(
         Placement::Untrimmed { new_take } | Placement::Folded { new_take } => new_take,
         Placement::Merged => false,
     };
+    // The command journal as it is before the pass: a refusal leaves nothing of it there (#25).
+    let journal_len = e.journal.len();
     let prepared = prepare_audio(e, plan, audio, new_take);
     let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.stop, m.wrap)).filter(|m| !m.is_empty());
     let journal = plan_journal(plan, midi.as_ref());
@@ -404,10 +406,14 @@ fn place_core(
     // Whatever can still fail is committed against this point; a failure puts the document and
     // its history back as they were here (not every engine field: see `Checkpoint`).
     let point = e.checkpoint();
-    let (ids, laps) = match place_audio(e, &staged, &numbers) {
+    // What the placement says of its laps waits for the pass to be placed (#25): a refused pass
+    // says only why it was refused.
+    let midi_said = midi.as_ref().map(|m| m.said().to_vec()).unwrap_or_default();
+    let (ids, laps, said) = match place_audio(e, &staged, &numbers) {
         Ok(placed) => placed,
         Err(why) => {
             e.roll_back(point);
+            e.journal.truncate(journal_len);
             return Err(Box::new(Failed { staged, start, why, midi: midi.is_some(), journal }));
         }
     };
@@ -424,9 +430,19 @@ fn place_core(
         }
         Some(Err(why)) => {
             e.roll_back(point);
+            e.journal.truncate(journal_len);
             return Err(Box::new(Failed { staged, start, why, midi: true, journal }));
         }
     };
+    for note in midi_said {
+        e.warn(note);
+    }
+    for note in said {
+        match note {
+            Said::Warn(note) => e.warn(note),
+            Said::ShortLap(note) => e.short_lap(note),
+        }
+    }
     e.one_step_since(start, "Record");
     // Crash recovery's punch trim stays a step of its own after the "Record" step, as before.
     if let (Placement::Merged, Some(p)) = (how, plan.punch) {
@@ -726,8 +742,16 @@ fn unlist_source(s: &mut transit_model::Session, src: transit_model::SourceId) {
     s.unplaced_takes.retain(|u| !matches!(u, transit_model::UnplacedTake::File { source: Some(id), .. } if *id == src));
 }
 
+/// A note about a placed take's laps, said once its pass is placed (#25).
+enum Said {
+    Warn(String),
+    /// A last lap too short to be a take: counted as it is said.
+    ShortLap(String),
+}
+
 /// Place the staged audio with the pass's `numbers` (the caller makes the pass one undo step).
-/// Returns the clips placed and the lap of each. [`StagedAudio::validate`] checked every take
+/// Returns the clips placed, the lap of each and what to say of the takes' laps once the pass is
+/// placed (nothing is said here, so a pass refused after this says none of it). [`StagedAudio::validate`] checked every take
 /// first; `Err` with the reason when a take's track is gone or its playlist could not be copied
 /// all the same, or when a clip does not land on the playlist it was placed on (a damaged track
 /// whose active playlist names no playlist): the session is then left part way, and the caller
@@ -736,9 +760,10 @@ fn place_audio(
     e: &mut Engine,
     staged: &StagedAudio,
     numbers: &crate::takes::pass::Numbers,
-) -> std::result::Result<(Vec<transit_model::ClipId>, Vec<i64>), String> {
+) -> std::result::Result<(Vec<transit_model::ClipId>, Vec<i64>, Vec<Said>), String> {
     let mut out = Vec::new();
     let mut laps = Vec::new();
+    let mut said = Vec::new();
     for StagedTake { track: tid, path, name, src, cut } in &staged.takes {
         let (tid, src) = (*tid, *src);
         let Cut { pieces, merged, short, hidden, early_laps, over, coverage, .. } = cut.clone();
@@ -781,19 +806,21 @@ fn place_audio(
             out[first..].iter().zip(&laps[first..]).map(|(id, lap)| (*id, numbers.take(*lap))).collect();
         crate::takes::settle_new_takes(s, tid, base, &new);
         if merged > 0 {
-            e.warn(crate::take_laps::over_limit_note(merged));
+            said.push(Said::Warn(crate::take_laps::over_limit_note(merged)));
         }
         if short > 0 {
             let seconds = e.session().sample_rate.seconds(short);
-            e.short_lap(crate::take_laps::short_lap_note(short, seconds, &path.display().to_string()));
+            said.push(Said::ShortLap(crate::take_laps::short_lap_note(short, seconds, &path.display().to_string())));
         }
         if hidden > 0 {
             let seconds = e.session().sample_rate.seconds(hidden);
             let file = path.display().to_string();
-            e.warn(early_laps.map_or_else(|| before_bar_one_note(seconds, &file), |laps| before_bar_one_laps_note(laps, seconds, &file)));
+            said.push(Said::Warn(
+                early_laps.map_or_else(|| before_bar_one_note(seconds, &file), |laps| before_bar_one_laps_note(laps, seconds, &file)),
+            ));
         }
     }
-    Ok((out, laps))
+    Ok((out, laps, said))
 }
 
 /// A refused pass's audio (B.4, A.4): every staged take file is listed as an unplaced take, with

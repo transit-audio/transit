@@ -115,7 +115,8 @@ pub(crate) fn place(e: &mut Engine, root: &Path, index: &KeptIndex, pass: PassId
 
 /// What the placement's own commands (a playlist copy, a punch trim, run through
 /// [`Engine::execute`]) change outside the checkpoint, kept to put back on a refusal: what the
-/// engine said and counted, the command journal (each command appends itself), and the tempo
+/// engine said and counted, the command journal's length (each command appends itself; a refusal
+/// cuts it back, never copying the journal), and the tempo
 /// gesture in progress (a command that changes the document ends it). Nothing else of the engine
 /// changes: those commands change no selection (so `last_selection` stays), load no plug-in state
 /// and touch no cache but the slice candidates, which they leave alone (no sampler patch changes).
@@ -123,7 +124,7 @@ struct Outside {
     messages: Vec<String>,
     message_pushes: u64,
     short_laps: u64,
-    journal: Vec<(String, serde_json::Value)>,
+    journal_len: usize,
     tempo_gesture: Option<crate::TempoGesture>,
 }
 
@@ -135,7 +136,7 @@ impl Outside {
             messages: e.messages.clone(),
             message_pushes: e.message_pushes,
             short_laps: e.short_laps,
-            journal: e.journal.clone(),
+            journal_len: e.journal.len(),
             tempo_gesture: e.tempo_gesture.take(),
         }
     }
@@ -143,7 +144,7 @@ impl Outside {
     /// Put back after the checkpoint's roll-back: the refused attempt said, logged and ended nothing.
     fn put_back(self, e: &mut Engine) {
         (e.messages, e.message_pushes, e.short_laps) = (self.messages, self.message_pushes, self.short_laps);
-        e.journal = self.journal;
+        e.journal.truncate(self.journal_len);
         e.tempo_gesture = self.tempo_gesture;
     }
 }

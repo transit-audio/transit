@@ -1,0 +1,77 @@
+//! A refused pass leaves no trace of the placement it abandoned (#25): no lap outcome said
+//! (a short last lap, audio before bar 1), no short lap counted, and no command of it (a playlist
+//! copy, a punch trim) left in the command journal; the refusal itself is said. Take files are
+//! written to temporary folders; nothing opens a device.
+
+use super::*;
+use crate::take_laps::SHORT_LAP_NOTE;
+
+/// What the engine said since `mark`.
+fn said(e: &Engine, mark: u64) -> Vec<String> {
+    e.messages_since(mark).to_vec()
+}
+
+/// A's take over its earlier clip in two laps, the last one short and recorded from before bar 1
+/// (so its placement copies A's playlist, says a short lap and the audio before bar 1), then B's
+/// take, whose clip does not land (B's active playlist names no playlist): the whole pass is
+/// refused, and nothing A's placement said or logged remains.
+#[test]
+fn a_pass_refused_after_a_take_was_placed_says_and_logs_nothing_of_it() {
+    let dir = transit_test_support::TestDir::new("refusal-boundary-audio");
+    let mut e = Engine::default();
+    let (a, b) = (track(&mut e, "A", "audio"), track(&mut e, "B", "audio"));
+    stack(&mut e, a, &[None], false);
+    e.session_mut().track_mut(b).unwrap().active_playlist = 9;
+    let frames = L + L / 16;
+    let p = Recording { start: -1_000, ..plan(0, Some(L), frames - 1_000) };
+    let (fa, fb) = (take(&dir, a, 1, frames), take(&dir, b, 1, frames));
+    let (mark, laps, logged) = (e.message_pushes(), e.short_laps(), e.journal.len());
+    let placed = place_pass(&mut e, &p, vec![fa, fb], true, None);
+    let why = "the audio clip could not be placed on B";
+    assert_eq!(placed.refused.as_deref(), Some(why));
+    let said = said(&e, mark);
+    assert!(said.iter().any(|m| *m == format!("Recording kept but not placed: {why}.")), "the refusal is said: {said:?}");
+    assert!(!said.iter().any(|m| m.starts_with(SHORT_LAP_NOTE)), "no short lap said: {said:?}");
+    assert!(!said.iter().any(|m| m.starts_with(crate::io::BEFORE_BAR_ONE_NOTE)), "no audio before bar 1 said: {said:?}");
+    assert_eq!(e.short_laps(), laps, "no short lap counted");
+    assert_eq!(e.journal.len(), logged, "no playlist copy left in the journal: {:?}", &e.journal[logged.min(e.journal.len())..]);
+}
+
+/// The same pass placed whole says its short lap, counts it and logs its playlist copy: the
+/// boundary drops only what a refusal abandoned.
+#[test]
+fn a_placed_pass_still_says_counts_and_logs_its_outcome() {
+    let dir = transit_test_support::TestDir::new("refusal-boundary-placed");
+    let mut e = Engine::default();
+    let a = track(&mut e, "A", "audio");
+    stack(&mut e, a, &[None], false);
+    let frames = L + L / 16;
+    let p = Recording { start: -1_000, ..plan(0, Some(L), frames - 1_000) };
+    let (mark, laps, logged) = (e.message_pushes(), e.short_laps(), e.journal.len());
+    let placed = place_pass(&mut e, &p, vec![take(&dir, a, 1, frames)], true, None);
+    assert_eq!(placed.refused, None);
+    let said = said(&e, mark);
+    assert!(said.iter().any(|m| m.starts_with(SHORT_LAP_NOTE)), "{said:?}");
+    assert!(said.iter().any(|m| m.starts_with(crate::io::BEFORE_BAR_ONE_NOTE)), "{said:?}");
+    assert_eq!(e.short_laps(), laps + 1);
+    assert!(e.journal[logged..].iter().any(|(id, _)| id == "track.playlist_duplicate"), "{:?}", &e.journal[logged..]);
+}
+
+/// A take placed over A's clip with its punch trim folded in, then MIDI whose clip does not land
+/// (M's active playlist names no playlist): the refused pass leaves neither the playlist copy nor
+/// the trim in the command journal.
+#[test]
+fn a_pass_refused_by_its_midi_leaves_no_copy_or_trim_in_the_journal() {
+    let dir = transit_test_support::TestDir::new("refusal-boundary-midi");
+    let mut e = Engine::default();
+    let (a, m) = (track(&mut e, "A", "audio"), track(&mut e, "M", "midi"));
+    stack(&mut e, a, &[None], false);
+    e.session_mut().track_mut(m).unwrap().active_playlist = 9;
+    let p = Recording { punch: Some(Range::new(L / 4, 3 * L / 4)), ..plan(0, None, L) };
+    // Played inside the punch, so the pass has a MIDI clip to place.
+    let events = notes(m, &[0], L / 2);
+    let logged = e.journal.len();
+    let placed = place_pass(&mut e, &p, vec![take(&dir, a, 1, L)], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+    assert_eq!(placed.refused.as_deref(), Some("the MIDI clip could not be placed on M"));
+    assert_eq!(e.journal.len(), logged, "nothing of the abandoned placement logged: {:?}", &e.journal[logged.min(e.journal.len())..]);
+}

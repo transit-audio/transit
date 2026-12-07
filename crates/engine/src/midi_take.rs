@@ -323,12 +323,20 @@ pub struct PreparedMidi {
     built: Vec<Built>,
     tracks: Vec<TrackPlan>,
     journal: Option<std::path::PathBuf>,
+    /// What to say of its laps once it is placed (a final take past the lap limit), never for a
+    /// refused pass (#25).
+    said: Vec<String>,
 }
 
 impl PreparedMidi {
     /// Nothing was played: nothing to place.
     pub fn is_empty(&self) -> bool {
         self.built.is_empty()
+    }
+
+    /// What to say of its laps once the pass is placed.
+    pub fn said(&self) -> &[String] {
+        &self.said
     }
 
     /// The journal its plan names (the MIDI's copy on disk while it is not placed).
@@ -413,7 +421,7 @@ pub(crate) fn copy_allowed(track: &transit_model::Track) -> bool {
 }
 
 /// Build a finished MIDI pass and decide, from the session as it is, where each track's clips go,
-/// placing nothing. `stop` is the samples from the latch to Stop; `wrap` the loop the transport
+/// placing and saying nothing. `stop` is the samples from the latch to Stop; `wrap` the loop the transport
 /// cycled over.
 pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samples, wrap: Option<Range>) -> PreparedMidi {
     let cut = Cut { start: plan.start, pass: plan.pass, punch: plan.punch, stop, count_in: plan.count_in };
@@ -422,9 +430,8 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samp
         let s = e.session();
         build_laps(&s.tempo, s.sample_rate, events, &cut, wrap, end)
     };
-    if merged > 0 {
-        e.warn(crate::take_laps::over_limit_note(merged));
-    }
+    // Said once the pass is placed, never for a refused one (#25).
+    let said = if merged > 0 { vec![crate::take_laps::over_limit_note(merged)] } else { Vec::new() };
     let mut tracks: Vec<TrackPlan> = Vec::new();
     let looped = plan.pass.is_some() || built.iter().any(|b| b.pass > 0);
     for b in &built {
@@ -453,7 +460,7 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samp
         };
         tracks.push(TrackPlan { track, merge_into, duplicate: merge_into.is_none() && !covered.is_empty() });
     }
-    PreparedMidi { built, tracks, journal: plan.midi_journal.clone() }
+    PreparedMidi { built, tracks, journal: plan.midi_journal.clone(), said }
 }
 
 /// Place a prepared MIDI pass with the pass's `numbers` (the caller makes the pass one undo step,
