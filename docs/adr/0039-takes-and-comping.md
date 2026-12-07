@@ -1,9 +1,9 @@
 <!-- transit-index
-title: Takes and comping: a take stack is clips across a track's playlists that overlap and hold two takes (copies of active clips excluded); `Clip::take` numbers takes; the active take is the one on the active playlist (all the mix renders), and choosing a take moves its clip there and what it replaces to its playlist (`takes.set_active`, one undo step); recording keeps the track's own playlist playing with the newest pass on top and opens the lanes after cycle recording; `takes.flatten`, `takes.delete`, `takes.list`; lanes per take, newest on top (Logic Take Folder, Live 11 Take Lanes); amendment 2026-12-06 (accepted by delegation): swipe comping as the take choice over a range (`takes.comp`), one take number per recording pass, comp crossfades as a recorded exception to "no unasked processing", the edit group comps together, lane audition; amendment 2026-12-07 (proposed): the swipe comping surface, a lane click switches the comp section under the pointer, crossfaded and hard boundary marks, the crossfade named in the status line, slice 2 in five installments with recording integration after the placement fixes
+title: Takes and comping: a take stack is clips across a track's playlists that overlap and hold two takes (copies of active clips excluded); `Clip::take` numbers takes; the active take is the one on the active playlist (all the mix renders), and choosing a take moves its clip there and what it replaces to its playlist (`takes.set_active`, one undo step); recording keeps the track's own playlist playing with the newest pass on top and opens the lanes after cycle recording; `takes.flatten`, `takes.delete`, `takes.list`; lanes per take, newest on top (Logic Take Folder, Live 11 Take Lanes); amendment 2026-12-06 (accepted by delegation): swipe comping as the take choice over a range (`takes.comp`), one take number per recording pass, comp crossfades as a recorded exception to "no unasked processing", the edit group comps together, lane audition; amendment 2026-12-07 (proposed): the swipe comping surface, take lanes at least 44 points, a lane click switches the comp section under the pointer through one logical-partition planner, crossfaded and hard boundary marks, one edge-result format named in the status line, slice 2 in five installments, recording over a comp crossfade refused and kept until the recording integration
 -->
 # ADR 0039: Takes and comping: take stacks, the active take, take lanes and Flatten
 
-- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 proposed, not yet judged: swipe comping surface and slice 2 installments; see the amendments at the end
+- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 proposed, not yet judged (revised after judging round 1): swipe comping surface and slice 2 installments; see the amendments at the end
 - **Date:** 2026-10-31
 - **Implementation:** #317 landed derived played-span labels in take-lane headers and take numbers in arrangement clip labels. The amendment of 2026-12-06 has four slices: slice 1 implemented at 7437e347, slices 2 to 4 not started (slice 2's installments: amendment 2026-12-07).
 - **Reopen when:** a user asks for saved alternate comps (several comps of one stack to switch between), which needs a comp kept apart from the takes (**Amended 2026-12-06**: this replaces "swipe comping lands", which the amendment answers); a user needs a take's material to play on two tracks at once; the "copy of a clip on the active playlist is no take" rule hides a take someone recorded on purpose; or a comp crossfade is heard as a defect on material where a hard cut was wanted and the Off setting is not enough.
@@ -577,31 +577,51 @@ Acceptance by delegation accepts the following defaults independently. The maint
 
 ## Amendment 2026-12-07: swipe comping surface and slice 2 installments
 
-**Status:** Proposed, not yet judged. It specifies what the amendment of 2026-12-06 leaves to the drawing and
-the gestures of slice 2, changes four of its rules where a rule below says **Supersedes**, and splits slice 2
-into five installments. Nothing here touches slices 1, 3 and 4 except where a rule says so. A static mockup
-of slice 2 was shown to the maintainer, who liked it; the decisions below settle what the mockup left open.
-Decisions S.1 to S.9 were made on the maintainer's behalf by delegation and are listed at the end for him to
-overturn; choices this record made where every source was silent are marked **(choice)** and listed for the
-judging round. Facts about the code were read at `main` e16a0225; paths are under `crates/`.
+**Status:** Proposed; not yet judged (revised after judging round 1). It specifies what the amendment of
+2026-12-06 leaves to the drawing and the gestures of slice 2, changes its rules where a rule below says
+**Supersedes**, protects recordings while slice 2 lands in parts, and splits slice 2 into five installments.
+Nothing here touches slices 1, 3 and 4 except where a rule says so. A static mockup of slice 2 was shown to
+the maintainer, who liked it, including its 44-point take lanes; the decisions below settle what the mockup
+left open. Decisions S.1 to S.11 were made on the maintainer's behalf by delegation and are listed at the end
+for him to overturn; choices this record made where every source was silent are marked **(choice)** and listed
+for the judging round. Facts about the code were read at `main` e16a0225; paths are under `crates/`.
 
 ### Context: what the code does today
 
-- **Take lanes already follow the track height.** ADR 0044 decision 6 replaced decision 6's fixed lane
-  height: a take lane is `clamp(22 × H / 46, 22, 220)` points for a main row of H points
-  (`ui-studio/src/arrange/geometry.rs:51`). The model's default track height is Medium, 88 points
-  (`model/src/track.rs:81-106`), so a lane is 42.1 points tall by default; Small (46) gives 22, Mini and
-  Micro 22, Large 63.1, Jumbo 105.2, Extreme 210.4. A lane clip is drawn 3 points inside its lane, with a
-  14-point name strip (`CLIP_NAME_H`, `theme.rs:299`) and its waveform or notes only when the body under
-  the strip is more than 4 points (`arrange/clips.rs`, `draw_clip`). So at Medium the lanes already draw a
-  body about 18 points high; at Small and below they draw names only. The mockup's "today: 22 points, no
-  waveform" frame is the Small case, not the default.
+- **New tracks are Small, so their take lanes are 22 points with no waveform.** `Track::new` sets
+  `TrackHeight::Small`, 46 points (`model/src/track.rs:326`), and ADR 0044 decision 1 makes Small the height of
+  new tracks and of Reset; Medium (88) is only the enum's deserialization default (`track.rs:81`). ADR 0044
+  decision 6 sizes a take lane `clamp(22 × H / 46, 22, 220)` for a main row of H points
+  (`ui-studio/src/arrange/geometry.rs:51`): 22 at Micro, Mini and Small, 42.1 at Medium, 63.1 at Large, 105.2 at
+  Jumbo, 210.4 at Extreme. A lane clip is drawn 3 points inside its lane with a 14-point name strip
+  (`CLIP_NAME_H`, `theme.rs:299`) and its waveform or notes only when the body under the strip is more than
+  4 points (`arrange/clips.rs`, `draw_clip`). A 22-point lane therefore draws names only: comping by eye is not
+  possible on a new track without making it taller first. The mockup's "today: 22 points, no waveform" frame
+  is the default case.
+- **Lane clips are drawn and hit at their stored extents.** `take_lanes.rs:112-130` draws every clip of take n
+  at its stored range, full strength when it is on the active playlist and 35 percent otherwise, and senses a
+  click on that whole rectangle; a click on an active clip sends nothing. An active clip extended into a
+  crossfade is therefore drawn full strength over the part where the neighboring take is the one chosen.
 - **The "n takes" chip** is drawn once per playing clip of a stack (`arrange/take_lanes.rs:51-88`): at the
   clip's right end when the clip is at least 72 points wide, otherwise as a 10-point glyph at its left edge,
-  which is where a boundary tab goes after a comp.
+  which is where a boundary tab goes after a comp. Chips are hidden on a main row under 24 points (`:37`).
 - **A lane click** runs `takes.set_active {track, clip}` on the whole clip under the pointer
   (`take_lanes.rs:126-130`, `ui-studio/src/takes.rs:121-127`), undo label "Choose Take"
   (`engine/src/cmd/takes.rs:13-14`), status "Take {n} plays on {track}".
+- **The activation primitive and its callers.** `takes::activate_clip` (`engine/src/takes.rs:45`) returns a
+  refusal; `takes::set_active` (`:107`), the load migration (`takes_migration.rs:19`) and
+  `takes.set_active {clip}` (`cmd/takes.rs:97`) propagate it, but `settle_new_takes` discards it
+  (`takes.rs:284`, `let _ = activate_clip(...)`). `settle_new_takes` is called by audio placement
+  (`io/recording.rs:763`), MIDI placement (`midi_take.rs:508`) and Slice to MIDI (`cmd/slice_to_midi.rs:332`).
+- **Placement has one pre-commit check point.** `place_core` (`io/recording.rs:357-422`) prepares both media
+  kinds, numbers the pass and validates destinations before anything is committed; a failure there or later
+  rolls the document back and takes the refused-pass path (`refuse`, `:445`): take files kept as sources and
+  listed as unplaced, the MIDI journal kept. Live Stop, crash recovery (`Placement::Merged`, "no playlist
+  duplicated", `:285`) and the retry of a retained pass (`place_kept_core`, `:343`) all run through it. Audio
+  placement writes each piece with `edit::place_clip`, which clears whatever the piece covers on the active
+  playlist (`edit.rs:254-261`); settlement runs after it.
+- **Colors.** F.2's `accent` is the design language's `signal` (`TOKENS.accent` is `SIGNAL`,
+  `ui-studio/src/theme.rs:136` and `:210`), and egui measures in points, so F.2's "px" are points.
 - **Positions.** The transport counter prints `transit_time`'s bar, beat, sixteenth and tick as
   `"{bar:>3}. {beat}. {sixteenth}. {tick:03}"` (`ui-studio/src/transport.rs:192-197`), for example
   `  3. 2. 1. 000`; the export dialog and the Cursor menu line print it trimmed (`finish.rs:1025-1028`,
@@ -610,181 +630,227 @@ judging round. Facts about the code were read at `main` e16a0225; paths are unde
   `setup.session`'s label is "Session" (`engine/src/cmd/options.rs:150-152`).
 - **Session Settings** has one section today, Automation, with the touch-return slider
   (`ui-studio/src/session_settings.rs`).
-- **The recording-placement code** has open defects that comping adds work to: a read-only review of the
-  placement and recovery paths at e16a0225 found that crash recovery places audio without
-  preserving the material it covers, placement onto a frozen track bypasses the freeze guard, a refused
-  placement leaves its notices, counters and internal journal entries behind, a refused pass is not owned
-  durably when retention fails, and a converted source loses its identity across repeated recovery.
+- **The recording-placement code** has open defects: a read-only review of the placement and recovery paths at
+  e16a0225 found that crash recovery places audio without preserving the material it covers, placement onto a
+  frozen track bypasses the freeze guard (including a MIDI overdub merge), a refused placement leaves its
+  notices, counters and internal journal entries behind, a refused pass is not owned durably when retention
+  fails, and a converted source loses its identity across repeated recovery.
 
-### S.1 Lane height and the two lane forms (by delegation)
+### S.1 Take lanes are at least 44 points (by delegation)
 
-1. **Height.** Take lanes keep ADR 0044 decision 6's rule, unchanged: `clamp(22 × H / 46, 22, 220)`,
-   following the track's own height, with no separate handle and no new setting. The user makes lanes taller
-   by making the track taller (the existing height gestures, keys and View > Track Height). Reason: the rule
-   already gives about the mockup's height (42.1 points at the default Medium against the mockup's 44) and
-   scales with every existing size; a fixed height would break ADR 0044's proportional lanes, and a
-   user-resizable lane is a new handle and new view state for a gain of two points.
-2. **Waveform form** **(choice)**: a lane of 36 points or more draws its clips as the main row does (name
-   strip, then the waveform or notes in the body; at 36 the body is 12 points). **Name form**: a lane under 36
-   points draws each clip's body fill and name strip only, with no waveform or notes, so a thin sliver of
-   waveform never passes for a readable one. Every gesture of this amendment works in both forms.
-3. **Supersedes** nothing in ADR 0044; it adds the 36-point form threshold to decision 6 of this record as
-   ADR 0044 amended it.
+1. **Height.** An open take lane is `clamp(22 × H / 46, 44, 220)` points for a main row of H points: the
+   proportional rule of ADR 0044 decision 6 with its minimum raised from 22 to 44. New tracks (Small, 46) and
+   every height up to 92 points, Medium included, therefore get 44-point lanes, the mockup's height; Large gets 63.1, Jumbo 105.2,
+   Extreme 210.4. At Micro the main row is 16 points and each open lane 44, so a Micro track with its lanes
+   open is `16 + 44 × lanes` points tall; that is accepted, because lanes are opened to comp and comping needs
+   the waveform. There is no separate lane resize handle and no new setting or view state: the user makes
+   lanes taller by making the track taller (the existing height gestures, keys and View > Track Height).
+2. **One lane form.** Every lane draws its clips as the main row does: name strip, then the waveform or notes in
+   the body. At 44 points the lane clip is 38 points with a 24-point body, above `draw_clip`'s 4-point threshold,
+   so a lane never draws names only. Round 1's 36-point threshold and names-only form are dropped: no lane
+   height reaches them.
+3. **Supersedes** ADR 0044 decision 6's sentence "A take lane is `clamp(22 * H / D, 22, 220)`", which becomes
+   "A take lane is `clamp(22 * H / D, 44, 220)`", and the take-lane half of its gate line "At H=46, default
+   automation/take lanes are 56/22; at H=92 they are 112/44", which becomes "56/44" and "112/44". ADR 0044's
+   "Take lanes gain no separate handle", its automation-lane rules and every other rule stay. Reason: comping
+   is done by eye, a lane without a waveform defeats it, and new tracks are Small.
 
 ### S.2 A lane click switches the comp section under the pointer (by delegation)
 
-1. **The section.** For a click at position p on a lane clip c of take n, the section is
-   `[L, R)` with L = the greater of c's start and the last comp boundary at or before p, and R = the lesser
-   of c's end and the first comp boundary after p. A comp boundary is section C.7's junction: two adjacent
-   clips of two different take numbers on the active playlist, inside c's stack. Boundaries of other stacks
-   and gaps where nothing plays are not boundaries. With no boundary in c's stack (no comp yet), the section
-   is the whole clip c, which is today's behavior.
-2. **The command.** `takes.set_active {track, clip, at?}` gains `at`: with it, clip c's take plays over the
+1. **One logical-partition planner.** One pure engine function computes, for a take stack, the logical
+   partition of what plays: sort the stack's active-playlist clips by start, then end, then clip id; each
+   clip's logical interval is its stored range, except that where two consecutive clips overlap, the edge
+   between their intervals is the overlap's midpoint, `floor((overlap start + overlap end) / 2)`, which is
+   C.3's junction J for a recognized comp crossfade. A clip whose interval comes out empty or inverted owns
+   nothing and is dropped, and the edges are recomputed between the remaining consecutive clips until none is
+   dropped (each pass drops a clip, so this ends). Where consecutive intervals do not meet, the gap belongs to
+   no take. A **comp boundary** is a position where two logical intervals of different take numbers meet
+   (C.7, read through this partition). This is the virtually lifted ownership of A.3 and E.2. Execution of
+   every comp command and section click, the hover outline, the swipe ghost, lane drawing, lane hit-testing
+   and the take cache's boundaries (F.6) all read this one planner; none reads a clip's drawn extent or the
+   "on the active playlist" flag to decide who plays where. An overlap the planner places an edge in but C.3
+   does not recognize stays an edited overlap: an operation that must alter it refuses with C.3's text.
+2. **Lane drawing and hit-testing.** In the lane of take n, a take-n clip is drawn at full strength exactly
+   over the logical intervals where the planner says take n plays, and at 35 percent everywhere else,
+   including an active clip's crossfade extension past its logical interval. For a pointer at position p in
+   that lane, the first rule that applies decides:
+   - the planner says take n plays at p: no command; hover "Take {n} plays here";
+   - a take-n clip not on the active playlist has a stored range containing p: that clip is the candidate c
+     (where several do, the one with the latest start, then the lowest clip id); hover "Play take {n} here"
+     with the section outline of S.2.3;
+   - otherwise (p lies only on an active take-n clip's crossfade extension, with no other take-n material
+     there): no command, no outline, no hover text.
+   So a click in the outgoing handle of take A past J chooses A's remainder clip from J, and a click in the
+   incoming handle of take B before J chooses B's earlier clip up to J, because logically the other take
+   plays there.
+3. **The section.** For candidate c with stored range `[cs, ce)` and the click at p: L is the last comp
+   boundary of c's stack at or before p, R the first after p. The section is `[max(cs, L), min(ce, R))`; with
+   no boundary on one side, that side is c's own edge; with none on either side, the section is the whole of
+   c, which is today's behavior. A click exactly at a boundary J chooses the section to its right. Boundaries
+   of other stacks are not considered. Gaps are not boundaries (C.7), so a section can span gaps and,
+   across a gap, material of other takes:
+   - A plays `[0, 4)`, nothing `[4, 6)`, B `[6, 10)`; take C's lane clip spans `[0, 10)`. A click at 2 gives the
+     section `[0, 10)`: C plays over all of it, filling the gap and replacing both A and B, and the changed
+     range is `[0, 10)` (where nothing played and C now plays counts as changed).
+   - A plays `[0, 4)`, C `[5, 6)`, B `[7, 10)`, gaps between; take C's lane clip spans `[0, 10)`. A click at 2
+     gives the section `[0, 10)` and the changed ranges `[0, 5)` and `[6, 10)`: two disjoint ranges.
+     (Take C here has material on two playlists over `[5, 6)`, as hand edits can leave it.)
+4. **Section endpoints are kept.** A click selects exactly its section: D.2's minimum, outward absorption and
+   isolated-segment rejection do not apply. An existing short section can be chosen, and a remainder left
+   between c's edge and L or R keeps the take that played there, however short. Only fades may come out
+   shorter, under D.2's fade bounds and C.4's handle bounds, independently of the section.
+5. **The command.** `takes.set_active {track, clip, at?}` gains `at`: with it, clip c's take plays over the
    section containing `at`; without it, over the whole clip as today. Refusal "at must lie inside the clip"
-   when `at` is outside `[c.start, c.end)`. The section is computed in the engine from the document, by one
-   pure function the UI also calls on its cached boundaries for the hover outline, so the outline and the
-   command cannot disagree. It runs section A.3's transaction with the creation of new crossfades disabled
-   (C.1, E.4): an existing comp crossfade at L or R whose junction survives is lifted and laid back with its
-   own length and shape (C.5); a junction that disappears (the neighbor is take n) loses its crossfade with
-   it. Label "Choose Take", one undo step; a no-op leaves none. Reply as today plus `start`, `end` (the
-   section used) and `edges` (S.3.4).
-3. **The lane.** The click sends `at` = the pointer's sample (unsnapped; a click places no edge). A modifier
-   held during the click changes nothing **(choice)**. A click on a full-strength piece (take n already
-   plays there) sends nothing, as today. Hovering a dimmed piece outlines the section on the main row with
-   the comp ghost's outline (1 point `signal`, F.2) and no lane fill; the hover text stays "Play take {n}
-   here".
-4. **Status** **(choice)**: "Take {n} plays from {a} to {b} on {target}" (F.1's one-range form) with S.3's
-   crossfade suffix; "No comp change" when nothing changed.
-5. **Composition.** The lane label click (take n plays in every stack it has material in) is unchanged and
+   when `at` is outside `[c.start, c.end)`. The engine computes the section with the planner; the UI calls
+   the same pure function on its cached data for the outline, so outline and command cannot disagree. The
+   click runs A.3's transaction with the creation of new crossfades disabled (C.1, E.4), in five steps:
+   1. reversibly lift every recognized comp crossfade whose window meets the section (handle extensions and
+      inner fades; C.3);
+   2. exchange the logical material over the changed ranges and rejoin by decision 3's rule (A.1, A.3);
+   3. for each lifted junction whose position is still a comp boundary, lay back its previous length, shape
+      and curvature as the request, subject to C.3's reversibility, C.4's handle and mapping bounds (the take
+      now beside it may have shorter handles) and D.2's fade bounds; "its own length" is a request, not a
+      promise, and the actual length is reported (S.10);
+   4. a lifted junction whose position is no longer a comp boundary (the neighbor is now take n, or a gap)
+      gets no crossfade;
+   5. if any step cannot preserve complete clip processing (A.8, C.3), refuse the whole command with that
+      rule's text and change nothing: document, clip-id allocator, revision and history stay as they were.
+   A new junction the click makes at c's edge is hard. Label "Choose Take"; a successful click is one undo
+   step and a true no-op none. The same five steps are how every comp command lifts and lays back; the
+   commands differ only in their requests (S.10) and in whether new junctions get crossfades (C.1).
+6. **Reply and status.** The reply is today's `{moved, take}` plus `changed`, `segments` (A.2's changed
+   ranges, possibly several and disjoint), `start` and `end` (the section) and `edges` (S.10). The status is
+   F.1's one-range or several-ranges text built from `segments`, then S.10's edge suffix; "No comp change"
+   when `segments` is empty and nothing else changed. A modifier held during the click changes nothing
+   **(choice)**; Shift stays the snap bypass of drags only.
+7. **Composition.** The lane label click (take n plays in every stack it has material in) is unchanged and
    still a whole-take choice. **Use Take {n} for Selection** ignores sections: it comps exactly the time
-   selection, as a swipe over that range does, with crossfades at the new boundaries. A swipe is the way to
-   choose a range other than a section; a click is the way to swap the take of one section.
-6. **Supersedes** decision 6's "A click on a lane's clip makes its take play there" (it now plays over the
-   comp section under the pointer); F.1's "the click of decision 6 is unchanged"; and E.4's first sentence
-   for slice 3, which becomes: "A clicked-clip choice uses the section rule of S.2 on the lead and the same
-   range on every participating member." Reason: after a few swipes one dimmed clip spans several sections,
-   and a click that switches all of them throws away comp work the user did not point at; the section under
-   the pointer is what other DAWs' take lanes switch.
+   selection, as a swipe over that range does, under D.2. A swipe is the way to choose a range other than a
+   section; a click is the way to swap the take of one section.
+8. **Supersedes** decision 6's "A click on a lane's clip makes its take play there" (it now plays over the
+   section under the pointer); F.1's "the click of decision 6 is unchanged"; F.3's "Highlight and dim stay as
+   decision 6 draws them" (they follow the planner, S.2.2); and E.4's first sentence for slice 3, which
+   becomes: "A clicked-clip choice uses the section rule of S.2 on the lead and the same range on every
+   participating member." Reason: after a few swipes one dimmed clip spans several sections, and a click that
+   switches all of them throws away comp work the user did not point at.
 
-### S.3 The crossfade default, its controls and the status line (by delegation)
+### S.3 The crossfade default and its two levels (by delegation)
 
-1. **Default.** A comp boundary that a swipe or Use Take {n} for Selection creates gets the session's comp
-   crossfade, default 10 ms Equal Power, as C.2 says. Off is reachable at three levels: per boundary
-   (**Remove Crossfade** in the boundary menu, S.4), per session from the lane menu (**Comp Crossfade** >
-   **Off**, S.8) and in Session Settings (S.8).
-2. **The tension, recorded.** The project rule is that transit makes no audible change the user did not
-   apply. Section C's exception stays, for three reasons: a hard cut between two takes of one performance
-   steps the waveform at the cut, which is heard as a click on most sustained material, so a hard cut is
-   itself an audible artifact the user did not ask for; the user who swipes has asked for the transition, and
-   a short blend is the transition without a defect; and the exception is bounded (only junctions a comp
-   command creates, never a click, a whole-take choice, a recording or a boundary move: S.3.5), visible (S.4),
-   named in the status line every time (S.3.3), undone with the gesture, and one menu row from Off. The
-   default is the maintainer's to flip to Off; doing so changes one constant and no other rule.
-3. **Never silent.** After every `takes.comp` (swipe, Use Take {n} for Selection) and every lane click, the
-   status line is F.1's text, then the crossfade suffix built from the reply's `edges` (S.3.4), then E.2's
-   skipped suffix. The first two forms below occur only after `takes.comp`; after a click only the entry
-   forms can occur, for a laid-back crossfade that was shortened:
-   - every new junction on an audio track got exactly the session length and no laid-back crossfade
-     changed: `; {len} crossfade at each edge`
-     (two or more new junctions) or `; {len} crossfade at the edge` (one);
-   - the session setting is Off and the command made at least one new audio junction:
-     `; no crossfade: Comp Crossfade is Off`;
-   - otherwise, one entry per new junction and per laid-back crossfade whose length changed, in time order, at
-     most three, then `; and {k} more`: `; {len} crossfade at {pos}` (full length),
-     `; {len} crossfade at {pos}: {reason}` (shortened) or `; no automatic crossfade at {pos}: {reason}`
-     (shortened to nothing);
-   - nothing on a MIDI track, and nothing when no junction was made or changed.
-   `{reason}` is one of: "the take has no more audio past its edge" (source handle), "a neighboring section
-   is short" (segment length), "a neighboring fade is in the way" (neighboring fade), "the session starts
-   there" (session start), "existing clip processing is preserved" (C.3), "this clip mapping takes no
-   automatic crossfade" (C.4's looped and non-unit mappings). The odd-sample rounding of C.4 is not a
-   shortening and has no reason. `{len}` **(choice)** is the actual overlap, `samples / rate × 1000` ms
-   rounded to 0.1 ms and printed without a trailing ".0" (`10 ms`, `4.7 ms`); the same format is used by
-   every comp crossfade string of this record (tooltip, menus, Session Settings, C.6's statuses).
-   **Supersedes** C.4's standalone text "No automatic crossfade for this clip mapping", which becomes the
-   suffix entry above; C.3's "No automatic crossfade at {position}: existing clip processing is preserved"
-   is kept as the suffix entry with a lowercase first word.
-4. **Reply data.** `takes.comp`, `takes.comp_boundary` and `takes.set_active` replies gain
-   `edges: [{at, samples, requested, reason}]`: one per new junction of `takes.comp`, and one per lifted
-   crossfade, of any of the three commands, laid back at a different length. A junction made by
-   `takes.set_active` or by a boundary command requests no crossfade and is not listed: `samples` the overlap laid (0 for none), `requested` the setting's `2 × floor(L / 2)` (or
-   the lifted length), `reason` null or one of `source_handle`, `segment_length`, `neighboring_fade`,
-   `session_start`, `clip_processing`, `clip_mapping`, `off`. The status line is built from `edges` only.
+1. **Default.** A comp boundary that `takes.comp` creates (a swipe, Use Take {n} for Selection) gets the
+   session's comp crossfade, default 10 ms Equal Power, as C.2 says.
+2. **Two levels, no lane level.** The crossfade is set per boundary and per session. Per boundary: the
+   boundary menu's lengths and **Remove Crossfade**, which run `takes.comp_crossfade` (C.6, S.8.4). Per
+   session: the **Comp crossfade** row of Session Settings (S.8.1), which sets the session's value for
+   boundaries made after the change on every track. The lane menu's entry is a shortcut to that same session
+   setting and says so: it is labeled **Session Comp Crossfade** and its hover reads "Sets the session's comp
+   crossfade for boundaries made after the change, on every track. Existing crossfades stay as they are."
+   There is no per-lane or per-track crossfade setting; this record departs from the input's per-lane level
+   (delegated; listed below). Reason: a per-lane value is new stored state on a lane that is only a view of a
+   take number, and the two existing levels already reach every boundary.
+3. **The tension, recorded.** The project rule is that transit makes no audible change the user did not
+   apply. Section C's exception stays: a hard cut between two takes of one performance steps the waveform at
+   the cut, which is heard as a click on most sustained material, so a hard cut is itself an audible artifact
+   the user did not ask for; the user who swipes has asked for the transition; and the exception is bounded
+   (only junctions `takes.comp` creates, never a click, a whole-take choice, a recording or a boundary
+   command: S.3.5), visible (S.4), named in the status line (S.10), undone with the gesture, and one menu row
+   from Off. The default is the maintainer's to flip to Off; doing so changes one constant and no other rule.
+4. **A swipe edge at an existing junction keeps that junction's kind.** A new swipe edge, or any changed-range
+   end, that lands at the exact position of a comp boundary that existed before the command reuses that
+   junction, even when the take numbers on either side change: a hard junction stays hard, and a crossfaded
+   one keeps its length request, shape and curvature (S.2.5's steps 3 and 4 apply). Only a position that was
+   no comp boundary before the command is a **created** junction. **Supersedes** C.5's "a junction the comp
+   command created gets the setting's" by this definition of created; C.5's other clauses stay.
 5. **A moved boundary keeps its kind (choice).** A boundary drag never creates a crossfade, nor does a
-   Remove Boundary that stops at a gap and so moves the boundary (D.4): a crossfaded
-   boundary keeps its length, shape and curvature (shortened only by D.2's bounds, reported by the suffix of
-   S.7), and a hard boundary stays hard. **Supersedes** D.3's "a moved hard boundary uses the current
+   Remove Boundary that stops at a gap and so moves the boundary (D.4): a crossfaded boundary keeps its length
+   request, shape and curvature (laid back under D.2's bounds and reported, S.10), and a hard boundary stays
+   hard. A restored crossfade that its bounds shortened to zero is hard from then on, and moving it later keeps
+   it hard (no provenance is stored). **Supersedes** D.3's "a moved hard boundary uses the current
    automatic-crossfade setting" and removes `takes.comp_boundary` and "a boundary drag" from C.1's list of
-   commands that create crossfades, leaving `takes.comp`, the lane swipe and Use Take {n} for Selection. Reason: a boundary the user set to Off would otherwise get a crossfade back when moved, and
-   the data cannot tell a hard boundary the user chose from one with no handle; keeping it hard is the
-   choice that adds no processing.
+   commands that create crossfades, leaving `takes.comp`, the lane swipe and Use Take {n} for Selection.
+   Reason: a boundary the user set to Off would otherwise get a crossfade back when moved, and the data cannot
+   tell a hard boundary the user chose from one with no handle.
 
 ### S.4 Boundary marks: crossfaded and hard look different at every zoom (by delegation)
 
 A 10 ms crossfade is under one point wide at the default zoom, so the mark carries the difference, not the
-fade. Both marks sit on the main row at the junction J, snapped to whole pixels at every scale; the tab is
-`CLIP_NAME_H` (14) tall at the top of the clip strip and 10 points wide, centered on J; the line is 2 points
-wide from the tab's foot to the row's bottom inset, and 1 point at 30 percent through every open lane (F.4).
-Alpha is 60 percent at rest and 100 percent on hover and during a drag, for the tab and the main-row line
-together. No new token; no color carries meaning beyond what F.4 already uses.
+fade. Marks are drawn from the take cache's boundaries (F.6), which come from the planner (S.2.1).
 
-| | Tab | Line |
-|---|---|---|
-| **Crossfaded** (overlap > 0) | filled `selection.outline`, radius 2, with an X cut into it: two 1-point strokes in `bg.window` from (J − 3, top + 4) to (J + 3, top + 10) and from (J − 3, top + 10) to (J + 3, top + 4) | solid `selection.outline` |
-| **Hard** (no overlap; every MIDI boundary) | hollow: a 1.5-point inside stroke of `selection.outline`, radius 2, no fill | solid `selection.outline` |
+1. **Two installments.** Installment 2.3 draws the marks, noninteractive: tab and line only, no hit area, no
+   hover, no cursor, no input taken, so every lane and clip gesture under them works as without them.
+   Installment 2.4 adds the hit area, tooltip, cursor, drag and menus.
+2. **Geometry.** Let the main row's clip rectangle at J (as `draw_clip` places the clips there) span
+   `[top, bottom]`. The tab is centered on J, snapped to whole pixels at every scale, 10 points wide and
+   `min(14, bottom − top)` points tall from `top`; the main-row line is 2 points wide from the tab's foot to
+   `bottom`, drawn only when that length is positive; in every open lane a 1-point line at 30 percent alpha
+   runs the lane's height and is paint only, never a hit target. At Micro the clip rectangle is 14 points, so
+   the tab fills it and no main-row line is drawn. Every rectangle is built as a minimum and a maximum with the
+   maximum never below the minimum, and is intersected with the timeline and the row; an empty intersection
+   paints nothing and hits nothing. Alpha is 60 percent at rest and 100 percent on hover and during a drag
+   (2.4), for the tab and the main-row line together. No new token.
 
-The X repeats the crossfade X every overlap already draws (`fades.rs`, `draw_cross`), which still draws under
-the mark at its true width once a zoom makes it wider than 2 points. `bg.window` is chosen for the cut because
-it contrasts with `selection.outline` in both themes. **Hit area (choice):** the tab plus a strip 6 points
-wide centered on J down the main row; inside it the boundary wins over clip movement, clip edge trims and the
-two clips' inner fade handles (F.8 named clip movement only). A one-sided trim at a boundary is therefore made
-from a lane or after Flatten (open point 2).
+   | | Tab | Line |
+   |---|---|---|
+   | **Crossfaded** (overlap > 0) | filled `selection.outline`, radius 2, with an X cut into it: two 1-point strokes in `bg.window` between the points (J − 3, top + 4) and (J + 3, top + 10), and (J − 3, top + 10) and (J + 3, top + 4), each end clamped into the tab | solid `selection.outline` |
+   | **Hard** (no overlap; every MIDI boundary) | hollow: a 1.5-point inside stroke of `selection.outline`, radius 2, no fill | solid `selection.outline` |
 
-**Tooltip.** Line 1 is F.4's "Comp boundary: take {a} | take {b}. Drag to move; right-click for options".
-Line 2: `Crossfade {len}, {shape}` (shape as `FadeShape::label` prints it, for example "Equal Power") on a
-crossfaded boundary, `No crossfade (hard cut)` on a hard audio boundary, no second line on MIDI.
-
-**Cursor (choice):** the horizontal resize cursor over the hit area and during a boundary drag (F.4); the
-default arrow everywhere else in a lane, during a swipe and over the chip.
+   At Micro the X keeps its two strokes inside the 14-point tab. The X repeats the crossfade X every overlap
+   already draws (`fades.rs`, `draw_cross`), which still draws under the mark at its true width once a zoom
+   makes it wider than 2 points. `bg.window` contrasts with `selection.outline` in both themes.
+3. **Low zoom.** Tabs of boundaries closer than 10 points overlap. They paint in increasing J, so the later
+   tab is on top. Each boundary's layout record carries its tab rectangle and the width of it left visible by
+   later tabs; a tab with at least 3 visible points shows its kind. Zooming in separates them.
+4. **Hit area (2.4).** The tab plus a strip 6 points wide centered on J over `[top, bottom]` of the main row,
+   intersected with the timeline; never in a lane. Where two boundaries' hit areas overlap, the boundary whose
+   J is nearest the pointer's x wins, and on a tie the later one (the one painted on top). Inside its hit
+   area a boundary wins over clip movement, clip edge trims and the two clips' inner fade handles (F.8 named
+   clip movement only). Lanes have no clip trims, so nothing in a lane competes. Trimming a comp piece's edge
+   at a boundary is done by moving the boundary (D.3); a one-sided trim there (leaving a gap or an overlap) is
+   deferred: it is a later task line on the slice 2 tracking issue, and Flatten is not offered as its route.
+5. **Tooltip (2.4).** Line 1 is F.4's "Comp boundary: take {a} | take {b}. Drag to move; right-click for
+   options". Line 2: `Crossfade {len}, {shape}` (shape as `FadeShape::label` prints it, for example "Equal
+   Power") on a crossfaded boundary, `No crossfade (hard cut)` on a hard audio boundary, no second line on
+   MIDI.
+6. **Cursor (2.4, choice):** the horizontal resize cursor over the hit area and during a boundary drag (F.4);
+   the default arrow everywhere else in a lane, during a swipe and over the chip.
 
 ### S.5 MIDI boundaries (by delegation)
 
 1. **Menu.** The boundary menu on a MIDI track holds only **Remove Boundary**; the crossfade rows and Remove
-   Crossfade are left out, not greyed. On a MIDI track's lanes the lane menu leaves out **Comp Crossfade**
-   **(choice)**, by the same reason: a control that cannot act on this track is not shown.
-2. **Notes across a boundary** are A.5's rule, unchanged: on unlooped MIDI a note belongs to the piece its
-   start lies in, keeps its stored length, and is cut no later than the left piece's end; a right-take note
-   whose attack was cut away is not retriggered; looped MIDI keeps its loop rules. This record adds no MIDI
-   rule.
-3. A MIDI boundary is always drawn hard (S.4) and never gets a status suffix (S.3.3).
+   Crossfade are left out, not greyed. On a MIDI track's lanes the lane menu leaves out **Session Comp
+   Crossfade** **(choice)**: a control that cannot act on this track is not shown; Session Settings keeps the
+   session-wide row.
+2. **Notes across a boundary** are A.5's rule, unchanged. This record adds no MIDI rule.
+3. A MIDI boundary is always drawn hard (S.4); its edges report hard cuts (S.10).
 
 ### S.6 The "n takes" chip (by delegation)
 
-One chip per stack, not per playing clip: on the stack's last playing clip (the active clip with the greatest
-end inside the stack), at its right end, the wide form (64 × 12.5 points, `{n} takes`) when that clip is at
-least 72 points wide and the 10-point glyph `[end − 12, end − 2]` otherwise. A comp boundary is interior to a
-stack, so no boundary lies at that end; a chip whose rectangle, widened by 2 points a side, would still meet a
-boundary tab (a last piece narrower than about 19 points) is not drawn in that frame **(choice)**. The T
-button and the track menu always show or hide the lanes. The existing rule that hides chips on a main row under
-24 points stays. **Supersedes** the per-clip chip of `take_lanes.rs` (view behavior, no record text).
+One chip per stack, not per playing clip: on the stack's last playing piece (the active clip with the greatest
+logical end inside the stack, S.2.1), at its right end, the wide form (64 × 12.5 points, `{n} takes`) when that
+piece is at least 72 points wide and the 10-point glyph `[end − 12, end − 2]` otherwise. A chip whose rectangle,
+widened by 2 points a side, would meet a boundary tab (a last piece narrower than about 19 points), or whose
+rectangle lies outside the timeline (the last piece is scrolled off), is not drawn in that frame **(choice)**.
+The T button and the track menu always show or hide the lanes. Chips stay hidden on a main row under 24 points.
+**Supersedes** the per-clip chip of `take_lanes.rs` (view behavior, no record text).
 
 ### S.7 Drag readouts (by delegation)
 
 A small field near the pointer while a swipe or a boundary drag is in progress, never otherwise:
-`surface.inset` fill, 1-point `line.strong` edge, radius 3, height 17, Mono 400 11 in `text`, 5 points of
-padding a side; its top-left 14 points right of the pointer and 4 points below the lane's top (the main row's
-top for a boundary drag), flipped to end 14 points left of the pointer when it would cross the timeline's right
-edge **(choice)**. Positions use the transport counter's format, trimmed (`bars_beats`, as the export dialog
-prints it):
+`surface.inset` fill, 1-point `line.strong` edge, radius 3, height 17, Mono 400 11 in `text`, 5 points of padding
+a side, so its width W is the text's width plus 10. Positions use the transport counter's format, trimmed
+(`bars_beats`, as the export dialog prints it):
 
 - swipe: `Take {n} · {a} – {b}`, the two snapped edges in time order (the requested range; the ghost shows the
   planned segments), for example `Take 2 · 2. 3. 1. 000 – 4. 2. 1. 000`; with Shift the ticks show the
   unsnapped edge;
-- boundary drag: `Boundary {from} → {to}`, `{to}` being the proposed position after D.3's clamping, which is
-  also where the 2-point drag line (F.2) is drawn **(choice)**.
+- boundary drag (2.4): `Boundary {from} → {to}`, `{to}` being the proposed position after D.3's clamping,
+  which is also where the 2-point drag line (F.2) is drawn **(choice)**.
 
-Status after a boundary move: "Comp boundary moved to {pos} on {target}" (F.4) followed by S.3.3's entries
-for a crossfade the move shortened.
+**Placement and containment.** With the pointer at x and the timeline spanning `[left, right]`: the field's
+left edge is x + 14 when `x + 14 + W ≤ right`; otherwise x − 14 − W when that is at least `left`; otherwise
+(neither side fits) `clamp(x + 14, left, right − W)`, and `left` when W exceeds the timeline's width, where
+the field is clipped at `right` (the only case in which its text may be cut, outside the domain of the
+truncation gate). Its top is 4 points below the lane's top (the main row's top for a boundary drag), clamped so
+the field stays inside the timeline vertically.
 
 ### S.8 Session Settings and the lane menu (by delegation)
 
@@ -792,74 +858,210 @@ for a crossfade the move shortened.
    a combo box with Off, 5 ms, 10 ms, 20 ms, and the existing fade-shape selector beside it (F.8). A value set
    over the protocol that matches no preset (C.2: integers 0 to 100) is shown in the face and as one more
    checked row at the end of the list, `{x} ms`; choosing it sends nothing. There is no typed field
-   **(choice)**: the protocol's range stays reachable over the protocol, as C.2 says. The shape selector stays
-   enabled while Off **(choice)**: the shape is stored and applies when a length is chosen again. Under the row
-   in `text.faint` 11: "A swipe blends the two takes over this length at each edge it makes. Off makes hard
-   cuts. Saved with the session."
+   **(choice)**. The shape selector stays enabled while Off **(choice)**: the shape is stored and applies when a
+   length is chosen again. Under the row in `text.faint` 11: "A swipe blends the two takes over this length at
+   each edge it makes. Off makes hard cuts. Saved with the session."
 2. **The lane menu** on an audio track, in this order: Flatten Takes, Delete Take {n}, a separator, Use Take {n}
-   for Selection, Comp Crossfade ▸ with Off, 5 ms, 10 ms, 20 ms (and the custom row as above), the current one
-   checked. The Comp Crossfade row's hover: "Applies to boundaries made after the change. Existing crossfades
-   stay as they are." The popup is wide enough for `Use Take 9999 for Selection` at Sans 12 with no truncation
-   (it is 150 points today).
-3. **Commands and strings.** Both run `setup.session {comp_crossfade_ms}` or `{comp_crossfade_shape}`, one
-   undo step labeled "Session"; status `Comp crossfade for new boundaries: {len}, {shape}` or
-   `Comp crossfade for new boundaries: Off` **(choice)**.
-4. **Boundary menu** on an audio boundary (F.4's rows): Crossfade 5 ms, Crossfade 10 ms, Crossfade 20 ms, the
-   actual length checked, a separator, Remove Crossfade, Remove Boundary. A length that matches no preset adds
-   a checked row `Crossfade {len}` after the presets; choosing it sends nothing. A preset matches when its laid
-   length at the session rate (`2 × floor(floor(ms × rate / 1000) / 2)` samples) equals the actual overlap.
-   On a hard boundary no row is checked and Remove Crossfade is disabled with the hover "This boundary has no
-   crossfade" **(choice)**.
+   for Selection, **Session Comp Crossfade** ▸ with Off, 5 ms, 10 ms, 20 ms (and the custom row as above), the
+   session's current value checked, hover as in S.3.2. The popup is wide enough for `Use Take 9999 for
+   Selection` and `Session Comp Crossfade` at Sans 12 with no truncation (it is 150 points today).
+3. **Commands and strings.** The Session Settings row and the lane menu shortcut both run `setup.session
+   {comp_crossfade_ms}` or `{comp_crossfade_shape}`, one undo step labeled "Session"; status `Comp crossfade
+   for new boundaries: {len}, {shape}` or `Comp crossfade for new boundaries: Off` **(choice)**. **Supersedes**
+   C.2's lane menu label "Comp Crossfade", which becomes "Session Comp Crossfade"; the Undo History label of
+   the boundary commands stays "Comp Crossfade".
+4. **Boundary menu (2.4)** on an audio boundary (F.4's rows): Crossfade 5 ms, Crossfade 10 ms, Crossfade 20 ms,
+   the actual length checked, a separator, Remove Crossfade, Remove Boundary. A length that matches no preset
+   adds a checked row `Crossfade {len}` after the presets; choosing it sends nothing. A preset matches when its
+   laid length at the session rate (`2 × floor(floor(ms × rate / 1000) / 2)` samples) equals the actual
+   overlap. On a hard boundary no row is checked and Remove Crossfade is disabled with the hover "This boundary
+   has no crossfade" **(choice)**.
 
 ### S.9 Order of work: slice 2 in five installments (by delegation)
 
-Recording placement is changed by slice 2 (A.4: crossfades are lifted before a pass is placed, and a
-comp-preflight refusal keeps the pass for retry). That part lands only after the placement fixes the review
-named, in this order of need: placement onto a frozen track refused for the whole pass (including a MIDI
-overdub merge); crash recovery preserving the earlier takes it covers, as live placement does; a complete
-refusal boundary (notices, counters and internal journal entries rolled back with the document); durable
-ownership of a refused pass until its retention succeeds, with an unreadable journal never deleted; and source
-identity that survives recovery of a converted take. Comp planning, boundary math, the crossfade engine and the
-whole UI do not depend on them and may land first. Each installment builds, ships alone and adds no surface a
-later one replaces; each updates the control protocol, the user guide and help in the same landing (F.9).
-Installments 1 and 2 change the shared take primitive (`activate_clip`) and run the full workspace test.
+Each installment builds, ships alone and adds no surface a later one replaces; each updates the control
+protocol, the user guide and help in the same landing (F.9). "Nothing in the app" does not mean invisible:
+2.1 and 2.2 change `takes.set_active`, the shared activation primitive and what the protocol can put in a
+document, so existing lanes, playlist selection, recording and Flatten meet those results at once; S.11
+protects recordings from 2.1 on.
+
+**Prerequisites of 2.1** (not only of 2.5), each landed first with its own tests: placement onto a frozen
+track refused for the whole pass, including a MIDI overdub merge; crash recovery preserving the earlier takes
+it covers, as live placement does; and a complete refusal boundary (notices, counters and internal journal
+entries rolled back with the document). **Prerequisites of 2.5** in addition: durable ownership of a refused
+pass until its retention succeeds, with an unreadable journal never deleted; and source identity that
+survives repeated recovery of a converted take. Linking each to its issue is a dispatch prerequisite of the
+installment that needs it, and that installment's result note names their landed commits.
 
 | # | Work | What the user sees | Tests (new names in bold) |
 |---|---|---|---|
-| 2.1 | Engine comp model and boundary math: `takes.comp`, `takes.comp_boundary` (move and remove) and `takes.set_active {at}` (S.2) with the shared contract (A.2), the atomic plan (A.3), MIDI partition (A.5), clipping, minimum and absorption (A.6, D.2), boundary move and removal (D.3, D.4), pre-count positions (D.6), preservation (A.8); `CompCrossfade`, its load repair and `setup.session` fields (C.2). Every junction is hard in 2.1; an existing overlap the plan must alter refuses (C.3's edited-overlap rule). | Nothing in the app. Over the protocol: comping with hard junctions, one undo step per command; the protocol page says crossfades arrive with 2.2. | `a_swipe_plays_the_take_exactly_over_the_range_and_conserves_material`, `swiping_the_old_take_back_rejoins_one_clip_with_whole_notes_and_fades`, `a_boundary_moved_and_moved_back_restores_the_take_material`, `a_swipe_where_the_take_already_plays_leaves_no_undo_step`, `one_comp_command_is_one_undo_step`, `a_short_remainder_is_absorbed_and_a_short_segment_is_dropped`, `a_swipe_is_clipped_to_a_shorter_take`, `a_frozen_track_refuses_every_comp_command_before_any_change`, `comp_works_before_bar_one`, `a_midi_note_across_a_boundary_sounds_in_the_left_piece_and_returns_whole`, `delete_take_refuses_a_partly_comped_take`, `the_comp_crossfade_setting_round_trips_and_the_default_writes_nothing`, `setup_session_refuses_an_out_of_range_comp_crossfade`, `more_than_one_track_is_refused_until_group_comping`, `manual_asymmetric_crossfade_is_preserved_or_refused_without_change`, `comp_cut_through_existing_fade_preserves_render_or_refuses`, `comp_preserves_loop_phase_and_stretched_source_mapping`, `comp_does_not_expose_duplicate_playlist_copies_as_takes`, `unchanged_unnumbered_comp_does_not_materialize_or_allocate`, `batch_activation_does_not_invalidate_pending_piece_ids`, `one_sample_boundary_move_is_not_dropped_as_a_short_swipe`, `remove_boundary_stops_at_the_first_source_gap`, `comp_conserves_source_intervals_notes_and_controllers_not_only_lengths`, `comp_undo_redo_restores_exact_snapshots`, `midi_boundary_orders_note_off_and_pedal_release_before_right_events`, `midi_boundary_preserves_pitch_bend_and_program_stream_semantics`, `looped_midi_and_negative_pickups_keep_their_existing_mapping`, **`set_active_at_chooses_the_comp_section_under_the_position`**, **`set_active_at_with_no_boundary_chooses_the_whole_clip`**, **`set_active_at_outside_the_clip_is_refused`** |
-| 2.2 | Engine crossfades: recognition, lift and lay (C.3 to C.5), creation reversibility and omission (C.3), fade bounds (C.4, D.2), `takes.comp_crossfade` (C.6), `edges` in every reply (S.3.4), a moved boundary keeps its kind (S.3.5), `takes.set_active` lifting and laying back (A.4's first paragraph), Flatten over crossfades (A.7). | Nothing in the app. Over the protocol: swipes make crossfades at new junctions. | `removing_a_boundary_leaves_no_fade_inside_a_take`, `laying_and_lifting_a_comp_crossfade_is_the_identity`, `no_comp_crossfade_next_to_a_looped_or_stretched_clip`, `a_comp_crossfade_is_shortened_symmetrically_to_the_handles`, `comp_crossfade_render_passes_the_discontinuity_probe_and_a_hard_cut_fails`, **`choosing_a_take_after_a_comp_leaves_no_fade_inside_a_take`** (the choosing half of `choosing_a_take_and_recording_after_a_comp_leave_no_fade_inside_a_take`), `flatten_keeps_what_the_comp_sounded_like`, `unequal_inner_fade_shapes_are_not_normalized_by_comping`, `crossfade_round_trip_preserves_complete_clips_after_save_reload`, `crossfade_handles_preserve_gain_points_sync_points_and_outer_fades`, `boundary_fade_resize_cannot_overlap_neighboring_fades`, `flatten_render_matches_before_and_after_with_short_handles`, `new_crossfade_lay_then_persisted_lift_restores_logical_clips`, `unrepresentable_automatic_fade_is_omitted_without_resetting_processing`, **`comp_crossfade_render_matches_the_fade_law_reference`**, **`a_moved_boundary_keeps_its_crossfade_or_its_hard_cut`**, **`comp_replies_report_every_new_and_shortened_edge`**; `a_frozen_track_refuses_…` and `more_than_one_track_…` extended to `takes.comp_crossfade` |
-| 2.3 | The swipe: lane `click_and_drag` surface, ghost and readout (F.1, F.2, S.7), the section click and its hover outline (S.2), Use Take {n} for Selection (F.5), the take cache's boundaries (F.6), the lane forms (S.1), the lane menu's Comp Crossfade submenu and the Session Settings row (S.8), every status string with the crossfade suffix (S.3.3), help for the comp crossfade setting (F.7). | Swipe comping on audio and MIDI lanes with crossfades at new edges, named in the status line every time; a click swaps one section; Off one menu row away. The crossfade is visible as today's 2-point sliver; boundaries have no handle yet, so nothing invites a drag that does not exist. | `a_lane_drag_runs_one_comp_with_the_snapped_range`, `shift_drag_comps_without_snapping`, `the_ghost_changes_nothing_until_release`, `stale_or_cancelled_swipe_commits_nothing`, `use_take_for_selection_comps_the_time_selection_and_is_disabled_without_one`, `the_take_cache_recomputes_no_boundaries_without_an_edit`, **`a_lane_click_switches_only_the_comp_section_under_the_pointer`** (replaces `a_lane_click_still_chooses_the_whole_clip`), **`a_lane_click_with_no_comp_chooses_the_whole_clip`**, **`the_section_hover_outlines_what_a_click_switches`**, **`a_swipe_over_a_gap_ghosts_only_covered_segments`**, **`the_swipe_readout_prints_transport_positions`**, **`comp_status_names_the_crossfade_after_every_swipe`**, **`the_comp_crossfade_menu_and_session_row_set_the_setting`**, **`comp_crossfade_controls_are_absent_on_midi_lanes`**, **`take_lanes_draw_content_from_36_points_and_names_below`**, **`swipe_layout_holds_at_three_scales`** |
-| 2.4 | Boundaries: handles with the crossfaded and hard marks, hit area and priority, tooltip, drag with line and readout, the boundary menu (audio, hard, custom length, MIDI), the chip once per stack (S.4 to S.6, S.8.4), help for the boundary handle (F.7). | Boundaries can be seen, told apart, dragged, adjusted and removed; the chip no longer sits under a tab. | `the_boundary_handle_drags_and_its_menu_removes`, **`crossfaded_and_hard_boundaries_draw_different_tabs_at_every_zoom`**, **`the_boundary_menu_checks_the_actual_length_and_shows_a_custom_one`**, **`a_midi_boundary_menu_has_only_remove_boundary`**, **`the_boundary_drag_readout_shows_the_clamped_position`**, **`a_boundary_drag_is_one_undo_step`**, **`the_boundary_handle_wins_over_clip_move_trim_and_fade_handles`**, **`the_take_chip_never_touches_a_boundary_tab`** |
-| 2.5 | Recording over a comp (after the placement fixes above): A.4's second paragraph: crossfade preflight and lifting before a pass duplicates or replaces playlist material, comp-preflight refusals as recoverable placement refusals, MIDI placed, empty and refused outcomes. | Recording over a comp keeps its crossfades whole or refuses the pass with "Recording kept but not placed: {reason}", the pass kept for retry. | `recording_over_comp_lifts_before_duplicate_and_placement`, `refused_midi_placement_keeps_a_discoverable_unplaced_journal`, **`recording_after_a_comp_leaves_no_fade_inside_a_take`** (the recording half), **`crash_recovery_over_a_comp_keeps_earlier_takes_and_lifts_crossfades`**, **`a_comp_preflight_refusal_keeps_the_pass_durably_for_retry`** |
+| 2.1 | Engine comp model and boundary math: the planner (S.2.1); `takes.comp`, `takes.comp_boundary` (move and remove) and `takes.set_active {at}` (S.2) with the shared contract (A.2), the atomic plan (A.3), MIDI partition (A.5), clipping, minimum and absorption (A.6, D.2), boundary move and removal (D.3, D.4), pre-count positions (D.6), preservation (A.8); `edges` in every reply (S.10; in 2.1 every edge is hard with `requested` 0 and `limit` null, and 2.2 fills in requests); `CompCrossfade`, its load repair and `setup.session` fields (C.2). Every junction is hard in 2.1; an existing overlap the plan must alter refuses (C.3's edited-overlap rule). The interim recording refusal and the activation-caller audit (S.11). | Nothing in the app's controls. Over the protocol: comping with hard junctions, one undo step per command; the protocol page says crossfades arrive with 2.2. A recording pass that meets a comp crossfade (from a session loaded from another build or a hand-made overlap between takes) is refused and kept (S.11). | `a_swipe_plays_the_take_exactly_over_the_range_and_conserves_material`, `swiping_the_old_take_back_rejoins_one_clip_with_whole_notes_and_fades`, `a_boundary_moved_and_moved_back_restores_the_take_material`, `a_swipe_where_the_take_already_plays_leaves_no_undo_step`, `one_comp_command_is_one_undo_step`, `a_short_remainder_is_absorbed_and_a_short_segment_is_dropped`, `a_swipe_is_clipped_to_a_shorter_take`, `a_frozen_track_refuses_every_comp_command_before_any_change`, `comp_works_before_bar_one`, `a_midi_note_across_a_boundary_sounds_in_the_left_piece_and_returns_whole`, `delete_take_refuses_a_partly_comped_take`, `the_comp_crossfade_setting_round_trips_and_the_default_writes_nothing`, `setup_session_refuses_an_out_of_range_comp_crossfade`, `more_than_one_track_is_refused_until_group_comping`, `manual_asymmetric_crossfade_is_preserved_or_refused_without_change`, `comp_cut_through_existing_fade_preserves_render_or_refuses`, `comp_preserves_loop_phase_and_stretched_source_mapping`, `comp_does_not_expose_duplicate_playlist_copies_as_takes`, `unchanged_unnumbered_comp_does_not_materialize_or_allocate`, `batch_activation_does_not_invalidate_pending_piece_ids`, `one_sample_boundary_move_is_not_dropped_as_a_short_swipe`, `remove_boundary_stops_at_the_first_source_gap`, `comp_conserves_source_intervals_notes_and_controllers_not_only_lengths`, `comp_undo_redo_restores_exact_snapshots`, `midi_boundary_orders_note_off_and_pedal_release_before_right_events`, `midi_boundary_preserves_pitch_bend_and_program_stream_semantics`, `looped_midi_and_negative_pickups_keep_their_existing_mapping`, **`set_active_at_chooses_the_comp_section_under_the_position`**, **`set_active_at_with_no_boundary_chooses_the_whole_clip`**, **`set_active_at_outside_the_clip_is_refused`**, **`set_active_at_a_boundary_chooses_the_section_to_its_right`**, **`set_active_at_with_a_boundary_on_one_side_uses_the_clip_edge_on_the_other`**, **`a_section_across_gaps_reports_its_changed_ranges`** (both S.2.3 examples), **`a_section_click_keeps_an_existing_short_section_and_a_short_remainder`**, **`a_section_click_on_fragmented_take_material_changes_only_the_clicked_clip_range`**, **`a_refused_comp_leaves_allocator_revision_and_history_unchanged`**, **`the_planner_splits_overlaps_at_their_midpoint_and_drops_inverted_clips`**, **`comp_replies_list_every_changed_range_edge_in_time_order`**, **`a_pass_meeting_a_comp_crossfade_is_refused_whole_and_kept`** (live Stop, crash recovery, retained-pass retry, punch, cycle; audio with MIDI in the same pass), **`a_pass_over_hard_comp_boundaries_places_and_keeps_every_take`** (live and recovery), **`a_loaded_session_with_comp_crossfades_refuses_a_pass_over_them`**, **`settlement_refusals_propagate_from_every_activation_caller`** (audio, MIDI, Slice to MIDI) |
+| 2.2 | Engine crossfades: recognition, lift and lay (C.3 to C.5), creation reversibility and omission (C.3), fade bounds (C.4, D.2), `takes.comp_crossfade` (C.6), edge results with lengths, shapes and limits (S.10), reused junctions (S.3.4), a moved boundary keeps its kind (S.3.5), the section click's five steps over crossfades (S.2.5), `takes.set_active` lifting and laying back (A.4's first paragraph), Flatten over crossfades (A.7). | Nothing in the app's controls. Over the protocol: swipes make crossfades at created junctions. Existing take clicks lay back surviving crossfades; Flatten keeps them as ordinary crossfades. | `removing_a_boundary_leaves_no_fade_inside_a_take`, `laying_and_lifting_a_comp_crossfade_is_the_identity`, `no_comp_crossfade_next_to_a_looped_or_stretched_clip`, `a_comp_crossfade_is_shortened_symmetrically_to_the_handles`, `comp_crossfade_render_passes_the_discontinuity_probe_and_a_hard_cut_fails`, **`choosing_a_take_after_a_comp_leaves_no_fade_inside_a_take`** (the choosing half of `choosing_a_take_and_recording_after_a_comp_leave_no_fade_inside_a_take`), `flatten_keeps_what_the_comp_sounded_like`, `unequal_inner_fade_shapes_are_not_normalized_by_comping`, `crossfade_round_trip_preserves_complete_clips_after_save_reload`, `crossfade_handles_preserve_gain_points_sync_points_and_outer_fades`, `boundary_fade_resize_cannot_overlap_neighboring_fades`, `flatten_render_matches_before_and_after_with_short_handles`, `new_crossfade_lay_then_persisted_lift_restores_logical_clips`, `unrepresentable_automatic_fade_is_omitted_without_resetting_processing`, **`comp_crossfade_render_matches_the_fade_law_reference`**, **`a_moved_boundary_keeps_its_crossfade_or_its_hard_cut`**, **`comp_replies_report_every_new_and_restored_edge`**, **`a_click_in_either_crossfade_handle_chooses_by_logical_ownership`**, **`a_section_replacement_lays_back_a_surviving_crossfade_within_the_new_takes_handles`**, **`a_swipe_edge_on_an_existing_hard_junction_keeps_it_hard`**, **`a_restored_crossfade_shortened_to_zero_stays_hard_when_moved`**, **`tied_bounds_report_the_first_limit_in_precedence`**, **`off_reports_new_hard_edges_and_restored_crossfades_each_by_position`**, **`differing_effective_source_mappings_get_no_automatic_crossfade`**; `a_frozen_track_refuses_…` and `more_than_one_track_…` extended to `takes.comp_crossfade` |
+| 2.3 | The swipe: lane `click_and_drag` surface, ghost and readout (F.1, F.2, S.7), the section click with planner-driven drawing, hit-testing and hover outline (S.2), Use Take {n} for Selection (F.5), the take cache's boundaries (F.6), 44-point lanes (S.1), the noninteractive boundary marks (S.4.1 to S.4.3), the lane menu's Session Comp Crossfade and the Session Settings row (S.8), every status string with the edge suffix (S.10), help for the comp crossfade setting (F.7). | Swipe comping on audio and MIDI lanes with crossfades at created edges, each edge named in the status line; a click swaps one section; crossfaded and hard boundaries told apart at a glance; the session setting one menu row away. Boundaries cannot be dragged yet and nothing on them invites a drag. | `a_lane_drag_runs_one_comp_with_the_snapped_range`, `shift_drag_comps_without_snapping`, `the_ghost_changes_nothing_until_release`, `stale_or_cancelled_swipe_commits_nothing`, `use_take_for_selection_comps_the_time_selection_and_is_disabled_without_one`, `the_take_cache_recomputes_no_boundaries_without_an_edit`, **`a_lane_click_switches_only_the_comp_section_under_the_pointer`** (replaces `a_lane_click_still_chooses_the_whole_clip`), **`a_lane_click_with_no_comp_chooses_the_whole_clip`**, **`the_section_hover_outlines_what_a_click_switches`**, **`lane_drawing_and_hits_follow_logical_ownership_not_drawn_extents`**, **`a_swipe_over_a_gap_ghosts_only_covered_segments`**, **`the_swipe_readout_prints_transport_positions`**, **`the_swipe_readout_stays_inside_a_narrow_timeline`**, **`comp_status_names_every_edge_by_one_rule`** (includes a positive overlap under 0.1 ms), **`the_session_comp_crossfade_menu_and_session_row_set_the_setting`**, **`comp_crossfade_controls_are_absent_on_midi_lanes`**, **`take_lanes_are_44_points_from_micro_to_medium_and_draw_content`** (new-track Small, Medium, Micro), **`crossfaded_and_hard_boundaries_draw_different_tabs_at_every_zoom`**, **`boundary_marks_take_no_input`**, **`recording_over_a_comp_crossfade_is_refused_from_the_app_and_the_protocol`**, **`swipe_layout_holds_at_three_scales`** |
+| 2.4 | Boundaries: hit area and priority, tooltip, cursor, drag with line and readout, the boundary menu (audio, hard, custom length, MIDI), the chip once per stack (S.4.4 to S.4.6, S.6, S.8.4), help for the boundary handle (F.7). | Boundaries can be dragged, adjusted and removed; the chip no longer sits under a tab. | `the_boundary_handle_drags_and_its_menu_removes`, **`the_boundary_menu_checks_the_actual_length_and_shows_a_custom_one`**, **`a_midi_boundary_menu_has_only_remove_boundary`**, **`the_boundary_drag_readout_shows_the_clamped_position`**, **`a_boundary_drag_is_one_undo_step`**, **`the_boundary_handle_wins_over_clip_move_trim_and_fade_handles`**, **`overlapping_tabs_paint_in_time_order_and_hit_the_nearest_boundary`**, **`boundary_hit_areas_at_micro_fit_the_clip_rect_and_never_invert`**, **`boundary_hit_areas_never_reach_a_lane`**, **`the_take_chip_never_touches_a_boundary_tab`**, **`the_take_chip_is_not_drawn_for_an_offscreen_last_piece`**, **`the_boundary_readout_falls_back_when_neither_side_fits`** |
+| 2.5 | Recording over a comp, after all the placement fixes above, under the contract below; the interim refusal of S.11 is removed in the same landing. | Recording over a comp keeps its surviving crossfades or refuses the pass with "Recording kept but not placed: {reason}", the pass kept for retry. | `recording_over_comp_lifts_before_duplicate_and_placement`, `refused_midi_placement_keeps_a_discoverable_unplaced_journal`, **`recording_after_a_comp_leaves_no_fade_inside_a_take`** (the recording half), **`crash_recovery_over_a_comp_keeps_earlier_takes_and_lifts_crossfades`**, **`a_comp_preflight_refusal_keeps_the_pass_durably_for_retry`**, **`live_recovery_and_retry_place_a_pass_over_a_comp_identically`**, **`a_failure_at_any_stage_of_a_pass_over_a_comp_rolls_back_whole`** (failure injected at each stage), **`a_mixed_audio_midi_pass_refused_by_one_side_places_neither`**, **`a_retention_failure_then_restart_offers_the_pass_once`**, **`undo_and_redo_across_recording_over_a_comp_restore_exact_snapshots`**, **`a_converted_source_keeps_its_identity_across_recovery_over_a_comp`**, **`recording_across_one_or_both_crossfade_edges_keeps_only_surviving_junctions`**, **`the_old_playlist_copy_never_becomes_a_take_after_recording_over_a_comp`**, **`punch_and_cycle_passes_over_a_comp_follow_the_same_contract`** |
 
-**Between 2.3 and 2.5 (known limit).** Development builds may carry swipe comping before 2.5. Until 2.5
-lands, recording over a comp treats its crossfades as the existing placement treats any hand-made crossfade
-(hypothesis from reading, not measured: the covered overlap is cut by the new take's placement). The user
-guide says so while it holds, and slice 2 is not part of a tagged release until 2.5 has landed.
+**2.5's contract.** A recording pass over a comp is one transaction:
+
+1. **Boundary.** Preparation and numbering (B.2 to B.5) for both media kinds, then a preflight over every
+   destination track (frozen tracks, copyable playlists, the planner's partition, recognition of every comp
+   crossfade the pass's untrimmed placed range meets, the planned lifts, and A.3's copy rule), then lifting,
+   playlist duplication, placement, settlement, laying back and validation, published once as the pass's one
+   "Record" step (crash recovery's punch trim stays its own step after it, as today). A refusal at any stage, from either media kind, rolls back the document, history,
+   clip-id allocator, notices, counters and journal entries to the point before the pass and takes the
+   refused-pass path; nothing of either kind is placed.
+2. **Paths.** Live Stop, crash recovery (audio and MIDI from one prepared result, B.5), the retry of a retained
+   pass, punch (the range before any trim is what is preflighted and lifted) and cycle (every lap's piece is
+   in the one pass) all run this same transaction and give the same result for the same pass and session.
+3. **Junctions.** A comp crossfade whose window the pass's range does not meet is left byte for byte. One the
+   range meets is lifted before duplication and placement (A.4). After settlement, a lifted junction whose
+   position is still a comp boundary on the active playlist regains its previous length, shape and curvature
+   as the request, under C.3, C.4 and D.2 (a recording has no handle before its start, so a junction beside
+   the new take is usually laid back at zero and reported hard); one whose position is no longer a boundary
+   gets none. Junctions the recording creates are hard (C.5).
+4. **Alternate playlists hold logical material.** Material that leaves the active playlist (to the duplicate
+   or to the new take's playlist) is the lifted logical clip, with no crossfade extension and the inner fades
+   lifting gives back, so no alternate playlist holds half a crossfade. After the pass, no clip that was a
+   copy of an active clip becomes a take only because it differs from its active copy by a crossfade laid
+   back on the active playlist; a plan that cannot keep A.3's copy rule refuses with its text.
+5. **Refusals propagate.** Every activation and preflight refusal reaches the pass (S.11.3); no caller ignores
+   one.
+6. **Outcomes.** Each media kind reports placed, empty or refused (A.4, B.5). A refused pass is owned durably:
+   its take files and sources stay listed as unplaced and its journal kept until a retry places it or the user
+   discards it; a retention failure keeps the pass on offer, and after a restart recovery offers the same pass
+   once. A retry that places the pass removes its listing in the same transaction, and retrying never places it
+   twice or adds a second source (`kept_source`).
+7. **Undo and redo.** Undo of the "Record" step restores the exact comp that was there before the pass,
+   crossfades included (snapshot equality, A.8); a further undo reverses the comp before it; redo restores both
+   in order, with no duplicated and no lost source.
 
 **Supersedes** the slice 2 row of the Implementation table as the order of work: its work and its test list
 are the union of the five installments above, with `choosing_a_take_and_recording_after_a_comp_leave_no_fade_inside_a_take`
 split in two and `a_lane_click_still_chooses_the_whole_clip` replaced.
 
+### S.10 Edge results and the status line (by delegation)
+
+1. **One format.** `takes.comp`, `takes.comp_boundary`, `takes.comp_crossfade` and `takes.set_active` (with or
+   without `at`) return `edges`, a list in increasing position. An edge is listed for every position that is a
+   comp boundary after the command (S.2.1) and is an end of a changed range (a logical interval whose take
+   changed, which `takes.comp` and `takes.set_active` report as `segments`), or is the junction a
+   boundary command addressed (moved to, stopped at, or whose crossfade changed); each position once. A no-op
+   (`changed: false`) returns `edges: []`, and so does a changed result with no comp boundary at any end of its
+   changed ranges (each end meets a gap, a clip end or the same take).
+2. **Fields.** `{at, origin, requested, samples, shape, limit}`:
+   - `at`: the junction J in samples.
+   - `origin`: `"restored"` when a comp boundary existed at exactly this position before the command, whatever
+     the take numbers beside it now (S.3.4); otherwise `"new"`.
+   - `requested`: the overlap asked for, in samples, before bounds: for a restored edge, its overlap before the
+     command (0 when it was hard), except the junction `takes.comp_crossfade` addresses, whose request is the
+     command's `ms` laid as `2 × floor(floor(ms × rate / 1000) / 2)`; for a new edge of `takes.comp` on an audio
+     track, the session setting laid the same way (0 when Off); for every other new edge (a click, a whole-clip
+     choice, a boundary command, any MIDI track), 0. The request is whole samples and even, so flooring the
+     milliseconds to samples and to an even count is never a limit: this is how C.4's "Odd-sample rounding is
+     reported as rounding, not as missing source audio" is met, `requested` showing the rounded request.
+   - `samples`: the overlap laid, even, from 0 to `requested`. Samples are authoritative; every duration printed
+     from them is derived. The edge is crossfaded when `samples` > 0 and hard otherwise.
+   - `shape`: the fade shape id when `samples` > 0, else null.
+   - `limit`: null, except `off` for a new edge of `takes.comp` on an audio track while the setting is Off, and,
+     when `samples` < `requested`, the bound that set the length. When several bounds give the same final
+     length, the first in this order is named: `clip_mapping`, `clip_processing`, `session_start`,
+     `source_handle`, `neighboring_fade`, `segment_length`.
+   C.6's reply keeps `samples` and `shortened`, which equal its addressed edge's `samples` and `limit != null`.
+   In a group (slice 3) the edges describe the audio members, whose lengths E.3 keeps identical, or the lead
+   when no member is audio.
+3. **One status rule.** Every comp status is its lead text, then one phrase per edge, each after "; ":
+   `{len} {shape} crossfade at {pos}` when `samples` > 0, `hard cut at {pos}` otherwise, followed by
+   ` ({reason})` when `limit` is not null. When every edge's phrase is the same apart from `{pos}`, one phrase
+   is printed with "at each edge" (two or more edges) or "at the edge" (one) in place of "at {pos}"; otherwise
+   at most three phrases in time order, then `; and {k} more edges`. After the edges comes E.2's skipped
+   suffix. Lead texts: F.1's one-range or several-ranges text for `takes.comp` and a click (from `segments`),
+   "No comp change" for a no-op of either (no edges follow); F.4's "Comp boundary moved to {pos} on {target}",
+   "Comp boundary moved to {pos} on {target}; take {n} ends there", "Comp boundary removed on {target}" and
+   "No comp boundary change" for boundary moves and removal; "Comp crossfade changed on {target}" and "No comp
+   crossfade change" for `takes.comp_crossfade`.
+   **This is what "named after every comp" means:** every changed comp names the processing at each comp
+   boundary at the ends of what changed, new or restored, changed or not; a no-op says "No comp change"; a
+   change that leaves no comp boundary at its ends names none.
+4. **Reasons.** `off` "the session's comp crossfade is Off"; `source_handle` "the take has no more audio past its edge";
+   `segment_length` "a neighboring section is short"; `neighboring_fade` "a neighboring fade is in the way";
+   `session_start` "the session starts there"; `clip_processing` "existing clip processing is preserved"
+   (C.3); `clip_mapping` "this clip mapping takes no automatic crossfade" (C.4).
+5. **`{len}`** **(choice)** is `samples × 1000 / rate` ms, rounded half away from zero to 0.1 ms and printed
+   without a trailing ".0" (`10 ms`, `4.7 ms`); a positive overlap that would print as 0 prints `<0.1 ms`, so a
+   positive fade never reads as "0 ms" or as Off. A hard edge prints no length. The same format serves every
+   comp crossfade string of this record (tooltip, menus, Session Settings, statuses). `{shape}` is
+   `FadeShape::label`.
+6. **Examples.** A swipe of take 2 from bar 3 to bar 5 with the default: "Take 2 plays from 3. 1. 1. 000 to
+   5. 1. 1. 000 on Vox; 10 ms Equal Power crossfade at each edge". The same where take 2's source ends 2.35 ms
+   after bar 5: "…; 10 ms Equal Power crossfade at 3. 1. 1. 000; 4.7 ms Equal Power crossfade at 5. 1. 1. 000
+   (the take has no more audio past its edge)". With Off, where the swipe ends on an existing crossfaded
+   junction: "…; hard cut at 3. 1. 1. 000 (the session's comp crossfade is Off); 10 ms Equal Power crossfade at
+   5. 1. 1. 000".
+7. **Supersedes** round 1's suffix forms; C.4's standalone text "No automatic crossfade for this clip mapping"
+   and C.3's "No automatic crossfade at {position}: existing clip processing is preserved", which become edge
+   phrases with the reasons above; and F.4's statuses "Comp crossfade {x} ms on {…}" and "Comp crossfade
+   removed on {…}", which become "Comp crossfade changed on {target}" with the edge phrase.
+
+### S.11 Recordings are protected while slice 2 lands in parts (by delegation)
+
+From installment 2.1 until 2.5 lands:
+
+1. **Prerequisites.** The three placement fixes named as prerequisites of 2.1 in S.9 have landed: recording
+   over hard-boundary comps and over non-comp material then places as live placement does, keeping every
+   earlier take, in live Stop and in crash recovery alike.
+2. **The interim refusal.** A recording pass is refused whole and kept recoverable when, on any audio
+   destination track, its placed range meets a crossfaded comp junction. Definitions: the placed range is the
+   union of the pass's pieces on that track before any punch trim; a crossfaded comp junction is a comp
+   boundary of the planner (S.2.1) where the two active clips overlap, whether or not C.3 recognizes the
+   overlap (so any overlap between active clips of different take numbers, explicit or derived, in one stack);
+   "meets" means the range intersects or touches the closed overlap `[start, end]`. The check runs in
+   `place_core`'s pre-commit check (with numbering and destination validation), so it covers live Stop, crash
+   recovery, the retry of a retained pass, punch and cycle, and every session alike, whether its comps were
+   made through the protocol or it was loaded from another build. A refusal commits neither media kind and
+   takes the existing refused-pass path: take files kept as sources and listed as unplaced, the MIDI journal
+   kept, status "Recording kept but not placed: {track} has a comp crossfade where this pass recorded". The
+   pass stays on offer; a retry after the crossfade is removed or the takes are flattened places it, and after
+   2.5 a retry places it under 2.5's contract. The refusal is a comp-preflight refusal in A.4's sense, so A.4's
+   and A.7's preservation guarantees hold throughout. Overlaps between clips of one take, or of clips that are not in a
+   stack, are not comp junctions and place as today.
+3. **The activation-caller audit (2.1 work).** `settle_new_takes` returns the activation's refusal instead of
+   discarding it (`takes.rs:284`), and every caller turns it into a refusal of the whole operation, rolled back
+   to its check point: audio placement (`io/recording.rs:763`, inside `place_audio`, whose error `place_core`
+   already rolls back), MIDI placement (`midi_take.rs:508`, inside `commit`, likewise) and Slice to MIDI
+   (`cmd/slice_to_midi.rs:332`, which refuses the command with the reason). `takes::set_active`, the load
+   migration and `takes.set_active {clip}` already propagate; the audit confirms each with a test. No caller
+   may ignore an activation result.
+4. **Why this is safe and the next rule if it is not.** Read from the code (not measured): the check needs only
+   the pre-placement session and the staged pieces, both present at `place_core`'s check point, and the
+   refused-pass path it uses is the one slice 1 already tests. The rule weakens no preservation guarantee: a
+   pass it does not refuse touches no crossfade, and a pass it refuses is kept whole. If 2.1's builder finds an audio
+   placement path that bypasses `place_core`, that path refuses every pass on a track whose stacks hold any
+   comp boundary, until 2.5.
+
+**Supersedes** round 1's "Between 2.3 and 2.5 (known limit)" paragraph: no build places a recording over a
+comp crossfade before 2.5.
+
 ### Strings (every one, for the tests)
 
 Positions `{pos}`, `{a}`, `{b}` are the transport counter's trimmed form (S.7) in status lines and readouts;
-lane labels keep bar and beat (`takes/labels.rs`). `{len}` is S.3.3's format. Unchanged strings of decision 6
-and #317 (lane labels, `{name} · take {n}`, `{n} takes`, "Show the take lanes", "Hide the take lanes",
-"Take {n} plays here", "Play take {n} here", Flatten Takes, Delete Take {n} and its disabled hover) stay.
+lane labels keep bar and beat (`takes/labels.rs`). `{len}` and `{shape}` are S.10.5's. Unchanged strings of
+decision 6 and #317 (lane labels, `{name} · take {n}`, `{n} takes`, "Show the take lanes", "Hide the take
+lanes", "Take {n} plays here", "Play take {n} here", Flatten Takes, Delete Take {n} and its disabled hover)
+stay.
 
 | Where | String |
 |---|---|
-| Swipe, Use Take for Selection, click | F.1's "Take {n} plays from {a} to {b} on {target}", "Take {n} now plays in {count} changed ranges on {target}: {a1} to {b1}; …", "; and {remaining} more", "No comp change"; then S.3.3's suffix; then E.2's "; skipped {names}: no takes there" |
-| Crossfade suffix | `; {len} crossfade at each edge`, `; {len} crossfade at the edge`, `; no crossfade: Comp Crossfade is Off`, `; {len} crossfade at {pos}`, `; {len} crossfade at {pos}: {reason}`, `; no automatic crossfade at {pos}: {reason}`, `; and {k} more` |
-| Reasons | "the take has no more audio past its edge", "a neighboring section is short", "a neighboring fade is in the way", "the session starts there", "existing clip processing is preserved", "this clip mapping takes no automatic crossfade" |
+| Swipe, Use Take for Selection, click | F.1's "Take {n} plays from {a} to {b} on {target}", "Take {n} now plays in {count} changed ranges on {target}: {a1} to {b1}; …", "; and {remaining} more", "No comp change"; then S.10's edge phrases; then E.2's "; skipped {names}: no takes there" |
+| Edge phrases | `; {len} {shape} crossfade at {pos}`, `; hard cut at {pos}`, either with ` ({reason})`; "at each edge" and "at the edge" in place of "at {pos}"; `; and {k} more edges` |
+| Reasons | "the session's comp crossfade is Off", "the take has no more audio past its edge", "a neighboring section is short", "a neighboring fade is in the way", "the session starts there", "existing clip processing is preserved", "this clip mapping takes no automatic crossfade" |
 | Readouts | `Take {n} · {a} – {b}`, `Boundary {from} → {to}` |
 | Boundary tooltip | "Comp boundary: take {a} \| take {b}. Drag to move; right-click for options"; `Crossfade {len}, {shape}`; `No crossfade (hard cut)` |
 | Boundary menu | Crossfade 5 ms, Crossfade 10 ms, Crossfade 20 ms, `Crossfade {len}` (custom), Remove Crossfade (disabled hover "This boundary has no crossfade"), Remove Boundary |
-| Boundary statuses | F.4's "Comp boundary moved to {pos} on {target}", "Comp boundary moved to {pos} on {target}; take {n} ends there", "Comp boundary removed on {target}", "No comp boundary change", "Comp crossfade {len} on {target}", "Comp crossfade removed on {target}" |
-| Lane menu | Use Take {n} for Selection (disabled hover "Make a time selection first"); Comp Crossfade (hover "Applies to boundaries made after the change. Existing crossfades stay as they are.") with Off, 5 ms, 10 ms, 20 ms, `{x} ms` |
+| Boundary statuses | F.4's "Comp boundary moved to {pos} on {target}", "Comp boundary moved to {pos} on {target}; take {n} ends there", "Comp boundary removed on {target}", "No comp boundary change"; "Comp crossfade changed on {target}", "No comp crossfade change"; each with S.10's edge phrases |
+| Lane menu | Use Take {n} for Selection (disabled hover "Make a time selection first"); Session Comp Crossfade (hover "Sets the session's comp crossfade for boundaries made after the change, on every track. Existing crossfades stay as they are.") with Off, 5 ms, 10 ms, 20 ms, `{x} ms` |
 | Session Settings | section "Takes", row "Comp crossfade", the hint "A swipe blends the two takes over this length at each edge it makes. Off makes hard cuts. Saved with the session." |
 | Setting statuses | `Comp crossfade for new boundaries: {len}, {shape}`, `Comp crossfade for new boundaries: Off` |
+| Recording | "Recording kept but not placed: {track} has a comp crossfade where this pass recorded" (S.11, until 2.5) |
 | Refusals | A.2, C.3, C.6, D.3 as written; S.2's "at must lie inside the clip" |
 | Undo History labels | Comp Take (swipe, Use Take for Selection), Choose Take (click, label click), Move Comp Boundary, Remove Comp Boundary, Comp Crossfade (boundary menu lengths and Remove Crossfade), Session (the setting) |
 
@@ -870,37 +1072,58 @@ and #317 (lane labels, `{name} · take {n}`, `{n} takes`, "Show the take lanes",
   is sent and refused with A.2's "{track} has no take {n} in that range"; one that minimum filtering empties
   says "No comp change".
 - **A second swipe over an existing comp** is one `takes.comp` (A.3): boundaries inside the range disappear
-  with their crossfades; a new edge that lands on an existing junction keeps that junction's crossfade, laid
-  back with its own length (C.5); every other new edge gets the session's (C.4); the suffix names them.
+  with their crossfades; a changed-range end at an existing junction position reuses it with its kind (S.3.4);
+  every created junction gets the session's crossfade under C.4's bounds; the status names each edge (S.10).
 - **Escape, capture loss and document change** cancel a swipe or a boundary drag without a command (F.8).
 
 ### Gates for every installment
 
-Device-free tests only (sessions built in tests, offline renders, layout records). Every user-facing string of
-the installment is asserted verbatim. UI layout tests run at 1.0, 1.5 and 2.0 pixels per point and assert that
-no text is truncated, the readout stays inside the timeline, and the chip and tabs do not meet. Every gesture
-asserts exactly one undo step, or none for a no-op. Crossfade audio is checked in process against a reference
-computed from `fade_law` for Equal Power and Linear at 48 kHz and 44.1 kHz, and a hard cut against the
-unfaded take pieces, within 1e-6 (no pinned hash). Installments 2.1 and 2.2 run the full workspace test.
+Every installment lands through the full landing gates of the contributing guide (the full workspace test and
+the Linux gate on the landed stack) and ADR 0009's refutation review; no installment is exempt. Installments
+2.1, 2.2 and 2.5 change the shared take primitive, so their builders also run the full workspace test before
+review, not only the landing. Tests are device-free (sessions built in tests, offline renders, layout records).
+Every user-facing string of the installment is asserted verbatim. Every gesture asserts exactly one undo step,
+or none for a no-op. Crossfade audio is checked in process against a reference computed from `fade_law` for
+Equal Power and Linear at 48 kHz and 44.1 kHz, and a hard cut against the unfaded take pieces, within 1e-6 (no
+pinned hash).
+
+**The truncation gate.** UI layout tests run at 1.0, 1.5 and 2.0 pixels per point and assert that no text is
+truncated within this domain: drag readouts, lane menu and boundary menu rows, the boundary tooltip, the chip
+and the Session Settings row and hint; take numbers 1 to 9999; positions from bar −99 to bar 9999 with the
+widest beat, sixteenth and tick values; a timeline at least as wide as the readout plus 2 points; track heights
+Micro to Extreme. Outside it, S.7's fallback applies and the test asserts the fallback instead. The status line
+is outside the domain: its text is asserted verbatim from the formatter, not from rendering. The tests also
+assert that the readout stays inside the timeline and that no chip meets a tab.
 
 What the new tests assert, where the name does not say it:
 
 - `a_lane_click_switches_only_the_comp_section_under_the_pointer`: four full takes, a comp of takes 4, 2, 4,
   3; a click on take 3's dimmed clip inside take 2's section switches exactly that section, the boundaries at
-  its ends stay with their crossfade lengths, and the other sections are unchanged.
+  its ends stay with their crossfade lengths where handles allow, and the other sections are unchanged.
+- `a_click_in_either_crossfade_handle_chooses_by_logical_ownership`: takes A | B crossfaded at J with h > 0;
+  in A's lane a click in `[J, J + h)` chooses A's remainder from J; in B's lane a click in `[J − h, J)` chooses
+  B's earlier clip up to J; a click on A's lane in `[J − h, J)` sends nothing.
+- `lane_drawing_and_hits_follow_logical_ownership_not_drawn_extents`: the layout records full-strength
+  rectangles exactly over the planner's intervals and dimmed ones over each crossfade extension.
 - `comp_crossfade_render_matches_the_fade_law_reference`: the offline render over each crossfade window equals
   `out × F_out(t) + in × F_in(t)` from `fade_law` sample by sample within 1e-6; Off renders the left piece up to
   J and the right piece from J exactly.
 - `crossfaded_and_hard_boundaries_draw_different_tabs_at_every_zoom`: at the minimum, default and maximum
-  zoom and all three scales, the layout records a filled tab with its X for each crossfaded boundary and a
-  hollow tab for each hard one, at the same size.
+  zoom, all three scales and heights Micro, Small and Medium, the layout records a filled tab with its X for
+  each crossfaded boundary and a hollow tab for each hard one, the same size, and each tab with at least 3
+  visible points records its kind (a geometric visibility check, not only the record's kind field).
+- `overlapping_tabs_paint_in_time_order_and_hit_the_nearest_boundary`: three boundaries within 10 points;
+  paint order, visible widths and the winner at every pointer x, including the tie.
 - `the_take_chip_never_touches_a_boundary_tab`: comps with last pieces from 4 to 200 points wide; no chip
   rectangle widened by 2 points meets a tab.
+- `a_pass_meeting_a_comp_crossfade_is_refused_whole_and_kept`: for each path, the document, history and
+  allocator equal the pre-pass state, the take files are listed as unplaced, the MIDI journal of the same pass
+  stays listed, and a pass touching the window at one end only is refused too.
 
 ### Maintainer's hands-on checklist
 
-1. At the default track height, the lane waveforms are large enough to judge a take; at Small the names-only
-   lanes read cleanly.
+1. On a new track (Small) and at Micro, the 44-point lane waveforms are large enough to judge a take; a Micro
+   track with lanes open reads acceptably.
 2. A swipe feels immediate; the readout is readable at 150 percent and does not hide what you are swiping.
 3. On real vocal or guitar takes, a swipe edge with the 10 ms Equal Power default against the same edge with
    Off: which you would rather hear by default.
@@ -910,52 +1133,84 @@ What the new tests assert, where the name does not say it:
 
 ### New design-language entries (added in the installment that draws them)
 
+F.2 names its colors `accent` and its sizes in px: `accent` is the `signal` token and egui's units are points
+(Context), so the entries below restate F.2 in the design language's names with no change of color or size.
+
 - **Comp ghost** (2.3): lane fill `signal` at 25 percent over the planned segments, the main row outlined
   1 point `signal`; the same outline alone is the section-hover outline.
-- **Drag readout** (2.3): S.7's inset field.
-- **Take lane forms** (2.3): waveform form from 36 points, name form below.
-- **Comp boundary** (2.4): S.4's line, filled-with-X tab (crossfaded) and hollow tab (hard), hit area,
-  alphas; the 2-point `signal` drag line.
-- **Take chip** (2.4): one per stack at the last playing piece's right end, hidden where it would meet a tab.
+- **Drag readout** (2.3): S.7's inset field and its placement.
+- **Take lanes** (2.3): at least 44 points, always drawing waveforms or notes (S.1).
+- **Comp boundary mark** (2.3): S.4's line, filled-with-X tab (crossfaded) and hollow tab (hard), alphas, Micro
+  and low-zoom geometry; (2.4) its hit area and the 2-point `signal` drag line.
+- **Take chip** (2.4): one per stack at the last playing piece's right end, hidden where it would meet a tab or
+  is off screen.
 
 ### Delegated decisions (the maintainer may overturn any)
 
-- S.1: lanes keep ADR 0044's proportional height (42.1 points at Medium), names only under 36 points.
-  Alternative: `clamp(H / 2, 22, 220)`, which gives the mockup's 44 at Medium.
+- S.1: take lanes are `clamp(22 × H / 46, 44, 220)`: 44 points from Micro to Medium. Alternative: keep 22 at
+  Small and below, with names only and no waveform.
 - S.2: a lane click switches the comp section under the pointer; with no comp, the whole clip.
-- S.3: the 10 ms Equal Power default stays, Off at three levels, named in the status line after every swipe.
-  Alternative: Off by default.
-- S.4: crossfaded and hard boundaries differ by a filled tab with an X against a hollow tab.
+- S.3: the 10 ms Equal Power default stays; the crossfade is set per boundary and per session, and the lane
+  menu's entry is a labeled shortcut to the session setting. Alternatives: Off by default; a per-lane setting
+  (new stored state).
+- S.4: crossfaded and hard boundaries differ by a filled tab with an X against a hollow tab, drawn from 2.3.
 - S.5: MIDI boundary menus leave the crossfade rows out; A.5's note rule unchanged.
 - S.6: one chip per stack at its right end.
 - S.7: position readouts during swipes and boundary drags.
-- S.8: the Session Settings length is the lane menu's preset list plus a shown custom value; no typed field.
-- S.9: five installments; recording integration after the placement fixes; no release before 2.5.
+- S.8: the Session Settings length is a preset list plus a shown custom value; no typed field.
+- S.9: five installments; three placement fixes before 2.1, all five before 2.5; no release before 2.5.
+- S.10: one edge-result format and one status rule for every comp command.
+- S.11: recording over a comp crossfade is refused and kept until 2.5.
 
 ### Choices for the judging round (sources silent)
 
-1. The 36-point threshold for the waveform form (S.1.2).
-2. `takes.set_active {at}` as the click's command, computed in the engine, and the click status in F.1's form (S.2).
-3. Modifiers do nothing on a click (S.2.3).
-4. The crossfade suffix forms, the reason phrases and the `{len}` format (S.3.3); `edges` in three replies (S.3.4).
-5. A moved boundary keeps its kind, superseding D.3's last clause and narrowing C.1 (S.3.5).
-6. Mark geometry, `bg.window` for the X, the hit area and its priority over trims and fade handles (S.4).
-7. The cursor shapes (S.4).
-8. Comp Crossfade left out of MIDI lane menus (S.5.1).
-9. Hiding a chip that would meet a tab (S.6).
-10. The readout's position and flip, and the clamped position in the boundary readout and drag line (S.7).
-11. No typed custom length; shape selector enabled while Off; the setting statuses (S.8).
-12. Remove Crossfade disabled on a hard boundary with its hover (S.8.4); custom rows that send nothing.
-13. No tagged release of slice 2 before 2.5, and the known limit in between (S.9).
+Round 1's rulings are given in brackets.
+
+1. `takes.set_active {at}` as the click's command, computed in the engine by the planner (S.2.5) [accepted;
+   semantics completed in S.2].
+2. Modifiers do nothing on a click (S.2.6) [accepted].
+3. The edge-phrase forms, reason phrases, limit precedence and `{len}` format (S.10) [changed: one format].
+4. A moved boundary keeps its kind (S.3.5) [accepted; zero restoration and reused junctions added].
+5. Mark geometry, `bg.window` for the X, the hit area and its priority over trims and fade handles, overlap
+   paint order and nearest-boundary hit priority (S.4) [priority accepted; the trim claim removed].
+6. The cursor shapes (S.4.6) [accepted].
+7. Session Comp Crossfade left out of MIDI lane menus (S.5.1) [accepted].
+8. Hiding a chip that would meet a tab or is off screen (S.6) [accepted].
+9. The readout's position, flip and fallback, and the clamped position in the boundary readout and drag line
+   (S.7) [changed: containment added].
+10. No typed custom length; shape selector enabled while Off; the setting statuses (S.8) [accepted].
+11. Remove Crossfade disabled on a hard boundary with its hover (S.8.4); custom rows that send nothing
+    [accepted].
+12. No tagged release of slice 2 before 2.5 [accepted]; the interim refusal of S.11 replaces the known limit
+    [changed].
+13. The interim refusal's reach: any overlap between active clips of different takes in a stack, touching
+    counts, before the punch trim (S.11.2).
+
+### Round 1 responses
+
+- **M1, lane height:** corrected in Context and S.1 (new tracks are Small); the minimum is raised to 44 by the
+  coordinator's ruling, superseding ADR 0044 decision 6's take-lane clamp; the 36-point form is dropped;
+  checklist item 1 and the design-language entry changed.
+- **M2, per-lane Off:** S.3.2: two levels; the lane entry is relabeled as the session setting's shortcut.
+- **M3, section click:** S.2.1 (one planner), S.2.2 (drawing, hit-testing, handles), S.2.3 (fallbacks, exact
+  J, gap examples), S.2.4 (endpoints kept), S.2.5 (five steps, atomic refusal), S.2.6 (truthful ranges).
+- **M4, edge results:** S.10 (format, precedence, rounding, `<0.1 ms`, what is named), S.3.4 (reused
+  junctions, C.5's "created").
+- **M5, interim safety:** S.9 (prerequisites of 2.1), S.11 (refusal, audit, safety argument).
+- **M6, marks in 2.3:** S.4.1 to S.4.3 (noninteractive marks in 2.3, Micro and low-zoom geometry), S.7
+  (containment), design-language note on F.2.
+- **M7, 2.5:** S.9's contract and test list.
+- Trims: S.4.4. Gates: "Gates for every installment".
 
 ### Open points
 
-1. **Lane height.** The maintainer saw 44-point lanes under a 60-point main row; the default gives 42.1 under
-   88. Whether that reads the same in the app is checklist item 1; the H / 2 alternative is one formula.
-2. **One-sided trims at a boundary.** With the handle winning its hit area, trimming one comp piece's edge at a
-   boundary (leaving a gap or an overlap) is not reachable from the main row. This record assumes nobody wants
-   that in a comp; a judging round may disagree.
-3. **Recording before 2.5.** What the existing placement does to a comp crossfade it records over is inferred
-   from reading the code, not measured; 2.5's first test should pin it before the fix.
-4. **The placement fixes have no issue numbers in this record.** They need to be filed or linked before
-   installment 2.5 is dispatched, and 2.5's note should name their landed commits.
+1. **ADR 0044 needs a pointer.** S.1 supersedes a sentence and a gate line of ADR 0044; that record should
+   carry an "Amended by ADR 0039 (2026-12-07)" note when this amendment is accepted.
+2. **Settlement's new refusals.** From 2.1 the activation used by settlement is A.3's transaction, so a
+   recording over material A.8 refuses (a locked clip, processing that cannot be preserved) would now refuse
+   the pass, kept, where today it places. Inferred from the rules, not checked against the code paths; 2.1's
+   builder lists every refusal settlement can now return, and the maintainer decides whether recording keeps
+   today's behavior for any of them.
+3. **The placement fixes have no issue numbers in this record.** They need to be filed or linked before 2.1 is
+   dispatched.
+4. **One-sided trims at a boundary** are deferred (S.4.4) and need their task line on the tracking issue.
