@@ -1,9 +1,9 @@
 <!-- transit-index
-title: Built-in instruments are a Rust port of the Mutable Instruments family (Plaits first, then Rings, Clouds, Warps, Marbles, Grids), ported only from the original MIT repository, without the original branding and with explicit credit, in brand-free transit crates (`transit-macro-osc` for Plaits; see the amendment); polyphony, editor and rack are our own; gated by null tests against the original C++ as a dev-only oracle (residual floor measured first); the crates.io port is evaluated before any work starts; amendment 2026-12-07 (proposed, #780): the Resonator's shaper per voice, each voice's envelope gated by its own key, tapped before the part's sum
+title: Built-in instruments are a Rust port of the Mutable Instruments family (Plaits first, then Rings, Clouds, Warps, Marbles, Grids), ported only from the original MIT repository, without the original branding and with explicit credit, in brand-free transit crates (`transit-macro-osc` for Plaits; see the amendment); polyphony, editor and rack are our own; gated by null tests against the original C++ as a dev-only oracle (residual floor measured first); the crates.io port is evaluated before any work starts; amendment 2026-12-07 (accepted, #780): the Resonator's shaper per voice, each voice's envelope gated by its own key, tapped before the part's sum
 -->
 # ADR 0033: Built-in instruments: a port of the Mutable Instruments family
 
-- **Status:** proposed 2026-10-29 (maintainer decision); amendment 2026-10-29, crate naming and the Plaits source decision; amendment 2026-12-07 proposed, the Resonator's shaper per voice (#780)
+- **Status:** proposed 2026-10-29 (maintainer decision); amendment 2026-10-29, crate naming and the Plaits source decision; amendment 2026-12-07 accepted, the Resonator's shaper per voice (#780)
 - **Date:** 2026-10-29
 - **Reopen when:** the crates.io evaluation finds no acceptable starting point and the Rust port proves too costly to carry; the upstream license terms change; the null-test residual floor cannot be measured stably on CI hardware; or a product question asks for engines the family does not cover.
 
@@ -352,7 +352,7 @@ The event queue and ADSR that lived in the synth's file stay, as `crates/dsp/src
 
 ## Amendment 2026-12-07: the Resonator's shaper per voice (#780)
 
-Proposed 2026-12-07. The maintainer decided the direction on #780: per-voice shaping, each voice's envelope gated by its own key, as the Macro Oscillator does; velocity applies to the new strike only; he confirms it by ear on a development build. This amendment replaces, for the Resonator, "The part is one sound source, so there is one shaper, on its output" and "The matrix reads the newest strum" (the Resonator instrument note, Shaper and matrix), "The pedal holds the shaper's envelopes, as a held key does" (Gate, pedal and velocity) and the held-note rule of that note; each is marked in place. Nothing else in this record changes. Facts about the code were read at `main` b93f0a39; paths are under `crates/`.
+Proposed and accepted 2026-12-07 (maintainer decision, after judging rounds that settled it). The maintainer decided the direction on #780: per-voice shaping, each voice's envelope gated by its own key, as the Macro Oscillator does; velocity applies to the new strike only; he confirms it by ear on a development build. This amendment replaces, for the Resonator, "The part is one sound source, so there is one shaper, on its output" and "The matrix reads the newest strum" (the Resonator instrument note, Shaper and matrix), "The pedal holds the shaper's envelopes, as a held key does" (Gate, pedal and velocity) and the held-note rule of that note; each is marked in place. Nothing else in this record changes. Facts about the code were read at `main` b93f0a39; paths are under `crates/`.
 
 ### Context: what the code does today
 
