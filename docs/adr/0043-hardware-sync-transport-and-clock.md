@@ -1248,3 +1248,53 @@ Accepted by delegation 2026-12-06 after two judging rounds; the maintainer may o
 - Item 3: the retained-position writes of a followed Start or Continue.
 - Item 6, only its behavior during an unresolved guard transition: failing closed until the acknowledged guard configuration is established.
 - Item 8: the preferences policy for a restored but unavailable Transport and Clock request.
+
+## Amendment 2026-12-06: installment 1b rulings on the sync preferences and position records
+
+Installment 1b of slice 1 builds the sync preferences, the pending position records beside the lifecycle ledger, and the source-aware reducer events; nothing in it is reachable before the activation installment. Where the record was silent, these points were decided in the installment's review.
+
+1. **`exclusive_ok`.** Question: which sync preference changes need `exclusive_ok`?
+
+   Every sync preference change, including input mode, input delay, output switches and output delay, requires `exclusive_ok`; refusal leaves the entire transaction unchanged.
+
+2. **Refusal order.** Question: which refusal is reported when an unavailable Transport and Clock activation is attempted while the host is not `exclusive_ok`?
+
+   An attempted Transport and Clock activation is refused with its unavailability text before testing `exclusive_ok`.
+
+3. **Delays.** Question: what happens to a delay outside the finite range, or one that is not finite?
+
+   Input and output delays are clamped to -500 through 500 milliseconds when used or changed; non-finite values are treated as zero, and a change stores the sanitized value.
+
+4. **Ambiguous restored preferences.** Question: what do restored preferences with more than one non-Off input select?
+
+   If restored preferences contain more than one non-Off input entry, no source is effective; an explicit non-Off selection establishes one requested source, including when duplicate entries name that same port.
+
+5. **Default entries.** Question: which port entries do the stored preferences keep?
+
+   Transactions omit port entries whose known sync preferences are all at their defaults; nondefault preferences of disconnected ports remain stored.
+
+6. **Port matching.** Question: when do two port identities name the same port?
+
+   Within a backend, two ports match by nonempty stable ID, or, when both lack an ID, by name and ordinal; an identified port never matches an anonymous port.
+
+7. **The settings file.** Question: how does the settings file carry the sync preferences when none is set, and what does a save do to values it no longer writes?
+
+   An empty known sync configuration introduces no `midi_sync` key; saving a reset removes obsolete known values at every level while preserving unknown future fields and retained port-entry data, and removes the container only when nothing remains.
+
+8. **The pending-position accessor.** Question: what may a consumer conclude from the pending-position accessor?
+
+   The pending-position accessor identifies a candidate only; SPP suppression must additionally exclude superseding operations and pending starts, including work no longer represented by that candidate.
+
+9. **Application evidence.** Question: how is application evidence matched to a submitted position operation?
+
+   Application evidence matches a submitted position operation by Player runtime and action identity, not by equality of requested and applied positions.
+
+### Decided by delegation; the maintainer may overturn
+
+- Item 1: every sync preference change, output switches included, requires `exclusive_ok`.
+- Item 2: the unavailability refusal is reported before the `exclusive_ok` refusal.
+- Item 3: clamping finite delays and treating non-finite delays as zero.
+- Item 4: restored preferences with more than one non-Off input select no source.
+- Item 5: transactions omit port entries whose known preferences are all at their defaults.
+- Item 6, only the strict rule that an identified port never matches an anonymous one.
+- Item 7, only the policy that an empty sync configuration writes no `midi_sync` key.
