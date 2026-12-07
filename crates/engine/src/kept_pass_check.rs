@@ -245,6 +245,33 @@ fn check_journal(path: &Path, manifest: &Manifest, plan: &Recording) -> Result<(
     if journal.truncated || !manifest.journal_complete {
         return damage("the journal was cut off");
     }
+    check_raw_records(&journal, manifest)?;
+    let h = &journal.header;
+    let timing = h.session_rate == manifest.session_rate
+        && h.plan_start == plan.start
+        && h.pass == plan.pass
+        && h.punch == plan.punch
+        && h.loop_range == plan.cycle
+        && h.count_in.is_some()
+        && h.count_in == plan.count_in;
+    if !timing {
+        return damage("the journal's header does not agree with the plan");
+    }
+    if manifest.midi_stop.is_none() {
+        return damage("the Stop held notes end at is not set");
+    }
+    let events = journal.events();
+    if events.len() != journal.records.len() {
+        return damage("a journal record has no event");
+    }
+    Ok((journal, events))
+}
+
+/// The raw records of `journal`, before any filtering ([`Journal::events`] drops a record on a
+/// track its header does not name, and one whose offset overflows): every record is on a track the
+/// header names, the records' tracks are the manifest's MIDI tracks, and every offset converts.
+/// Decided on the records alone, whatever else the journal or the manifest says.
+pub(crate) fn check_raw_records(journal: &Journal, manifest: &Manifest) -> Result<(), Damage> {
     let h = &journal.header;
     if h.device_rate == 0 {
         return damage("the journal has no device rate");
@@ -265,24 +292,7 @@ fn check_journal(path: &Path, manifest: &Manifest, plan: &Recording) -> Result<(
     if !converts {
         return damage("a journal record's offset overflows");
     }
-    let timing = h.session_rate == manifest.session_rate
-        && h.plan_start == plan.start
-        && h.pass == plan.pass
-        && h.punch == plan.punch
-        && h.loop_range == plan.cycle
-        && h.count_in.is_some()
-        && h.count_in == plan.count_in;
-    if !timing {
-        return damage("the journal's header does not agree with the plan");
-    }
-    if manifest.midi_stop.is_none() {
-        return damage("the Stop held notes end at is not set");
-    }
-    let events = journal.events();
-    if events.len() != journal.records.len() {
-        return damage("a journal record has no event");
-    }
-    Ok((journal, events))
+    Ok(())
 }
 
 /// Check that `pass` may be placed in `s` from the kept folders of `index` under `root`: offered

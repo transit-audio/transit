@@ -252,10 +252,7 @@ fn new_track(e: &mut Engine, p: &Value) -> Result<Value> {
                 t.ticks_timebase = tb;
             }
             if kind == TrackKind::Instrument {
-                let mut ins = transit_model::Insert::new(instrument.clone().unwrap_or_else(|| transit_model::DEFAULT_INSTRUMENT.into()));
-                super::fill_builtin_defaults(&mut ins);
-                super::sampler_patch::new_instance(&mut ins);
-                t.instrument = Some(ins);
+                t.instrument = Some(new_instrument(instrument.clone()));
             }
         }
         if kind == TrackKind::Folder {
@@ -270,6 +267,15 @@ fn new_track(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     s.edit.selected_tracks = ids.clone();
     Ok(json!({"tracks": ids}))
+}
+
+/// The instrument a new Instrument track gets: `instrument`, else the default instrument, with its
+/// built-in defaults and a new instance (what `track.new` installs).
+pub(crate) fn new_instrument(instrument: Option<String>) -> transit_model::Insert {
+    let mut ins = transit_model::Insert::new(instrument.unwrap_or_else(|| transit_model::DEFAULT_INSTRUMENT.into()));
+    super::fill_builtin_defaults(&mut ins);
+    super::sampler_patch::new_instance(&mut ins);
+    ins
 }
 
 fn group(e: &mut Engine, p: &Value) -> Result<Value> {

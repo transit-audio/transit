@@ -62,7 +62,7 @@ mod stored_values_tests;
 mod surround;
 mod tab;
 mod takes;
-mod track;
+pub(crate) mod track;
 mod track_height;
 mod track_more;
 mod track_preset_kit;
