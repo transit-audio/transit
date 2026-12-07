@@ -432,6 +432,14 @@ impl ResonatorInstrument {
         p.count() + self.up.poison_unobservable(seed)
     }
 
+    /// The part's output limiter's highest follower level after any frame since the last reset
+    /// (a test probe, outside [`Observed`] and the record): at or below 1, the limiter's gain
+    /// stayed at 1 on every frame.
+    #[must_use]
+    pub fn limiter_top(&self) -> f32 {
+        self.part.limiter_top()
+    }
+
     /// The witnesses' observations (see [`Observed`]).
     #[must_use]
     pub fn observe(&self) -> Observed {

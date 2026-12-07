@@ -1,7 +1,7 @@
 //! The Resonator's shaper per voice through the output (#780, ADR 0033 amendment 2026-12-07,
 //! decision 12, "Integrated behavior"): at polyphony 2 and 4 for every model but String and
 //! Reverb, with Accent 0, no row and the part's limiter peak at or below 1 throughout (asserted
-//! after every part block), two notes at different pitches, A (MIDI 57, 220 Hz) then B (MIDI 63,
+//! over every frame, through the testing probe `limiter_top`), two notes at different pitches, A (MIDI 57, 220 Hz) then B (MIDI 63,
 //! 311 Hz), measured by their fundamentals' spectral peaks (the chord tests' measurement), with a
 //! short release (6.5 ms). Each assertion is within a per-model tolerance fixed here; the measured
 //! margins are printed (`--nocapture`). Every case but the guard fails on the base build (the
@@ -58,18 +58,14 @@ fn shaped(model: usize, poly: f32, extra: &[(&str, f32)]) -> ResonatorInstrument
     tests::instrument(48_000, &p)
 }
 
-/// Renders `script` for `frames`, asserting the limiter's peak stays at or below 1 at every block.
+/// Renders `script` for `frames`, asserting the limiter's gain stayed at 1 on every frame (its
+/// peak follower never above 1, read through the testing probe `limiter_top`).
 fn play(model: usize, poly: f32, extra: &[(&str, f32)], frames: usize, script: &[(usize, E)]) -> [Vec<f32>; 2] {
-    observe(model, poly, extra, frames, script).1
-}
-
-/// [`play`], with what was observed after each part block.
-fn observe(model: usize, poly: f32, extra: &[(&str, f32)], frames: usize, script: &[(usize, E)]) -> (Vec<Observed>, [Vec<f32>; 2]) {
     let mut r = shaped(model, poly, extra);
-    let (seen, y) = run(&mut r, frames / BLOCK, script);
-    let top = seen.iter().fold(0.0f32, |m, o| m.max(o.limiter_peak));
+    let (_, y) = run(&mut r, frames / BLOCK, script);
+    let top = r.limiter_top();
     assert!(top <= 1.0, "model {model} polyphony {poly}: the limiter's peak reached {top}");
-    (seen, y)
+    y
 }
 
 /// The first part block from which `y` and `z` are equal bit for bit to the end, if any.
@@ -199,12 +195,16 @@ fn a_strike_of_b_does_not_step_a() {
 }
 
 /// The guard, which passes on the base build too: A held through B's key-up rings on as A alone.
+/// Damping 30% keeps the limiter's gain at 1 on every frame on the base build as well, where the
+/// limiter sees the part before the shaper (FM Voice peaks at 0.88 there, at 1.29 with the other
+/// tests' Damping 80%), while A still rings well above B's leakage at A's pitch.
 #[test]
 fn a_held_through_bs_key_up_rings_on() {
+    let extra = [("damping", 30.0)];
     for model in MODELS {
         for poly in [1.0f32, 2.0] {
-            let y = play(model, poly, &[], 12_000, &[(0, E::On(A, VEL)), (2400, E::On(B, VEL)), (4800, E::Off(B, 0))]);
-            let r = play(model, poly, &[], 12_000, &[(0, E::On(A, VEL))]);
+            let y = play(model, poly, &extra, 12_000, &[(0, E::On(A, VEL)), (2400, E::On(B, VEL)), (4800, E::Off(B, 0))]);
+            let r = play(model, poly, &extra, 12_000, &[(0, E::On(A, VEL))]);
             let (got, want) = (level_of(model, &y, 4800 + 960, A), level_of(model, &r, 4800 + 960, A));
             assert!((got - want).abs() <= tolerance(model), "model {model} polyphony {poly}: A at {got:.1} against {want:.1} dB");
         }

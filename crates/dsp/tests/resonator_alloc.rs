@@ -123,12 +123,16 @@ fn the_shaper_fade_in_and_the_panics_allocate_nothing() {
     }
 }
 
-/// The shaper per voice (#780) with the shaper on at polyphony 4: chords, re-strikes of one key,
-/// the pedal, switches while keys are held, model and polyphony changes, matrix rows reading the
-/// voice sources (poly aftertouch, release velocity, random), CC 123, CC 120, CC 121 and a reset,
-/// all inside the measured window.
+/// The shaper per voice (#780) with the shaper on, starting at polyphony 4: chords, re-strikes of
+/// one key, the pedal, switches while keys are held, every model and every polyphony set in turn
+/// (chords struck at each polyphony after a change), matrix rows reading the voice sources (poly
+/// aftertouch, release velocity, random), CC 123, CC 120, CC 121 and a reset, all inside the
+/// measured window. The schedule steps per 12-round cycle, and counters assert every branch ran.
 #[test]
 fn the_shaper_per_voice_allocates_nothing() {
+    const CONTROLLERS: [u8; 3] = [123, 120, 121];
+    // Polyphony choices (1, 2 and 4 voices), in the order they are set: away from 4 first.
+    const POLYPHONIES: [usize; 3] = [1, 0, 2];
     for sr in [44_100.0, 48_000.0] {
         let mut p = create("resonator").unwrap();
         for (id, v) in [
@@ -150,13 +154,21 @@ fn the_shaper_per_voice_allocates_nothing() {
         p.prepare(sr, BLOCK, 2);
         let mut io = vec![vec![0.0f32; BLOCK]; 2];
         let mut total = AllocStats::default();
+        // What ran: models set, polyphonies set, controllers sent, chords struck per polyphony
+        // (the choice in force), resets.
+        let (mut models, mut polys, mut ccs, mut chords, mut resets) = ([0u32; 6], [0u32; 3], [0u32; 3], [0u32; 3], 0u32);
+        let mut switches = [0u32; 2];
+        let mut poly = 2usize;
         for round in 0..120 {
+            // The cycle: the configuration and controller steps take one value per cycle.
+            let cycle = round / 12;
             let ((), stats) = measure(|| {
                 match round % 12 {
                     0 => {
                         for (i, key) in [48u8, 52, 55, 59].into_iter().enumerate() {
                             p.note_on(i * 5, key, 70 + (round % 50) as u8);
                         }
+                        chords[poly] += 1;
                     }
                     2 => {
                         p.note_on(3, 52, 100);
@@ -170,14 +182,33 @@ fn the_shaper_per_voice_allocates_nothing() {
                         }
                     }
                     6 => p.midi(2, [0xB0, 64, 0]),
-                    7 => assert!(p.set_param("shaper", if round % 24 == 7 { 0.0 } else { 1.0 })),
-                    8 => assert!(p.set_param("model", (round % 6) as f32)),
-                    9 => assert!(p.set_param("polyphony", (round % 3) as f32)),
-                    10 => p.midi(0, [0xB0, [123, 120, 121][round % 3], 0]),
+                    7 => {
+                        // On through the first six cycles (every model, polyphony and controller
+                        // meets the shaper on), then off and on again while keys are held.
+                        let on = cycle < 6 || cycle % 2 == 1;
+                        assert!(p.set_param("shaper", if on { 1.0 } else { 0.0 }));
+                        switches[usize::from(on)] += 1;
+                    }
+                    8 => {
+                        let model = cycle % 6;
+                        assert!(p.set_param("model", model as f32));
+                        models[model] += 1;
+                    }
+                    9 => {
+                        poly = POLYPHONIES[cycle % 3];
+                        assert!(p.set_param("polyphony", poly as f32));
+                        polys[poly] += 1;
+                    }
+                    10 => {
+                        let c = cycle % 3;
+                        p.midi(0, [0xB0, CONTROLLERS[c], 0]);
+                        ccs[c] += 1;
+                    }
                     _ => {}
                 }
                 if round == 90 {
                     p.reset();
+                    resets += 1;
                 }
                 p.process(&mut io, BLOCK);
             });
@@ -186,5 +217,13 @@ fn the_shaper_per_voice_allocates_nothing() {
             assert!(io.iter().flatten().all(|v| v.is_finite()));
         }
         assert!(total.is_zero(), "{sr} Hz: {total:?}");
+        // Every claimed branch ran: each model and polyphony set, each controller sent, chords
+        // struck at each polyphony (polyphony 4 again after the first change), and the reset.
+        assert!(models.iter().all(|n| *n > 0), "{sr} Hz: models set {models:?}");
+        assert!(polys.iter().all(|n| *n > 0), "{sr} Hz: polyphonies set {polys:?}");
+        assert!(ccs.iter().all(|n| *n > 0), "{sr} Hz: controllers sent {ccs:?}");
+        assert!(chords.iter().all(|n| *n > 0) && chords[2] > 1, "{sr} Hz: chords per polyphony {chords:?}");
+        assert!(switches.iter().all(|n| *n > 0), "{sr} Hz: shaper off and on {switches:?}");
+        assert_eq!(resets, 1, "{sr} Hz: the reset");
     }
 }
