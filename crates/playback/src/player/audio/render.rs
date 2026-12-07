@@ -109,6 +109,10 @@ impl Audio {
         // The mixer owns each processor's suspension rules. A completed note
         // release does not prove that its envelope or any downstream tail ended.
         self.plans.render(state.render_position, frames);
+        if let Some(publisher) = &mut state.applied {
+            // The compensation the engine measured in this block belongs to this plan.
+            publisher.rendered(self.plans.engine().active().generation);
+        }
         // A render-worker overrun in this block (strips were silence, ADR 0029) is marked in the
         // MIDI take journal while a pass records. The take itself is unaffected: MIDI is captured
         // at admission (`service_midi`, before any render) and audio by the input callback

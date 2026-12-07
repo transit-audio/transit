@@ -316,3 +316,27 @@ fn two_losses_need_a_gap_each_observed_after_they_were_noticed() {
     assert_eq!(sent(&rig.run(20 * H0, 40 * H0)), [(Message::Start, host(1_008_000) - LEAD)]);
     assert_eq!(rig.sender.status(0, 40 * H0), Status::Running);
 }
+
+/// Installment 1d, the initial publication baseline: a runtime numbers its publications from 0, so
+/// records dropped before the first record a freshly bound sender observes are a gap from 0. Two
+/// reported drops followed by publication 2 are paid by that gap and the record is trusted (a Start
+/// there starts the receiver, after the sticky Stop the loss made owed; without the baseline the
+/// record stayed untrusted and nothing started); the same first record with no reported drop is an
+/// unreported gap,
+/// which faults the port (its sticky Stop first) rather than passing silently, the record after it
+/// then counting as fresh as after any unreported gap.
+#[test]
+fn drops_before_the_first_observed_record_are_a_gap_from_publication_zero() {
+    let mut rig = Rig::new(song());
+    rig.watch.lose();
+    rig.watch.lose();
+    rig.feed(record(2, AppliedKind::Start, 0, true, 48_000), H0);
+    assert_eq!(rig.sender.untrusted(), 0, "the gap from 0 pays both reported drops");
+    assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::Stop, H0), (Message::Start, host(48_000) - LEAD)]);
+
+    let mut rig = Rig::new(song());
+    rig.feed(record(2, AppliedKind::Start, 0, true, 48_000), H0);
+    assert_eq!(rig.sender.counts(0).faults, 1, "an unreported gap before the first record faults the port");
+    let messages: Vec<Message> = rig.run(H0, 3 * H0).iter().map(|w| w.message).collect();
+    assert_eq!(messages, [Message::Stop, Message::Start], "the fault's sticky Stop precedes anything else");
+}

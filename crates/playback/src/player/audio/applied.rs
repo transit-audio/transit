@@ -26,6 +26,13 @@
 //! the loss where it acts (a sender at its dispatch boundary, through a [`LossWatch`]), never only
 //! through an earlier drain's result.
 //!
+//! Fan-out ([`fan_out`], installment 1d): one ring cannot feed two consumers, so the publisher
+//! pushes every record into one ring per consumer (the host's ledger intake and the output worker's
+//! sender), each preallocated with [`CAPACITY`] records and its own sticky loss and dropped count.
+//! There is no forwarding hop: each consumer sees the same publication ids, and a record dropped
+//! from one lane is counted in that lane's loss only and leaves a gap in that lane only. A record
+//! that could not be formed and a runtime fault are counted in every lane.
+//!
 //! Before ADR 0043's activation nothing in production installs a publisher, so the callback
 //! publishes nothing (both effective sync accessors are forced Off).
 //!
@@ -126,10 +133,23 @@ struct Loss {
 /// The basis a record carried: plan generation, compensation, and whether it was presented.
 type Basis = (PlanGeneration, u64, bool);
 
-/// The callback's end. Every operation is bounded and allocation free.
-pub struct Publisher {
+impl Loss {
+    fn lose(&self) {
+        self.dropped.fetch_add(1, Ordering::Relaxed);
+        self.lost.store(true, Ordering::Release);
+    }
+}
+
+/// One consumer's ring, as the publisher holds it.
+struct Lane {
     queue: rtrb::Producer<AppliedEvent>,
     loss: Arc<Loss>,
+}
+
+/// The callback's end. Every operation is bounded and allocation free.
+pub struct Publisher {
+    /// One ring per consumer, allocated on Main.
+    lanes: Vec<Lane>,
     runtime: u64,
     next: u64,
     plan: PlanGeneration,
@@ -138,6 +158,10 @@ pub struct Publisher {
     published: Option<Basis>,
     /// A runtime fault was already converted into the loss.
     fault_marked: bool,
+    /// The plan generation the last render ran under (`None` before the first render): Main's
+    /// delay compensation is measured by rendering, so a newly adopted plan's A is known only once
+    /// a block rendered under it.
+    rendered: Option<PlanGeneration>,
 }
 
 /// Main's end.
@@ -147,22 +171,47 @@ pub struct Consumer {
     runtime: u64,
 }
 
-/// A preallocated ring for the runtime `runtime`, on Main.
-#[must_use]
-pub fn channel(runtime: u64) -> (Publisher, Consumer) {
+fn lane(runtime: u64) -> (Lane, Consumer) {
     let (queue, receive) = rtrb::RingBuffer::new(CAPACITY);
     let loss = Arc::new(Loss::default());
-    let publisher = Publisher {
-        queue,
-        loss: Arc::clone(&loss),
+    (Lane { queue, loss: Arc::clone(&loss) }, Consumer { queue: receive, loss, runtime })
+}
+
+fn publisher(runtime: u64, lanes: Vec<Lane>) -> Publisher {
+    Publisher {
+        lanes,
         runtime,
         next: 0,
         plan: PlanGeneration::default(),
         compensation: 0,
         published: None,
         fault_marked: false,
-    };
-    (publisher, Consumer { queue: receive, loss, runtime })
+        rendered: None,
+    }
+}
+
+/// A preallocated ring for the runtime `runtime`, on Main.
+#[must_use]
+pub fn channel(runtime: u64) -> (Publisher, Consumer) {
+    let (only, consumer) = lane(runtime);
+    (publisher(runtime, vec![only]), consumer)
+}
+
+/// The two consumers' rings of one runtime ([`fan_out`]).
+pub struct Lanes {
+    /// The host's: application evidence for the ledger.
+    pub ledger: Consumer,
+    /// The output worker's: the transport sender.
+    pub sender: Consumer,
+}
+
+/// A publisher for the runtime `runtime` feeding two independent preallocated rings, on Main: every
+/// record goes to both, and each ring keeps its own sticky loss and dropped count.
+#[must_use]
+pub fn fan_out(runtime: u64) -> (Publisher, Lanes) {
+    let (ledger_lane, ledger) = lane(runtime);
+    let (sender_lane, sender) = lane(runtime);
+    (publisher(runtime, vec![ledger_lane, sender_lane]), Lanes { ledger, sender })
 }
 
 /// A cloneable view of one runtime's sticky loss, for a consumer that acts somewhere other than
@@ -202,16 +251,27 @@ impl LossWatch {
     /// Tests: one record lost, as an overflow or a runtime fault would report it.
     #[cfg(test)]
     pub(crate) fn lose(&self) {
-        self.loss.dropped.fetch_add(1, Ordering::Relaxed);
-        self.loss.lost.store(true, Ordering::Release);
+        self.loss.lose();
     }
 }
 
 impl Publisher {
-    /// The active plan generation and Main's delay compensation the next records carry.
+    /// The active plan generation and Main's delay compensation (as last measured) the next records
+    /// carry, adopted only as a coherent pair: a plan adopted but not yet rendered has no measured
+    /// compensation of its own (the measurement still describes the previous plan), so the records
+    /// keep the previous plan and its compensation until a block rendered under the new plan
+    /// ([`Self::rendered`]); then both change together, in one Basis record while playing. Before
+    /// the first render the measurement at hand is taken as it is.
     pub(super) fn set_basis(&mut self, plan: PlanGeneration, compensation: u64) {
-        self.plan = plan;
-        self.compensation = compensation;
+        if self.rendered.is_none_or(|rendered| rendered == plan) {
+            self.plan = plan;
+            self.compensation = compensation;
+        }
+    }
+
+    /// A block rendered under the plan `plan`: the compensation measured from now on is its own.
+    pub(super) fn rendered(&mut self, plan: PlanGeneration) {
+        self.rendered = Some(plan);
     }
 
     /// Whether the basis now (with `presented` saying whether the presentation mapping is valid)
@@ -228,7 +288,7 @@ impl Publisher {
         }
     }
 
-    /// Publish one record; a full ring drops it and sets the sticky loss.
+    /// Publish one record into every lane; a full lane drops it and sets that lane's sticky loss.
     pub(super) fn publish(&mut self, draft: Draft) {
         let publication = self.next;
         self.next = self.next.wrapping_add(1);
@@ -250,15 +310,19 @@ impl Publisher {
             compensation: self.compensation,
         };
         self.published = Some((self.plan, self.compensation, draft.host_ns.is_some()));
-        if self.queue.push(event).is_err() {
-            self.lost();
+        for lane in &mut self.lanes {
+            if lane.queue.push(event).is_err() {
+                lane.loss.lose();
+            }
         }
     }
 
-    /// A change was applied but its record could not be formed: the loss is sticky, as on overflow.
+    /// A change was applied but its record could not be formed: the loss is sticky in every lane,
+    /// as on overflow.
     pub(super) fn lost(&mut self) {
-        self.loss.dropped.fetch_add(1, Ordering::Relaxed);
-        self.loss.lost.store(true, Ordering::Release);
+        for lane in &self.lanes {
+            lane.loss.lose();
+        }
     }
 }
 
@@ -302,3 +366,7 @@ impl Consumer {
 #[cfg(test)]
 #[path = "applied_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "applied_fanout_tests.rs"]
+mod fanout_tests;

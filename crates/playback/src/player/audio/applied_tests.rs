@@ -429,3 +429,64 @@ fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
     starts.cancel();
     control.retire(audio.plans, audio.actions);
 }
+
+/// ADR 0043 section 5 (installment 1d, review round 2 of 1c part 2): adopting a latent plan while
+/// playing publishes coherent evidence. Main's compensation is measured by rendering, so before a
+/// block rendered under the new plan its A is unknown; no record pairs the new plan with the old A.
+/// Exactly one Basis carries the new plan, with its own A. A sender fed the records one by one,
+/// dispatching between successive publications, sees a single compensation change: it faults its
+/// sending port once (ruling 11) and never schedules from an incoherent record.
+#[test]
+fn a_latent_plan_adoption_publishes_one_coherent_basis() {
+    use crate::player::midi_out::sync::{Outcome, PortConfig, Sender, Status};
+    let (mut control, mut audio, _shared, consumer) = player(true);
+    let mut consumer = consumer.unwrap();
+    super::super::tests::recording_clock(&mut audio, 48_000);
+    fill(&mut audio, 64);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    fill(&mut audio, 64);
+    let mut events = drained(&mut consumer);
+    receipts(&mut control);
+    let old = audio.plans.engine().active().generation;
+    control.request(latent_session(), None).unwrap();
+    control.service(&mut make);
+    let mut sender = Sender::new(1, 8);
+    let port = sender.add_port().unwrap();
+    sender.configure(port, PortConfig { transport: true, ..PortConfig::default() });
+    let request = sender.guard_request();
+    sender.guard_settled(request.revision, &crate::player::MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
+    sender.bind(1, consumer.watch());
+    let map = transit_time::TempoMap::default();
+    let mut sent = Vec::new();
+    let mut observe = |events: &[AppliedEvent], sender: &mut Sender| {
+        for e in events {
+            let now = e.host_ns.unwrap_or(0);
+            sender.observe(e, &map, e.plan, now);
+            // Dispatch between successive publications.
+            sender.dispatch(now + 2_000_000_000, &mut |w| {
+                sent.push(w.message);
+                Outcome::Sent
+            });
+        }
+    };
+    observe(&events, &mut sender);
+    assert_eq!(sender.status(port, u64::MAX), Status::Running, "the receiver runs before the adoption");
+    let before = events.len();
+    for _ in 0..8 {
+        fill(&mut audio, 64);
+        control.service(&mut make);
+        let more = drained(&mut consumer);
+        observe(&more, &mut sender);
+        events.extend(more);
+    }
+    let new = audio.plans.engine().active().generation;
+    let a = audio.plans.engine().latency as u64;
+    assert!(new > old && a > 0, "the latent plan was adopted with A > 0");
+    let adopted: Vec<_> = events[before..].iter().filter(|e| e.plan == new).collect();
+    assert_eq!(adopted.len(), 1, "one Basis carries the new plan: {events:?}");
+    assert_eq!((adopted[0].kind, adopted[0].compensation), (AppliedKind::Basis, a));
+    assert!(events.iter().all(|e| e.plan != new || e.compensation == a), "no record pairs the new plan with another A: {events:?}");
+    assert!(events.iter().all(|e| e.plan != old || e.compensation == 0), "nor the old plan with the new A: {events:?}");
+    assert_eq!(sender.counts(port).faults, 1, "one compensation change while sending: one fault");
+    control.retire(audio.plans, audio.actions);
+}

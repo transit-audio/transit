@@ -426,7 +426,9 @@ impl Sender {
         // noticed by now, so it is evidence observed after each loss it pays for. A dropped record
         // is counted before any later record is pushed, so an ordinary overflow's count is always
         // noticed here at the latest, ahead of its own gap.
-        let missing = self.last_publication.map_or(0, |last| event.publication - last - 1);
+        // A runtime numbers its publications from 0, so a record dropped before the first one this
+        // sender observed is a gap too (the initial baseline).
+        let missing = event.publication - self.last_publication.map_or(0, |last| last + 1);
         let paid = missing.min(self.owed);
         self.owed -= paid;
         if missing > paid {
