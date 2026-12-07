@@ -27,6 +27,18 @@ fn book() -> Arc<crate::plan_bridge::MapBook> {
     book
 }
 
+/// Hold the worker away from its queues (as a driver call that does not return would) and wait
+/// until it is held.
+fn hold(out: &Out) {
+    out.shared.stall.store(true, Ordering::Release);
+    // timing: stall-bound ten seconds catches a stuck output thread; success requires the held state
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !out.shared.stalled.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "the worker was not held");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn on(key: &PortKey) -> SyncOutput {
     SyncOutput { port: port_of(key), config: sync::PortConfig { transport: true, ..sync::PortConfig::default() } }
 }
@@ -125,7 +137,11 @@ fn a_port_that_fails_to_open_or_is_missing_holds_back_no_healthy_port_and_joins_
     // The open succeeds at the next retry (a configuration change): a new revision, pending.
     rig.fake.refuse_output(&refused, false);
     let (before, _) = rig.guard();
-    rig.serve(vec![on(&healthy), on(&refused), SyncOutput { config: sync::PortConfig { output_delay_ms: 1.0, ..on(&missing).config }, ..on(&missing) }]);
+    rig.serve(vec![
+        on(&healthy),
+        on(&refused),
+        SyncOutput { config: sync::PortConfig { output_delay_ms: 1.0, ..on(&missing).config }, ..on(&missing) },
+    ]);
     let (after, sending) = rig.guard();
     assert!(after > before);
     assert_eq!(sending, [port_of(&healthy), port_of(&refused)]);
@@ -236,12 +252,7 @@ fn render_admission_cancels_untaken_resync_requests_and_the_worker_publishes_the
     rig.publisher.fault_test();
     rig.clock.step_to(host(48_000) + 1);
     let instance = rig.out.sync_instance();
-    rig.out.shared.stall.store(true, Ordering::Release);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !rig.out.shared.stalled.load(Ordering::Acquire) {
-        assert!(Instant::now() < deadline, "the worker was not held");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    hold(&rig.out);
     assert_eq!(rig.out.sync_resync(port_of(&a), instance, 1), sync_host::ResyncAdmission::Admitted);
     assert_eq!(rig.out.sync_cancel_resyncs(), 1);
     rig.out.shared.stall.store(false, Ordering::Release);
@@ -265,12 +276,7 @@ fn a_loss_observed_before_the_comparison_makes_the_request_stale_and_leaves_the_
     rig.clock.step_to(host(48_000));
     // A first loss: an overflow while the worker is held.
     let overflow = |rig: &mut Rig, from: u64| {
-        rig.out.shared.stall.store(true, Ordering::Release);
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !rig.out.shared.stalled.load(Ordering::Acquire) {
-            assert!(Instant::now() < deadline, "the worker was not held");
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        hold(&rig.out);
         for i in 0..=crate::player::applied::CAPACITY as u64 {
             rig.publisher.publish_test(AppliedKind::Basis, 0, true, from + 3 * i, host(from + 3 * i));
         }

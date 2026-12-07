@@ -467,7 +467,11 @@ fn the_resync_mailbox_keeps_only_configured_ports_and_at_most_one_workers_ports(
     rig.out.sync_outputs(many);
     let admitted = sync_host::ResyncAdmission::Admitted;
     let instance = rig.out.sync_instance();
-    assert_eq!(rig.out.sync_resync(port_of(&rig.keys[0]), instance, 1), sync_host::ResyncAdmission::NotServed, "a port the configuration no longer names");
+    assert_eq!(
+        rig.out.sync_resync(port_of(&rig.keys[0]), instance, 1),
+        sync_host::ResyncAdmission::NotServed,
+        "a port the configuration no longer names"
+    );
     assert_eq!(rig.out.sync_resync(port(999), instance, 1), sync_host::ResyncAdmission::NotServed, "an unknown port");
     let left = (0..sync_host::SYNC_PORTS + 4).filter(|&i| rig.out.sync_resync(port(i), instance, 1) == admitted).count();
     assert_eq!(left, sync_host::SYNC_PORTS);
