@@ -36,8 +36,9 @@ use vst3::{Class, ComPtr, ComWrapper, Interface};
 const MAX_CLASSES: i32 = 1024;
 /// Most parameters read from one controller.
 pub(crate) const MAX_PARAMS: i32 = 4096;
-/// Most audio buses per direction we provide buffers for.
-const MAX_BUSES: i32 = 16;
+/// Most audio buses per direction we provide buffers for. A plug-in declaring more activates with
+/// its first `MAX_BUSES` and a warning (#298).
+const MAX_BUSES: i32 = 64;
 /// Most channels per audio bus.
 const MAX_BUS_CHANNELS: u32 = 64;
 /// Capacity of the timed parameter points and the plug-in's output event list (preallocated:
@@ -98,6 +99,8 @@ fn ok(r: sb::tresult) -> bool {
 pub(crate) const AFTERTOUCH: usize = sv::ControllerNumbers_::kAfterTouch as usize;
 pub(crate) const PITCH_BEND: usize = sv::ControllerNumbers_::kPitchBend as usize;
 
+#[cfg(test)]
+mod bus_limit_tests;
 #[cfg(all(test, any(windows, target_os = "linux")))]
 mod editor_diagnostics_tests;
 mod events;

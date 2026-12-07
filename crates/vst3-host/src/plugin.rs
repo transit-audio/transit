@@ -289,6 +289,9 @@ impl Shared {
         core.max_block = 0;
         match core.inst.configure(core.sample_rate, core.block, core.mono) {
             Ok(layout) => {
+                if let Some(w) = layout.bus_limit_warning(self.info.name) {
+                    log::warn!("{w}");
+                }
                 core.inputs = BusBuffers::new(&layout.inputs, core.block);
                 core.outputs = BusBuffers::new(&layout.outputs, core.block);
                 core.has_input = layout.inputs.first().is_some_and(|&c| c > 0);

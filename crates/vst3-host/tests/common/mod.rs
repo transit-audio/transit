@@ -43,6 +43,22 @@ pub fn note_effects_fixture_dir() -> &'static Path {
     DIR.get_or_init(|| install(&["--features", "note-effects"], "vst3-note-effects-fixture-target", "vst3-note-effects-install", 3))
 }
 
+/// Builds the fixture with its `buses` feature once and returns a folder containing `Fixture.vst3`
+/// with "Fixture Buses 32" and "Fixture Buses 65" (#298).
+#[allow(dead_code)]
+pub fn buses_fixture_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| install(&["--features", "buses"], "vst3-buses-fixture-target", "vst3-buses-install", 2))
+}
+
+/// The same `buses` build for the private-FFI unit tests, not registered (see
+/// [`unregistered_fixture_dir`]).
+#[allow(dead_code)]
+pub fn unregistered_buses_fixture_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| install(&["--features", "buses"], "vst3-buses-fixture-target", "vst3-buses-unit-install", 0))
+}
+
 fn install(features: &[&str], target_dir: &str, install_dir: &str, plugins: usize) -> PathBuf {
     {
         transit_vst3_host::set_scan_extra_dirs_only(true);
