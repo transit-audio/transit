@@ -17,9 +17,54 @@ pub(super) struct Buttons {
     sending: Vec<MidiOutPort>,
     pub(super) cutoffs: BTreeMap<u64, u64>,
     pub(super) sent: Vec<(u64, bool, Vec<transit_model::MidiSource>)>,
+    /// Acknowledged guard updates so far ([`Native::update_guard`]).
+    guard_revision: u64,
+}
+
+/// The outcome of the acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuardUpdate {
+    /// The guard is in force for exactly the given sending outputs and the worker holds its
+    /// configuration. `revision` counts acknowledged updates; `cutoffs` are the input cutoffs taken
+    /// before the change, as (port opening, offered sequence): older offers are refused.
+    Acknowledged { revision: u64, cutoffs: Vec<(u64, u64)> },
+    /// Not acknowledged: an output activation waiting on it stays pending and sends nothing. The
+    /// guard fails closed meanwhile: inputs of both the previous and the requested sending outputs
+    /// stay suppressed, and the cutoffs were taken.
+    Pending(GuardPending),
+}
+
+/// Why a guard update is pending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardPending {
+    /// The MIDI side was in use (its owner could not be borrowed).
+    Busy,
+    /// The ingress worker refused the configuration (its queue was unavailable).
+    Refused,
+    /// This Player has no MIDI side.
+    NoMidi,
 }
 
 impl Buttons {
+    /// The guard update, staged: the cutoffs are already taken; `accepted` says whether the worker
+    /// took the configuration computed for `sending`. Accepted, exactly `sending` suppresses;
+    /// refused, the previous and the requested outputs both do until a later update is accepted.
+    fn settle_guard(&mut self, previous: Vec<MidiOutPort>, sending: Vec<MidiOutPort>, accepted: bool) -> Option<u64> {
+        if accepted {
+            self.sending = sending;
+            self.guard_revision += 1;
+            return Some(self.guard_revision);
+        }
+        let mut both = previous;
+        for out in sending {
+            if !both.contains(&out) {
+                both.push(out);
+            }
+        }
+        self.sending = both;
+        None
+    }
+
     fn admits(&self, key: &PortKey, generation: u64, seq: u64) -> bool {
         self.enabled(key) && seq >= self.cutoffs.get(&generation).copied().unwrap_or(0)
     }
@@ -62,8 +107,43 @@ impl Native {
     }
 
     pub(crate) fn sync_buttons(&mut self) {
-        let wanted: Vec<_> = self
-            .inputs
+        let wanted = self.wanted_buttons();
+        if wanted != self.buttons.sent && self.worker.set_buttons(wanted.clone()).is_ok() {
+            self.buttons_sent(wanted);
+        }
+    }
+
+    /// The acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c; unused until
+    /// the record's activation): the effective Transport outputs whose same-device inputs the button
+    /// path suppresses. The input cutoffs are taken first, so no offer older than the change can be
+    /// admitted under either configuration; then the worker's configuration for `sending` is
+    /// submitted. Only when it is accepted (or unchanged) is the update acknowledged. Profiles stay
+    /// as [`Native::configure_buttons`] set them.
+    pub(crate) fn update_guard(&mut self, sending: Vec<MidiOutPort>) -> GuardUpdate {
+        let mut cutoffs = Vec::new();
+        for input in &self.inputs {
+            if let Some((id, boundary)) = &input.attached {
+                let cutoff = boundary.cutoff();
+                self.buttons.cutoffs.insert(*id, cutoff);
+                cutoffs.push((*id, cutoff));
+            }
+        }
+        let previous = std::mem::replace(&mut self.buttons.sending, sending.clone());
+        let wanted = self.wanted_buttons();
+        let accepted = wanted == self.buttons.sent || self.worker.set_buttons(wanted.clone()).is_ok();
+        if accepted && wanted != self.buttons.sent {
+            self.buttons_sent(wanted);
+        }
+        match self.buttons.settle_guard(previous, sending, accepted) {
+            Some(revision) => GuardUpdate::Acknowledged { revision, cutoffs },
+            None => GuardUpdate::Pending(GuardPending::Refused),
+        }
+    }
+
+    /// What the ingress worker is to hold for each attached input: its opening, whether its buttons
+    /// are enabled, and its learned transport sources.
+    fn wanted_buttons(&self) -> Vec<(u64, bool, Vec<transit_model::MidiSource>)> {
+        self.inputs
             .iter()
             .filter_map(|input| {
                 let (id, _) = input.attached.as_ref()?;
@@ -88,30 +168,32 @@ impl Native {
                 };
                 Some((*id, self.buttons.enabled(&input.key), sources))
             })
-            .collect();
-        if wanted != self.buttons.sent && self.worker.set_buttons(wanted.clone()).is_ok() {
-            for input in &self.inputs {
-                if let Some((id, boundary)) = &input.attached {
-                    let sources: Vec<_> = wanted
-                        .iter()
-                        .find(|(port, _, _)| port == id)
-                        .into_iter()
-                        .flat_map(|(_, _, sources)| sources)
-                        .map(|s| transit_midi_io::TransportSource {
-                            channel: s.channel,
-                            note: s.kind == transit_model::SourceKind::Note,
-                            number: s.number,
-                        })
-                        .collect();
-                    boundary.set_transport_enabled(self.buttons.enabled(&input.key));
-                    boundary.set_transport_sources(&sources);
-                    if self.buttons.sent.iter().any(|(port, _, _)| port == id) {
-                        self.buttons.cutoffs.insert(*id, boundary.cutoff());
-                    }
+            .collect()
+    }
+
+    /// The worker took `wanted`: the boundaries follow it, and a port it held before is cut off.
+    fn buttons_sent(&mut self, wanted: Vec<(u64, bool, Vec<transit_model::MidiSource>)>) {
+        for input in &self.inputs {
+            if let Some((id, boundary)) = &input.attached {
+                let sources: Vec<_> = wanted
+                    .iter()
+                    .find(|(port, _, _)| port == id)
+                    .into_iter()
+                    .flat_map(|(_, _, sources)| sources)
+                    .map(|s| transit_midi_io::TransportSource {
+                        channel: s.channel,
+                        note: s.kind == transit_model::SourceKind::Note,
+                        number: s.number,
+                    })
+                    .collect();
+                boundary.set_transport_enabled(self.buttons.enabled(&input.key));
+                boundary.set_transport_sources(&sources);
+                if self.buttons.sent.iter().any(|(port, _, _)| port == id) {
+                    self.buttons.cutoffs.insert(*id, boundary.cutoff());
                 }
             }
-            self.buttons.sent = wanted;
         }
+        self.buttons.sent = wanted;
     }
 
     pub(crate) fn cancel_buttons(&mut self) {
@@ -189,5 +271,32 @@ mod tests {
         assert!(!buttons.admits(&input, 1, 11));
         assert!(buttons.admits(&input, 1, 12));
         assert!(buttons.admits(&input, 2, 0), "a reconnected opening has its own sequence domain");
+    }
+
+    /// ADR 0043 section 5 (installment 1c): until the worker acknowledges a guard update, inputs of
+    /// both the previous and the requested sending outputs stay suppressed; once acknowledged exactly
+    /// the requested ones are, and offers older than the cutoffs taken before the change stay refused.
+    #[test]
+    fn a_guard_update_fails_closed_until_acknowledged_and_its_cutoffs_hold_back_old_echoes() {
+        let key = |name: &str| PortKey { backend: transit_midi_io::BackendId::Fake, name: name.into(), ordinal: 0, id: String::new() };
+        let out = |name: &str| MidiOutPort { backend: "fake".into(), name: name.into(), ..Default::default() };
+        let (a, b) = (key("A"), key("B"));
+        let mut buttons = Buttons { active: true, sending: vec![out("A")], ..Default::default() };
+        assert!(!buttons.admits(&a, 1, 5) && buttons.admits(&b, 2, 5));
+        // The update moves sending from A to B; the cutoffs were taken first (A at 10, B at 20).
+        buttons.cutoffs.insert(1, 10);
+        buttons.cutoffs.insert(2, 20);
+        let previous = std::mem::replace(&mut buttons.sending, vec![out("B")]);
+        assert_eq!(buttons.settle_guard(previous, vec![out("B")], false), None, "refused: pending");
+        assert!(!buttons.admits(&a, 1, 11), "A's deactivation is pending: A stays suppressed");
+        assert!(!buttons.admits(&b, 2, 21), "B's activation is pending: B is suppressed already");
+        let previous = std::mem::replace(&mut buttons.sending, vec![out("B")]);
+        assert_eq!(buttons.settle_guard(previous, vec![out("B")], true), Some(1), "acknowledged");
+        assert!(buttons.admits(&a, 1, 11), "A's fresh offers are admitted once acknowledged");
+        assert!(!buttons.admits(&a, 1, 9), "an echo queued before the change cannot escape");
+        assert!(!buttons.admits(&b, 2, 21));
+        let previous = std::mem::replace(&mut buttons.sending, Vec::new());
+        assert_eq!(buttons.settle_guard(previous, Vec::new(), true), Some(2), "revisions count acknowledgments");
+        assert!(buttons.admits(&b, 2, 21) && !buttons.admits(&b, 2, 19));
     }
 }

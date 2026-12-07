@@ -68,6 +68,7 @@ pub use midi_map::{Heard as MapHeard, MapSpec};
 pub mod monitor;
 mod native;
 pub use native::ButtonEvent;
+pub use native::{GuardPending as MidiGuardPending, GuardUpdate as MidiGuardUpdate};
 pub use native::{MutedInput as MutedMidiInput, Status as MidiStatus};
 pub mod sources;
 

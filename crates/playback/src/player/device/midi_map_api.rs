@@ -34,6 +34,22 @@ impl Player {
         }
     }
 
+    /// The acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c): the effective
+    /// Transport outputs whose same-device inputs the button path suppresses, acknowledged only once
+    /// the ingress worker holds the configuration. Busy, refused or without MIDI it is pending, and
+    /// an output activation waiting on it sends nothing. Unused until the record's activation;
+    /// [`Player::configure_midi_buttons`] is unchanged.
+    pub fn update_midi_guard(&self, sending: Vec<transit_model::MidiOutPort>) -> crate::player::MidiGuardUpdate {
+        use crate::player::{MidiGuardPending, MidiGuardUpdate};
+        match self.midi.try_borrow_mut() {
+            Err(_) => MidiGuardUpdate::Pending(MidiGuardPending::Busy),
+            Ok(mut midi) => match midi.as_mut() {
+                Some(m) => m.update_guard(sending),
+                None => MidiGuardUpdate::Pending(MidiGuardPending::NoMidi),
+            },
+        }
+    }
+
     /// Cancel already offered button traffic before a local Stop or preference change.
     pub fn cancel_midi_buttons(&self) {
         if let Ok(mut midi) = self.midi.try_borrow_mut()

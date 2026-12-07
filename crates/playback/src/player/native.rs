@@ -17,6 +17,7 @@ const LOOKAHEAD: u32 = 128;
 mod handoff;
 mod transport;
 pub use transport::ButtonEvent;
+pub use transport::{GuardPending, GuardUpdate};
 
 #[derive(Default, Clone, Debug)]
 pub struct Status {

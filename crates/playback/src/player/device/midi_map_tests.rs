@@ -106,3 +106,29 @@ fn an_armed_learn_opens_every_port_and_reports_the_next_message_with_its_port_na
         player.midi_status().unwrap().open_inputs == 0
     });
 }
+
+/// ADR 0043 section 5 (installment 1c): the acknowledged guard-and-cutoff update through the
+/// Player, a new API beside `configure_midi_buttons` (unchanged): pending while the MIDI side is in
+/// use or absent, acknowledged once the worker holds it (the suppression itself is tested on the
+/// native layer, `native/tests/guard.rs`).
+#[test]
+fn the_players_guard_update_is_pending_while_busy_and_acknowledged_when_held() {
+    use crate::player::{MidiGuardPending, MidiGuardUpdate};
+    let fake = Fake::default();
+    let _keys = fake.add_input("Keys");
+    let player = player(&fake);
+    player.configure_midi_buttons(transit_model::TransportProfiles::default(), Vec::new());
+    let sending = transit_model::MidiOutPort { backend: "fake".into(), name: "Keys".into(), ..Default::default() };
+    {
+        let _in_use = player.midi.borrow();
+        assert_eq!(player.update_midi_guard(vec![sending.clone()]), MidiGuardUpdate::Pending(MidiGuardPending::Busy));
+    }
+    assert!(matches!(player.update_midi_guard(vec![sending]), MidiGuardUpdate::Acknowledged { revision: 1, .. }), "the first acknowledgment");
+}
+
+#[test]
+fn a_guard_update_without_midi_is_pending() {
+    let (mut player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();
+    player.midi.get_mut().take();
+    assert_eq!(player.update_midi_guard(Vec::new()), crate::player::MidiGuardUpdate::Pending(crate::player::MidiGuardPending::NoMidi));
+}
