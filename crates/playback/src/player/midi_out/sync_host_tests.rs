@@ -1,0 +1,211 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+//! The transport sender hosted on the output worker (ADR 0043 section 5, installment 1d), on the
+//! fake backend with the stepped clock: the guard gates the first send, sync ports open with no
+//! track, a dropped Stop and a runtime fault reach the wire through the real fan-out lane, a queued
+//! pre-fault Start never goes out, Resync after a fault restarts nothing, runtime replacement,
+//! deactivation with a positive output delay draining across two ports (and off-to-on during the
+//! drain), each relinquished port moving the guard revision. No hardware MIDI is opened.
+use super::super::stepped::{MidiClock, install};
+use super::*;
+use crate::player::applied::{self, AppliedKind, CAPACITY, Lanes, Publisher, fan_out};
+use crate::player::midi_out::sync::Status;
+use transit_midi_io::fake::Fake;
+
+const T0: u64 = 1_000_000_000;
+/// The preparation lead at 120 BPM: one tick period, rounded up.
+const LEAD: u64 = 20_833_334;
+const START: u8 = 0xfa;
+const STOP: u8 = 0xfc;
+
+/// The host time presenting output frame `frame` at 48 kHz (a multiple of 3, so it is exact).
+fn host(frame: u64) -> u64 {
+    T0 + frame / 3 * 62_500
+}
+
+fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    // A deadline is only a deadlock guard; success always needs the observed state.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "MIDI output thread did not reach: {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn port_of(key: &PortKey) -> MidiOutPort {
+    MidiOutPort { backend: key.backend.as_str().into(), name: key.name.clone(), ordinal: key.ordinal, id: key.id.clone() }
+}
+
+fn transport(delay_ms: f64) -> sync::PortConfig {
+    sync::PortConfig { transport: true, output_delay_ms: delay_ms, ..sync::PortConfig::default() }
+}
+
+struct Rig {
+    fake: Fake,
+    keys: Vec<PortKey>,
+    clock: MidiClock,
+    out: Out,
+    publisher: Publisher,
+    ledger: applied::Consumer,
+}
+
+impl Rig {
+    /// The output thread with no track destination, the sync outputs `delays` (one fake port each,
+    /// Transport on), bound to runtime 1's sender lane, with the default map for the empty plan.
+    fn new(delays: &[f64]) -> Self {
+        let fake = Fake::default();
+        let keys: Vec<PortKey> = (0..delays.len()).map(|i| fake.add_output(&format!("Sync OUT {i}"))).collect();
+        let clock = MidiClock::new(T0);
+        let (mut out, _playback, _echo) = Out::new();
+        {
+            let _stepped = install(&clock);
+            out.start(fake.io(), HostOrigin::default()).unwrap();
+        }
+        let (publisher, Lanes { ledger, sender }) = fan_out(1);
+        out.sync_map(transit_mix::PlanGeneration::EMPTY, Arc::new(transit_time::TempoMap::default()));
+        out.sync_bind(sender);
+        out.sync_outputs(keys.iter().zip(delays).map(|(key, &delay)| sync_host::SyncOutput { port: port_of(key), config: transport(delay) }).collect());
+        let rig = Self { fake, keys, clock, out, publisher, ledger };
+        rig.clock.settle();
+        rig
+    }
+
+    fn status(&self) -> sync_host::SyncStatus {
+        self.clock.settle();
+        self.out.sync_status()
+    }
+
+    /// Acknowledge the guard request the worker published, as control does after the Player's
+    /// acknowledged guard-and-cutoff update.
+    fn acknowledge(&mut self) -> u64 {
+        let (revision, sending) = self.status().guard.unwrap();
+        assert_eq!(sending.len(), sending.iter().filter(|p| self.keys.iter().any(|k| port_of(k) == **p)).count());
+        self.out.sync_guard(revision, MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
+        self.clock.settle();
+        revision
+    }
+
+    fn statuses(&self) -> Vec<Status> {
+        self.status().ports.iter().map(|p| p.status).collect()
+    }
+
+    fn sent(&self, port: usize) -> Vec<u8> {
+        self.fake.sent(&self.keys[port]).iter().map(|m| m[0]).collect()
+    }
+
+    fn publish(&mut self, kind: AppliedKind, playing: bool, frame: u64) {
+        self.publisher.publish_test(kind, 0, playing, frame, host(frame));
+        self.clock.settle();
+    }
+}
+
+/// Sync ports open with no track; nothing is sent while the guard is pending, even when a start is
+/// applied; once acknowledged, the next applied start goes out at its deadline, not before.
+#[test]
+fn the_first_send_follows_the_acknowledged_guard_on_a_port_opened_for_sync_alone() {
+    let mut rig = Rig::new(&[0.0]);
+    assert_eq!(rig.statuses(), [Status::GuardPending]);
+    rig.publish(AppliedKind::Start, true, 48_000);
+    rig.clock.step_to(host(48_000) + 1);
+    assert!(rig.sent(0).is_empty(), "nothing before the guard is acknowledged");
+    rig.acknowledge();
+    rig.publish(AppliedKind::Start, true, 96_000);
+    rig.clock.step_to(host(96_000) - LEAD - 1);
+    assert!(rig.sent(0).is_empty(), "not before its deadline");
+    rig.clock.step_to(host(96_000) - LEAD);
+    assert_eq!(rig.sent(0), [START], "sent on the port the worker opened for sync alone");
+    assert_eq!(rig.statuses(), [Status::Running]);
+}
+
+/// The sender lane overflows while the worker is held away from it, dropping the Stop that ended
+/// playback: the worker faults the port at its next pass and sends the owed Stop; the records that
+/// may predate the drop are not trusted; a Resync from them restarts nothing; the record after the
+/// gap is trusted and a fresh start runs the receiver again. The ledger lane is independent.
+#[test]
+fn a_stop_dropped_by_the_sender_lane_still_reaches_the_wire_and_resync_restarts_nothing() {
+    let mut rig = Rig::new(&[0.0]);
+    rig.acknowledge();
+    rig.publish(AppliedKind::Start, true, 48_000);
+    rig.clock.step_to(host(48_000));
+    assert_eq!(rig.sent(0), [START]);
+    rig.out.shared.stall.store(true, Ordering::Release);
+    until("the worker is held", || rig.out.shared.stalled.load(Ordering::Acquire));
+    let mut ledger = Vec::new();
+    for i in 0..CAPACITY as u64 {
+        rig.publisher.publish_test(AppliedKind::Basis, 0, true, 48_000 + 3 * i, host(48_000 + 3 * i));
+        if i % 1000 == 999 {
+            rig.ledger.drain(&mut ledger);
+        }
+    }
+    rig.publisher.publish_test(AppliedKind::Stop, 0, false, 96_000, host(96_000));
+    assert!(!rig.ledger.drain(&mut ledger), "the ledger lane lost nothing");
+    rig.out.shared.stall.store(false, Ordering::Release);
+    rig.clock.step_to(host(96_000));
+    assert_eq!(rig.sent(0), [START, STOP], "the dropped Stop's owed Stop");
+    let status = rig.status();
+    assert_eq!((status.ports[0].status, status.untrusted), (Status::Fault, CAPACITY as u64));
+    rig.out.sync_resync(port_of(&rig.keys[0]));
+    rig.clock.step_to(host(192_000));
+    assert_eq!(rig.sent(0), [START, STOP], "no Resync from records that may predate the drop");
+    rig.publish(AppliedKind::Locate, false, 192_000);
+    rig.publish(AppliedKind::Start, true, 240_000);
+    rig.clock.step_to(host(240_000));
+    assert_eq!(rig.sent(0), [START, STOP, START]);
+}
+
+/// A Start queued for a later deadline, then the runtime faults: the queued Start never goes out
+/// (a sticky Stop does), Resync restarts nothing, later records of that runtime are not trusted;
+/// a replacement runtime bound with its own lane is followed, its start runs the receiver.
+#[test]
+fn a_runtime_fault_cancels_a_queued_start_and_only_a_replacement_runtime_restarts() {
+    let mut rig = Rig::new(&[0.0]);
+    rig.acknowledge();
+    rig.publish(AppliedKind::Start, true, 48_000);
+    assert_eq!(rig.statuses(), [Status::Starting]);
+    rig.publisher.fault_test();
+    rig.clock.step_to(host(48_000));
+    assert_eq!(rig.sent(0), [STOP], "the queued pre-fault Start never went out");
+    rig.out.sync_resync(port_of(&rig.keys[0]));
+    rig.publish(AppliedKind::Start, true, 96_000);
+    rig.clock.step_to(host(96_000));
+    assert_eq!(rig.sent(0), [STOP], "nothing restarts from the faulted runtime");
+    let (mut next, lanes) = fan_out(2);
+    rig.out.sync_bind(lanes.sender);
+    rig.clock.settle();
+    next.publish_test(AppliedKind::Start, 0, true, 144_000, host(144_000));
+    rig.clock.step_to(host(144_000));
+    assert_eq!(rig.sent(0), [STOP, START]);
+    assert_eq!(rig.status().runtime, Some(2));
+}
+
+/// Two running ports, one with +500 ms output delay; a local Stop applies; both are switched off
+/// before their Stops are due. Each keeps its place in the guard request until its own Stop went
+/// (the delayed one 500 ms later), each relinquishment moves the guard revision; a port switched
+/// back on while draining stays active under the guard it never left.
+#[test]
+fn deactivation_drains_each_ports_owed_stop_before_its_guard_is_relinquished() {
+    let mut rig = Rig::new(&[500.0, 0.0, 0.0]);
+    let revision = rig.acknowledge();
+    rig.publish(AppliedKind::Start, true, 48_000);
+    rig.clock.step_to(host(48_000) + 500_000_000);
+    assert_eq!((rig.sent(0), rig.sent(1), rig.sent(2)), (vec![START], vec![START], vec![START]));
+    rig.publish(AppliedKind::Stop, false, 96_000);
+    let ports: Vec<MidiOutPort> = rig.keys.iter().map(port_of).collect();
+    let off = |port: &MidiOutPort, on: bool| sync_host::SyncOutput { port: port.clone(), config: sync::PortConfig { transport: on, ..transport(0.0) } };
+    // All three off; the third back on while it drains.
+    rig.out.sync_outputs(vec![off(&ports[0], false), off(&ports[1], false), off(&ports[2], false)]);
+    rig.clock.settle();
+    rig.out.sync_outputs(vec![off(&ports[0], false), off(&ports[1], false), off(&ports[2], true)]);
+    let (same, sending) = rig.status().guard.unwrap();
+    assert_eq!((same, sending.len()), (revision, 3), "nothing relinquished before the Stops went");
+    rig.clock.step_to(host(96_000));
+    assert_eq!((rig.sent(0), rig.sent(1), rig.sent(2)), (vec![START], vec![START, STOP], vec![START, STOP]));
+    let (after_one, sending) = rig.status().guard.unwrap();
+    assert_eq!((after_one, sending), (revision + 1, vec![ports[0].clone(), ports[2].clone()]), "the undelayed port relinquished");
+    rig.clock.step_to(host(96_000) + 500_000_000 - 1);
+    assert_eq!(rig.sent(0), [START], "the delayed Stop is not early");
+    rig.clock.step_to(host(96_000) + 500_000_000);
+    assert_eq!(rig.sent(0), [START, STOP]);
+    let (after_two, sending) = rig.status().guard.unwrap();
+    assert_eq!((after_two, sending), (revision + 2, vec![ports[2].clone()]), "the third stayed active");
+    assert_eq!(rig.statuses(), [Status::Off, Status::Off, Status::Stopped]);
+}

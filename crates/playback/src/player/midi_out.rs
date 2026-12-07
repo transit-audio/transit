@@ -246,6 +246,19 @@ enum Control {
     /// End everything this track holds and drop its scheduled playback, then Sustain off and All
     /// Notes Off on its used channels (an External Instrument Measure that stopped early).
     ReleaseTrack(TrackId),
+    /// The hosted transport sender's outputs ([`sync_host`]).
+    SyncOutputs(Vec<sync_host::SyncOutput>),
+    /// Follow this runtime's sender lane of applied evidence.
+    SyncBind(super::applied::Consumer),
+    /// The tempo map of an issued plan.
+    SyncMap(transit_mix::PlanGeneration, Arc<transit_time::TempoMap>),
+    /// The outcome of the guard update performed for a request's revision.
+    SyncGuard {
+        revision: u64,
+        update: super::MidiGuardUpdate,
+    },
+    /// An explicit Resync of a sync port.
+    SyncResync(MidiOutPort),
 }
 
 #[derive(Default)]
@@ -271,6 +284,8 @@ struct Shared {
     /// Ports, tracks, error, and the MIDI Monitor's output port names indexed by the port id its
     /// events carry (#91): one lock for the whole snapshot.
     status: Mutex<(Vec<PortInfo>, Vec<TrackOutput>, Option<String>, Vec<String>)>,
+    /// The hosted transport sender's state ([`sync_host`]).
+    sync: Mutex<sync_host::SyncStatus>,
 }
 
 /// Control's handle (Main). Dropping it stops the thread, which first releases every held note
@@ -283,6 +298,8 @@ pub struct Out {
     shared: Arc<Shared>,
     thread: Option<std::thread::JoinHandle<()>>,
     last: Option<Vec<Destination>>,
+    /// The sync outputs last sent ([`Out::sync_outputs`]).
+    sync_last: Option<Vec<sync_host::SyncOutput>>,
     error: Option<String>,
     monitor: Option<Tap>,
 }
@@ -316,6 +333,7 @@ impl Out {
                 shared: Arc::new(shared),
                 thread: None,
                 last: None,
+                sync_last: None,
                 error: None,
                 monitor: None,
             },
@@ -583,9 +601,12 @@ struct Worker {
     /// clock (#423, E49, E81). See [`stepped`].
     #[cfg(test)]
     clock: Option<stepped::MidiClock>,
+    /// The hosted transport sender (ADR 0043 section 5, installment 1d).
+    sync: sync_host::SyncHost,
 }
 
 pub mod sync;
+pub mod sync_host;
 mod worker;
 
 /// A playback ring with no thread behind it, for tests of what the audio thread pushes. Note-ons

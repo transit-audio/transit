@@ -377,6 +377,18 @@ impl Sender {
         GuardRequest { revision: self.revision, sending }
     }
 
+    /// The revision of the current guard request (no allocation, unlike [`Self::guard_request`]).
+    #[must_use]
+    pub fn guard_revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The plan of the latest trustworthy record, which an explicit Resync schedules with.
+    #[must_use]
+    pub fn anchor_plan(&self) -> Option<PlanGeneration> {
+        self.anchor.map(|a| a.plan)
+    }
+
     /// The outcome of the guard update requested for `revision`. Only an acknowledgment of the
     /// current configuration activates its pending ports; a pending update or a stale revision
     /// activates nothing. A port activated while the transport plays starts its receiver at the next

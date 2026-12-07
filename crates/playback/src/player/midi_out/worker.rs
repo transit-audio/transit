@@ -43,10 +43,11 @@ impl Worker {
             monitor: None,
             #[cfg(test)]
             clock: None,
+            sync: sync_host::SyncHost::new(),
         }
     }
 
-    fn now(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         #[cfg(test)]
         if let Some(clock) = &self.clock {
             return clock.now_ns();
@@ -68,18 +69,22 @@ impl Worker {
             let asked = self.clock.as_ref().map(stepped::MidiClock::begin);
             self.control();
             self.drain();
+            self.sync_drain();
             if self.last_poll.is_none_or(|last| last.elapsed() >= PORT_POLL) {
                 self.last_poll = Some(Instant::now());
                 self.poll_ports();
             }
             self.check_lost();
+            // Equal-deadline sync precedes new note-ons (ADR 0043 section 5).
+            self.sync_dispatch();
             self.send_due();
             if self.dirty {
                 self.publish();
             }
             #[cfg(test)]
             if let (Some(clock), Some(asked)) = (&self.clock, asked) {
-                clock.end(asked, self.pending.first().map(|p| p.deadline));
+                let next = [self.pending.first().map(|p| p.deadline), self.sync_next()].into_iter().flatten().min();
+                clock.end(asked, next);
             }
             self.wait();
         }
@@ -98,8 +103,8 @@ impl Worker {
             clock.wait();
             return;
         }
-        let Some(next) = self.pending.first().map(|p| p.deadline) else {
-            if self.tracks.is_empty() {
+        let Some(next) = [self.pending.first().map(|p| p.deadline), self.sync_next()].into_iter().flatten().min() else {
+            if self.tracks.is_empty() && !self.sync_live() {
                 // No external destination: nothing on the rings needs sending. Wake for the port
                 // poll (the picker's list), or when Main configures, panics or stops.
                 std::thread::park_timeout(PORT_POLL);
@@ -127,6 +132,11 @@ impl Worker {
                 Ok(Control::Panic) => self.panic_now(),
                 Ok(Control::ReleaseEcho { track, generation }) => self.release_echo(track.0, generation),
                 Ok(Control::ReleaseTrack(track)) => self.release_track_now(track.0),
+                Ok(Control::SyncOutputs(outputs)) => self.sync_outputs(outputs),
+                Ok(Control::SyncBind(lane)) => self.sync_bind(lane),
+                Ok(Control::SyncMap(plan, map)) => self.sync_map(plan, map),
+                Ok(Control::SyncGuard { revision, update }) => self.sync_guard(revision, &update),
+                Ok(Control::SyncResync(port)) => self.sync_resync(&port),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.shared.stop.store(true, Ordering::Release);
@@ -230,8 +240,8 @@ impl Worker {
             kept.push(Track { destination: d, port, held: Held::default(), used: 0, last: 0, echo_floor: 0 });
         }
         self.tracks = kept;
-        // Close ports no destination uses any more.
-        let used: Vec<bool> = (0..self.ports.len()).map(|i| self.tracks.iter().any(|t| t.port == i)).collect();
+        // Close ports no destination and no sync output uses any more.
+        let used: Vec<bool> = (0..self.ports.len()).map(|i| self.port_used(i)).collect();
         for (i, port) in self.ports.iter_mut().enumerate() {
             if !used.get(i).copied().unwrap_or(false) {
                 port.handle = None;
@@ -243,7 +253,12 @@ impl Worker {
         self.dirty = true;
     }
 
-    fn port_index(&mut self, port: &MidiOutPort) -> usize {
+    /// A track's destination or a sync output uses the port: it is kept open.
+    fn port_used(&self, port: usize) -> bool {
+        self.tracks.iter().any(|t| t.port == port) || self.sync.uses(port)
+    }
+
+    pub(super) fn port_index(&mut self, port: &MidiOutPort) -> usize {
         let backend = self.io.backend();
         let key = PortKey { backend, name: port.name.clone(), ordinal: port.ordinal, id: port.id.clone() };
         let foreign = port.backend != backend.as_str();
@@ -258,9 +273,9 @@ impl Worker {
 
     /// Opens every used port without a handle. With `retry_failed` false, a port that failed to
     /// open is not retried (it waits for a hot-plug change).
-    fn open_missing(&mut self, retry_failed: bool) {
+    pub(super) fn open_missing(&mut self, retry_failed: bool) {
         for i in 0..self.ports.len() {
-            if !self.tracks.iter().any(|t| t.port == i) {
+            if !self.port_used(i) {
                 continue;
             }
             let Some(port) = self.ports.get_mut(i) else { continue };
@@ -316,8 +331,7 @@ impl Worker {
                 // A used port without a handle is retried on every poll, not only when the port
                 // list changes: an old output thread stuck in a driver at a device reopen may
                 // still hold it, and the open succeeds once that thread lets go.
-                let unopened =
-                    self.ports.iter().enumerate().any(|(i, p)| p.handle.is_none() && !p.foreign && self.tracks.iter().any(|t| t.port == i));
+                let unopened = (0..self.ports.len()).any(|i| self.ports.get(i).is_some_and(|p| p.handle.is_none() && !p.foreign) && self.port_used(i));
                 if added || unopened {
                     self.open_missing(true);
                 }
@@ -516,7 +530,7 @@ impl Worker {
     }
 
     /// Sends on `port`; false when the port is not open or the send failed (then it is lost).
-    fn send(&mut self, port: usize, message: &[u8]) -> bool {
+    pub(super) fn send(&mut self, port: usize, message: &[u8]) -> bool {
         if transit_mix::on_audio_thread() {
             // Never: this thread is not an audio thread. Counted so tests can prove it.
             self.counters.audio_thread_sends.fetch_add(1, Ordering::Relaxed);
@@ -615,6 +629,8 @@ impl Worker {
 
     fn publish(&mut self) {
         self.dirty = false;
+        let sync = self.sync_status();
+        *self.shared.sync.lock().unwrap_or_else(PoisonError::into_inner) = sync;
         let ports = self.watcher.as_ref().map(|w| w.ports().filter(|p| p.direction == Direction::Output).cloned().collect()).unwrap_or_default();
         let tracks = self
             .tracks

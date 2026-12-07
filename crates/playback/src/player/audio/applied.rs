@@ -326,6 +326,34 @@ impl Publisher {
     }
 }
 
+#[cfg(test)]
+impl Publisher {
+    /// Tests outside the callback: publish a record presenting `position` at output frame `frame`
+    /// and host time `host_ns`, at 48 kHz, unit speed, no loop, no cause.
+    pub(crate) fn publish_test(&mut self, kind: AppliedKind, position: i64, playing: bool, frame: u64, host_ns: u64) {
+        let position = Position { sample: position, fraction: 0, denominator: 1 };
+        let draft = Draft {
+            action: None,
+            kind,
+            epoch: frame,
+            position,
+            playing,
+            output_frame: frame,
+            host_ns: Some(host_ns),
+            sample_rate: 48_000,
+            device_rate: 48_000,
+            speed: 1000,
+            looped: None,
+        };
+        self.publish(draft);
+    }
+
+    /// Tests outside the callback: the runtime faulted.
+    pub(crate) fn fault_test(&mut self) {
+        self.runtime_fault();
+    }
+}
+
 impl Consumer {
     /// Move every published record into `out`, oldest first. Records of another runtime are refused.
     /// Returns the sticky loss: true once any record of this runtime was dropped, from then on.
