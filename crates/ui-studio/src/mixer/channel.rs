@@ -447,6 +447,10 @@ fn toggles(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &
         );
         let resp = match (&group, label) {
             (Some(g), "R" | "I") => resp.on_hover_text(g.tip(label == "R")),
+            (None, "R") => match crate::group_arm::frozen_arm_tip(t) {
+                Some(tip) => resp.on_hover_text(tip),
+                None => resp,
+            },
             _ => resp,
         };
         if resp.clicked() && enabled {

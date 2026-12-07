@@ -11,6 +11,10 @@
 //! replies `{value}` exactly as the commands did before groups were accepted; a reply with a group
 //! target adds `tracks`, and `skipped` and `notice` when the group expansion passed members by.
 //!
+//! A frozen track is never newly armed (#25), pressed on its own, reached through a group or
+//! following an edit group: it is skipped and named in `notice` and `skipped` (a reply with
+//! `value` null when the press could change nothing). Disarming reaches it as before.
+//!
 //! Arm changes are accepted during recording and count-in. They update session flags and live-input behavior, but the prepared pass keeps its original capture targets; newly armed tracks are recorded only when a subsequent pass is prepared.
 
 use super::*;
@@ -24,10 +28,14 @@ pub(super) struct Words {
     lacks: &'static str,
     /// "can record", "has input monitoring": what no member of the group has.
     none: &'static str,
+    /// Arming: a frozen track is not newly set (#25), whether pressed, reached through a plain
+    /// group or following an edit group with this attribute; it is named instead. Turning the
+    /// state off reaches it as before.
+    frozen: Option<&'static str>,
 }
 
-pub(super) const ARM: Words = Words { cmd: "mix.record_arm", lacks: "that cannot record", none: "can record" };
-pub(super) const MONITOR: Words = Words { cmd: "mix.input_monitor", lacks: "without input monitoring", none: "has input monitoring" };
+pub(super) const ARM: Words = Words { cmd: "mix.record_arm", lacks: "that cannot record", none: "can record", frozen: Some("record") };
+pub(super) const MONITOR: Words = Words { cmd: "mix.input_monitor", lacks: "without input monitoring", none: "has input monitoring", frozen: None };
 
 /// The tracks a press reaches, after a plain group gave way to its members.
 struct Targets {
@@ -87,26 +95,60 @@ pub(super) fn toggle_members(
     can: fn(&Track) -> bool,
 ) -> Result<Value> {
     let given = tracks_required(e, w.cmd, p)?;
-    let t = targets(e.session(), &given, can);
+    let mut t = targets(e.session(), &given, can);
     let place = if t.groups.len() == 1 { t.groups[0].clone() } else { "the selected groups".to_string() };
     if t.tracks.is_empty() {
         // Only groups were given, and none holds a track whose button works.
         return Ok(json!({"value": Value::Null, "tracks": 0, "notice": format!("No track in {place} {}.", w.none)}));
     }
     let s = e.session_mut();
-    let v = p.get("value").and_then(Value::as_bool).unwrap_or_else(|| !t.tracks.iter().all(|x| s.track(*x).is_some_and(get)));
+    // A frozen track that is off cannot be turned on (#25): the press decides from the targets it
+    // can change, and turns everything on when it can change none.
+    let blocked = |s: &Session, x: TrackId| w.frozen.is_some() && s.track(x).is_some_and(|tr| tr.freeze.is_some() && !get(tr));
+    let changeable: Vec<TrackId> = t.tracks.iter().copied().filter(|x| !blocked(s, *x)).collect();
+    let v =
+        p.get("value").and_then(Value::as_bool).unwrap_or_else(|| changeable.is_empty() || !changeable.iter().all(|x| s.track(*x).is_some_and(get)));
+    let mut frozen: Vec<TrackId> = Vec::new();
+    if let (true, Some(attr)) = (v, w.frozen) {
+        frozen = t.tracks.iter().copied().filter(|x| blocked(s, *x)).collect();
+        for m in changeable.iter().flat_map(|x| super::mix::grouped(s, *x, attr)) {
+            if blocked(s, m) && !frozen.contains(&m) {
+                frozen.push(m);
+            }
+        }
+        t.tracks.retain(|x| !frozen.contains(x));
+    }
     for x in &t.tracks {
         set(s, *x, v);
     }
+    let frozen: Vec<String> = frozen.iter().filter_map(|m| s.track(*m)).map(|m| m.name.clone()).collect();
+    let frozen_note = (!frozen.is_empty()).then(|| {
+        let one = frozen.len() == 1;
+        let (is, it) = if one { ("is", "it") } else { ("are", "them") };
+        format!("Skipped {} that {is} frozen: {}. Unfreeze {it} to record.", transit_model::counted(frozen.len(), "track"), names(&frozen))
+    });
+    // Nothing the press could change: it changed nothing.
+    let value = if t.tracks.is_empty() { Value::Null } else { json!(v) };
     if t.groups.is_empty() {
-        // No group target: the reply the command always gave.
-        return Ok(json!({"value": v}));
+        // No group target: the reply the command always gave, and what it skipped.
+        let mut reply = json!({"value": value});
+        if let Some(note) = frozen_note {
+            reply["notice"] = json!(note);
+            reply["skipped"] = json!(frozen);
+        }
+        return Ok(reply);
     }
-    let mut reply = json!({"value": v, "tracks": t.tracks.len()});
-    if !t.skipped.is_empty() {
-        let skipped: Vec<String> = t.skipped.iter().filter_map(|m| s.track(*m)).map(|m| m.name.clone()).collect();
+    let mut reply = json!({"value": value, "tracks": t.tracks.len()});
+    let mut notes = Vec::new();
+    let mut skipped: Vec<String> = t.skipped.iter().filter_map(|m| s.track(*m)).map(|m| m.name.clone()).collect();
+    if !skipped.is_empty() {
         let n = skipped.len();
-        reply["notice"] = json!(format!("Skipped {} in {place} {}: {}.", transit_model::counted(n, "track"), w.lacks, names(&skipped)));
+        notes.push(format!("Skipped {} in {place} {}: {}.", transit_model::counted(n, "track"), w.lacks, names(&skipped)));
+    }
+    notes.extend(frozen_note);
+    skipped.extend(frozen);
+    if !notes.is_empty() {
+        reply["notice"] = json!(notes.join(" "));
         reply["skipped"] = json!(skipped);
     }
     Ok(reply)

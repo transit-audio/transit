@@ -377,3 +377,30 @@ fn a_group_press_during_a_recording_follows_the_tracks_own_button() {
     }
     assert!(matches!(app.lifecycle.phase, TransportPhase::Recording { .. }), "still recording: {:?}", app.lifecycle.phase);
 }
+
+/// A frozen member that is off cannot be armed (#25): it does not count toward the group's state
+/// (the others all armed show the group on), and a frozen member armed before its freeze counts as
+/// armed, so the group's press disarms it. A frozen track's own R says why on hover.
+#[test]
+fn a_frozen_member_counts_only_when_armed_and_its_own_r_says_why() {
+    use transit_model::{ChannelFormat, Frozen, Session, SourceId};
+    let mut s = Session::default();
+    let g = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Band"));
+    let kick = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Kick"));
+    let snare = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Snare"));
+    for t in [kick, snare] {
+        s.track_mut(t).unwrap().folder = Some(g);
+    }
+    s.track_mut(kick).unwrap().freeze = Some(Frozen { source: SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+    s.track_mut(snare).unwrap().mixer.record_arm = true;
+    let of = |s: &Session| crate::group_arm::of(s, s.track(g).unwrap()).unwrap();
+    assert_eq!((of(&s).arm, of(&s).can_arm), (Lit::On, true), "the one member a press can arm is armed");
+    let tip = |s: &Session, t| crate::group_arm::frozen_arm_tip(s.track(t).unwrap());
+    assert_eq!(tip(&s, kick), Some("Frozen: unfreeze this track to arm it for recording"));
+    assert_eq!(tip(&s, snare), None);
+    s.track_mut(kick).unwrap().mixer.record_arm = true;
+    assert_eq!(of(&s).arm, Lit::On, "armed before its freeze: it counts");
+    assert_eq!(tip(&s, kick), Some("Frozen: this track cannot record until it is unfrozen. Click to disarm"));
+    s.track_mut(snare).unwrap().mixer.record_arm = false;
+    assert_eq!(of(&s).arm, Lit::Partial);
+}

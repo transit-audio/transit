@@ -257,7 +257,10 @@ the newest when you stop. Takes work the same for audio and MIDI.
   that stack) keeps what plays and removes the other takes. One undo brings them back.
 - **Delete Take** (the lane menu) removes a take that is not playing, after asking: the
   question's **Delete Take** button, or Enter, confirms.
-- A frozen track's takes cannot be changed: unfreeze it first.
+- A frozen track's takes cannot be changed: unfreeze it first. A frozen track cannot be armed
+  for recording either: its R button says so on hover, and clicking it says so on the status line
+  (a group's R skips it and names it). One armed before it was frozen can still be disarmed, but
+  Record refuses to start while it is armed and frozen, naming it.
 - **One number per recording.** Every track recorded together gives the same take number to the
   same lap, audio and MIDI alike: the next recording's first lap gets one more than the highest
   take number already under any of its tracks, and each later lap one more again. A track can
@@ -278,7 +281,8 @@ the newest when you stop. Takes work the same for audio and MIDI.
 - **A recording that cannot be placed.** A recording that would need a take number past
   4,294,967,295, or whose audio or MIDI cannot go where it was recorded (its track was deleted, or it
   would keep the material under it on a frozen track as the previous take, and a frozen track's
-  playlist cannot be copied), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
+  playlist cannot be copied, or it would go on a frozen track at all: transit never unfreezes a
+  track or renders it again for you), is not placed at all, neither its audio nor its MIDI: its take files are kept and listed
   as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
   says "Recording kept but not placed:" and why.
   When transit successfully retains the recording in its autosave folder, it offers that refusal-time session again on later launches. Recovering it can refuse placement again; unfreezing or editing the recovered session does not update the retained snapshot. Without an autosave folder, or if retention fails, the original recording files remain on disk, but no separate recovery offer is guaranteed.

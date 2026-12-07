@@ -356,8 +356,10 @@ impl PreparedMidi {
 
     /// Can every track of the pass take its clips in `s` (ADR 0039 amendment, A.4)? Checked before
     /// anything of the pass is committed: each track is still there, each overdub's clip is still
-    /// on it, and each playlist the pass must copy to keep the old material as the previous take
-    /// can be copied (a frozen track's cannot). The reason when not.
+    /// on it, each playlist the pass must copy to keep the old material as the previous take can be
+    /// copied (a frozen track's cannot), and no track is frozen (#25: an overdub merged into a
+    /// frozen track's clip or a clip placed on one would change what it renders). The reason when
+    /// not.
     pub fn validate(&self, s: &transit_model::Session) -> Result<(), String> {
         for t in &self.tracks {
             let Some(track) = s.track(t.track) else { return Err(TRACK_GONE.into()) };
@@ -368,6 +370,9 @@ impl PreparedMidi {
             }
             if t.duplicate && !copy_allowed(track) {
                 return Err(copy_refused(&track.name, &crate::EngineError::TrackFrozen.to_string()));
+            }
+            if track.freeze.is_some() {
+                return Err(frozen_refused(&track.name));
             }
         }
         Ok(())
@@ -385,6 +390,12 @@ fn overdub_gone(track: &str) -> String {
 /// Why a pass is kept but not placed when `track`'s playlist could not be copied (`why`).
 pub(crate) fn copy_refused(track: &str, why: &str) -> String {
     format!("the playlist of {track} could not be copied ({why})")
+}
+
+/// Why a pass is kept but not placed when it would place on the frozen `track` (#25): kept to be
+/// placed again once the track is unfrozen, never unfrozen for it.
+pub(crate) fn frozen_refused(track: &str) -> String {
+    format!("{track} is frozen (unfreeze it to place this recording)")
 }
 
 /// Would `track.playlist_duplicate` copy `track`'s playlist? It refuses only an edit to a frozen

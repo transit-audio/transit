@@ -13,6 +13,14 @@ impl Track {
         self.kind.has_playlist()
     }
 
+    /// Whether a press of its record-arm button can change it: a track that can record, unless it
+    /// is frozen and not armed (#25). A frozen track cannot be newly armed (what it recorded could
+    /// not be placed without changing what it renders); an armed one still disarms.
+    #[must_use]
+    pub fn arm_changeable(&self) -> bool {
+        self.can_record_arm() && (self.freeze.is_none() || self.mixer.record_arm)
+    }
+
     /// Whether its input-monitor button in the track header works: an audio track, or a rack
     /// (whose monitor plays its members from its MIDI input, ADR 0034).
     #[must_use]

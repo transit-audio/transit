@@ -45,6 +45,10 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
                     crate::help::hover(ui, &response, if arm { crate::help::Id::ArrangeGroupArm } else { crate::help::Id::ArrangeGroupMonitor });
                     response.on_hover_text(g.tip(arm))
                 }
+                (None, "mix.record_arm") => match crate::group_arm::frozen_arm_tip(t) {
+                    Some(tip) => response.on_hover_text(tip),
+                    None => response,
+                },
                 _ => response,
             };
             p.rect_filled(b, crate::theme::RADIUS_SM, if on { color } else { TOKENS.button });

@@ -241,16 +241,84 @@ fn a_record_edit_group_reaches_outside_the_folder_without_joining_its_state() {
     assert!(members.iter().all(|t| !b.armed(*t)) && !b.armed(b.click), "Click follows the disarm");
 }
 
+/// Freeze `t` (what it renders is not read here).
+fn freeze(b: &mut Band, t: TrackId) {
+    b.e.session_mut().track_mut(t).unwrap().freeze = Some(Frozen { source: SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+}
+
+/// A frozen track cannot be newly armed (#25; this replaces the test that a frozen member arms as
+/// its own button did): a group press skips a frozen member and names it, the group's state counts
+/// only the members a press can change, and a frozen track armed before its freeze still disarms.
 #[test]
-fn a_frozen_member_is_armed_as_its_own_button_arms_it() {
+fn a_frozen_member_is_skipped_and_named_and_an_armed_one_still_disarms() {
     let mut b = band();
-    b.e.session_mut().track_mut(b.kick).unwrap().freeze =
-        Some(Frozen { source: SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+    let (kick, rest) = (b.kick, [b.snare, b.keys, b.gtr]);
+    freeze(&mut b, kick);
     let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
-    assert!(b.armed(b.kick), "{r}");
-    assert_eq!(r["tracks"].as_u64(), Some(4));
-    b.run("mix.record_arm", json!({"tracks": [b.kick.0], "value": false}));
+    assert!(!b.armed(kick) && rest.iter().all(|t| b.armed(*t)), "{r}");
+    assert_eq!((r["value"].as_bool(), r["tracks"].as_u64()), (Some(true), Some(3)));
+    assert_eq!(
+        r["notice"],
+        "Skipped 2 tracks in Band that cannot record: Verb and Synth Rack. Skipped 1 track that is frozen: Kick. Unfreeze it to record."
+    );
+    assert_eq!(r["skipped"], json!(["Verb", "Synth Rack", "Kick"]));
+    // Every member a press can arm is armed: the press disarms.
     let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
-    assert_eq!(r["value"], true, "a frozen member counts toward the group's state: some armed, so the rest arm");
-    assert!(b.armed(b.kick));
+    assert_eq!(r["value"], false, "{r}");
+    assert!(rest.iter().all(|t| !b.armed(*t)));
+    // Armed before its freeze: it stays armed with the others, and a press disarms it too.
+    b.e.session_mut().track_mut(kick).unwrap().mixer.record_arm = true;
+    let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
+    assert_eq!(r["value"], true, "some armed: the rest arm ({r})");
+    assert!(b.armed(kick) && r.get("notice").is_some_and(|n| !n.as_str().unwrap_or_default().contains("Kick")), "{r}");
+    let r = b.run("mix.record_arm", json!({"tracks": [b.band.0]}));
+    assert_eq!(r["value"], false, "{r}");
+    assert!(!b.armed(kick) && rest.iter().all(|t| !b.armed(*t)), "a frozen track disarms");
+}
+
+/// Its own button: arming a frozen track arms nothing and says why; disarming it works.
+#[test]
+fn a_frozen_track_is_not_armed_by_its_own_button_and_still_disarms() {
+    let mut b = band();
+    let (kick, snare) = (b.kick, b.snare);
+    freeze(&mut b, kick);
+    for value in [json!(true), Value::Null] {
+        let r = b.run("mix.record_arm", json!({"tracks": [kick.0], "value": value}));
+        assert!(!b.armed(kick), "{r}");
+        assert_eq!(r["value"], Value::Null, "{r}");
+        assert_eq!(r["notice"], "Skipped 1 track that is frozen: Kick. Unfreeze it to record.");
+    }
+    // With another track: that one arms, the frozen one is named.
+    let r = b.run("mix.record_arm", json!({"tracks": [kick.0, snare.0], "value": true}));
+    assert!(b.armed(snare) && !b.armed(kick), "{r}");
+    assert_eq!(r["value"], true);
+    assert_eq!(r["notice"], "Skipped 1 track that is frozen: Kick. Unfreeze it to record.");
+    b.e.session_mut().track_mut(kick).unwrap().mixer.record_arm = true;
+    let r = b.run("mix.record_arm", json!({"tracks": [kick.0], "value": false}));
+    assert!(!b.armed(kick) && r.get("notice").is_none(), "{r}");
+}
+
+/// A frozen track that follows a record edit group is not armed with it, and is named.
+#[test]
+fn a_frozen_track_following_a_record_edit_group_is_not_armed_and_is_named() {
+    let mut b = band();
+    let mut s = b.e.session().clone();
+    let id = GroupId(s.alloc());
+    s.groups.push(Group {
+        id,
+        name: "Drums".into(),
+        letter: 'a',
+        members: vec![b.kick, b.click],
+        edit: true,
+        mix: true,
+        active: true,
+        color: [0, 0, 0],
+        attributes: vec!["record".into()],
+    });
+    b.e.replace_session(s);
+    let (kick, click) = (b.kick, b.click);
+    freeze(&mut b, click);
+    let r = b.run("mix.record_arm", json!({"tracks": [kick.0], "value": true}));
+    assert!(b.armed(kick) && !b.armed(click), "{r}");
+    assert_eq!(r["notice"], "Skipped 1 track that is frozen: Click. Unfreeze it to record.");
 }

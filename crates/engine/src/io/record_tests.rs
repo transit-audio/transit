@@ -666,3 +666,30 @@ fn a_take_cut_at_each_wrap_shows_the_lap_under_way_from_the_loop_start() {
     // And 30 into the third.
     assert_eq!(live_span(1_000, None, wrap, None, 630), Some((200, Range::new(800, 830))));
 }
+
+/// Record start refuses a frozen armed track by name (#25), whatever armed it (an arm kept from
+/// before the freeze, a freeze of an armed track): what it records could not be placed, and it is
+/// never left out of the pass in silence. An unarmed or inactive frozen track does not refuse.
+#[test]
+fn record_start_refuses_a_frozen_armed_track_by_name() {
+    fn add(e: &mut Engine, name: &str, kind: TrackKind, armed: bool, freeze: bool, inactive: bool) {
+        let s = e.session_mut();
+        let t = s.add_track(kind, ChannelFormat::Mono, Some(name));
+        let tr = s.track_mut(t).unwrap();
+        tr.mixer.record_arm = armed;
+        tr.freeze =
+            freeze.then(|| transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+        tr.inactive = inactive;
+    }
+    let mut e = Engine::default();
+    add(&mut e, "Vox", TrackKind::Audio, true, false, false);
+    assert_eq!(frozen_refusal(&e), None, "nothing frozen");
+    add(&mut e, "Gtr", TrackKind::Audio, true, true, false);
+    add(&mut e, "Keys", TrackKind::Instrument, true, true, false);
+    add(&mut e, "Pad", TrackKind::Instrument, false, true, false);
+    add(&mut e, "Off", TrackKind::Audio, true, true, true);
+    assert_eq!(
+        frozen_refusal(&e).as_deref(),
+        Some("track `Gtr` cannot record: it is frozen (unfreeze it first); track `Keys` cannot record: it is frozen (unfreeze it first)")
+    );
+}

@@ -92,6 +92,13 @@ impl StudioApp {
             self.record_hint = Some((self.last_frame.unwrap_or_default(), why.into()));
             return Err((RecordPrep::NoArmedTrack, why.into()));
         }
+        // A frozen armed track refuses the pass, naming it (#25): what it recorded could not be
+        // placed, and it is never left out in silence.
+        if let Some(why) = transit_engine::io::frozen_refusal(&self.engine) {
+            let text = format!("Cannot record: {why}");
+            self.status.set(&text);
+            return Err((RecordPrep::Cannot, text));
+        }
         if self.audio_armed() {
             self.ensure_input();
         }

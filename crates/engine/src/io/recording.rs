@@ -72,6 +72,21 @@ pub fn input_refusal(e: &Engine, input_channels: usize, system_audio: Option<usi
     (!why.is_empty()).then(|| why.join("; "))
 }
 
+/// Why recording cannot start because of a freeze (#25): every armed, active track that holds clips
+/// and is frozen, with its name. What it recorded could not be placed (a pass never changes what a
+/// frozen track renders), and it is never left out of the pass in silence. `None` when there is
+/// none.
+pub fn frozen_refusal(e: &Engine) -> Option<String> {
+    let why: Vec<String> = e
+        .session()
+        .tracks
+        .iter()
+        .filter(|t| t.mixer.record_arm && t.kind.has_playlist() && !t.inactive && t.freeze.is_some())
+        .map(|t| format!("track `{}` cannot record: it is frozen (unfreeze it first)", t.name))
+        .collect();
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
 /// A recording's plan, made when it starts: each record-enabled track's take file, where the
 /// takes start on the timeline, the loop length they split into when loop recording, and the
 /// punch range they're trimmed to.
@@ -581,8 +596,10 @@ impl StagedAudio {
     /// anything of the pass is committed, as the MIDI side is
     /// ([`crate::midi_take::PreparedMidi::validate`]): each take's track is still there, and each
     /// playlist a take must copy to keep the material under it as the previous take can be copied
-    /// (a frozen track's cannot). A take that cannot be placed keeps its own reason, listed with
-    /// it; the pass's reason, for the first such take, when not.
+    /// (a frozen track's cannot), and no take goes on a frozen track at all (#25: a pass never
+    /// changes what a frozen track renders, and nothing is unfrozen for it). A take that cannot be
+    /// placed keeps its own reason, listed with it; the pass's reason, for the first such take,
+    /// when not.
     fn validate(&mut self, s: &transit_model::Session) -> std::result::Result<(), String> {
         let mut why = None;
         for t in &mut self.takes {
@@ -592,6 +609,7 @@ impl StagedAudio {
                     let frozen = crate::EngineError::TrackFrozen.to_string();
                     Some((format!("playlist could not be copied: {frozen}"), crate::midi_take::copy_refused(&track.name, &frozen)))
                 }
+                Some(track) if track.freeze.is_some() => Some(("track is frozen".to_string(), crate::midi_take::frozen_refused(&track.name))),
                 Some(_) => None,
             };
             if let Some((own, pass)) = refused {

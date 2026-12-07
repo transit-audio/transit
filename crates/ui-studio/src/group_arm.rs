@@ -43,6 +43,17 @@ impl GroupButtons {
     }
 }
 
+/// The hover text of a frozen track's own R (#25), else `None`: a frozen track cannot be armed,
+/// and one armed before its freeze records nothing until it is unfrozen (Record refuses it).
+#[must_use]
+pub fn frozen_arm_tip(t: &Track) -> Option<&'static str> {
+    match (t.freeze.is_some() && t.can_record_arm(), t.mixer.record_arm) {
+        (false, _) => None,
+        (true, false) => Some("Frozen: unfreeze this track to arm it for recording"),
+        (true, true) => Some("Frozen: this track cannot record until it is unfrozen. Click to disarm"),
+    }
+}
+
 /// The buttons of `g` when it is a plain group (a routing folder that is not a rack), else `None`.
 #[must_use]
 pub fn of(s: &Session, g: &Track) -> Option<GroupButtons> {
@@ -54,7 +65,8 @@ pub fn of(s: &Session, g: &Track) -> Option<GroupButtons> {
         let able = members.iter().filter(|t| can(t));
         (able.clone().filter(|t| on(t)).count(), able.count())
     };
-    let (armed, armable) = count(Track::can_record_arm, |t| t.mixer.record_arm);
+    // A frozen member that is off cannot be armed (#25): it does not count toward the state.
+    let (armed, armable) = count(Track::arm_changeable, |t| t.mixer.record_arm);
     let (monitored, monitorable) = count(Track::can_input_monitor, |t| t.mixer.input_monitor);
     Some(GroupButtons { arm: Lit::of(armed, armable), monitor: Lit::of(monitored, monitorable), can_arm: armable > 0, can_monitor: monitorable > 0 })
 }

@@ -120,6 +120,10 @@ pub(super) fn track_header(
         let resp = if cmd == "mix.mute" && t.inactive { resp.on_hover_text("Mute (track is inactive)") } else { resp };
         let resp = match (&group, cmd) {
             (Some(g), "mix.record_arm" | "mix.input_monitor") => resp.on_hover_text(g.tip(cmd == "mix.record_arm")),
+            (None, "mix.record_arm") => match crate::group_arm::frozen_arm_tip(t) {
+                Some(tip) => resp.on_hover_text(tip),
+                None => resp,
+            },
             _ => resp,
         };
         let on = lit == Lit::On;

@@ -631,3 +631,18 @@ fn a_refused_io_table_during_a_render_start_answers_the_refusal() {
     assert!(app.finish.realtime.running.is_some(), "the render that started stays started");
     assert_eq!(app.finish.realtime.fake.as_ref().unwrap().started.len(), 1);
 }
+
+/// Record refuses a frozen armed track by name (#25), here one frozen after it was armed beside
+/// another armed track: nothing records, and no track is left out of the pass in silence.
+#[test]
+fn record_refuses_a_frozen_armed_track_by_name_and_records_nothing() {
+    let (mut app, _dir) = armed();
+    let t = TrackId(app.run("track.new", json!({"kind": "midi", "name": "Keys"})).unwrap()["tracks"][0].as_u64().unwrap());
+    app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
+    let frozen = transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 };
+    app.engine.session_mut().track_mut(t).unwrap().freeze = Some(frozen);
+    let refused = app.run("transport.record", json!({})).unwrap_err();
+    assert_eq!(refused, "Cannot record: track `Keys` cannot record: it is frozen (unfreeze it first)");
+    assert_eq!(app.status, refused, "the status line says it");
+    assert!(app.take_plan.is_none() && crate::host::testing::nothing_records(&app));
+}

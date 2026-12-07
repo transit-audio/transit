@@ -40,12 +40,13 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
-        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool}; a plain group target arms its eligible members (nested plain groups, racks as leaves)", has_selection, |e, p| {
+        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool}; a plain group target arms its eligible members (nested plain groups, racks as leaves); a frozen track is not armed and is named in `notice`", has_selection, |e, p| {
             super::mix_arm::toggle_members(
                 e,
                 p,
                 &super::mix_arm::ARM,
-                |s, t, v| set_grouped(s, t, "record", |tr| if tr.kind.has_playlist() {
+                // A frozen track is never newly armed, even following an edit group (#25).
+                |s, t, v| set_grouped(s, t, "record", |tr| if tr.arm_changeable() {
                     tr.mixer.record_arm = v
                 }),
                 |tr| tr.mixer.record_arm,
@@ -247,7 +248,8 @@ fn remove_bus(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 /// Apply a change to `t` and its active mix-group siblings.
-fn set_grouped(s: &mut Session, t: TrackId, attr: &str, f: impl Fn(&mut transit_model::Track)) {
+/// `t` and the tracks that follow it through an active mix group sharing `attr`.
+pub(super) fn grouped(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     let mut targets = vec![t];
     for g in &s.groups {
         if g.active && g.mix && g.members.contains(&t) && g.attributes.iter().any(|a| a == attr) {
@@ -258,7 +260,11 @@ fn set_grouped(s: &mut Session, t: TrackId, attr: &str, f: impl Fn(&mut transit_
             }
         }
     }
-    for id in targets {
+    targets
+}
+
+fn set_grouped(s: &mut Session, t: TrackId, attr: &str, f: impl Fn(&mut transit_model::Track)) {
+    for id in grouped(s, t, attr) {
         if let Some(tr) = s.track_mut(id) {
             f(tr);
         }

@@ -854,7 +854,8 @@ mod recording;
 mod save_media;
 pub use recording::{
     BEFORE_BAR_ONE_NOTE, KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, add_recording, add_recording_take, before_bar_one_note,
-    input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes, plan_takes_with, takes_end,
+    frozen_refusal, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
+    plan_takes_with, takes_end,
 };
 pub(crate) use recording::{KeptSource, place_kept_core};
 

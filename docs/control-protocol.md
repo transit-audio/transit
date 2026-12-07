@@ -103,6 +103,8 @@ stops at the first refused transport command unless `keep_going` is set.
 
 For a plain group target, `mix.record_arm` and `mix.input_monitor` expand nested plain groups and treat racks as leaves. Without `value`, all eligible targets are turned on unless all are already on. An explicit `value` sets them uniformly. Group replies include `tracks`; skipped members add `skipped` and `notice`. With no eligible targets, the reply is `{value:null, tracks:0, notice}`. Both commands remain non-undoable.
 
+`mix.record_arm` never turns on a frozen track, whether given directly, reached through a plain group, or following a record edit group: it is skipped and named in `skipped` and `notice` ("Skipped 1 track that is frozen: Kick. Unfreeze it to record."), with or without a group target. A frozen track that is already armed still disarms, and a frozen track that is off does not count toward the none/some/all decision. When the press could turn nothing on, `value` is null.
+
 Arm changes are accepted during recording and count-in. They update session flags and live-input behavior, but the prepared pass keeps its original capture targets; newly armed tracks are recorded only when a subsequent pass is prepared.
 
 ## Positions and references
