@@ -376,3 +376,56 @@ fn a_render_fault_is_converted_into_the_sticky_loss_once() {
     assert!(consumer.drain(&mut out) && out.is_empty(), "a faulted runtime publishes nothing more");
     control.retire(audio.plans, audio.actions);
 }
+
+/// ADR 0043 section 5 (installment 1c part 2): the sender is an independent consumer. A Record with
+/// a count-in returns its receipt before its Start is published (the receipt is reclaimed here while
+/// only the count-in's record exists); the sender still accepts that later Start and schedules the
+/// receiver's start from the callback's own records.
+#[test]
+fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
+    use crate::player::midi_out::sync::{Message, Outcome, PortConfig, Sender};
+    use crate::record::start;
+    let (mut control, mut audio, _shared, consumer) = player(true);
+    let mut consumer = consumer.unwrap();
+    super::super::tests::recording_clock(&mut audio, 48_000);
+    let (mut starts, publisher) = start::pair(transit_mix::EngineEpoch(1));
+    audio.transport.record_start = publisher;
+    let reader = starts.prepare().unwrap();
+    let plan = crate::player::CountIn { frames: 1_000, beat: 250, per_bar: 4 };
+    let record = control
+        .send_action(Command::Record { ticket: reader.ticket(), from: Some(12_000), end: None, looped: None, count_in: Some(plan) }, true)
+        .unwrap();
+    fill(&mut audio, 256);
+    assert!(receipts(&mut control).iter().any(|(sequence, _)| *sequence == record), "the Record's receipt is reclaimed: it retired");
+    let mut events = drained(&mut consumer);
+    assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), [AppliedKind::CountIn], "its Start is not published yet");
+    for _ in 0..6 {
+        fill(&mut audio, 256);
+    }
+    events.extend(drained(&mut consumer));
+    assert_eq!(
+        events.iter().map(|e| (e.kind, e.action)).collect::<Vec<_>>(),
+        [(AppliedKind::CountIn, Some(record)), (AppliedKind::Start, Some(record))]
+    );
+
+    let mut sender = Sender::new(1, 8);
+    let port = sender.add_port().unwrap();
+    sender.configure(port, PortConfig { transport: true, ..PortConfig::default() });
+    let request = sender.guard_request();
+    sender.guard_settled(request.revision, &crate::player::MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
+    sender.bind(1, consumer.watch());
+    let map = transit_time::TempoMap::default();
+    let start_host = events[1].host_ns.expect("the latch's presentation host time");
+    for e in &events {
+        sender.observe(e, &map, e.plan, start_host - 100_000_000);
+    }
+    let mut out = Vec::new();
+    sender.dispatch(start_host + 1_000_000_000, &mut |w| {
+        out.push(w.message);
+        Outcome::Sent
+    });
+    assert_eq!(out, [Message::SongPosition(2), Message::Continue], "sample 12000 is sixteenth 2 at 120 BPM");
+    assert_eq!(sender.stale(), 0);
+    starts.cancel();
+    control.retire(audio.plans, audio.actions);
+}

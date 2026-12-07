@@ -99,3 +99,93 @@ fn a_refused_guard_update_stays_pending_and_fails_closed() {
     assert_ne!(f.native.buttons.sent, configured, "accepted: the worker's configuration is recorded");
     f.finish();
 }
+
+/// ADR 0043 section 5 (installment 1c part 2), with the transport sender: while its port's guard
+/// update is pending (the worker refused it) the sender sends nothing, and the device stays
+/// suppressed on the control side while its input boundary still offers transport. A button event
+/// queued in that window must not be admitted once Transport is switched off again: the
+/// deactivation's guard update takes its cutoffs first. A fresh event after it is admitted.
+#[test]
+fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_meanwhile() {
+    use crate::player::applied::{AppliedEvent, AppliedKind, LossWatch};
+    use crate::player::midi_out::sync::{Outcome, PortConfig, Sender, Status};
+    let fake = Fake::default();
+    let keys = fake.add_input("Keys");
+    let pads = fake.add_input("Pads");
+    let mut f = Fixture::new(Session::default(), fake.io());
+    f.native.configure_buttons(Default::default(), Vec::new());
+    until(|| {
+        f.native.sync_buttons();
+        f.tick();
+        f.native.status().open_inputs == 2
+    });
+    let mut got = Vec::new();
+    until(|| {
+        assert!(fake.input_port(&keys).unwrap().deliver(0, &[0xfa]));
+        assert!(fake.input_port(&pads).unwrap().deliver(0, &[0xfa]));
+        f.native.sync_buttons();
+        f.tick();
+        got.extend(f.native.take_buttons().1);
+        got.iter().any(|e| e.device == "Keys") && got.iter().any(|e| e.device == "Pads")
+    });
+
+    // Transport on for the Keys output; the worker refuses the guard update: pending.
+    let mut sender = Sender::new(1, 8);
+    let port = sender.add_port().unwrap();
+    let on = PortConfig { transport: true, ..PortConfig::default() };
+    sender.configure(port, on);
+    let request = sender.guard_request();
+    let keys_out = MidiOutPort { backend: "fake".into(), name: "Keys".into(), ..Default::default() };
+    f.native.worker.refuse_buttons(true);
+    let update = f.native.update_guard(request.sending.iter().map(|_| keys_out.clone()).collect());
+    assert_eq!(update, GuardUpdate::Pending(GuardPending::Refused));
+    sender.guard_settled(request.revision, &update);
+    assert_eq!(sender.status(port, 0), Status::GuardPending);
+    sender.bind(1, LossWatch::detached(1));
+    let start = AppliedEvent {
+        runtime: 1,
+        publication: 0,
+        action: None,
+        kind: AppliedKind::Start,
+        epoch: 1,
+        position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 },
+        playing: true,
+        output_frame: 48_000,
+        host_ns: Some(2_000_000_000),
+        sample_rate: 48_000,
+        device_rate: 48_000,
+        speed: 1000,
+        looped: None,
+        plan: transit_mix::PlanGeneration::EMPTY,
+        compensation: 0,
+    };
+    sender.observe(&start, &transit_time::TempoMap::default(), transit_mix::PlanGeneration::EMPTY, 1_000_000_000);
+    let mut sends = 0;
+    sender.dispatch(3_000_000_000, &mut |_| {
+        sends += 1;
+        Outcome::Sent
+    });
+    assert_eq!(sends, 0, "a pending guard update prevents the first send");
+
+    // A Start from Keys is offered while it is suppressed and stays queued (nothing takes it yet).
+    assert!(fake.input_port(&keys).unwrap().deliver(0, &[0xfa]), "the boundary still offers transport");
+
+    // Transport off again; this guard update is accepted, its cutoffs taken first.
+    sender.configure(port, PortConfig { transport: false, ..on });
+    let request = sender.guard_request();
+    assert!(request.sending.is_empty());
+    f.native.worker.refuse_buttons(false);
+    let update = f.native.update_guard(Vec::new());
+    assert!(matches!(update, GuardUpdate::Acknowledged { .. }), "{update:?}");
+    sender.guard_settled(request.revision, &update);
+    let mut got = Vec::new();
+    until(|| {
+        assert!(fake.input_port(&keys).unwrap().deliver(0, &[0xfb]));
+        f.tick();
+        got.extend(f.native.take_buttons().1);
+        got.iter().any(|e| e.device == "Keys")
+    });
+    let keys_events: Vec<_> = got.iter().filter(|e| e.device == "Keys").map(|e| e.raw.bytes[0]).collect();
+    assert!(keys_events.iter().all(|&b| b == 0xfb), "the Start queued while suppressed was cut off: {keys_events:x?}");
+    f.finish();
+}
