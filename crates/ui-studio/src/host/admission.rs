@@ -75,6 +75,9 @@ pub(crate) struct Admission {
     pub(crate) evidence: lifecycle::EvidenceIntake,
     /// The evidence intake's counts so far.
     pub(crate) evidence_report: lifecycle::IntakeReport,
+    /// The ledger runtime and the playback runtime whose evidence is applied under it (the
+    /// Player that owns it), bound at the install and at the old Player's retirement.
+    pub(crate) evidence_owner: Option<(u64, u64)>,
     /// The Resume check (H2) is scheduled for the next H4.
     pub(crate) resume_check: bool,
     /// After a session reset: the position main reported while stopped (it located the Player to
@@ -322,7 +325,10 @@ impl StudioApp {
                 self.cancel_realtime();
                 self.admission.note_submitted();
             }
-            Cause::Install(player) => self.player = Some(*player),
+            Cause::Install(player) => {
+                self.player = Some(*player);
+                self.bind_evidence();
+            }
             Cause::ReplaceRequested if self.player.is_some() => self.transport_event(Event::ReplaceRequested, None),
             Cause::ReplaceRequested => {
                 if self.record_engaged() {
@@ -330,8 +336,10 @@ impl StudioApp {
                 }
             }
             Cause::OldPlayerRetired => {
-                // Actual retirement: every fact retired and a new runtime, then V4b's cleanup.
+                // Actual retirement: every fact retired and a new runtime, then V4b's cleanup. The new
+                // runtime is the replacement's: only its evidence is applied from now on.
                 self.lifecycle.player_retired();
+                self.bind_evidence();
                 if self.player.is_some() {
                     self.lifecycle_admit(Event::OldPlayerRetired, None);
                 }
@@ -349,6 +357,7 @@ impl StudioApp {
                 self.player = None;
                 // Dropping the Player discharges every request and owed Stop.
                 self.lifecycle.player_retired();
+                self.admission.evidence_owner = None;
                 self.lifecycle.phase = TransportPhase::Stopped;
                 self.lifecycle.speed = lifecycle::Speed::Normal;
                 self.publish_transport();

@@ -135,10 +135,6 @@ impl Worker {
                 Ok(Control::ReleaseEcho { track, generation }) => self.release_echo(track.0, generation),
                 Ok(Control::ReleaseTrack(track)) => self.release_track_now(track.0),
                 Ok(Control::SyncOutputs(outputs)) => self.sync_outputs(outputs),
-                Ok(Control::SyncBind(lane)) => self.sync_bind(lane),
-                Ok(Control::SyncMap(plan, map)) => self.sync_map(plan, map),
-                Ok(Control::SyncGuard { revision, update }) => self.sync_guard(revision, &update),
-                Ok(Control::SyncResync(port)) => self.sync_resync(&port),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.shared.stop.store(true, Ordering::Release);
@@ -146,6 +142,8 @@ impl Worker {
                 }
             }
         }
+        // The sender's retained control, after the outputs it may refer to.
+        self.sync_mail();
         // What Main could not queue while this thread was away.
         if self.shared.panic_pending.swap(false, Ordering::AcqRel) {
             self.panic_now();
@@ -545,7 +543,9 @@ impl Worker {
         };
         match handle.send(message) {
             Ok(()) => {
-                if let Some(status) = message.first() {
+                // Channel messages only: a transport byte (0xFA...) names no channel, and must not
+                // make the exit and the panic send All Notes Off to a sync-only port.
+                if let Some(status) = message.first().filter(|s| (0x80..0xF0).contains(*s)) {
                     p.used |= 1 << (status & 0x0F);
                 }
                 self.counters.sent.fetch_add(1, Ordering::Relaxed);

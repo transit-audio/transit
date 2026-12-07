@@ -39,6 +39,7 @@ pub(super) fn record(publication: u64, kind: AppliedKind, position: i64, playing
         looped: None,
         plan: PlanGeneration::EMPTY,
         compensation: 0,
+        settled: true,
     }
 }
 

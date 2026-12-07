@@ -62,7 +62,7 @@ fn a_ring_without_overflow_reports_no_loss() {
 }
 
 /// A fixture whose callback has a publisher when `publish` is true.
-fn player(publish: bool) -> (Control<Command, ActionResult>, Audio, Arc<crate::Shared>, Option<Consumer>) {
+pub(super) fn player(publish: bool) -> (Control<Command, ActionResult>, Audio, Arc<crate::Shared>, Option<Consumer>) {
     let (mut control, mut audio, shared) = fixture_session(48_000, Arc::new(Session::default()));
     let consumer = publish.then(|| {
         let (publisher, consumer) = channel(1);
@@ -74,13 +74,13 @@ fn player(publish: bool) -> (Control<Command, ActionResult>, Audio, Arc<crate::S
     (control, audio, shared, consumer)
 }
 
-fn fill(audio: &mut Audio, frames: usize) {
+pub(super) fn fill(audio: &mut Audio, frames: usize) {
     let mut out = vec![0.0; frames * 2];
     audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
 }
 
 /// The receipts the control side reclaims now (the lane's credits renew), as (sequence, result).
-fn receipts(control: &mut Control<Command, ActionResult>) -> Vec<(action_lane::Sequence, Option<ActionResult>)> {
+pub(super) fn receipts(control: &mut Control<Command, ActionResult>) -> Vec<(action_lane::Sequence, Option<ActionResult>)> {
     let mut notices = [None; 16];
     let n = control.poll_notices(&mut notices);
     notices[..n]
@@ -93,7 +93,7 @@ fn receipts(control: &mut Control<Command, ActionResult>) -> Vec<(action_lane::S
         .collect()
 }
 
-fn drained(consumer: &mut Consumer) -> Vec<AppliedEvent> {
+pub(super) fn drained(consumer: &mut Consumer) -> Vec<AppliedEvent> {
     let mut out = Vec::new();
     assert!(!consumer.drain(&mut out), "nothing was lost");
     out
@@ -258,7 +258,7 @@ fn a_publisher_changes_nothing_the_callback_does() {
 }
 
 /// A session whose plan has a latent insert, so Main's delay compensation A is not zero.
-fn latent_session() -> Arc<Session> {
+pub(super) fn latent_session() -> Arc<Session> {
     use transit_model::{ChannelFormat, Insert, TrackKind};
     let mut s = Session::default();
     s.edit.delay_compensation = true;
@@ -430,12 +430,14 @@ fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
     control.retire(audio.plans, audio.actions);
 }
 
-/// ADR 0043 section 5 (installment 1d, review round 2 of 1c part 2): adopting a latent plan while
-/// playing publishes coherent evidence. Main's compensation is measured by rendering, so before a
-/// block rendered under the new plan its A is unknown; no record pairs the new plan with the old A.
-/// Exactly one Basis carries the new plan, with its own A. A sender fed the records one by one,
-/// dispatching between successive publications, sees a single compensation change: it faults its
-/// sending port once (ruling 11) and never schedules from an incoherent record.
+/// ADR 0043 section 5 (installment 1d, review round 2 of 1c part 2; contract revised by the part 1
+/// review's finding 4): adopting a latent plan while playing publishes truthful evidence. Main's
+/// compensation is measured by rendering, so before a block rendered under the new plan its A is
+/// unknown: the records of that window name the new plan and are unsettled. Exactly one settled
+/// record carries the new plan, a Basis with its own A; no settled record pairs the new plan with
+/// another A. A sender fed the records one by one, dispatching between successive publications,
+/// sees a single compensation change: it faults its sending port once (ruling 11) and never
+/// schedules from an unsettled record.
 #[test]
 fn a_latent_plan_adoption_publishes_one_coherent_basis() {
     use crate::player::midi_out::sync::{Outcome, PortConfig, Sender, Status};
@@ -483,9 +485,14 @@ fn a_latent_plan_adoption_publishes_one_coherent_basis() {
     let a = audio.plans.engine().latency as u64;
     assert!(new > old && a > 0, "the latent plan was adopted with A > 0");
     let adopted: Vec<_> = events[before..].iter().filter(|e| e.plan == new).collect();
-    assert_eq!(adopted.len(), 1, "one Basis carries the new plan: {events:?}");
-    assert_eq!((adopted[0].kind, adopted[0].compensation), (AppliedKind::Basis, a));
-    assert!(events.iter().all(|e| e.plan != new || e.compensation == a), "no record pairs the new plan with another A: {events:?}");
+    let settled: Vec<_> = adopted.iter().filter(|e| e.settled).collect();
+    assert_eq!(settled.len(), 1, "one settled record carries the new plan: {events:?}");
+    assert_eq!((settled[0].kind, settled[0].compensation), (AppliedKind::Basis, a));
+    assert!(!adopted[0].settled && adopted[0].kind == AppliedKind::Basis, "the adoption itself is published, unsettled: {events:?}");
+    assert!(
+        events.iter().all(|e| !e.settled || e.plan != new || e.compensation == a),
+        "no settled record pairs the new plan with another A: {events:?}"
+    );
     assert!(events.iter().all(|e| e.plan != old || e.compensation == 0), "nor the old plan with the new A: {events:?}");
     assert_eq!(sender.counts(port).faults, 1, "one compensation change while sending: one fault");
     control.retire(audio.plans, audio.actions);

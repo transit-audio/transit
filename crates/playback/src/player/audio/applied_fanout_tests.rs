@@ -72,6 +72,7 @@ fn run(sender: &mut Sender, until: u64) -> Vec<Message> {
 #[test]
 fn each_lane_counts_its_own_overflows_and_the_sender_recovers_after_each_gap() {
     let (mut publisher, mut lanes) = fan_out(1);
+    publisher.settle_test();
     let mut sender = sender_for(&lanes.sender);
     let mut ledger = Vec::new();
     publisher.publish(draft(AppliedKind::Start, true, 48_000));
@@ -126,6 +127,7 @@ fn each_lane_counts_its_own_overflows_and_the_sender_recovers_after_each_gap() {
 #[test]
 fn a_runtime_fault_reaches_both_lanes_and_only_a_replacement_runtime_is_trusted() {
     let (mut publisher, mut lanes) = fan_out(1);
+    publisher.settle_test();
     let mut sender = sender_for(&lanes.sender);
     publisher.publish(draft(AppliedKind::Start, true, 48_000));
     observe(&mut sender, &mut lanes.sender, H0);
@@ -142,6 +144,7 @@ fn a_runtime_fault_reaches_both_lanes_and_only_a_replacement_runtime_is_trusted(
 
     // Runtime replacement: a new runtime with its own lanes.
     let (mut next, mut fresh) = fan_out(2);
+    next.settle_test();
     sender.bind(2, fresh.sender.watch());
     publisher.publish(draft(AppliedKind::Start, true, 96_000));
     observe(&mut sender, &mut lanes.sender, 9 * H0);

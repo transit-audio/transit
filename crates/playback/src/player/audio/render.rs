@@ -111,7 +111,8 @@ impl Audio {
         self.plans.render(state.render_position, frames);
         if let Some(publisher) = &mut state.applied {
             // The compensation the engine measured in this block belongs to this plan.
-            publisher.rendered(self.plans.engine().active().generation);
+            let engine = self.plans.engine();
+            publisher.rendered(engine.active().generation, engine.latency as u64);
         }
         // A render-worker overrun in this block (strips were silence, ADR 0029) is marked in the
         // MIDI take journal while a pass records. The take itself is unaffected: MIDI is captured

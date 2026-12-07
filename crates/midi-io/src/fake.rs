@@ -59,6 +59,9 @@ struct State {
     inputs: Vec<Port<Slot>>,
     outputs: Vec<Port<Sent>>,
     next_id: u64,
+    /// This fake's port namespace ([`Fake::io`]'s [`MidiIo::domain`]): unique in the process, so two
+    /// fakes never share a port identity, as two machines would not.
+    universe: u64,
     /// Every input open the backend served, by the port's full key, in order.
     input_opens: Vec<PortKey>,
     /// Every input open asked of the backend, served or refused, by the key asked for.
@@ -73,9 +76,17 @@ impl State {
 }
 
 /// Test-side control of a fake backend. Clones share the same ports.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Fake {
     state: Arc<Mutex<State>>,
+}
+
+impl Default for Fake {
+    fn default() -> Self {
+        static UNIVERSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let universe = UNIVERSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        Self { state: Arc::new(Mutex::new(State { universe, ..State::default() })) }
+    }
 }
 
 impl std::fmt::Debug for Fake {
@@ -268,6 +279,10 @@ impl OutputConnection for FakeOutput {
 impl Backend for Fake {
     fn id(&self) -> BackendId {
         BackendId::Fake
+    }
+
+    fn domain(&self) -> u64 {
+        lock(&self.state).universe
     }
 
     fn ports(&self, direction: Direction) -> Result<Vec<RawPort>, MidiIoError> {

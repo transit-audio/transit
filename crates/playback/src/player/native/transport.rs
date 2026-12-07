@@ -120,9 +120,17 @@ impl Native {
     /// carried over).
     /// A pending update is performed again at the next service; the sender's ports stay pending
     /// meanwhile and send nothing.
+    ///
+    /// Delivery (installment 1d part 2, the part 1 review's finding 6): the outcome is handed to the
+    /// output worker through its retained mailbox, which cannot refuse it, so an acknowledged
+    /// revision is never lost to a full control queue. A revision is scoped to the worker instance
+    /// that numbered it: after a #760 adoption the fresh worker numbers from zero again, and its
+    /// requests are settled as new.
     pub(crate) fn settle_sync_guard(&mut self) {
-        let Some((revision, sending)) = self.out.sync_status().guard else { return };
-        if self.sync_guard == Some(revision) {
+        let status = self.out.sync_status();
+        let Some((revision, sending)) = status.guard else { return };
+        let key = (status.instance, revision);
+        if self.sync_guard == Some(key) {
             return;
         }
         let update = if sending == self.buttons.sending {
@@ -130,10 +138,10 @@ impl Native {
         } else {
             self.update_guard(sending)
         };
-        if matches!(update, GuardUpdate::Acknowledged { .. }) {
-            self.sync_guard = Some(revision);
+        let acknowledged = matches!(update, GuardUpdate::Acknowledged { .. });
+        if self.out.sync_guard(status.instance, revision, update) && acknowledged {
+            self.sync_guard = Some(key);
         }
-        self.out.sync_guard(revision, update);
     }
 
     pub(crate) fn sync_buttons(&mut self) {

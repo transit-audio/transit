@@ -323,28 +323,56 @@ impl StudioApp {
         events
     }
 
+    /// Bind the ledger's current runtime to the publisher of the Player now installed (its install,
+    /// and the old Player's retirement, when the ledger moves to the replacement): only that
+    /// publisher's evidence is applied under it (installment 1d part 2, the part 1 review's
+    /// finding 8).
+    pub(crate) fn bind_evidence(&mut self) {
+        let publisher = self.player.as_ref().and_then(Player::applied_lane).map(|(publisher, _)| publisher);
+        self.admission.evidence_owner = publisher.map(|publisher| (self.lifecycle.requests.runtime(), publisher));
+    }
+
     /// The application evidence the Player published since the last drain, applied to the ledger
     /// under `runtime` (the runtime its receipts are drained under): matched by action identity,
-    /// never by position; a record of a retired operation creates nothing.
+    /// never by position; a record of a retired operation creates nothing. Each record keeps the
+    /// playback runtime that published it; only the publisher bound to `runtime` is applied. A new
+    /// loss of the lane marks the unresolved live Locates lost first.
     fn take_evidence(&mut self, runtime: u64) {
         let Some(p) = &self.player else { return };
         let mut records = Vec::new();
         p.drain_applied(&mut records);
-        if records.is_empty() {
-            return;
+        let lane = p.applied_lane();
+        if self.admission.evidence_owner.is_none() {
+            // A Player installed without passing through the install (tests): bind it now.
+            self.bind_evidence();
         }
-        let drained: Vec<lc::Drained<Sequence>> = records
-            .iter()
-            .map(|r| lc::Drained {
-                publication: r.publication,
-                evidence: lc::AppliedEvidence { runtime, action: r.action, epoch: r.epoch, position: r.position.sample, playing: r.playing },
-            })
-            .collect();
-        let (report, _) = self.lifecycle.evidence_then_receipts(&mut self.admission.evidence, runtime, &drained, &[]);
+        let publisher = self.admission.evidence_owner.filter(|(ledger, _)| *ledger == runtime).map(|(_, publisher)| publisher);
+        let mut report = lc::IntakeReport::default();
+        if let Some((lane_publisher, dropped)) = lane
+            && Some(lane_publisher) == publisher
+        {
+            report = self.lifecycle.evidence_lane_loss(&mut self.admission.evidence, runtime, publisher, dropped);
+        }
+        if !records.is_empty() {
+            let drained: Vec<lc::Drained<Sequence>> = records
+                .iter()
+                .map(|r| lc::Drained {
+                    publisher: r.runtime,
+                    publication: r.publication,
+                    evidence: lc::AppliedEvidence { runtime, action: r.action, epoch: r.epoch, position: r.position.sample, playing: r.playing },
+                })
+                .collect();
+            let (admitted, _) = self.lifecycle.evidence_then_receipts(&mut self.admission.evidence, runtime, publisher, &drained, &[]);
+            report.resolved += admitted.resolved;
+            report.unmatched += admitted.unmatched;
+            report.refused += admitted.refused;
+        }
         let total = &mut self.admission.evidence_report;
         total.resolved += report.resolved;
         total.unmatched += report.unmatched;
         total.refused += report.refused;
+        total.losses += report.losses;
+        total.lost += report.lost;
     }
 
     /// One drained notice, classified: a receipt retires its fact at once and makes the event to

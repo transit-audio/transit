@@ -199,6 +199,10 @@ impl Player {
         let io = Arc::new(io);
         owner.use_io(Arc::clone(&io));
         *player.io.get_mut() = io;
+        // Every plan's tempo map is in the book before the plan reaches the callback (ADR 0043
+        // section 5): the output worker's transport sender reads it from there.
+        let map_book = Arc::new(crate::plan_bridge::MapBook::default());
+        owner.set_map_book(Arc::clone(&map_book));
         owner.service();
         if owner.faulted() {
             owner.retire(ports);
@@ -226,7 +230,7 @@ impl Player {
                     if let Some(out) = native.take_playback() {
                         audio.set_midi_out(out);
                     }
-                    native.bind_sync(lanes.sender);
+                    native.bind_sync(lanes.sender, map_book);
                     *player.midi.get_mut() = Some(native);
                 }
                 Err(error) => player.midi_error = Some(error.to_string()),

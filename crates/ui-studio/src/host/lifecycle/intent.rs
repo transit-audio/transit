@@ -40,6 +40,10 @@ pub enum AppliedEpoch {
     Unresolved,
     /// The epoch the application of this operation produced, from its evidence.
     Applied(u64),
+    /// Unresolved while the host's evidence lane lost records: its evidence may have been among
+    /// them and may never arrive (installment 1d part 2). Matching evidence that does arrive still
+    /// resolves it.
+    Lost,
 }
 
 /// A submitted Player Locate's identity.
@@ -228,6 +232,22 @@ impl<S: Copy + PartialEq> Intentions<S> {
 
     /// Fill the applied epoch of the live Locate the evidence names. Evidence of another runtime,
     /// of a retired Locate, or with no action (an autonomous application) changes nothing.
+    /// The host's evidence lane of `runtime` lost records: every live Locate of that runtime still
+    /// unresolved may have lost its evidence. Returns how many were marked.
+    pub fn evidence_lost(&mut self, runtime: u64) -> usize {
+        let mut marked = 0;
+        for p in &mut self.locates {
+            if let Operation::Locate(l) = &mut p.operation
+                && l.runtime == runtime
+                && l.applied == AppliedEpoch::Unresolved
+            {
+                l.applied = AppliedEpoch::Lost;
+                marked += 1;
+            }
+        }
+        marked
+    }
+
     pub fn applied(&mut self, evidence: &AppliedEvidence<S>) -> EvidenceOutcome {
         let Some(action) = evidence.action else { return EvidenceOutcome::NoLiveOperation };
         for p in &mut self.locates {

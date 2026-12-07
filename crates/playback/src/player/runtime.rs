@@ -297,9 +297,10 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn requested_session(&self) -> &Arc<Session> {
         &self.requested
     }
-    /// The tempo maps of the plans issued since the last call (ADR 0043 section 5).
-    pub(super) fn take_issued_maps(&mut self) -> Vec<(transit_mix::PlanGeneration, Arc<transit_time::TempoMap>)> {
-        self.control.sessions.bridge.take_issued_maps()
+    /// Each plan issued from now on writes its tempo map into `book` before it is published
+    /// (ADR 0043 section 5).
+    pub(super) fn set_map_book(&mut self, book: Arc<plan_bridge::MapBook>) {
+        self.control.sessions.bridge.set_map_book(book);
     }
     pub(super) fn failure_signal(&self) -> plan_bridge::RuntimeIdentity {
         self.control.sessions.bridge.runtime_identity()

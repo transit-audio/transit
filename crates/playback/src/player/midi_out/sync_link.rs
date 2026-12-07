@@ -1,0 +1,149 @@
+//! What ties the hosted transport sender to control and to the other output workers (ADR 0043
+//! section 5; installment 1d part 2, the part 1 review's findings 5 and 6).
+//!
+//! **Retained control** ([`Mail`]): the runtime's sender lane with its plans' map book, the guard
+//! outcome and explicit Resyncs reach the worker through a mailbox in the shared state rather than
+//! the bounded control queue. Control writes it under a short lock and it cannot refuse; the worker
+//! takes everything at its next pass. The guard outcome and the binding are newest-wins, Resyncs
+//! accumulate (one per port). Nothing is lost to backpressure; a worker that never runs again
+//! leaves its ports pending, sending nothing (closed).
+//!
+//! **Sync port leases** ([`Lease`]): a sync output is one device whichever worker addresses it, and
+//! during a device reopen two workers can (the old one retiring, possibly stalled in a driver past
+//! its drop timeout, and its replacement). A worker sends transport bytes on a port only while it
+//! holds the port's lease, and holds the lease's lock across the send, so a send and a hand-over
+//! never interleave. The lease records whether the receiver may run (a Start or Continue was the
+//! last transport message sent under it). A worker claims a lease before its sender may activate
+//! the port: free, already its own, or held by a retired worker (its control handle dropped); a
+//! claim never waits for a worker that is inside a send (it tries again next pass) and inherits the
+//! receiver state, so a receiver left running is owed a Stop by the new holder, ahead of anything
+//! else. A retired worker that resumes after its successor claimed finds the lease gone and sends
+//! nothing: its exit Stop can never follow the successor's Start. A worker's exit releases its
+//! leases after its exit Stops.
+//!
+//! Leases live in one process-wide table keyed by the backend's port domain
+//! ([`transit_midi_io::MidiIo::domain`]) and the port's identity, so in-process fakes never share
+//! one.
+
+use super::Shared;
+use super::sync::Message;
+use crate::plan_bridge::MapBook;
+use crate::player::MidiGuardUpdate;
+use crate::player::applied;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
+use transit_midi_io::PortKey;
+use transit_model::MidiOutPort;
+
+/// Control for the worker, retained until the worker takes it.
+#[derive(Default)]
+pub(super) struct Mail {
+    /// The runtime's sender lane and the map book of its plans (newest wins).
+    pub(super) bind: Option<(applied::Consumer, Arc<MapBook>)>,
+    /// The outcome of the guard update control performed for a request revision (newest wins).
+    pub(super) guard: Option<(u64, MidiGuardUpdate)>,
+    /// Explicit Resyncs, one per port.
+    pub(super) resync: Vec<MidiOutPort>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The worker that holds a lease.
+struct Holder {
+    instance: u64,
+    shared: Weak<Shared>,
+}
+
+impl Holder {
+    /// Its control handle dropped (or the worker is gone): its lease may be claimed.
+    fn retired(&self) -> bool {
+        self.shared.upgrade().is_none_or(|s| s.stop.load(Ordering::Acquire))
+    }
+}
+
+#[derive(Default)]
+struct State {
+    holder: Option<Holder>,
+    /// A Start or Continue was the last transport message sent under this lease.
+    running: bool,
+}
+
+/// One sync output port's lease.
+pub(super) struct Lease {
+    domain: u64,
+    key: PortKey,
+    state: Mutex<State>,
+}
+
+/// What a claim found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Claim {
+    /// Held now; `running`: the receiver may run (the previous holder's last transport message was
+    /// a Start or Continue), so a Stop is owed first.
+    Held { running: bool },
+    /// Held by a live worker, or a worker is inside a send under it: try again later.
+    Busy,
+}
+
+/// The same port: one backend, and the same id (or, without one, the same name and ordinal).
+fn same(a: &PortKey, b: &PortKey) -> bool {
+    a.backend == b.backend && if a.id.is_empty() || b.id.is_empty() { a.name == b.name && a.ordinal == b.ordinal } else { a.id == b.id }
+}
+
+static LEASES: Mutex<Vec<Arc<Lease>>> = Mutex::new(Vec::new());
+
+/// The lease of the port `key` in the port domain `domain`.
+pub(super) fn lease(domain: u64, key: &PortKey) -> Arc<Lease> {
+    let mut leases = lock(&LEASES);
+    if let Some(lease) = leases.iter().find(|l| l.domain == domain && same(&l.key, key)) {
+        return Arc::clone(lease);
+    }
+    let lease = Arc::new(Lease { domain, key: key.clone(), state: Mutex::new(State::default()) });
+    leases.push(Arc::clone(&lease));
+    lease
+}
+
+impl Lease {
+    /// Claim the lease for the worker `instance` (whose shared state is `shared`), without waiting.
+    pub(super) fn claim(&self, instance: u64, shared: &Arc<Shared>) -> Claim {
+        let mut state = match self.state.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return Claim::Busy,
+        };
+        if state.holder.as_ref().is_some_and(|h| h.instance != instance && !h.retired()) {
+            return Claim::Busy;
+        }
+        state.holder = Some(Holder { instance, shared: Arc::downgrade(shared) });
+        Claim::Held { running: state.running }
+    }
+
+    /// Send `message` through `send` while the worker `instance` holds the lease, holding its lock
+    /// across the send. `None`: the lease is no longer this worker's, and nothing was sent;
+    /// otherwise whether the send succeeded.
+    pub(super) fn send(&self, instance: u64, message: Message, send: impl FnOnce() -> bool) -> Option<bool> {
+        let mut state = lock(&self.state);
+        if !state.holder.as_ref().is_some_and(|h| h.instance == instance) {
+            return None;
+        }
+        let sent = send();
+        if sent {
+            match message {
+                Message::Start | Message::Continue => state.running = true,
+                Message::Stop => state.running = false,
+                Message::SongPosition(_) => {}
+            }
+        }
+        Some(sent)
+    }
+
+    /// The worker `instance` lets the lease go (its exit, after its exit Stops).
+    pub(super) fn release(&self, instance: u64) {
+        let mut state = lock(&self.state);
+        if state.holder.as_ref().is_some_and(|h| h.instance == instance) {
+            state.holder = None;
+        }
+    }
+}

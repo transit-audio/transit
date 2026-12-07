@@ -16,6 +16,11 @@ pub(crate) trait OutputConnection: Send {
 /// A MIDI API. Every method is control side and may allocate, lock and block.
 pub(crate) trait Backend: Send + Sync {
     fn id(&self) -> BackendId;
+    /// The namespace its port identities live in: 0 for an operating system's ports (one per
+    /// process), a unique value for each in-process fake.
+    fn domain(&self) -> u64 {
+        0
+    }
     /// Ports in enumeration order, with their stable ids where the backend has them.
     fn ports(&self, direction: Direction) -> Result<Vec<RawPort>, MidiIoError>;
     /// Opens the input `key` names and hands it the sink; the backend calls `sink.push` from its

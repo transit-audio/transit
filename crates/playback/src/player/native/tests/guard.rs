@@ -158,6 +158,7 @@ fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_
         looped: None,
         plan: transit_mix::PlanGeneration::EMPTY,
         compensation: 0,
+        settled: true,
     };
     sender.observe(&start, &transit_time::TempoMap::default(), transit_mix::PlanGeneration::EMPTY, 1_000_000_000);
     let mut sends = 0;

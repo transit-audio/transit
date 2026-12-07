@@ -316,6 +316,15 @@ impl<S: Copy + Ord> Ledger<S> {
         self.intentions.applied(evidence)
     }
 
+    /// The host's evidence lane of `runtime` lost records: the live Locates of that runtime still
+    /// unresolved are marked [`super::intent::AppliedEpoch::Lost`]. Returns how many.
+    pub fn evidence_lost(&mut self, runtime: u64) -> usize {
+        if runtime != self.runtime {
+            return 0;
+        }
+        self.intentions.evidence_lost(runtime)
+    }
+
     /// The effective latest position intention (record section 2, pending-locate equivalence):
     /// the live position operation admitted last, a tracked Locate or Park's or Resume's
     /// continuation. An older outstanding operation to the same position is not it.

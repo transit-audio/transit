@@ -14,8 +14,16 @@
 //! and carry none.
 //!
 //! While playing, a change of the scheduling basis without any transport change (a new plan from a
-//! tempo edit, a new A, or the presentation mapping becoming valid or invalid) is published as a
-//! [`AppliedKind::Basis`] record, so a sender never keeps scheduling against a stale basis.
+//! tempo edit, a new A, the new plan's A becoming measured, or the presentation mapping becoming
+//! valid or invalid) is published as a [`AppliedKind::Basis`] record, so a sender never keeps
+//! scheduling against a stale basis.
+//!
+//! Settlement (installment 1d, review finding 4): A is measured by rendering, so from a plan's
+//! adoption until a block rendered under it (and before a runtime's first render) the value at hand
+//! describes an earlier plan or nothing. Records published in that window name the adopted plan
+//! but are marked unsettled ([`AppliedEvent::settled`]); a sender derives no audible deadline from
+//! them and holds everything but Stops until a settled record arrives, which follows at the next
+//! block boundary.
 //!
 //! The ring is preallocated on Main with [`CAPACITY`] records per runtime. Publishing never blocks,
 //! allocates or locks: a full ring drops the record and sets a sticky loss indication, which stays
@@ -107,6 +115,11 @@ pub struct AppliedEvent {
     /// Main's delay compensation A in session samples (the active plan's latency): a sample
     /// presented at host time P is heard at `P + A / r`.
     pub compensation: u64,
+    /// `compensation` was measured under `plan`: a block rendered under that plan. False from a
+    /// plan's adoption until its first rendered block (and before a runtime's first render), when
+    /// the value at hand still describes an earlier plan, or nothing: such a record states the
+    /// adopted plan truthfully but no audible deadline may be derived from it.
+    pub settled: bool,
 }
 
 /// What the callback supplies; the publisher adds the runtime and the publication id.
@@ -131,8 +144,9 @@ struct Loss {
     dropped: AtomicU64,
 }
 
-/// The basis a record carried: plan generation, compensation, and whether it was presented.
-type Basis = (PlanGeneration, u64, bool);
+/// The basis a record carried: plan generation, compensation, whether that compensation was
+/// measured under the plan, and whether it was presented.
+type Basis = (PlanGeneration, u64, bool, bool);
 
 impl Loss {
     fn lose(&self) {
@@ -155,6 +169,8 @@ pub struct Publisher {
     next: u64,
     plan: PlanGeneration,
     compensation: u64,
+    /// `compensation` was measured under `plan`.
+    settled: bool,
     /// The basis of the last record published (`None` before the first).
     published: Option<Basis>,
     /// A runtime fault was already converted into the loss.
@@ -179,7 +195,17 @@ fn lane(runtime: u64) -> (Lane, Consumer) {
 }
 
 fn publisher(runtime: u64, lanes: Vec<Lane>) -> Publisher {
-    Publisher { lanes, runtime, next: 0, plan: PlanGeneration::default(), compensation: 0, published: None, fault_marked: false, rendered: None }
+    Publisher {
+        lanes,
+        runtime,
+        next: 0,
+        plan: PlanGeneration::default(),
+        compensation: 0,
+        settled: false,
+        published: None,
+        fault_marked: false,
+        rendered: None,
+    }
 }
 
 /// A preallocated ring for the runtime `runtime`, on Main.
@@ -249,27 +275,29 @@ impl LossWatch {
 
 impl Publisher {
     /// The active plan generation and Main's delay compensation (as last measured) the next records
-    /// carry, adopted only as a coherent pair: a plan adopted but not yet rendered has no measured
-    /// compensation of its own (the measurement still describes the previous plan), so the records
-    /// keep the previous plan and its compensation until a block rendered under the new plan
-    /// ([`Self::rendered`]); then both change together, in one Basis record while playing. Before
-    /// the first render the measurement at hand is taken as it is.
+    /// carry. The callback calls it at every point a plan can be adopted (after each plan service)
+    /// and at every block boundary, so a record always names the plan actually active when it was
+    /// applied. A plan adopted but not yet rendered has no measured compensation of its own (the
+    /// measurement still describes the previous plan, or nothing before a runtime's first render):
+    /// its records are unsettled ([`AppliedEvent::settled`] false) until a block rendered under it
+    /// ([`Self::rendered`]); the next boundary then settles it, in one Basis record while playing.
     pub(super) fn set_basis(&mut self, plan: PlanGeneration, compensation: u64) {
-        if self.rendered.is_none_or(|rendered| rendered == plan) {
-            self.plan = plan;
-            self.compensation = compensation;
-        }
+        self.plan = plan;
+        self.compensation = compensation;
+        self.settled = self.rendered == Some(plan);
     }
 
-    /// A block rendered under the plan `plan`: the compensation measured from now on is its own.
-    pub(super) fn rendered(&mut self, plan: PlanGeneration) {
+    /// A block rendered under the plan `plan`, measuring `compensation`: the compensation measured
+    /// from now on is its own, and the records that follow are settled.
+    pub(super) fn rendered(&mut self, plan: PlanGeneration, compensation: u64) {
         self.rendered = Some(plan);
+        self.set_basis(plan, compensation);
     }
 
     /// Whether the basis now (with `presented` saying whether the presentation mapping is valid)
     /// differs from the one the last record carried.
     pub(super) fn basis_changed(&self, presented: bool) -> bool {
-        self.published != Some((self.plan, self.compensation, presented))
+        self.published != Some((self.plan, self.compensation, self.settled, presented))
     }
 
     /// The runtime faulted: convert it into the sticky loss, once.
@@ -300,8 +328,9 @@ impl Publisher {
             looped: draft.looped,
             plan: self.plan,
             compensation: self.compensation,
+            settled: self.settled,
         };
-        self.published = Some((self.plan, self.compensation, draft.host_ns.is_some()));
+        self.published = Some((self.plan, self.compensation, self.settled, draft.host_ns.is_some()));
         for lane in &mut self.lanes {
             if lane.queue.push(event).is_err() {
                 lane.loss.lose();
@@ -321,8 +350,9 @@ impl Publisher {
 #[cfg(test)]
 impl Publisher {
     /// Tests outside the callback: publish a record presenting `position` at output frame `frame`
-    /// and host time `host_ns`, at 48 kHz, unit speed, no loop, no cause.
+    /// and host time `host_ns`, at 48 kHz, unit speed, no loop, no cause, of a settled basis.
     pub(crate) fn publish_test(&mut self, kind: AppliedKind, position: i64, playing: bool, frame: u64, host_ns: u64) {
+        self.settle_test();
         let position = Position { sample: position, fraction: 0, denominator: 1 };
         let draft = Draft {
             action: None,
@@ -343,6 +373,18 @@ impl Publisher {
     /// Tests outside the callback: the runtime faulted.
     pub(crate) fn fault_test(&mut self) {
         self.runtime_fault();
+    }
+
+    /// Tests outside the callback: the following records name the plan `plan`.
+    pub(crate) fn set_plan_test(&mut self, plan: PlanGeneration) {
+        self.plan = plan;
+    }
+
+    /// Tests outside the callback: a block rendered under the current plan, so the following
+    /// records are settled (as a callback's would be after its first render).
+    pub(crate) fn settle_test(&mut self) {
+        self.rendered = Some(self.plan);
+        self.settled = true;
     }
 }
 
@@ -390,3 +432,7 @@ mod tests;
 #[cfg(test)]
 #[path = "applied_fanout_tests.rs"]
 mod fanout_tests;
+
+#[cfg(test)]
+#[path = "applied_settle_tests.rs"]
+mod settle_tests;

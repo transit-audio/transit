@@ -246,19 +246,9 @@ enum Control {
     /// End everything this track holds and drop its scheduled playback, then Sustain off and All
     /// Notes Off on its used channels (an External Instrument Measure that stopped early).
     ReleaseTrack(TrackId),
-    /// The hosted transport sender's outputs ([`sync_host`]).
+    /// The hosted transport sender's outputs ([`sync_host`]; the rest of its control is retained in
+    /// [`Shared::mail`], never refused).
     SyncOutputs(Vec<sync_host::SyncOutput>),
-    /// Follow this runtime's sender lane of applied evidence.
-    SyncBind(super::applied::Consumer),
-    /// The tempo map of an issued plan.
-    SyncMap(transit_mix::PlanGeneration, Arc<transit_time::TempoMap>),
-    /// The outcome of the guard update performed for a request's revision.
-    SyncGuard {
-        revision: u64,
-        update: super::MidiGuardUpdate,
-    },
-    /// An explicit Resync of a sync port.
-    SyncResync(MidiOutPort),
 }
 
 #[derive(Default)]
@@ -286,6 +276,13 @@ struct Shared {
     status: Mutex<(Vec<PortInfo>, Vec<TrackOutput>, Option<String>, Vec<String>)>,
     /// The hosted transport sender's state ([`sync_host`]).
     sync: Mutex<sync_host::SyncStatus>,
+    /// This output worker's instance, unique in the process: it scopes the sender's guard request
+    /// revisions and holds sync port leases ([`sync_link`]).
+    instance: u64,
+    /// The sender's control retained for the worker ([`sync_link::Mail`]); `mail_pending` says it
+    /// holds something.
+    mail: Mutex<sync_link::Mail>,
+    mail_pending: AtomicBool,
 }
 
 /// Control's handle (Main). Dropping it stops the thread, which first releases every held note
@@ -319,9 +316,11 @@ impl Out {
         let (playback_tx, playback_rx) = rtrb::RingBuffer::new(QUEUE);
         let (echo_tx, echo_rx) = rtrb::RingBuffer::new(QUEUE);
         let (control, receive) = mpsc::sync_channel(CONTROL);
+        static INSTANCES: AtomicU64 = AtomicU64::new(0);
         let shared = Shared {
             releases: Mutex::new(Vec::with_capacity(MAX_DESTINATIONS)),
             track_releases: Mutex::new(Vec::with_capacity(MAX_DESTINATIONS)),
+            instance: INSTANCES.fetch_add(1, Ordering::Relaxed) + 1,
             ..Shared::default()
         };
         (
@@ -607,6 +606,7 @@ struct Worker {
 
 pub mod sync;
 pub mod sync_host;
+mod sync_link;
 mod worker;
 
 /// A playback ring with no thread behind it, for tests of what the audio thread pushes. Note-ons

@@ -1,28 +1,39 @@
 //! The transport sender hosted on the output worker (ADR 0043 section 5; slice 1, installment 1d).
 //!
 //! The worker thread owns the [`Sender`] and serializes everything about it with its own loop:
-//! configuration ([`Out::sync_outputs`]), the tempo maps of the issued plans ([`Out::sync_map`]),
-//! runtime binding and replacement with the runtime's sender lane of applied evidence
-//! ([`Out::sync_bind`]; [`crate::player::applied::fan_out`]), guard settlement
-//! ([`Out::sync_guard`]), explicit Resync ([`Out::sync_resync`]), fault handling (inside the
-//! sender: loss checked before every message), port opening independent of tracks and port closure
-//! (a send to a port that is not open fails, which faults that port's sync), and dispatch. Each
-//! loop pass reads control, drains the sender lane and observes every record with the map of the
-//! record's own plan, then dispatches what is due before the note path's due events (equal-deadline
-//! sync precedes new note-ons).
+//! configuration ([`Out::sync_outputs`], through the control queue: control repeats it until the
+//! queue takes it), runtime binding and replacement with the runtime's sender lane of applied
+//! evidence and the map book of its plans ([`Out::sync_bind`]; [`crate::player::applied::fan_out`],
+//! [`crate::plan_bridge::MapBook`]), guard settlement ([`Out::sync_guard`]), explicit Resync
+//! ([`Out::sync_resync`]), fault handling (inside the sender: loss checked before every message),
+//! port opening independent of tracks and port closure (a send to a port that is not open fails,
+//! which faults that port's sync), and dispatch. Each loop pass reads control, drains the sender
+//! lane and observes every record with the map of the record's own plan, then dispatches what is
+//! due before the note path's due events (equal-deadline sync precedes new note-ons).
+//!
+//! Binding, guard outcomes and Resyncs are retained in the shared mailbox until the worker takes
+//! them ([`sync_link::Mail`]; part 1 review finding 6): none is lost to a full control queue.
 //!
 //! The guard: the sender's ports stay pending until the guard update for the current configuration
-//! is acknowledged. The worker publishes the request ([`SyncStatus::guard`]); control performs the
-//! acknowledged guard-and-cutoff update on the Player and hands the outcome back with
-//! [`Out::sync_guard`], so the first send of a port follows its suppression and a relinquished port's
-//! suppression ends only after its owed Stop went out.
+//! is acknowledged. The worker publishes the request ([`SyncStatus::guard`], scoped to this worker
+//! by [`SyncStatus::instance`]); control performs the acknowledged guard-and-cutoff update on the
+//! Player and hands the outcome back with [`Out::sync_guard`], so the first send of a port follows
+//! its suppression and a relinquished port's suppression ends only after its owed Stop went out.
+//! An acknowledgment activates the ports only once this worker holds every Transport port's lease
+//! ([`sync_link::Lease`]; part 1 review finding 5): until then they stay pending and send nothing.
+//! Every transport byte is sent under its port's lease.
 //!
-//! A record whose plan has no map here is observed with the newest map and that map's plan, which
-//! faults the ports (the sender refuses to schedule against another plan's map); without any map a
-//! record is observed against a default map under a plan it cannot match, with the same result.
+//! Maps (part 1 review finding 7): the plan bridge writes each plan's map into the book before the
+//! plan reaches the callback, so a record's map is in the book when the record arrives; nothing
+//! waits on a control message. The book keeps the newest maps and the active plan's however many
+//! newer plans are issued, and the worker keeps the map it read last (the latest record's plan's).
+//! A record whose plan has no map (an older plan the book no longer keeps) is observed against a
+//! default map under a plan it cannot match, so the sender faults the ports rather than guess.
 
 use super::sync::{Counts, GuardRequest, Outcome, PortConfig, Sender, Status};
+use super::sync_link::{self, Claim, Lease};
 use super::*;
+use crate::plan_bridge::MapBook;
 use crate::player::MidiGuardUpdate;
 use crate::player::applied::{self, AppliedEvent};
 use transit_mix::PlanGeneration;
@@ -32,8 +43,6 @@ use transit_time::TempoMap;
 pub const SYNC_PORTS: usize = 16;
 /// Transport messages scheduled at once across the sync ports.
 const SYNC_QUEUE: usize = 256;
-/// Tempo maps kept for issued plans (the newest ones).
-const MAPS: usize = 8;
 
 /// One output port's sync switches, as control configures them.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +63,8 @@ pub struct SyncPortStatus {
 /// The hosted sender as control sees it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SyncStatus {
+    /// The output worker that published it: its guard request revisions are its own.
+    pub instance: u64,
     /// The guard update control is to perform: its revision and the ports it suppresses.
     pub guard: Option<(u64, Vec<MidiOutPort>)>,
     pub ports: Vec<SyncPortStatus>,
@@ -71,13 +82,22 @@ pub(super) struct SyncHost {
     outputs: Vec<MidiOutPort>,
     /// Sender port index to the worker's port index.
     worker_ports: Vec<usize>,
+    /// Sender port index to the port's lease, once claimed.
+    leases: Vec<Option<Arc<Lease>>>,
     lane: Option<applied::Consumer>,
     runtime: Option<u64>,
-    maps: Vec<(PlanGeneration, Arc<TempoMap>)>,
+    /// The bound runtime's map book.
+    book: Option<Arc<MapBook>>,
+    /// The map last read from the book, with its plan: the latest record's plan's map stays here
+    /// whatever the book evicts.
+    last: Option<(PlanGeneration, Arc<TempoMap>)>,
     fallback: TempoMap,
     records: Vec<AppliedEvent>,
     /// The guard request last published (revision), so status is republished when it moves.
     published: Option<u64>,
+    /// A guard outcome not yet applied to the sender: applied once every Transport port's lease is
+    /// held.
+    guard: Option<(u64, MidiGuardUpdate)>,
 }
 
 impl SyncHost {
@@ -86,12 +106,15 @@ impl SyncHost {
             sender: Some(Sender::new(SYNC_PORTS, SYNC_QUEUE)),
             outputs: Vec::with_capacity(SYNC_PORTS),
             worker_ports: Vec::with_capacity(SYNC_PORTS),
+            leases: Vec::with_capacity(SYNC_PORTS),
             lane: None,
             runtime: None,
-            maps: Vec::with_capacity(MAPS + 1),
+            book: None,
+            last: None,
             fallback: TempoMap::default(),
             records: Vec::with_capacity(applied::CAPACITY),
             published: None,
+            guard: None,
         }
     }
 
@@ -103,14 +126,17 @@ impl SyncHost {
         self.worker_ports.iter().enumerate().any(|(i, &p)| p == port && request.sending.contains(&i))
     }
 
-    fn map_for(&self, plan: PlanGeneration) -> (&TempoMap, PlanGeneration) {
-        if let Some((generation, map)) = self.maps.iter().find(|(generation, _)| *generation == plan) {
-            return (map, *generation);
+    /// The map of the plan `plan`: the last one read, else the book's. Without it, a default map
+    /// under a plan the record cannot carry, so the sender faults rather than guess.
+    fn map_for(&mut self, plan: PlanGeneration) -> (&TempoMap, PlanGeneration) {
+        if self.last.as_ref().is_none_or(|(generation, _)| *generation != plan)
+            && let Some(map) = self.book.as_ref().and_then(|book| book.get(plan))
+        {
+            self.last = Some((plan, map));
         }
-        match self.maps.last() {
-            Some((generation, map)) => (map, *generation),
-            // No map at all: a plan the record cannot carry, so the sender faults rather than guess.
-            None => (&self.fallback, PlanGeneration::from_raw(plan.get() ^ 1)),
+        match &self.last {
+            Some((generation, map)) if *generation == plan => (map, *generation),
+            _ => (&self.fallback, PlanGeneration::from_raw(plan.get() ^ 1)),
         }
     }
 }
@@ -126,6 +152,7 @@ impl Worker {
                     self.sync.outputs.push(output.port.clone());
                     let worker = self.port_index(&output.port);
                     self.sync.worker_ports.push(worker);
+                    self.sync.leases.push(None);
                     i
                 }
             };
@@ -142,32 +169,73 @@ impl Worker {
         self.dirty = true;
     }
 
-    pub(super) fn sync_bind(&mut self, lane: applied::Consumer) {
+    /// The control retained for this worker, in order: the binding, the guard
+    /// outcome, the Resyncs.
+    pub(super) fn sync_mail(&mut self) {
+        if !self.shared.mail_pending.swap(false, Ordering::AcqRel) {
+            return;
+        }
+        let mail = std::mem::take(&mut *self.shared.mail.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some((lane, book)) = mail.bind {
+            self.sync_bind(lane, book);
+        }
+        if let Some((revision, update)) = mail.guard {
+            self.sync_guard(revision, update);
+        }
+        for port in &mail.resync {
+            self.sync_resync(port);
+        }
+    }
+
+    fn sync_bind(&mut self, lane: applied::Consumer, book: Arc<MapBook>) {
         let runtime = lane.runtime();
         if let Some(sender) = &mut self.sync.sender {
             sender.bind(runtime, lane.watch());
         }
         self.sync.lane = Some(lane);
         self.sync.runtime = Some(runtime);
+        // A runtime numbers its plans afresh: the previous runtime's maps mean nothing now.
+        self.sync.last = None;
+        self.sync.book = Some(book);
         self.dirty = true;
     }
 
-    pub(super) fn sync_map(&mut self, plan: PlanGeneration, map: Arc<TempoMap>) {
-        self.sync.maps.retain(|(generation, _)| *generation != plan);
-        self.sync.maps.push((plan, map));
-        if self.sync.maps.len() > MAPS {
-            self.sync.maps.remove(0);
-        }
-    }
-
-    pub(super) fn sync_guard(&mut self, revision: u64, update: &MidiGuardUpdate) {
-        if let Some(sender) = &mut self.sync.sender {
-            sender.guard_settled(revision, update);
-        }
+    fn sync_guard(&mut self, revision: u64, update: MidiGuardUpdate) {
+        self.sync.guard = Some((revision, update));
+        self.sync_claim();
         self.dirty = true;
     }
 
-    pub(super) fn sync_resync(&mut self, port: &MidiOutPort) {
+    /// Claim the lease of every port that is to send and holds none, then apply a guard outcome
+    /// waiting for them. A claim inheriting a receiver that may run owes it a Stop first.
+    fn sync_claim(&mut self) {
+        let Some(mut sender) = self.sync.sender.take() else { return };
+        let domain = self.io.domain();
+        for i in 0..self.sync.leases.len() {
+            if !sender.wants(i) || self.sync.leases.get(i).is_some_and(Option::is_some) {
+                continue;
+            }
+            let Some(key) = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p)).map(|p| p.key.clone()) else { continue };
+            let lease = sync_link::lease(domain, &key);
+            if let Claim::Held { running } = lease.claim(self.shared.instance, &self.shared) {
+                if running {
+                    sender.owe_stop(i);
+                }
+                if let Some(slot) = self.sync.leases.get_mut(i) {
+                    *slot = Some(lease);
+                }
+                self.dirty = true;
+            }
+        }
+        let leased = (0..self.sync.leases.len()).all(|i| !sender.transport(i) || self.sync.leases.get(i).is_some_and(Option::is_some));
+        if leased && let Some((revision, update)) = self.sync.guard.take() {
+            sender.guard_settled(revision, &update);
+            self.dirty = true;
+        }
+        self.sync.sender = Some(sender);
+    }
+
+    fn sync_resync(&mut self, port: &MidiOutPort) {
         let now = self.now();
         let Some(index) = self.sync.outputs.iter().position(|p| p == port) else { return };
         let Some(mut sender) = self.sync.sender.take() else { return };
@@ -199,29 +267,42 @@ impl Worker {
         self.dirty = true;
     }
 
-    /// Send what the sender has due, through the worker's ports.
+    /// Send what the sender has due, through the worker's ports, each under its port's lease.
     pub(super) fn sync_dispatch(&mut self) {
+        self.sync_claim();
         let Some(mut sender) = self.sync.sender.take() else { return };
         let now = self.now();
         let ports = std::mem::take(&mut self.sync.worker_ports);
+        let leases = std::mem::take(&mut self.sync.leases);
+        let instance = self.shared.instance;
         let attempts = sender.dispatch(now, &mut |wire| {
-            let Some(&port) = ports.get(wire.port) else { return Outcome::Failed };
+            let (Some(&port), Some(Some(lease))) = (ports.get(wire.port), leases.get(wire.port)) else { return Outcome::Failed };
             let (bytes, len) = wire.message.bytes();
-            if self.send(port, bytes.get(..usize::from(len)).unwrap_or(&[])) { Outcome::Sent } else { Outcome::Failed }
+            let message = bytes.get(..usize::from(len)).unwrap_or(&[]);
+            // `None`: the lease went to another worker; nothing was sent.
+            match lease.send(instance, wire.message, || self.send(port, message)) {
+                Some(true) => Outcome::Sent,
+                _ => Outcome::Failed,
+            }
         });
         self.sync.worker_ports = ports;
+        self.sync.leases = leases;
         if attempts > 0 || self.sync.published != Some(sender.guard_revision()) {
             self.dirty = true;
         }
         self.sync.sender = Some(sender);
     }
 
-    /// The worker's exit: every receiver that may run gets its Stop now.
+    /// The worker's exit: every receiver that may run gets its Stop now (under its lease: a lease a
+    /// successor took sends nothing), then the leases go.
     pub(super) fn sync_release(&mut self) {
         if let Some(sender) = &mut self.sync.sender {
             sender.release();
         }
         self.sync_dispatch();
+        for lease in self.sync.leases.iter_mut().filter_map(Option::take) {
+            lease.release(self.shared.instance);
+        }
     }
 
     /// The sender's earliest deadline, for the wait.
@@ -235,7 +316,7 @@ impl Worker {
     }
 
     pub(super) fn sync_status(&mut self) -> SyncStatus {
-        let Some(sender) = &self.sync.sender else { return SyncStatus::default() };
+        let Some(sender) = &self.sync.sender else { return SyncStatus { instance: self.shared.instance, ..SyncStatus::default() } };
         let now = self.now();
         let GuardRequest { revision, sending } = sender.guard_request();
         self.sync.published = Some(revision);
@@ -252,21 +333,21 @@ impl Worker {
                 counts: sender.counts(i),
             })
             .collect();
-        SyncStatus { guard, ports, runtime: self.sync.runtime, stale: sender.stale(), untrusted: sender.untrusted() }
+        SyncStatus { instance: self.shared.instance, guard, ports, runtime: self.sync.runtime, stale: sender.stale(), untrusted: sender.untrusted() }
     }
 }
 
 impl Out {
-    fn sync_control(&mut self, control: Control, what: &str) {
-        match self.control.try_send(control) {
-            Ok(()) => self.wake(),
-            // Full: the caller repeats it at its next service (each is idempotent or newest-wins).
-            Err(_) => self.error = Some(format!("MIDI output control queue is full ({what})")),
-        }
+    /// Leave control for the worker in its retained mailbox: never refused.
+    fn mail(&self, write: impl FnOnce(&mut sync_link::Mail)) {
+        write(&mut self.shared.mail.lock().unwrap_or_else(PoisonError::into_inner));
+        self.shared.mail_pending.store(true, Ordering::Release);
+        self.wake();
     }
 
     /// The sync outputs and their switches (ADR 0043: changed only while stopped). Sent when it
-    /// changed. A port left out is switched off.
+    /// changed; a full control queue leaves it for the caller's next call. A port left out is
+    /// switched off.
     pub fn sync_outputs(&mut self, outputs: Vec<SyncOutput>) {
         if self.sync_last.as_ref() == Some(&outputs) {
             return;
@@ -277,24 +358,35 @@ impl Out {
         }
     }
 
-    /// Follow the runtime whose sender lane this is (a runtime replacement binds again).
-    pub fn sync_bind(&mut self, lane: applied::Consumer) {
-        self.sync_control(Control::SyncBind(lane), "sync runtime");
+    /// Follow the runtime whose sender lane this is, with the map book of its plans (a runtime
+    /// replacement binds again).
+    pub fn sync_bind(&mut self, lane: applied::Consumer, book: Arc<MapBook>) {
+        self.mail(|mail| mail.bind = Some((lane, book)));
     }
 
-    /// The tempo map of the issued plan `plan`.
-    pub fn sync_map(&mut self, plan: PlanGeneration, map: Arc<TempoMap>) {
-        self.sync_control(Control::SyncMap(plan, map), "sync map");
-    }
-
-    /// The outcome of the guard update control performed for the request of `revision`.
-    pub fn sync_guard(&mut self, revision: u64, update: MidiGuardUpdate) {
-        self.sync_control(Control::SyncGuard { revision, update }, "sync guard");
+    /// The outcome of the guard update control performed for the request of `revision`, published by
+    /// the worker `instance`. False (and nothing delivered) when `instance` is not this worker.
+    pub fn sync_guard(&mut self, instance: u64, revision: u64, update: MidiGuardUpdate) -> bool {
+        if instance != self.shared.instance {
+            return false;
+        }
+        self.mail(|mail| mail.guard = Some((revision, update)));
+        true
     }
 
     /// An explicit Resync of `port` (ADR 0043 section 5).
     pub fn sync_resync(&mut self, port: MidiOutPort) {
-        self.sync_control(Control::SyncResync(port), "sync resync");
+        self.mail(|mail| {
+            if !mail.resync.contains(&port) {
+                mail.resync.push(port);
+            }
+        });
+    }
+
+    /// This output worker's instance.
+    #[must_use]
+    pub fn sync_instance(&self) -> u64 {
+        self.shared.instance
     }
 
     /// The hosted sender's state as the worker last published it.

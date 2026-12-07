@@ -823,3 +823,24 @@ fn low_latency_status_from_another_device_is_discarded() {
     assert!(control.status().is_none());
     control.retire(audio);
 }
+
+/// ADR 0043 section 5 (installment 1d part 2, the part 1 review's finding 7): an issued plan's tempo
+/// map is in the map book before the plan is published, so the callback can never adopt a plan (and
+/// publish a record naming it) whose map the transport sender cannot find.
+#[test]
+fn an_issued_plans_tempo_map_is_in_the_book_before_the_callback_can_adopt_it() {
+    let (mut control, mut audio) = plan_bridge::pair(target(), PlanLimits::default());
+    let book = Arc::new(plan_bridge::MapBook::default());
+    control.set_map_book(Arc::clone(&book));
+    let mut s = session(ChannelFormat::Stereo);
+    s.tempo = transit_time::TempoMap::new(90.0, 4, 4).unwrap();
+    control.request(Arc::new(s), None);
+    assert!(control.prepare(&mut make).unwrap());
+    let issued = control.issued;
+    assert_ne!(audio.engine().active().generation, issued, "not adopted yet");
+    let map = book.get(issued).expect("the map is in the book before the publication can be adopted");
+    assert_eq!(map.tempo_at_tick(0), 90.0);
+    adopt(&mut audio);
+    assert_eq!(audio.engine().active().generation, issued);
+    control.retire(audio);
+}

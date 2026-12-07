@@ -35,6 +35,13 @@ fn port_of(key: &PortKey) -> MidiOutPort {
     MidiOutPort { backend: key.backend.as_str().into(), name: key.name.clone(), ordinal: key.ordinal, id: key.id.clone() }
 }
 
+/// A map book holding the default map for the empty plan, as the plan bridge writes it.
+fn book() -> Arc<crate::plan_bridge::MapBook> {
+    let book = Arc::new(crate::plan_bridge::MapBook::default());
+    book.issue(transit_mix::PlanGeneration::EMPTY, Arc::new(transit_time::TempoMap::default()), transit_mix::PlanGeneration::EMPTY);
+    book
+}
+
 fn transport(delay_ms: f64) -> sync::PortConfig {
     sync::PortConfig { transport: true, output_delay_ms: delay_ms, ..sync::PortConfig::default() }
 }
@@ -61,8 +68,7 @@ impl Rig {
             out.start(fake.io(), HostOrigin::default()).unwrap();
         }
         let (publisher, Lanes { ledger, sender }) = fan_out(1);
-        out.sync_map(transit_mix::PlanGeneration::EMPTY, Arc::new(transit_time::TempoMap::default()));
-        out.sync_bind(sender);
+        out.sync_bind(sender, book());
         out.sync_outputs(
             keys.iter().zip(delays).map(|(key, &delay)| sync_host::SyncOutput { port: port_of(key), config: transport(delay) }).collect(),
         );
@@ -81,7 +87,8 @@ impl Rig {
     fn acknowledge(&mut self) -> u64 {
         let (revision, sending) = self.status().guard.unwrap();
         assert_eq!(sending.len(), sending.iter().filter(|p| self.keys.iter().any(|k| port_of(k) == **p)).count());
-        self.out.sync_guard(revision, MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
+        let instance = self.out.sync_instance();
+        assert!(self.out.sync_guard(instance, revision, MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() }));
         self.clock.settle();
         revision
     }
@@ -171,7 +178,7 @@ fn a_runtime_fault_cancels_a_queued_start_and_only_a_replacement_runtime_restart
     rig.clock.step_to(host(96_000));
     assert_eq!(rig.sent(0), [STOP], "nothing restarts from the faulted runtime");
     let (mut next, lanes) = fan_out(2);
-    rig.out.sync_bind(lanes.sender);
+    rig.out.sync_bind(lanes.sender, book());
     rig.clock.settle();
     next.publish_test(AppliedKind::Start, 0, true, 144_000, host(144_000));
     rig.clock.step_to(host(144_000));
@@ -211,4 +218,138 @@ fn deactivation_drains_each_ports_owed_stop_before_its_guard_is_relinquished() {
     let (after_two, sending) = rig.status().guard.unwrap();
     assert_eq!((after_two, sending), (revision + 2, vec![ports[2].clone()]), "the third stayed active");
     assert_eq!(rig.statuses(), [Status::Off, Status::Off, Status::Stopped]);
+}
+
+/// An output thread on `fake` reading `clock`, following runtime `runtime`'s sender lane with the
+/// default map, with `key` as its one sync output (Transport on).
+fn worker(fake: &Fake, clock: &MidiClock, key: &PortKey, runtime: u64) -> (Out, Publisher) {
+    let (mut out, _playback, _echo) = Out::new();
+    {
+        let _stepped = install(clock);
+        out.start(fake.io(), HostOrigin::default()).unwrap();
+    }
+    let (publisher, Lanes { sender, .. }) = fan_out(runtime);
+    out.sync_bind(sender, book());
+    out.sync_outputs(vec![sync_host::SyncOutput { port: port_of(key), config: transport(0.0) }]);
+    clock.settle();
+    (out, publisher)
+}
+
+/// Acknowledge the guard request `out`'s worker published.
+fn acknowledge(out: &mut Out, clock: &MidiClock) {
+    clock.settle();
+    let (revision, _) = out.sync_status().guard.unwrap();
+    assert!(out.sync_guard(out.sync_instance(), revision, MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() }));
+    clock.settle();
+}
+
+/// The part 1 review's finding 5, with two actual worker instances on one fake device: the old
+/// worker started the receiver, then stalls (as in a driver) past its drop timeout and is retired;
+/// its successor on the same output inherits the running receiver with the port's lease and stops
+/// it before its own Start; when the old worker resumes and exits, its exit Stop does not go out
+/// after the successor's Start (nor anything else: a transport byte names no channel).
+#[test]
+fn a_retired_workers_exit_stop_never_follows_its_successors_start() {
+    let fake = Fake::default();
+    let key = fake.add_output("Sync OUT");
+    let sent = || fake.sent(&key).iter().map(|m| m[0]).collect::<Vec<u8>>();
+    let old_clock = MidiClock::new(T0);
+    let (mut old, mut old_publisher) = worker(&fake, &old_clock, &key, 1);
+    acknowledge(&mut old, &old_clock);
+    old_publisher.publish_test(AppliedKind::Start, 0, true, 48_000, host(48_000));
+    old_clock.step_to(host(48_000));
+    assert_eq!(sent(), [START]);
+
+    let old_shared = Arc::clone(&old.shared);
+    old_shared.stall.store(true, Ordering::Release);
+    until("the old worker is held", || old_shared.stalled.load(Ordering::Acquire));
+    // Retired: the drop waits its bound, then lets the stuck thread go.
+    drop(old);
+    assert!(!old_shared.finished.load(Ordering::Acquire), "the old worker is still stuck past the drop timeout");
+
+    let new_clock = MidiClock::new(host(48_000));
+    let (mut new, mut new_publisher) = worker(&fake, &new_clock, &key, 2);
+    acknowledge(&mut new, &new_clock);
+    assert_eq!(sent(), [START, STOP], "the successor inherited the running receiver: its Stop first");
+    new_publisher.publish_test(AppliedKind::Start, 0, true, 96_000, host(96_000));
+    new_clock.step_to(host(96_000));
+    assert_eq!(sent(), [START, STOP, START]);
+
+    old_shared.stall.store(false, Ordering::Release);
+    until("the old worker exits", || old_shared.finished.load(Ordering::Acquire));
+    new_clock.settle();
+    assert_eq!(sent(), [START, STOP, START], "no exit Stop of the retired worker after the successor's Start");
+    assert_eq!(new.sync_status().ports[0].status, Status::Running);
+}
+
+/// The part 1 review's finding 6: with the control queue full (the worker held away from it), the
+/// guard outcome and a binding are still delivered: retained, taken at the worker's next pass. The
+/// port activates and the next applied start goes out.
+#[test]
+fn guard_outcomes_and_bindings_are_never_lost_to_a_full_control_queue() {
+    let mut rig = Rig::new(&[0.0]);
+    let (revision, _) = rig.status().guard.unwrap();
+    rig.out.shared.stall.store(true, Ordering::Release);
+    until("the worker is held", || rig.out.shared.stalled.load(Ordering::Acquire));
+    let mut queued = 0;
+    while rig.out.control.try_send(Control::Panic).is_ok() {
+        queued += 1;
+    }
+    assert!(queued > 0 && rig.out.control.try_send(Control::Panic).is_err(), "the control queue is full");
+    let instance = rig.out.sync_instance();
+    assert!(rig.out.sync_guard(instance, revision, MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() }));
+    let (mut next, lanes) = fan_out(2);
+    rig.out.sync_bind(lanes.sender, book());
+    rig.out.shared.stall.store(false, Ordering::Release);
+    rig.clock.settle();
+    let status = rig.status();
+    assert_eq!((status.ports[0].status, status.runtime), (Status::Stopped, Some(2)), "acknowledged and bound");
+    next.publish_test(AppliedKind::Start, 0, true, 48_000, host(48_000));
+    rig.clock.step_to(host(48_000));
+    assert_eq!(rig.sent(0), [START]);
+}
+
+/// The part 1 review's finding 7: the book keeps the still-active plan's map while eight newer plans
+/// are issued (none adopted), so a record of that plan, arriving with no control message at all,
+/// is scheduled with its own map (a 90 BPM sixteenth here, not the default 120 BPM); a plan the book
+/// no longer keeps fails closed.
+#[test]
+fn a_still_active_plans_map_survives_eight_newer_plans_and_an_evicted_one_fails_closed() {
+    use transit_mix::PlanGeneration;
+    let fake = Fake::default();
+    let key = fake.add_output("Sync OUT");
+    let clock = MidiClock::new(T0);
+    let (mut out, _playback, _echo) = Out::new();
+    {
+        let _stepped = install(&clock);
+        out.start(fake.io(), HostOrigin::default()).unwrap();
+    }
+    let book = Arc::new(crate::plan_bridge::MapBook::default());
+    let active = PlanGeneration::from_raw(1);
+    let slow = transit_time::TempoMap::new(90.0, 4, 4).unwrap();
+    book.issue(PlanGeneration::from_raw(0), Arc::new(transit_time::TempoMap::default()), PlanGeneration::from_raw(0));
+    book.issue(active, Arc::new(slow), active);
+    for g in 2..=9 {
+        book.issue(PlanGeneration::from_raw(g), Arc::new(transit_time::TempoMap::default()), active);
+    }
+    assert!(book.get(active).is_some() && book.get(PlanGeneration::from_raw(0)).is_none(), "the active plan kept, an older one evicted");
+    let (mut publisher, Lanes { sender, .. }) = fan_out(1);
+    out.sync_bind(sender, Arc::clone(&book));
+    out.sync_outputs(vec![sync_host::SyncOutput { port: port_of(&key), config: transport(0.0) }]);
+    acknowledge(&mut out, &clock);
+    publisher.set_plan_test(active);
+    // Sixteenth 1 at 90 BPM: 8000 samples; the anchor presents it at output frame 48 000.
+    publisher.publish_test(AppliedKind::Start, 8_000, true, 48_000, host(48_000));
+    clock.settle();
+    clock.step_to(host(48_000));
+    assert_eq!(fake.sent(&key), [vec![0xf2, 1, 0], vec![0xfb]], "SPP 1 and Continue: the active plan's own map");
+    assert_eq!(out.sync_status().ports[0].status, Status::Running);
+
+    publisher.publish_test(AppliedKind::Stop, 8_000, false, 96_000, host(96_000));
+    clock.step_to(host(96_000));
+    publisher.set_plan_test(PlanGeneration::from_raw(0));
+    publisher.publish_test(AppliedKind::Start, 0, true, 144_000, host(144_000));
+    clock.step_to(host(144_000));
+    assert_eq!(out.sync_status().ports[0].status, Status::Fault, "no map for an evicted plan: faulted, nothing scheduled");
+    assert_eq!(fake.sent(&key).iter().map(|m| m[0]).collect::<Vec<_>>(), [0xf2, 0xfb, STOP], "nothing started without its map");
 }

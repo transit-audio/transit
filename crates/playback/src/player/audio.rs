@@ -410,15 +410,28 @@ impl Audio {
         self.transport.applied = Some(publisher);
     }
 
-    /// The plan generation and delay compensation the next applied records carry (only with a
-    /// publisher); while playing, a basis that changed since the last record (plan, compensation or
-    /// presentation validity) is published as a Basis record (ADR 0043 section 5).
-    fn applied_basis(&mut self) {
+    /// The plan the next applied records name (only with a publisher). Every action service starts
+    /// here ([`Self::applied_basis`] in `service_lanes`), and an action service follows every plan
+    /// service, so a command applied right after an adoption carries the adopted plan, unsettled
+    /// until a block renders under it (ADR 0043 section 5; installment 1d review finding 4). A few
+    /// scalar assignments; nothing is published here.
+    fn applied_plan(&mut self) {
+        if self.transport.applied.is_none() {
+            return;
+        }
         let engine = self.plans.engine();
         let (plan, compensation) = (engine.active().generation, engine.latency as u64);
-        let Some(publisher) = &mut self.transport.applied else { return };
-        publisher.set_basis(plan, compensation);
-        if !self.transport.playing {
+        if let Some(publisher) = &mut self.transport.applied {
+            publisher.set_basis(plan, compensation);
+        }
+    }
+
+    /// The plan generation and delay compensation the next applied records carry (only with a
+    /// publisher); while playing, a basis that changed since the last record (plan, compensation,
+    /// its settlement or presentation validity) is published as a Basis record (ADR 0043 section 5).
+    fn applied_basis(&mut self) {
+        self.applied_plan();
+        if self.transport.applied.is_none() || !self.transport.playing {
             return;
         }
         let next = self.transport.timeline.next_output();

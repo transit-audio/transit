@@ -150,6 +150,14 @@ impl MidiIo {
         self.inner.backend.id()
     }
 
+    /// The namespace this backend's port identities live in: equal for every `MidiIo` of the
+    /// operating system's backend in a process (one device behind each identity), unique to each
+    /// in-process fake. Two handles to one identity in one domain address the same device.
+    #[must_use]
+    pub fn domain(&self) -> u64 {
+        self.inner.backend.domain()
+    }
+
     /// Input ports present now, in enumeration order.
     pub fn list_inputs(&self) -> Result<Vec<PortInfo>, MidiIoError> {
         self.list(Direction::Input)

@@ -67,6 +67,12 @@ impl Player {
         self.applied.try_borrow_mut().ok().and_then(|mut lane| lane.as_mut().map(|lane| lane.drain(out))).unwrap_or(false)
     }
 
+    /// The host's ledger lane: the playback runtime publishing into it and the records it has
+    /// dropped so far (`None`: no lane, or it is in use).
+    pub fn applied_lane(&self) -> Option<(u64, u64)> {
+        self.applied.try_borrow().ok().and_then(|lane| lane.as_ref().map(|lane| (lane.runtime(), lane.dropped())))
+    }
+
     /// The acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c): the effective
     /// Transport outputs whose same-device inputs the button path suppresses, acknowledged only once
     /// the ingress worker's queue accepted the configuration (queue acceptance, not proof that the

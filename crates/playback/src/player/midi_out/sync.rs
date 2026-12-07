@@ -26,7 +26,10 @@
 //! Deadlines are host nanoseconds of the audible Main reference plus the port's output delay
 //! ([`timing`]). A message is counted late when its deadline had passed when it was scheduled or
 //! when it is dispatched. A record without a valid presentation mapping schedules nothing but Stops
-//! (due at once) until a record with one arrives.
+//! (due at once) until a record with one arrives. An unsettled record (its plan adopted, its
+//! compensation not yet measured under it) likewise schedules nothing but Stops (due at once): a
+//! start it owes is held and, at the settled Basis that follows, scheduled from the record it was
+//! held from with the compensation now measured (installment 1d, review finding 4).
 //!
 //! A record that changes the scheduling basis (a Basis, speed or loop record) while a port's
 //! recovery is still unsent keeps the port's boundary Stop where it is and cancels and recomputes
@@ -211,6 +214,12 @@ enum Plan {
     },
     Outside,
     NoPresentation,
+    /// A start (or a recovery) is owed, but the latest record's compensation was not measured under
+    /// its plan: nothing but Stops is scheduled until a settled record arrives. `initial`: the held
+    /// start is a fresh applied start with the receiver stopped.
+    Unsettled {
+        initial: bool,
+    },
     /// Faulted after the publication (`None`: any record of the current runtime is later).
     Fault {
         after: Option<u64>,
@@ -376,6 +385,26 @@ impl Sender {
     pub fn guard_request(&self) -> GuardRequest {
         let sending = self.ports.iter().enumerate().filter(|(_, p)| p.sending_enabled()).map(|(i, _)| i).collect();
         GuardRequest { revision: self.revision, sending }
+    }
+
+    /// Whether port `port` is to send: Transport on, or still discharging an owed Stop.
+    #[must_use]
+    pub fn wants(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(Port::sending_enabled)
+    }
+
+    /// Whether port `port` has Transport on.
+    #[must_use]
+    pub fn transport(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(|p| p.config.transport)
+    }
+
+    /// The receiver on port `port` may run although this sender never started it (a previous
+    /// worker's, inherited with the port's lease): a Stop is owed, ahead of anything else.
+    pub fn owe_stop(&mut self, port: usize) {
+        if let Some(p) = self.ports.get_mut(port) {
+            p.sticky_stop = true;
+        }
     }
 
     /// The revision of the current guard request (no allocation, unlike [`Self::guard_request`]).
@@ -592,7 +621,7 @@ impl Sender {
             Plan::Outside => Status::OutsideSppRange,
             Plan::Waiting { reentry: Some(at) } if i128::from(now_ns) < i128::from(at) => Status::OutsideSppRange,
             Plan::Waiting { .. } => Status::WaitingForSixteenth,
-            Plan::Queued => Status::Starting,
+            Plan::Queued | Plan::Unsettled { .. } => Status::Starting,
             Plan::Running => Status::Running,
             Plan::Idle => Status::Stopped,
         }
@@ -761,7 +790,9 @@ impl Sender {
         }
         let running = p.running;
         let delay = p.config.delay_ns();
-        let boundary = Progression::new(event, map, delay).and_then(|prog| prog.boundary());
+        // An unsettled record's compensation describes no plan it can be heard under: its boundary
+        // is unknown, so a Stop it owes is due at once, as without a presentation mapping.
+        let boundary = Progression::new(event, map, delay).and_then(|prog| prog.boundary()).filter(|_| event.settled);
         if !event.playing {
             // A Stop already queued at an earlier boundary (a locate's) stays: the receiver must not
             // run on past it.
@@ -794,12 +825,28 @@ impl Sender {
                 // An unsent recovery (or a hold) was planned against the previous basis: keep the
                 // boundary Stop, cancel the rest and plan again against this record, never before
                 // the kept Stop. Without a presentation mapping only the Stop stays.
-                let replan = matches!(p.plan, Plan::Queued | Plan::Waiting { .. } | Plan::Outside | Plan::NoPresentation);
+                let replan = matches!(p.plan, Plan::Queued | Plan::Waiting { .. } | Plan::Outside | Plan::NoPresentation | Plan::Unsettled { .. });
                 if replan {
+                    let held = match p.plan {
+                        Plan::Unsettled { initial } => Some(initial),
+                        _ => None,
+                    };
                     let stop = self.queued_stop(i);
                     self.cancel_recovery(i);
                     let earliest = stop.map_or(now_ns as i64, |at| (at as i64).max(now_ns as i64));
-                    self.start(i, event, map, earliest, now_ns, false);
+                    match (held, previous) {
+                        // The settlement of a held start: the record it was held from, with the plan
+                        // and the compensation now measured under it (the anchor is unchanged; only
+                        // its compensation was unknown). An unsettled Basis keeps holding.
+                        (Some(initial), Some(prev))
+                            if event.kind == AppliedKind::Basis && event.settled && prev.host_ns.is_some() && event.host_ns.is_some() =>
+                        {
+                            let settled = AppliedEvent { plan: event.plan, compensation: event.compensation, settled: true, ..*prev };
+                            self.start(i, &settled, map, earliest, now_ns, initial);
+                        }
+                        (Some(initial), _) if !event.settled => self.set_plan(i, Plan::Unsettled { initial }),
+                        _ => self.start(i, event, map, earliest, now_ns, false),
+                    }
                 }
             }
             AppliedKind::Stop | AppliedKind::End | AppliedKind::CountIn => {}
@@ -816,6 +863,11 @@ impl Sender {
     /// (a fresh applied start with the receiver stopped) may send late at the position itself.
     fn start(&mut self, i: usize, event: &AppliedEvent, map: &TempoMap, earliest: i64, now_ns: u64, initial: bool) {
         let Some(p) = self.ports.get(i) else { return };
+        if !event.settled {
+            // No deadline may be derived from an unmeasured compensation: hold the start until a
+            // settled record (installment 1d, review finding 4).
+            return self.set_plan(i, Plan::Unsettled { initial });
+        }
         let (song, delay) = (p.config.song_position, p.config.delay_ns());
         let Some(prog) = Progression::new(event, map, delay) else { return self.set_plan(i, Plan::NoPresentation) };
         let Some(boundary) = prog.boundary() else { return self.set_plan(i, Plan::NoPresentation) };

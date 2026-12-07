@@ -317,6 +317,48 @@ pub struct ReturnReport {
 }
 
 /// Main-thread compiler, publisher and reclaimer. Never held or dropped by a callback.
+/// Plans whose tempo maps a [`MapBook`] keeps (the newest), besides the active plan's.
+pub const MAP_BOOK: usize = 8;
+
+/// The tempo maps of issued plans, for the transport sender on the MIDI output worker (ADR 0043
+/// section 5; installment 1d part 2, the part 1 review's finding 7). The control side writes each
+/// plan's map here **before** it publishes the plan to the callback, so by the time the callback
+/// can adopt a plan (and publish a record naming it) its map is here already. The book keeps the
+/// newest [`MAP_BOOK`] maps and, however many newer plans are issued, the map of the plan the
+/// control side knows to be active. A reader that asks for an older plan finds nothing and fails
+/// closed.
+#[derive(Default)]
+pub struct MapBook {
+    maps: std::sync::Mutex<Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>>,
+}
+
+impl MapBook {
+    /// The plan `plan` was issued with the tempo map `map`, while `active` is the active plan.
+    pub fn issue(&self, plan: PlanGeneration, map: Arc<transit_time::TempoMap>, active: PlanGeneration) {
+        let mut maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        maps.retain(|(generation, _)| *generation != plan);
+        maps.push((plan, map));
+        while maps.len() > MAP_BOOK {
+            let Some(oldest) = maps.iter().position(|(generation, _)| *generation != active) else { break };
+            maps.remove(oldest);
+        }
+    }
+
+    /// The map of the plan `plan`, if the book keeps it.
+    #[must_use]
+    pub fn get(&self, plan: PlanGeneration) -> Option<Arc<transit_time::TempoMap>> {
+        let maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        maps.iter().find(|(generation, _)| *generation == plan).map(|(_, map)| Arc::clone(map))
+    }
+
+    /// The newest plan the book keeps, with its map.
+    #[must_use]
+    pub fn newest(&self) -> Option<(PlanGeneration, Arc<transit_time::TempoMap>)> {
+        let maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        maps.last().map(|(generation, map)| (*generation, Arc::clone(map)))
+    }
+}
+
 pub struct Control {
     compiler: PlanCompiler,
     port: publication::ControlPort<Envelope>,
@@ -331,9 +373,10 @@ pub struct Control {
     /// Options > Monitor Armed Tracks, as the next prepared plan's Low Latency selection reads it.
     monitor_armed: bool,
     issued: PlanGeneration,
-    /// The tempo map of each plan issued since the last [`Control::take_issued_maps`] (the newest
-    /// eight): the transport sender schedules a record with its own plan's map (ADR 0043 section 5).
-    issued_maps: Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>,
+    /// Where each issued plan's tempo map is written before the plan is published to the callback
+    /// ([`MapBook`]; ADR 0043 section 5): the transport sender schedules a record with its own
+    /// plan's map.
+    map_book: Option<Arc<MapBook>>,
     meters: Arc<MeterBank>,
     pending_meters: Option<Arc<MeterBank>>,
     status_rx: rtrb::Consumer<StatusReport>,
@@ -403,7 +446,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
             low_latency_limit: None,
             monitor_armed: true,
             issued: PlanGeneration::EMPTY,
-            issued_maps: Vec::new(),
+            map_book: None,
             meters,
             pending_meters: None,
             status_rx,
@@ -514,9 +557,9 @@ impl Control {
         let tempo = Arc::new(request.session.tempo.clone());
         let plan = self.compiler.compile_with_mode(request.session, self.compiler.active(), next, request.mode, make)?;
         self.issued = next;
-        self.issued_maps.push((next, tempo));
-        if self.issued_maps.len() > 8 {
-            self.issued_maps.remove(0);
+        // Before the publication: a record of this plan cannot exist before its map is in the book.
+        if let Some(book) = &self.map_book {
+            book.issue(next, tempo, self.compiler.active());
         }
         self.pending_meters = Some(Arc::clone(&buffers.meters));
         let previous = self.counters.published.load(Ordering::Relaxed);
@@ -535,9 +578,9 @@ impl Control {
         self.compiler.active()
     }
 
-    /// The tempo maps of the plans issued since the last call, oldest first.
-    pub fn take_issued_maps(&mut self) -> Vec<(PlanGeneration, Arc<transit_time::TempoMap>)> {
-        std::mem::take(&mut self.issued_maps)
+    /// From the next issued plan on, write each plan's tempo map into `book` before publishing it.
+    pub fn set_map_book(&mut self, book: Arc<MapBook>) {
+        self.map_book = Some(book);
     }
     /// Whether a plan for `spec` would not call the factory for it (see [`PlanCompiler::reuses`]).
     pub(super) fn reuses(&self, spec: &InstanceSpec) -> bool {
