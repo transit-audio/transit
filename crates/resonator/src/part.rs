@@ -144,8 +144,9 @@ pub struct Resonator {
     /// [`Resonator::mix_voices`].
     kept_patch: Patch,
     kept_size: usize,
-    /// Between [`Resonator::render_voices`] and [`Resonator::mix_voices`] (a record is never taken
-    /// there; the audio path never reads it).
+    /// Between [`Resonator::render_voices`] and [`Resonator::mix_voices`] (feature `testing`: the
+    /// record asserts it clear, as a record is never taken there; the audio path never has it).
+    #[cfg(feature = "testing")]
     pending: bool,
 }
 
@@ -201,6 +202,7 @@ impl Resonator {
             taps: [[[0.0; MAX_BLOCK_SIZE]; 2]; MAX_POLYPHONY],
             kept_patch: Patch::default(),
             kept_size: 0,
+            #[cfg(feature = "testing")]
             pending: false,
         };
         part.init();
@@ -240,6 +242,7 @@ impl Resonator {
             taps: [[[0.0; MAX_BLOCK_SIZE]; 2]; MAX_POLYPHONY],
             kept_patch: Patch::default(),
             kept_size: 0,
+            #[cfg(feature = "testing")]
             pending: false,
         };
         fresh.init();
@@ -667,7 +670,10 @@ impl Resonator {
         }
         self.kept_patch = *patch;
         self.kept_size = size;
-        self.pending = true;
+        #[cfg(feature = "testing")]
+        {
+            self.pending = true;
+        }
     }
 
     /// The taps per voice (#780): 2 at polyphony 1 (the voice's two outputs), else 1.
@@ -698,7 +704,6 @@ impl Resonator {
     /// [`Resonator::render_voices`] kept. `out` and `aux` take the block's length (overwritten;
     /// longer slices keep their frames past it).
     pub fn mix_voices(&mut self, out: &mut [f32], aux: &mut [f32]) {
-        debug_assert!(self.pending, "mix_voices without render_voices");
         debug_assert!(out.len() >= self.kept_size && aux.len() >= self.kept_size, "outputs shorter than the block");
         let size = self.kept_size.min(out.len()).min(aux.len());
         let (mut o, mut a) = ([F::ZERO; MAX_BLOCK_SIZE], [F::ZERO; MAX_BLOCK_SIZE]);
@@ -753,7 +758,10 @@ impl Resonator {
 
         // The limiter on the output.
         self.limiter.process(out, aux, self.model.gain());
-        self.pending = false;
+        #[cfg(feature = "testing")]
+        {
+            self.pending = false;
+        }
     }
 
     /// Renders one block, as the firmware's `Part::Process`: `input` is the audio input (the
@@ -1044,6 +1052,13 @@ impl Resonator {
     #[must_use]
     pub fn observe(&self) -> (ResonatorModel, usize, bool, usize, f32) {
         (self.model, self.polyphony, self.dirty, self.active_voice, self.limiter.peak())
+    }
+
+    /// The output limiter's highest follower level after any frame since its last `init` (a
+    /// test probe, not part of the record): at or below 1, its gain stayed at 1 on every frame.
+    #[must_use]
+    pub fn limiter_top(&self) -> f32 {
+        self.limiter.top()
     }
 }
 

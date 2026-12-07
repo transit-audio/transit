@@ -10,6 +10,10 @@ use crate::stmlib::{slope, soft_limit};
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Limiter {
     peak: F,
+    /// A test probe (feature `testing`, never read by the audio): the follower's highest level
+    /// after any frame since `init`, so a test can tell whether the gain ever left 1.
+    #[cfg(feature = "testing")]
+    top: f32,
 }
 
 impl Limiter {
@@ -19,9 +23,20 @@ impl Limiter {
         self.peak.0
     }
 
+    /// The follower's highest level after any frame since `init` (feature `testing`): at or
+    /// below 1, the gain stayed at 1 on every frame.
+    #[cfg(feature = "testing")]
+    pub(crate) fn top(&self) -> f32 {
+        self.top
+    }
+
     /// `Init`.
     pub fn init(&mut self) {
         self.peak = F(0.5);
+        #[cfg(feature = "testing")]
+        {
+            self.top = self.peak.0;
+        }
     }
 
     /// `Process(l, r, size, pre_gain)`, in place.
@@ -34,6 +49,10 @@ impl Limiter {
             let s_peak = (r_pre - l_pre).abs();
             let peak = l_peak.max(r_peak).max(s_peak);
             slope(&mut self.peak, peak, F(0.05), F(0.00002));
+            #[cfg(feature = "testing")]
+            {
+                self.top = self.top.max(self.peak.0);
+            }
             // Clamp to 8 Vpp, clipping softly toward 10 Vpp.
             let gain = if self.peak <= 1.0 { F(1.0) } else { 1.0 / self.peak };
             *l = soft_limit(l_pre * gain * 0.8);
@@ -44,5 +63,6 @@ impl Limiter {
 
 // ---- The state record (feature `testing`; ADR 0029, amendment for #742) ----
 
+// `top` is a test probe the audio never reads (unobservable: no witness or render depends on it).
 #[cfg(feature = "testing")]
-crate::record_struct!([] Limiter { peak });
+crate::record_struct!([] Limiter { peak } unobservable { top });
