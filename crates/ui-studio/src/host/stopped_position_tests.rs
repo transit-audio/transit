@@ -1,0 +1,105 @@
+//! ADR 0043 section 5 (installment 1c): host-owned stopped-position publication through the position
+//! owner, with the reset generation and an ordered revision, on the device-free Player through
+//! `step_host`. A stopped Locate and a Park completion (at the cursor or at a target) publish the
+//! retained position they write; a running Locate and a cursor-only Locate while a start is pending
+//! do not (and the latter submits no Player Locate, so no applied running Locate can come of it).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::lifecycle::TransportPhase;
+use super::testing::{DeviceFree, device_free_app};
+use serde_json::json;
+
+fn app() -> DeviceFree {
+    let mut app = device_free_app();
+    for _ in 0..3 {
+        app.step();
+    }
+    app
+}
+
+fn steps(app: &mut DeviceFree, n: usize) {
+    for _ in 0..n {
+        app.step();
+    }
+}
+
+#[test]
+fn a_stopped_locate_and_a_park_completion_publish_ordered_revisions() {
+    let mut d = app();
+    let before = d.app.stopped_position().map(|p| p.revision);
+    d.app.run("transport.locate", json!({"at": 96_000})).unwrap();
+    steps(&mut d, 3);
+    let located = d.app.stopped_position().expect("a stopped Locate publishes");
+    assert_eq!(located.position, 96_000);
+    assert_eq!(located.reset_generation, d.app.admission.reset_generation);
+    assert_eq!(Some(located.revision), Some(before.map_or(0, |r| r + 1)), "the next revision");
+    // A Locate that changes nothing publishes nothing.
+    d.app.run("transport.locate", json!({"at": 96_000})).unwrap();
+    steps(&mut d, 3);
+    assert_eq!(d.app.stopped_position(), Some(located));
+
+    // Playing: a running Locate is the Player's applied evidence, not a stopped position.
+    d.app.run("transport.play", json!({})).unwrap();
+    steps(&mut d, 10);
+    assert!(d.app.is_playing(), "{}", d.app.status);
+    let playing = d.app.stopped_position();
+    d.app.run("transport.locate", json!({"at": 48_000})).unwrap();
+    steps(&mut d, 5);
+    assert!(d.app.is_playing());
+    assert_eq!(d.app.stopped_position(), playing, "nothing is published while playing");
+
+    // Stop: Park completes at the cursor and retains where playback stopped.
+    d.app.run("transport.stop", json!({})).unwrap();
+    steps(&mut d, 10);
+    assert!(!d.app.is_playing() && matches!(d.app.lifecycle.phase, TransportPhase::Stopped), "{}", d.app.status);
+    let parked = d.app.stopped_position().unwrap();
+    assert_eq!(parked.revision, located.revision + 1);
+    assert_eq!(parked.position, d.app.retained(), "the position Continue resumes from");
+    assert!(parked.position > 48_000, "playback ran on past the running Locate's target");
+
+    // A Locate while the Stop is pending retargets Park; its completion publishes the target.
+    d.app.run("transport.play", json!({})).unwrap();
+    steps(&mut d, 10);
+    assert!(d.app.is_playing(), "{}", d.app.status);
+    d.app.run("transport.stop", json!({})).unwrap();
+    assert!(matches!(d.app.lifecycle.phase, TransportPhase::StopPending { .. }), "{:?}", d.app.lifecycle.phase);
+    d.app.run("transport.locate", json!({"at": 30_000})).unwrap();
+    assert_eq!(d.app.stopped_position(), Some(parked), "nothing before Park completes");
+    steps(&mut d, 10);
+    assert!(matches!(d.app.lifecycle.phase, TransportPhase::Stopped), "{:?}", d.app.lifecycle.phase);
+    let target = d.app.stopped_position().unwrap();
+    assert_eq!((target.position, target.revision), (30_000, parked.revision + 1));
+}
+
+#[test]
+fn a_cursor_only_locate_while_a_start_is_pending_publishes_nothing_and_submits_no_locate() {
+    let mut d = app();
+    d.app.run("transport.locate", json!({"at": 24_000})).unwrap();
+    steps(&mut d, 3);
+    let before = d.app.stopped_position();
+    d.app.run("transport.play", json!({})).unwrap();
+    assert!(matches!(d.app.lifecycle.phase, TransportPhase::StartPending), "{:?}", d.app.lifecycle.phase);
+    d.app.run("transport.locate", json!({"at": 72_000})).unwrap();
+    assert!(matches!(d.app.lifecycle.phase, TransportPhase::StartPending), "{:?}", d.app.lifecycle.phase);
+    assert_eq!(d.app.cursor(), 72_000, "the cursor moved");
+    assert_eq!(d.app.lifecycle.requests.tracked().locates, 0, "no Player Locate was submitted");
+    assert_eq!(d.app.stopped_position(), before, "not a stopped position effect");
+}
+
+#[test]
+fn a_publication_carries_the_reset_generation_it_was_written_under() {
+    let mut d = app();
+    d.app.run("transport.locate", json!({"at": 12_000})).unwrap();
+    steps(&mut d, 3);
+    let first = d.app.stopped_position().unwrap();
+    let generation = d.app.admission.reset_generation;
+    d.app.engine.execute("session.new", &json!({})).unwrap();
+    steps(&mut d, 10);
+    assert_eq!(d.app.admission.reset_generation, generation + 1);
+    d.app.run("transport.locate", json!({"at": 12_000})).unwrap();
+    steps(&mut d, 3);
+    let after = d.app.stopped_position().unwrap();
+    assert_eq!(after.reset_generation, generation + 1, "the same position under a new generation is a new publication");
+    assert_eq!(after.position, 12_000);
+    assert!(after.revision > first.revision);
+}

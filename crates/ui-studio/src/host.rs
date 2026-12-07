@@ -49,6 +49,7 @@ pub mod player_port;
 mod plugin_state;
 mod positions;
 pub(crate) use positions::Positions;
+pub use positions::StoppedPosition;
 #[cfg(test)]
 mod position_tests;
 #[cfg(test)]
@@ -73,6 +74,8 @@ mod step;
 mod step_tests;
 #[cfg(test)]
 mod stop_ingress_tests;
+#[cfg(test)]
+mod stopped_position_tests;
 mod submit;
 #[cfg(test)]
 mod sync_off_tests;
