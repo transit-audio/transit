@@ -3,7 +3,7 @@ use super::*;
 
 impl Audio {
     fn render_next(&mut self, quantum: usize, actions: &mut action_lane::Budget) -> Result<(), timeline_map::MapError> {
-        self.applied_plan();
+        self.applied_basis();
         if self.transport.waiting.is_some() {
             // The clock was warming up when Record arrived: try again at this block boundary.
             let mut live = self.plans.processing();
@@ -222,6 +222,10 @@ impl Audio {
             error = Some(self.transport.timeline_fault.map_or(RenderError::HandlerFault, RenderError::Timeline));
         }
         if was_faulted || error.is_some() {
+            if let Some(publisher) = &mut self.transport.applied {
+                // A faulted runtime publishes nothing more: its consumers treat it as loss.
+                publisher.runtime_fault();
+            }
             self.faulted = true;
             self.transport.playing = false;
             self.shared.playing.store(false, Ordering::Relaxed);

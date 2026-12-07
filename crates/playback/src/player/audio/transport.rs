@@ -34,18 +34,16 @@ impl Transport {
         position: Option<Samples>,
         output_frame: u64,
     ) {
-        let Some(publisher) = &mut self.applied else { return };
+        if self.applied.is_none() {
+            return;
+        }
         let position = match position {
-            Some(sample) => timeline_map::Position { sample, fraction: 0, denominator: 1 },
-            None => match self.timeline.position() {
-                Ok(position) => position,
-                Err(_) => return publisher.lost(),
-            },
+            Some(sample) => Ok(timeline_map::Position { sample, fraction: 0, denominator: 1 }),
+            None => self.timeline.position(),
         };
-        let host_ns = match (self.clock_map, self.clock_now) {
-            (Some(map), Some(now)) => map.frame_to_host(self.clock_key, output_frame, now).ok(),
-            _ => None,
-        };
+        let host_ns = self.presented(output_frame);
+        let Some(publisher) = &mut self.applied else { return };
+        let Ok(position) = position else { return publisher.lost() };
         publisher.publish(applied::Draft {
             action,
             kind,
@@ -59,6 +57,19 @@ impl Transport {
             speed: self.speed,
             looped: self.looped,
         });
+    }
+
+    /// The host time presenting `output_frame`, when the device clock map is valid.
+    fn presented(&self, output_frame: u64) -> Option<u64> {
+        match (self.clock_map, self.clock_now) {
+            (Some(map), Some(now)) => map.frame_to_host(self.clock_key, output_frame, now).ok(),
+            _ => None,
+        }
+    }
+
+    /// Whether the presentation mapping is valid for `output_frame`.
+    pub(super) fn presents(&self, output_frame: u64) -> bool {
+        self.presented(output_frame).is_some()
     }
 
     /// A clock that may yet validate: wait for it rather than refuse.

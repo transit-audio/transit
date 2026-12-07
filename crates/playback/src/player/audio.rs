@@ -297,6 +297,9 @@ pub(super) fn pair(
 
 impl Audio {
     pub(super) fn fault(&mut self) {
+        if let Some(publisher) = &mut self.transport.applied {
+            publisher.runtime_fault();
+        }
         self.faulted = true;
         self.plans.fault();
         self.actions.fault();
@@ -408,10 +411,21 @@ impl Audio {
         self.transport.applied = Some(publisher);
     }
 
-    /// The active plan generation the next applied records carry (only with a publisher).
-    fn applied_plan(&mut self) {
-        if let Some(publisher) = &mut self.transport.applied {
-            publisher.set_plan(self.plans.engine().active().generation);
+    /// The plan generation and delay compensation the next applied records carry (only with a
+    /// publisher); while playing, a basis that changed since the last record (plan, compensation or
+    /// presentation validity) is published as a Basis record (ADR 0043 section 5).
+    fn applied_basis(&mut self) {
+        let engine = self.plans.engine();
+        let (plan, compensation) = (engine.active().generation, engine.latency as u64);
+        let Some(publisher) = &mut self.transport.applied else { return };
+        publisher.set_basis(plan, compensation);
+        if !self.transport.playing {
+            return;
+        }
+        let next = self.transport.timeline.next_output();
+        let presented = self.transport.presents(next);
+        if self.transport.applied.as_ref().is_some_and(|publisher| publisher.basis_changed(presented)) {
+            self.transport.publish(applied::AppliedKind::Basis, None, None, next);
         }
     }
 
@@ -450,7 +464,7 @@ impl Audio {
         AudioPorts { plans: self.plans, actions: self.actions, sources: self.sources }
     }
     fn consumed(&mut self, frames: usize) -> Result<(), timeline_map::MapError> {
-        self.applied_plan();
+        self.applied_basis();
         self.transport.consumed(frames, &self.shared)?;
         if self.transport.playing
             && !self.transport.loop_engaged
@@ -530,7 +544,7 @@ impl Audio {
 
     /// Apply the speed requested now to the transport at a block boundary (#522).
     fn follow_speed(&mut self) -> Result<(), timeline_map::MapError> {
-        self.applied_plan();
+        self.applied_basis();
         let requested = self.shared.speed.load(Ordering::Relaxed);
         let mut live = self.plans.processing();
         self.transport.apply_speed(requested, &mut live)
@@ -554,7 +568,7 @@ impl Audio {
 
     /// The source and action lanes: revocations, then transport and note commands.
     fn service_lanes(&mut self, budget: &mut action_lane::Budget) {
-        self.applied_plan();
+        self.applied_basis();
         let source_report = self.sources.service(budget, &mut self.plans, &mut |port, generation, live| {
             live.revoke_source(port, generation);
             Ok(())

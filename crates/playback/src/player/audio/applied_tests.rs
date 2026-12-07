@@ -256,3 +256,123 @@ fn a_publisher_changes_nothing_the_callback_does() {
     };
     assert_eq!(run(true), run(false));
 }
+
+/// A session whose plan has a latent insert, so Main's delay compensation A is not zero.
+fn latent_session() -> Arc<Session> {
+    use transit_model::{ChannelFormat, Insert, TrackKind};
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some({
+        let mut ins = Insert::new("compressor");
+        ins.params.insert("lookahead".into(), 5.0);
+        ins
+    });
+    Arc::new(s)
+}
+
+/// ADR 0043 section 5 (installment 1c part 2): while playing, a change of the scheduling basis with
+/// no transport change is published: the presentation mapping becoming valid, and a new plan with a
+/// new delay compensation A. Every record carries A. While stopped nothing is published for it, and
+/// the next start carries the latest basis.
+#[test]
+fn a_basis_change_while_playing_is_published_and_a_stopped_one_is_not() {
+    let (mut control, mut audio, _shared, consumer) = player(true);
+    let mut consumer = consumer.unwrap();
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    fill(&mut audio, 64);
+    let start = drained(&mut consumer);
+    assert_eq!(start.iter().map(|e| (e.kind, e.compensation, e.host_ns)).collect::<Vec<_>>(), [(AppliedKind::Start, 0, None)]);
+    fill(&mut audio, 64);
+    assert!(drained(&mut consumer).is_empty(), "an unchanged basis publishes nothing");
+    receipts(&mut control);
+
+    // The presentation mapping becomes valid with no transport event.
+    super::super::tests::recording_clock(&mut audio, 48_000);
+    let ((), heap) = measure(|| super::super::tests::fill(&mut audio, &mut [0.0; 128]));
+    assert!(heap.is_zero(), "a basis record allocates nothing on the callback: {heap:?}");
+    let valid = drained(&mut consumer);
+    assert_eq!(valid.len(), 1, "{valid:?}");
+    let v = valid[0];
+    assert_eq!((v.kind, v.action, v.playing, v.epoch), (AppliedKind::Basis, None, true, start[0].epoch));
+    assert!(v.host_ns.is_some(), "the record carries the now valid presentation: {v:?}");
+    fill(&mut audio, 64);
+    assert!(drained(&mut consumer).is_empty());
+
+    // A new plan with a latent insert, adopted while playing: one basis record with its A.
+    let old = audio.plans.engine().active().generation;
+    control.request(latent_session(), None).unwrap();
+    control.service(&mut make);
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        fill(&mut audio, 64);
+        control.service(&mut make);
+        events.extend(drained(&mut consumer));
+    }
+    let now = audio.plans.engine().active().generation;
+    assert!(now > old, "the new plan was adopted");
+    let a = audio.plans.engine().latency as u64;
+    assert!(a > 0, "the latent insert gives A > 0");
+    // The plan and its latency may be adopted in more than one step, and the fixed test clock may
+    // stop presenting: each step is one autonomous basis record, never a repeated basis.
+    assert!(!events.is_empty() && events.iter().all(|e| (e.kind, e.action, e.playing) == (AppliedKind::Basis, None, true)), "{events:?}");
+    let basis = |e: &AppliedEvent| (e.plan, e.compensation, e.host_ns.is_some());
+    assert!(events.windows(2).all(|w| basis(&w[0]) != basis(&w[1])), "no basis is published twice: {events:?}");
+    let last = events.last().unwrap();
+    assert_eq!((last.plan, last.compensation), (now, a), "the last record carries the new plan and its A: {events:?}");
+
+    // Stopped: a further plan change publishes nothing; the next start carries it.
+    let stop = control.stop().unwrap();
+    fill(&mut audio, 64);
+    assert_eq!(drained(&mut consumer).iter().map(|e| (e.kind, e.action)).collect::<Vec<_>>(), [(AppliedKind::Stop, Some(stop))]);
+    receipts(&mut control);
+    control.request(Arc::new(Session::default()), None).unwrap();
+    control.service(&mut make);
+    for _ in 0..8 {
+        fill(&mut audio, 64);
+        control.service(&mut make);
+    }
+    assert!(audio.plans.engine().active().generation > now);
+    assert!(drained(&mut consumer).is_empty(), "no basis record while stopped");
+    let play = control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    fill(&mut audio, 64);
+    let again = drained(&mut consumer);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert_eq!((again[0].kind, again[0].action), (AppliedKind::Start, Some(play)));
+    assert_eq!((again[0].plan, again[0].compensation), (audio.plans.engine().active().generation, 0));
+    control.retire(audio.plans, audio.actions);
+}
+
+/// ADR 0043 section 5 (installment 1c part 2): a fault on the render path (here a cycle wrap whose
+/// epoch cannot advance), outside any command, is converted into the sticky loss exactly once, and a
+/// watch taken before the fault sees it.
+#[test]
+fn a_render_fault_is_converted_into_the_sticky_loss_once() {
+    let (mut control, mut audio, _shared, consumer) = player(true);
+    let mut consumer = consumer.unwrap();
+    let watch = consumer.watch();
+    control.send_action(Command::Play { from: 0, end: None, looped: Some(transit_time::Range::new(0, 600)) }, true).unwrap();
+    fill(&mut audio, 64);
+    assert_eq!(drained(&mut consumer).len(), 1);
+    assert!(!watch.lost());
+    audio.transport.epoch = u64::MAX;
+    let mut result = Ok(());
+    for _ in 0..8 {
+        let mut out = vec![0.0; 256 * 2];
+        result = audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut action_lane::callback_scope());
+        if result.is_err() {
+            break;
+        }
+    }
+    assert_eq!(result, Err(super::super::RenderError::Timeline(crate::timeline_map::MapError::Arithmetic)), "the wrap faulted the render");
+    assert!(watch.lost() && consumer.lost(), "the runtime fault is a sticky loss");
+    assert_eq!((watch.dropped(), watch.runtime()), (1, 1));
+    for _ in 0..3 {
+        let mut out = vec![0.0; 64 * 2];
+        let _ = audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut action_lane::callback_scope());
+    }
+    assert_eq!(watch.dropped(), 1, "converted once, not on every faulted callback");
+    let mut out = Vec::new();
+    assert!(consumer.drain(&mut out) && out.is_empty(), "a faulted runtime publishes nothing more");
+    control.retire(audio.plans, audio.actions);
+}

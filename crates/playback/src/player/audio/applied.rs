@@ -7,18 +7,34 @@
 //! output frame `output_frame` the transport presents `position`, advancing at
 //! `sample_rate * speed / (device_rate * 1000)` session samples per output frame while `playing`,
 //! wrapping inside `looped`. The host time of that frame is included when the device clock is valid
-//! (the presentation mapping). A command-caused record carries the action sequence of the command
-//! that caused it; a wrap, a natural end and a speed change are autonomous and carry none.
+//! (the presentation mapping), and so are the active plan generation (the map revision) and Main's
+//! delay compensation A, which a sender adds to the presentation time (ADR 0043 section 5,
+//! `H = P(R(S)) + A/Fs + output delay`). A command-caused record carries the action sequence of the
+//! command that caused it; a wrap, a natural end, a speed change and a basis change are autonomous
+//! and carry none.
+//!
+//! While playing, a change of the scheduling basis without any transport change (a new plan from a
+//! tempo edit, a new A, or the presentation mapping becoming valid or invalid) is published as a
+//! [`AppliedKind::Basis`] record, so a sender never keeps scheduling against a stale basis.
 //!
 //! The ring is preallocated on Main with [`CAPACITY`] records per runtime. Publishing never blocks,
 //! allocates or locks: a full ring drops the record and sets a sticky loss indication, which stays
 //! set for this runtime; publication ids keep advancing, so a dropped record also leaves a gap. A
-//! discontinuity is therefore never lost silently.
+//! discontinuity is therefore never lost silently. A runtime fault (a render-path or handler error,
+//! a panic, or a fault Main imposes) is converted once into the same sticky loss: a faulted runtime
+//! publishes nothing more, so no consumer may go on trusting its earlier records. A consumer checks
+//! the loss where it acts (a sender at its dispatch boundary, through a [`LossWatch`]), never only
+//! through an earlier drain's result.
 //!
 //! Before ADR 0043's activation nothing in production installs a publisher, so the callback
-//! publishes nothing (both effective sync accessors are forced Off). Every record of a command is
-//! published before the command's receipt, so a consumer that drains this ring after reading a
-//! receipt has that command's evidence.
+//! publishes nothing (both effective sync accessors are forced Off).
+//!
+//! Ordering against receipts holds for a Locate and an urgent Stop only: their records are pushed by
+//! the handler, before the action lane publishes the receipt, so a consumer that drains this ring
+//! after reading such a receipt has that command's evidence. It does not hold for every command: a
+//! Record with a count-in returns its receipt and publishes its Start only when the count-in ends,
+//! and a Record waiting for the device clock publishes its Start at a later retry. A consumer must
+//! therefore accept a command-caused record after its originating request retired.
 
 use crate::action_lane::Sequence;
 use crate::timeline_map::Position;
@@ -49,6 +65,9 @@ pub enum AppliedKind {
     End,
     /// The transport's speed changed.
     Rate,
+    /// While playing, the scheduling basis changed with no transport change: the plan generation,
+    /// Main's delay compensation A, or whether the presentation mapping is valid.
+    Basis,
 }
 
 /// One applied transport change.
@@ -77,6 +96,9 @@ pub struct AppliedEvent {
     pub looped: Option<Range>,
     /// The active plan generation (the map revision) at the application.
     pub plan: PlanGeneration,
+    /// Main's delay compensation A in session samples (the active plan's latency): a sample
+    /// presented at host time P is heard at `P + A / r`.
+    pub compensation: u64,
 }
 
 /// What the callback supplies; the publisher adds the runtime and the publication id.
@@ -101,6 +123,9 @@ struct Loss {
     dropped: AtomicU64,
 }
 
+/// The basis a record carried: plan generation, compensation, and whether it was presented.
+type Basis = (PlanGeneration, u64, bool);
+
 /// The callback's end. Every operation is bounded and allocation free.
 pub struct Publisher {
     queue: rtrb::Producer<AppliedEvent>,
@@ -108,6 +133,11 @@ pub struct Publisher {
     runtime: u64,
     next: u64,
     plan: PlanGeneration,
+    compensation: u64,
+    /// The basis of the last record published (`None` before the first).
+    published: Option<Basis>,
+    /// A runtime fault was already converted into the loss.
+    fault_marked: bool,
 }
 
 /// Main's end.
@@ -122,13 +152,67 @@ pub struct Consumer {
 pub fn channel(runtime: u64) -> (Publisher, Consumer) {
     let (queue, receive) = rtrb::RingBuffer::new(CAPACITY);
     let loss = Arc::new(Loss::default());
-    (Publisher { queue, loss: Arc::clone(&loss), runtime, next: 0, plan: PlanGeneration::default() }, Consumer { queue: receive, loss, runtime })
+    let publisher = Publisher {
+        queue,
+        loss: Arc::clone(&loss),
+        runtime,
+        next: 0,
+        plan: PlanGeneration::default(),
+        compensation: 0,
+        published: None,
+        fault_marked: false,
+    };
+    (publisher, Consumer { queue: receive, loss, runtime })
+}
+
+/// A cloneable view of one runtime's sticky loss, for a consumer that acts somewhere other than
+/// where the ring is drained (a sender checks it at its dispatch boundary).
+#[derive(Clone)]
+pub struct LossWatch {
+    loss: Arc<Loss>,
+    runtime: u64,
+}
+
+impl LossWatch {
+    /// The sticky loss indication.
+    #[must_use]
+    pub fn lost(&self) -> bool {
+        self.loss.lost.load(Ordering::Acquire)
+    }
+
+    /// Records dropped (and runtime faults converted) so far; read after [`Self::lost`] is true it
+    /// counts at least the loss that set it.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.loss.dropped.load(Ordering::Relaxed)
+    }
+
+    /// The runtime it watches.
+    #[must_use]
+    pub fn runtime(&self) -> u64 {
+        self.runtime
+    }
 }
 
 impl Publisher {
-    /// The active plan generation the next records carry.
-    pub(super) fn set_plan(&mut self, plan: PlanGeneration) {
+    /// The active plan generation and Main's delay compensation the next records carry.
+    pub(super) fn set_basis(&mut self, plan: PlanGeneration, compensation: u64) {
         self.plan = plan;
+        self.compensation = compensation;
+    }
+
+    /// Whether the basis now (with `presented` saying whether the presentation mapping is valid)
+    /// differs from the one the last record carried.
+    pub(super) fn basis_changed(&self, presented: bool) -> bool {
+        self.published != Some((self.plan, self.compensation, presented))
+    }
+
+    /// The runtime faulted: convert it into the sticky loss, once.
+    pub(super) fn runtime_fault(&mut self) {
+        if !self.fault_marked {
+            self.fault_marked = true;
+            self.lost();
+        }
     }
 
     /// Publish one record; a full ring drops it and sets the sticky loss.
@@ -150,7 +234,9 @@ impl Publisher {
             speed: draft.speed,
             looped: draft.looped,
             plan: self.plan,
+            compensation: self.compensation,
         };
+        self.published = Some((self.plan, self.compensation, draft.host_ns.is_some()));
         if self.queue.push(event).is_err() {
             self.lost();
         }
@@ -191,6 +277,12 @@ impl Consumer {
     #[must_use]
     pub fn runtime(&self) -> u64 {
         self.runtime
+    }
+
+    /// A watch of this runtime's sticky loss.
+    #[must_use]
+    pub fn watch(&self) -> LossWatch {
+        LossWatch { loss: Arc::clone(&self.loss), runtime: self.runtime }
     }
 }
 
