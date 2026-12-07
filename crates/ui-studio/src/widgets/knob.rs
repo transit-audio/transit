@@ -6,7 +6,9 @@
 //!
 //! Interaction: vertical drag (Shift for fine; a drag accumulates from where it started, so a stepped
 //! parameter follows the pointer and the dial shows the stored value), double-click to reset, click
-//! the value to type (Enter or a click elsewhere commits, Escape cancels: `value_typing`),
+//! the value to type (Enter or a click elsewhere commits, Escape cancels: `value_typing`; a commit
+//! of the text the field opened with is no commit at all, so clicking a value and pressing Enter
+//! never changes the sound or adds an undo step),
 //! Ctrl+scroll (Cmd on macOS) to nudge. A plain wheel is never the knob's: it scrolls the panel
 //! around it and leaves the value alone (326-M: a device body scrolls). The knob works on a normalized position (0..1); the caller maps it to the
 //! parameter, formats the value text and parses what was typed.
@@ -67,8 +69,9 @@ pub struct Knob<'a> {
     pub label: &'a str,
     /// The value as the caller formats it, in real units (`1.20 kHz`).
     pub value_text: &'a str,
-    /// The text the value field opens with for typing, when it is not `value_text` (a knob that
-    /// prints a derived value opens on its parameter's own value); `None` opens on `value_text`.
+    /// The text the value field opens with for typing, when it is not `value_text`: a numeric
+    /// parameter opens on its exact value (`46.875%` where the knob prints `47%`), a knob that
+    /// prints a derived value on its parameter's own value; `None` opens on `value_text`.
     pub edit_text: Option<&'a str>,
     /// Normalized position, 0..1.
     pub value: f32,
@@ -119,6 +122,9 @@ pub struct KnobLayout {
     pub pointer: Color32,
     /// Whether the value field is open for typing.
     pub editing: bool,
+    /// The open value field: its rect and the width of its text (wider than the rect: the text
+    /// scrolls inside the field, which never grows past the value row).
+    pub field: Option<([f32; 4], f32)>,
 }
 
 /// What a knob did this frame.
@@ -130,7 +136,8 @@ pub struct KnobOut {
     /// The new value is a reset (a double or triple click): the caller sets the parameter's
     /// default itself, not the value at the default's position.
     pub reset: bool,
-    /// Text the user typed into the value field and confirmed with Enter or a click elsewhere.
+    /// Text the user typed into the value field and confirmed with Enter or a click elsewhere;
+    /// `None` when the confirmed text is the one the field opened with (nothing was changed).
     pub typed: Option<String>,
     /// The new value came from a Ctrl+wheel nudge (the caller merges a wheel gesture's nudges into
     /// one undo step while the wheel continues).
@@ -200,6 +207,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
     let response = ui.interact(dial, id, sense);
     let value_resp = ui.interact(value_r, id.with("value"), if k.disabled { Sense::hover() } else { Sense::click() });
     let edit_id = id.with("editing");
+    let opened_id = id.with("opened");
     let drag_id = id.with("drag");
     let mut editing = ui.data(|d| d.get_temp::<String>(edit_id));
     let mut new = None;
@@ -240,18 +248,30 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
             }
         }
         if value_resp.clicked() && editing.is_none() {
-            editing = Some(k.edit_text.unwrap_or(k.value_text).to_string());
+            let text = k.edit_text.unwrap_or(k.value_text).to_string();
+            ui.data_mut(|d| d.insert_temp(opened_id, text.clone()));
+            editing = Some(text);
             opened = true;
         }
     }
+    let mut field = None;
     if let Some(text) = editing.as_mut() {
         let edit = egui::TextEdit::singleline(text).font(tokens::VALUE.font_id(ui.ctx())).horizontal_align(egui::Align::Center);
-        let r = ui.put(value_r, edit);
-        // Enter or a click elsewhere commits, Escape cancels (#484, `value_typing`).
+        // `Ui::put`, keeping the field's output: a text wider than the value row scrolls inside it.
+        let shown_edit = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(value_r).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)), |ui| {
+                edit.show(ui)
+            })
+            .inner;
+        let r = shown_edit.response.response;
+        field = Some((r4(r.rect), shown_edit.galley.size().x));
+        // Enter or a click elsewhere commits, Escape cancels (#484, `value_typing`). A commit of
+        // the text the field opened with changes nothing (#778): no value, no undo step.
         match super::value_typing::typing(ui, &r, opened) {
             Typing::Open => {}
             Typing::Commit { .. } => {
-                typed = Some(text.clone());
+                let unchanged = ui.data(|d| d.get_temp::<String>(opened_id)).is_some_and(|o| o == *text);
+                typed = (!unchanged).then(|| text.clone());
                 editing = None;
             }
             Typing::Cancel => editing = None,
@@ -263,6 +283,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
         }
         None => {
             d.remove::<String>(edit_id);
+            d.remove::<String>(opened_id);
         }
     });
     // A drag paints the stored value (what the session holds after the caller's rounding), never
@@ -305,6 +326,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
         arc: dial_paint.arc,
         pointer: dial_paint.pointer,
         editing: editing.is_some(),
+        field,
     };
     KnobOut { response, layout, value: new, reset, typed, wheeled }
 }

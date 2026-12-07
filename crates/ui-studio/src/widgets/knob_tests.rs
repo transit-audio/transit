@@ -249,3 +249,69 @@ fn escape_gives_the_typing_up_and_nothing_is_returned() {
     assert!(!out.layout.editing, "Escape closes the field");
     assert!(!rig.ctx.egui_wants_keyboard_input());
 }
+
+fn enter() -> Vec<Event> {
+    vec![Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]
+}
+
+/// Opens the value field of `k` (the field opens on `edit_text`).
+fn open(rig: &mut Rig, k: &Knob) {
+    let value = rig.idle(|ui| draw(ui, k)).layout.value;
+    rig.click(mid(value), |ui| draw(ui, k));
+    assert!(rig.idle(|ui| draw(ui, k)).layout.editing, "the value field opens");
+}
+
+#[test]
+fn an_unchanged_enter_or_click_elsewhere_commits_nothing() {
+    // #778: the field opened on the rounded `47%`, and an Enter without typing wrote 47 back.
+    let k = Knob { edit_text: Some("46.875%"), ..Knob::new("Flow", "47%", 0.46875) };
+    let mut rig = Rig::new();
+    open(&mut rig, &k);
+    let out = rig.frame(enter(), |ui| draw(ui, &k));
+    assert!(!out.layout.editing, "Enter closes the field");
+    assert_eq!((out.typed, out.value, out.reset, out.wheeled), (None, None, false, false), "an unchanged Enter reports nothing");
+    let mut other = String::new();
+    let mut rig = Rig::new();
+    rig.idle(|ui| with_field(ui, &k, &mut other));
+    open(&mut rig, &k);
+    let field_at = egui::pos2(360.0, 50.0);
+    for events in [Rig::press(field_at, Modifiers::NONE), Rig::release(field_at, Modifiers::NONE)] {
+        let out = rig.frame(events, |ui| with_field(ui, &k, &mut other)).0;
+        assert_eq!((out.typed, out.value), (None, None), "an unchanged click elsewhere reports nothing");
+    }
+    assert!(!rig.idle(|ui| draw(ui, &k)).layout.editing, "the click closed the field");
+}
+
+#[test]
+fn text_typed_back_to_what_the_field_opened_with_commits_nothing_and_a_new_text_commits_once() {
+    let k = Knob { edit_text: Some("46.875%"), ..Knob::new("Flow", "47%", 0.46875) };
+    let mut rig = Rig::new();
+    open(&mut rig, &k);
+    let select_all = || vec![Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }];
+    rig.frame(select_all(), |ui| draw(ui, &k));
+    rig.frame(vec![Event::Text("46.875%".into())], |ui| draw(ui, &k));
+    assert_eq!(rig.frame(enter(), |ui| draw(ui, &k)).typed, None, "the same text again is no change");
+    open(&mut rig, &k);
+    rig.frame(select_all(), |ui| draw(ui, &k));
+    rig.frame(vec![Event::Text("47%".into())], |ui| draw(ui, &k));
+    let mut typed = vec![rig.frame(enter(), |ui| draw(ui, &k)).typed];
+    typed.extend((0..3).map(|_| rig.idle(|ui| draw(ui, &k)).typed));
+    assert_eq!(typed, [Some("47%".to_string()), None, None, None], "a changed text commits once");
+}
+
+#[test]
+fn a_long_exact_text_scrolls_inside_the_value_box_at_the_reference_scale() {
+    // The exact text of a stored value is longer than the printed one (`1234.5677 Hz` for
+    // `1.23 kHz`); at 1.5 pixels per point the field keeps the value row's box and scrolls.
+    for size in [Size::S, Size::M, Size::L] {
+        let k = Knob { size, edit_text: Some("1234.5677 Hz"), ..Knob::new("Cutoff", "1.23 kHz", 0.7) };
+        let mut rig = Rig::new();
+        rig.ctx.set_pixels_per_point(1.5);
+        open(&mut rig, &k);
+        let l = rig.idle(|ui| draw(ui, &k)).layout;
+        let (field, text_w) = l.field.expect("the open field is recorded");
+        assert!(field[0] >= l.value[0] - 0.01 && field[2] <= l.value[2] + 0.01, "{size:?}: the field {field:?} keeps the value box {:?}", l.value);
+        assert!(text_w > size_of(field).0, "{size:?}: the exact text ({text_w}) is wider than the field and scrolls inside it");
+        assert_eq!(size_of(l.rect).0, knob::cell(size).x, "{size:?}: the knob does not widen");
+    }
+}
