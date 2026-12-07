@@ -27,6 +27,8 @@ mod anatomy;
 mod channel;
 mod controls;
 #[cfg(test)]
+mod count_button_tests;
+#[cfg(test)]
 mod entry_tests;
 mod hue;
 pub(crate) mod inserts;

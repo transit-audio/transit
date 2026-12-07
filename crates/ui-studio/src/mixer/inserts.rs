@@ -333,9 +333,15 @@ pub(super) fn inserts_block(app: &mut StudioApp, ui: &mut Ui, t: &Track, body: R
     sl.inserts_overflow = Some(layout);
 }
 
+/// Cap height of IBM Plex Sans and Mono, in ems (their `OS/2` `sCapHeight`, 698 of 1000).
+const PLEX_CAP_HEIGHT: f32 = 0.698;
+/// Space between a count button's label and its count.
+const COUNT_GAP: f32 = 5.0;
+
 /// A short count button (`FX n`, `Snd n`): `surface.raised`, 1 px `line`, radius 4, the label in
 /// Sans 500 11 `text` and the count in Mono 500 10, `signal` when there is one and a `text.faint`
-/// "+" when there is none. Returns its response and what it reads.
+/// "+" when there is none. The two share one vertical center (their caps') and are centered as a
+/// group, positions snapped to whole pixels. Returns its response and what it reads.
 pub(super) fn count_button(ui: &mut Ui, p: &egui::Painter, clip: Rect, r: Rect, id: egui::Id, label: &str, count: usize) -> (egui::Response, String) {
     let resp = ui.interact(r.intersect(clip), id, Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -343,11 +349,23 @@ pub(super) fn count_button(ui: &mut Ui, p: &egui::Painter, clip: Rect, r: Rect, 
     p.rect_filled(r, cs::INSERT_SLOT_RADIUS, fill);
     p.rect_stroke(r, cs::INSERT_SLOT_RADIUS, Stroke::new(1.0, TOKENS.line), egui::StrokeKind::Inside);
     let (n, ink) = if count > 0 { (count.to_string(), TOKENS.signal) } else { ("+".to_string(), TOKENS.text_faint) };
-    let lw = crate::widgets::role_size(p, &CONTROL, label).x;
-    let nw = crate::widgets::role_size(p, &SMALL_VALUE, &n).x;
-    let x = r.center().x - (lw + 5.0 + nw) / 2.0;
-    crate::widgets::role_text(p, &CONTROL, label, TOKENS.text, Align2::LEFT_CENTER, pos2(x, r.center().y));
-    crate::widgets::role_text(p, &SMALL_VALUE, &n, ink, Align2::LEFT_CENTER, pos2(x + lw + 5.0, r.center().y));
+    let ppp = p.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let lg = p.layout_job(CONTROL.job(p.ctx(), label, TOKENS.text));
+    let ng = p.layout_job(SMALL_VALUE.job(p.ctx(), &n, ink));
+    // The pair is one group centered on the button, its two starts on whole pixels.
+    let x = snap(r.center().x - (lg.size().x + COUNT_GAP + ng.size().x) / 2.0);
+    // Each text sits by its caps, not its line box: the caps' centers share the button's center
+    // (the 10 point count's baseline is half the size difference higher), baselines on whole pixels.
+    let lbase = snap(r.center().y + PLEX_CAP_HEIGHT * CONTROL.size / 2.0);
+    let nbase = snap(lbase - PLEX_CAP_HEIGHT * (CONTROL.size - SMALL_VALUE.size) / 2.0);
+    let draw = |g: std::sync::Arc<egui::Galley>, at_x: f32, base: f32, ink: egui::Color32| {
+        let up = g.rows.first().map_or(0.0, |row| row.pos.y + row.row.glyphs.first().map_or(0.0, |glyph| glyph.pos.y));
+        p.galley(pos2(at_x, base - up), g, ink);
+    };
+    let nx = snap(x + lg.size().x + COUNT_GAP);
+    draw(lg, x, lbase, TOKENS.text);
+    draw(ng, nx, nbase, ink);
     (resp, format!("{label} {n}"))
 }
 
