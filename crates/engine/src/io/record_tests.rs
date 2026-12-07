@@ -678,7 +678,7 @@ fn record_start_refuses_a_frozen_armed_track_by_name() {
         let tr = s.track_mut(t).unwrap();
         tr.mixer.record_arm = armed;
         tr.freeze =
-            freeze.then(|| transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+            freeze.then_some(transit_model::Frozen { source: transit_model::SourceId(999), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
         tr.inactive = inactive;
     }
     let mut e = Engine::default();
