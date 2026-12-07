@@ -1,7 +1,7 @@
 //! Crash-recovery copies of open sessions, one folder each, written in the background, and the
 //! recovery of the ones left behind with unsaved work.
 
-use crate::io::{Recording, open_session_reason, sanitize_name};
+use crate::io::{Recording, open_session_reason, open_session_retained, sanitize_name};
 use crate::{Engine, EngineError, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use transit_audio_io::{BitDepth, EncodeOptions, FileFormat};
 use transit_model::{Session, SourceAudio, SourceId};
+
+pub use crate::kept_pass::open_retained;
 
 const SESSION: &str = "session.transit";
 const ORIGIN: &str = "origin";
@@ -343,6 +345,10 @@ pub struct Leftover {
 pub fn leftovers(root: &Path) -> Vec<Leftover> {
     let mut out = Vec::new();
     for dir in std::fs::read_dir(root).into_iter().flatten().flatten().map(|d| d.path()) {
+        // A kept folder, complete or interrupted, is never offered, recovered or cleaned up here.
+        if crate::kept_pass::is_new_format(&dir) {
+            continue;
+        }
         let Ok(lock) = std::fs::OpenOptions::new().write(true).open(dir.join(LOCK)) else { continue };
         if lock.try_lock().is_err() {
             continue;
@@ -403,25 +409,13 @@ pub struct Recovery {
 /// This is the single autosave recovery coordinator: it places the audio and the MIDI of the pass
 /// together, so nothing places either of them a second time.
 pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
-    let mut r = Engine::default();
-    let session = session_in(&left.dir);
-    let links = left.origin.as_deref().map_or(session.as_path(), Path::new);
-    let mut missing = open_session_reason(&mut r, &session.to_string_lossy(), links)?;
-    let mut s = r.session().clone();
-    // The session belongs to the folder of the file it came from, not to the autosave folder it was
-    // read from, which goes once it is recovered: a save resolves relative paths against this (#572).
-    s.folder = left.origin.as_deref().and_then(|o| Path::new(o).parent()).map(Path::to_path_buf);
-    let unfinished = unfinished_takes(left, &s, &mut missing);
-    if let Some(home) = left.origin.as_deref().and_then(|o| Path::new(o).parent()) {
-        for src in s.sources.iter_mut().filter(|src| !src.unsaved) {
-            if let Ok(rel) = Path::new(&src.path).strip_prefix(home) {
-                src.path = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-            }
-        }
+    if crate::kept_pass::is_new_format(&left.dir) {
+        return Err(EngineError::Io(format!("{}: a kept recording's folder is not recovered as an autosave", left.dir.display())));
     }
-    e.replace_session(Session::default());
-    *e.session_mut() = s;
-    e.path = left.origin.clone();
+    let (mut s, mut missing) = open_left(&left.dir, left.origin.as_deref(), true)?;
+    let unfinished = unfinished_takes(left, &s, &mut missing);
+    home_relative(&mut s, left.origin.as_deref());
+    install(e, s, left.origin.clone());
     let journal = journal_pass(left);
     let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
     let before = e.session_arc();
@@ -437,6 +431,45 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         }),
     };
     Ok(Recovery { missing, midi, refused: placed.refused })
+}
+
+/// The snapshot in the autosave folder `dir`, autosaved from the session file `origin`, opened as
+/// recovery opens it (its paths resolved against `origin`), with the takes an older build left
+/// unplaced placed on open when `place_unplaced`. The session belongs to the folder of the file it
+/// came from, not to the autosave folder it was read from, which goes once it is recovered: a save
+/// resolves relative paths against this (#572). Returns it and the media that could not be loaded.
+pub(crate) fn open_left(dir: &Path, origin: Option<&str>, place_unplaced: bool) -> Result<(Session, Vec<String>)> {
+    let mut r = Engine::default();
+    let session = session_in(dir);
+    let links = origin.map_or(session.as_path(), Path::new);
+    let path = session.to_string_lossy();
+    let missing = if place_unplaced { open_session_reason(&mut r, &path, links)? } else { open_session_retained(&mut r, &path, links)? };
+    let mut s = r.session().clone();
+    s.folder = origin.and_then(|o| Path::new(o).parent()).map(Path::to_path_buf);
+    Ok((s, missing))
+}
+
+/// The saved sources of a recovered `s` relative to the folder of its session file `origin` again.
+pub(crate) fn home_relative(s: &mut Session, origin: Option<&str>) {
+    if let Some(home) = origin.and_then(|o| Path::new(o).parent()) {
+        for src in s.sources.iter_mut().filter(|src| !src.unsaved) {
+            if let Ok(rel) = Path::new(&src.path).strip_prefix(home) {
+                src.path = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+            }
+        }
+    }
+}
+
+/// Make the recovered `s` the open document of `e`, unsaved, to be saved to `origin`.
+pub(crate) fn install(e: &mut Engine, s: Session, origin: Option<String>) {
+    e.replace_session(Session::default());
+    *e.session_mut() = s;
+    e.path = origin;
+}
+
+/// The session file an autosave folder was autosaved from, if it had one.
+pub(crate) fn origin_of(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(ORIGIN)).ok().filter(|o| !o.is_empty())
 }
 
 fn no_midi() -> crate::midi_journal::Recovered {
@@ -608,8 +641,27 @@ fn journal_pass(left: &Leftover) -> Result<Option<crate::midi_journal::JournalPa
 /// its copy. If anything fails, no plan is published, the folder is removed and the original
 /// journal is left as it is.
 pub fn retain(root: &Path, session: &Session, origin: Option<&str>, plan: &Recording) -> Result<PathBuf> {
+    retain_with(root, session, origin, plan, |_| Ok(()), |_, _| Ok(()))
+}
+
+/// [`retain`] with two hooks into its folder: `before` runs once the folder is created, before
+/// anything of the pass is in it; `after` once the journal copy, the snapshot and the plan (`owned`,
+/// naming the copy) are written. Either failing fails the retention as any write failure does: the
+/// folder is removed and nothing else is touched.
+pub(crate) fn retain_with(
+    root: &Path,
+    session: &Session,
+    origin: Option<&str>,
+    plan: &Recording,
+    before: impl FnOnce(&Path) -> Result<()>,
+    after: impl FnOnce(&Path, &Recording) -> Result<()>,
+) -> Result<PathBuf> {
     let mut a = Autosave::create(root, &session.name)?;
-    match own_journal(&a.dir, plan).and_then(|owned| a.write(session, origin, Some(&owned))) {
+    let dir = a.dir.clone();
+    let written = before(&dir)
+        .and_then(|()| own_journal(&dir, plan))
+        .and_then(|owned| a.write(session, origin, Some(&owned)).and_then(|()| after(&dir, &owned)));
+    match written {
         Ok(()) => Ok(a.dir.clone()),
         Err(err) => {
             a.discard();
@@ -642,13 +694,13 @@ pub fn discard(left: &Leftover) {
     let _ = std::fs::remove_dir_all(&left.dir);
 }
 
-fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut f = std::fs::File::create(path)?;
     f.write_all(bytes)?;
     f.sync_all()
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("tmp");
     write_synced(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path)).map_err(|err| {
         let _ = std::fs::remove_file(&tmp);

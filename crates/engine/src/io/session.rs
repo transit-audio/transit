@@ -382,17 +382,23 @@ pub fn open_session(e: &mut Engine, path: &str) -> Result<Vec<String>> {
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
-    open_session_as(e, path, links, true)
+    open_session_as(e, path, links, true, true)
 }
 
 /// [`open_session_linked`] for a caller that names what it was doing in its own sentence (crash
 /// recovery): a refusal is the model's reason alone, without "Could not open {file}: " and the
 /// private path of the file, so the caller's sentence does not stack a second opener on it (#719).
 pub(crate) fn open_session_reason(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
-    open_session_as(e, path, links, false)
+    open_session_as(e, path, links, false, true)
 }
 
-fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool) -> Result<Vec<String>> {
+/// [`open_session_reason`] without placing on open any take an older build left unplaced: a kept
+/// recording's snapshot opens with every recording kept but not placed still pending.
+pub(crate) fn open_session_retained(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
+    open_session_as(e, path, links, false, false)
+}
+
+fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool, place_unplaced: bool) -> Result<Vec<String>> {
     let started = std::time::Instant::now();
     let text = read_text(path)?;
     let (mut s, mut stored) = Session::from_json_as_saved(&text).map_err(|err| {
@@ -436,7 +442,7 @@ fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool) ->
     // Takes an older build could not place (#192) are placed now when their files are there: a
     // change to the session as saved, so it opens modified.
     let mut as_saved = None;
-    if !s.unplaced_takes.is_empty() {
+    if place_unplaced && !s.unplaced_takes.is_empty() {
         let before = s.clone();
         notes.retain(|n| !n.starts_with(transit_model::UNPLACED_NOTE));
         let (said, placed) = super::disk::place_unplaced(&mut s, links);

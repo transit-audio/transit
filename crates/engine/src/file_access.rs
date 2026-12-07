@@ -443,9 +443,11 @@ mod tests {
     /// the file system itself would bypass them, so none may: every file under `src/` except
     /// `io.rs` and its `io/` submodules, this module and the test files. Audio is decoded into the session when it enters
     /// it (import, open, sampler load), so playback and bounce read nothing from disk and need no
-    /// check of their own. Plug-in scans live in the host crates. The one engine module that reads
-    /// and writes a fixed folder is `autosave.rs`: crash-recovery copies in the app's own data
-    /// folder, which no command names, so it is skipped too.
+    /// check of their own. Plug-in scans live in the host crates. The engine modules that read and
+    /// write a fixed folder are `autosave.rs` and the kept-pass modules (`kept_pass.rs` and its
+    /// `kept_pass_check.rs` and `kept_pass_deps.rs`): crash-recovery copies and kept recordings in
+    /// the app's own data folder, which no command names, so they are skipped too. (A kept pass's
+    /// audio is still read through the checked access: `check_read`, then `io::disk::probe`.)
     #[test]
     fn commands_do_not_touch_the_file_system_themselves() {
         fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
@@ -465,9 +467,13 @@ mod tests {
         let mut offenders = vec![];
         for path in files {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // `io` and this module are the checked gateway; `autosave` writes the app's own
-            // recovery folder; `tests*.rs` are test-only modules.
-            let gateway = path.parent() == Some(src.as_path()) && matches!(name, "io.rs" | "file_access.rs" | "autosave.rs" | "midi_journal.rs");
+            // `io` and this module are the checked gateway; `autosave` and the kept-pass modules
+            // write the app's own recovery folder; `tests*.rs` are test-only modules.
+            let gateway = path.parent() == Some(src.as_path())
+                && matches!(
+                    name,
+                    "io.rs" | "file_access.rs" | "autosave.rs" | "midi_journal.rs" | "kept_pass.rs" | "kept_pass_check.rs" | "kept_pass_deps.rs"
+                );
             // `io/` holds submodules of `io.rs` (the bounce writers), behind the same checks.
             if gateway || path.starts_with(src.join("io")) || name.starts_with("tests") {
                 continue;
