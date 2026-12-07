@@ -694,14 +694,8 @@ impl ResonatorInstrument {
             self.gate = false;
         }
         let quarters = self.position(at);
-        let polyphony = self.part.polyphony().min(MAX_POLYPHONY);
         if let Some(q) = quarters {
             self.shaper.anchor(&set, q);
-            for v in self.voices.iter_mut().take(polyphony) {
-                for sh in v.shapers.iter_mut().take(voices::channels(polyphony)) {
-                    sh.anchor(&set, q);
-                }
-            }
         }
         let sums = self.sums();
         let sum = |s: &[f32; NDST], d: usize| s.get(d).copied().unwrap_or(0.0);
@@ -734,6 +728,16 @@ impl ResonatorInstrument {
         self.override_taps();
         let active = self.part.active_voice();
         self.voice_rules(strum, active, self.shaper.random);
+        // The voices' synced, free-running LFOs follow the song position, anchored after the
+        // strike's `note()` (as the part-wide shaper's are above), so the struck voice keeps it.
+        if let Some(q) = quarters {
+            let polyphony = self.part.polyphony().min(MAX_POLYPHONY);
+            for v in self.voices.iter_mut().take(polyphony) {
+                for sh in v.shapers.iter_mut().take(voices::channels(polyphony)) {
+                    sh.anchor(&set, q);
+                }
+            }
+        }
         let struck = strum.map(|_| active);
         let mut gains = [(1.0f32, 1.0f32); BLOCK / HALF];
         for (h, g) in gains.iter_mut().enumerate() {

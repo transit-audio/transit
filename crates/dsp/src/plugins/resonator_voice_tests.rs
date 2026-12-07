@@ -149,19 +149,23 @@ fn an_idle_shaped_voice_is_silent_until_struck_again() {
 /// The struck voice's velocity scale moves linearly from its old value to the new one over the
 /// strike's first 12-frame half block (Amp Velocity 100%): two renders that differ only in the
 /// re-strike's velocity have shaped taps in the ratio of the two ramps, frame by frame, and then
-/// in the ratio of the two scales.
+/// in the ratio of the two scales. The reused voice's first strike is at velocity 64, so its old
+/// scale is 64/127, not the fresh shaper's 1.0: a ramp that starts from 1.0 fails.
 #[test]
 fn the_struck_voices_scale_ramps_over_a_half_block() {
     let render_with = |velocity: u8| {
         let mut r = shaped(0, 1.0, &[("amp_velocity", 100.0), ("amp_attack", 0.5), ("amp_release", 300.0)]);
         r.set_tap_override(Some(fixed_taps));
-        let script = [(0, E::On(57, 127)), (480, E::On(64, 127)), (960, E::On(60, velocity))];
+        let script = [(0, E::On(57, 64)), (480, E::On(64, 127)), (960, E::On(60, velocity))];
         run(&mut r, 960 / BLOCK + 1, &script).0
     };
     let (soft, loud) = (render_with(32), render_with(96));
     let a = voice_of(1, 2);
+    assert_eq!(voice_of(3, 2), a, "the third strike reuses the first one's voice");
     let (s, l) = (soft.last().unwrap().voices[a], loud.last().unwrap().voices[a]);
-    let (old, s_new, l_new) = (1.0f32, 32.0f32 / 127.0, 96.0f32 / 127.0);
+    let (old, s_new, l_new) = (64.0f32 / 127.0, 32.0f32 / 127.0, 96.0f32 / 127.0);
+    let before = soft[960 / BLOCK - 1].voices[a];
+    assert_eq!((before.key, before.scale), (57, old), "the reused voice's scale before its strike");
     assert_eq!(s.scale, s_new);
     assert_eq!(l.scale, l_new);
     for k in 0..BLOCK {
@@ -169,6 +173,47 @@ fn the_struck_voices_scale_ramps_over_a_half_block() {
         let want = (old + (s_new - old) * t) / (old + (l_new - old) * t);
         let got = s.tap[0][k] / l.tap[0][k];
         assert!((got - want).abs() <= 1e-5 * want.abs(), "frame {k}: ratio {got} against {want}");
+    }
+}
+
+/// A struck voice's synced, free-running LFO (Sync on, Retrigger off) follows the song position
+/// from its strike block on (decision 4): with the transport playing from a nonzero position and
+/// LFO 1 to Cutoff, the struck voice's LFO phase after its strike block is the anchored phase (the
+/// part-wide shaper's, anchored to the same position), not the instrument's running phase.
+#[test]
+fn a_struck_voices_synced_lfo_keeps_the_song_position() {
+    let rows =
+        [("lfo1_sync", 1.0), ("lfo1_retrigger", 0.0), ("mod1_source", src::LFO1 as f32), ("mod1_dest", dst::CUTOFF as f32), ("mod1_amount", 50.0)];
+    for (poly, n) in [(0.0, 1usize), (1.0, 2), (2.0, 4)] {
+        let mut r = shaped(0, poly, &rows);
+        let mut io = vec![vec![0.0f32; BLOCK]; 2];
+        let (first, q0, tempo) = (1_000_000i64, 37.3f64, 120.0f64);
+        let strike = 7;
+        for b in 0..strike + 2 {
+            let samples = first + (b * BLOCK) as i64;
+            let quarters = q0 + (b * BLOCK) as f64 * tempo / 60.0 / 48_000.0;
+            r.set_transport(&Transport { playing: true, tempo, numerator: 4, denominator: 4, samples, quarters, ..Transport::default() });
+            if b == strike {
+                r.note_on(0, 57, 100);
+            }
+            let running = r.free_phase[0];
+            r.process(&mut io, BLOCK);
+            if b == strike {
+                let o = r.observe();
+                let v = o.active_voice;
+                assert!(o.anchored && o.voices[v].owns && o.voices[v].key == 57, "{n} voices: struck and anchored");
+                let anchored = r.shaper.lfo[0].phase();
+                assert_ne!(anchored.to_bits(), running.to_bits(), "{n} voices: the anchored phase is not the running phase");
+                for (c, sh) in r.voices[v].shapers.iter().enumerate().take(voices::channels(n)) {
+                    let got = sh.lfo[0].phase();
+                    assert_eq!(
+                        got.to_bits(),
+                        anchored.to_bits(),
+                        "{n} voices, channel {c}: phase {got} after the strike block, not the anchored {anchored}"
+                    );
+                }
+            }
+        }
     }
 }
 
