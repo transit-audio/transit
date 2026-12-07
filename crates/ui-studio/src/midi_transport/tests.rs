@@ -365,3 +365,29 @@ fn record_strobe_uses_the_same_armed_count_in_and_pre_roll_plan_as_ui_record() {
         }
     }
 }
+
+/// Effective sync outputs keep the first matching entry (round 4 review): with every stored switch
+/// taken as effective, a port named by two entries is served once, with the first entry's switches
+/// and delay; an entry whose Transport is off is not served. Shipped, every output is still Off.
+#[test]
+fn the_served_sync_outputs_are_the_first_entry_of_each_port() {
+    use transit_model::midi_sync::{EffectiveOutput, SyncPrefs};
+    let prefs: SyncPrefs = serde_json::from_value(serde_json::json!({"outputs": [
+        {"port": {"backend": "fake", "name": "Out"}, "transport": true, "song_position": false, "output_delay_ms": 4.0},
+        {"port": {"backend": "fake", "name": "Clock only"}, "clock": true},
+        {"port": {"backend": "fake", "name": "Out"}, "transport": true, "output_delay_ms": 9.0},
+    ]}))
+    .unwrap();
+    let stored = |o: &transit_model::midi_sync::OutputSync| EffectiveOutput {
+        clock: o.clock,
+        transport: o.transport,
+        song_position: o.song_position,
+        idle_clock: o.idle_clock,
+    };
+    let served = sync_outputs_with(&prefs, stored);
+    assert_eq!(
+        served.iter().map(|s| (s.port.name.as_str(), s.config.song_position, s.config.output_delay_ms)).collect::<Vec<_>>(),
+        [("Out", false, 4.0)]
+    );
+    assert!(sync_outputs(&prefs).is_empty(), "forced Off until the activation");
+}

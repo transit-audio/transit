@@ -317,3 +317,36 @@ fn a_delay_edit_never_changes_which_input_requests_a_source() {
     assert_eq!(p.input(&port("C")).map(|i| (i.mode, i.input_delay_ms)), Some((SyncMode::Off, 2.0)));
     assert!(p.requested_source().is_none());
 }
+
+/// A delay edit to zero on a duplicated port (round 4 review): the entry it leaves at its defaults
+/// (Off, 0 ms) stays while another entry names the same port, so the edit removes no entry and the
+/// requested source is unchanged; another port's edit removes none of them either. An explicit
+/// mode choice then repairs the port, and an entry back at its defaults with no duplicate is
+/// dropped as before.
+#[test]
+fn a_delay_edit_to_zero_removes_no_duplicate_entry() {
+    let mut p = duplicated("off", "transport");
+    p.transact(&[SyncChange::InputDelay { port: port("A"), ms: 0.0 }], true).unwrap();
+    let a = |p: &SyncPrefs| p.inputs.iter().filter(|i| i.port.same_port(&port("A"))).map(|i| (i.mode, i.input_delay_ms)).collect::<Vec<_>>();
+    assert_eq!(a(&p), [(SyncMode::Off, 0.0), (SyncMode::Transport, 0.0)], "the defaulted duplicate stays, in place");
+    assert_eq!(p.requested_source().map(|i| i.mode), Some(SyncMode::Transport));
+    p.transact(&[SyncChange::InputDelay { port: port("B"), ms: 0.0 }], true).unwrap();
+    assert_eq!(a(&p), [(SyncMode::Off, 0.0), (SyncMode::Transport, 0.0)], "another port's edit removes none of them");
+    assert!(p.input(&port("B")).is_none(), "B back at its defaults, not duplicated: dropped");
+    p.transact(&[mode("A", SyncMode::Off)], true).unwrap();
+    assert!(a(&p).is_empty(), "the explicit choice keeps the first entry, which is at its defaults: dropped");
+}
+
+/// Effective outputs keep the first matching entry (round 4 review): a later entry naming the same
+/// port is never served, so one port is configured once, with the first entry's values.
+#[test]
+fn output_ports_are_the_first_entry_of_each_port() {
+    let p: SyncPrefs = serde_json::from_value(json!({"outputs": [
+        {"port": {"backend": "fake", "name": "Out"}, "transport": true, "output_delay_ms": 4.0},
+        {"port": {"backend": "fake", "name": "Other"}, "transport": true},
+        {"port": {"backend": "fake", "name": "Out", "ordinal": 0, "id": ""}, "clock": true, "output_delay_ms": 9.0},
+    ]}))
+    .unwrap();
+    let served: Vec<_> = p.output_ports().map(|o| (o.port.name.as_str(), o.transport, o.clock, o.output_delay_ms)).collect();
+    assert_eq!(served, [("Out", true, false, 4.0), ("Other", true, false, 0.0)]);
+}

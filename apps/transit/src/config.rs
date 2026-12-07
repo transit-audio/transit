@@ -939,6 +939,30 @@ mod sync_preference_tests {
         assert!(load_ui(&path).unwrap().unwrap().midi_sync.requested_source().is_some());
     }
 
+    /// The round 4 review's pairing case: `[Off, delay 1, future A]` and `[Transport, delay 2,
+    /// future B]` name one input; a delay edit to zero leaves the first at its defaults. It stays
+    /// (another entry names its port), so each entry keeps its own unknown field after the save
+    /// and reload and the Transport entry stays the requested source (negative control: with the
+    /// defaulted duplicate dropped, the surviving Transport entry was written with A, and B lost).
+    #[test]
+    fn a_delay_edit_to_zero_keeps_each_duplicate_inputs_unknown_fields() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let stored = serde_json::json!({"midi_sync": {"inputs": [
+            {"port": {"backend": "fake", "name": "In"}, "mode": "off", "input_delay_ms": 1.0, "future": "A"},
+            {"port": {"backend": "fake", "name": "In"}, "mode": "transport", "input_delay_ms": 2.0, "future": "B"},
+        ]}});
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        ui.midi_sync.transact(&[SyncChange::InputDelay { port: input(), ms: 0.0 }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        let kept: Vec<_> = saved["midi_sync"]["inputs"].as_array().unwrap().iter().map(|i| (i["mode"].clone(), i["future"].clone())).collect();
+        assert_eq!(kept, [("off".into(), "A".into()), ("transport".into(), "B".into())], "each entry with its own unknown field");
+        let reloaded = load_ui(&path).unwrap().unwrap();
+        assert_eq!(reloaded.midi_sync.requested_source().map(|i| (i.mode, i.input_delay_ms)), Some((SyncMode::Transport, 0.0)));
+    }
+
     /// The default state still writes no sync key, and a configuration set and then reset gives
     /// back the default file byte for byte (negative control: with the key written at its
     /// default, the default file carried `midi_sync` here).

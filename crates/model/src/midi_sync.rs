@@ -15,7 +15,8 @@
 //!   available non-Off mode turns it Off in the same transaction (ADR 0043 amendment 2026-12-06,
 //!   ruling 8). At most one input requests a source: a non-Off choice turns every other input Off.
 //!   Only a mode choice selects or repairs: a delay edit never changes which input requests a
-//!   source, even when a hand-edited file names one port in several entries.
+//!   source, even when a hand-edited file names one port in several entries, and removes none of
+//!   those entries (one left at its defaults stays while another names its port).
 //! - The effective accessors ([`SyncPrefs::effective_source`], [`SyncPrefs::effective_output`]):
 //!   what the app acts on. Until the activation of ADR 0043 slice 1 they answer Off whatever is
 //!   stored, so restored preferences cannot start following a source or sending sync.
@@ -279,9 +280,24 @@ impl SyncPrefs {
         for change in changes {
             self.apply(change);
         }
-        self.inputs.retain(|i| !i.is_default());
+        // An entry at its defaults is dropped, except one whose input port another entry also names
+        // (a hand-edited file): those entries stay together until an explicit mode choice repairs
+        // them, so no delay edit (of this port or another) removes one of them and the file keeps
+        // each kept entry's own unknown fields in place (round 4 review).
+        let named_twice = |inputs: &[InputSync], i: &InputSync| inputs.iter().filter(|o| o.port.same_port(&i.port)).count() > 1;
+        let keep: Vec<bool> = self.inputs.iter().map(|i| !i.is_default() || named_twice(&self.inputs, i)).collect();
+        let mut keep = keep.into_iter();
+        self.inputs.retain(|_| keep.next().unwrap_or(true));
         self.outputs.retain(|o| !o.is_default());
         Ok(())
+    }
+
+    /// The first stored entry of each output port, in stored order: the entries the app acts on.
+    /// A later entry naming the same port is a hand-edited duplicate that [`Self::output`] never
+    /// reads; any change to that port collapses it (round 4 review: effective outputs keep the first
+    /// matching entry).
+    pub fn output_ports(&self) -> impl Iterator<Item = &OutputSync> {
+        self.outputs.iter().enumerate().filter(|(at, o)| !self.outputs[..*at].iter().any(|earlier| earlier.port.same_port(&o.port))).map(|(_, o)| o)
     }
 
     /// The one entry of the input `port` for an explicit mode choice, created at its defaults when

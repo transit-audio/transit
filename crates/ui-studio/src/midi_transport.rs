@@ -378,13 +378,21 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
 mod tests;
 
 /// The outputs the hosted transport sender serves, from the effective sync preferences: each
-/// output whose effective Transport is on, with its Song Position switch and output delay.
+/// output port whose effective Transport is on, with its Song Position switch and output delay,
+/// once, from its first stored entry (a later duplicate entry is never served).
 fn sync_outputs(prefs: &transit_model::midi_sync::SyncPrefs) -> Vec<transit_playback::player::SyncOutput> {
+    sync_outputs_with(prefs, |o| prefs.effective_output(&o.port))
+}
+
+/// [`sync_outputs`] with the effective switches of each entry given by `effective`.
+fn sync_outputs_with(
+    prefs: &transit_model::midi_sync::SyncPrefs,
+    effective: impl Fn(&transit_model::midi_sync::OutputSync) -> transit_model::midi_sync::EffectiveOutput,
+) -> Vec<transit_playback::player::SyncOutput> {
     prefs
-        .outputs
-        .iter()
+        .output_ports()
         .filter_map(|o| {
-            let effective = prefs.effective_output(&o.port);
+            let effective = effective(o);
             effective.transport.then(|| transit_playback::player::SyncOutput {
                 port: transit_model::MidiOutPort {
                     backend: o.port.backend.clone(),
