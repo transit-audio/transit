@@ -1251,7 +1251,7 @@ Accepted by delegation 2026-12-06 after two judging rounds; the maintainer may o
 
 ## Amendment 2026-12-06: installment 1b rulings on the sync preferences and position records
 
-Installment 1b of slice 1 builds the sync preferences, the pending position records beside the lifecycle ledger, and the source-aware reducer events; nothing in it is reachable before the activation installment. Where the record was silent, these points were decided in the installment's review.
+Installment 1b of slice 1 adds sync-preference persistence, observational pending-position records beside the lifecycle ledger, and source-aware reducer events. Persistence and position bookkeeping are already production-reachable; selected-source admission, effective sync following and sending, and application-evidence integration remain inactive. The following entries clarify the existing contract and record delegated policy choices; the implementation limits and activation prerequisites below are explicit exceptions to claims of completed behavior.
 
 1. **`exclusive_ok`.** Question: which sync preference changes need `exclusive_ok`?
 
@@ -1269,6 +1269,8 @@ Installment 1b of slice 1 builds the sync preferences, the pending position reco
 
    If restored preferences contain more than one non-Off input entry, no source is effective; an explicit non-Off selection establishes one requested source, including when duplicate entries name that same port.
 
+   Repair of duplicate logical-port entries on an explicit non-Off selection is an activation prerequisite, not behavior implemented by installment 1b. Until that repair lands, such a selection can leave multiple non-Off entries and no requested source.
+
 5. **Default entries.** Question: which port entries do the stored preferences keep?
 
    Transactions omit port entries whose known sync preferences are all at their defaults; nondefault preferences of disconnected ports remain stored.
@@ -1280,6 +1282,12 @@ Installment 1b of slice 1 builds the sync preferences, the pending position reco
 7. **The settings file.** Question: how does the settings file carry the sync preferences when none is set, and what does a save do to values it no longer writes?
 
    An empty known sync configuration introduces no `midi_sync` key; saving a reset removes obsolete known values at every level while preserving unknown future fields and retained port-entry data, and removes the container only when nothing remains.
+
+   Unknown fields retained by a reset must also survive reload and subsequent re-enabling of known sync preferences, including first configuration over an object containing only unknown fields.
+
+   Installment 1b limitation: port entries with omitted identity fields deserialize using defaults, but preservation during edits matches raw entries using all four explicit fields: backend, name, ordinal and id. Editing an affected input or output list can therefore discard unknown fields on an otherwise retained entry whose raw identity omits a field; this preservation gap must be repaired before activation.
+
+   Unreadable-value exception: an unchanged `midi_sync` value that this version cannot decode remains stored. If the merged value would not reload as the configuration being saved, the save replaces the entire `midi_sync` value with the current serialized configuration, or removes it when that configuration is omitted; unknown data inside the replaced value may be lost, while unrelated settings remain preserved.
 
 8. **The pending-position accessor.** Question: what may a consumer conclude from the pending-position accessor?
 
@@ -1298,3 +1306,4 @@ Installment 1b of slice 1 builds the sync preferences, the pending position reco
 - Item 5: transactions omit port entries whose known preferences are all at their defaults.
 - Item 6, only the strict rule that an identified port never matches an anonymous one.
 - Item 7, only the policy that an empty sync configuration writes no `midi_sync` key.
+- Item 7, additionally: when a merged sync value would not reload as the configuration being saved, replacing the entire `midi_sync` value rather than refusing the save or preserving recoverable unknown siblings separately.
