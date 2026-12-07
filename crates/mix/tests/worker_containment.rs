@@ -7,9 +7,14 @@
 //! voice and no pedal. A note played after that sounds exactly once.
 //!
 //! Deterministic: the worker is held by an atomic handshake (the instrument spins with
-//! `yield_now` until the test releases it), and the scheduler's existing test seam ends the block
-//! once only the held strip is unresolved (`MixEngine::hold_until_alone`, feature `testing`); no
-//! clock decides an outcome and nothing sleeps.
+//! `yield_now` until the test releases it), and the scheduler's deterministic deadline
+//! (`MixEngine::hold_until_alone`, feature `testing`) is armed from the first block to the last:
+//! with nothing held it waits for every strip, so the blocks around the hold deliver their notes
+//! however slow the host's workers are, and with the strip held it ends the block once only that
+//! strip is unresolved. No clock decides an outcome and nothing sleeps. Under the real clock
+//! deadline a worker the host delays past the strip budget makes the strip `Late` in that block,
+//! as it should (its note reaches the instrument when the worker finishes): that is an overload
+//! outcome, not one this test asserts.
 // timing: held-worker the instrument waits on an atomic released by the test (a handshake with a
 // hang watchdog, `common::stall`), never on elapsed time
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -169,6 +174,9 @@ fn scenario() {
     // deterministic deadline's wait for unheld strips always ends.
     transit_mix::MixEngine::force_graph(true);
     rig.mix.seed_strip_costs(Duration::from_nanos(1));
+    // The deterministic deadline with nothing held, from the first block: every strip is waited
+    // for, so whether A reaches the instrument in its block is never decided by the host's speed.
+    rig.mix.hold_until_alone(&[]);
     become_callback(); // after the workers start (the audio thread may not start them)
     *sh.callback.lock().unwrap() = Some(std::thread::current().id());
     let binding = *rig.comp.active_bindings().iter().find(|b| b.0 == track && b.1 == INSTRUMENT_SLOT).unwrap();
@@ -236,7 +244,8 @@ fn scenario() {
     // The worker returns: the render reports its error and the strip is contained there.
     sh.hold.store(false, Ordering::Release);
     home(&rig, i);
-    rig.mix.clock_deadline();
+    // Nothing held again: the readmission, Stop and the last note are waited for in their blocks.
+    rig.mix.hold_until_alone(&[]);
     rig.mix.set_strip_cost(i, Duration::from_nanos(1));
     sh.err.store(false, Ordering::Release);
     rig.block(); // readmission: the strip is home, failed

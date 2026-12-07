@@ -977,6 +977,12 @@ fn an_adoption_during_a_carry_takes_events_for_the_new_instrument() {
     rig.bindings[2] = binding;
     assert_eq!(rig.note_on(2, 10, 64), EventOutcome::Queued, "taken for the new instrument, not a stale binding");
     assert!(rig.note_off(2, 20, 64).accepted());
+    // The deterministic deadline with nothing held: these blocks wait for every strip, so the new
+    // instrument (no cost history, rendered by a worker only) receives its events in them however
+    // slow the host's workers are. At the 1.5 ms strip deadline, workers the host delays through
+    // all four blocks leave the strip `Unstarted` or `Late` in each, and the check below would read
+    // a trace no worker has written yet.
+    rig.mix.hold_until_alone(&[]);
     for _ in 0..4 {
         rig.block();
     }
