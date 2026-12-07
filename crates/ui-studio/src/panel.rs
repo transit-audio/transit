@@ -72,73 +72,6 @@ static PLATE: [Row; 1] = [&[
     sec("Mix", 1, &[Knob("mix", "Mix")]),
 ]];
 
-/// transit's addition (#243) in the older panel system, shared by the ported voices still in it:
-/// the shaper, the filter and both LFOs in one row of two lines, so the
-/// expanded window stays within 800 pt (1080p at 125% with the title bar). The Macro Oscillator,
-/// the Resonator, the Texture Synth and the Modal Voice draw theirs in the design language (326-M, #778,
-/// `crate::instrument_editor`).
-pub(crate) const SHAPER_ROW: Row = &[
-    sec(
-        "Shaper",
-        3,
-        &[
-            Toggle("shaper", "Shaper"),
-            Knob("amp_velocity", "Velocity"),
-            Knob("amp_attack", "Attack"),
-            Knob("amp_decay", "Decay"),
-            Knob("amp_sustain", "Sustain"),
-            Knob("amp_release", "Release"),
-        ],
-    ),
-    // The filter on the first line, its envelope on the second.
-    sec(
-        "Filter",
-        6,
-        &[
-            Choice("filter_mode", "Mode"),
-            Choice("filter_slope", "Slope"),
-            Knob("drive", "Drive"),
-            Knob("cutoff", "Cutoff"),
-            Knob("resonance", "Resonance"),
-            Knob("key_track", "Key Track"),
-            Knob("filter_env_amount", "Env Amount"),
-            Knob("filter_attack", "Attack"),
-            Knob("filter_decay", "Decay"),
-            Knob("filter_sustain", "Sustain"),
-            Knob("filter_release", "Release"),
-        ],
-    ),
-    sec(
-        "LFO 1",
-        4,
-        &[
-            Choice("lfo1_shape", "Shape"),
-            Knob("lfo1_rate", "Rate"),
-            Toggle("lfo1_sync", "Sync"),
-            Choice("lfo1_division", "Division"),
-            Toggle("lfo1_retrigger", "Retrigger"),
-            Knob("lfo1_fade", "Fade In"),
-            Knob("lfo1_amount", "Amount"),
-        ],
-    ),
-    sec(
-        "LFO 2",
-        4,
-        &[
-            Choice("lfo2_shape", "Shape"),
-            Knob("lfo2_rate", "Rate"),
-            Toggle("lfo2_sync", "Sync"),
-            Choice("lfo2_division", "Division"),
-            Toggle("lfo2_retrigger", "Retrigger"),
-            Knob("lfo2_fade", "Fade In"),
-            Knob("lfo2_amount", "Amount"),
-        ],
-    ),
-];
-
-/// The modulation matrix's row, below the shaper.
-pub(crate) const MATRIX_ROW: Row = &[sec("Modulation Matrix", 1, &[Matrix])];
-
 /// The line above the shaper and the matrix (#243: the panel labels them as transit's addition).
 /// Shared by the panels still in the older system (the ported voices);
 /// the name stays from when the Macro Oscillator used it too (326-M moved it to section bars).
@@ -316,10 +249,9 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui, key: (TrackId, usize), ins: &Inser
 }
 
 /// The row of a plug-in's layout where transit's addition (the shaper and the matrix) starts.
-fn addition_row(plugin: &str) -> Option<usize> {
-    match plugin {
-        _ => None,
-    }
+/// No layout has one since the ported voices moved to `crate::instrument_editor` (#778).
+fn addition_row(_plugin: &str) -> Option<usize> {
+    None
 }
 
 /// The line above the ported voices' shaper and matrix: it labels them as transit's addition
