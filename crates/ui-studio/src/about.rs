@@ -1,15 +1,19 @@
-//! Help > About transit: the wordmark, the version, the repository link, the fork credit to SoundCraft, the licenses, the
+//! Help > About transit: the wordmark, the version, the repository link, the licenses with the origin credit to SoundCraft
+//! (#738: it lives with the other credits, not under the version), the
 //! trademark notices (#737), the third-party credits and notices (the Macro Oscillator's, ADR 0033; libopus's, ADR 0048) and a button that copies the facts a bug report needs.
 
 use crate::StudioApp;
 use crate::arrange::{R4, r4};
 use crate::theme::{SPACE, TOKENS};
 
-/// Where transit's code is based, and the credit link (moved here from the Help menu).
-const CREDIT: &str = "Forked from SoundCraft by storytold, October 2026";
-const CREDIT_LINK: &str = "github.com/storytold/soundcraft";
+/// The origin credit, in the licenses section with the other credits (#738): the whole line, and its three parts (the
+/// middle one is the link).
+const CREDIT: &str = "Based on SoundCraft by storytold (MIT or Apache 2.0)";
+const CREDIT_BEFORE: &str = "Based on ";
+const CREDIT_LINK: &str = "SoundCraft by storytold";
+const CREDIT_AFTER: &str = " (MIT or Apache 2.0)";
 const CREDIT_URL: &str = "https://github.com/storytold/soundcraft";
-/// transit's own repository, linked above the lineage lines.
+/// transit's own repository, linked under the version.
 const REPO_LINK: &str = "github.com/transit-audio/transit";
 const REPO_URL: &str = "https://github.com/transit-audio/transit";
 const LICENSES: &str = "MIT OR Apache-2.0";
@@ -153,12 +157,16 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                 }
                 s.repo = REPO_URL.to_string();
                 ui.hyperlink_to(REPO_LINK, REPO_URL);
-                s.credit = CREDIT.to_string();
-                ui.label(egui::RichText::new(CREDIT).color(TOKENS.text_dim));
-                ui.hyperlink_to(CREDIT_LINK, CREDIT_URL);
                 ui.add_space(SPACE / 2.0);
                 s.licenses = LICENSES.to_string();
                 ui.label(egui::RichText::new(format!("Licensed {LICENSES}")).color(TOKENS.text_dim));
+                s.credit = CREDIT.to_string();
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.label(egui::RichText::new(CREDIT_BEFORE).color(TOKENS.text_dim));
+                    ui.hyperlink_to(CREDIT_LINK, CREDIT_URL);
+                    ui.label(egui::RichText::new(CREDIT_AFTER).color(TOKENS.text_dim));
+                });
                 ui.label(egui::RichText::new(crate::update::PRIVACY).color(TOKENS.text_dim).size(11.0));
                 ui.add_space(SPACE / 2.0);
                 s.third_party = THIRD_PARTY.to_string();

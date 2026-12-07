@@ -82,7 +82,7 @@ fn the_help_menu_opens_about_with_wordmark_version_and_credit() {
     let about = t.inspect()["about"].clone();
     assert_eq!(about["open"], true);
     assert_eq!(about["version"], "transit 9.9.9-test");
-    assert_eq!(about["credit"], "Forked from SoundCraft by storytold, October 2026");
+    assert_eq!(about["credit"], "Based on SoundCraft by storytold (MIT or Apache 2.0)", "#738: the origin credit is with the licenses");
     assert_eq!(about["repo"], "https://github.com/transit-audio/transit");
     assert_eq!(about["licenses"], "MIT OR Apache-2.0");
     // ADR 0033: the ported instrument's original author and the port's author, with their notices.
