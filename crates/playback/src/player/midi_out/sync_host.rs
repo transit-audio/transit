@@ -30,7 +30,7 @@
 //! A record whose plan has no map (an older plan the book no longer keeps) is observed against a
 //! default map under a plan it cannot match, so the sender faults the ports rather than guess.
 
-use super::sync::{Counts, GuardRequest, Outcome, PortConfig, Sender, Status};
+use super::sync::{Counts, GuardRequest, Outcome, PortConfig, Sender, Status, StoppedLocate};
 use super::sync_link::{self, Claim, Lease};
 use super::*;
 use crate::plan_bridge::MapBook;
@@ -185,6 +185,19 @@ impl Worker {
         for port in &mail.resync {
             self.sync_resync(port);
         }
+        if let Some(locate) = mail.stopped {
+            self.sync_stopped(locate);
+        }
+    }
+
+    /// The host's stopped position, after the binding, the guard and the Resyncs of the same pass,
+    /// and before the lane is drained: evidence already in the lane is observed after it.
+    fn sync_stopped(&mut self, locate: StoppedLocate) {
+        let now = self.now();
+        if let Some(sender) = &mut self.sync.sender {
+            sender.stopped(locate, now);
+        }
+        self.dirty = true;
     }
 
     fn sync_bind(&mut self, lane: applied::Consumer, book: Arc<MapBook>) {
@@ -407,6 +420,16 @@ impl Out {
             }
         });
         left
+    }
+
+    /// The host's newest stopped position (ADR 0043 section 5), retained for the worker like the
+    /// guard outcome (newest wins). A revision already handed over is not handed over again.
+    pub fn sync_stopped(&mut self, locate: StoppedLocate) {
+        if self.sync_stopped_last.is_some_and(|last| (locate.reset_generation, locate.revision) <= last) {
+            return;
+        }
+        self.sync_stopped_last = Some((locate.reset_generation, locate.revision));
+        self.mail(|mail| mail.stopped = Some(locate));
     }
 
     /// This output worker's instance.

@@ -365,3 +365,4 @@ fn observing_and_dispatching_allocate_nothing() {
 
 mod faults;
 mod recovery;
+mod stopped;

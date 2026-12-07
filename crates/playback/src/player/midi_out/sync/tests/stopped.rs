@@ -1,0 +1,92 @@
+//! Stopped SPP (ADR 0043 section 5, slice-1 output evidence; installment 1d part 3): a completed
+//! stopped position the host published produces SPP only on a port that sends Song Position and
+//! whose receiver is confirmed stopped, while the latest evidence is not playing, and only for a
+//! publication no older than one already taken (reset generation, then revision). Otherwise the
+//! position waits for the next ordered start.
+use super::*;
+
+fn locate(reset_generation: u64, revision: u64, song_position: Option<u16>) -> StoppedLocate {
+    StoppedLocate { reset_generation, revision, song_position }
+}
+
+/// The exact sixteenth of a stopped position, under the session tempo map: never floored, never
+/// negative, never beyond the SPP range.
+#[test]
+fn a_stopped_position_has_a_song_position_only_when_exactly_representable() {
+    let map = TempoMap::default();
+    let rate = transit_time::SampleRate::new(48_000).unwrap();
+    let spp = |s: i64| stopped_song_position(&map, rate, s);
+    assert_eq!(spp(0), Some(0));
+    assert_eq!(spp(8 * SIXTEENTH), Some(8));
+    assert_eq!(spp(8 * SIXTEENTH + 1), None, "unaligned: no floored SPP");
+    assert_eq!(spp(8 * SIXTEENTH - 1), None);
+    assert_eq!(spp(-SIXTEENTH), None, "before bar 1");
+    assert_eq!(spp(16_383 * SIXTEENTH), Some(16_383));
+    assert_eq!(spp(16_384 * SIXTEENTH), None, "beyond the SPP range");
+    let slow = TempoMap::new(90.0, 4, 4).unwrap();
+    assert_eq!(stopped_song_position(&slow, rate, 8_000), Some(1), "the session map's own sixteenth");
+    assert_eq!(stopped_song_position(&slow, rate, SIXTEENTH), None);
+}
+
+/// A receiver never started (stopped) gets the SPP at once; a running receiver, an owed Stop and
+/// playing evidence produce nothing; after its Stop went out the receiver is confirmed stopped.
+#[test]
+fn a_stopped_locate_sends_spp_only_to_a_confirmed_stopped_receiver() {
+    let mut rig = Rig::new(song());
+    rig.sender.stopped(locate(0, 0, Some(8)), H0);
+    assert_eq!(sent(&rig.run(H0, H0)), [(Message::SongPosition(8), H0)], "sent at once");
+    assert_eq!(rig.sender.status(0, H0), Status::Stopped, "SPP starts nothing");
+
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::Start, host(48_000) - LEAD)]);
+    rig.sender.stopped(locate(0, 1, Some(4)), 3 * H0);
+    assert!(rig.run(3 * H0, 3 * H0).is_empty(), "playing evidence: nothing");
+
+    // The Stop record queues the wire Stop at its boundary: not yet confirmed stopped.
+    let stop_frame = 96_000 + 48_000;
+    rig.feed(record(1, AppliedKind::Stop, 96_000, false, stop_frame), 3 * H0);
+    rig.sender.stopped(locate(0, 2, Some(4)), 3 * H0);
+    assert!(rig.sender.scheduled().iter().all(|w| w.message == Message::Stop), "no SPP while the Stop is owed");
+    assert_eq!(sent(&rig.run(3 * H0, 4 * H0)), [(Message::Stop, host(stop_frame))]);
+    // Confirmed stopped now.
+    rig.sender.stopped(locate(0, 3, Some(4)), 4 * H0);
+    assert_eq!(sent(&rig.run(4 * H0, 4 * H0)), [(Message::SongPosition(4), 4 * H0)]);
+}
+
+/// Supersession: a publication no newer than one taken does nothing (the same revision again, an
+/// older one); a newer reset generation is newer whatever its revision. An unrepresentable
+/// position sends nothing.
+#[test]
+fn an_older_or_repeated_stopped_publication_is_superseded() {
+    let mut rig = Rig::new(song());
+    rig.sender.stopped(locate(3, 5, Some(2)), H0);
+    assert_eq!(sent(&rig.run(H0, H0)), [(Message::SongPosition(2), H0)]);
+    rig.sender.stopped(locate(3, 5, Some(2)), H0);
+    rig.sender.stopped(locate(3, 4, Some(7)), H0);
+    rig.sender.stopped(locate(2, 9, Some(7)), H0);
+    assert!(rig.run(H0, H0).is_empty(), "the same, an older revision, an older reset generation: superseded");
+    rig.sender.stopped(locate(4, 0, Some(6)), H0);
+    assert_eq!(sent(&rig.run(H0, H0)), [(Message::SongPosition(6), H0)], "a newer reset generation");
+    rig.sender.stopped(locate(4, 1, None), H0);
+    assert!(rig.run(H0, H0).is_empty(), "unaligned or out of range: the target waits for the next start");
+}
+
+/// Ports that may not send it: Song Position off (Pattern), Transport off, a faulted port.
+#[test]
+fn stopped_spp_needs_song_position_and_a_port_that_is_not_faulted() {
+    let mut pattern = Rig::new(PortConfig { song_position: false, ..song() });
+    pattern.sender.stopped(locate(0, 0, Some(8)), H0);
+    assert!(pattern.run(H0, H0).is_empty(), "Pattern mode sends no SPP");
+
+    let mut rig = Rig::new(song());
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    rig.run(H0, 3 * H0);
+    rig.watch.lose();
+    let now = 3 * H0;
+    // Resync sees the loss (as in the recovery tests): the port faults and owes its sticky Stop.
+    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, now);
+    assert_eq!(sent(&rig.run(now, now)), [(Message::Stop, now)]);
+    assert_eq!(rig.sender.status(0, now), Status::Fault);
+    rig.sender.stopped(locate(0, 0, Some(8)), now);
+    assert!(rig.run(now, now).is_empty(), "a faulted port waits for its explicit recovery");
+}

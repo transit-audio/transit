@@ -24,6 +24,21 @@ pub(super) const MAX_SPP: i64 = 16_383;
 const MIN_LEAD_NS: i64 = 5_000_000;
 const NS: i128 = 1_000_000_000;
 
+/// The sixteenth (from bar 1) the session position `position` is exactly at under `map`, if any:
+/// the rule [`Progression::aligned`] applies to a record's position.
+pub(super) fn aligned_sixteenth(map: &TempoMap, rate: SampleRate, position: Samples) -> Option<i64> {
+    let sample = |n: i64| map.tick_to_samples(n.saturating_mul(SIXTEENTH), rate);
+    let ticks = map.samples_to_ticks_f(position, rate);
+    let mut n = (ticks / SIXTEENTH as f64).floor() as i64;
+    while sample(n) < position {
+        n = n.saturating_add(1);
+    }
+    while n > i64::MIN && sample(n - 1) >= position {
+        n -= 1;
+    }
+    (sample(n) == position).then_some(n)
+}
+
 /// One record's progression, under the tempo map of its plan.
 pub(super) struct Progression<'a> {
     event: &'a AppliedEvent,

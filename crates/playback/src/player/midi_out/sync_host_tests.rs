@@ -465,3 +465,28 @@ fn the_resync_mailbox_keeps_only_configured_ports_and_at_most_one_workers_ports(
     rig.clock.settle();
     assert!(rig.out.shared.mail.lock().unwrap().resync.is_empty(), "the worker took them");
 }
+
+/// Stopped SPP through the worker (ADR 0043 section 5, installment 1d part 3): the host's stopped
+/// position reaches the worker through its mailbox and goes out at once on a confirmed stopped
+/// receiver; a revision already handed over is not handed over again; once the evidence the
+/// worker observed says playing, a later stopped publication sends nothing (negative control: with
+/// the playing check removed, the second publication's SPP went out while the receiver ran).
+#[test]
+fn the_hosts_stopped_position_reaches_the_wire_only_while_the_receiver_is_stopped() {
+    use super::sync::StoppedLocate;
+    let mut rig = Rig::new(&[0.0]);
+    rig.acknowledge();
+    rig.out.sync_stopped(StoppedLocate { reset_generation: 1, revision: 4, song_position: Some(8) });
+    rig.clock.settle();
+    assert_eq!(rig.fake.sent(&rig.keys[0]), [vec![0xf2, 8, 0]], "SPP 8, at once");
+    rig.out.sync_stopped(StoppedLocate { reset_generation: 1, revision: 4, song_position: Some(8) });
+    rig.clock.settle();
+    assert_eq!(rig.sent(0), [0xf2], "the same revision is not handed over again");
+
+    rig.publish(AppliedKind::Start, true, 48_000);
+    rig.clock.step_to(host(48_000));
+    assert_eq!(rig.sent(0), [0xf2, START]);
+    rig.out.sync_stopped(StoppedLocate { reset_generation: 1, revision: 5, song_position: Some(16) });
+    rig.clock.settle();
+    assert_eq!(rig.sent(0), [0xf2, START], "playing: no stopped SPP");
+}

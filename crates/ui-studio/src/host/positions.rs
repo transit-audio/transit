@@ -7,8 +7,9 @@
 //! or a Park completion (record section 9: both write the retained position, in the Stopped phase)
 //! is published as a [`StoppedPosition`]: the retained position, with the session reset generation
 //! and an ordered revision, whenever it changes the position or the reset generation. A cursor move
-//! does not change the retained position and publishes nothing. Observational: nothing reads it
-//! before the record's activation, and every position is written as before.
+//! does not change the retained position and publishes nothing. The host hands it to the hosted
+//! transport sender for stopped SPP ([`StudioApp::stopped_sync_locate`]); every position is written
+//! as before, and with every sync output forced Off before the record's activation nothing is sent.
 
 use crate::StudioApp;
 use crate::host::lifecycle::TransportPhase;
@@ -74,5 +75,28 @@ impl StudioApp {
     /// the record's activation on.
     pub fn stopped_position(&self) -> Option<StoppedPosition> {
         self.positions.stopped
+    }
+
+    /// The latest stopped-position publication as the hosted transport sender takes it, while it
+    /// may still produce a stopped SPP (ADR 0043 section 5, slice-1 output evidence): the phase is
+    /// Stopped (no admitted start or stop continuation, no held or deferred work) with playback not
+    /// observed, and the publication was written under the current session reset generation.
+    /// Otherwise `None`: nothing is handed over, and the next ordered start carries the position.
+    /// The Song Position is the session tempo map's exact sixteenth, when representable. The
+    /// sender keeps the rest of the rule: a confirmed stopped receiver and supersession by revision.
+    pub(crate) fn stopped_sync_locate(&self) -> Option<transit_playback::player::midi_out::sync::StoppedLocate> {
+        let stopped = self.positions.stopped?;
+        if self.engine.transport.playing
+            || !matches!(self.lifecycle.phase, TransportPhase::Stopped)
+            || stopped.reset_generation != self.admission.reset_generation
+        {
+            return None;
+        }
+        let session = self.engine.session();
+        Some(transit_playback::player::midi_out::sync::StoppedLocate {
+            reset_generation: stopped.reset_generation,
+            revision: stopped.revision,
+            song_position: transit_playback::player::midi_out::sync::stopped_song_position(&session.tempo, session.sample_rate, stopped.position),
+        })
     }
 }

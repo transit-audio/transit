@@ -344,6 +344,11 @@ impl Native {
         self.out.sync_resync(port);
     }
 
+    /// The host's newest stopped position, for stopped SPP.
+    pub(super) fn sync_stopped(&mut self, locate: midi_out::sync::StoppedLocate) {
+        self.out.sync_stopped(locate);
+    }
+
     pub(super) fn sync_status(&self) -> midi_out::sync_host::SyncStatus {
         self.out.sync_status()
     }

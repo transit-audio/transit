@@ -103,3 +103,43 @@ fn a_publication_carries_the_reset_generation_it_was_written_under() {
     assert_eq!(after.position, 12_000);
     assert!(after.revision > first.revision);
 }
+
+/// Stopped SPP (installment 1d part 3): the host hands its stopped position to the hosted sender
+/// only while it may still produce a stopped SPP: the Stopped phase with playback not observed and
+/// the publication under the current reset generation. A start admitted and pending, playback and
+/// a stop continuation hand over nothing; the Song Position is the session map's exact sixteenth
+/// (an unaligned position has none). Negative control: with the phase check removed, a publication
+/// was handed over while the start was pending.
+#[test]
+fn the_host_hands_over_a_stopped_position_only_while_it_may_produce_a_stopped_spp() {
+    let mut d = app();
+    let at = {
+        let s = d.app.engine.session();
+        s.tempo.tick_to_samples(8 * 240, s.sample_rate)
+    };
+    d.app.run("transport.locate", json!({"at": at})).unwrap();
+    steps(&mut d, 3);
+    let published = d.app.stopped_position().unwrap();
+    let handed = d.app.stopped_sync_locate().expect("stopped: handed over");
+    assert_eq!((handed.reset_generation, handed.revision, handed.song_position), (published.reset_generation, published.revision, Some(8)));
+    d.app.run("transport.locate", json!({"at": at + 1})).unwrap();
+    steps(&mut d, 3);
+    assert_eq!(d.app.stopped_sync_locate().map(|l| l.song_position), Some(None), "unaligned: no Song Position");
+
+    d.app.run("transport.play", json!({})).unwrap();
+    assert!(matches!(d.app.lifecycle.phase, TransportPhase::StartPending), "{:?}", d.app.lifecycle.phase);
+    assert!(d.app.stopped_sync_locate().is_none(), "an admitted start can supersede it");
+    steps(&mut d, 10);
+    assert!(d.app.is_playing(), "{}", d.app.status);
+    assert!(d.app.stopped_sync_locate().is_none(), "playing");
+    d.app.run("transport.stop", json!({})).unwrap();
+    assert!(matches!(d.app.lifecycle.phase, TransportPhase::StopPending { .. }), "{:?}", d.app.lifecycle.phase);
+    assert!(d.app.stopped_sync_locate().is_none(), "a stop continuation can supersede it");
+    steps(&mut d, 10);
+    let parked = d.app.stopped_sync_locate().expect("stopped again: the Park completion");
+    assert!(parked.revision > handed.revision);
+
+    // A publication of an earlier reset generation is never handed over.
+    d.app.admission.reset_generation += 1;
+    assert!(d.app.stopped_sync_locate().is_none());
+}

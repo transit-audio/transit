@@ -200,6 +200,9 @@ impl StudioApp {
         // section 5). Off until the record's activation, so the list is empty.
         player.configure_midi_buttons(self.ui.midi_transport.clone());
         player.configure_midi_sync(sync_outputs(&self.ui.midi_sync));
+        if let Some(locate) = self.stopped_sync_locate() {
+            player.stopped_midi_sync(locate);
+        }
         let (lost, events) = player.take_midi_buttons();
         #[cfg(test)]
         let events = [events, std::mem::take(&mut self.test_midi_buttons)].concat();

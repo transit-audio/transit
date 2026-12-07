@@ -152,6 +152,28 @@ pub struct Wire {
     pub late: bool,
 }
 
+/// A completed stopped position effect the host published (ADR 0043 section 5, slice-1 output
+/// evidence: a stopped Locate or a Park target applied at completion), as the sender takes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoppedLocate {
+    /// The host's session reset generation it was written under.
+    pub reset_generation: u64,
+    /// The host's ordered position revision.
+    pub revision: u64,
+    /// The Song Position the stopped position is exactly at ([`stopped_song_position`]); `None`
+    /// (unaligned, before bar 1 or beyond the range): no SPP, the target stays for the next
+    /// ordered start.
+    pub song_position: Option<u16>,
+}
+
+/// The Song Position a stopped position `position` (session samples at `rate`) is exactly at under
+/// the session tempo map `map`: a sixteenth from bar 1 within `0..=16383`, with no remainder. An
+/// unaligned stopped locate never transmits a floored SPP (ADR 0043 section 5).
+#[must_use]
+pub fn stopped_song_position(map: &TempoMap, rate: transit_time::SampleRate, position: transit_time::Samples) -> Option<u16> {
+    timing::aligned_sixteenth(map, rate, position).filter(|n| (0..=MAX_SPP).contains(n)).and_then(|n| u16::try_from(n).ok())
+}
+
 /// What the caller's send reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -279,6 +301,8 @@ pub struct Sender {
     stale: u64,
     /// Records of the bound runtime not trusted because they may predate a reported loss.
     untrusted: u64,
+    /// The newest stopped position taken: (reset generation, revision).
+    stopped: Option<(u64, u64)>,
 }
 
 impl Sender {
@@ -298,6 +322,7 @@ impl Sender {
             revision: 0,
             stale: 0,
             untrusted: 0,
+            stopped: None,
         }
     }
 
@@ -533,6 +558,36 @@ impl Sender {
         p.plan = Plan::Idle;
         if anchor.playing {
             self.start(port, &anchor, map, now_ns as i64, now_ns, false);
+        }
+    }
+
+    /// A stopped position the host published (ADR 0043 section 5): it produces a stopped SPP, sent
+    /// at once, on every port that sends Song Position and whose receiver is confirmed stopped (no
+    /// Start or Continue was the last start-or-stop message it sent, nothing is scheduled or owed on
+    /// it, no start or recovery is planned or held, and it is not faulted), while the latest
+    /// trustworthy evidence is not playing. A publication no newer than one already taken (by reset
+    /// generation, then revision) is superseded and does nothing; so does one without a
+    /// representable Song Position. Otherwise nothing is sent: the next ordered start carries the
+    /// position (its own applied record's).
+    pub fn stopped(&mut self, locate: StoppedLocate, now_ns: u64) {
+        let key = (locate.reset_generation, locate.revision);
+        if self.stopped.is_some_and(|taken| key <= taken) {
+            return;
+        }
+        self.stopped = Some(key);
+        let Some(n) = locate.song_position else { return };
+        if self.anchor.is_some_and(|a| a.playing) {
+            return;
+        }
+        for i in 0..self.ports.len() {
+            let confirmed = self
+                .ports
+                .get(i)
+                .is_some_and(|p| p.active && p.config.transport && p.config.song_position && !p.draining && !p.running && p.plan == Plan::Idle)
+                && !self.sending(i);
+            if confirmed {
+                self.enqueue(i, Message::SongPosition(n), now_ns as i64, now_ns);
+            }
         }
     }
 

@@ -50,6 +50,8 @@ pub(super) struct Mail {
     pub(super) guard: Option<(u64, MidiGuardUpdate)>,
     /// Explicit Resyncs, one per port.
     pub(super) resync: Vec<MidiOutPort>,
+    /// The host's newest stopped position (newest wins).
+    pub(super) stopped: Option<super::sync::StoppedLocate>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

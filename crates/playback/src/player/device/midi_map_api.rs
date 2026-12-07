@@ -56,6 +56,17 @@ impl Player {
         }
     }
 
+    /// The host's newest stopped position (ADR 0043 section 5) for the hosted transport sender's
+    /// stopped SPP. Retained for the worker; without MIDI, or busy, it does nothing (no stopped SPP:
+    /// the next ordered start carries the position).
+    pub fn stopped_midi_sync(&self, locate: crate::player::midi_out::sync::StoppedLocate) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.sync_stopped(locate);
+        }
+    }
+
     /// The hosted transport sender's state as its worker last published it.
     pub fn midi_sync_status(&self) -> crate::player::SyncStatus {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(|m| m.sync_status())).unwrap_or_default()
