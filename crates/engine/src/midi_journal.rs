@@ -124,8 +124,8 @@ pub fn journal_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 /// Appends a pass's events to its journal file. The file is created, with its header, at the first
-/// append (the pass has latched), events or not: a journal holding no event says no MIDI was
-/// played, so a journal a recording plan names that is missing was lost (#25).
+/// append (the pass has latched), events or not. A header-only journal means no MIDI events
+/// survived in the journal; a missing journal named by a recording plan is unavailable (#25).
 pub struct Writer {
     path: PathBuf,
     file: Option<BufWriter<std::fs::File>>,
@@ -153,14 +153,26 @@ impl Writer {
     }
 
     /// Append `records` (from the pass's events up to `consumed`, none at all too), creating the
-    /// file with `header` first. Flushes when [`FLUSH_EVERY`] has passed. A failure is returned
-    /// once; later calls do nothing, so a full disk does not stop the recording.
+    /// file with `header` first and flushing the header immediately. Flushes events when
+    /// [`FLUSH_EVERY`] has passed. A failure is returned once; later calls do nothing, so a full
+    /// disk does not stop the recording.
     pub fn append(&mut self, header: &Header, records: &[Record], consumed: usize) -> std::io::Result<()> {
+        self.append_with_flush_due(header, records, consumed, |w| w.flushed.elapsed() >= FLUSH_EVERY)
+    }
+
+    /// The append path with the periodic-flush readout supplied, so tests need no clock.
+    fn append_with_flush_due(
+        &mut self,
+        header: &Header,
+        records: &[Record],
+        consumed: usize,
+        due: impl FnOnce(&Self) -> bool,
+    ) -> std::io::Result<()> {
         self.consumed = self.consumed.max(consumed);
         if self.failed {
             return Ok(());
         }
-        let written = self.write(header, records).and_then(|()| if self.flushed.elapsed() >= FLUSH_EVERY { self.flush() } else { Ok(()) });
+        let written = self.write(header, records).and_then(|()| if due(self) { self.flush() } else { Ok(()) });
         if written.is_err() {
             self.failed = true;
         }
@@ -203,6 +215,7 @@ impl Writer {
             }
             let mut file = BufWriter::new(std::fs::File::create(&self.path)?);
             line(&mut file, header)?;
+            file.flush()?;
             self.file = Some(file);
         }
         let Some(file) = self.file.as_mut() else { return Ok(()) };
@@ -291,7 +304,7 @@ impl Journal {
 /// Rebuild the clips of the journal at `path` into `e` through the normal take path, cut into laps by the loop the take recorded under (the header's
 /// `loop_range`, #85), as one
 /// "Record" undo step. The new clips are named `<Track>_recovered`; notes merged into a clip that
-/// was already there keep its name. Returns the clips touched; none when nothing was played.
+/// was already there keep its name. Returns the clips touched; none when no MIDI can be placed.
 pub fn recover(e: &mut Engine, path: &Path) -> Result<Vec<ClipId>> {
     recover_with_takes(e, path, Vec::new()).map(|r| r.clips)
 }
@@ -430,12 +443,12 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_is_journaled_with_its_header_and_flushed() {
+    fn the_latch_append_flushes_the_header_before_any_events() {
         let d = dir("write");
         let mut w = Writer::new(d.join("s.midijournal"));
         let h = header(vec![TrackId(1)]);
-        w.append(&h, &[], 0).unwrap();
-        w.flush().unwrap();
+        // No periodic flush is due: the latch-time append must flush the header itself.
+        w.append_with_flush_due(&h, &[], 0, |_| false).unwrap();
         let empty = read(w.path()).unwrap();
         assert_eq!((empty.header.clone(), empty.records.len()), (h.clone(), 0), "the header is written before any event");
         let records = two_notes();
