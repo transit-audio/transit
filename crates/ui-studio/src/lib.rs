@@ -896,6 +896,8 @@ mod record_reveal_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
+mod retention_failure_tests;
+#[cfg(test)]
 #[cfg(test)]
 mod save_notes_tests;
 #[cfg(test)]

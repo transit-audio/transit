@@ -67,23 +67,26 @@ impl StudioApp {
     /// the writer is dropped (the file closed) before the copy is read. Nothing the session does
     /// afterwards (another recording, its journal handoff, a save, a close) touches that folder;
     /// every later launch offers it until it is recovered or discarded. The original journal file
-    /// is never deleted here. The reason when the folder could not be written: then no plan is
-    /// published (the journal and the take files stay on disk and are listed in the session all
-    /// the same).
+    /// is never deleted here. Returns the folder, or why the pass was not stored (#25): there is no
+    /// autosave folder, or the folder could not be written (then no plan is published). Either way
+    /// the journal and the take files stay on disk, untouched, and are listed in the session all
+    /// the same; nothing says the pass was stored for recovery.
     pub(super) fn retain_refused(
         &mut self,
         journal: Option<transit_engine::midi_journal::Writer>,
         plan: &transit_engine::io::Recording,
-    ) -> Option<String> {
+    ) -> Result<std::path::PathBuf, NotRetained> {
         let plan =
             transit_engine::io::Recording { midi_journal: journal.as_ref().map(|j| j.path().to_path_buf()), midi_placed: false, ..plan.clone() };
         // The writer only closes the file: a refused pass's journal stays on disk, complete, for
         // `retain` to copy.
         drop(journal);
-        let root = self.autosave_dir.clone()?;
+        let not_retained = |why| NotRetained { why, folders: files_folders(&plan) };
+        let Some(root) = self.autosave_dir.clone() else { return Err(not_retained(NotRetainedWhy::NoAutosaveFolder)) };
         #[cfg(test)]
         self.checkpoints.push((self.engine.session_arc(), Some(plan.clone())));
-        transit_engine::autosave::retain(&root, self.engine.session(), self.engine.path.as_deref(), &plan).err().map(|e| e.to_string())
+        transit_engine::autosave::retain(&root, self.engine.session(), self.engine.path.as_deref(), &plan)
+            .map_err(|e| not_retained(NotRetainedWhy::WriteFailed(e.to_string())))
     }
 
     /// Move a held journal along (see [`StudioApp::hold_journal`]); every frame.
@@ -228,6 +231,49 @@ impl StudioApp {
     }
 }
 
+/// A refused pass that was not stored for crash recovery ([`StudioApp::retain_refused`]): why, and
+/// the folders its files are still in. Its text is what the status line says of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotRetained {
+    pub why: NotRetainedWhy,
+    pub folders: Vec<std::path::PathBuf>,
+}
+
+/// Why a refused pass was not stored for crash recovery.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotRetainedWhy {
+    /// The app has no autosave folder.
+    NoAutosaveFolder,
+    /// Its recovery folder could not be written: the error.
+    WriteFailed(String),
+}
+
+impl std::fmt::Display for NotRetained {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = match &self.why {
+            NotRetainedWhy::NoAutosaveFolder => "there is no autosave folder".to_string(),
+            NotRetainedWhy::WriteFailed(e) => format!("its recovery folder could not be written: {e}"),
+        };
+        write!(f, "It could not be stored for crash recovery ({why})")?;
+        if !self.folders.is_empty() {
+            let folders: Vec<String> = self.folders.iter().map(|d| d.display().to_string()).collect();
+            write!(f, "; its files are still on disk in {}", folders.join(", "))?;
+        }
+        write!(f, ".")
+    }
+}
+
+/// The folders the take files and the journal of `plan` are in, each once, in plan order.
+fn files_folders(plan: &transit_engine::io::Recording) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    for dir in plan.takes.iter().map(|t| t.path.as_path()).chain(plan.midi_journal.as_deref()).filter_map(std::path::Path::parent) {
+        if !out.iter().any(|d| d == dir) {
+            out.push(dir.to_path_buf());
+        }
+    }
+    out
+}
+
 /// The status after recovering a session whose `n` audio files could not be found.
 fn recovered_with_missing(name: &str, n: usize) -> String {
     let (count, verb) = (super::recording::counted(n, "audio file"), if n == 1 { "is" } else { "are" });
@@ -249,5 +295,16 @@ mod plural_tests {
         assert_eq!(recovered_with_missing("S", 2), "Recovered “S”, but 2 audio files are missing. Save it to keep the changes.");
         assert_eq!(recovered_clips(1), "1 recovered MIDI clip from the interrupted recording.");
         assert_eq!(recovered_clips(2), "2 recovered MIDI clips from the interrupted recording.");
+    }
+
+    #[test]
+    fn a_pass_not_stored_says_why_and_where_its_files_are() {
+        let no_folder = NotRetained { why: NotRetainedWhy::NoAutosaveFolder, folders: Vec::new() };
+        assert_eq!(no_folder.to_string(), "It could not be stored for crash recovery (there is no autosave folder).");
+        let failed = NotRetained { why: NotRetainedWhy::WriteFailed("disk full".into()), folders: vec!["a".into(), "b".into()] };
+        assert_eq!(
+            failed.to_string(),
+            "It could not be stored for crash recovery (its recovery folder could not be written: disk full); its files are still on disk in a, b."
+        );
     }
 }

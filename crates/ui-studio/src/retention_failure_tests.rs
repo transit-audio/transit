@@ -1,0 +1,110 @@
+//! A refused pass that could not be stored for crash recovery (#25): the status says so, why,
+//! and where its files still are, never that it was stored, and nothing of it is deleted. A
+//! synthetic MIDI pass on a track out of take numbers stands in for the audio thread (120 bpm,
+//! 4/4, 48 kHz: a beat is 24,000 samples); nothing opens a device.
+
+use crate::{Services, StudioApp};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use transit_engine::Engine;
+use transit_engine::midi_journal;
+use transit_mix::{Message, NoteId};
+use transit_model::{Clip, TrackId};
+use transit_playback::MidiTake;
+use transit_playback::midi_capture::CapturedEvent;
+use transit_playback::record::start::Point;
+use transit_playback::timeline_map::Position;
+
+const BEAT: i64 = 24_000;
+const LATCH: u64 = 10_000;
+const REFUSED: &str = "Recording kept but not placed: take numbers are exhausted";
+
+fn folder(name: &str) -> transit_test_support::TestDir {
+    let d = transit_test_support::TestDir::new(&format!("retention-failure-{name}"));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn on(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
+    CapturedEvent { frame, track, channel: 0, message: Message::NoteOn { key, velocity: 100, id: NoteId::NONE }, approximate: false }
+}
+
+/// An app with `autosave` as its autosave folder and an armed MIDI track whose two takes are
+/// numbered `u32::MAX - 1` and `u32::MAX`, a pass on it journaled to `journal` and stopped: the
+/// pass has no number left and is refused.
+fn refused_pass(autosave: Option<PathBuf>, journal: &Path) -> StudioApp {
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    app.autosave_dir = autosave;
+    let t = TrackId(app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+    app.run("mix.record_arm", json!({"tracks": [t.0], "value": true})).unwrap();
+    let s = app.engine.session_mut();
+    let (a, b) = (s.new_clip_id(), s.new_clip_id());
+    let tr = s.track_mut(t).unwrap();
+    let mut old = Clip::midi(a, "Old", 0, 4 * BEAT, transit_midi::Sequence::default());
+    old.take = Some(u32::MAX - 1);
+    let mut newest = Clip::midi(b, "Newest", 0, 4 * BEAT, transit_midi::Sequence::default());
+    newest.take = Some(u32::MAX);
+    tr.playlists[0].clips.push(newest);
+    tr.playlists.push(transit_model::Playlist::new("Keys.02"));
+    tr.playlists[1].clips.push(old);
+    app.midi_journal = Some(midi_journal::Writer::new(journal.to_path_buf()));
+    app.record_start = 0;
+    app.take_plan = Some(transit_engine::io::Recording {
+        pass: Some(4 * BEAT),
+        rate: 48_000,
+        midi_journal: Some(journal.to_path_buf()),
+        count_in: Some(0),
+        ..transit_engine::io::Recording::new(0)
+    });
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(7 * BEAT, None, None);
+    let start = Point { host_ns: 0, output_frame: LATCH, position: Position { sample: 0, fraction: 0, denominator: 1 } };
+    let frame = LATCH + u64::try_from(BEAT).unwrap();
+    app.finished_test_midi = Some(MidiTake { tracks: vec![t], start: Some(start), events: vec![on(frame, t, 60)], dropped: 0, device_rate: 48_000 });
+    app.update_midi_live();
+    app.midi_journal.as_mut().unwrap().flush().unwrap();
+    app.stop_play();
+    app
+}
+
+/// The status after Stop says the pass is kept but not placed, that it could not be stored for
+/// crash recovery and `why`, and the folder its journal is still in; the journal is on disk, whole.
+fn says_not_stored(app: &StudioApp, journal: &Path, why: &str) {
+    let status = app.status.to_string();
+    assert!(status.starts_with(REFUSED), "{status}");
+    assert!(status.contains(&format!("It could not be stored for crash recovery ({why}")), "{status}");
+    let folder = journal.parent().unwrap().display().to_string();
+    assert!(status.contains(&format!("its files are still on disk in {folder}")), "{status}");
+    assert!(!status.contains("Autosave failed"), "{status}");
+    let read = midi_journal::read(journal).unwrap();
+    assert_eq!(read.records.len(), 1, "the journal is kept whole");
+}
+
+#[test]
+fn a_refused_pass_without_an_autosave_folder_says_it_is_not_stored_for_recovery() {
+    let dir = folder("no-folder");
+    let journal = midi_journal::journal_path(&dir.join("Audio Files"), "Song");
+    let mut app = refused_pass(None, &journal);
+    says_not_stored(&app, &journal, "there is no autosave folder");
+    app.close_autosave();
+    drop(app);
+    assert!(journal.is_file(), "nothing deletes the journal");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_refused_pass_whose_recovery_folder_cannot_be_written_says_so_and_keeps_its_files() {
+    let dir = folder("write-fails");
+    // The autosave folder's path is a file: nothing can be created under it.
+    let autosave = dir.join("Autosave");
+    std::fs::write(&autosave, b"not a folder").unwrap();
+    let journal = midi_journal::journal_path(&dir.join("Audio Files"), "Song");
+    let mut app = refused_pass(Some(autosave.clone()), &journal);
+    says_not_stored(&app, &journal, "its recovery folder could not be written: ");
+    app.close_autosave();
+    drop(app);
+    assert!(journal.is_file(), "nothing deletes the journal");
+    assert_eq!(std::fs::read(&autosave).unwrap(), b"not a folder");
+    let _ = std::fs::remove_dir_all(&dir);
+}

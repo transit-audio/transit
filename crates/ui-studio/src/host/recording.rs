@@ -578,8 +578,9 @@ impl StudioApp {
                 j => j,
             };
             report = format!("{}.", transit_engine::takes::pass::refused_note(why));
-            if let Some(failed) = self.retain_refused(journal, &plan) {
-                report = format!("{report} Autosave failed: {failed}");
+            if let Err(not_stored) = self.retain_refused(journal, &plan) {
+                log::warn!("recording: {not_stored}");
+                report = format!("{report} {not_stored}");
             }
         } else if let Some(journal) = journal {
             if midi.is_some() {
