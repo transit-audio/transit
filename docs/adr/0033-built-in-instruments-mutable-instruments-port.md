@@ -439,3 +439,7 @@ Proposed and accepted 2026-12-07 (maintainer decision, after judging rounds that
     - **A reverb per voice on String and Reverb:** four times the reverb memory, and not the firmware.
     - **Clear a voice's resonator when its envelope ends:** a firmware deviation the oracle cannot check, which would change every reuse of a ringing voice with the shaper on. The ear test on #780 decides whether it is ever needed; it would then be a crate switch like #521's.
     - **Per-voice brightness for Accent:** a second patch per voice inside the part, also outside the firmware, and not asked for.
+
+### Note 2026-12-07: what the velocity ramp does not cover
+
+The 12-frame ramp of decision 6 covers only the amp velocity scale. Other changes reach a ringing voice at a block or half-block boundary in one step, with no ramp: a model or polyphony change while voices ring resets every voice's envelopes and filters at once (decision 3; the part's reverb and limiter keep their state); Reset All Controllers (CC 121) setting the poly aftertouch snapshots to 0, and a release velocity latched when a voice loses ownership, move whatever voice-scope routes read them (Cutoff, Resonance, Filter env amount, LFO rates and amounts) at the next half block. Any of these can click on a sustained tone. This note records the limit; it adds no behavior.

@@ -111,7 +111,7 @@ text = "What the row moves. At 100% and a full source: Pitch 24 semitones (every
 [[entry]]
 id = "resonator.strums"
 name = "Strums"
-text = "The resonator has no gate: with the shaper off, a note-off or the sustain pedal does not stop a ringing voice and Damping decides how long it rings; with the shaper on, the amp envelope's release ends each note. All Notes Off lets the ringing run down; All Sound Off (a host panic) silences the instrument at once. Every note strikes with the module's internal exciter: an instrument cannot take a track's audio as its exciter yet."
+text = "The resonator has no gate: with the shaper off, a note-off or the sustain pedal does not stop a ringing voice and Damping decides how long it rings; with the shaper on, the amp envelope's release ends each note. All Notes Off lets the ringing run down (with the shaper on, each note takes its release); All Sound Off (a host panic) silences the instrument at once. Every note strikes with the module's internal exciter: an instrument cannot take a track's audio as its exciter yet."
 
 [[entry]]
 id = "resonator.rate"
