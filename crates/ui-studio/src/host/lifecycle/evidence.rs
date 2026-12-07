@@ -17,8 +17,9 @@
 //! ledger's: by runtime and action identity, never by position, so a Player-adjusted applied
 //! position still resolves its operation.
 //!
-//! Unreached by the host until the record's activation (installment 1d), which converts playback's
-//! records into [`Drained`] values; nothing produces evidence before then.
+//! The host drain (installment 1d, `drain_tagged`) converts the records of the Player's ledger lane
+//! into [`Drained`] values under the runtime its receipts are drained under, reading the receipts
+//! first and retiring them after the intake.
 
 use super::driver::{Lifecycle, ReceiptKind, Tagged};
 use super::intent::{AppliedEvidence, EvidenceOutcome};

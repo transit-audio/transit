@@ -17,7 +17,7 @@ fn replacement(session: Session, fake: &Fake, carried: Native) -> Fixture {
 
 /// The button configuration the interface hands the Player every frame.
 fn buttons(f: &mut Fixture) {
-    f.native.configure_buttons(Default::default(), Vec::new());
+    f.native.configure_buttons(Default::default());
     f.native.sync_buttons();
 }
 

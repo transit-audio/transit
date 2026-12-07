@@ -93,8 +93,12 @@ impl Native {
         });
     }
 
-    pub(crate) fn configure_buttons(&mut self, profiles: transit_model::TransportProfiles, sending: Vec<MidiOutPort>) {
-        if self.buttons.active && self.buttons.profiles == profiles && self.buttons.sending == sending {
+    /// Machine transport preferences. The sending list (the outputs whose same-device inputs are
+    /// suppressed) is not written here: only the acknowledged guard update writes it
+    /// ([`Native::update_guard`], ADR 0043 section 5), so a caller configuring buttons every frame
+    /// can never undo an acknowledged guard.
+    pub(crate) fn configure_buttons(&mut self, profiles: transit_model::TransportProfiles) {
+        if self.buttons.active && self.buttons.profiles == profiles {
             return;
         }
         // Cut off even delayed publications, before changing the guard or switch.
@@ -105,8 +109,31 @@ impl Native {
         }
         self.buttons.profiles = profiles;
         self.buttons.active = true;
-        self.buttons.sending = sending;
         self.sync_buttons();
+    }
+
+    /// The hosted transport sender's guard request, settled (ADR 0043 section 5, installment 1d):
+    /// when the output worker publishes a new request revision, perform the acknowledged
+    /// guard-and-cutoff update for its sending outputs and hand the outcome back. A request whose
+    /// outputs are the ones the guard already suppresses is acknowledged without a change: no guard
+    /// change, so no new cutoff (the first request, with nothing sending, cuts off nothing a reopen
+    /// carried over).
+    /// A pending update is performed again at the next service; the sender's ports stay pending
+    /// meanwhile and send nothing.
+    pub(crate) fn settle_sync_guard(&mut self) {
+        let Some((revision, sending)) = self.out.sync_status().guard else { return };
+        if self.sync_guard == Some(revision) {
+            return;
+        }
+        let update = if sending == self.buttons.sending {
+            GuardUpdate::Acknowledged { revision: self.buttons.guard_revision, cutoffs: Vec::new() }
+        } else {
+            self.update_guard(sending)
+        };
+        if matches!(update, GuardUpdate::Acknowledged { .. }) {
+            self.sync_guard = Some(revision);
+        }
+        self.out.sync_guard(revision, update);
     }
 
     pub(crate) fn sync_buttons(&mut self) {
@@ -116,8 +143,8 @@ impl Native {
         }
     }
 
-    /// The acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c; unused until
-    /// the record's activation): the effective Transport outputs whose same-device inputs the button
+    /// The acknowledged guard-and-cutoff update (ADR 0043 section 5; the one path that writes the
+    /// sending list, driven by [`Native::settle_sync_guard`]): the effective Transport outputs whose same-device inputs the button
     /// path suppresses. The input cutoffs are taken first, so no offer older than the change can be
     /// admitted under either configuration; then the worker's configuration for `sending` is
     /// queued. Only when the worker's queue accepts it (or it is unchanged) is the update
@@ -198,6 +225,12 @@ impl Native {
             }
         }
         self.buttons.sent = wanted;
+    }
+
+    /// Tests: the sending outputs the guard suppresses.
+    #[cfg(test)]
+    pub(crate) fn guard_sending(&self) -> Vec<MidiOutPort> {
+        self.buttons.sending.clone()
     }
 
     pub(crate) fn cancel_buttons(&mut self) {

@@ -95,6 +95,7 @@ impl Player {
             owner: RefCell::new(None),
             midi: RefCell::new(None),
             midi_error: None,
+            applied: RefCell::new(None),
             external_off: RefCell::new(Vec::new()),
             record_start: RefCell::new(None),
             capture: RefCell::new(None),
@@ -213,6 +214,11 @@ impl Player {
         *player.clock.get_mut() =
             device_clock::MaintainedClock::start(reader).map_err(|error| log::warn!("output clock maintenance unavailable: {error}")).ok();
         audio.set_clock(player.clock.get_mut().as_mut().and_then(device_clock::MaintainedClock::take_audio_reader), player.origin);
+        // Application evidence (ADR 0043 section 5): one lane for the host's ledger, one for the
+        // output worker's transport sender, each with its own loss.
+        let (publisher, lanes) = crate::player::applied::fan_out(next_runtime());
+        audio.set_applied(publisher);
+        *player.applied.get_mut() = Some(lanes.ledger);
         match owner.midi_lane() {
             Ok((control, endpoint)) => match super::native::Native::new(control, player.origin) {
                 Ok(mut native) => {
@@ -220,6 +226,7 @@ impl Player {
                     if let Some(out) = native.take_playback() {
                         audio.set_midi_out(out);
                     }
+                    native.bind_sync(lanes.sender);
                     *player.midi.get_mut() = Some(native);
                 }
                 Err(error) => player.midi_error = Some(error.to_string()),
@@ -944,4 +951,10 @@ fn exclusive_fallback(step: OpenStep, cfg: &AudioConfig, error: &ab::OpenError) 
         ab::OpenError::ExclusiveDisallowed(_) => Some((shared, "Exclusive mode is turned off for this device in Windows; opened shared".to_owned())),
         _ => None,
     }
+}
+
+/// A number for each runtime this process opens: the identity its application evidence carries.
+fn next_runtime() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }

@@ -33,8 +33,9 @@
 //! from one lane is counted in that lane's loss only and leaves a gap in that lane only. A record
 //! that could not be formed and a runtime fault are counted in every lane.
 //!
-//! Before ADR 0043's activation nothing in production installs a publisher, so the callback
-//! publishes nothing (both effective sync accessors are forced Off).
+//! Every runtime opened in production installs a publisher fanning out to the host's ledger lane and
+//! the output worker's sender lane (installment 1d): the records are observational until the record's
+//! activation (no output sends while every effective sync output is forced Off).
 //!
 //! Ordering against receipts holds for a Locate and an urgent Stop only: their records are pushed by
 //! the handler, before the action lane publishes the receipt, so a consumer that drains this ring

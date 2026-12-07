@@ -64,8 +64,9 @@
 //! send nothing in slice 1 (no F8 is generated); their fault and recovery belong to slice 2's clock
 //! sender.
 //!
-//! Nothing in production constructs a sender before the record's activation (installment 1d), which
-//! hosts it on the output worker and routes records to it; it never runs on the audio callback.
+//! The output worker hosts it ([`super::sync_host`], installment 1d) and feeds it the sender lane of
+//! the runtime's applied evidence; it never runs on the audio callback. Until the record's
+//! activation no output's Transport is effectively on, so it has no active port and sends nothing.
 //! [`Sender::observe`] and [`Sender::dispatch`] do not allocate: the queue and the ports are
 //! preallocated (the control-side [`Sender::guard_request`] and the [`Sender::scheduled`] snapshot
 //! do).
@@ -422,6 +423,17 @@ impl Sender {
                     Plan::Fault { .. } => Plan::Fault { after: None },
                     _ => Plan::Idle,
                 };
+            }
+        }
+    }
+
+    /// The worker is closing (its Player retires): cancel everything scheduled and owe a Stop to
+    /// every receiver that may run, for the exit pass to send.
+    pub fn release(&mut self) {
+        for i in 0..self.ports.len() {
+            self.purge(i);
+            if let Some(p) = self.ports.get_mut(i) {
+                p.sticky_stop |= p.running && p.sending_enabled();
             }
         }
     }

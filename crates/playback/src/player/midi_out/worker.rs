@@ -89,9 +89,11 @@ impl Worker {
             self.wait();
         }
         // Exit (application quit, device reopen): what is still due now goes out, then every
-        // held note and pedal is released on every open port.
+        // held note and pedal is released on every open port, and every sync receiver that may
+        // run gets its Stop.
         self.control();
         self.drain();
+        self.sync_release();
         self.pending.clear();
         self.release_all(true);
         self.publish();

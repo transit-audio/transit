@@ -331,6 +331,9 @@ pub struct Control {
     /// Options > Monitor Armed Tracks, as the next prepared plan's Low Latency selection reads it.
     monitor_armed: bool,
     issued: PlanGeneration,
+    /// The tempo map of each plan issued since the last [`Control::take_issued_maps`] (the newest
+    /// eight): the transport sender schedules a record with its own plan's map (ADR 0043 section 5).
+    issued_maps: Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>,
     meters: Arc<MeterBank>,
     pending_meters: Option<Arc<MeterBank>>,
     status_rx: rtrb::Consumer<StatusReport>,
@@ -400,6 +403,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
             low_latency_limit: None,
             monitor_armed: true,
             issued: PlanGeneration::EMPTY,
+            issued_maps: Vec::new(),
             meters,
             pending_meters: None,
             status_rx,
@@ -507,8 +511,13 @@ impl Control {
         self.compiler.set_external_unavailable(Arc::clone(&self.no_port));
         self.compiler.set_low_latency(self.low_latency_limit);
         self.compiler.set_monitor_armed(self.monitor_armed);
+        let tempo = Arc::new(request.session.tempo.clone());
         let plan = self.compiler.compile_with_mode(request.session, self.compiler.active(), next, request.mode, make)?;
         self.issued = next;
+        self.issued_maps.push((next, tempo));
+        if self.issued_maps.len() > 8 {
+            self.issued_maps.remove(0);
+        }
         self.pending_meters = Some(Arc::clone(&buffers.meters));
         let previous = self.counters.published.load(Ordering::Relaxed);
         self.counters.published.store(next.get(), Ordering::Release);
@@ -524,6 +533,11 @@ impl Control {
 
     pub fn active(&self) -> PlanGeneration {
         self.compiler.active()
+    }
+
+    /// The tempo maps of the plans issued since the last call, oldest first.
+    pub fn take_issued_maps(&mut self) -> Vec<(PlanGeneration, Arc<transit_time::TempoMap>)> {
+        std::mem::take(&mut self.issued_maps)
     }
     /// Whether a plan for `spec` would not call the factory for it (see [`PlanCompiler::reuses`]).
     pub(super) fn reuses(&self, spec: &InstanceSpec) -> bool {

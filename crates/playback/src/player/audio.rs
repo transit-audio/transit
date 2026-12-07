@@ -406,7 +406,6 @@ impl Audio {
     }
 
     /// Install the applied-evidence publisher (ADR 0043 section 5). Main, before the callback starts.
-    #[cfg_attr(not(test), allow(dead_code))] // Installed from the record's activation (installment 1d) on.
     pub(super) fn set_applied(&mut self, publisher: applied::Publisher) {
         self.transport.applied = Some(publisher);
     }

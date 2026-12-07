@@ -286,31 +286,65 @@ impl StudioApp {
     }
 
     /// Admission step 2: the Player's notices until a poll returns fewer than its buffer holds,
-    /// then its acknowledgment frontiers. Each receipt retires its fact at once (the refusal's
-    /// text shown once, as before); the events they make are returned tagged with the runtime
-    /// they were drained under, for delivery after the refresh.
+    /// then the application evidence, then its acknowledgment frontiers. The order is the one ADR
+    /// 0043 section 5 needs (installment 1d): the receipts are read first, so every Locate receipt
+    /// held has its applied record published already; then the evidence is drained and applied to
+    /// the ledger; only then does each receipt retire its fact (the refusal's text shown once, as
+    /// before), so evidence for a live operation is consumed while it is live. The events the
+    /// receipts make are returned tagged with the runtime they were drained under, for delivery
+    /// after the refresh.
     pub(crate) fn drain_tagged(&mut self) -> Vec<Tagged<Event>> {
         let runtime = self.lifecycle.requests.runtime();
         let mut events = Vec::new();
         if self.player.is_none() {
             return events;
         }
+        let mut notices = Vec::new();
         while let Some(p) = &self.player {
             let polled = p.poll_notices(&mut self.player_requests.notices);
             let count = self.player_requests.result(&mut self.status, polled).unwrap_or(0);
             for index in 0..count.min(self.player_requests.notices.len()) {
-                let Some(notice) = self.player_requests.notices.get_mut(index).and_then(Option::take) else { continue };
-                events.extend(self.take_notice(runtime, notice));
+                if let Some(notice) = self.player_requests.notices.get_mut(index).and_then(Option::take) {
+                    notices.push(notice);
+                }
             }
             if count < self.player_requests.notices.len() {
                 break;
             }
+        }
+        self.take_evidence(runtime);
+        for notice in notices {
+            events.extend(self.take_notice(runtime, notice));
         }
         let progress = self.player.as_ref().map(Player::recovery_progress);
         if let Some((stop, release)) = progress.and_then(|p| self.player_requests.result(&mut self.status, p)) {
             events.extend(self.lifecycle.frontiers(runtime, stop, release));
         }
         events
+    }
+
+    /// The application evidence the Player published since the last drain, applied to the ledger
+    /// under `runtime` (the runtime its receipts are drained under): matched by action identity,
+    /// never by position; a record of a retired operation creates nothing.
+    fn take_evidence(&mut self, runtime: u64) {
+        let Some(p) = &self.player else { return };
+        let mut records = Vec::new();
+        p.drain_applied(&mut records);
+        if records.is_empty() {
+            return;
+        }
+        let drained: Vec<lc::Drained<Sequence>> = records
+            .iter()
+            .map(|r| lc::Drained {
+                publication: r.publication,
+                evidence: lc::AppliedEvidence { runtime, action: r.action, epoch: r.epoch, position: r.position.sample, playing: r.playing },
+            })
+            .collect();
+        let (report, _) = self.lifecycle.evidence_then_receipts(&mut self.admission.evidence, runtime, &drained, &[]);
+        let total = &mut self.admission.evidence_report;
+        total.resolved += report.resolved;
+        total.unmatched += report.unmatched;
+        total.refused += report.refused;
     }
 
     /// One drained notice, classified: a receipt retires its fact at once and makes the event to

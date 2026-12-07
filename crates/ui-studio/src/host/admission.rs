@@ -70,6 +70,11 @@ pub(crate) struct Admission {
     pub(crate) record_from_stopped: bool,
     /// The record start of the pass under way: its ticket-owned reader, for the stage read.
     pub(crate) pass_reader: Option<transit_playback::record::start::Reader>,
+    /// The application evidence reader (ADR 0043 section 5): the runtime it reads and the newest
+    /// publication it applied to the ledger.
+    pub(crate) evidence: lifecycle::EvidenceIntake,
+    /// The evidence intake's counts so far.
+    pub(crate) evidence_report: lifecycle::IntakeReport,
     /// The Resume check (H2) is scheduled for the next H4.
     pub(crate) resume_check: bool,
     /// After a session reset: the position main reported while stopped (it located the Player to

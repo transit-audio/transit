@@ -24,14 +24,47 @@ impl Player {
         }
     }
 
-    /// Machine transport preferences and effective Transport outputs (clock-only outputs excluded).
-    pub fn configure_midi_buttons(&self, profiles: transit_model::TransportProfiles, sending: Vec<transit_model::MidiOutPort>) {
+    /// Machine transport preferences. The effective Transport outputs whose same-device inputs are
+    /// suppressed reach the guard only through the acknowledged guard update, which the MIDI side
+    /// performs for the hosted transport sender at every service (ADR 0043 section 5); this call
+    /// cannot overwrite them.
+    pub fn configure_midi_buttons(&self, profiles: transit_model::TransportProfiles) {
         if let Ok(mut midi) = self.midi.try_borrow_mut()
             && let Some(m) = midi.as_mut()
         {
-            m.configure_buttons(profiles, sending);
+            m.configure_buttons(profiles);
             m.sync_buttons();
         }
+    }
+
+    /// The sync outputs and their switches for the hosted transport sender (ADR 0043 section 5).
+    /// Sent to the output worker when it changed; without MIDI it does nothing.
+    pub fn configure_midi_sync(&self, outputs: Vec<crate::player::SyncOutput>) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.configure_sync(outputs);
+        }
+    }
+
+    /// An explicit Resync of a sync output (ADR 0043 section 5).
+    pub fn resync_midi_sync(&self, port: transit_model::MidiOutPort) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.resync(port);
+        }
+    }
+
+    /// The hosted transport sender's state as its worker last published it.
+    pub fn midi_sync_status(&self) -> crate::player::SyncStatus {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(|m| m.sync_status())).unwrap_or_default()
+    }
+
+    /// Move the application evidence published since the last call into `out`, oldest first (the
+    /// host's ledger lane, ADR 0043 section 5). Returns the lane's sticky loss.
+    pub fn drain_applied(&self, out: &mut Vec<crate::player::applied::AppliedEvent>) -> bool {
+        self.applied.try_borrow_mut().ok().and_then(|mut lane| lane.as_mut().map(|lane| lane.drain(out))).unwrap_or(false)
     }
 
     /// The acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c): the effective

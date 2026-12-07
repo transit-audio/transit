@@ -88,7 +88,7 @@ fn a_transport_press_before_the_worker_resumed_is_not_acted_on_and_learn_takes_i
         [("Controller".to_string(), TransportPrefs { mappings: vec![Mapping::new(source, TransportControl::Play.target())], ..Default::default() })]
             .into();
     let buttons = |f: &mut Fixture| {
-        f.native.configure_buttons(profiles.clone(), Vec::new());
+        f.native.configure_buttons(profiles.clone());
         f.native.sync_buttons();
     };
     let mut old = Fixture::new(session.clone(), fake.io());
@@ -241,7 +241,7 @@ fn a_transport_press_before_the_worker_resumed_is_acted_on_when_learn_is_not_arm
         [("Controller".to_string(), TransportPrefs { mappings: vec![Mapping::new(source, TransportControl::Play.target())], ..Default::default() })]
             .into();
     let buttons = |f: &mut Fixture| {
-        f.native.configure_buttons(profiles.clone(), Vec::new());
+        f.native.configure_buttons(profiles.clone());
         f.native.sync_buttons();
     };
     let mut old = Fixture::new(session.clone(), fake.io());

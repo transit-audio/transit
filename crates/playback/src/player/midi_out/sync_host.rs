@@ -216,6 +216,14 @@ impl Worker {
         self.sync.sender = Some(sender);
     }
 
+    /// The worker's exit: every receiver that may run gets its Stop now.
+    pub(super) fn sync_release(&mut self) {
+        if let Some(sender) = &mut self.sync.sender {
+            sender.release();
+        }
+        self.sync_dispatch();
+    }
+
     /// The sender's earliest deadline, for the wait.
     pub(super) fn sync_next(&self) -> Option<u64> {
         self.sync.sender.as_ref().and_then(Sender::next_deadline)

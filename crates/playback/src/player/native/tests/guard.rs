@@ -11,7 +11,7 @@ fn an_acknowledged_guard_update_suppresses_the_sending_devices_buttons() {
     let keys = fake.add_input("Keys");
     let pads = fake.add_input("Pads");
     let mut f = Fixture::new(Session::default(), fake.io());
-    f.native.configure_buttons(Default::default(), Vec::new());
+    f.native.configure_buttons(Default::default());
     until(|| {
         f.native.sync_buttons();
         f.tick();
@@ -58,7 +58,7 @@ fn a_refused_guard_update_stays_pending_and_fails_closed() {
     let keys = fake.add_input("Keys");
     let pads = fake.add_input("Pads");
     let mut f = Fixture::new(Session::default(), fake.io());
-    f.native.configure_buttons(Default::default(), Vec::new());
+    f.native.configure_buttons(Default::default());
     until(|| {
         f.native.sync_buttons();
         f.tick();
@@ -113,7 +113,7 @@ fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_
     let keys = fake.add_input("Keys");
     let pads = fake.add_input("Pads");
     let mut f = Fixture::new(Session::default(), fake.io());
-    f.native.configure_buttons(Default::default(), Vec::new());
+    f.native.configure_buttons(Default::default());
     until(|| {
         f.native.sync_buttons();
         f.tick();

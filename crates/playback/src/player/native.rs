@@ -284,6 +284,9 @@ pub(super) struct Native {
     handovers: u64,
     /// Each input's cutoff at a replacement's boundary, for the routes that service registers.
     floor: Vec<(u64, u64)>,
+    /// The hosted transport sender's guard request revision last acknowledged
+    /// ([`Native::settle_sync_guard`]).
+    sync_guard: Option<u64>,
     /// Closes the device thread's full queue refused at a handover, sent again before any open.
     closing: Vec<u64>,
 }
@@ -320,7 +323,27 @@ impl Native {
             handovers: 0,
             floor: Vec::new(),
             closing: Vec::new(),
+            sync_guard: None,
         })
+    }
+
+    /// The hosted transport sender follows this runtime's sender lane (ADR 0043 section 5).
+    pub(super) fn bind_sync(&mut self, lane: super::applied::Consumer) {
+        self.out.sync_bind(lane);
+    }
+
+    /// The sync outputs and their switches.
+    pub(super) fn configure_sync(&mut self, outputs: Vec<midi_out::sync_host::SyncOutput>) {
+        self.out.sync_outputs(outputs);
+    }
+
+    /// An explicit Resync of a sync output.
+    pub(super) fn resync(&mut self, port: MidiOutPort) {
+        self.out.sync_resync(port);
+    }
+
+    pub(super) fn sync_status(&self) -> midi_out::sync_host::SyncStatus {
+        self.out.sync_status()
     }
 
     pub(super) fn enable(&mut self, io: MidiIo) {
@@ -535,6 +558,11 @@ impl Native {
     }
 
     pub(super) fn service(&mut self, owner: &mut Owner, epoch: EngineEpoch) {
+        // The hosted transport sender: the maps of the issued plans, then its guard request.
+        for (plan, map) in owner.take_issued_maps() {
+            self.out.sync_map(plan, map);
+        }
+        self.settle_sync_guard();
         // No route of this runtime before the worker has taken all of it (#760).
         if !self.bind() {
             return;

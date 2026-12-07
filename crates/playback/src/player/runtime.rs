@@ -297,6 +297,10 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn requested_session(&self) -> &Arc<Session> {
         &self.requested
     }
+    /// The tempo maps of the plans issued since the last call (ADR 0043 section 5).
+    pub(super) fn take_issued_maps(&mut self) -> Vec<(transit_mix::PlanGeneration, Arc<transit_time::TempoMap>)> {
+        self.control.sessions.bridge.take_issued_maps()
+    }
     pub(super) fn failure_signal(&self) -> plan_bridge::RuntimeIdentity {
         self.control.sessions.bridge.runtime_identity()
     }

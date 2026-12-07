@@ -117,7 +117,7 @@ fn the_players_guard_update_is_pending_while_busy_and_acknowledged_when_held() {
     let fake = Fake::default();
     let _keys = fake.add_input("Keys");
     let player = player(&fake);
-    player.configure_midi_buttons(transit_model::TransportProfiles::default(), Vec::new());
+    player.configure_midi_buttons(transit_model::TransportProfiles::default());
     let sending = transit_model::MidiOutPort { backend: "fake".into(), name: "Keys".into(), ..Default::default() };
     {
         let _in_use = player.midi.borrow();

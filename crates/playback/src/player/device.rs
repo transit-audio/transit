@@ -79,6 +79,8 @@ pub struct Player {
     owner: RefCell<Option<Owner>>,
     midi: RefCell<Option<super::native::Native>>,
     midi_error: Option<String>,
+    /// The host's lane of this runtime's application evidence (ADR 0043 section 5).
+    applied: RefCell<Option<super::applied::Consumer>>,
     /// The External Instrument tracks the last plan was told have no MIDI port (ADR 0020).
     external_off: RefCell<Vec<TrackId>>,
     record_start: RefCell<Option<record::start::Control>>,
