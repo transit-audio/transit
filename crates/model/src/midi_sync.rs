@@ -18,8 +18,9 @@
 //!   source, even when a hand-edited file names one port in several entries, and removes none of
 //!   those entries (one left at its defaults stays while another names its port).
 //! - The effective accessors ([`SyncPrefs::effective_source`], [`SyncPrefs::effective_output`]):
-//!   what the app acts on. Until the activation of ADR 0043 slice 1 they answer Off whatever is
-//!   stored, so restored preferences cannot start following a source or sending sync.
+//!   what the app acts on. Output activation (installment 1e) makes `effective_output` answer an
+//!   output's stored Transport and Song Position within the limit; `effective_source` stays None
+//!   until input following (installment 1f), so restored input preferences follow nothing.
 //! - `following` (ADR 0043 amendment 2026-12-07 (2), item 3): whether transit follows the requested
 //!   source, stored as the mode it was switched on for and kept exactly as read; an explicit input
 //!   mode choice updates it by the request before and after the transaction (rule 4).
@@ -404,11 +405,13 @@ impl SyncPrefs {
         None
     }
 
-    /// The switches the app acts on for the output `port`. Off whatever is stored until the
-    /// activation of ADR 0043 slice 1.
+    /// The switches the app acts on for the output `port` (ADR 0043 amendment 2026-12-07 (2),
+    /// installment 1e): its first entry's Transport and Song Position on locate, within the limit
+    /// of configured sending outputs; Clock and Idle clock are never effective before clock output
+    /// (slice 2). Whether a port is served also needs it connected, which the app decides.
     #[must_use]
-    pub fn effective_output(&self, _port: &SyncPort) -> EffectiveOutput {
-        EffectiveOutput::OFF
+    pub fn effective_output(&self, port: &SyncPort) -> EffectiveOutput {
+        self.sending_switches(port)
     }
 
     /// Whether the app wants applied transport evidence from playback (ADR 0043 section 5,

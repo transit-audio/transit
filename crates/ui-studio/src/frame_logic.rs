@@ -83,6 +83,9 @@ impl StudioApp {
         if id == "options.monitor_armed" {
             return self.set_monitor_armed(&params);
         }
+        if crate::midi_sync::commands::IDS.contains(&id) {
+            return self.midi_sync_command(id, &params);
+        }
         if id == "options.middle_c" {
             return self.set_middle_c(&params);
         }

@@ -158,6 +158,36 @@ a transport button and choose **MIDI Learn for this controller (all sessions)**.
 pressing again: a held button fires once. Transport mappings take priority over overlapping
 session mappings, which remain stored and are shown as overridden.
 
+## Sending transport to MIDI devices
+
+A drum machine, sequencer or arpeggiator that follows MIDI Start, Stop, Continue and Song
+Position can play and stop with transit. In **Audio > Audio Devices > MIDI**, under **Send sync
+to MIDI devices**, each MIDI output has:
+
+- **Transport**: sends Start, Stop and Continue to that device. Off by default; it can be on for
+  up to 16 outputs.
+- **Song Position on locate**: sends where transit starts, so the device starts there too. MIDI
+  song position counts in sixteenth notes: from a position between two of them, the device starts
+  at the next one. Turn it off for a device that restarts its pattern instead; the row then says
+  "Restarts the device's pattern; does not send song position."
+- **Delay**: sends this device's transport later (positive) or earlier (negative), from -500 to
+  500 ms. Notes are not moved.
+
+The rows apply at once, without Apply, and only while the transport is stopped with nothing
+pending; while it runs they are disabled and their hover says why. They are saved on this machine,
+not in the session. A device you unplug keeps its settings and shows "(disconnected)"; when it
+returns it stays stopped until transit starts. Before bar 1, or past the range MIDI song position
+can name, the device is held stopped.
+
+When transit sends transport to a device whose own transport buttons reach transit through its
+MIDI input, those buttons are suspended, so the device cannot start transit with its own echo; its
+input row says "Transport buttons suspended: sending transport to this device".
+
+If the timing behind a device's transport changes while it plays, transit stops that device and
+shows **MIDI sync fault: resync required** with a **Resync** button. Resync sends the device
+transit's position again. While transit is stopped it does not start the device; the device
+starts with transit's next start. Pressing Play also clears the fault.
+
 The switch, ID and learned assignments are saved by exact device name in this machine's
 `ui.json`, under `midi_transport`. They carry across sessions and reconnects; they are never
 saved in a session. Devices with the same name share these preferences.

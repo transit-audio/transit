@@ -104,7 +104,15 @@ fn handle(app: &mut SoundApp, ctx: &egui::Context, req: &ControlRequest) -> Opti
                 Err(e) => err(e),
             }
         }
-        "options.low_latency" | "options.monitor_armed" | "options.middle_c" | "query.path_latency" => match app.run(&req.method, p.clone()) {
+        "options.low_latency"
+        | "options.monitor_armed"
+        | "options.middle_c"
+        | "query.path_latency"
+        | "midi.sync"
+        | "midi.sync_output"
+        | "midi.sync_input"
+        | "midi.sync_follow"
+        | "midi.sync_resync" => match app.run(&req.method, p.clone()) {
             Ok(v) => ok(v),
             Err(e) => err(e),
         },

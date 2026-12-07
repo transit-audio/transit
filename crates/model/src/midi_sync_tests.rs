@@ -202,20 +202,41 @@ fn an_explicit_idle_clock_off_survives_clock_off_and_on() {
     assert_eq!(p.output(&out).map(|o| (o.clock, o.idle_clock)), Some((true, false)));
 }
 
+/// Installment 1e (ADR 0043 amendment 2026-12-07 (2), item 8, Model): `effective_output` for every
+/// stored combination of the four switches answers its Transport and Song Position on locate, and
+/// never Clock or Idle clock; `effective_source` stays None for every restored input preference.
 #[test]
-fn the_effective_accessors_are_off_whatever_is_stored() {
-    // Before the activation of slice 1, a restored nonempty configuration activates nothing.
-    let p = configured();
-    assert!(p.requested_source().is_some() && p.output(&port("Out")).is_some_and(|o| o.clock && o.transport));
-    assert!(p.effective_source().is_none());
-    assert_eq!(p.effective_output(&port("Out")), EffectiveOutput::OFF);
-    let restored: SyncPrefs = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
-    assert!(restored.effective_source().is_none());
-    assert_eq!(restored.effective_output(&port("Out")), EffectiveOutput::OFF);
+fn effective_outputs_follow_transport_and_song_position_and_no_source_is_ever_effective() {
+    for bits in 0..16u8 {
+        let (clock, transport, song_position, idle_clock) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
+        let p: SyncPrefs = serde_json::from_value(json!({"outputs": [{"port": {"backend": "fake", "name": "Out"},
+            "clock": clock, "transport": transport, "song_position": song_position, "idle_clock": idle_clock}]}))
+        .unwrap();
+        let expected = EffectiveOutput { clock: false, transport, song_position: transport && song_position, idle_clock: false };
+        assert_eq!(p.effective_output(&port("Out")), expected, "clock {clock}, transport {transport}, song {song_position}, idle {idle_clock}");
+        assert_eq!(p.evidence_wanted(), transport, "evidence for a sending Transport output only");
+    }
+    assert_eq!(SyncPrefs::default().effective_output(&port("Out")), EffectiveOutput::OFF, "no entry: Off");
+    let entry = |name: &str, mode: &str| json!({"port": {"backend": "fake", "name": name}, "mode": mode});
+    for (inputs, following) in [
+        (vec![entry("A", "transport")], None),
+        (vec![entry("A", "transport")], Some("transport")),
+        (vec![entry("A", "transport_and_clock")], Some("transport_and_clock")),
+        (vec![entry("A", "transport"), entry("B", "transport")], Some("transport")),
+        (vec![entry("A", "transport"), entry("A", "transport")], None),
+    ] {
+        let mut value = json!({"inputs": inputs});
+        if let Some(f) = following {
+            value["following"] = json!(f);
+        }
+        let p: SyncPrefs = serde_json::from_value(value).unwrap();
+        assert!(p.effective_source().is_none(), "{p:?}");
+        assert!(!p.evidence_wanted(), "no source and no sending output: {p:?}");
+    }
 }
 
 #[test]
-fn evidence_is_wanted_for_a_selected_source_with_every_output_off_and_never_before_activation() {
+fn evidence_is_wanted_for_a_selected_source_with_every_output_off_and_for_a_sending_output() {
     let off = EffectiveOutput::OFF;
     let transport = EffectiveOutput { transport: true, ..off };
     let clock = EffectiveOutput { clock: true, ..off };
@@ -226,11 +247,8 @@ fn evidence_is_wanted_for_a_selected_source_with_every_output_off_and_never_befo
     assert!(SyncPrefs::wants_evidence(false, [off, transport]));
     assert!(SyncPrefs::wants_evidence(false, [clock]));
     assert!(!SyncPrefs::wants_evidence(false, [off, EffectiveOutput { song_position: true, idle_clock: true, ..off }]));
-    // Before the activation both effective accessors are Off, so a restored configuration that
-    // requests a source and sending outputs wants nothing.
-    let p = configured();
-    assert!(p.requested_source().is_some());
-    assert!(!p.evidence_wanted());
+    // The configured output sends Transport: wanted; the requested source contributes nothing.
+    assert!(configured().evidence_wanted());
 }
 
 /// ADR 0043 amendment 2026-12-06 (installment 1b ruling 4, the activation prerequisite): a

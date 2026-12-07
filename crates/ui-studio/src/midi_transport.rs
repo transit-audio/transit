@@ -187,6 +187,14 @@ impl StudioApp {
     }
 
     pub(crate) fn midi_transport_feed(&mut self) {
+        if self.player.is_none() {
+            return;
+        }
+        // What the runtime published, read once: the served outputs, and the faults to announce.
+        let world = self.sync_world();
+        let served = self.served_sync_outputs(&world);
+        let view = self.sync_view(&world);
+        self.announce_sync_faults(&view);
         let Some(player) = &self.player else { return };
         let generation = player.midi_map_generation();
         if generation != self.midi_transport.player_generation || self.midi_transport.prefs != self.ui.midi_transport {
@@ -195,11 +203,13 @@ impl StudioApp {
             self.midi_transport.player_generation = generation;
             self.midi_transport.prefs = self.ui.midi_transport.clone();
         }
-        // The effective sync outputs go to the hosted transport sender; their same-device inputs
-        // are suppressed only through its acknowledged guard update, never from here (ADR 0043
-        // section 5). Off until the record's activation, so the list is empty.
+        // The served sync outputs go to the hosted transport sender; their same-device inputs are
+        // suppressed only through its acknowledged guard update, never from here (ADR 0043 section
+        // 5). Unknown connected ports (the MIDI side busy) leave the last configuration as it is.
         player.configure_midi_buttons(self.ui.midi_transport.clone());
-        player.configure_midi_sync(sync_outputs(&self.ui.midi_sync));
+        if let Some(served) = served {
+            player.configure_midi_sync(served);
+        }
         // A replacement Player's sender starts with the current fence too.
         player.fence_midi_sync(self.admission.reset_generation);
         if let Some(locate) = self.stopped_sync_locate_unless(|generation, revision| player.midi_sync_stopped_taken(generation, revision)) {
@@ -322,6 +332,7 @@ pub(crate) type Drawn = Vec<(String, &'static str, egui::Rect)>;
 
 pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
     let mut drawn = Drawn::new();
+    let world = app.sync_world();
     let connected: BTreeSet<String> =
         app.player.as_ref().and_then(|p| p.midi_status().ok()).map(|s| s.inputs.into_iter().map(|p| p.key.name).collect()).unwrap_or_default();
     let names: BTreeSet<String> = connected.iter().cloned().chain(app.ui.midi_transport.keys().cloned()).collect();
@@ -352,6 +363,11 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
                 });
             });
         });
+        // Sending transport to this device suspends its buttons (ADR 0043 section 5).
+        if let Some(text) = crate::midi_sync::rows::input_caption(app, &world, &name) {
+            let shown = crate::midi_sync::rows::caption(ui, text);
+            drawn.push((text.into(), "midi_suspended", shown.rect));
+        }
     }
     if changed {
         app.engine.set_midi_transport(app.ui.midi_transport.clone());
@@ -363,7 +379,11 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
     let note = ui.add(egui::Label::new("MMC Record Exit ends recording and stops playback; it does not punch out and continue playing.").wrap());
     drawn.push((String::new(), "midi_note", note.rect));
     ui.separator();
-    ui.label("Learn a note or CC button for this machine:");
+    // The outputs (ADR 0043 amendment 2026-12-07 (2), item 5, layout A), then the Learn block.
+    drawn.extend(crate::midi_sync::rows::outputs(app, ui));
+    ui.separator();
+    let learn = ui.label("Learn a note or CC button for this machine:");
+    drawn.push((String::new(), "midi_learn", learn.rect));
     for target in TransportControl::ALL {
         let b = ui.button(format!("Learn {}", target.label()));
         crate::help::hover(ui, &b, crate::help::Id::MidiTransportLearn);
@@ -376,37 +396,3 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
 
 #[cfg(test)]
 mod tests;
-
-/// The outputs the hosted transport sender serves, from the effective sync preferences: each
-/// output port whose effective Transport is on, with its Song Position switch and output delay,
-/// once, from its first stored entry (a later duplicate entry is never served).
-fn sync_outputs(prefs: &transit_model::midi_sync::SyncPrefs) -> Vec<transit_playback::player::SyncOutput> {
-    sync_outputs_with(prefs, |o| prefs.effective_output(&o.port))
-}
-
-/// [`sync_outputs`] with the effective switches of each entry given by `effective`.
-fn sync_outputs_with(
-    prefs: &transit_model::midi_sync::SyncPrefs,
-    effective: impl Fn(&transit_model::midi_sync::OutputSync) -> transit_model::midi_sync::EffectiveOutput,
-) -> Vec<transit_playback::player::SyncOutput> {
-    prefs
-        .output_ports()
-        .filter_map(|o| {
-            let effective = effective(o);
-            effective.transport.then(|| transit_playback::player::SyncOutput {
-                port: transit_model::MidiOutPort {
-                    backend: o.port.backend.clone(),
-                    name: o.port.name.clone(),
-                    ordinal: o.port.ordinal,
-                    id: o.port.id.clone(),
-                },
-                config: transit_playback::player::midi_out::sync::PortConfig {
-                    transport: true,
-                    song_position: effective.song_position,
-                    clock: effective.clock,
-                    output_delay_ms: f64::from(o.output_delay_ms()),
-                },
-            })
-        })
-        .collect()
-}

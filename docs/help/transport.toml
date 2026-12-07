@@ -19,6 +19,26 @@ name = "Learn a transport button"
 text = "Press a note or CC button to assign Play, Stop, Record, Cycle, Return to Zero or Pause. Assignments are stored for this device on this machine and work in every session. Release before pressing again."
 
 [[entry]]
+id = "transport.sync_out_transport"
+name = "Transport"
+text = "Sends Start, Stop and Continue to this device, so it plays and stops with transit. Off by default. Can be on for up to 16 outputs."
+
+[[entry]]
+id = "transport.sync_out_song_position"
+name = "Song Position on locate"
+text = "Sends the song position when transit locates, so the device starts where transit starts. MIDI song position counts in sixteenth notes: from a position between two of them, the device starts at the next one. Turn it off for a device that restarts its pattern instead."
+
+[[entry]]
+id = "transport.sync_out_delay"
+name = "Delay"
+text = "Sends this device's sync later (positive) or earlier (negative), -500 to 500 ms. Does not move notes."
+
+[[entry]]
+id = "transport.sync_resync"
+name = "Resync"
+text = "After a sync fault, sends this device transit's position again and resumes sending when transit can. While transit is stopped it does not start the device; the device starts with transit's next start."
+
+[[entry]]
 id = "transport.rtz"
 name = "Return to Zero"
 text = "Moves the playhead to the start of the session. While playing it jumps and keeps playing."

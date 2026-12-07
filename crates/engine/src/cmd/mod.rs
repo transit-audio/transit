@@ -32,6 +32,7 @@ pub(crate) use midi_effect::{hosted_load_notes, silent_stage_entry};
 mod midi_input;
 mod midi_map;
 mod midi_output;
+mod midi_sync;
 mod midi_time;
 mod mix;
 mod mix_arm;
@@ -191,6 +192,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(device_pages::specs());
         v.extend(midi_map::specs());
         v.extend(midi_output::specs());
+        v.extend(midi_sync::specs());
         v.extend(view_more::specs());
         v.extend(track_more::specs());
         v.extend(clip_more::specs());

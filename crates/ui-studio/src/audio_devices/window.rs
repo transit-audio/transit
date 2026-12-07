@@ -142,6 +142,8 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     }
     if !app.audio_devices.open {
         app.cancel_measure("");
+        // A refused sync row's error line goes when the window closes.
+        app.midi_sync.error = None;
         return;
     }
     if app.audio_devices.base.as_ref() != Some(&app.ui.audio) {

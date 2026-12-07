@@ -451,7 +451,7 @@ mod sync_prefs_tests {
 
     /// ADR 0043 slice 1: the default state writes no sync key, so the default serialization is
     /// the one before the field existed; a restored nonempty configuration is kept as stored and
-    /// written back, and nothing in it is effective before the slice's activation.
+    /// written back; its input request follows nothing in this build.
     #[test]
     fn the_default_state_writes_no_sync_key_and_a_restored_configuration_is_kept_inactive() {
         let default = serde_json::to_value(UiState::default()).unwrap();
@@ -467,7 +467,9 @@ mod sync_prefs_tests {
         assert_eq!(serde_json::to_value(&restored).unwrap()["midi_sync"], stored, "written back as stored");
         assert!(restored.midi_sync.requested_source().is_some());
         assert!(restored.midi_sync.effective_source().is_none());
+        // Output activation (installment 1e): the restored Transport acts, Clock does not.
         let out = &restored.midi_sync.outputs[0].port;
-        assert_eq!(restored.midi_sync.effective_output(out), transit_model::midi_sync::EffectiveOutput::OFF);
+        let effective = restored.midi_sync.effective_output(out);
+        assert_eq!((effective.transport, effective.song_position, effective.clock, effective.idle_clock), (true, true, false, false));
     }
 }

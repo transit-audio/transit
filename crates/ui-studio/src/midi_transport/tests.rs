@@ -366,28 +366,24 @@ fn record_strobe_uses_the_same_armed_count_in_and_pre_roll_plan_as_ui_record() {
     }
 }
 
-/// Effective sync outputs keep the first matching entry (round 4 review): with every stored switch
-/// taken as effective, a port named by two entries is served once, with the first entry's switches
-/// and delay; an entry whose Transport is off is not served. Shipped, every output is still Off.
+/// Served sync outputs keep the first matching entry (round 4 review): a port named by two entries
+/// is served once, with the first entry's switches and delay; an entry whose Transport is off (a
+/// Clock-only entry: clock output is not available) is not served; a stored port that is not
+/// connected is not served (ADR 0043 amendment 2026-12-07 (2), item 2, rule 6).
 #[test]
-fn the_served_sync_outputs_are_the_first_entry_of_each_port() {
-    use transit_model::midi_sync::{EffectiveOutput, SyncPrefs};
+fn the_served_sync_outputs_are_the_first_entry_of_each_connected_port() {
+    use transit_model::midi_sync::{SyncPort, SyncPrefs};
     let prefs: SyncPrefs = serde_json::from_value(serde_json::json!({"outputs": [
         {"port": {"backend": "fake", "name": "Out"}, "transport": true, "song_position": false, "output_delay_ms": 4.0},
         {"port": {"backend": "fake", "name": "Clock only"}, "clock": true},
         {"port": {"backend": "fake", "name": "Out"}, "transport": true, "output_delay_ms": 9.0},
+        {"port": {"backend": "fake", "name": "Away"}, "transport": true},
     ]}))
     .unwrap();
-    let stored = |o: &transit_model::midi_sync::OutputSync| EffectiveOutput {
-        clock: o.clock,
-        transport: o.transport,
-        song_position: o.song_position,
-        idle_clock: o.idle_clock,
-    };
-    let served = sync_outputs_with(&prefs, stored);
+    let port = |name: &str| SyncPort { backend: "fake".into(), name: name.into(), ordinal: 0, id: String::new() };
+    let served = crate::midi_sync::served_outputs(&prefs, &[port("Out"), port("Clock only")]);
     assert_eq!(
-        served.iter().map(|s| (s.port.name.as_str(), s.config.song_position, s.config.output_delay_ms)).collect::<Vec<_>>(),
-        [("Out", false, 4.0)]
+        served.iter().map(|s| (s.port.name.as_str(), s.config.song_position, s.config.clock, s.config.output_delay_ms)).collect::<Vec<_>>(),
+        [("Out", false, false, 4.0)]
     );
-    assert!(sync_outputs(&prefs).is_empty(), "forced Off until the activation");
 }

@@ -313,6 +313,14 @@ impl StudioApp {
                 self.finish.realtime.spec = Some(p);
                 self.transport_event(Event::RenderStart, None);
                 self.finish.realtime.spec = None;
+                // Render admission fences Resync (ADR 0043 amendment 2026-12-07 (2), item 4): a
+                // request still in the output worker's mailbox is canceled before this admission
+                // completes, and the worker publishes it stale.
+                if matches!(self.lifecycle.phase, TransportPhase::Rendering { .. })
+                    && let Some(player) = &self.player
+                {
+                    player.cancel_midi_sync_resyncs();
+                }
             }
             Cause::RenderStart(p) => match self.start_realtime(&p) {
                 Ok(reply) => {

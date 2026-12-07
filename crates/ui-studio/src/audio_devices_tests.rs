@@ -18,6 +18,8 @@ mod null_audio_tests;
 mod s2d_rig_tests;
 #[path = "audio_devices/selection_tests.rs"]
 mod selection_tests;
+#[path = "audio_devices/sync_rows_tests.rs"]
+mod sync_rows_tests;
 #[path = "audio_devices/system_audio_tests.rs"]
 mod system_audio_tests;
 #[path = "audio_devices/virtual_inputs_tests.rs"]

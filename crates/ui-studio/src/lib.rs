@@ -70,6 +70,7 @@ mod midi_input;
 pub mod midi_learn;
 pub mod midi_monitor;
 mod midi_output;
+mod midi_sync;
 mod midi_transport;
 pub mod mixer;
 pub mod modal;
@@ -346,6 +347,8 @@ pub struct StudioApp {
     loop_seen: Option<Range>,
     record_hint: Option<(f64, String)>,
     midi_transport: midi_transport::State,
+    /// Sending sync to MIDI devices (ADR 0043 section 5): the interface's state between frames.
+    midi_sync: midi_sync::State,
     /// The positions the host owns (ADR 0062 section 9, B11).
     positions: host::Positions,
     pub quit_requested: bool,
@@ -529,6 +532,7 @@ impl StudioApp {
             loop_seen: None,
             record_hint: None,
             midi_transport: midi_transport::State::default(),
+            midi_sync: midi_sync::State::default(),
             positions: host::Positions::default(),
             quit_requested: false,
             frame_ms: 0.0,
