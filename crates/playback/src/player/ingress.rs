@@ -107,6 +107,9 @@ struct Shared {
     /// Tests: the worker takes no step (its update queue fills), as a starved thread would.
     #[cfg(test)]
     stall: AtomicBool,
+    /// Tests: [`Worker::set_buttons`] refuses every configuration, as an unavailable queue would.
+    #[cfg(test)]
+    refuse_buttons: AtomicBool,
     /// The latest audio device handover Main started (#760): while it is above the last one the
     /// worker resumed, nothing is matched, learned or captured.
     suspend: AtomicU64,
@@ -530,6 +533,12 @@ impl Worker {
         self.shared.suspend_seen.load(Ordering::Acquire)
     }
 
+    /// Tests: refuse (or accept again) every button configuration ([`Self::set_buttons`]).
+    #[cfg(test)]
+    pub(super) fn refuse_buttons(&self, refuse: bool) {
+        self.shared.refuse_buttons.store(refuse, Ordering::Release);
+    }
+
     /// Tests: the latest handover whose boundary the worker applied (it matches again from then).
     #[cfg(test)]
     pub(super) fn resumed(&self) -> u64 {
@@ -543,7 +552,13 @@ impl Worker {
         Ok(())
     }
 
+    /// Queues the button configuration. `Ok` means the worker's queue accepted it, not that the
+    /// worker has applied it yet.
     pub(super) fn set_buttons(&self, buttons: Vec<(u64, bool, Vec<transit_model::MidiSource>)>) -> Result<(), &'static str> {
+        #[cfg(test)]
+        if self.shared.refuse_buttons.load(Ordering::Acquire) {
+            return Err("MIDI transport configuration queue unavailable");
+        }
         self.attach.try_send(Update::Buttons(buttons)).map_err(|_| "MIDI transport configuration queue unavailable")?;
         self.thread.thread().unpark();
         Ok(())

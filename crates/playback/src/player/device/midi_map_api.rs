@@ -36,7 +36,8 @@ impl Player {
 
     /// The acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c): the effective
     /// Transport outputs whose same-device inputs the button path suppresses, acknowledged only once
-    /// the ingress worker holds the configuration. Busy, refused or without MIDI it is pending, and
+    /// the ingress worker's queue accepted the configuration (queue acceptance, not proof that the
+    /// worker applied it). Busy, refused or without MIDI it is pending, and
     /// an output activation waiting on it sends nothing. Unused until the record's activation;
     /// [`Player::configure_midi_buttons`] is unchanged.
     pub fn update_midi_guard(&self, sending: Vec<transit_model::MidiOutPort>) -> crate::player::MidiGuardUpdate {

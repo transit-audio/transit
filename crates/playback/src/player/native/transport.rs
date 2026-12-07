@@ -24,9 +24,12 @@ pub(super) struct Buttons {
 /// The outcome of the acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GuardUpdate {
-    /// The guard is in force for exactly the given sending outputs and the worker holds its
-    /// configuration. `revision` counts acknowledged updates; `cutoffs` are the input cutoffs taken
-    /// before the change, as (port opening, offered sequence): older offers are refused.
+    /// The guard is in force for exactly the given sending outputs on the control side, and the
+    /// ingress worker's queue accepted its configuration (or it was unchanged). This is queue
+    /// acceptance, not proof that the worker has applied it; the control-side admission filter and
+    /// the cutoffs suppress the sending devices' buttons from the moment of the update either way.
+    /// `revision` counts acknowledged updates; `cutoffs` are the input cutoffs taken before the
+    /// change, as (port opening, offered sequence): older offers are refused.
     Acknowledged { revision: u64, cutoffs: Vec<(u64, u64)> },
     /// Not acknowledged: an output activation waiting on it stays pending and sends nothing. The
     /// guard fails closed meanwhile: inputs of both the previous and the requested sending outputs
@@ -117,8 +120,9 @@ impl Native {
     /// the record's activation): the effective Transport outputs whose same-device inputs the button
     /// path suppresses. The input cutoffs are taken first, so no offer older than the change can be
     /// admitted under either configuration; then the worker's configuration for `sending` is
-    /// submitted. Only when it is accepted (or unchanged) is the update acknowledged. Profiles stay
-    /// as [`Native::configure_buttons`] set them.
+    /// queued. Only when the worker's queue accepts it (or it is unchanged) is the update
+    /// acknowledged; acknowledgment does not mean the worker has executed it. Profiles stay as
+    /// [`Native::configure_buttons`] set them.
     pub(crate) fn update_guard(&mut self, sending: Vec<MidiOutPort>) -> GuardUpdate {
         let mut cutoffs = Vec::new();
         for input in &self.inputs {

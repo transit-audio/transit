@@ -1,10 +1,12 @@
 //! ADR 0043 slice 1 (installment 1c): application evidence into the ledger, ordered against receipt
 //! retirement (the record's ruling 7 and the 1b review's ordering requirement).
 //!
-//! Playback publishes each applied change's record before the receipt of the command that caused it
-//! (`transit_playback::player::applied`). The host therefore reads one drain pass in this order:
-//! receipts first (so every receipt it holds has its record already published), then the evidence
-//! ring, and applies the evidence to the ledger **before** it retires those receipts
+//! For a Locate (the operations this ledger tracks) and an urgent Stop, playback publishes the
+//! applied record before the receipt of the command that caused it
+//! (`transit_playback::player::applied`); this is not true of every command (a Record's count-in or
+//! clock-wait start is published after its receipt). The host therefore reads one drain pass in this
+//! order: receipts first (so every Locate receipt it holds has its record already published), then
+//! the evidence ring, and applies the evidence to the ledger **before** it retires those receipts
 //! ([`Lifecycle::evidence_then_receipts`]). Evidence needed to resolve a live operation is consumed
 //! while that operation is live; evidence arriving after its operation retired resolves nothing and
 //! recreates nothing.
