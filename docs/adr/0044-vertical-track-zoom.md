@@ -3,7 +3,7 @@ title: Vertical track zoom: session track heights, individual and all-track resi
 -->
 # ADR 0044: Vertical track zoom: per-track heights in the session, resize gestures and lanes that follow
 
-- **Status:** proposed 2026-11-04 (#314)
+- **Status:** proposed 2026-11-04 (#314); decision 6's take-lane sentence and its gate line amended by [ADR 0039](0039-takes-and-comping.md) on 2026-12-07: the take-lane minimum height is 44 points (amendment S.1)
 - **Date:** 2026-11-04
 - **Reopen when:** real editing sessions need heights above 440 points, independent take-lane sizes, or a different bulk-resize rule; or saved lane proportions need to travel between machines. Treat recompilation for non-audio session edits as a separate future issue if its cost warrants changing the shared session/player path.
 
