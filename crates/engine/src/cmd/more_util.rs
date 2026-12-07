@@ -25,15 +25,6 @@ pub fn exclusive_flag(e: &mut Engine, id: &str, group: &[&str]) -> Result<Value>
     Ok(json!({"flag": id, "value": true}))
 }
 
-/// Set several flags at once.
-pub fn set_flags(e: &mut Engine, ids: &[&str], on: bool) -> Value {
-    let s = e.session_mut();
-    for id in ids {
-        s.edit.set_flag(id, on);
-    }
-    json!({"flags": ids, "value": on})
-}
-
 /// String settings live in `edit.flags` as `key=value` (one per key).
 pub fn set_text(edit: &mut EditState, key: &str, value: Option<&str>) {
     let prefix = format!("{key}=");

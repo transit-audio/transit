@@ -165,15 +165,12 @@ fn shuffle_lock_keeps_shuffle_mode_out() {
 fn snap_to_grid_rides_along_with_the_other_modes() {
     let (mut e, _, _) = engine("slip");
     let snap = |e: &Engine| e.session().edit.flag(transit_engine::edit::SNAP_TO_GRID);
-    run(&mut e, "edit.snap_to_grid", json!({}));
-    assert!(snap(&e));
     run(&mut e, "edit.mode", json!({"mode": "spot", "snap_to_grid": true}));
     assert!(snap(&e));
     run(&mut e, "edit.mode", json!({"mode": "shuffle"}));
     assert!(!snap(&e));
     run(&mut e, "edit.mode", json!({"mode": "grid", "snap_to_grid": true}));
     assert!(!snap(&e));
-    assert!(e.execute("edit.snap_to_grid", &json!({})).is_err());
 }
 
 #[test]
@@ -408,11 +405,10 @@ fn clips_move_to_and_from_hidden_tracks() {
 }
 
 #[test]
-fn shuffle_lock_and_snap_rules_hold_when_a_call_names_tracks() {
+fn shuffle_lock_rules_hold_when_a_call_names_tracks() {
     let (mut e, t, _) = engine("shuffle");
     assert!(e.execute("edit.shuffle_lock", &json!({"value": true, "tracks": [t.0]})).is_err());
     run(&mut e, "edit.mode", json!({"mode": "grid"}));
-    assert!(e.execute("edit.snap_to_grid", &json!({"tracks": [t.0]})).is_err());
 }
 
 fn snap(e: &Engine) -> Value {

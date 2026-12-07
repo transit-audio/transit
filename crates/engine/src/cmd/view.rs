@@ -1,4 +1,4 @@
-//! View menu commands that change saved view state (zoom, rulers, counters, grid/nudge).
+//! View commands for zoom, the main counter and grid/nudge settings.
 
 use super::*;
 use crate::cmd;
@@ -84,15 +84,9 @@ pub fn specs() -> Vec<CommandSpec> {
             z.waveform_zoom = if w.is_finite() { w.clamp(0.25, 64.0) } else { 1.0 };
             Ok(json!({"waveform_zoom": z.waveform_zoom}))
         }),
-        cmd!(noundo "view.ruler", "Rulers", ["View", "Rulers"], None, "{ruler: bars_beats|min_secs|timecode|feet_frames|samples|tempo|meter|markers|key|chords, visible?: bool}", always, ruler),
         cmd!(noundo "view.main_counter", "Main Counter", ["View", "Main Counter"], None, "{format: bars_beats|min_secs|timecode|feet_frames|samples}", always, |e, p| {
             let f = str_param(p, "format").and_then(TimeFormat::from_id).ok_or_else(|| bad("view.main_counter", "unknown format"))?;
             e.session_mut().edit.main_counter = f;
-            Ok(json!({"format": f}))
-        }),
-        cmd!(noundo "view.sub_counter", "Sub Counter", [], None, "{format?: … | null}", always, |e, p| {
-            let f = str_param(p, "format").and_then(TimeFormat::from_id);
-            e.session_mut().edit.sub_counter = f;
             Ok(json!({"format": f}))
         }),
         cmd!(noundo "view.grid", "Grid Value", [], Some("Shift+=/-"), "{value: '1/16' | '1 bar' | '1/8t' | '1/4.' | {seconds} | {frames} | {samples}, or step: ±n values larger or smaller; lines?: bool}", always, |e, p| {
@@ -135,20 +129,6 @@ fn zoom(e: &mut Engine, f: f64, x: Option<f64>) -> Result<Value> {
     }
     z.samples_per_px = new;
     Ok(json!({"samples_per_px": new, "scroll": z.scroll}))
-}
-
-fn ruler(e: &mut Engine, p: &Value) -> Result<Value> {
-    const ALL: [&str; 10] = ["bars_beats", "min_secs", "timecode", "feet_frames", "samples", "tempo", "meter", "markers", "key", "chords"];
-    let r = str_param(p, "ruler").filter(|r| ALL.contains(r)).ok_or_else(|| bad("view.ruler", "unknown ruler"))?.to_string();
-    let s = e.session_mut();
-    let shown = s.edit.rulers.contains(&r);
-    let vis = p.get("visible").and_then(Value::as_bool).unwrap_or(!shown);
-    s.edit.rulers.retain(|x| x != &r);
-    if vis {
-        s.edit.rulers.push(r.clone());
-        s.edit.rulers.sort_by_key(|x| ALL.iter().position(|a| a == x));
-    }
-    Ok(json!({"ruler": r, "visible": vis}))
 }
 
 /// `value`, or the value `step` places larger (or smaller, when negative) than `current`.

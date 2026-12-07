@@ -1,35 +1,14 @@
-//! More Options toggles, the Setup menu (hardware, playback engine, I/O, timecode, click,
-//! shortcuts, MIDI setup) and File › Import › Session Data.
+//! DPE preparation, playback settings, I/O, timecode, click, shortcuts and session-data import.
 
-use super::more_util::{set_text, store_value, text, toggle_flag, values_with_prefix};
+use super::more_util::{set_text, store_value, text};
 use super::*;
 use crate::cmd;
 use serde_json::json;
 use transit_model::{BusId, ChannelFormat, OutputPath, Route, Session, TrackId, TrackKind};
 use transit_time::Timecode;
 
-macro_rules! option {
-    ($id:literal, $label:literal, $flag:literal) => {
-        cmd!(noundo $id, $label, ["Options"], None, "{value?: bool} (toggles when omitted)", always, |e, p| toggle_flag(e, p, $flag))
-    };
-}
-
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        option!("options.destructive_punch", "DestructivePunch", "options.destructive_punch"),
-        option!("options.transport_online", "Transport Online", "options.transport_online"),
-        option!("options.dynamic_transport", "Dynamic Transport", "options.dynamic_transport"),
-        option!(
-            "options.marker_target_follows_selection",
-            "Marker Target Follows First Selected Track",
-            "options.marker_target_follows_first_selected_track"
-        ),
-        option!("options.midi_thru", "MIDI Thru", "options.midi_thru"),
-        option!("options.auto_spot_clips", "Auto-Spot Clips", "options.auto_spot_clips"),
-        option!("options.keyboard_lock", "Edit/Tool Mode Keyboard Lock", "options.edit_tool_mode_keyboard_lock"),
-        option!("options.calibration_mode", "Calibration Mode", "options.calibration_mode"),
-        option!("options.midi_live_mode", "MIDI Live Mode", "options.midi_live_mode"),
-        option!("options.low_latency_monitoring", "Low Latency Monitoring", "options.low_latency_monitoring"),
         cmd!(
             "options.prepare_dpe_tracks",
             "Prepare DPE Tracks",
@@ -39,15 +18,12 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             prepare_dpe
         ),
-        cmd!(noundo "setup.hardware", "Hardware...", ["Setup"], None, "{device?, buffer_size?: 16..8192} — audio interface settings (sample rate is the session's)", always, |e, p| engine_settings(e, p)),
         cmd!(noundo "setup.playback_engine", "Playback Engine...", ["Setup"], None, "{device?, buffer_size?: 16..8192, delay_compensation?: bool}", always, |e, p| {
             if let Some(v) = p.get("delay_compensation").and_then(Value::as_bool) {
                 e.session_mut().edit.delay_compensation = v;
             }
             engine_settings(e, p)
         }),
-        cmd!(noundo "setup.disk_allocation", "Disk Allocation...", ["Setup"], None, "{path?, track?} — the record folder for the session, or for one track", always, disk_allocation),
-        cmd!(noundo "setup.peripherals", "Peripherals...", ["Setup"], None, "{settings?: {name: number|bool|string}} — control surface / sync device settings", always, peripherals),
         cmd!(
             "setup.io",
             "I/O...",
@@ -94,7 +70,6 @@ pub fn specs() -> Vec<CommandSpec> {
             current_timecode
         ),
         cmd!(noundo "setup.current_feet_frames", "Current Feet+Frames Position...", ["Setup"], None, "{feet_frames: 'F+FF'} — the feet+frames reading at the insertion point", always, current_feet_frames),
-        cmd!(noundo "setup.external_timecode_offset", "External Timecode Offset...", ["Setup"], None, "{frames?: ±, samples?: ±} — offset applied to incoming timecode", always, |e, p| offset_setting(e, p, "sync.external_offset")),
         cmd!(noundo "setup.click_countoff", "Click/Countoff...", ["Setup"], None, "{volume_db?: -60..12, accent_note?: 0..127, normal_note?: 0..127, accent_velocity?, normal_velocity?, countoff?: bool, countoff_bars?: 1..16, only_during_record?: bool}", always, click_countoff),
         cmd!(query "setup.keyboard_shortcuts", "Keyboard Shortcuts...", ["Setup"], None, "{filter?} — every command shortcut", always, |_, p| {
             let f = str_param(p, "filter").map(str::to_ascii_lowercase);
@@ -105,38 +80,6 @@ pub fn specs() -> Vec<CommandSpec> {
                 .map(|(c, sc)| json!({"id": c.id, "label": c.label, "menu": c.menu.join(" > "), "shortcut": sc}))
                 .collect();
             Ok(json!({"shortcuts": rows}))
-        }),
-        cmd!(noundo "setup.midi_studio", "MIDI Studio...", ["Setup", "MIDI"], None, "{devices?: [names]} — the MIDI devices in the studio", always, |e, p| {
-            let s = e.session_mut();
-            if let Some(a) = p.get("devices").and_then(Value::as_array) {
-                let names: Vec<&str> = a.iter().filter_map(Value::as_str).take(64).collect();
-                set_text(&mut s.edit, "midi.studio.devices", Some(&names.join("|")));
-            }
-            let devices: Vec<String> = text(&s.edit, "midi.studio.devices").map(|t| t.split('|').map(str::to_string).collect()).unwrap_or_default();
-            Ok(json!({"devices": devices}))
-        }),
-        cmd!(noundo "setup.midi_beat_clock", "MIDI Beat Clock...", ["Setup", "MIDI"], None, "{enabled?: bool, offset?: samples, destination?: name}", always, |e, p| {
-            let s = e.session_mut();
-            if let Some(v) = p.get("enabled").and_then(Value::as_bool) {
-                s.edit.set_flag("midi.beat_clock", v);
-            }
-            store_value(&mut s.edit, p, "offset", "midi.beat_clock.offset", -1e7, 1e7);
-            if let Some(d) = str_param(p, "destination") {
-                set_text(&mut s.edit, "midi.beat_clock.destination", Some(d));
-            }
-            Ok(json!({"enabled": s.edit.flag("midi.beat_clock"), "offset": s.edit.value("midi.beat_clock.offset", 0.0), "destination": text(&s.edit, "midi.beat_clock.destination")}))
-        }),
-        cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — unavailable: event-kind filtering is not supported", midi_filter_available, midi_filter),
-        cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]} — unavailable: use track.midi_input", midi_inputs_available, midi_inputs),
-        cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {
-            let s = e.session_mut();
-            if let Some(v) = p.get("enabled").and_then(Value::as_bool) {
-                s.edit.set_flag("transcription.enabled", v);
-            }
-            if let Some(l) = str_param(p, "language") {
-                set_text(&mut s.edit, "transcription.language", Some(l));
-            }
-            Ok(json!({"enabled": s.edit.flag("transcription.enabled"), "language": text(&s.edit, "transcription.language").unwrap_or_else(|| "en".into())}))
         }),
         cmd!(
             "file.import_session_data",
@@ -195,49 +138,6 @@ fn engine_settings(e: &mut Engine, p: &Value) -> Result<Value> {
         "bit_depth": s.bit_depth,
         "delay_compensation": s.edit.delay_compensation,
     }))
-}
-
-fn disk_allocation(e: &mut Engine, p: &Value) -> Result<Value> {
-    let id = "setup.disk_allocation";
-    let t = track_param(e, id, p, "track")?;
-    let s = e.session_mut();
-    if let Some(path) = str_param(p, "path") {
-        let key = t.map_or_else(|| "disk.root".to_string(), |t| format!("disk.track.{}", t.0));
-        set_text(&mut s.edit, &key, Some(path));
-    }
-    let root = text(&s.edit, "disk.root").unwrap_or_else(|| "Audio Files".into());
-    let rows: Vec<Value> = s
-        .tracks
-        .iter()
-        .filter(|t| t.kind == TrackKind::Audio)
-        .map(|t| json!({"track": t.id, "name": t.name, "path": text(&s.edit, &format!("disk.track.{}", t.id.0)).unwrap_or_else(|| root.clone())}))
-        .collect();
-    Ok(json!({"root": root, "tracks": rows}))
-}
-
-fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
-    let s = e.session_mut();
-    if let Some(m) = p.get("settings").and_then(Value::as_object) {
-        for (k, v) in m.iter().take(256) {
-            let key: String = k.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')).take(64).collect();
-            if key.is_empty() {
-                continue;
-            }
-            let key = format!("peripherals.{key}");
-            match v {
-                Value::Bool(b) => s.edit.set_flag(&key, *b),
-                Value::Number(n) => {
-                    if let Some(x) = n.as_f64().filter(|x| x.is_finite()) {
-                        s.edit.values.insert(key, x);
-                    }
-                }
-                Value::String(t) => set_text(&mut s.edit, &key, Some(t)),
-                _ => {}
-            }
-        }
-    }
-    let flags: Vec<&String> = s.edit.flags.iter().filter(|f| f.starts_with("peripherals.")).collect();
-    Ok(json!({"values": values_with_prefix(&s.edit, "peripherals."), "flags": flags}))
 }
 
 fn io_state(s: &Session) -> Value {
@@ -518,20 +418,6 @@ fn current_feet_frames(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"feet_frames_start": start}))
 }
 
-fn offset_setting(e: &mut Engine, p: &Value, key: &str) -> Result<Value> {
-    let s = e.session_mut();
-    let sr = s.sample_rate;
-    let per_frame = s.frame_rate.samples_per_frame(sr);
-    if let Some(f) = p.get("frames").and_then(Value::as_f64).filter(|v| v.is_finite()) {
-        s.edit.values.insert(key.to_string(), (f.clamp(-10_000.0, 10_000.0) * per_frame).round());
-    } else if let Some(n) = p.get("samples").and_then(Value::as_f64).filter(|v| v.is_finite()) {
-        let lim = sr.as_f64() * 3600.0;
-        s.edit.values.insert(key.to_string(), n.clamp(-lim, lim).round());
-    }
-    let samples = s.edit.value(key, 0.0);
-    Ok(json!({"samples": samples, "frames": samples / per_frame.max(1e-9)}))
-}
-
 fn click_countoff(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     store_value(&mut s.edit, p, "volume_db", "click.volume_db", -60.0, 12.0);
@@ -560,22 +446,6 @@ fn click_countoff(e: &mut Engine, p: &Value) -> Result<Value> {
     }))
 }
 
-fn midi_filter_available(_: &Engine) -> std::result::Result<(), String> {
-    Err("MIDI event-kind filtering is not supported".into())
-}
-
-fn midi_inputs_available(_: &Engine) -> std::result::Result<(), String> {
-    Err("use track.midi_input to choose a track's MIDI port and channel".into())
-}
-
-fn midi_filter(_: &mut Engine, _: &Value) -> Result<Value> {
-    Err(EngineError::Disabled("setup.midi_input_filter".into(), "MIDI event-kind filtering is not supported".into()))
-}
-
-fn midi_inputs(_: &mut Engine, _: &Value) -> Result<Value> {
-    Err(EngineError::Disabled("setup.midi_input_devices".into(), "use track.midi_input to choose a track's MIDI port and channel".into()))
-}
-
 fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "file.import_session_data";
     let path = str_param(p, "path").filter(|x| !x.trim().is_empty()).ok_or_else(|| bad(id, "`path` required"))?.to_string();
@@ -592,15 +462,6 @@ mod io_ports_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn option_flags_toggle() {
-        let mut e = Engine::default();
-        assert_eq!(e.execute("options.midi_thru", &json!({})).unwrap()["value"], true);
-        assert!(e.session().edit.flag("options.midi_thru"));
-        e.execute("options.midi_thru", &json!({"value": false})).unwrap();
-        assert!(!e.session().edit.flag("options.midi_thru"));
-    }
 
     #[test]
     fn io_bus_lifecycle() {
@@ -884,17 +745,11 @@ mod tests {
     }
 
     #[test]
-    fn engine_and_midi_settings_issue_10() {
+    fn engine_settings_issue_10() {
         let mut e = Engine::default();
         let r = e.execute("setup.playback_engine", &json!({"buffer_size": 300, "device": "Interface"})).unwrap();
         assert_eq!(r["buffer_size"], 512.0);
         assert_eq!(r["device"], "Interface");
-        let before = e.session_arc();
-        for (id, params) in [("setup.midi_input_filter", json!({"filter": ["sysex"]})), ("setup.midi_input_devices", json!({"enable": ["Keys"]}))] {
-            assert!(!find_command(id).unwrap().info(&e).enabled);
-            assert!(matches!(e.execute(id, &params), Err(EngineError::Disabled(..))));
-            assert_eq!(e.session(), before.as_ref());
-        }
     }
 
     #[test]

@@ -68,7 +68,6 @@ pub fn specs() -> Vec<CommandSpec> {
             |t, v| t.hidden = v,
             |t| t.hidden
         )),
-        cmd!("track.pin", "Pin Track", [], None, "{tracks?}", has_selection, |e, p| flag(e, p, "track.pin", |t, v| t.pinned = v, |t| t.pinned)),
         cmd!("track.show_hidden", "Show Hidden Tracks", [], None, "{tracks?} — default all hidden", always, show_hidden),
         cmd!("track.move", "Move Track", [], None, "{track, to: index}", has_tracks, move_track),
         cmd!(

@@ -87,7 +87,6 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(view "options.middle_c", "Middle C", ["Options"], None, "{value?: \"C3\" | \"C4\"} (display only; commands always read C3 = 60)", always, |_, _| Err(bad("options.middle_c", "unavailable: requires the app machine-preference adapter"))),
         cmd!(view "options.low_latency", "Low Latency", ["Options"], None, "{value?: bool, limit_ms?: number}", always, |_, _| Err(bad("options.low_latency", "unavailable: requires the app machine-preference adapter"))),
         cmd!(view "options.monitor_armed", "Monitor Armed Tracks", ["Audio"], None, "{value?: bool} (toggles when omitted); per machine, not a session edit; off: arming an audio track does not monitor its input (Input Monitoring still does)", always, |_, _| Err(bad("options.monitor_armed", "unavailable: requires the app machine-preference adapter"))),
-        toggle!("options.quickpunch", "QuickPunch", ["Options"], Some("Cmd+Shift+P"), quickpunch),
         toggle!("options.pre_post_roll", "Pre/Post-Roll", ["Options"], Some("Cmd+K"), pre_post_roll),
         cmd!(
             noundo
@@ -100,25 +99,10 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| loop_playback(e, p)
         ),
         toggle!("options.link_timeline_edit", "Link Timeline and Edit Selection", ["Options"], Some("Shift+/"), link_timeline_edit),
-        toggle!("options.link_track_edit", "Link Track and Edit Selection", ["Options"], None, link_track_edit),
-        toggle!("options.insertion_follows_playback", "Insertion Follows Playback", ["Options"], None, insertion_follows_playback),
         toggle!("options.tab_to_transient", "Tab to Transient", ["Options"], Some("Cmd+Alt+Tab"), tab_to_transient),
-        toggle!("options.mirrored_midi", "Mirrored MIDI Editing", ["Options"], None, mirrored_midi),
         toggle!("options.automation_follows_edit", "Automation Follows Edit", ["Options"], None, automation_follows_edit),
-        toggle!("options.markers_follow_edit", "Markers Follow Edit", ["Options"], None, markers_follow_edit),
-        toggle!("options.layered_editing", "Layered Editing", ["Options"], None, layered_editing),
         toggle!("options.click", "Click", ["Options"], None, click),
-        toggle!("options.countoff", "Count Off", [], None, countoff),
-        toggle!("options.midi_merge", "MIDI Merge", [], None, midi_merge),
-        toggle!("options.pre_fader_metering", "Pre-Fader Metering", ["Options"], None, pre_fader_metering),
         toggle!("options.delay_compensation", "Delay Compensation", ["Options"], None, delay_compensation),
-        cmd!(noundo "options.destructive_record", "Destructive Record", ["Options"], None, "{value?: bool}", always, |e, p| record_mode(e, p, "destructive")),
-        cmd!(noundo "options.trackpunch", "TrackPunch", ["Options"], Some("Cmd+Shift+T"), "{value?: bool}", always, |e, p| record_mode(e, p, "trackpunch")),
-        cmd!(noundo "options.scrolling", "Edit Window Scrolling", ["Options", "Edit Window Scrolling"], None, "{mode: none|after_playback|page|continuous|center}", always, |e, p| {
-            let m = str_param(p, "mode").filter(|m| ["none", "after_playback", "page", "continuous", "center"].contains(m)).ok_or_else(|| bad("options.scrolling", "unknown mode"))?.to_string();
-            e.session_mut().edit.scrolling = m.clone();
-            Ok(json!({"mode": m}))
-        }),
         cmd!(noundo "options.solo_mode", "Solo Mode", ["Options", "Solo Mode"], None, "{mode: sip|afl|pfl, latch?: bool, xor?: bool}", always, |e, p| {
             let m = str_param(p, "mode").unwrap_or("sip").to_string();
             let mut v = m.clone();
@@ -126,25 +110,10 @@ pub fn specs() -> Vec<CommandSpec> {
             e.session_mut().edit.solo_mode = v.clone();
             Ok(json!({"mode": v}))
         }),
-        cmd!(noundo "options.keyboard_focus", "Keyboard Focus", [], None, "{focus?: commands|clips|groups|none} — toggles Commands Keyboard Focus when omitted", always, |e, p| {
-            let s = e.session_mut();
-            let f = match str_param(p, "focus") {
-                Some(f @ ("commands" | "clips" | "groups" | "none")) => f.to_string(),
-                Some(other) => return Err(bad("options.keyboard_focus", format!("unknown focus `{other}`"))),
-                None => if s.edit.keyboard_focus == "commands" { "none".into() } else { "commands".into() },
-            };
-            s.edit.keyboard_focus = f.clone();
-            Ok(json!({"focus": f}))
-        }),
         cmd!(noundo "options.pre_roll", "Pre-Roll Amount", [], None, "{length: samples|{seconds}}", always, |e, p| {
             let v = position_param(e, "options.pre_roll", p, "length")?.unwrap_or(0).max(0);
             e.session_mut().edit.pre_roll = v;
             Ok(json!({"pre_roll": v}))
-        }),
-        cmd!(noundo "options.post_roll", "Post-Roll Amount", [], None, "{length}", always, |e, p| {
-            let v = position_param(e, "options.post_roll", p, "length")?.unwrap_or(0).max(0);
-            e.session_mut().edit.post_roll = v;
-            Ok(json!({"post_roll": v}))
         }),
         cmd!(
             "setup.session",
@@ -165,13 +134,6 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({}))
         }),
     ]
-}
-
-fn record_mode(e: &mut Engine, p: &Value, mode: &str) -> Result<Value> {
-    let s = e.session_mut();
-    let on = p.get("value").and_then(Value::as_bool).unwrap_or(s.edit.record_mode != mode);
-    s.edit.record_mode = if on { mode.to_string() } else { "normal".into() };
-    Ok(json!({"record_mode": s.edit.record_mode}))
 }
 
 fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {

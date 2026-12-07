@@ -84,7 +84,6 @@ pub fn specs() -> Vec<CommandSpec> {
             s.key_signatures.sort_by_key(|k| k.0);
             Ok(json!({}))
         }),
-        cmd!("event.renumber_bars", "Renumber Bars...", ["Event"], None, "{}", always, |_, _| Ok(json!({"note": "bars start at 1"}))),
         cmd!("event.all_notes_off", "All MIDI Notes Off", ["Event"], Some("Cmd+Shift+."), "{}", always, |e, _| {
             e.transport_requests.push(crate::TransportRequest::AllNotesOff);
             Ok(json!({}))

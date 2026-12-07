@@ -151,15 +151,6 @@ pub fn specs() -> Vec<CommandSpec> {
             set_mode
         ),
         cmd!(
-            noundo "edit.snap_to_grid",
-            "Snap to Grid",
-            [],
-            Some("Shift+F4"),
-            "{value?: bool} (toggles when omitted) — in Shuffle, Slip and Spot the Edit cursor and selections snap to the grid",
-            always,
-            snap_to_grid
-        ),
-        cmd!(
             noundo "edit.shuffle_lock",
             "Shuffle Lock",
             [],
@@ -168,11 +159,6 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             shuffle_lock
         ),
-        cmd!(noundo "edit.tool", "Edit Tool", [], Some("F5-F10"), "{tool: zoom|trim|selector|grabber|scrubber|pencil|smart}", always, |e, p| {
-            let t = str_param(p, "tool").and_then(transit_model::Tool::from_id).ok_or_else(|| bad("edit.tool", "unknown tool"))?;
-            e.session_mut().edit.tool = t;
-            Ok(json!({"tool": t}))
-        }),
         cmd!(
             "edit.move_clips",
             "Move Clips",
@@ -221,13 +207,6 @@ fn set_mode(e: &mut Engine, p: &Value) -> Result<Value> {
         ed.set_flag(ops::RELATIVE_GRID, m == EditMode::GridRelative);
     }
     Ok(json!({"mode": m, "snap_to_grid": snap}))
-}
-
-fn snap_to_grid(e: &mut Engine, p: &Value) -> Result<Value> {
-    if e.session().edit.edit_mode.is_grid() {
-        return Err(bad("edit.snap_to_grid", "Grid mode always snaps"));
-    }
-    toggle_flag(e, p, ops::SNAP_TO_GRID)
 }
 
 fn shuffle_lock(e: &mut Engine, p: &Value) -> Result<Value> {

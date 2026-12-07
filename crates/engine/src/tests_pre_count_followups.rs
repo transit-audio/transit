@@ -142,8 +142,6 @@ fn the_session_length_counts_the_zone_and_the_extent_reports_the_start() {
     let mut e = Engine::new(s);
     let v = e.execute("session.inspect", &json!({})).unwrap();
     assert_eq!((&v["start_samples"], &v["end_samples"], &v["length_samples"]), (&json!(-BAR / 2), &json!(BAR), &json!(BAR + BAR / 2)), "{v}");
-    let info = e.execute("file.get_info", &json!({})).unwrap();
-    assert_eq!(info["length_samples"], json!(BAR + BAR / 2));
 }
 
 /// Without a zone the length is the base commit's `content_end().max(0)`, in the open line and in

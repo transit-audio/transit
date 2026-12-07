@@ -144,10 +144,6 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "edit.extend_up_to_members", "Extend Edit Up to Members", ["Edit", "Selection"], None, "{} — adds the parent folder of each selected member and its members", has_selection, |e, _| extend_members(e, true)),
         cmd!(noundo "edit.extend_down_to_members", "Extend Edit Down to Members", ["Edit", "Selection"], None, "{} — adds the members of selected folder tracks (recursively)", has_selection, |e, _| extend_members(e, false)),
-        cmd!(noundo "edit.marker_lane_move_up", "Move Edit Selection To Marker Lane Above", ["Edit", "Selection"], None, "{} — the selection's marker ruler lane (1..5) moves up", always, |e, _| marker_lane(e, -1, false)),
-        cmd!(noundo "edit.marker_lane_move_down", "Move Edit Selection To Marker Lane Below", ["Edit", "Selection"], None, "{}", always, |e, _| marker_lane(e, 1, false)),
-        cmd!(noundo "edit.marker_lane_extend_up", "Extend Edit Selection To Marker Lane Above", ["Edit", "Selection"], None, "{} — adds the marker ruler lane above to the selection", always, |e, _| marker_lane(e, -1, true)),
-        cmd!(noundo "edit.marker_lane_extend_down", "Extend Edit Selection To Marker Lane Below", ["Edit", "Selection"], None, "{}", always, |e, _| marker_lane(e, 1, true)),
         cmd!(
             "edit.space_clips",
             "Space Clips…",
@@ -607,29 +603,6 @@ fn extend_members(e: &mut Engine, up: bool) -> Result<Value> {
     }
     s.edit.selected_tracks = s.tracks.iter().filter(|t| set.contains(&t.id.0)).map(|t| t.id).collect();
     Ok(json!({"tracks": s.edit.selected_tracks}))
-}
-
-/// Marker ruler lanes (1..5) in the edit selection, kept in `selection.marker_lane.top/bottom`.
-fn marker_lane(e: &mut Engine, dir: i64, extend: bool) -> Result<Value> {
-    let s = e.session_mut();
-    let top = s.edit.value("selection.marker_lane.top", 1.0).clamp(1.0, 5.0) as i64;
-    let bottom = (s.edit.value("selection.marker_lane.bottom", top as f64).clamp(1.0, 5.0) as i64).max(top);
-    let (top, bottom) = match (extend, dir < 0) {
-        (false, true) => ((top - 1).max(1), (top - 1).max(1)),
-        (false, false) => ((bottom + 1).min(5), (bottom + 1).min(5)),
-        (true, true) => ((top - 1).max(1), bottom),
-        (true, false) => (top, (bottom + 1).min(5)),
-    };
-    s.edit.values.insert("selection.marker_lane.top".into(), top as f64);
-    s.edit.values.insert("selection.marker_lane.bottom".into(), bottom as f64);
-    let r = s.edit.selection;
-    let markers: Vec<u32> = s
-        .markers
-        .iter()
-        .filter(|m| (top..=bottom).contains(&i64::from(m.ruler)) && (r.contains(m.start) || m.start == r.start))
-        .map(|m| m.number)
-        .collect();
-    Ok(json!({"lanes": [top, bottom], "markers": markers}))
 }
 
 fn space_clips(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1183,17 +1156,6 @@ mod tests {
         e.execute("edit.select", &json!({"tracks": [member.0]})).unwrap();
         e.execute("edit.extend_up_to_members", &json!({})).unwrap();
         assert_eq!(e.session().edit.selected_tracks.len(), 3);
-    }
-
-    #[test]
-    fn marker_lane_selection() {
-        let mut e = Engine::default();
-        e.execute("edit.marker_lane_move_down", &json!({})).unwrap();
-        e.execute("edit.marker_lane_extend_down", &json!({})).unwrap();
-        let r = e.execute("edit.marker_lane_extend_up", &json!({})).unwrap();
-        assert_eq!(r["lanes"], json!([1, 3]));
-        let r = e.execute("edit.marker_lane_move_up", &json!({})).unwrap();
-        assert_eq!(r["lanes"], json!([1, 1]));
     }
 
     #[test]

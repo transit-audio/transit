@@ -223,7 +223,6 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(out)
         }),
-        cmd!(query "file.get_info", "Get Info...", ["File"], None, "{}", always, |e, _| Ok(crate::inspect::session(e, false))),
         cmd!(noundo "app.quit", "Quit", [], Some("Cmd+Q"), "{}", always, |_, _| Ok(json!({"quit": true}))),
     ]
 }

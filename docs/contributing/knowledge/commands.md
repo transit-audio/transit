@@ -19,6 +19,15 @@ Every user action is a command: `crates/engine/src/cmd/` (one file per area), re
 
 Tests: `crates/engine/tests/` (random edits, hostile params, route cycles).
 
+The #734 consumption audit retired 118 stubs and the internal `file.get_info` alias of
+`session.inspect`: 119 commands total across both passes. The source registry now has 468
+commands; reachability exceptions have 19 decided control-only and 239 undecided entries.
+Of the original 146 candidates, 27 remain because they have actual consumers, distinct editing
+behavior, query results, or a user-facing API contract requiring a ruling. The original control-only
+and orphan commands retain their behavior. Old session fields and serde remain readable; there is
+no migration. `clip.loop` still creates copies with shared loop identifiers. The engine's
+`tests/retired_commands.rs` checks retirement and legacy settings round trips.
+
 Vertical track zoom slice 1 ([ADR 0044](../../adr/0044-vertical-track-zoom.md), #314) retains
 `track.height {tracks?, height: points | preset}` and its `{"height": <TrackHeight serde value>}`
 response, plus selected-track `track.height_up/down {tracks?}` returning `{"changed": n}`.

@@ -23,7 +23,6 @@ File > Export > Selected Tracks as New Media Composer Compatible Session...
 File > Export > MIDI...
 File > Export > Sibelius...
 File > Export > Session Info as Text...
-File > Get Info...
 File > Score Setup...
 File > Print Score...
 File > Sign In
@@ -70,10 +69,6 @@ Edit > Selection > Extend Edit Up to Members
 Edit > Selection > Extend Edit Down to Members
 Edit > Selection > Remove Edit from Top
 Edit > Selection > Remove Edit from Bottom
-Edit > Selection > Move Edit Selection To Marker Lane Above
-Edit > Selection > Move Edit Selection To Marker Lane Below
-Edit > Selection > Extend Edit Selection To Marker Lane Above
-Edit > Selection > Extend Edit Selection To Marker Lane Below
 Edit > Duplicate
 Edit > Repeat...
 Edit > Shift...
@@ -142,95 +137,13 @@ View > Mix Window Views > Comments
 View > Mix Window Views > All
 View > Mix Window Views > Minimal
 View > Narrow Mix
-View > Edit Window Views > Comments
-View > Edit Window Views > Mic Preamps
-View > Edit Window Views > Instruments
-View > Edit Window Views > Inserts A-E
-View > Edit Window Views > Inserts F-J
-View > Edit Window Views > Sends A-E
-View > Edit Window Views > Sends F-J
-View > Edit Window Views > I/O
-View > Edit Window Views > Object
-View > Edit Window Views > Real-Time Properties
-View > Edit Window Views > Track Color
-View > Edit Window Views > Marker Controls
-View > Edit Window Views > All
-View > Edit Window Views > Minimal
-View > Edit Window Views > Pinned Tracks
-View > Rulers > Bars|Beats
-View > Rulers > Min:Secs
-View > Rulers > Timecode
-View > Rulers > Timecode 2
-View > Rulers > Feet+Frames
-View > Rulers > Samples
-View > Rulers > Tempo > Tempo Editor
-View > Rulers > Meter
-View > Rulers > Key Signature > Key Signature Staff
-View > Rulers > Chord Symbols
-View > Rulers > Markers
-View > Rulers > Markers 2
-View > Rulers > Markers 3
-View > Rulers > Markers 4
-View > Rulers > Markers 5
-View > Rulers > All Marker Rulers
-View > Rulers > All
-View > Rulers > Minimal
-View > Marker Displays > Track Lane
-View > Marker Displays > Ruler Lines
-View > Marker Displays > Folder Lines
-View > Marker Displays > Ruler Lane Color
-View > Marker Displays > Track Lane Color
 View > Other Displays > Universe
 View > Other Displays > Track List
 View > Other Displays > Clip List
-View > Other Displays > MIDI Input Display
-View > Other Displays > Lower Dock > MIDI Editor > Clip Effects
-View > Clip > Sync Point
-View > Clip > Processing State
-View > Clip > Name
-View > Clip > Channel Name
-View > Clip > Scene And Take
-View > Clip > Rating
-View > Clip > Overlap Shadows
-View > Clip > Transparency
-View > Clip > Overwrite Indicator
-View > Clip > Copy/Move Indicators
-View > Clip > Clip Gain Line
-View > Clip > Clip Gain Info
-View > Clip > Clip Effects Status
-View > Clip > ARA Note Overlay
-View > Clip > Current Time
-View > Clip > Original Time Stamp
-View > Clip > User Time Stamp
-View > Clip > No Time
-View > Clip > Display on All Channels
 View > Waveforms > Peak
 View > Waveforms > Power
 View > Waveforms > Rectified
 View > Waveforms > Outlines
-View > Waveforms > Overlapped Crossfades
-View > Automation > Trim Playlist
-View > Automation > Composite Playlist
-View > Expanded Sends > All
-View > Expanded Sends > None
-View > Expanded Sends > Send A
-View > Expanded Sends > Send B
-View > Expanded Sends > Send C
-View > Expanded Sends > Send D
-View > Expanded Sends > Send E
-View > Expanded Sends > Send F
-View > Expanded Sends > Send G
-View > Expanded Sends > Send H
-View > Expanded Sends > Send I
-View > Expanded Sends > Send J
-View > Track Number
-View > Track Transcription Lane
-View > Transport > Counters
-View > Transport > MIDI Controls
-View > Transport > Synchronization
-View > Transport > Ableton Link
-View > Transport > Output Meters
-View > Transport > Expanded
 View > Main Counter > Bars|Beats
 View > Main Counter > Min:Secs
 View > Main Counter > Timecode
@@ -367,7 +280,6 @@ Event > Add Key Change...
 Event > Extract Chords from Selection
 Event > Beat Detective
 Event > Identify Beat...
-Event > Renumber Bars...
 Event > All MIDI Notes Off
 Event > Retrospective Record
 AudioSuite > EQ > Channel Strip
@@ -398,61 +310,28 @@ AudioSuite > Other > Normalize
 AudioSuite > Other > Reverse
 AudioSuite > Other > Signal Generator
 AudioSuite > Other > Time Compression Expansion
-Options > Destructive Record
-Options > QuickPunch
-Options > TrackPunch
-Options > DestructivePunch
 Options > Prepare DPE Tracks
-Options > Transport Online
 Options > Pre/Post-Roll
 Options > Loop Playback
-Options > Dynamic Transport
-Options > Edit Window Scrolling > No Scrolling
-Options > Edit Window Scrolling > After Playback
-Options > Edit Window Scrolling > Page
-Options > Edit Window Scrolling > Continuous
-Options > Edit Window Scrolling > Center Playhead
 Options > Link Timeline and Edit Selection
-Options > Link Track and Edit Selection
-Options > Insertion Follows Playback
 Options > Tab to Transient
-Options > Mirrored MIDI Editing
 Options > Automation Follows Edit
-Options > Markers Follow Edit
-Options > Marker Target Follows First Selected Track
-Options > Layered Editing
 Options > Click
-Options > MIDI Thru
-Options > Auto-Spot Clips
-Options > Pre-Fader Metering
 Options > Solo Mode > SIP (Solo In Place)
 Options > Solo Mode > AFL (After Fader Listen)
 Options > Solo Mode > PFL (Pre Fader Listen)
 Options > Solo Mode > Latch
 Options > Solo Mode > X-OR (Cancels Previous Solo)
 Options > Solo Mode > Momentary
-Options > Edit/Tool Mode Keyboard Lock
-Options > Calibration Mode
 Options > Low Latency
 Options > Delay Compensation
-Options > MIDI Live Mode
 Options > Activate HEAT
-Options > Low Latency Monitoring
-Setup > Hardware...
 Setup > Playback Engine...
-Setup > Disk Allocation...
-Setup > Peripherals...
 Setup > I/O...
 Setup > Machine Track Arming Profiles...
 Setup > Session
 Setup > Current Feet+Frames Position...
 Setup > Current Timecode Position...
-Setup > External Timecode Offset...
-Setup > Transcription Settings...
-Setup > MIDI > MIDI Studio...
-Setup > MIDI > MIDI Beat Clock...
-Setup > MIDI > MIDI Input Filter...
-Setup > MIDI > MIDI Input Devices...
 Setup > Click/Countoff...
 Setup > Keyboard Shortcuts...
 Setup > Preferences...

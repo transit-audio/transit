@@ -24,4 +24,9 @@ pub const CONTROL_ONLY: &[(&str, &str)] = &[
     ("setup.keyboard_shortcuts", "control channel query of the registry's shortcut names; Help > Keyboard Shortcuts draws the interface's own table (shortcuts.rs TABLE), not these strings"),
     ("edit.trim_to_fill_selection", "run by the engine's own record placement (io/recording.rs place_recording, edit.trim_to_fill_selection on punch) when the interface records; no menu or control runs it by hand"),
     ("track.playlist_duplicate", "run by the engine's own take placement (io/recording.rs, midi_take.rs) when a new take lands over existing clips, so the interface's recording uses it; no menu or control runs it by hand"),
+    ("engine.midi_effects", "control-channel metadata query: cmd/midi_effect.rs returns MIDI effect ids and parameter descriptions; opening the MIDI effects picker does not supply a script result"),
+    ("midi.mappings", "control-channel mapping query: cmd/midi_map.rs returns session/profile resolution, overrides and learn state; window.midi_mappings only opens a window"),
+    ("engine.clap_plugins", "control-channel discovery query: cmd/clap.rs and plugin_scan.rs return CLAP metadata and support rescan; adding a plug-in is a mutation, not this query"),
+    ("engine.vst3_plugins", "control-channel discovery query: cmd/vst3.rs and plugin_scan.rs return VST3 metadata and support rescan; adding a plug-in is a mutation, not this query"),
+    ("plugin.preset_list", "control-channel preset listing: cmd/plugin_presets.rs validates plugin/root and returns preset paths; loading a preset mutates plugin state and is not equivalent"),
 ];
