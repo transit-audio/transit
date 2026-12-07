@@ -24,7 +24,7 @@ pub(super) fn file_len(real: u64) -> u64 {
 
 /// What the header of the audio file at `path` says, read without its audio, and the file's
 /// length. `None` for a file that cannot be read or whose header does not size it.
-pub(super) fn probe(path: &Path) -> Option<(transit_audio_io::AudioInfo, u64)> {
+pub(crate) fn probe(path: &Path) -> Option<(transit_audio_io::AudioInfo, u64)> {
     use std::io::Read;
     crate::file_access::check_read(path).ok()?;
     let len = file_len(std::fs::metadata(path).ok().filter(|m| m.is_file())?.len());
@@ -153,13 +153,14 @@ fn unplaced_file(entry: &transit_model::UnplacedTake, links: &Path) -> std::resu
 /// disk-backed clip at the session's start on a new track named after the file (`<track>_<NN>.wav`
 /// gives `<track>`), so nothing already in the session is touched. `links` is the session file the
 /// entries' paths are stored in. Returns what it says and whether anything was placed; the entries
-/// placed leave the list, the rest stay listed.
+/// placed leave the list, the rest stay listed. An entry tagged as a member of a kept pass is never
+/// placed here, whatever it says of retrying: a pass is placed whole or not at all.
 pub(crate) fn place_unplaced(s: &mut Session, links: &Path) -> (Vec<String>, bool) {
     let mut placed_any = false;
     let mut said = Vec::new();
     let entries = std::mem::take(&mut s.unplaced_takes);
     for entry in entries {
-        if !entry.retry_on_open() {
+        if !entry.retry_on_open() || entry.pass().is_some() {
             s.unplaced_takes.push(entry);
             continue;
         }

@@ -40,9 +40,13 @@ pub(super) fn save_session_following(e: &mut Engine, path: &str, follow: super::
 /// (instrument and insert slots, opaque patches by their raw sources), each by its full path as a
 /// kit file names it, so a session opened from the template plays its kits (#493). A sample that
 /// has no file yet (audio still to be written by a session save) refuses the template, nothing
-/// written, as a kit save refuses it.
+/// written, as a kit save refuses it. A template holds no recording: no recordings kept but not
+/// placed (tagged as members of a kept pass or not) and no placed marks. Only the copy changes;
+/// the open document and its history keep theirs.
 pub fn template_session(e: &Engine) -> Result<Session> {
     let mut s = e.session().clone();
+    s.unplaced_takes.clear();
+    s.placed_passes.clear();
     let folder = s.folder.clone().or_else(|| e.path.as_deref().and_then(|x| Path::new(x).parent().map(Path::to_path_buf)));
     let named: std::collections::HashSet<SourceId> = s
         .tracks

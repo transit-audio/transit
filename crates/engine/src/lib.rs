@@ -20,6 +20,7 @@ pub mod file_tags;
 pub mod import;
 pub mod inspect;
 pub mod io;
+pub mod kept_pass;
 pub mod midi_journal;
 pub mod midi_take;
 pub mod path_latency;
@@ -277,6 +278,8 @@ pub struct Engine {
     /// `note_name` calls that build message text read it; no parser does, and no result field
     /// carries a name. Not in the session, not in undo.
     message_middle_c: transit_midi::MiddleC,
+    /// Kept-pass identities a test injected, minted in order before any random one ([`kept_pass`]).
+    pass_ids: std::collections::VecDeque<transit_model::PassId>,
 }
 
 /// Logs the routing loops a document holds as it is opened (an older file: the mix renders it
@@ -351,6 +354,7 @@ impl Engine {
             state_restores: Vec::new(),
             state_marks: Vec::new(),
             message_middle_c: transit_midi::MiddleC::C3,
+            pass_ids: std::collections::VecDeque::new(),
         }
     }
 

@@ -29,6 +29,8 @@ roxmltree.workspace = true
 craft-docpath.workspace = true
 # Ending the process without exit handlers after an unclean shutdown (issue #104).
 transit-rt.workspace = true
+# The 128 random bits of a kept recording pass's identity (ADR 0039 amendment, A.4).
+getrandom.workspace = true
 
 [dev-dependencies]
 transit-test-support.workspace = true

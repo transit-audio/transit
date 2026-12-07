@@ -169,7 +169,7 @@ pub struct Take {
 
 /// Place recorded take files as `plan` says, as one undo step ("Record").
 pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Merged, None).audio
+    place(e, plan, takes, Placement::Merged, None, None).audio
 }
 
 /// `place_recording` with source-backed changes grouped into one undo step labeled "Record":
@@ -178,7 +178,7 @@ pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, Pa
 /// trim is folded in too. A loop recording over clips duplicates too, as MIDI does: the old
 /// clips stay as take 1 (#25).
 pub fn place_recording_take(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>, new_take: bool) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Folded { new_take }, None).audio
+    place(e, plan, takes, Placement::Folded { new_take }, None, None).audio
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -195,7 +195,7 @@ pub fn add_recording(e: &mut Engine, start: Samples, takes: Vec<(TrackId, PathBu
 /// the same end ([`pass_end`]), and every track of it is numbered as one pass
 /// ([`crate::takes::pass`]).
 pub fn add_recording_take(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>, new_take: bool) -> Vec<transit_model::ClipId> {
-    place(e, plan, takes, Placement::Untrimmed { new_take }, None).audio
+    place(e, plan, takes, Placement::Untrimmed { new_take }, None, None).audio
 }
 
 /// The MIDI side of a pass for [`place_pass`]: the plan it was cut with (crash recovery's comes
@@ -231,6 +231,21 @@ pub struct PassPlaced {
     pub midi_takes: usize,
     /// Why the pass was kept but not placed, when it was refused.
     pub refused: Option<String>,
+    /// The members a refusal tagged with the pass identity its caller named ([`place_pass_as`]).
+    pub kept: Option<KeptPass>,
+}
+
+/// A refused pass's pending entries, tagged with the identity of the pass (ADR 0039 amendment,
+/// A.4): what the refusal listed, so the kept pass can say what each captured take became.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptPass {
+    pub pass: transit_model::PassId,
+    /// Each take file kept as a source, with its track and the source it became.
+    pub sources: Vec<(TrackId, PathBuf, transit_model::SourceId)>,
+    /// The take files listed without a source (they could not be read), as listed.
+    pub unresolved: Vec<String>,
+    /// The MIDI journal listed, when the pass had MIDI.
+    pub journal: Option<PathBuf>,
 }
 
 /// Place a finished pass, its audio take files and its MIDI, numbered as one pass (ADR 0039
@@ -241,8 +256,23 @@ pub struct PassPlaced {
 /// pass keeps its take files as unplaced takes and its MIDI journal (the plan's) listed and
 /// untouched.
 pub fn place_pass(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, new_take: bool, midi: Option<MidiPass<'_>>) -> PassPlaced {
+    place_pass_as(e, plan, audio, new_take, midi, None)
+}
+
+/// [`place_pass`] for the pass identified as `pass`: a refusal tags every entry it lists (each
+/// take file kept as a source, each that could not be read, and the journal) with it, never to be
+/// retried on open, and says what it tagged ([`PassPlaced::kept`]). Without an identity this is
+/// [`place_pass`].
+pub fn place_pass_as(
+    e: &mut Engine,
+    plan: &Recording,
+    audio: Vec<(TrackId, PathBuf)>,
+    new_take: bool,
+    midi: Option<MidiPass<'_>>,
+    pass: Option<transit_model::PassId>,
+) -> PassPlaced {
     let how = if new_take { Placement::Folded { new_take } } else { Placement::Merged };
-    place(e, plan, audio, how, midi)
+    place(e, plan, audio, how, midi, pass)
 }
 
 /// How the audio placement treats the punch and the undo steps.
@@ -256,7 +286,14 @@ enum Placement {
     Merged,
 }
 
-fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: Placement, midi: Option<MidiPass<'_>>) -> PassPlaced {
+fn place(
+    e: &mut Engine,
+    plan: &Recording,
+    audio: Vec<(TrackId, PathBuf)>,
+    how: Placement,
+    midi: Option<MidiPass<'_>>,
+    pass: Option<transit_model::PassId>,
+) -> PassPlaced {
     let new_take = match how {
         Placement::Untrimmed { new_take } | Placement::Folded { new_take } => new_take,
         Placement::Merged => false,
@@ -278,7 +315,7 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
         });
     let numbers = match checked {
         Ok(numbers) => numbers,
-        Err(why) => return refuse(e, staged, midi.is_some(), journal.as_deref(), start, why),
+        Err(why) => return refuse(e, staged, Refusal { midi: midi.is_some(), journal: journal.as_deref(), start, why, pass }),
     };
     // Whatever can still fail is committed against this point; a failure puts the document and
     // its history back as they were here (not every engine field: see `Checkpoint`).
@@ -287,7 +324,7 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
         Ok(placed) => placed,
         Err(why) => {
             e.roll_back(point);
-            return refuse(e, staged, midi.is_some(), journal.as_deref(), start, why);
+            return refuse(e, staged, Refusal { midi: midi.is_some(), journal: journal.as_deref(), start, why, pass });
         }
     };
     if let Placement::Folded { .. } = how {
@@ -303,7 +340,7 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
         }
         Some(Err(why)) => {
             e.roll_back(point);
-            return refuse(e, staged, true, journal.as_deref(), start, why);
+            return refuse(e, staged, Refusal { midi: true, journal: journal.as_deref(), start, why, pass });
         }
     };
     e.one_step_since(start, "Record");
@@ -314,31 +351,68 @@ fn place(e: &mut Engine, plan: &Recording, audio: Vec<(TrackId, PathBuf)>, how: 
     }
     // Refused files have no source to undo; their references survive every history step (#192).
     e.remember_unplaced_takes(&staged.unplaced);
-    PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None }
+    PassPlaced { audio: ids, audio_takes: crate::takes::pass::takes_placed(laps), midi, midi_takes, refused: None, kept: None }
 }
 
 /// Why a pass is kept but not placed when an audio track it recorded on is gone.
 const AUDIO_TRACK_GONE: &str = "an audio track it was recorded on was deleted";
 
+/// Why and how a pass is refused ([`refuse`]).
+struct Refusal<'a> {
+    /// The pass has a MIDI side.
+    midi: bool,
+    journal: Option<&'a Path>,
+    /// The document and history before the pass.
+    start: crate::Checkpoint,
+    why: String,
+    /// The identity its entries are tagged with, when the caller named one.
+    pass: Option<transit_model::PassId>,
+}
+
 /// A refused pass (A.4, B.4): nothing placed, its take files kept as sources and listed as unplaced
 /// takes with the reason, in one "Record" step against `start` (the document and history before
 /// the pass); its MIDI journal, when it has MIDI, listed and never touched. Said once, before what
-/// each take that could not be placed says of itself.
-fn refuse(e: &mut Engine, staged: StagedAudio, midi: bool, journal: Option<&Path>, start: crate::Checkpoint, why: String) -> PassPlaced {
+/// each take that could not be placed says of itself. With an identity, every entry listed is
+/// tagged with it.
+fn refuse(e: &mut Engine, staged: StagedAudio, r: Refusal<'_>) -> PassPlaced {
+    let Refusal { midi, journal, start, why, pass } = r;
     e.warn(format!("{}.", crate::takes::pass::refused_note(&why)));
-    let unreadable = refuse_audio(e, staged, &why);
+    let (unreadable, sources) = refuse_audio(e, staged, &why, pass);
+    let unreadable: Vec<transit_model::UnplacedTake> = match pass {
+        Some(id) => unreadable.into_iter().map(|u| u.tagged(id)).collect(),
+        None => unreadable,
+    };
     e.one_step_since(start, "Record");
     e.remember_unplaced_takes(&unreadable);
+    let listed = midi.then_some(journal).flatten();
     let midi = if midi {
         // The journal is the MIDI's only copy: listed, never touched (A.4).
         if let Some(journal) = journal {
-            e.remember_unplaced_takes(&[transit_model::UnplacedTake::new(journal.display().to_string(), why.clone(), None, false)]);
+            let entry = transit_model::UnplacedTake::new(journal.display().to_string(), why.clone(), None, false);
+            e.remember_unplaced_takes(&[match pass {
+                Some(id) => entry.tagged(id),
+                None => entry,
+            }]);
         }
         MidiOutcome::Refused
     } else {
         MidiOutcome::Empty
     };
-    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why) }
+    let kept = pass.map(|id| KeptPass {
+        pass: id,
+        sources,
+        unresolved: unreadable.iter().map(unplaced_path).collect(),
+        journal: listed.map(Path::to_path_buf),
+    });
+    PassPlaced { audio: Vec::new(), audio_takes: 0, midi, midi_takes: 0, refused: Some(why), kept }
+}
+
+/// The path an entry lists.
+fn unplaced_path(u: &transit_model::UnplacedTake) -> String {
+    match u {
+        transit_model::UnplacedTake::File { path, .. } => path.clone(),
+        transit_model::UnplacedTake::Legacy(text) => text.clone(),
+    }
 }
 
 /// A placed journal is no longer a recording kept but not placed.
@@ -626,19 +700,32 @@ fn place_audio(
 }
 
 /// A refused pass's audio (B.4, A.4): every staged take file is listed as an unplaced take, with
-/// the pass's refusal (or its own reason); nothing is placed and no file is touched. Returns the
-/// entries of the files that could not be read at all, for the caller to keep in every history step.
-fn refuse_audio(e: &mut Engine, staged: StagedAudio, why: &str) -> Vec<transit_model::UnplacedTake> {
-    for StagedTake { path, src, cut, .. } in staged.takes {
+/// the pass's refusal (or its own reason), tagged with `pass` when there is one; nothing is placed
+/// and no file is touched. Returns the entries of the files that could not be read at all, for the
+/// caller to keep in every history step, and each take kept as a source (track, file, source).
+#[allow(clippy::type_complexity)]
+fn refuse_audio(
+    e: &mut Engine,
+    staged: StagedAudio,
+    why: &str,
+    pass: Option<transit_model::PassId>,
+) -> (Vec<transit_model::UnplacedTake>, Vec<(TrackId, PathBuf, transit_model::SourceId)>) {
+    let mut sources = Vec::new();
+    for StagedTake { track, path, src, cut } in staged.takes {
         let reason = cut.not_placed.clone().unwrap_or_else(|| why.to_string());
         let s = e.session_mut();
         unlist_source(s, src);
-        s.unplaced_takes.push(transit_model::UnplacedTake::new(path.display().to_string(), reason.clone(), Some(src), false));
+        let entry = transit_model::UnplacedTake::new(path.display().to_string(), reason.clone(), Some(src), false);
+        s.unplaced_takes.push(match pass {
+            Some(id) => entry.tagged(id),
+            None => entry,
+        });
         if cut.not_placed.is_some() {
             e.warn(format!("Take kept at {} but not placed: {reason}.", path.display()));
         }
+        sources.push((track, path, src));
     }
-    staged.unplaced
+    (staged.unplaced, sources)
 }
 
 /// The source of a take file, added to the session: decoded audio (marked unsaved when it was
