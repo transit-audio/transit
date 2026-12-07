@@ -466,6 +466,13 @@ crate::record_struct!(['a] LpcSpeechSynthController<'a> { clock_phase, sample, n
 //   (`blend_coefficient`, `play_frame_blend`). Witnesses: poisoned at every block of a transplant
 //   into a voice holding another bank (`tests/record_witnesses.rs`) and of every transplant
 //   harness witness (`crates/dsp/tests/print_completeness.rs`).
+// - Precondition of both classes, on the integrated data (`WORD_BANKS`), pinned by the test
+//   `every_integrated_word_bank_has_words_none_empty_and_fewer_frames_than_the_capacity`: every
+//   bank has at least one word, no word is empty, and every bank decodes to fewer frames than the
+//   capacity (`MAX_FRAMES`). An empty word would start playback at its own end boundary, which for
+//   a last word is frame `num_frames`, read unblended; a bank without words leaves `num_frames` 0,
+//   and scan mode would read frame 0 unloaded. Below the capacity, `load` stays inside the table
+//   and the cancelled read after a word's last frame, at most index `num_frames`, is a table frame.
 #[cfg(feature = "testing")]
 impl crate::record::Record for LpcSpeechSynthWordBank<'_> {
     fn record(&self, w: &mut crate::record::Writer<'_>) {
@@ -544,7 +551,7 @@ impl LpcSpeechSynthController<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::LpcSpeechSynthController;
+    use super::{LpcSpeechSynthController, LpcSpeechSynthWordBank, MAX_FRAMES, NUM_WORD_BANKS, WORD_BANKS};
     use crate::utils::random::Random;
 
     const SAMPLE_RATE: f32 = 48_000.0;
@@ -601,5 +608,21 @@ mod tests {
         let expected = render_word(&mut fresh, &mut Random::new(SEED), false);
 
         assert_eq!(actual, expected);
+    }
+
+    /// The precondition the word bank record's frame classes rest on (see the record's comment;
+    /// ADR 0029, section 23, X-4).
+    #[test]
+    fn every_integrated_word_bank_has_words_none_empty_and_fewer_frames_than_the_capacity() {
+        for bank in 0..NUM_WORD_BANKS {
+            let mut words = LpcSpeechSynthWordBank::new(WORD_BANKS.as_slice(), NUM_WORD_BANKS);
+            assert!(words.load(bank), "bank {bank} does not load");
+            assert!(words.num_words > 0, "bank {bank} has no word");
+            for word in 0..words.num_words {
+                let (start, end) = (words.word_boundaries[word], words.word_boundaries[word + 1]);
+                assert!(start < end, "bank {bank}: word {word} is empty (frames {start}..{end})");
+            }
+            assert!(words.num_frames < MAX_FRAMES, "bank {bank}: {} frames, capacity {MAX_FRAMES}", words.num_frames);
+        }
     }
 }
