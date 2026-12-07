@@ -79,3 +79,10 @@ its own commit with its null test as the proof and a line here.
   stable note's delay of the previous strum leaves the outgoing voice on its note; every other
   strum is the firmware's bit for bit (`the_chord_switch_leaves_spaced_strums_bit_exact`). The
   Resonator instrument turns it on.
+- `Resonator::render_voices` and `Resonator::mix_voices` (#780, ADR 0033 amendment 2026-12-07):
+  structural, no DSP change. `Part::Process` is split at the sum: the first call renders every
+  voice and leaves each one's contribution (the value the firmware adds) in a tap; the second
+  adds the taps in voice order to the same outputs, then runs the cross-mix, the reverb and the
+  limiter. `process` is the two with nothing between them, so it is the firmware's bit for bit and
+  the null tests run through it unchanged; the Resonator instrument shapes each tap between the
+  two (`render_then_mix_is_process`, `tests/seam.rs`).

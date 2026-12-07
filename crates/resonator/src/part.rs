@@ -136,6 +136,17 @@ pub struct Resonator {
     strum_keeps_voice_notes: bool,
     /// Blocks since the last strum (saturating; `usize::MAX` before the first).
     blocks_since_strum: usize,
+    /// Each voice's contribution to the sum, as [`Resonator::render_voices`] leaves it (#780): at
+    /// polyphony 1 voice 0's two buffers as channels 0 and 1; above, voice `v`'s `out - aux` as
+    /// channel 0. Written before it is read in every block.
+    taps: [[[f32; MAX_BLOCK_SIZE]; 2]; MAX_POLYPHONY],
+    /// The block's patch and length, kept by [`Resonator::render_voices`] for
+    /// [`Resonator::mix_voices`].
+    kept_patch: Patch,
+    kept_size: usize,
+    /// Between [`Resonator::render_voices`] and [`Resonator::mix_voices`] (a record is never taken
+    /// there; the audio path never reads it).
+    pending: bool,
 }
 
 impl Default for Resonator {
@@ -187,6 +198,10 @@ impl Resonator {
             random: Random::default(),
             strum_keeps_voice_notes: false,
             blocks_since_strum: usize::MAX,
+            taps: [[[0.0; MAX_BLOCK_SIZE]; 2]; MAX_POLYPHONY],
+            kept_patch: Patch::default(),
+            kept_size: 0,
+            pending: false,
         };
         part.init();
         part
@@ -222,6 +237,10 @@ impl Resonator {
             random: Random::default(),
             strum_keeps_voice_notes: self.strum_keeps_voice_notes,
             blocks_since_strum: usize::MAX,
+            taps: [[[0.0; MAX_BLOCK_SIZE]; 2]; MAX_POLYPHONY],
+            kept_patch: Patch::default(),
+            kept_size: 0,
+            pending: false,
         };
         fresh.init();
         *self = fresh;
@@ -552,9 +571,9 @@ impl Resonator {
         }
     }
 
-    /// `Part::Process` over one block of at most [`MAX_BLOCK_SIZE`] frames.
+    /// `Part::Process` over one block of at most [`MAX_BLOCK_SIZE`] frames: the bypass, or
+    /// [`Resonator::render_voices`] then the sum with nothing between them.
     fn process_block(&mut self, performance: &PerformanceState, patch: &Patch, input: &[f32], out: &mut [F], aux: &mut [F]) {
-        let size = input.len();
         if self.bypass {
             for ((x, o), a) in input.iter().zip(out.iter_mut()).zip(aux.iter_mut()) {
                 *o = F(*x);
@@ -562,6 +581,21 @@ impl Resonator {
             }
             return;
         }
+        self.render_voices(performance, patch, input);
+        self.mix_block(out, aux);
+    }
+
+    /// The first half of `Part::Process` over one block of 1 to [`MAX_BLOCK_SIZE`] frames (#780):
+    /// everything up to the sum (the configuration, the note filter, the strum and the rotation,
+    /// every voice's render in voice order). Each voice's contribution, exactly the value the sum
+    /// adds, is left in its tap ([`Resonator::tap_mut`]); the block's patch and length are kept for
+    /// [`Resonator::mix_voices`], which must come next. The bypass is [`Resonator::process`]'s
+    /// alone: this renders the voices whatever it is. Between the two calls only the taps may be
+    /// written (the model, the polyphony and the bypass stay as they are).
+    pub fn render_voices(&mut self, performance: &PerformanceState, patch: &Patch, input: &[f32]) {
+        debug_assert!((1..=MAX_BLOCK_SIZE).contains(&input.len()), "block of {} frames, expected 1 to {MAX_BLOCK_SIZE}", input.len());
+        let input = input.get(..MAX_BLOCK_SIZE).unwrap_or(input);
+        let size = input.len();
 
         self.configure_resonators();
 
@@ -584,8 +618,6 @@ impl Resonator {
         }
         self.note[self.active_voice] = self.note_filter.note();
 
-        out.fill(F::ZERO);
-        aux.fill(F::ZERO);
         for voice in 0..self.polyphony {
             // The note, the frequency and the cutoff of the excitation filter.
             let brightness = F(patch.brightness);
@@ -617,17 +649,84 @@ impl Resonator {
                 _ => self.render_string_voice(inputs),
             }
 
+            // The voice's contribution to the sum, as the firmware adds it.
+            let buffers = self.out_buffer[..size].iter().zip(&self.aux_buffer[..size]);
             if self.polyphony == 1 {
                 // The two sets of harmonics or pickups go to separate outputs.
-                for ((o, a), (bo, ba)) in out.iter_mut().zip(aux.iter_mut()).zip(self.out_buffer.iter().zip(&self.aux_buffer)) {
-                    *o += *bo;
-                    *a += *ba;
+                let [t0, t1] = &mut self.taps[0];
+                for ((t0, t1), (bo, ba)) in t0.iter_mut().zip(t1.iter_mut()).zip(buffers) {
+                    *t0 = bo.0;
+                    *t1 = ba.0;
                 }
             } else {
-                // Odd and even voices go to separate outputs.
+                // Odd and even voices go to separate outputs: one channel each.
+                for (t, (bo, ba)) in self.taps[voice][0].iter_mut().zip(buffers) {
+                    *t = (*bo - *ba).0;
+                }
+            }
+        }
+        self.kept_patch = *patch;
+        self.kept_size = size;
+        self.pending = true;
+    }
+
+    /// The taps per voice (#780): 2 at polyphony 1 (the voice's two outputs), else 1.
+    #[must_use]
+    pub fn voice_taps(&self) -> usize {
+        if self.polyphony == 1 { 2 } else { 1 }
+    }
+
+    /// Voice `voice`'s tap `channel` of the block [`Resonator::render_voices`] rendered (#780), its
+    /// length the block's: the value the sum adds, which a caller may change before
+    /// [`Resonator::mix_voices`]. Panics outside `0..MAX_POLYPHONY` and `0..2`.
+    pub fn tap_mut(&mut self, voice: usize, channel: usize) -> &mut [f32] {
+        let size = self.kept_size;
+        &mut self.taps[voice][channel][..size]
+    }
+
+    /// The voice the block's strum struck (the active voice), valid after
+    /// [`Resonator::render_voices`] (#780).
+    #[must_use]
+    pub fn active_voice(&self) -> usize {
+        self.active_voice
+    }
+
+    /// The second half of `Part::Process` (#780): the outputs zeroed, each voice's tap added in
+    /// voice order to the side the firmware adds it to (both outputs at polyphony 1; above, the
+    /// first output for even voices and the second for odd ones), then the string-and-reverb
+    /// model's cross-mix, reverb and sign flip, then the limiter, with the patch
+    /// [`Resonator::render_voices`] kept. `out` and `aux` take the block's length (overwritten;
+    /// longer slices keep their frames past it).
+    pub fn mix_voices(&mut self, out: &mut [f32], aux: &mut [f32]) {
+        debug_assert!(self.pending, "mix_voices without render_voices");
+        debug_assert!(out.len() >= self.kept_size && aux.len() >= self.kept_size, "outputs shorter than the block");
+        let size = self.kept_size.min(out.len()).min(aux.len());
+        let (mut o, mut a) = ([F::ZERO; MAX_BLOCK_SIZE], [F::ZERO; MAX_BLOCK_SIZE]);
+        self.mix_block(&mut o[..size], &mut a[..size]);
+        for (dst, src) in out.iter_mut().zip(&o[..size]) {
+            *dst = src.0;
+        }
+        for (dst, src) in aux.iter_mut().zip(&a[..size]) {
+            *dst = src.0;
+        }
+    }
+
+    /// The sum of the taps, the reverb and the limiter over `out` and `aux` (the block's length).
+    fn mix_block(&mut self, out: &mut [F], aux: &mut [F]) {
+        let patch = self.kept_patch;
+        out.fill(F::ZERO);
+        aux.fill(F::ZERO);
+        for (voice, taps) in self.taps.iter().enumerate().take(self.polyphony) {
+            if self.polyphony == 1 {
+                // Added to zero, never assigned: `0 + x` and `x` differ for a negative zero.
+                for ((o, a), (t0, t1)) in out.iter_mut().zip(aux.iter_mut()).zip(taps[0].iter().zip(&taps[1])) {
+                    *o += F(*t0);
+                    *a += F(*t1);
+                }
+            } else {
                 let destination = if voice & 1 == 1 { &mut *aux } else { &mut *out };
-                for (d, (bo, ba)) in destination.iter_mut().zip(self.out_buffer.iter().zip(&self.aux_buffer)) {
-                    *d += *bo - *ba;
+                for (d, t) in destination.iter_mut().zip(&taps[0]) {
+                    *d += F(*t);
                 }
             }
         }
@@ -654,6 +753,7 @@ impl Resonator {
 
         // The limiter on the output.
         self.limiter.process(out, aux, self.model.gain());
+        self.pending = false;
     }
 
     /// Renders one block, as the firmware's `Part::Process`: `input` is the audio input (the
@@ -757,7 +857,9 @@ impl Live {
 ///   next read;
 /// - **unobservable** (each block writes them before it reads them, argument at the
 ///   destructuring): the block buffers `resonator_input`, `sympathetic_resonator_input`,
-///   `noise_burst_buffer`, `out_buffer`, `aux_buffer`.
+///   `noise_burst_buffer`, `out_buffer`, `aux_buffer`, and the seam's taps and the patch and
+///   length kept between `render_voices` and `mix_voices` (#780). The record is defined at
+///   completed blocks only: taken between those two calls it panics (`pending`).
 ///
 /// Witnesses: the transplant harness (`crates/dsp/tests/print_completeness.rs`, the resonator's
 /// set) restores into fresh instances and poisons the restored part's buffers and dormant state
@@ -800,7 +902,16 @@ impl crate::record::Record for Resonator {
             random,
             strum_keeps_voice_notes,
             blocks_since_strum,
+            // Unobservable at a completed block (#780): `render_voices` writes every tap it
+            // renders (`taps[0][..2]` at polyphony 1, `taps[v][0]` for each voice above) over the
+            // block's length, and the patch and length it keeps, before `mix_voices` reads them
+            // (the sum reads only those taps, over that length).
+            taps: _,
+            kept_patch: _,
+            kept_size: _,
+            pending,
         } = self;
+        assert!(!*pending, "the part's record is defined at completed blocks only (after mix_voices)");
         bypass.record(w);
         dirty.record(w);
         model.record(w);
@@ -857,7 +968,12 @@ impl crate::record::Record for Resonator {
             random,
             strum_keeps_voice_notes,
             blocks_since_strum,
+            taps: _,
+            kept_patch: _,
+            kept_size: _,
+            pending,
         } = self;
+        *pending = false;
         bypass.restore(r)?;
         dirty.restore(r)?;
         model.restore(r)?;
@@ -891,8 +1007,8 @@ impl crate::record::Record for Resonator {
 
 #[cfg(feature = "testing")]
 impl Resonator {
-    /// Poison witnesses only: overwrites what the record leaves out, the block buffers and the
-    /// dormant state of every modal resonator, string and plucker outside the read set, with
+    /// Poison witnesses only: overwrites what the record leaves out, the block buffers, the
+    /// seam's taps, kept patch and kept length, and the dormant state of every modal resonator, string and plucker outside the read set, with
     /// finite values that differ from the ones they replace.
     pub fn poison_unobservable(&mut self, p: &mut crate::record::Poison) {
         use crate::record::Record as _;
@@ -905,6 +1021,12 @@ impl Resonator {
         ] {
             b.poison(p);
         }
+        self.taps.poison(p);
+        let Patch { structure, brightness, damping, position } = &mut self.kept_patch;
+        for x in [structure, brightness, damping, position] {
+            x.poison(p);
+        }
+        self.kept_size = (self.kept_size + usize::from(p.step())) % MAX_BLOCK_SIZE + 1;
         let live = Live::of(self.dirty, self.model, self.polyphony);
         for x in self.resonator.iter_mut().skip(live.modal) {
             x.poison_dormant(p);
