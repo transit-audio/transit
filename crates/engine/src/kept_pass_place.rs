@@ -1,0 +1,216 @@
+//! The placement transaction of a kept pass (ADR 0039 amendment, A.4): a retained refused pass
+//! placed again in the open document, on its original tracks or on new ones, whole or not at all.
+//!
+//! Every check runs before anything changes: the pass is offered ([`check::standing`]) and its
+//! folder holds it whole ([`check::validate`], which also reads its audio's availability), and the
+//! folder still says what the caller's index says. Placement then reads nothing from the retained
+//! plan but its timing: each audio member enters as the validated source the document holds, and
+//! the MIDI as the validated journal's events. A success is one undoable step: any new tracks, the
+//! pass placed through the shared placement core, every entry tagged with the pass removed and its
+//! placed mark added. A refusal puts the document, its history, its modified state and the engine's
+//! messages back as they were. Nothing here writes, repairs or deletes a file.
+
+use super::check::{self, DAMAGED, Damage, Refused, Standing, Validated};
+use super::{KeptIndex, Outcome};
+use crate::Engine;
+use crate::io::{KeptSource, MidiPass, Recording};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use transit_model::{ChannelFormat, ClipId, PassId, TrackId, TrackKind};
+
+/// The undo step a placement makes.
+pub const STEP: &str = "Place Kept Recording";
+/// Said when the pass is not offered in the open document (placed, or its membership is gone).
+pub const NOT_AVAILABLE: &str = "This recording is no longer available in the open session.";
+/// Said when the engine cannot take an exclusive operation now (the host says why more exactly).
+pub const NOT_EXCLUSIVE: &str = "Wait for the current operation to finish.";
+
+/// Where the pass goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// On the tracks it was recorded on.
+    Again,
+    /// On new tracks, one per track it recorded on.
+    NewTracks,
+}
+
+/// A placed kept pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub pass: PassId,
+    /// The tracks it was placed on, audio first, in the order of the pass.
+    pub tracks: Vec<TrackId>,
+    /// The tracks made for it (empty for [`Target::Again`]).
+    pub new_tracks: Vec<TrackId>,
+    pub audio: Vec<ClipId>,
+    pub midi: Vec<ClipId>,
+}
+
+/// Why a kept pass was not placed. Nothing changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The engine cannot take an exclusive operation now.
+    NotExclusive,
+    /// The pass is not offered in the open document.
+    NotAvailable(Standing),
+    /// Its folder does not hold it whole, or its audio cannot be read.
+    Damaged(Damage),
+    /// It cannot be placed whole in the document as it is: the reason.
+    NotPlaced(String),
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refusal::NotExclusive => f.write_str(NOT_EXCLUSIVE),
+            Refusal::NotAvailable(Standing::Unavailable) | Refusal::Damaged(_) => f.write_str(DAMAGED),
+            Refusal::NotAvailable(_) => f.write_str(NOT_AVAILABLE),
+            Refusal::NotPlaced(why) => write!(f, "Recording kept but not placed: {why}."),
+        }
+    }
+}
+
+/// Why the transaction stopped part way: the document is rolled back either way.
+enum Stop {
+    Damaged(Damage),
+    NotPlaced(String),
+}
+
+/// Place the kept pass `pass` from its one complete folder in `index` (under the autosave `root`)
+/// as `target` says, as one undo step ([`STEP`]); see the module documentation. Refused before any
+/// change unless the engine may take an exclusive operation, the pass is offered and its folder,
+/// read again now, is valid and says what `index` says.
+pub(crate) fn place(e: &mut Engine, root: &Path, index: &KeptIndex, pass: PassId, target: Target) -> Result<Placed, Refusal> {
+    if !e.capabilities().exclusive_ok {
+        return Err(Refusal::NotExclusive);
+    }
+    let valid = check::check_offer(root, index, e.session(), pass).map_err(|r| match r {
+        Refused::NotOffered(standing) => Refusal::NotAvailable(standing),
+        Refused::Damaged(damage) => Refusal::Damaged(damage),
+    })?;
+    // The folder read now must be the one the offer was made from.
+    let indexed = index.get(pass).and_then(|f| f.complete.first()).map(|(_, m)| m);
+    if indexed != Some(&valid.manifest) {
+        return Err(Refusal::NotAvailable(Standing::NotListed));
+    }
+    // What the engine has said so far: the checkpoint does not cover it.
+    let said = (e.messages.clone(), e.message_pushes, e.short_laps);
+    let back = e.checkpoint();
+    let fold = e.checkpoint();
+    match transact(e, &valid, pass, target) {
+        Ok(placed) => {
+            e.one_step_since(fold, STEP);
+            Ok(placed)
+        }
+        Err(stop) => {
+            e.roll_back(back);
+            (e.messages, e.message_pushes, e.short_laps) = said;
+            Err(match stop {
+                Stop::Damaged(damage) => Refusal::Damaged(damage),
+                Stop::NotPlaced(why) => Refusal::NotPlaced(why),
+            })
+        }
+    }
+}
+
+/// The changes of a placement, against the checkpoint the caller holds.
+fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Result<Placed, Stop> {
+    let selection = e.session().edit.selected_tracks.clone();
+    let map = match target {
+        Target::Again => BTreeMap::new(),
+        Target::NewTracks => new_tracks(e, v)?,
+    };
+    let to = |t: TrackId| map.get(&t).copied().unwrap_or(t);
+    let mut audio = Vec::new();
+    for m in &v.manifest.members {
+        let Outcome::Source { id, frames, .. } = m.outcome else {
+            return Err(Stop::Damaged(Damage(format!("the take {} was not kept as audio", m.file))));
+        };
+        let frames = usize::try_from(frames).map_err(|_| Stop::Damaged(Damage(format!("the take {} is too long", m.file))))?;
+        let path = e.session().source(id).map(|s| PathBuf::from(&s.path)).unwrap_or_else(|| PathBuf::from(&m.file));
+        let name = Path::new(&m.file).file_stem().and_then(|x| x.to_str()).unwrap_or("Take").to_string();
+        audio.push((to(m.track), KeptSource { src: id, frames, path, name }));
+    }
+    let events: Vec<_> = v.events.iter().map(|ev| crate::midi_take::RecEvent { track: to(ev.track), ..*ev }).collect();
+    // The retained plan's timing only: its take paths and journal path are not used.
+    let plan = Recording { end: v.manifest.end, takes: Vec::new(), midi_journal: None, midi_placed: false, ..v.plan.clone() };
+    let midi = match (&v.manifest.journal, v.manifest.midi_stop) {
+        (Some(_), Some(stop)) => Some(MidiPass { plan: &plan, events: &events, stop, wrap: plan.cycle }),
+        (Some(_), None) => return Err(Stop::Damaged(Damage("the Stop held notes end at is not set".into()))),
+        (None, _) => None,
+    };
+    let placed = crate::io::place_kept_core(e, &plan, audio.clone(), midi).map_err(Stop::NotPlaced)?;
+    let midi_ids = match placed.midi {
+        crate::io::MidiOutcome::Placed(ids) => ids,
+        crate::io::MidiOutcome::Empty => Vec::new(),
+        crate::io::MidiOutcome::Refused => return Err(Stop::NotPlaced(placed.refused.unwrap_or_default())),
+    };
+    let s = e.session_mut();
+    s.unplaced_takes.retain(|u| u.pass() != Some(pass));
+    if !s.placed_passes.contains(&pass) {
+        s.placed_passes.push(pass);
+    }
+    if s.edit.selected_tracks != selection {
+        s.edit.selected_tracks = selection;
+    }
+    let mut tracks: Vec<TrackId> = Vec::new();
+    for t in audio.iter().map(|(t, _)| *t).chain(v.manifest.midi_tracks.iter().map(|t| to(t.track))) {
+        if !tracks.contains(&t) {
+            tracks.push(t);
+        }
+    }
+    let mut new_tracks: Vec<TrackId> = map.values().copied().collect();
+    new_tracks.sort_by_key(|t| tracks.iter().position(|x| x == t));
+    Ok(Placed { pass, tracks, new_tracks, audio: placed.audio, midi: midi_ids })
+}
+
+/// New tracks for the pass (Place on New Tracks): one Audio track per track its audio members
+/// recorded on, in the order of the members, then one Instrument track (with the default
+/// instrument) per track its journal recorded on, in the manifest's order; each named after the
+/// track (its current name, else its name at the refusal, else the take file's for audio and `MIDI`
+/// for MIDI) with ` (kept)`, made unique. An audio track takes the format the track had at the
+/// refusal when it has the take's channels, else the format of exactly that many channels; a take
+/// whose channels no format has refuses the placement. New tracks have every default: no input,
+/// arm and monitoring off, nothing routed or processed but by default. Returns the map from each
+/// recorded track to its new track.
+fn new_tracks(e: &mut Engine, v: &Validated) -> Result<BTreeMap<TrackId, TrackId>, Stop> {
+    let mut map = BTreeMap::new();
+    for m in &v.manifest.members {
+        if map.contains_key(&m.track) {
+            continue;
+        }
+        let Outcome::Source { channels, .. } = m.outcome else {
+            return Err(Stop::Damaged(Damage(format!("the take {} was not kept as audio", m.file))));
+        };
+        let others = v.manifest.members.iter().filter(|x| x.track == m.track);
+        if others.clone().any(|x| !matches!(x.outcome, Outcome::Source { channels: c, .. } if c == channels)) {
+            return Err(Stop::NotPlaced(format!("the channel layout of {} is not known", m.file)));
+        }
+        let kept = v.manifest.formats.iter().find(|f| f.track == m.track).map(|f| f.format).filter(|f| f.channels() == channels);
+        let format = kept.or_else(|| Some(ChannelFormat::for_channels(channels)).filter(|f| f.channels() == channels));
+        let Some(format) = format else { return Err(Stop::NotPlaced(format!("the channel layout of {} is not known", m.file))) };
+        let stem = Path::new(&m.file).file_stem().and_then(|x| x.to_str()).unwrap_or("Take").to_string();
+        let base = original_name(e, m.track, &m.name).unwrap_or(stem);
+        let s = e.session_mut();
+        let id = s.add_track(TrackKind::Audio, format, Some(&format!("{base} (kept)")));
+        map.insert(m.track, id);
+    }
+    for t in &v.manifest.midi_tracks {
+        if map.contains_key(&t.track) {
+            return Err(Stop::Damaged(Damage(format!("track {} recorded both audio and MIDI", t.track.0))));
+        }
+        let base = original_name(e, t.track, &t.name).unwrap_or_else(|| "MIDI".to_string());
+        let s = e.session_mut();
+        let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&format!("{base} (kept)")));
+        if let Some(track) = s.track_mut(id) {
+            track.instrument = Some(crate::cmd::track::new_instrument(None));
+        }
+        map.insert(t.track, id);
+    }
+    Ok(map)
+}
+
+/// The name of `track`: its current one, else `kept` (its name at the refusal), else none.
+fn original_name(e: &Engine, track: TrackId, kept: &str) -> Option<String> {
+    e.session().track(track).map(|t| t.name.clone()).or_else(|| (!kept.is_empty()).then(|| kept.to_string())).filter(|n| !n.trim().is_empty())
+}

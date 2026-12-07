@@ -21,6 +21,8 @@ use transit_time::Samples;
 pub mod check;
 #[path = "kept_pass_deps.rs"]
 pub mod deps;
+#[path = "kept_pass_place.rs"]
+pub(crate) mod place;
 
 /// The marker a kept folder holds first: the identity of its pass, 32 lowercase hex digits.
 pub const KEPT_PASS: &str = "kept-pass";

@@ -20,6 +20,7 @@ pub mod file_tags;
 pub mod import;
 pub mod inspect;
 pub mod io;
+pub mod kept;
 pub mod kept_pass;
 pub mod midi_journal;
 pub mod midi_take;
