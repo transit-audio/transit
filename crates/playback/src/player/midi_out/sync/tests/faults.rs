@@ -44,8 +44,9 @@ fn stale_records_are_refused_and_a_gap_or_a_foreign_map_faults_the_port() {
 
 /// Publication loss is checked at the dispatch boundary, before every message, not only when
 /// records are observed: a loss reported between the SPP and the Continue stops the Continue; the
-/// sticky Stop goes next. Later records do not recover the port; a fresh applied start does, after
-/// the sticky Stop, in a new generation.
+/// sticky Stop goes next. Later records do not recover the port; a fresh applied start published
+/// after the loss (after the dropped record's gap) does, after the sticky Stop, in a new
+/// generation.
 #[test]
 fn a_loss_seen_at_the_dispatch_boundary_faults_and_only_a_fresh_start_recovers_after_the_sticky_stop() {
     let mut rig = running();
@@ -67,12 +68,12 @@ fn a_loss_seen_at_the_dispatch_boundary_faults_and_only_a_fresh_start_recovers_a
     assert_eq!(rig.sender.counts(0).canceled, 1);
     assert_eq!(wires[2].generation, wires[1].generation + 1, "the fault advanced the generation");
 
-    // A wrap or a locate does not recover; a fresh start does.
-    rig.feed(record(2, AppliedKind::Locate, 20 * SIXTEENTH, true, 150_000), 3 * H0);
-    rig.feed(record(3, AppliedKind::Stop, 20 * SIXTEENTH, false, 153_000), 3 * H0);
+    // Publication 2 was the dropped record. A locate or a stop does not recover; a fresh start does.
+    rig.feed(record(3, AppliedKind::Locate, 20 * SIXTEENTH, true, 150_000), 3 * H0);
+    rig.feed(record(4, AppliedKind::Stop, 20 * SIXTEENTH, false, 153_000), 3 * H0);
     assert!(rig.run(3 * H0, 5 * H0).is_empty());
     assert_eq!(rig.sender.status(0, 5 * H0), Status::Fault);
-    rig.feed(record(4, AppliedKind::Start, 0, true, 288_000), 6 * H0);
+    rig.feed(record(5, AppliedKind::Start, 0, true, 288_000), 6 * H0);
     assert_eq!(sent(&rig.run(6 * H0, 8 * H0)), [(Message::Start, host(288_000) - LEAD)]);
     assert_eq!(rig.sender.status(0, 8 * H0), Status::Running);
 }
@@ -89,7 +90,8 @@ fn a_sticky_stop_that_failed_to_send_still_precedes_the_recovery() {
     });
     assert_eq!(tries, [Message::Stop]);
     assert_eq!(rig.sender.counts(0).failed, 1);
-    rig.feed(record(1, AppliedKind::Start, 5 * SIXTEENTH, true, 144_000), 3 * H0);
+    // Publication 1 was the dropped record; the start after its gap is fresh.
+    rig.feed(record(2, AppliedKind::Start, 5 * SIXTEENTH, true, 144_000), 3 * H0);
     let at = host(144_000) - LEAD;
     assert_eq!(sent(&rig.run(3 * H0, 5 * H0)), [(Message::Stop, 3 * H0), (Message::SongPosition(5), at), (Message::Continue, at)]);
 }
@@ -106,12 +108,14 @@ fn a_full_queue_faults_the_port_and_its_sticky_stop_still_goes_out() {
 }
 
 /// An explicit Resync of a faulted port sends the sticky Stop, then the ordered position sequence at
-/// the earliest prepared sixteenth of the latest record, in a new generation.
+/// the earliest prepared sixteenth of the latest record published after the loss, in a new
+/// generation.
 #[test]
 fn resync_sends_the_sticky_stop_then_the_ordered_position_sequence() {
     let mut rig = running();
-    rig.feed(record(1, AppliedKind::Basis, 4 * SIXTEENTH, true, 72_000), 2 * H0);
+    // Publication 1 is dropped; the basis record after its gap is current evidence.
     rig.watch.lose();
+    rig.feed(record(2, AppliedKind::Basis, 4 * SIXTEENTH, true, 72_000), 2 * H0);
     let before = rig.sender.scheduled().len();
     rig.sender.dispatch(2 * H0, &mut |_| Outcome::Sent);
     assert_eq!((before, rig.sender.status(0, 2 * H0)), (0, Status::Fault));
@@ -196,10 +200,14 @@ fn a_pending_guard_update_prevents_the_first_send() {
         Outcome::Sent
     });
     assert_eq!(out, [Message::Start]);
-    // Switching Transport off stops the port at once and cancels what it scheduled.
+    // Switching Transport off cancels what the port scheduled except the Stop owed to its running
+    // receiver; it keeps its place in the guard request until that Stop was sent.
     sender.observe(&record(2, AppliedKind::Locate, 0, true, 336_000), &map, PlanGeneration::EMPTY, 7 * H0);
-    assert!(!sender.scheduled().is_empty());
+    assert!(sender.scheduled().len() > 1);
     sender.configure(port, PortConfig { transport: false, ..song() });
-    assert!(sender.scheduled().is_empty() && sender.status(port, 0) == Status::Off);
+    assert_eq!(sender.scheduled().iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Stop]);
+    assert_eq!(sender.guard_request().sending, [port]);
+    sender.dispatch(9 * H0, &mut |_| Outcome::Sent);
+    assert!(sender.scheduled().is_empty() && sender.status(port, 9 * H0) == Status::Off);
     assert!(sender.guard_request().sending.is_empty());
 }

@@ -24,8 +24,15 @@
 //! * with Clock off nothing changes: slice 1 sends no Clock (F8) at all and never waits for one.
 //!
 //! Deadlines are host nanoseconds of the audible Main reference plus the port's output delay
-//! ([`timing`]). A record without a valid presentation mapping schedules nothing but Stops (due at
-//! once) until a record with one arrives.
+//! ([`timing`]). A message is counted late when its deadline had passed when it was scheduled or
+//! when it is dispatched. A record without a valid presentation mapping schedules nothing but Stops
+//! (due at once) until a record with one arrives.
+//!
+//! A record that changes the scheduling basis (a Basis, speed or loop record) while a port's
+//! recovery is still unsent keeps the port's boundary Stop where it is and cancels and recomputes
+//! the unsent recovery against the new record; without a valid presentation mapping only the Stop
+//! is kept and the port shows [`Status::NoPresentation`]. A stopping record or a further jump keeps
+//! a Stop still queued at an earlier boundary (the receiver never runs on past a jump).
 //!
 //! Faults: a lost or faulted publication (checked at every dispatch boundary through the
 //! [`LossWatch`], and as a publication gap), a mismatched tempo map, a change of Main's
@@ -36,10 +43,24 @@
 //! [`Sender::resync`]. Successful sends are counted per port and never reset by faults, new
 //! runtimes or retired publications.
 //!
+//! Evidence after a loss: a loss invalidates what the sender knew (the latest record, which may no
+//! longer describe the transport: a runtime fault stops it without a record, an overflow may drop
+//! its final Stop). Until fresh evidence arrives the sender sends nothing but owed Stops: records
+//! are trusted again only once every reported loss is accounted for by a publication gap before
+//! them (they were published after every dropped record), or from a newly bound runtime. A loss
+//! that leaves no gap (a runtime fault, a record that could not be formed) is therefore trusted
+//! again only from a new runtime. A fresh applied start recovers a faulted port; an explicit Resync
+//! recovers it only from such trustworthy current evidence, and otherwise keeps only the Stop
+//! obligation.
+//!
 //! Activation: a port whose Transport is switched on stays pending, sending nothing, until the
 //! guard-and-cutoff update covering the current configuration is acknowledged
-//! ([`Sender::guard_request`], [`Sender::guard_settled`]). Clock-only ports send nothing in slice 1
-//! (no F8 is generated); their fault and recovery belong to slice 2's clock sender.
+//! ([`Sender::guard_request`], [`Sender::guard_settled`]). Deactivation never abandons an owed Stop:
+//! a port switched off while its receiver may run keeps sending and keeps its place in the guard
+//! request until that Stop was sent (a queued boundary Stop at its deadline, otherwise at once) or
+//! its send failed; only then is it relinquished and the guard revision advanced. Clock-only ports
+//! send nothing in slice 1 (no F8 is generated); their fault and recovery belong to slice 2's clock
+//! sender.
 //!
 //! Nothing in production constructs a sender before the record's activation (installment 1d), which
 //! hosts it on the output worker and routes records to it; it never runs on the audio callback.
@@ -120,7 +141,8 @@ pub struct Wire {
     pub message: Message,
     /// Host nanoseconds it is due at.
     pub deadline_ns: u64,
-    /// Its deadline had already passed when it was scheduled: it is sent once, late.
+    /// Its deadline had passed when it was scheduled or when it was dispatched: it is sent once,
+    /// late, and counted.
     pub late: bool,
 }
 
@@ -145,7 +167,8 @@ pub enum Status {
     Running,
     WaitingForSixteenth,
     OutsideSppRange,
-    /// The latest record has no valid presentation mapping: nothing but Stops is scheduled.
+    /// The latest record has no valid presentation mapping: timing is unavailable, nothing but
+    /// Stops is scheduled and any unsent recovery was canceled.
     NoPresentation,
     Fault,
 }
@@ -155,7 +178,7 @@ pub enum Status {
 pub struct Counts {
     /// Successful sends.
     pub sent: u64,
-    /// Of those, sent after their deadline had passed.
+    /// Of those, sent after their deadline had passed (at scheduling or at dispatch).
     pub late: u64,
     pub failed: u64,
     /// Scheduled messages canceled before sending.
@@ -194,6 +217,9 @@ enum Plan {
 struct Port {
     config: PortConfig,
     active: bool,
+    /// Transport was switched off while a Stop was owed: the port keeps sending (that Stop only)
+    /// and keeps its place in the guard request until the Stop was sent or its send failed.
+    draining: bool,
     generation: u64,
     /// The receiver runs: a Start or Continue was the last start-or-stop message sent.
     running: bool,
@@ -201,6 +227,13 @@ struct Port {
     sticky_stop: bool,
     counts: Counts,
     last_sent: Option<Message>,
+}
+
+impl Port {
+    /// Transport sending is on, or still discharging an owed Stop after it was switched off.
+    fn sending_enabled(&self) -> bool {
+        self.config.transport || self.draining
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -213,8 +246,13 @@ struct Entry {
 pub struct Sender {
     runtime: Option<u64>,
     watch: Option<LossWatch>,
+    /// Records the watch reported lost (or runtime faults converted) so far in this runtime.
     loss_seen: u64,
+    /// Publication ids missing between records observed in this runtime.
+    gaps_seen: u64,
     last_publication: Option<u64>,
+    /// The latest trustworthy record: cleared by a loss, set only by a record published after every
+    /// reported loss.
     anchor: Option<AppliedEvent>,
     ports: Vec<Port>,
     queue: Vec<Entry>,
@@ -222,6 +260,8 @@ pub struct Sender {
     revision: u64,
     /// Records refused as another runtime's or as old publications.
     stale: u64,
+    /// Records of the bound runtime not trusted because they may predate a reported loss.
+    untrusted: u64,
 }
 
 impl Sender {
@@ -232,6 +272,7 @@ impl Sender {
             runtime: None,
             watch: None,
             loss_seen: 0,
+            gaps_seen: 0,
             last_publication: None,
             anchor: None,
             ports: Vec::with_capacity(ports),
@@ -239,6 +280,7 @@ impl Sender {
             order: 0,
             revision: 0,
             stale: 0,
+            untrusted: 0,
         }
     }
 
@@ -249,6 +291,7 @@ impl Sender {
             self.ports.push(Port {
                 config: PortConfig::default(),
                 active: false,
+                draining: false,
                 generation: 0,
                 running: false,
                 plan: Plan::Idle,
@@ -261,29 +304,73 @@ impl Sender {
     }
 
     /// Change a port's switches (ADR 0043: while stopped). Switching Transport on leaves the port
-    /// pending until the guard update for the new configuration is acknowledged; switching it off
-    /// stops its sending at once and cancels what it had scheduled.
+    /// pending until the guard update for the new configuration is acknowledged. Switching it off
+    /// cancels everything it had scheduled except an owed Stop: a port whose receiver may run (a
+    /// Start or Continue was its last start-or-stop message, or a sticky Stop is owed) keeps sending
+    /// that Stop (a queued boundary Stop at its deadline, otherwise at once) and keeps its place in
+    /// [`Self::guard_request`] until it was sent or its send failed; a port owing nothing stops at
+    /// once. Switching it back on while draining resumes the port under the guard it never left.
     pub fn configure(&mut self, port: usize, config: PortConfig) {
         let Some(p) = self.ports.get_mut(port) else { return };
         let was = p.config.transport;
         p.config = config;
-        if was != config.transport {
-            self.revision += 1;
-            self.purge(port);
+        if was == config.transport {
+            return;
+        }
+        if config.transport && p.draining {
+            // Suppression and acknowledgment never ended: the port stays active; its Stop still goes.
+            p.draining = false;
+            return;
+        }
+        let owes = !config.transport && p.active && (p.running || p.sticky_stop);
+        if owes {
+            self.cancel_recovery(port);
+            let queued = self.queued_stop(port).is_some();
             if let Some(p) = self.ports.get_mut(port) {
-                p.active = false;
-                p.sticky_stop = false;
+                p.draining = true;
+                p.sticky_stop |= !queued;
                 if !matches!(p.plan, Plan::Fault { .. }) {
                     p.plan = Plan::Idle;
                 }
             }
+            return;
+        }
+        self.revision += 1;
+        self.purge(port);
+        if let Some(p) = self.ports.get_mut(port) {
+            p.active = false;
+            p.sticky_stop = false;
+            if !matches!(p.plan, Plan::Fault { .. }) {
+                p.plan = Plan::Idle;
+            }
         }
     }
 
-    /// The guard update to request for the current configuration.
+    /// A draining port's owed Stop was sent, or its send failed (the port faulted, shown as a sync
+    /// fault): either way the obligation is discharged, so relinquish sending and the port's place
+    /// in the guard request (a new revision for the caller to request).
+    fn relinquish(&mut self, port: usize, outcome: Outcome) {
+        self.purge(port);
+        let after = self.last_publication;
+        if let Some(p) = self.ports.get_mut(port) {
+            p.draining = false;
+            p.active = false;
+            p.sticky_stop = false;
+            if outcome == Outcome::Failed {
+                p.counts.faults += 1;
+                p.plan = Plan::Fault { after };
+            } else if !matches!(p.plan, Plan::Fault { .. }) {
+                p.plan = Plan::Idle;
+            }
+        }
+        self.revision += 1;
+    }
+
+    /// The guard update to request for the current configuration: ports with Transport on, and
+    /// ports still discharging an owed Stop after it was switched off.
     #[must_use]
     pub fn guard_request(&self) -> GuardRequest {
-        let sending = self.ports.iter().enumerate().filter(|(_, p)| p.config.transport).map(|(i, _)| i).collect();
+        let sending = self.ports.iter().enumerate().filter(|(_, p)| p.sending_enabled()).map(|(i, _)| i).collect();
         GuardRequest { revision: self.revision, sending }
     }
 
@@ -304,17 +391,18 @@ impl Sender {
 
     /// Follow the runtime `runtime`, whose loss `watch` reports. A new runtime is a discontinuity:
     /// scheduled messages are canceled and a running receiver gets a sticky Stop; a fault stays
-    /// until a fresh start of the new runtime.
+    /// until a fresh start of the new runtime. The new runtime's records are fresh evidence.
     pub fn bind(&mut self, runtime: u64, watch: LossWatch) {
         self.runtime = Some(runtime);
         self.watch = Some(watch);
         self.loss_seen = 0;
+        self.gaps_seen = 0;
         self.last_publication = None;
         self.anchor = None;
         for i in 0..self.ports.len() {
             self.purge(i);
             if let Some(p) = self.ports.get_mut(i) {
-                p.sticky_stop |= p.running && p.config.transport;
+                p.sticky_stop |= p.running && p.sending_enabled();
                 p.plan = match p.plan {
                     Plan::Fault { .. } => Plan::Fault { after: None },
                     _ => Plan::Idle,
@@ -331,10 +419,26 @@ impl Sender {
             self.stale += 1;
             return;
         }
-        let gap = self.last_publication.is_some_and(|last| event.publication != last.wrapping_add(1));
+        let missing = self.last_publication.map_or(0, |last| event.publication - last - 1);
+        self.gaps_seen += missing;
+        if missing > 0 && self.gaps_seen > self.loss_seen {
+            // A gap the watch has not reported is a loss all the same (defensive: a dropped record
+            // is counted before any later record is pushed, so the watch has normally faulted the
+            // ports already). The ports fault after the record before the gap.
+            self.anchor = None;
+            self.fault_all();
+        }
         self.last_publication = Some(event.publication);
+        if self.gaps_seen < self.loss_seen {
+            // Not every reported loss lies before this record: it may predate one, so it does not
+            // establish the current transport (a runtime fault never leaves a gap).
+            self.untrusted += 1;
+            return;
+        }
+        // Published after every reported loss: current evidence. A Start here recovers a port
+        // faulted by that loss.
         let previous = self.anchor.replace(*event);
-        if gap || plan != event.plan {
+        if plan != event.plan {
             // A dropped record, or no map to schedule this one with: nothing is known truthfully.
             self.fault_all();
             return;
@@ -344,16 +448,22 @@ impl Sender {
         }
     }
 
-    /// Recover a faulted port explicitly: a new generation; the sticky Stop still goes first; while
-    /// playing, the ordered start sequence at the earliest qualifying sixteenth of the latest record.
+    /// Recover a faulted port explicitly, from trustworthy current evidence only: the latest record
+    /// observed after every reported loss, scheduled with its own plan's map. Without such evidence
+    /// (after a loss, before a record published after it or a new runtime) it does nothing: the
+    /// port stays faulted and owes only its Stop. Otherwise: a new generation; the sticky Stop still
+    /// goes first; while that record plays, the ordered start sequence at its earliest qualifying
+    /// sixteenth; while it is stopped, nothing more (no Start or Continue while transit is stopped).
     pub fn resync(&mut self, port: usize, map: &TempoMap, plan: PlanGeneration, now_ns: u64) {
+        self.check_loss();
+        let Some(anchor) = self.anchor.filter(|a| a.plan == plan) else { return };
         let Some(p) = self.ports.get_mut(port) else { return };
         if !matches!(p.plan, Plan::Fault { .. }) || !p.active || !p.config.transport {
             return;
         }
         p.generation += 1;
         p.plan = Plan::Idle;
-        if let Some(anchor) = self.anchor.filter(|a| a.playing && a.plan == plan) {
+        if anchor.playing {
             self.start(port, &anchor, map, now_ns as i64, now_ns, false);
         }
     }
@@ -367,17 +477,22 @@ impl Sender {
             self.check_loss();
             for i in 0..self.ports.len() {
                 let Some(p) = self.ports.get_mut(i) else { continue };
-                if !(p.sticky_stop && p.active && p.config.transport) {
+                if !(p.sticky_stop && p.active && p.sending_enabled()) {
                     continue;
                 }
                 let wire = Wire { port: i, generation: p.generation, message: Message::Stop, deadline_ns: now_ns, late: false };
                 attempts += 1;
-                match send(&wire) {
+                let draining = p.draining;
+                let outcome = send(&wire);
+                match outcome {
                     Outcome::Sent => {
                         p.sticky_stop = false;
                         Self::record_sent(p, Message::Stop, false);
                     }
                     Outcome::Failed => p.counts.failed += 1,
+                }
+                if draining {
+                    self.relinquish(i, outcome);
                 }
             }
             // A port still owing its sticky Stop sends nothing else until the Stop has gone.
@@ -392,26 +507,35 @@ impl Sender {
             let entry = self.queue.remove(index);
             let wire = entry.wire;
             let Some(p) = self.ports.get_mut(wire.port) else { continue };
-            if wire.generation != p.generation || !p.active || !p.config.transport {
+            if wire.generation != p.generation || !p.active || !p.sending_enabled() {
                 p.counts.canceled += 1;
                 continue;
             }
+            // Lateness is counted at dispatch too: a message scheduled in time may still go late.
+            let wire = Wire { late: wire.late || now_ns > wire.deadline_ns, ..wire };
             attempts += 1;
-            match send(&wire) {
+            let draining = p.draining;
+            let outcome = send(&wire);
+            match outcome {
                 Outcome::Sent => Self::record_sent(p, wire.message, wire.late),
-                Outcome::Failed => {
-                    p.counts.failed += 1;
-                    self.fault_port(wire.port);
-                }
+                Outcome::Failed => p.counts.failed += 1,
+            }
+            if draining {
+                // A draining port's queue holds only its owed Stop.
+                self.relinquish(wire.port, outcome);
+            } else if outcome == Outcome::Failed {
+                self.fault_port(wire.port);
             }
         }
         attempts
     }
 
-    /// The earliest deadline scheduled (0 when a sticky Stop is owed), for the worker's wait.
+    /// The earliest deadline scheduled (0 when a sticky Stop is owed or a loss is not yet acted
+    /// on), for the worker's wait.
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
-        if self.ports.iter().any(|p| p.sticky_stop && p.active && p.config.transport) {
+        let unseen_loss = self.watch.as_ref().is_some_and(|w| w.lost() && w.dropped() != self.loss_seen);
+        if unseen_loss || self.ports.iter().any(|p| p.sticky_stop && p.active && p.sending_enabled()) {
             return Some(0);
         }
         self.queue.iter().map(|e| e.wire.deadline_ns).min()
@@ -470,6 +594,12 @@ impl Sender {
         self.stale
     }
 
+    /// Records of the bound runtime not trusted because they may predate a reported loss.
+    #[must_use]
+    pub fn untrusted(&self) -> u64 {
+        self.untrusted
+    }
+
     /// Messages scheduled and not yet sent.
     #[must_use]
     pub fn scheduled(&self) -> Vec<Wire> {
@@ -500,6 +630,8 @@ impl Sender {
             let dropped = watch.dropped();
             if dropped != self.loss_seen {
                 self.loss_seen = dropped;
+                // What the sender knew may no longer describe the transport.
+                self.anchor = None;
                 self.fault_all();
             }
         }
@@ -507,7 +639,7 @@ impl Sender {
 
     fn fault_all(&mut self) {
         for i in 0..self.ports.len() {
-            if self.ports.get(i).is_some_and(|p| p.active && p.config.transport) {
+            if self.ports.get(i).is_some_and(|p| p.active && p.sending_enabled()) {
                 self.fault_port(i);
             }
         }
@@ -518,7 +650,7 @@ impl Sender {
         let after = self.last_publication;
         if let Some(p) = self.ports.get_mut(port) {
             p.plan = Plan::Fault { after };
-            p.sticky_stop |= p.config.transport && p.last_sent != Some(Message::Stop);
+            p.sticky_stop |= p.sending_enabled() && p.last_sent != Some(Message::Stop);
             p.counts.faults += 1;
         }
     }
@@ -532,6 +664,26 @@ impl Sender {
             p.counts.canceled += canceled;
             p.generation += 1;
         }
+    }
+
+    /// Cancel a port's scheduled messages except a queued boundary Stop, and advance its generation;
+    /// the kept Stop moves to the new generation (it still belongs to the boundary it was due at).
+    fn cancel_recovery(&mut self, port: usize) {
+        let before = self.queue.len();
+        self.queue.retain(|e| e.wire.port != port || e.wire.message == Message::Stop);
+        let canceled = (before - self.queue.len()) as u64;
+        let Some(p) = self.ports.get_mut(port) else { return };
+        p.counts.canceled += canceled;
+        p.generation += 1;
+        let generation = p.generation;
+        for e in self.queue.iter_mut().filter(|e| e.wire.port == port) {
+            e.wire.generation = generation;
+        }
+    }
+
+    /// The deadline of a port's queued Stop, if one is queued.
+    fn queued_stop(&self, port: usize) -> Option<u64> {
+        self.queue.iter().filter(|e| e.wire.port == port && e.wire.message == Message::Stop).map(|e| e.wire.deadline_ns).min()
     }
 
     /// Whether a port is sending: its receiver runs, or something is scheduled or owed.
@@ -574,8 +726,11 @@ impl Sender {
         let delay = p.config.delay_ns();
         let boundary = Progression::new(event, map, delay).and_then(|prog| prog.boundary());
         if !event.playing {
-            self.purge(i);
-            if running {
+            // A Stop already queued at an earlier boundary (a locate's) stays: the receiver must not
+            // run on past it.
+            let queued = self.queued_stop(i).is_some();
+            self.cancel_recovery(i);
+            if running && !queued {
                 self.enqueue(i, Message::Stop, boundary.unwrap_or(now_ns as i64), now_ns);
             }
             self.set_plan(i, Plan::Idle);
@@ -583,9 +738,13 @@ impl Sender {
         }
         match event.kind {
             AppliedKind::Start | AppliedKind::Locate | AppliedKind::Wrap => {
-                self.purge(i);
+                // A Stop still queued at an earlier jump's boundary stays where it is.
+                let stop = self.queued_stop(i);
+                self.cancel_recovery(i);
                 let mut earliest = now_ns as i64;
-                if running {
+                if let Some(at) = stop {
+                    earliest = earliest.max(at as i64);
+                } else if running {
                     let at = boundary.unwrap_or(now_ns as i64);
                     if !self.enqueue(i, Message::Stop, at, now_ns) {
                         return;
@@ -595,10 +754,15 @@ impl Sender {
                 self.start(i, event, map, earliest, now_ns, !running && event.kind == AppliedKind::Start);
             }
             AppliedKind::Rate | AppliedKind::Loop | AppliedKind::Basis => {
+                // An unsent recovery (or a hold) was planned against the previous basis: keep the
+                // boundary Stop, cancel the rest and plan again against this record, never before
+                // the kept Stop. Without a presentation mapping only the Stop stays.
                 let replan = matches!(p.plan, Plan::Queued | Plan::Waiting { .. } | Plan::Outside | Plan::NoPresentation);
-                if !running && replan {
-                    self.purge(i);
-                    self.start(i, event, map, now_ns as i64, now_ns, false);
+                if replan {
+                    let stop = self.queued_stop(i);
+                    self.cancel_recovery(i);
+                    let earliest = stop.map_or(now_ns as i64, |at| (at as i64).max(now_ns as i64));
+                    self.start(i, event, map, earliest, now_ns, false);
                 }
             }
             AppliedKind::Stop | AppliedKind::End | AppliedKind::CountIn => {}
@@ -612,7 +776,7 @@ impl Sender {
     }
 
     /// Schedule the start sequence for `event`'s position: no message before `earliest`; `initial`
-    /// (a fresh local start with the receiver stopped) may send late at the position itself.
+    /// (a fresh applied start with the receiver stopped) may send late at the position itself.
     fn start(&mut self, i: usize, event: &AppliedEvent, map: &TempoMap, earliest: i64, now_ns: u64, initial: bool) {
         let Some(p) = self.ports.get(i) else { return };
         let (song, delay) = (p.config.song_position, p.config.delay_ns());

@@ -1,7 +1,8 @@
 //! The transport sender (ADR 0043 section 5, installment 1c part 2): wire order, Song Position
 //! representability, the pre-count zone, short laps, Pattern mode, Clock-disabled sending, the
 //! preparation lead, output delay and compensation, with every record, time and outcome injected.
-//! Faults, accounting and the guard are in `tests/faults.rs`.
+//! Faults, accounting and the guard are in `tests/faults.rs`; the recovery contract (evidence after
+//! a loss, basis changes during a recovery, deactivation, dispatch lateness) in `tests/recovery.rs`.
 //!
 //! The fixture runs at 48 kHz session and device rates, 120 BPM in 4/4 (a sixteenth is 6000 samples
 //! or 125 ms; one tick period is 20 833 333.3 ns, so the preparation lead is 20 833 334 ns), with a
@@ -362,3 +363,4 @@ fn observing_and_dispatching_allocate_nothing() {
 }
 
 mod faults;
+mod recovery;
