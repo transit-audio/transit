@@ -187,12 +187,74 @@ fn the_wheel_nudges_a_bpm_and_one_gesture_is_one_undo_step() {
     let mut t = T::new();
     let before = t.undo_len();
     let r = egui::Rect::from_center_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
-    t.app.wheel_tempo(1.0, false, r, 1.0);
-    t.app.wheel_tempo(1.0, false, r, 1.1);
+    t.app.wheel_tempo(1.0, false, false, r, 1.0);
+    t.app.wheel_tempo(1.0, false, false, r, 1.1);
     assert_eq!(t.bpm(), 122.0);
-    t.app.wheel_tempo(-1.0, true, r, 1.2);
+    t.app.wheel_tempo(-1.0, true, false, r, 1.2);
     assert_eq!(t.bpm(), 121.99, "Shift is 0.01");
     assert_eq!(t.undo_len(), before + 1);
+}
+
+fn wheel_rect() -> egui::Rect {
+    egui::Rect::from_center_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0))
+}
+
+#[test]
+fn the_wheel_steps_are_a_bpm_a_tenth_and_a_hundredth_and_shift_wins() {
+    let mut t = T::new();
+    let r = wheel_rect();
+    t.app.wheel_tempo(1.0, false, false, r, 1.0);
+    assert_eq!(t.bpm(), 121.0, "plain is 1 BPM");
+    t.app.wheel_tempo(1.0, false, true, r, 1.1);
+    assert_eq!(t.bpm(), 121.1, "Ctrl is 0.1");
+    t.app.wheel_tempo(1.0, true, false, r, 1.2);
+    assert_eq!(t.bpm(), 121.11, "Shift is 0.01");
+    t.app.wheel_tempo(1.0, true, true, r, 1.3);
+    assert_eq!(t.bpm(), 121.12, "Shift wins over Ctrl");
+}
+
+#[test]
+fn tenths_stay_clean_over_many_notches_up_and_down() {
+    let mut t = T::new();
+    let r = wheel_rect();
+    for i in 0..205 {
+        t.app.wheel_tempo(1.0, false, true, r, 1.0 + f64::from(i) * 0.001);
+    }
+    assert_eq!(t.bpm(), 140.5, "205 tenths up from 120");
+    assert_eq!(format!("{:.2}", t.bpm()), "140.50");
+    for i in 0..205 {
+        t.app.wheel_tempo(-1.0, false, true, r, 2.0 + f64::from(i) * 0.001);
+    }
+    assert_eq!(t.bpm(), 120.0, "and back down exactly");
+    t.app.wheel_tempo(5.0, false, true, r, 3.0);
+    assert_eq!(t.bpm(), 120.5);
+}
+
+#[test]
+fn one_wheel_gesture_is_one_undo_step_whatever_modifiers_it_mixes() {
+    let mut t = T::new();
+    let before = t.undo_len();
+    let r = wheel_rect();
+    t.app.wheel_tempo(1.0, false, false, r, 1.0);
+    t.app.wheel_tempo(2.0, false, true, r, 1.1);
+    t.app.wheel_tempo(1.0, true, false, r, 1.2);
+    t.app.wheel_tempo(-1.0, true, true, r, 1.3);
+    assert_eq!(t.bpm(), 121.2);
+    assert_eq!(t.undo_len(), before + 1, "plain, Ctrl and Shift nudges merge into one step");
+}
+
+#[test]
+fn the_tenths_step_clamps_at_the_tempo_limits() {
+    let mut t = T::new();
+    let r = wheel_rect();
+    t.app.set_tempo_at(0, 999.0, None);
+    t.app.wheel_tempo(3.0, false, true, r, 1.0);
+    assert_eq!(t.bpm(), 999.0);
+    t.app.set_tempo_at(0, 20.0, None);
+    t.app.wheel_tempo(-3.0, false, true, r, 5.0);
+    assert_eq!(t.bpm(), 20.0);
+    t.app.wheel_tempo(1.0, false, true, r, 9.0);
+    assert_eq!(t.bpm(), 20.1);
 }
 
 #[test]

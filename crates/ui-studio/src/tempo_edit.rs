@@ -1,5 +1,5 @@
-//! The transport's tempo and meter fields. The tempo drags (a third of a BPM per point, Shift
-//! 0.01), the wheel nudges it by 1 BPM (Shift 0.01), double-click types it; the meter opens a small
+//! The transport's tempo and meter fields. The tempo drags (a third of a BPM per point, Ctrl 0.1,
+//! Shift 0.01), the wheel nudges it by 1 BPM (Ctrl 0.1, Shift 0.01), double-click types it; the meter opens a small
 //! popup. Both edit the event in effect at the playhead with `event.tempo` / `event.meter`, so a
 //! session with one tempo edits that one and a later change edits that change. A whole drag or
 //! wheel gesture is one undo step; a value that does not change touches nothing.
@@ -15,6 +15,7 @@ pub const BPM_MAX: f64 = 999.0;
 /// Pointer travel for one BPM.
 pub const PT_PER_BPM: f32 = 3.0;
 pub const WHEEL_BPM: f64 = 1.0;
+pub const WHEEL_BPM_TENTH: f64 = 0.1;
 pub const WHEEL_BPM_FINE: f64 = 0.01;
 pub const DENOMINATORS: [u32; 4] = [2, 4, 8, 16];
 pub const NUMERATOR_MAX: u32 = 32;
@@ -116,6 +117,22 @@ fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
 
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+/// The step of a tempo gesture for the modifiers held: Shift 0.01 (it wins over Ctrl), Ctrl (Cmd
+/// on macOS) 0.1, none 1 BPM.
+fn bpm_step(shift: bool, tenths: bool) -> f64 {
+    if shift {
+        WHEEL_BPM_FINE
+    } else if tenths {
+        WHEEL_BPM_TENTH
+    } else {
+        WHEEL_BPM
+    }
+}
+
 impl StudioApp {
     /// Sample position of a tempo-map tick (the engine's `at`).
     fn tick_at(&self, tick: i64) -> i64 {
@@ -180,10 +197,11 @@ impl StudioApp {
         false
     }
 
-    /// A wheel nudge of the tempo in effect: `notches` of 1 BPM (Shift 0.01).
-    pub fn wheel_tempo(&mut self, notches: f64, shift: bool, rect: Rect, now: f64) {
+    /// A wheel nudge of the tempo in effect: `notches` of 1 BPM (`tenths` 0.1, `shift` 0.01; Shift
+    /// wins when both). The result is rounded to hundredths, so clean values stay clean.
+    pub fn wheel_tempo(&mut self, notches: f64, shift: bool, tenths: bool, rect: Rect, now: f64) {
         let g = governing_tempo(self);
-        let step = if shift { WHEEL_BPM_FINE } else { WHEEL_BPM };
+        let step = bpm_step(shift, tenths);
         if self.tempo_ui.wheel.map(|w| w.tick) != Some(g.tick) {
             self.engine.end_merge();
         }
@@ -235,10 +253,17 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
                 i.pointer.delta().y
             }
         });
-        let per_pt = if mods.shift { WHEEL_BPM_FINE } else { WHEEL_BPM } / f64::from(PT_PER_BPM);
+        let tenths = mods.command || mods.ctrl;
+        let per_pt = bpm_step(mods.shift, tenths) / f64::from(PT_PER_BPM);
         d.raw = (d.raw - f64::from(dy) * per_pt).clamp(BPM_MIN, BPM_MAX);
         app.tempo_ui.drag = Some(d);
-        let v = if mods.shift { round2(d.raw) } else { d.raw.round() };
+        let v = if mods.shift {
+            round2(d.raw)
+        } else if tenths {
+            round1(d.raw)
+        } else {
+            d.raw.round()
+        };
         app.set_tempo_at(d.tick, v, Some(&format!("tempo:drag:{}", d.tick)));
     }
     if resp.drag_stopped()
@@ -257,9 +282,9 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
         app.tempo_ui.edit = Some(Edit { opened: text.clone(), text, tick: g.tick, fresh: true });
     }
     if resp.hovered() && app.tempo_ui.drag.is_none() {
-        let (notches, shift) = ui.input(|i| {
+        let (notches, shift, tenths) = ui.input(|i| {
             let mut n = 0.0;
-            let mut shift = false;
+            let (mut shift, mut tenths) = (false, false);
             for e in &i.events {
                 if let egui::Event::MouseWheel { unit, delta, modifiers, .. } = e {
                     let d = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
@@ -268,17 +293,18 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
                         _ => d,
                     };
                     shift |= modifiers.shift;
+                    tenths |= modifiers.command || modifiers.ctrl;
                 }
             }
-            (n, shift)
+            (n, shift, tenths)
         });
         if notches != 0.0 {
-            app.wheel_tempo(f64::from(notches), shift, r, now);
+            app.wheel_tempo(f64::from(notches), shift, tenths, r, now);
         }
     }
     let tip = if g.tick > 0 { format!("Tempo at bar {}", g.bar) } else { "Tempo".to_string() };
     crate::help::hover(ui, &resp, crate::help::Id::TransportTempo);
-    resp.on_hover_text(format!("{tip}. Drag to change, Shift for fine, double-click to type, wheel nudges"));
+    resp.on_hover_text(format!("{tip}. Drag to change, Ctrl for tenths, Shift for hundredths, double-click to type, wheel nudges"));
 }
 
 /// The in-place field: Enter or a click elsewhere applies, Escape cancels (the one value-field
