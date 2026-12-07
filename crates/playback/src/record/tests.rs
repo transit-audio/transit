@@ -541,6 +541,19 @@ fn final_overflow_silence_preserves_multichannel_length_and_does_not_leak_on_rea
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The capture-stall watchdog reads the caller's time: an armed input that has not beaten is
+/// trouble exactly at the stall limit after it was armed, never before, whatever the real clock says.
+#[test]
+fn the_stall_watchdog_reads_the_callers_time() {
+    let shared = Arc::new(Shared::new(CaptureRing::new(64)));
+    let mut r = recorder(&shared);
+    let origin = Instant::now() + Duration::from_secs(3600);
+    assert_eq!(r.trouble_at(origin), None);
+    shared.start_capture();
+    assert_eq!(r.trouble_at(origin + STALL - Duration::from_nanos(1)), None, "one nanosecond short");
+    assert_eq!(r.trouble_at(origin + STALL), Some(Trouble::Device("“Mic In” stopped sending audio".into())));
+}
+
 #[test]
 fn a_bug_a_stall_or_a_lost_device_is_trouble() {
     let shared = Arc::new(Shared::new(CaptureRing::new(64)));

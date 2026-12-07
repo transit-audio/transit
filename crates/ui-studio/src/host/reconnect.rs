@@ -17,10 +17,21 @@ pub(crate) fn open_player(
 }
 
 impl StudioApp {
+    /// The stall watchdogs' time: a real instant, or the rig's stepped clock in a test that
+    /// installed one.
+    pub(crate) fn watch_now(&self) -> std::time::Instant {
+        #[cfg(test)]
+        if let Some(clock) = &self.test_watch {
+            return clock.now();
+        }
+        std::time::Instant::now()
+    }
+
     /// Stop the transport, keeping a take in progress, when the audio output fails.
     pub(crate) fn watch_output(&mut self) {
+        let now = self.watch_now();
         let Some(p) = &self.player else { return };
-        let Some(trouble) = p.trouble() else { return };
+        let Some(trouble) = p.trouble_at(now) else { return };
         let name = p.device_name.clone();
         let (cause, then) = match trouble {
             OutputTrouble::Bug => ("the audio engine hit an internal error (see the log)".to_string(), "Use Audio › Reconnect Device, or restart."),
@@ -58,9 +69,9 @@ impl StudioApp {
 
     /// Stop recording, keeping the take, when the input device or the disk fails.
     pub(crate) fn watch_input(&mut self) {
-        let recording = self.record_engaged();
+        let (recording, now) = (self.record_engaged(), self.watch_now());
         let Some(r) = &mut self.recorder else { return };
-        let Some(trouble) = r.trouble() else {
+        let Some(trouble) = r.trouble_at(now) else {
             let lost = r.lost_ms();
             if recording && lost > self.lost_shown {
                 // The first loss of the take goes to the log when it happens, with where (#184).

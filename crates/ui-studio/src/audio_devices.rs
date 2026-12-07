@@ -345,7 +345,8 @@ impl StudioApp {
         let (rate, telemetry, failed) = if let Some(p) = self.audio_devices.fake.as_ref().and_then(|f| f.connection.as_ref()) {
             (p.config.sample_rate.unwrap_or(48_000), p.telemetry, p.failed)
         } else if let Some(p) = &self.player {
-            (p.device_rate, p.callback_telemetry(), p.silent || p.trouble().is_some() || self.input_failure.is_some())
+            let now = self.watch_now();
+            (p.device_rate, p.callback_telemetry(), p.silent || p.trouble_at(now).is_some() || self.input_failure.is_some())
         } else {
             return;
         };

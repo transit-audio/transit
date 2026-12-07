@@ -201,12 +201,12 @@ enum HeldInput {
 const STALL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// True once the block count `beats` has stood still for `STALL` while playing; `seen` is the
-/// count last seen and since when.
-fn stalled(seen: &mut Option<(u64, std::time::Instant)>, beats: u64, playing: bool) -> bool {
+/// count last seen and since when, `now` the watchdog's time (the caller's clock).
+fn stalled(seen: &mut Option<(u64, std::time::Instant)>, beats: u64, playing: bool, now: std::time::Instant) -> bool {
     match *seen {
-        Some((b, since)) if playing && b == beats => since.elapsed() >= STALL,
+        Some((b, since)) if playing && b == beats => now.saturating_duration_since(since) >= STALL,
         _ => {
-            *seen = Some((beats, std::time::Instant::now()));
+            *seen = Some((beats, now));
             false
         }
     }

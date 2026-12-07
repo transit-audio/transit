@@ -68,6 +68,7 @@ impl T {
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.time += 1.0 / 60.0;
+            crate::host::testing::step_watch(&self.app);
             let mut raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),
                 time: Some(self.time),
@@ -1009,6 +1010,7 @@ fn asio_rig(
     t.app.ui.audio = cfg;
     t.app.audio_devices.fake = None;
     t.app.reopen_with = Some(Box::new(reopen));
+    t.app.test_watch = Some(crate::host::testing::WatchClock::default());
     t
 }
 
@@ -1074,7 +1076,8 @@ fn a_driver_reset_reopens_the_native_asio_output_and_input_without_user_action()
     assert!(driver.running(ab::Direction::Output) && driver.running(ab::Direction::Input));
     let p = t.app.player.as_ref().unwrap();
     assert!(!p.silent && p.reopen_cause().is_none(), "the new player runs");
-    assert!(t.app.recorder.as_mut().is_some_and(|r| r.trouble().is_none()), "and monitoring has the reopened input again");
+    let now = t.app.watch_now();
+    assert!(t.app.recorder.as_mut().is_some_and(|r| r.trouble_at(now).is_none()), "and monitoring has the reopened input again");
     assert_eq!(t.app.status, "“Focusrite USB ASIO” reopened after the driver reset.");
     assert_eq!(t.app.reopen.status(false).as_deref(), Some("Recovery: driver reset, reopened automatically (resets 1, stalls 0, reopened 1)"));
     run(&mut t, &driver, 60);

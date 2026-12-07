@@ -662,6 +662,12 @@ impl Recorder {
     /// Why the input can't go on, if it can't: the device went away or, while recording, stopped
     /// sending audio; its callback hit a bug; or writing a take failed (reported once).
     pub fn trouble(&mut self) -> Option<Trouble> {
+        self.trouble_at(Instant::now())
+    }
+
+    /// [`Self::trouble`] with the capture-stall watchdog read at `now` (the host's clock: a test
+    /// steps it, so no outcome waits on a real instant).
+    pub fn trouble_at(&mut self, now: Instant) -> Option<Trouble> {
         if let Some(e) = self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner).take() {
             return Some(Trouble::Disk(e));
         }
@@ -675,9 +681,9 @@ impl Recorder {
         }
         let beats = self.shared.beats.load(Ordering::Relaxed);
         if beats != self.seen.0 || !self.shared.armed() {
-            self.seen = (beats, Instant::now());
+            self.seen = (beats, now);
         }
-        (self.seen.1.elapsed() >= STALL).then(|| Trouble::Device(format!("“{name}” stopped sending audio")))
+        (now.saturating_duration_since(self.seen.1) >= STALL).then(|| Trouble::Device(format!("“{name}” stopped sending audio")))
     }
 
     /// Input the current take has lost so far (the full ring refused it, or the backend lost it

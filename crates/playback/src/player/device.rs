@@ -460,10 +460,14 @@ impl Player {
         self.clock.try_borrow_mut().ok()?.as_mut().map(device_clock::MaintainedClock::report)
     }
     pub fn trouble(&self) -> Option<OutputTrouble> {
+        self.trouble_at(std::time::Instant::now())
+    }
+    /// [`Self::trouble`] with the stall watchdog read at `now` (the host's clock: a test steps it).
+    pub fn trouble_at(&self, now: std::time::Instant) -> Option<OutputTrouble> {
         let stalled = self
             .watch
             .try_borrow_mut()
-            .is_ok_and(|mut seen| crate::stalled(&mut seen, self.fault.beats.load(Ordering::Relaxed), self.is_playing() && !self.silent));
+            .is_ok_and(|mut seen| crate::stalled(&mut seen, self.fault.beats.load(Ordering::Relaxed), self.is_playing() && !self.silent, now));
         let trouble = self.fault.trouble(stalled);
         if trouble.is_some()
             && let Ok(mut owner) = self.owner()

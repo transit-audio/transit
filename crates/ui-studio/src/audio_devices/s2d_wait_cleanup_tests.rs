@@ -5,7 +5,7 @@
 //! (S2d) submitted each of these starts and kept the cancelled wait until the Stop, so these fail
 //! there. The lifecycle's own state is read, so this file is not part of what the base runs.
 use super::*;
-use crate::host::lifecycle::TransportPhase;
+use crate::host::lifecycle::{AfterStop, ParkEnd, TransportPhase};
 
 /// The armed audio pass waiting for the device clock.
 fn waiting(driver: &ab::fake::FakeBackend) -> (T, transit_test_support::TestDir) {
@@ -52,4 +52,29 @@ fn d1_toggle_cancels_a_clock_wait() {
     run(&mut t, &driver, 4);
     assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped);
     assert!(!t.app.is_playing() && crate::host::testing::requests_idle(&t.app));
+}
+
+/// The clock wait's input watchdog runs on the rig's stepped clock (`asio_rig`). The rig pumps
+/// render only while the pass waits, so the armed capture never beats; on a real clock a loaded
+/// machine reached the recorder's two-second stall limit inside the wait, and the input's trouble
+/// (V2) parked the pass in the test above. Here the limit is reached only when the test steps the
+/// clock there: short of it the pass is kept; past it the input's trouble ends the pass (Park at
+/// the cursor, the take plan released) and the line says why.
+#[test]
+fn the_clock_waits_input_watchdog_reads_the_rigs_clock() {
+    let stall = std::time::Duration::from_secs(2);
+    let block = crate::host::testing::RIG_BLOCK;
+    let driver = scarlett_driver();
+    let (mut t, _dir) = waiting(&driver);
+    let phase = t.app.lifecycle.phase;
+    // Armed at most five rig frames ago; with the next frame's block, one block short of the limit.
+    t.app.test_watch.as_ref().unwrap().advance(stall - block * 7);
+    run(&mut t, &driver, 1);
+    assert_eq!(t.app.lifecycle.phase, phase, "no stall: the pass is kept");
+    assert!(t.app.take_plan.is_some() && t.app.input_failure.is_none(), "{}", t.app.status);
+    t.app.test_watch.as_ref().unwrap().advance(stall);
+    run(&mut t, &driver, 1);
+    assert_eq!(t.app.lifecycle.phase, TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } }, "the stall parks the pass");
+    assert!(t.app.status.to_string().contains("stopped sending audio"), "{}", t.app.status);
+    assert!(t.app.input_failure.is_some() && !t.app.is_playing());
 }

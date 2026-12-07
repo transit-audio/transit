@@ -130,6 +130,41 @@ pub(crate) fn nothing_records(app: &StudioApp) -> bool {
     !app.record_engaged() && !app.finalizing()
 }
 
+/// The stall watchdogs' clock in a rig (`StudioApp::test_watch`): the host reads the output and
+/// input stall watchdogs at this time instead of a real instant, and the rig steps it by one
+/// driver block per rig frame ([`step_watch`]), so a stall is a number of rig frames and never a
+/// loaded machine. The origin is one real instant; no outcome depends on it.
+pub(crate) struct WatchClock {
+    origin: std::time::Instant,
+    elapsed: std::cell::Cell<Duration>,
+}
+
+impl Default for WatchClock {
+    fn default() -> Self {
+        Self { origin: std::time::Instant::now(), elapsed: std::cell::Cell::new(Duration::ZERO) }
+    }
+}
+
+impl WatchClock {
+    pub(crate) fn now(&self) -> std::time::Instant {
+        self.origin + self.elapsed.get()
+    }
+
+    pub(crate) fn advance(&self, by: Duration) {
+        self.elapsed.set(self.elapsed.get() + by);
+    }
+}
+
+/// One rig driver block (256 frames at 48 kHz) on the watchdogs' clock.
+pub(crate) const RIG_BLOCK: Duration = Duration::from_nanos(5_333_333);
+
+/// A rig frame on the watchdogs' clock, when the rig installed one.
+pub(crate) fn step_watch(app: &StudioApp) {
+    if let Some(clock) = &app.test_watch {
+        clock.advance(RIG_BLOCK);
+    }
+}
+
 /// A host step's frame interval on the stepped clock.
 pub(crate) const FRAME: Duration = Duration::from_nanos(16_666_667);
 

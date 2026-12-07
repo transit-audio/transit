@@ -279,6 +279,9 @@ pub struct StudioApp {
     /// in the take writer's finalization marks it (#587).
     #[cfg(test)]
     test_approximate_at_finish: bool,
+    /// The stall watchdogs' clock in a rig ([`host::testing::WatchClock`]); None reads the real one.
+    #[cfg(test)]
+    pub(crate) test_watch: Option<host::testing::WatchClock>,
     /// A lap limit for cycle recording smaller than the engine's, so a test reaches it (#522).
     #[cfg(test)]
     test_lap_limit: Option<Samples>,
@@ -484,6 +487,8 @@ impl StudioApp {
             test_approximate_start: false,
             #[cfg(test)]
             test_approximate_at_finish: false,
+            #[cfg(test)]
+            test_watch: None,
             #[cfg(test)]
             test_lap_limit: None,
             punch: None,
