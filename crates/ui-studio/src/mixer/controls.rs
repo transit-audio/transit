@@ -67,7 +67,8 @@ pub(super) struct Readout {
     pub(super) draw: Rect,
     pub(super) hit: Rect,
     pub(super) text: String,
-    /// What the field starts as when editing opens.
+    /// What the field starts as when editing opens: the exact value (`fine::edit_text_db`,
+    /// `fine::edit_text_pan`), not the rounded `text`.
     pub(super) edit_text: String,
     pub(super) font: FontId,
     pub(super) color: Color32,
@@ -104,7 +105,7 @@ pub(super) fn readout(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip:
     control(app, ui, &resp, ro.target, 1.0, ro.drag, false);
     let plain = ui.input(|i| !(i.modifiers.alt || i.modifiers.ctrl || i.modifiers.command));
     if resp.double_clicked() || (ro.click_to_type && resp.clicked() && plain) {
-        app.mixer.edit = Some(fine::ReadoutEdit { target: ro.target, salt: ro.salt, text: ro.edit_text, fresh: true });
+        app.mixer.edit = Some(fine::ReadoutEdit::open(ro.target, ro.salt, ro.edit_text));
     }
 }
 

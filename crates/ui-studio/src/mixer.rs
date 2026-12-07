@@ -26,6 +26,8 @@ mod actions;
 mod anatomy;
 mod channel;
 mod controls;
+#[cfg(test)]
+mod entry_tests;
 mod hue;
 pub(crate) mod inserts;
 mod main_bus;
@@ -490,7 +492,9 @@ pub(crate) fn fader_key(track: TrackId) -> String {
 }
 
 /// The in-place text field of a readout being edited: Enter or a click elsewhere applies, Escape
-/// cancels (the one value-field rule, `widgets::value_typing`, #484).
+/// cancels (the one value-field rule, `widgets::value_typing`, #484). A commit of the text the
+/// field opened with, or of a value equal to the one shown, writes nothing: no command, no undo
+/// step, no write-pass edit (#778).
 fn edit_field(app: &mut StudioApp, ui: &mut Ui, draw: Rect, id: egui::Id, font: FontId) {
     use crate::widgets::value_typing::Typing;
     let Some(mut e) = app.mixer.edit.take() else { return };
@@ -518,10 +522,14 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, draw: Rect, id: egui::Id, font: 
         Typing::Open => {}
         Typing::Cancel => return,
         Typing::Commit { .. } => {
+            if e.unchanged() {
+                return;
+            }
             let v = if e.target.is_pan() { fine::parse_pan(&e.text) } else { fine::parse_db(&e.text) };
             // A gain or send field stops at the taper's top, like the drags (#357).
             let v = if matches!(e.target, Target::Fader(_) | Target::Send(..)) { v.map(|db| db.min(controls::FADER_TOP_DB)) } else { v };
             match v {
+                Some(v) if app.shown_value(e.target) == Some(v) => {}
                 Some(v) => {
                     let _ = app.set_value(e.target, v);
                 }

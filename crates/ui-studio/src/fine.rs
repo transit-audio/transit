@@ -77,8 +77,23 @@ pub struct ReadoutEdit {
     /// Which of the control's readouts (a strip's, the device chain's).
     pub salt: u64,
     pub text: String,
+    /// The text the field opened with: committed as it is (Enter, a click elsewhere, the focus
+    /// moving on) it writes nothing, not even the value it reads as (#778).
+    pub opened: String,
     /// Not drawn yet: the field takes focus and selects its text on its first frame.
     pub fresh: bool,
+}
+
+impl ReadoutEdit {
+    /// The field of `target`'s readout `salt`, opening on `text`.
+    pub fn open(target: Target, salt: u64, text: String) -> Self {
+        Self { target, salt, opened: text.clone(), text, fresh: true }
+    }
+
+    /// Whether the field still holds the text it opened with (surrounding spaces aside).
+    pub fn unchanged(&self) -> bool {
+        self.text.trim() == self.opened.trim()
+    }
 }
 
 /// A wheel gesture in progress: nudges to `target` merge until the pointer leaves `rect` or
@@ -128,8 +143,10 @@ pub fn parse_pan(text: &str) -> Option<f32> {
         'R' | 'r' => (1.0, &t[1..]),
         _ => (1.0, t),
     };
-    let v: f32 = num.trim().parse().ok().filter(|v: &f32| v.is_finite())?;
-    Some((sign * v / 100.0).clamp(-1.0, 1.0))
+    // Read in f64 and divided there, so the percentage [`edit_text_pan`] writes reads back to the
+    // balance's own bits.
+    let v: f64 = num.trim().parse().ok().filter(|v: &f64| v.is_finite())?;
+    Some(((sign * v / 100.0) as f32).clamp(-1.0, 1.0))
 }
 
 /// How a balance reads: "C", "L20", "R35".
@@ -152,9 +169,33 @@ pub fn minus(text: String) -> String {
     }
 }
 
-/// What a readout starts as when its edit opens: the value with no sign on positives.
+/// What a level's field opens with: the stored value written so that [`parse_db`] reads it back
+/// bit for bit (the shortest such decimal, at least one decimal place, no sign on positives:
+/// `-6.0`, `-12.34`), and `-inf` at silence. The readout itself rounds (`−12.3`); the field does
+/// not, so an edit starts from the value itself (#778).
 pub fn edit_text_db(db: f32) -> String {
-    if db <= DB_MIN { "-inf".to_string() } else { format!("{db:.1}") }
+    if db <= DB_MIN {
+        return "-inf".to_string();
+    }
+    // `f32`'s `Display` is the shortest text that reads back to the same bits, never in exponent form.
+    let t = format!("{db}");
+    if t.contains('.') { t } else { format!("{t}.0") }
+}
+
+/// What a pan field opens with: `C` at center, else the side and the percentage written so that
+/// [`parse_pan`] reads it back to the same balance (the shortest such decimal: `R47` for 0.47,
+/// `R46.875` for 0.46875, where the readout rounds both to `R47`) (#778).
+pub fn edit_text_pan(b: f32) -> String {
+    if b == 0.0 {
+        return "C".to_string();
+    }
+    let side = if b < 0.0 { "L" } else { "R" };
+    let pct = f64::from(b.abs()) * 100.0;
+    (0..=60)
+        .map(|p| format!("{side}{pct:.p$}"))
+        .find(|t| parse_pan(t).is_some_and(|v| v.to_bits() == b.to_bits()))
+        // The shortest f64 text of the percentage always reads back (it is divided in f64).
+        .unwrap_or_else(|| format!("{side}{pct}"))
 }
 
 /// A wheel nudge of `value` by `notches` (+1 up, -1 down) of `step`, rounded to a thousandth so
