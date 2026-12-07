@@ -218,8 +218,8 @@ never replaces one. Facts about the code were read at `main` 2b407fcf; paths are
    number on two members with the same coverage nothing can tell; the user guide says to check the lanes,
    or comp those members one at a time (Toggle Group Active), for takes recorded before this build.
 7. **The status take count** (the carry-over in #25) shares the mechanism: the pass report counts the
-   pass's takes across every track, by the rule that ends this item. Audio says "Recorded {N} takes" (N > 1) or
-   "Loop-recorded 1 take"; MIDI says "Recorded {N} takes ({notes}) on {tracks}" (N > 1), otherwise today's
+   pass's takes across every track, by the rule that ends this item. Audio says "Recorded {N} takes", and "Recorded 1 take" for one (a loop pass that
+   places nothing says "Loop-recorded 0 takes"); MIDI says "Recorded {N} takes ({notes}) on {tracks}" (N > 1), otherwise today's
    "Recorded {k} MIDI clip(s) …" line.
    Count distinct original lap indices that produced newly placed take clips. A successful unnumbered lap-0 placement counts one; a pass with no placed clips counts zero. MIDI merges retain their existing MIDI-clip report. Report actual audio and MIDI placement outcomes without inventing takes for empty, failed or wholly unplaced captures.
 8. Reason for the whole section: a group comp matches takes by number, so tracks recorded together must
