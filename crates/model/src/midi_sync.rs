@@ -20,6 +20,12 @@
 //! - The effective accessors ([`SyncPrefs::effective_source`], [`SyncPrefs::effective_output`]):
 //!   what the app acts on. Until the activation of ADR 0043 slice 1 they answer Off whatever is
 //!   stored, so restored preferences cannot start following a source or sending sync.
+//! - `following` (ADR 0043 amendment 2026-12-07 (2), item 3): whether transit follows the requested
+//!   source, stored as the mode it was switched on for and kept exactly as read; an explicit input
+//!   mode choice updates it by the request before and after the transaction (rule 4).
+//! - The refusals before `exclusive_ok` ([`SyncPrefs::admissible`]): a field this build does not
+//!   offer, then the limit of [`MAX_SENDING_OUTPUTS`] configured sending outputs; a restored file
+//!   beyond the limit keeps the first sixteen in stored order and the others act on nothing.
 
 /// The refusal of a sync-setting change without `exclusive_ok` (ADR 0043 section 1).
 pub const REFUSED_NOT_EXCLUSIVE: &str = "Stop the transport and finish pending work before changing sync settings.";
@@ -28,6 +34,26 @@ pub const REFUSED_NOT_EXCLUSIVE: &str = "Stop the transport and finish pending w
 pub const CLOCK_FOLLOW_UNAVAILABLE: &str = "Transport and Clock is not available in this build.";
 /// The largest input or output delay either way, in milliseconds (ADR 0043 section 6).
 pub const MAX_SYNC_DELAY_MS: f32 = 500.0;
+/// The refusal of a Transport following choice before input following is built (ADR 0043
+/// amendment 2026-12-07 (2), item 4).
+pub const FOLLOW_UNAVAILABLE: &str = "Following a MIDI input is not available in this build.";
+/// The refusal of an input delay before clock follow (item 4).
+pub const INPUT_DELAY_UNAVAILABLE: &str = "Input delay is not available in this build.";
+/// The refusal of a Clock or Idle clock field before clock output (item 4).
+pub const CLOCK_OUTPUT_UNAVAILABLE: &str = "Clock output is not available in this build.";
+/// The refusal of a transaction that would configure one sending output more than the limit
+/// (item 4, refusal 5).
+pub const CAPACITY_REFUSED: &str = "Sync can be set for at most 16 MIDI outputs. Turn one off first.";
+/// The most configured sending outputs that act (item 2, rule 6): one output worker hosts at most
+/// this many sync ports.
+pub const MAX_SENDING_OUTPUTS: usize = 16;
+/// Following an input in Transport mode is available in this build (ADR 0043 amendment
+/// 2026-12-07 (2), item 2: from installment 1f).
+pub const FOLLOW_AVAILABLE: bool = false;
+/// Clock output (Clock and Idle clock) is available in this build (from slice 2).
+pub const CLOCK_OUTPUT_AVAILABLE: bool = false;
+/// Input delay and Transport and Clock are available in this build (from slice 3).
+pub const CLOCK_FOLLOW_AVAILABLE: bool = false;
 
 /// A MIDI port as sync preferences name it: backend, name, ordinal among same-name ports, and the
 /// backend's stable id when it has one. Identity ([`SyncPort::same_port`]): within one backend a
@@ -165,15 +191,27 @@ pub enum SyncRefusal {
     NotExclusive,
     /// A change would activate Transport and Clock.
     ClockFollowUnavailable,
+    /// A change would choose Transport following before it is available.
+    FollowUnavailable,
+    /// A change would set an input delay before it is available.
+    InputDelayUnavailable,
+    /// A change would set an output's Clock or Idle clock before clock output is available.
+    ClockOutputUnavailable,
+    /// The transaction would configure more than [`MAX_SENDING_OUTPUTS`] sending outputs.
+    Capacity,
 }
 
 impl SyncRefusal {
-    /// The refusal's text (ADR 0043 section 1).
+    /// The refusal's text (ADR 0043 section 1; amendment 2026-12-07 (2), item 4).
     #[must_use]
     pub fn text(self) -> &'static str {
         match self {
             Self::NotExclusive => REFUSED_NOT_EXCLUSIVE,
             Self::ClockFollowUnavailable => CLOCK_FOLLOW_UNAVAILABLE,
+            Self::FollowUnavailable => FOLLOW_UNAVAILABLE,
+            Self::InputDelayUnavailable => INPUT_DELAY_UNAVAILABLE,
+            Self::ClockOutputUnavailable => CLOCK_OUTPUT_UNAVAILABLE,
+            Self::Capacity => CAPACITY_REFUSED,
         }
     }
 }
@@ -198,6 +236,22 @@ impl EffectiveOutput {
     pub const OFF: Self = Self { clock: false, transport: false, song_position: false, idle_clock: false };
 }
 
+/// The requested-source slot as a transaction compares it (ADR 0043 amendment 2026-12-07 (2),
+/// item 3, rule 4): no input requests a source, more than one entry does, or one port does in one
+/// mode.
+#[derive(Debug, Clone)]
+enum Request {
+    None,
+    Ambiguous,
+    One(SyncPort, SyncMode),
+}
+
+/// An input mode's stored spelling (`"transport"`, `"transport_and_clock"`), as `following` stores
+/// it.
+fn spelling(mode: SyncMode) -> serde_json::Value {
+    serde_json::to_value(mode).unwrap_or(serde_json::Value::Null)
+}
+
 /// The machine's MIDI sync preferences (`UiState.midi_sync`).
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -206,13 +260,118 @@ pub struct SyncPrefs {
     pub inputs: Vec<InputSync>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub outputs: Vec<OutputSync>,
+    /// Whether transit follows the requested source (ADR 0043 amendment 2026-12-07 (2), item 3,
+    /// rule 1): absent when following is off, otherwise the input mode it was switched on for, in
+    /// the stored spelling of input modes. Kept exactly as read, whatever it is (a mode this build
+    /// offers or not, an unknown spelling, any other JSON value): reading it never fails, and every
+    /// save writes it back unchanged unless a transaction changed following. Inert in this build
+    /// (no input mode can be followed), but cleared with the request it names (rule 4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub following: Option<serde_json::Value>,
 }
 
 impl SyncPrefs {
     /// Nothing stored: the preferences write nothing.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.inputs.is_empty() && self.outputs.is_empty()
+        self.inputs.is_empty() && self.outputs.is_empty() && self.following.is_none()
+    }
+
+    /// Stored following is on (item 3, rule 1): the stored value equals the requested source's
+    /// stored mode. A value naming another mode, or any other value, reads as off.
+    #[must_use]
+    pub fn following_on(&self) -> bool {
+        match (&self.following, self.requested_source()) {
+            (Some(value), Some(source)) => *value == spelling(source.mode),
+            _ => false,
+        }
+    }
+
+    fn request(&self) -> Request {
+        let mut requested = self.inputs.iter().filter(|i| i.mode != SyncMode::Off);
+        match (requested.next(), requested.next()) {
+            (None, _) => Request::None,
+            (Some(one), None) => Request::One(one.port.clone(), one.mode),
+            (Some(_), Some(_)) => Request::Ambiguous,
+        }
+    }
+
+    /// The configured sending outputs (item 2, rule 6): the first stored entry of each output port
+    /// whose stored Transport is on, connected or not, in stored order.
+    pub fn configured_sending(&self) -> impl Iterator<Item = &OutputSync> {
+        self.output_ports().filter(|o| o.transport)
+    }
+
+    /// The output `port` is a configured sending output beyond the limit: one of those after the
+    /// first [`MAX_SENDING_OUTPUTS`] in stored order. Its stored switches stay; nothing it stores
+    /// acts.
+    #[must_use]
+    pub fn beyond_limit(&self, port: &SyncPort) -> bool {
+        self.configured_sending().skip(MAX_SENDING_OUTPUTS).any(|o| o.port.same_port(port))
+    }
+
+    /// What the stored switches of the output `port` would make act in installment 1e: Transport and
+    /// Song Position on locate from its first entry, within the limit; Clock and Idle clock never
+    /// (clock output is not available).
+    #[must_use]
+    pub fn sending_switches(&self, port: &SyncPort) -> EffectiveOutput {
+        match self.output(port) {
+            Some(o) if o.transport && !self.beyond_limit(port) => EffectiveOutput {
+                clock: o.clock && CLOCK_OUTPUT_AVAILABLE,
+                transport: true,
+                song_position: o.song_position,
+                idle_clock: o.idle_clock && o.clock && CLOCK_OUTPUT_AVAILABLE,
+            },
+            _ => EffectiveOutput::OFF,
+        }
+    }
+
+    /// The refusals a transaction meets before `exclusive_ok`, in the order of ADR 0043 amendment
+    /// 2026-12-07 (2), item 4: a field unavailable in this build (in field order: an input mode,
+    /// then an input delay, then an output's Clock or Idle clock; Off is never refused), then the
+    /// capacity of sending outputs.
+    pub fn admissible(&self, changes: &[SyncChange]) -> Result<(), SyncRefusal> {
+        for change in changes {
+            match change {
+                SyncChange::InputMode { mode: SyncMode::TransportAndClock, .. } if !CLOCK_FOLLOW_AVAILABLE => {
+                    return Err(SyncRefusal::ClockFollowUnavailable);
+                }
+                SyncChange::InputMode { mode: SyncMode::Transport, .. } if !FOLLOW_AVAILABLE => return Err(SyncRefusal::FollowUnavailable),
+                _ => {}
+            }
+        }
+        if !CLOCK_FOLLOW_AVAILABLE && changes.iter().any(|c| matches!(c, SyncChange::InputDelay { .. })) {
+            return Err(SyncRefusal::InputDelayUnavailable);
+        }
+        if !CLOCK_OUTPUT_AVAILABLE
+            && changes.iter().any(|c| matches!(c, SyncChange::OutputSwitch { switch: SyncSwitch::Clock | SyncSwitch::IdleClock, .. }))
+        {
+            return Err(SyncRefusal::ClockOutputUnavailable);
+        }
+        self.capacity(changes)
+    }
+
+    /// Refusal 5: the transaction would configure a sending output beyond the limit, that is, more
+    /// than [`MAX_SENDING_OUTPUTS`] configured sending outputs and more than before it. A restored
+    /// file already beyond the limit can still be edited and switched off.
+    fn capacity(&self, changes: &[SyncChange]) -> Result<(), SyncRefusal> {
+        if !changes.iter().any(|c| matches!(c, SyncChange::OutputSwitch { .. })) {
+            return Ok(());
+        }
+        let before = self.configured_sending().count();
+        let mut after = self.clone();
+        for change in changes {
+            after.apply(change);
+        }
+        let after = after.configured_sending().count();
+        if after > MAX_SENDING_OUTPUTS && after > before { Err(SyncRefusal::Capacity) } else { Ok(()) }
+    }
+
+    /// [`Self::admissible`], then [`Self::transact`]: every refusal of a sync-setting command in its
+    /// order (item 4), and the transaction when none applies.
+    pub fn transact_admissible(&mut self, changes: &[SyncChange], exclusive_ok: bool) -> Result<(), SyncRefusal> {
+        self.admissible(changes)?;
+        self.transact(changes, exclusive_ok)
     }
 
     /// The stored preferences of the input `port`, if any.
@@ -277,9 +436,11 @@ impl SyncPrefs {
         if !exclusive_ok {
             return Err(SyncRefusal::NotExclusive);
         }
+        let before = self.request();
         for change in changes {
             self.apply(change);
         }
+        self.follow_choice(changes, &before);
         // An entry at its defaults is dropped, except one whose input port another entry also names
         // (a hand-edited file): those entries stay together until an explicit mode choice repairs
         // them, so no delay edit (of this port or another) removes one of them and the file keeps
@@ -290,6 +451,28 @@ impl SyncPrefs {
         self.inputs.retain(|_| keep.next().unwrap_or(true));
         self.outputs.retain(|o| !o.is_default());
         Ok(())
+    }
+
+    /// Item 3, rule 4: a transaction holding an explicit input mode choice (Off included) compares
+    /// the requested-source slot before and after it. No request after it: following is removed.
+    /// One request whose port or mode differs from before: following is set to that mode when the
+    /// transaction's choice names that port and that mode, and removed otherwise. The same single
+    /// request, or still ambiguous: following is unchanged. Other changes never touch it (rule 5).
+    fn follow_choice(&mut self, changes: &[SyncChange], before: &Request) {
+        if !changes.iter().any(|c| matches!(c, SyncChange::InputMode { .. })) {
+            return;
+        }
+        match self.request() {
+            Request::None => self.following = None,
+            Request::Ambiguous => {}
+            Request::One(port, mode) => {
+                if matches!(before, Request::One(was, m) if *m == mode && was.same_port(&port)) {
+                    return;
+                }
+                let chosen = changes.iter().any(|c| matches!(c, SyncChange::InputMode { port: p, mode: m } if *m == mode && p.same_port(&port)));
+                self.following = chosen.then(|| spelling(mode));
+            }
+        }
     }
 
     /// The first stored entry of each output port, in stored order: the entries the app acts on.

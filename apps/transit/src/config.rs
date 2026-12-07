@@ -844,6 +844,34 @@ mod sync_preference_tests {
         assert!(read_ui(&other).unwrap().unwrap().get("midi_sync").is_none(), "an emptied container goes");
     }
 
+    /// ADR 0043 amendment 2026-12-07 (2), item 3, rule 1: a stored `following` value is kept
+    /// exactly through an unrelated save whatever it is (here a value no build writes), and an
+    /// explicit Off that leaves no request removes it while the unknown siblings stay.
+    #[test]
+    fn a_stored_following_value_survives_an_unrelated_save_and_goes_with_its_request() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        let mut raw = read_ui(&path).unwrap().unwrap();
+        raw["midi_sync"]["following"] = serde_json::json!({"odd": [1, null]});
+        raw["midi_sync"]["future_setting"] = 7.into();
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let mut ui2 = load_ui(&path).unwrap().unwrap();
+        assert_eq!(ui2.midi_sync.following, Some(serde_json::json!({"odd": [1, null]})), "read as stored");
+        ui2.midi_sync.transact(&[SyncChange::OutputDelay { port: output(), ms: 4.0 }], true).unwrap();
+        save_ui(&path, &ui2).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert_eq!(saved["midi_sync"]["following"], serde_json::json!({"odd": [1, null]}), "an unrelated save writes it back unchanged");
+        ui2.midi_sync.transact(&[SyncChange::InputMode { port: input(), mode: SyncMode::Off }], true).unwrap();
+        save_ui(&path, &ui2).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert!(saved["midi_sync"].get("following").is_none(), "no request: following removed");
+        assert_eq!(saved["midi_sync"]["future_setting"], 7, "the unknown sibling stays");
+        ui = load_ui(&path).unwrap().unwrap();
+        assert_eq!(ui.midi_sync.following, None);
+    }
+
     /// Editing a port's preferences keeps the unknown fields a newer version wrote on that port's
     /// entry and inside its port (negative control: with the sync lists replaced as a whole, the
     /// entry's unknown field was lost here).

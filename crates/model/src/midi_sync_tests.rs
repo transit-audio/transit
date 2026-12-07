@@ -83,6 +83,9 @@ fn sync_preferences_persist_and_hostile_delays_read_in_range() {
                 {"port": {"backend": "fake", "name": "Out", "ordinal": 0, "id": ""}, "clock": true, "transport": true,
                  "song_position": false, "idle_clock": false, "output_delay_ms": 7.0},
             ],
+            // Choosing A's mode explicitly made it the request, followed (ADR 0043 amendment
+            // 2026-12-07 (2), item 3, rule 4).
+            "following": "transport",
         })
     );
     assert_eq!(serde_json::from_value::<SyncPrefs>(saved).unwrap(), p, "the preferences round trip");
@@ -349,4 +352,133 @@ fn output_ports_are_the_first_entry_of_each_port() {
     .unwrap();
     let served: Vec<_> = p.output_ports().map(|o| (o.port.name.as_str(), o.transport, o.clock, o.output_delay_ms)).collect();
     assert_eq!(served, [("Out", true, false, 4.0), ("Other", true, false, 0.0)]);
+}
+
+fn out_switch(name: &str, switch: SyncSwitch, on: bool) -> SyncChange {
+    SyncChange::OutputSwitch { port: port(name), switch, on }
+}
+
+/// ADR 0043 amendment 2026-12-07 (2), item 3, rule 1: `following` is kept exactly as read, whatever
+/// it is, through a reload and an unrelated transaction; it reads on only when it names the
+/// requested source's stored mode.
+#[test]
+fn a_stored_following_value_is_kept_exactly_and_reads_on_only_for_the_requested_mode() {
+    for value in [json!("transport"), json!("transport_and_clock"), json!("sideways"), json!(7), json!({"a": [1, null]}), json!(true)] {
+        let stored = json!({"inputs": [{"port": {"backend": "fake", "name": "A"}, "mode": "transport"}], "following": value});
+        let mut p: SyncPrefs = serde_json::from_value(stored).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap()["following"], value, "{value}: read and written back unchanged");
+        assert_eq!(p.following_on(), value == json!("transport"), "{value}");
+        p.transact(&[out_switch("Out", SyncSwitch::Transport, true), SyncChange::OutputDelay { port: port("Out"), ms: 3.0 }], true).unwrap();
+        assert_eq!(p.following, Some(value.clone()), "{value}: an output change never touches it (rule 5)");
+        p.transact(&[SyncChange::InputDelay { port: port("A"), ms: 2.0 }], true).unwrap();
+        assert_eq!(p.following, Some(value.clone()), "{value}: an input delay edit is not a selection");
+    }
+    // Following alone is not empty: it is written back.
+    let only: SyncPrefs = serde_json::from_value(json!({"following": "transport"})).unwrap();
+    assert!(!only.is_empty());
+    assert!(!only.following_on(), "no request: off");
+}
+
+/// Item 3, rule 4 (the only input mode choice installment 1e accepts is Off): an explicit choice
+/// compares the requested-source slot before and after.
+#[test]
+fn an_explicit_input_mode_choice_updates_following_by_the_request_before_and_after() {
+    let read = |v: serde_json::Value| -> SyncPrefs { serde_json::from_value(v).unwrap() };
+    let entry = |name: &str, mode: &str| json!({"port": {"backend": "fake", "name": name}, "mode": mode});
+    // One request cleared: no request after it, following removed.
+    let mut p = read(json!({"inputs": [entry("A", "transport")], "following": "transport"}));
+    p.transact(&[mode("A", SyncMode::Off)], true).unwrap();
+    assert_eq!((p.following.clone(), p.requested_source().is_none()), (None, true));
+    // Off of one of two (ambiguous to one): the survivor requests, following removed.
+    let mut p = read(json!({"inputs": [entry("A", "transport"), entry("B", "transport")], "following": "transport"}));
+    p.transact(&[mode("A", SyncMode::Off)], true).unwrap();
+    assert_eq!(p.requested_source().map(|i| i.port.name.as_str()), Some("B"));
+    assert_eq!(p.following, None, "the survivor was not chosen in this transaction");
+    // Off of one of three: still ambiguous, following unchanged (and inert).
+    let mut p = read(json!({"inputs": [entry("A", "transport"), entry("B", "transport"), entry("C", "transport_and_clock")], "following": "x"}));
+    p.transact(&[mode("A", SyncMode::Off)], true).unwrap();
+    assert_eq!(p.following, Some(json!("x")));
+    // Off of another port: the same single request as before, following unchanged.
+    let mut p = read(json!({"inputs": [entry("A", "transport")], "following": "transport"}));
+    p.transact(&[mode("B", SyncMode::Off)], true).unwrap();
+    assert!(p.following_on(), "the same request keeps following on");
+    // Re-choosing the displayed mode keeps it as it was, on or off; a new choice sets it.
+    let mut p = read(json!({"inputs": [entry("A", "transport")]}));
+    p.transact(&[mode("A", SyncMode::Transport)], true).unwrap();
+    assert!(!p.following_on(), "re-choosing the displayed mode does not start following");
+    p.transact(&[mode("B", SyncMode::Transport)], true).unwrap();
+    assert_eq!(p.following, Some(json!("transport")), "a new request chosen explicitly is followed");
+    // A request that differs and was not named by the choice: removed.
+    let mut p = read(json!({"inputs": [entry("A", "transport"), entry("A", "transport")], "following": "transport"}));
+    p.transact(&[mode("B", SyncMode::Off)], true).unwrap();
+    assert_eq!(p.following, Some(json!("transport")), "still ambiguous by duplicates: unchanged");
+    p.transact(&[mode("A", SyncMode::Off)], true).unwrap();
+    assert_eq!(p.following, None);
+    // A refused transaction changes nothing.
+    let mut p = read(json!({"inputs": [entry("A", "transport")], "following": "transport"}));
+    let before = p.clone();
+    assert_eq!(p.transact(&[mode("A", SyncMode::Off)], false), Err(SyncRefusal::NotExclusive));
+    assert_eq!(p, before);
+}
+
+/// Item 4: the refusals before `exclusive_ok`, in field order, then the capacity; Off is never
+/// refused; the texts are exact.
+#[test]
+fn unavailable_fields_and_the_capacity_are_refused_in_order_before_exclusive_ok() {
+    let p = SyncPrefs::default();
+    assert_eq!(p.admissible(&[mode("A", SyncMode::Off)]), Ok(()));
+    assert_eq!(p.admissible(&[mode("A", SyncMode::Transport)]), Err(SyncRefusal::FollowUnavailable));
+    assert_eq!(p.admissible(&[mode("A", SyncMode::TransportAndClock)]), Err(SyncRefusal::ClockFollowUnavailable));
+    assert_eq!(p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 0.0 }]), Err(SyncRefusal::InputDelayUnavailable));
+    assert_eq!(
+        p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 1.0 }, mode("A", SyncMode::Transport)]),
+        Err(SyncRefusal::FollowUnavailable),
+        "the mode comes before the delay"
+    );
+    assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Clock, false)]), Err(SyncRefusal::ClockOutputUnavailable), "also false");
+    assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::IdleClock, true)]), Err(SyncRefusal::ClockOutputUnavailable));
+    assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Transport, true), out_switch("O", SyncSwitch::SongPosition, false)]), Ok(()));
+    let mut q = SyncPrefs::default();
+    assert_eq!(q.transact_admissible(&[mode("A", SyncMode::Transport)], false), Err(SyncRefusal::FollowUnavailable), "before exclusive_ok");
+    assert_eq!(q.transact_admissible(&[out_switch("O", SyncSwitch::Transport, true)], false), Err(SyncRefusal::NotExclusive));
+    assert_eq!(SyncRefusal::FollowUnavailable.text(), "Following a MIDI input is not available in this build.");
+    assert_eq!(SyncRefusal::InputDelayUnavailable.text(), "Input delay is not available in this build.");
+    assert_eq!(SyncRefusal::ClockOutputUnavailable.text(), "Clock output is not available in this build.");
+    assert_eq!(SyncRefusal::Capacity.text(), "Sync can be set for at most 16 MIDI outputs. Turn one off first.");
+    // Sixteen sending outputs: a seventeenth is refused (also while not exclusive_ok: capacity first).
+    let mut full = SyncPrefs::default();
+    let on: Vec<SyncChange> = (0..16).map(|i| out_switch(&format!("O{i}"), SyncSwitch::Transport, true)).collect();
+    full.transact_admissible(&on, true).unwrap();
+    let before = full.clone();
+    assert_eq!(full.transact_admissible(&[out_switch("O16", SyncSwitch::Transport, true)], false), Err(SyncRefusal::Capacity));
+    assert_eq!(full.transact_admissible(&[out_switch("O16", SyncSwitch::Transport, true)], true), Err(SyncRefusal::Capacity));
+    assert_eq!(full, before);
+    // Swapping one for another in one transaction is not a seventeenth; neither is a delay edit.
+    full.transact_admissible(&[out_switch("O0", SyncSwitch::Transport, false), out_switch("O16", SyncSwitch::Transport, true)], true).unwrap();
+    full.transact_admissible(&[SyncChange::OutputDelay { port: port("O3"), ms: 4.0 }], true).unwrap();
+}
+
+/// Item 2, rule 6: a restored file with more configured sending outputs than the limit keeps the
+/// first sixteen in stored order (connected or not); the others keep their switches, are beyond the
+/// limit, send nothing, and can still be edited or switched off.
+#[test]
+fn restored_sending_outputs_beyond_the_limit_keep_their_switches_and_send_nothing() {
+    let outputs: Vec<serde_json::Value> =
+        (0..18).map(|i| json!({"port": {"backend": "fake", "name": format!("O{i}")}, "transport": true, "song_position": i % 2 == 0})).collect();
+    let mut p: SyncPrefs = serde_json::from_value(json!({"outputs": outputs})).unwrap();
+    for i in 0..18 {
+        let name = format!("O{i}");
+        assert_eq!(p.beyond_limit(&port(&name)), i >= 16, "{name}");
+        let s = p.sending_switches(&port(&name));
+        assert_eq!((s.transport, s.song_position, s.clock, s.idle_clock), (i < 16, i < 16 && i % 2 == 0, false, false), "{name}");
+    }
+    p.transact_admissible(&[SyncChange::OutputDelay { port: port("O17"), ms: 2.0 }], true).unwrap();
+    p.transact_admissible(&[out_switch("O17", SyncSwitch::Transport, false)], true).unwrap();
+    assert!(p.beyond_limit(&port("O16")));
+    p.transact_admissible(&[out_switch("O3", SyncSwitch::Transport, false)], true).unwrap();
+    assert!(!p.beyond_limit(&port("O16")), "a slot within the limit freed: the next in stored order acts");
+    // Clock and Idle clock never act in this build, whatever is stored.
+    let clocked: SyncPrefs =
+        serde_json::from_value(json!({"outputs": [{"port": {"backend": "fake", "name": "C"}, "clock": true, "idle_clock": true}]})).unwrap();
+    assert_eq!(clocked.sending_switches(&port("C")), EffectiveOutput::OFF, "Clock only: nothing acts");
 }
