@@ -1310,7 +1310,7 @@ Installment 1b of slice 1 adds sync-preference persistence, observational pendin
 
 ## Amendment 2026-12-07: installment 1d, a Stop owed under an unmeasured compensation
 
-Proposed 2026-12-07; not yet judged. The entry names the question it answers, followed by the added rule.
+Accepted by delegation 2026-12-07 after judging; the maintainer may overturn the three listed delegated decisions. The entry names the question it answers, followed by the added rule.
 
 1. **Unsettled basis.** Question: when is a Stop due that an applied record owes while the compensation A of that record's plan has not been measured?
 
