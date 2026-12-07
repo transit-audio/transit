@@ -49,10 +49,10 @@ use transit_dsp::Transport;
 const MAX_PLUGINS_PER_FACTORY: u32 = 1024;
 /// Most parameters read from one plugin.
 pub(crate) const MAX_PARAMS: u32 = 4096;
-/// Most audio ports per direction we provide buffers for. A plug-in declaring more activates with
-/// its first `MAX_PORTS` and a warning (#298).
+/// Most audio ports per direction the host gives buffers for. A plug-in declaring more is not
+/// activated (#298): CLAP's `process` must carry every declared port.
 pub(crate) const MAX_PORTS: u32 = 64;
-/// Most channels per audio port.
+/// Most channels per audio port. A plug-in declaring a wider port is not activated (#298).
 pub(crate) const MAX_PORT_CHANNELS: u32 = 64;
 /// Most feature strings read from a descriptor.
 const MAX_FEATURES: usize = 64;

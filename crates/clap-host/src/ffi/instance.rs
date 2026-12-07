@@ -34,18 +34,6 @@ pub(crate) struct PortInfo {
     pub main: bool,
 }
 
-/// The warning for audio ports cut to the first `MAX_PORTS` in either direction (#298): the
-/// plug-in still activates and plays with those, and the warning names it and the counts it
-/// declared. `None` within the limit.
-pub(crate) fn port_limit_warning(plugin: &str, declared_inputs: u32, declared_outputs: u32) -> Option<String> {
-    let over: Vec<String> = [("input", declared_inputs), ("output", declared_outputs)]
-        .into_iter()
-        .filter(|&(_, n)| n > MAX_PORTS)
-        .map(|(dir, n)| format!("{n} audio {dir} ports"))
-        .collect();
-    (!over.is_empty()).then(|| format!("{plugin}: declares {}; only the first {MAX_PORTS} per direction are connected", over.join(" and ")))
-}
-
 /// One parameter as reported by `clap_plugin_params.get_info`.
 #[derive(Debug, Clone)]
 pub(crate) struct RawParam {
@@ -216,28 +204,42 @@ impl Instance {
         ok.then(|| read_name(&buf)).filter(|s| !s.is_empty())
     }
 
-    /// The audio ports the plug-in declares in one direction, and the first `MAX_PORTS` of them
-    /// (the ones the host provides buffers for, #298).
-    pub fn audio_ports(&self, is_input: bool) -> (u32, Vec<PortInfo>) {
+    /// Every audio port the plug-in declares in one direction, or why its layout is refused
+    /// (#298): more than `MAX_PORTS` ports, or a port of more than `MAX_PORT_CHANNELS` channels.
+    /// CLAP's `process` must carry exactly the declared ports and channels, so a layout the host
+    /// cannot give in full is refused whole, never cut (this host implements no port
+    /// configuration negotiation). The reason names the direction and the declared figure.
+    pub fn audio_ports(&self, is_input: bool) -> Result<Vec<PortInfo>, String> {
+        let dir = if is_input { "input" } else { "output" };
         // SAFETY: see `params`.
-        let Some(p) = (unsafe { self.ports.as_ref() }) else { return (0, Vec::new()) };
-        let (Some(count), Some(get)) = (p.count, p.get) else { return (0, Vec::new()) };
+        let Some(p) = (unsafe { self.ports.as_ref() }) else { return Ok(Vec::new()) };
+        let (Some(count), Some(get)) = (p.count, p.get) else { return Ok(Vec::new()) };
         // SAFETY: vtable call with its instance.
         let declared = unsafe { count(self.plugin, is_input) };
-        let n = declared.min(MAX_PORTS);
+        if declared > MAX_PORTS {
+            return Err(format!("declares {declared} audio {dir} ports; at most {MAX_PORTS} per direction are supported"));
+        }
         let mut out = Vec::new();
-        for i in 0..n {
+        transit_host_common::audio_buffers::try_reserve(&mut out, declared as usize)
+            .map_err(|_| format!("could not allocate the table of its {declared} audio {dir} ports"))?;
+        for i in 0..declared {
             // SAFETY: plain data; all-zero (null port_type pointer) is valid.
             let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
             // SAFETY: index below the count; `info` is writable.
             if unsafe { get(self.plugin, i, is_input, &mut info) } {
-                out.push(PortInfo { channels: info.channel_count.min(MAX_PORT_CHANNELS), main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 });
+                if info.channel_count > MAX_PORT_CHANNELS {
+                    return Err(format!(
+                        "audio {dir} port {i} declares {} channels; at most {MAX_PORT_CHANNELS} per port are supported",
+                        info.channel_count
+                    ));
+                }
+                out.push(PortInfo { channels: info.channel_count, main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 });
             } else {
                 // Keep port indices aligned: an unreadable port still needs a (silent) buffer slot.
                 out.push(PortInfo { channels: 0, main: false });
             }
         }
-        (declared, out)
+        Ok(out)
     }
 
     pub fn note_port(&self) -> Option<NotePort> {

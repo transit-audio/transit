@@ -32,14 +32,16 @@ pub(crate) struct Layout {
     /// The activated auxiliary (sidechain) audio input bus, when the plug-in declares one and
     /// accepted an arrangement for it.
     pub key_bus: Option<usize>,
-    /// The audio buses the component declares per direction, before the `MAX_BUSES` cap (#298).
+    /// The audio buses the component declares per direction (all of them are in the
+    /// `setBusArrangements` call; the first `MAX_BUSES` get buffers, #298).
     pub declared_inputs: u32,
     pub declared_outputs: u32,
 }
 
 impl Layout {
-    /// The warning for a layout cut to the first `MAX_BUSES` audio buses in either direction
-    /// (#298): the plug-in still activates and plays with those, and the warning names it and the
+    /// The warning for a component declaring more than `MAX_BUSES` audio buses in either
+    /// direction (#298): it still activates, the buses past the first `MAX_BUSES` get no buffers
+    /// and are never activated (VST3 buses start inactive), and the warning names it and the
     /// counts it declared. `None` within the limit.
     pub fn bus_limit_warning(&self, plugin: &str) -> Option<String> {
         let over: Vec<String> = [("input", self.declared_inputs), ("output", self.declared_outputs)]
@@ -47,8 +49,22 @@ impl Layout {
             .filter(|&(_, n)| n > MAX_BUSES.unsigned_abs())
             .map(|(dir, n)| format!("{n} audio {dir} buses"))
             .collect();
-        (!over.is_empty()).then(|| format!("{plugin}: declares {}; only the first {MAX_BUSES} per direction are connected", over.join(" and ")))
+        (!over.is_empty()).then(|| {
+            format!("{plugin}: declares {}; the buses past the first {MAX_BUSES} per direction get no buffers and stay inactive", over.join(" and "))
+        })
     }
+}
+
+/// What [`Instance::configure`] hands back: the layout and a buffer for every bus and channel in
+/// it, allocated before the component was activated.
+pub(crate) struct Configured {
+    pub layout: Layout,
+    pub inputs: BusBuffers,
+    pub outputs: BusBuffers,
+}
+
+fn dir_name(dir: sv::BusDirections) -> &'static str {
+    if dir == sv::BusDirections_::kInput { "input" } else { "output" }
 }
 
 pub(super) fn apply_transport(c: &mut sv::ProcessContext, t: &Transport) {
@@ -292,7 +308,7 @@ impl Instance {
         self.active
     }
 
-    /// The buses the component declares (a negative count reads as none), before the cap.
+    /// The buses the component declares (a negative count reads as none).
     fn declared_buses(&self, media: sv::MediaTypes, dir: sv::BusDirections) -> i32 {
         // SAFETY: valid component.
         unsafe { self.component.getBusCount(media as sv::MediaType, dir as sv::BusDirection) }.max(0)
@@ -310,17 +326,22 @@ impl Instance {
         ok(unsafe { p.getBusArrangement(dir as sv::BusDirection, index, &mut arr) }).then_some(arr)
     }
 
-    fn bus_channels(&self, dir: sv::BusDirections, index: i32) -> u32 {
+    /// The channels of one audio bus: from its speaker arrangement (64 at most, one bit per
+    /// speaker), or failing that from `BusInfo`, whose count must fit an arrangement: a negative or
+    /// wider count is refused, never clamped (#298). A bus neither call describes gets none.
+    fn bus_channels(&self, dir: sv::BusDirections, index: i32) -> Result<u32, String> {
         if let Some(arr) = self.arrangement(dir, index) {
-            return arr.count_ones().min(MAX_BUS_CHANNELS);
+            return Ok(arr.count_ones());
         }
         // SAFETY: plain data; all-zero is valid.
         let mut info: sv::BusInfo = unsafe { std::mem::zeroed() };
         // SAFETY: valid component; index below the bus count; `info` is writable.
-        if ok(unsafe { self.component.getBusInfo(sv::MediaTypes_::kAudio as sv::MediaType, dir as sv::BusDirection, index, &mut info) }) {
-            u32::try_from(info.channelCount).unwrap_or(0).min(MAX_BUS_CHANNELS)
-        } else {
-            0
+        if !ok(unsafe { self.component.getBusInfo(sv::MediaTypes_::kAudio as sv::MediaType, dir as sv::BusDirection, index, &mut info) }) {
+            return Ok(0);
+        }
+        match u32::try_from(info.channelCount) {
+            Ok(c) if c <= MAX_BUS_CHANNELS => Ok(c),
+            _ => Err(format!("audio {} bus {index} reports {} channels; a bus holds 0 to {MAX_BUS_CHANNELS}", dir_name(dir), info.channelCount)),
         }
     }
 
@@ -345,16 +366,36 @@ impl Instance {
     /// Stops processing, deactivates, negotiates the bus layout (main buses mono or stereo as
     /// asked, falling back to stereo and then to the plugin's own choice), activates the main
     /// buses, sets up 32-bit processing and activates the component.
-    pub fn configure(&mut self, sample_rate: f64, max_frames: usize, mono: bool) -> Result<Layout, Vst3Error> {
+    ///
+    /// #298: `setBusArrangements` gets one arrangement per DECLARED bus, as its contract asks
+    /// ("the host should always deliver the same number of input and output busses than the
+    /// plug-in needs"). The first `MAX_BUSES` buses per direction get buffers; the rest are never
+    /// activated (the caller warns). Refused before `setActive`, with the instance left inactive:
+    /// more than `MAX_DECLARED_BUSES` buses in a direction, a bus whose channel count does not fit
+    /// an arrangement, more than the channel budget per direction, or buffers that could not be
+    /// allocated.
+    pub fn configure(&mut self, sample_rate: f64, max_frames: usize, mono: bool) -> Result<Configured, Vst3Error> {
+        use transit_host_common::audio_buffers::{allocation_failure, channel_budget, try_collect};
         self.shutdown();
         let audio = sv::MediaTypes_::kAudio;
         let event = sv::MediaTypes_::kEvent;
         let (din, dout) = (sv::BusDirections_::kInput, sv::BusDirections_::kOutput);
-        // Past `MAX_BUSES` the plug-in gets its first `MAX_BUSES` buses (the caller warns, #298).
         let (declared_in, declared_out) = (self.declared_buses(audio, din), self.declared_buses(audio, dout));
+        for (dir, n) in [(din, declared_in), (dout, declared_out)] {
+            if n > MAX_DECLARED_BUSES {
+                return Err(Vst3Error::Refused(format!(
+                    "declares {n} audio {} buses; at most {MAX_DECLARED_BUSES} per direction are supported",
+                    dir_name(dir)
+                )));
+            }
+        }
+        // The buses that get buffers.
         let (nin, nout) = (declared_in.min(MAX_BUSES), declared_out.min(MAX_BUSES));
-        let current = |s: &Self, dir: sv::BusDirections, n: i32| -> Vec<sv::SpeakerArrangement> {
-            (0..n).map(|i| s.arrangement(dir, i).unwrap_or(sv::SpeakerArr::kStereo)).collect()
+        let current = |s: &Self, dir: sv::BusDirections, n: i32| -> Result<Vec<sv::SpeakerArrangement>, Vst3Error> {
+            try_collect(usize::try_from(n).unwrap_or(0), |i| {
+                s.arrangement(dir, i32::try_from(i).unwrap_or(i32::MAX)).unwrap_or(sv::SpeakerArr::kStereo)
+            })
+            .map_err(|_| Vst3Error::Refused(format!("could not allocate the arrangement list of its {n} audio {} buses", dir_name(dir))))
         };
         let want = if mono { sv::SpeakerArr::kMono } else { sv::SpeakerArr::kStereo };
         let p = self.processor().ok_or_else(|| Vst3Error::Process("no audio processor".into()))?.clone();
@@ -363,8 +404,8 @@ impl Instance {
         'arrangements: for main in [want, sv::SpeakerArr::kStereo] {
             // The sidechain bus follows the main bus; failing that, it keeps its own arrangement.
             for follow in [true, false] {
-                let mut ins = current(self, din, nin);
-                let mut outs = current(self, dout, nout);
+                let mut ins = current(self, din, declared_in)?;
+                let mut outs = current(self, dout, declared_out)?;
                 if let Some(a) = ins.first_mut() {
                     *a = main;
                 }
@@ -378,9 +419,9 @@ impl Instance {
                 } else if aux.is_none() {
                     break;
                 }
-                // SAFETY: valid processor; the arrays hold exactly `nin`/`nout` arrangements and
-                // outlive the call.
-                if ok(unsafe { p.setBusArrangements(ins.as_mut_ptr(), nin, outs.as_mut_ptr(), nout) }) {
+                // SAFETY: valid processor; the arrays hold exactly `declared_in`/`declared_out`
+                // arrangements (one per declared bus, `current` above) and outlive the call.
+                if ok(unsafe { p.setBusArrangements(ins.as_mut_ptr(), declared_in, outs.as_mut_ptr(), declared_out) }) {
                     tried_ok = true;
                     break 'arrangements;
                 }
@@ -395,19 +436,25 @@ impl Instance {
                 log::warn!("vst3: plugin refused an arrangement for its sidechain input; the key is not delivered");
             }
         }
-        let inputs: Vec<u32> = (0..nin).map(|i| self.bus_channels(din, i)).collect();
+        let inputs = (0..nin).map(|i| self.bus_channels(din, i)).collect::<Result<Vec<u32>, String>>().map_err(Vst3Error::Refused)?;
+        let outputs = (0..nout).map(|i| self.bus_channels(dout, i)).collect::<Result<Vec<u32>, String>>().map_err(Vst3Error::Refused)?;
+        let in_total = channel_budget("input", &inputs).map_err(Vst3Error::Refused)?;
+        let out_total = channel_budget("output", &outputs).map_err(Vst3Error::Refused)?;
+        let in_bufs = BusBuffers::try_new(&inputs, max_frames).map_err(|_| Vst3Error::Refused(allocation_failure("input", in_total, max_frames)))?;
+        let out_bufs =
+            BusBuffers::try_new(&outputs, max_frames).map_err(|_| Vst3Error::Refused(allocation_failure("output", out_total, max_frames)))?;
         let key_bus = aux.filter(|_| tried_ok).and_then(|i| usize::try_from(i).ok()).filter(|&i| inputs.get(i).is_some_and(|&c| c > 0));
         let layout = Layout {
             inputs,
-            outputs: (0..nout).map(|i| self.bus_channels(dout, i)).collect(),
+            outputs,
             event_input: self.bus_count(event, din) > 0,
             event_outputs: u32::try_from(self.bus_count(event, dout)).unwrap_or(0),
             key_bus,
             declared_inputs: declared_in.unsigned_abs(),
             declared_outputs: declared_out.unsigned_abs(),
         };
-        // Main buses on, plus the sidechain bus when it has an arrangement; other aux buses off
-        // (VST3 still gets buffers for every bus).
+        // Main buses on, plus the sidechain bus when it has an arrangement; the other buses that
+        // get buffers off. Buses past `MAX_BUSES` are not visited: they start inactive and stay so.
         for (dir, n) in [(din, nin), (dout, nout)] {
             for i in 0..n {
                 let on = i == 0 || (dir == din && layout.key_bus == usize::try_from(i).ok());
@@ -460,7 +507,7 @@ impl Instance {
         let flags = (sv::ProcessContext_::StatesAndFlags_::kTempoValid | sv::ProcessContext_::StatesAndFlags_::kTimeSigValid) as u32;
         self.context.state = flags;
         self.host.latency_changed.store(false, Ordering::Relaxed);
-        Ok(layout)
+        Ok(Configured { layout, inputs: in_bufs, outputs: out_bufs })
     }
 
     /// `setProcessing(false)` + `setActive(false)` when needed.

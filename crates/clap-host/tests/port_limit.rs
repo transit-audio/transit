@@ -1,6 +1,9 @@
-//! #298: a plug-in declaring more audio ports than the host provides for still activates and plays
-//! with its first ones, and each activation logs one warning naming it and the declared count.
-//! The fixture's "Fixture Ports 32" and "Fixture Ports 65" write `port + 1` into every output port.
+//! #298: a plug-in whose audio port layout the host cannot give in full is refused before
+//! `activate`, through the same path as a plug-in that fails to activate (one warning naming it,
+//! the direction and the declared figure; the slot stays silent). Within the limits it activates
+//! with a buffer for every declared port and channel. The fixture's `ports` build holds strict
+//! plug-ins that fail any block whose tables differ from their declared layout, and write
+//! `port + 1` into every output port otherwise (so the main port plays 1.0).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::RefCell;
@@ -39,34 +42,107 @@ fn warnings() -> Vec<String> {
 
 fn create(id: &str) -> Box<dyn Plugin> {
     ports_fixture_dir();
-    transit_clap_host::create(id).unwrap()
+    transit_clap_host::create(&format!("clap:org.soundcraft.test.{id}")).unwrap()
 }
 
-/// One block: the main output port (port 0) holds 1.0 when the plug-in is active and processing.
+/// One block: the main output port (port 0) holds 1.0 only when the plug-in is active and the
+/// strict fixture found every table complete; a refused or failed plug-in leaves its slot silent.
 fn plays(p: &mut Box<dyn Plugin>) -> bool {
     let mut io = vec![vec![0.5; FRAMES]; 2];
     p.process(&mut io, FRAMES);
     io.iter().flatten().all(|&x| x == 1.0)
 }
 
-#[test]
-fn an_over_limit_layout_activates_and_warns_once_per_activation() {
-    let mut p = create("clap:org.soundcraft.test.ports-65");
+fn silent(p: &mut Box<dyn Plugin>) -> bool {
+    let mut io = vec![vec![0.5; FRAMES]; 2];
+    p.process(&mut io, FRAMES);
+    io.iter().flatten().all(|&x| x == 0.0)
+}
+
+/// Prepares and returns the warnings it logged.
+fn prepare(p: &mut Box<dyn Plugin>) -> Vec<String> {
     capture();
     p.prepare(48_000.0, FRAMES, 2);
-    let expected = "Fixture Ports 65: declares 65 audio output ports; only the first 64 per direction are connected";
-    assert_eq!(warnings(), [expected], "one warning for the activation");
-    assert!(plays(&mut p), "the plug-in is not refused: its main port plays");
-    capture();
-    p.prepare(44_100.0, FRAMES, 2);
-    assert_eq!(warnings(), [expected], "a new activation warns again, once");
+    warnings()
+}
+
+fn refused(name: &str, why: &str) -> Vec<String> {
+    vec![format!("{name}: {why}; the plug-in was not activated")]
 }
 
 #[test]
-fn a_layout_within_the_limit_activates_without_a_warning() {
-    let mut p = create("clap:org.soundcraft.test.ports-32");
-    capture();
-    p.prepare(48_000.0, FRAMES, 2);
-    assert_eq!(warnings(), Vec::<String>::new());
-    assert!(plays(&mut p));
+fn sixty_five_output_ports_are_refused_at_every_activation() {
+    let mut p = create("ports-65");
+    let expected = refused("Fixture Ports 65", "declares 65 audio output ports; at most 64 per direction are supported");
+    assert_eq!(prepare(&mut p), expected, "refused once, naming the plug-in, the direction and the count");
+    assert!(silent(&mut p), "the refused plug-in is never processed: its slot is silent");
+    assert_eq!(prepare(&mut p), expected, "a new preparation refuses it again");
+    assert!(silent(&mut p));
+}
+
+#[test]
+fn sixty_five_input_ports_are_refused() {
+    let mut p = create("ports-in-65");
+    assert_eq!(prepare(&mut p), refused("Fixture Ports In 65", "declares 65 audio input ports; at most 64 per direction are supported"));
+    assert!(silent(&mut p));
+}
+
+#[test]
+fn a_port_of_sixty_five_channels_is_refused_in_either_direction() {
+    let mut p = create("port-65ch");
+    assert_eq!(prepare(&mut p), refused("Fixture Port 65 Channels", "audio output port 0 declares 65 channels; at most 64 per port are supported"));
+    assert!(silent(&mut p));
+    let mut p = create("port-in-65ch");
+    assert_eq!(prepare(&mut p), refused("Fixture Port In 65 Channels", "audio input port 0 declares 65 channels; at most 64 per port are supported"));
+    assert!(silent(&mut p));
+}
+
+#[test]
+fn sixty_four_stereo_output_ports_activate_with_a_full_table() {
+    let mut p = create("ports-64");
+    assert_eq!(prepare(&mut p), Vec::<String>::new());
+    assert!(plays(&mut p), "active, and the strict fixture accepted every table");
+}
+
+#[test]
+fn the_channel_budget_admits_1024_channels_per_direction() {
+    for id in ["budget-1024", "budget-in-1024"] {
+        let mut p = create(id);
+        assert_eq!(prepare(&mut p), Vec::<String>::new(), "{id}");
+        assert!(plays(&mut p), "{id}: active with every channel");
+    }
+}
+
+#[test]
+fn the_channel_budget_refuses_1025_channels_whole() {
+    let mut p = create("budget-1025");
+    assert_eq!(
+        prepare(&mut p),
+        refused("Fixture Budget 1025", "declares 1025 audio output channels in all; at most 1024 per direction are supported")
+    );
+    assert!(silent(&mut p));
+    let mut p = create("budget-in-1025");
+    assert_eq!(
+        prepare(&mut p),
+        refused("Fixture Budget In 1025", "declares 1025 audio input channels in all; at most 1024 per direction are supported")
+    );
+    assert!(silent(&mut p));
+}
+
+#[test]
+fn an_allocation_failure_leaves_the_instance_inactive_with_an_error() {
+    let mut p = create("ports-64");
+    // Reservations made while sizing: the two port tables, four for the empty input side, then
+    // the output side; the 21st falls among the output channel buffers.
+    transit_clap_host::fail_buffer_reservation_after(Some(20));
+    let logged = prepare(&mut p);
+    transit_clap_host::fail_buffer_reservation_after(None);
+    assert_eq!(logged, refused("Fixture Ports 64", "could not allocate buffers for its 128 audio output channels of 64 frames"));
+    assert!(silent(&mut p), "not activated, never processed");
+    assert_eq!(prepare(&mut p), Vec::<String>::new(), "memory back: the next preparation activates it");
+    // After skipped blocks the slot's gate fades the plug-in back in over its first blocks.
+    for _ in 0..2 {
+        plays(&mut p);
+    }
+    assert!(plays(&mut p), "active and processed once faded in");
 }

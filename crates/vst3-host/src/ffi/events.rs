@@ -386,21 +386,36 @@ pub(crate) struct BusBuffers {
 unsafe impl Send for BusBuffers {}
 
 impl BusBuffers {
-    /// One buffer set per bus, `channels[b]` channels each (capped), `frames` long.
+    /// No buses (nothing allocated).
+    pub fn empty() -> BusBuffers {
+        BusBuffers { data: Vec::new(), ptrs: Vec::new(), bufs: Vec::new(), frames: 0, silent: false, bus_silent: Vec::new() }
+    }
+
+    /// One buffer set per bus, exactly `channels[b]` channels each, `frames` long (#298). The
+    /// caller has validated the layout (`Instance::configure`). Every reservation is fallible: an
+    /// allocation failure is returned, never an abort. Prepare and reactivation only.
+    pub fn try_new(channels: &[u32], frames: usize) -> Result<BusBuffers, std::collections::TryReserveError> {
+        use transit_host_common::audio_buffers::{try_collect, try_planar, try_reserve};
+        let data = try_planar(channels, frames)?;
+        let mut ptrs = Vec::new();
+        try_reserve(&mut ptrs, data.len())?;
+        for p in &data {
+            ptrs.push(try_collect(p.len(), |_| std::ptr::null_mut())?);
+        }
+        let bufs = try_collect(data.len(), |_| sv::AudioBusBuffers {
+            numChannels: 0,
+            silenceFlags: 0,
+            __field0: sv::AudioBusBuffers__type0 { channelBuffers32: std::ptr::null_mut() },
+        })?;
+        let bus_silent = try_collect(data.len(), |_| None)?;
+        Ok(BusBuffers { data, ptrs, bufs, frames, silent: false, bus_silent })
+    }
+
+    /// [`BusBuffers::try_new`] for tests, whose layouts are small.
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
     pub fn new(channels: &[u32], frames: usize) -> BusBuffers {
-        let data: Vec<Vec<Vec<f32>>> =
-            channels.iter().take(MAX_BUSES as usize).map(|&c| (0..c.min(MAX_BUS_CHANNELS)).map(|_| vec![0.0; frames]).collect()).collect();
-        let ptrs = data.iter().map(|p| vec![std::ptr::null_mut(); p.len()]).collect();
-        let bufs = data
-            .iter()
-            .map(|_| sv::AudioBusBuffers {
-                numChannels: 0,
-                silenceFlags: 0,
-                __field0: sv::AudioBusBuffers__type0 { channelBuffers32: std::ptr::null_mut() },
-            })
-            .collect();
-        let bus_silent = vec![None; data.len()];
-        BusBuffers { data, ptrs, bufs, frames, silent: false, bus_silent }
+        BusBuffers::try_new(channels, frames).expect("test buffers")
     }
 
     pub fn channels(&self, bus: usize) -> usize {

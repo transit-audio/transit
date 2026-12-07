@@ -36,10 +36,16 @@ use vst3::{Class, ComPtr, ComWrapper, Interface};
 const MAX_CLASSES: i32 = 1024;
 /// Most parameters read from one controller.
 pub(crate) const MAX_PARAMS: i32 = 4096;
-/// Most audio buses per direction we provide buffers for. A plug-in declaring more activates with
-/// its first `MAX_BUSES` and a warning (#298).
+/// Most audio buses per direction the host gives buffers for (#298). A plug-in declaring more
+/// still gets every declared bus in `setBusArrangements`; the buses past this many get no buffers
+/// and are never activated (VST3 buses start inactive), and a warning says so.
 const MAX_BUSES: i32 = 64;
-/// Most channels per audio bus.
+/// Most audio buses per direction a plug-in may declare (#298): the arrangement list handed to
+/// `setBusArrangements` holds one entry per declared bus, so a larger count is refused rather
+/// than read.
+const MAX_DECLARED_BUSES: i32 = 1024;
+/// Most channels per audio bus: a 64-bit speaker arrangement holds no more. A bus that reports a
+/// wider (or negative) channel count is refused (#298).
 const MAX_BUS_CHANNELS: u32 = 64;
 /// Capacity of the timed parameter points and the plug-in's output event list (preallocated:
 /// `process` never allocates).

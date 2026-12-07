@@ -40,8 +40,8 @@
 //! call. Servicing happens only on the thread that created the instance.
 
 use crate::ffi::{
-    BusBuffers, EVENT_CAP, EditorLink, HostContext, Instance, MIDI_CHANNELS, NATIVE_EVENTS, NoteEvent, PARAM_POINTS, PARAM_QUEUE_CAP, PITCH_BEND,
-    ParamPoint,
+    BusBuffers, Configured, EVENT_CAP, EditorLink, HostContext, Instance, MIDI_CHANNELS, NATIVE_EVENTS, NoteEvent, PARAM_POINTS, PARAM_QUEUE_CAP,
+    PITCH_BEND, ParamPoint,
 };
 use crate::gate::{Gate, MAX_CHANNELS};
 use crate::params::{Echoes, Loads, Mapping, ParamCurves, PendingParams, Reported, differs, drop_before_load, resend_indices};
@@ -91,6 +91,7 @@ fn status_from_tail(tail: u32) -> ProcessStatus {
 }
 
 use crate::Serviced;
+use crate::Vst3Error;
 
 /// The MIDI controller → parameter table of all 16 channels (channel-major, see
 /// `Instance::midi_mapping`), written on the main thread and read on the audio thread as one
@@ -287,13 +288,19 @@ impl Shared {
         self.host.io_changed.store(false, Ordering::Relaxed);
         self.host.midi_cc_changed.store(false, Ordering::Relaxed);
         core.max_block = 0;
+        // The old buffers go first: never both sets at once (#298).
+        core.inputs = BusBuffers::empty();
+        core.outputs = BusBuffers::empty();
+        core.has_input = false;
+        core.has_output = false;
+        core.key_bus = None;
         match core.inst.configure(core.sample_rate, core.block, core.mono) {
-            Ok(layout) => {
+            Ok(Configured { layout, inputs, outputs }) => {
                 if let Some(w) = layout.bus_limit_warning(self.info.name) {
                     log::warn!("{w}");
                 }
-                core.inputs = BusBuffers::new(&layout.inputs, core.block);
-                core.outputs = BusBuffers::new(&layout.outputs, core.block);
+                core.inputs = inputs;
+                core.outputs = outputs;
                 core.has_input = layout.inputs.first().is_some_and(|&c| c > 0);
                 core.has_output = layout.outputs.first().is_some_and(|&c| c > 0);
                 core.key_bus = layout.key_bus;
@@ -311,7 +318,11 @@ impl Shared {
                 true
             }
             Err(e) => {
-                log::warn!("{}: {e}", self.info.id);
+                match e {
+                    // #298: a layout past the host's limits, or buffers it could not allocate.
+                    Vst3Error::Refused(why) => log::warn!("{}: {why}; the plug-in was not activated", self.info.name),
+                    e => log::warn!("{}: {e}", self.info.id),
+                }
                 self.latency.store(0, Ordering::Release);
                 self.activation.fetch_add(1, Ordering::Release);
                 self.next_generation(false);
@@ -585,8 +596,8 @@ impl Vst3Plugin {
         let shared = Arc::new(Shared {
             core: Mutex::new(Core {
                 inst,
-                inputs: BusBuffers::new(&[], 0),
-                outputs: BusBuffers::new(&[], 0),
+                inputs: BusBuffers::empty(),
+                outputs: BusBuffers::empty(),
                 has_input: false,
                 has_output: false,
                 key_bus: None,

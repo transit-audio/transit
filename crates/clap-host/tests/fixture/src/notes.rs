@@ -13,12 +13,13 @@
 //!   error (the factory returns no instance, "Fixture Probe Error"), one that ends the process on
 //!   creation ("Fixture Probe Crash"), one that never returns from creation ("Fixture Probe
 //!   Block"), then "Fixture Notes Silent".
-//! - feature `ports`: "Fixture Ports 32" and "Fixture Ports 65" (feature `instrument`: 32 and 65
-//!   stereo audio output ports, port 0 the main one, and an input note port with the CLAP and MIDI
-//!   dialects; #298). They write `port + 1` into every channel of each output port they are given.
+//! - feature `ports`: the port-limit plug-ins of `ports.rs` (feature `instrument`, an input note
+//!   port with the CLAP and MIDI dialects, and the audio port layouts listed there; #298). They
+//!   check the host's port tables before touching a buffer, and write `port + 1` into every
+//!   channel of each output port.
 //!
 //! "Fixture Notes" and the note effects write scripted note output and record what the host does
-//! (`generator.rs`, ADR 0064 slice HM1); the others but the `ports` pair write nothing, and every
+//! (`generator.rs`, ADR 0064 slice HM1); the others but the `ports` set write nothing, and every
 //! audio output buffer is silent. The blocking plug-in first writes `blocking.mark` into the process's working folder,
 //! so a test can see that its probe child is inside the creation before it stops it.
 
@@ -67,8 +68,21 @@ static PROBE_ESCAPE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.pr
 static PROBE_HELPER_CRASH_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-helper-crash", c"Fixture Probe Helper Crash", &EFFECT);
 static PROBE_CHATTER_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-chatter", c"Fixture Probe Chatter", &EFFECT);
 static PROBE_LONG_LINE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-long-line", c"Fixture Probe Long Line", &EFFECT);
-static PORTS_32_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.ports-32", c"Fixture Ports 32", &INSTRUMENT);
-static PORTS_65_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.ports-65", c"Fixture Ports 65", &INSTRUMENT);
+static PORTS_DESCS: [clap_plugin_descriptor; 10] = {
+    let p = &crate::ports::PLUGINS;
+    [
+        desc(p[0].0, p[0].1, &INSTRUMENT),
+        desc(p[1].0, p[1].1, &INSTRUMENT),
+        desc(p[2].0, p[2].1, &INSTRUMENT),
+        desc(p[3].0, p[3].1, &INSTRUMENT),
+        desc(p[4].0, p[4].1, &INSTRUMENT),
+        desc(p[5].0, p[5].1, &INSTRUMENT),
+        desc(p[6].0, p[6].1, &INSTRUMENT),
+        desc(p[7].0, p[7].1, &INSTRUMENT),
+        desc(p[8].0, p[8].1, &INSTRUMENT),
+        desc(p[9].0, p[9].1, &INSTRUMENT),
+    ]
+};
 
 #[cfg(feature = "notes")]
 pub(crate) static DESCS: [&clap_plugin_descriptor; 2] = [&NOTES_DESC, &NOTES_SILENT_DESC];
@@ -103,7 +117,18 @@ pub(crate) static DESCS: [&clap_plugin_descriptor; 9] = [
 ];
 
 #[cfg(all(feature = "ports", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges"))))]
-pub(crate) static DESCS: [&clap_plugin_descriptor; 2] = [&PORTS_32_DESC, &PORTS_65_DESC];
+pub(crate) static DESCS: [&clap_plugin_descriptor; 10] = [
+    &PORTS_DESCS[0],
+    &PORTS_DESCS[1],
+    &PORTS_DESCS[2],
+    &PORTS_DESCS[3],
+    &PORTS_DESCS[4],
+    &PORTS_DESCS[5],
+    &PORTS_DESCS[6],
+    &PORTS_DESCS[7],
+    &PORTS_DESCS[8],
+    &PORTS_DESCS[9],
+];
 
 /// The ports a plug-in declares.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,25 +147,25 @@ pub(crate) enum Shape {
     PortsIncomplete,
     /// 5000 note outputs declared; no audio.
     PortFlood,
-    /// 32 stereo audio outs, each written with its number; note in.
-    Ports32,
-    /// 65 stereo audio outs, each written with its number; note in.
-    Ports65,
+    /// A port-limit plug-in (`ports.rs`): its audio port layout; note in.
+    Ports(crate::ports::Layout),
 }
 
 impl Shape {
-    /// The audio output ports it declares.
-    fn audio_outs(self) -> u32 {
+    /// The channels of audio port `index` in one direction; `None` past the last port.
+    fn audio_port(self, is_input: bool, index: u32) -> Option<u32> {
         match self {
-            Shape::Generator | Shape::Silent => 1,
-            Shape::Ports32 => 32,
-            Shape::Ports65 => 65,
-            _ => 0,
+            Shape::Generator | Shape::Silent if !is_input && index == 0 => Some(2),
+            Shape::Ports(layout) => layout.dir(is_input).channels_of(index),
+            _ => None,
         }
     }
-    /// What it writes into output port `port`.
-    fn output_value(self, port: usize) -> f32 {
-        if matches!(self, Shape::Ports32 | Shape::Ports65) { (port + 1) as f32 } else { 0.0 }
+    /// The audio ports it declares in one direction.
+    fn audio_ports(self, is_input: bool) -> u32 {
+        match self {
+            Shape::Ports(layout) => layout.dir(is_input).count(),
+            _ => u32::from(self.audio_port(is_input, 0).is_some()),
+        }
     }
 }
 
@@ -152,6 +177,8 @@ pub(crate) struct Note {
     pub(crate) host: *const clap_host,
     /// The scripted generator's state (`generator.rs`; unused by the other shapes).
     pub(crate) gen_state: std::sync::Mutex<crate::generator::State>,
+    /// Between `activate` and `deactivate` (the port-limit plug-ins check it in `process`).
+    pub(crate) active: std::sync::atomic::AtomicBool,
 }
 
 /// The plug-in for one of this module's ids: `Some(null)` for the one whose creation fails,
@@ -181,10 +208,8 @@ pub(crate) fn create(id: &CStr, host: *const clap_host) -> Option<*const clap_pl
         (&PORTS_INCOMPLETE_DESC, Shape::PortsIncomplete)
     } else if id == c"org.soundcraft.test.port-flood" {
         (&PORT_FLOOD_DESC, Shape::PortFlood)
-    } else if id == c"org.soundcraft.test.ports-32" {
-        (&PORTS_32_DESC, Shape::Ports32)
-    } else if id == c"org.soundcraft.test.ports-65" {
-        (&PORTS_65_DESC, Shape::Ports65)
+    } else if let Some(i) = crate::ports::PLUGINS.iter().position(|&(pid, _, _)| id == pid) {
+        (&PORTS_DESCS[i], Shape::Ports(crate::ports::PLUGINS[i].2))
     } else if id == c"org.soundcraft.test.probe-helper" {
         spawn_helper("helper", false);
         block()
@@ -220,7 +245,9 @@ pub(crate) fn create(id: &CStr, host: *const clap_host) -> Option<*const clap_pl
     if matches!(shape, Shape::Generator | Shape::Effect) {
         crate::generator::install(&mut plugin);
     }
-    let b = Box::new(Note { plugin, shape, host, gen_state: std::sync::Mutex::new(crate::generator::State::default()) });
+    let b = Box::new(Note { plugin, shape, host, gen_state: std::sync::Mutex::new(crate::generator::State::default()),
+        active: std::sync::atomic::AtomicBool::new(false),
+    });
     let raw = Box::into_raw(b);
     // SAFETY: `raw` is the live box just leaked; it is freed in `destroy`.
     unsafe {
@@ -329,10 +356,15 @@ unsafe extern "C" fn destroy(p: *const clap_plugin) {
     // SAFETY: the host destroys a live plug-in once; its box is freed here.
     drop(unsafe { Box::from_raw((*p).plugin_data as *mut Note) });
 }
-unsafe extern "C" fn activate(_p: *const clap_plugin, _sr: f64, _min: u32, _max: u32) -> bool {
+unsafe extern "C" fn activate(p: *const clap_plugin, _sr: f64, _min: u32, _max: u32) -> bool {
+    // SAFETY: the host passes a live plug-in of this module.
+    unsafe { note(p) }.active.store(true, std::sync::atomic::Ordering::Relaxed);
     true
 }
-unsafe extern "C" fn deactivate(_p: *const clap_plugin) {}
+unsafe extern "C" fn deactivate(p: *const clap_plugin) {
+    // SAFETY: the host passes a live plug-in of this module.
+    unsafe { note(p) }.active.store(false, std::sync::atomic::Ordering::Relaxed);
+}
 unsafe extern "C" fn start_processing(_p: *const clap_plugin) -> bool {
     true
 }
@@ -342,14 +374,18 @@ unsafe extern "C" fn on_main_thread(_p: *const clap_plugin) {}
 
 unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> clap_process_status {
     // SAFETY: the host passes a live plug-in of this module and a valid process struct for this call.
-    let (shape, pr) = unsafe { (note(p).shape, &*pr) };
+    let (n, pr) = unsafe { (note(p), &*pr) };
+    if let Shape::Ports(layout) = n.shape {
+        // SAFETY: the same contract; the strict check reads nothing past the host's own counts.
+        return unsafe { crate::ports::process(n, layout, pr) };
+    }
     for i in 0..pr.audio_outputs_count as usize {
         // SAFETY: `audio_outputs_count` buffers, each with `channel_count` channels of
         // `frames_count` samples, owned by the host for this call.
         unsafe {
             let out = &*pr.audio_outputs.add(i);
             for c in 0..out.channel_count as usize {
-                std::slice::from_raw_parts_mut(*out.data32.add(c), pr.frames_count as usize).fill(shape.output_value(i));
+                std::slice::from_raw_parts_mut(*out.data32.add(c), pr.frames_count as usize).fill(0.0);
             }
         }
     }
@@ -358,21 +394,19 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
 
 unsafe extern "C" fn audio_count(p: *const clap_plugin, is_input: bool) -> u32 {
     // SAFETY: the host passes a live plug-in of this module.
-    if is_input { 0 } else { unsafe { note(p) }.shape.audio_outs() }
+    unsafe { note(p) }.shape.audio_ports(is_input)
 }
 
 unsafe extern "C" fn audio_get(p: *const clap_plugin, index: u32, is_input: bool, info: *mut clap_audio_port_info) -> bool {
-    // SAFETY: forwarded from the host's own call.
-    if index >= unsafe { audio_count(p, is_input) } {
-        return false;
-    }
+    // SAFETY: the host passes a live plug-in of this module.
+    let Some(channels) = unsafe { note(p) }.shape.audio_port(is_input, index) else { return false };
     // SAFETY: the host passes a writable clap_audio_port_info.
     let info = unsafe { &mut *info };
-    info.id = index + 1;
-    write_name(&mut info.name, c"out");
+    info.id = index + if is_input { 1000 } else { 1 };
+    write_name(&mut info.name, if is_input { c"in" } else { c"out" });
     info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
-    info.channel_count = 2;
-    info.port_type = CLAP_PORT_STEREO.as_ptr();
+    info.channel_count = channels;
+    info.port_type = if channels == 2 { CLAP_PORT_STEREO.as_ptr() } else { std::ptr::null() };
     info.in_place_pair = clap_sys::id::CLAP_INVALID_ID;
     true
 }

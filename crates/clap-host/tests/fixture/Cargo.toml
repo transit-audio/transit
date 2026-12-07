@@ -38,8 +38,8 @@ probe-failures = []
 # on Linux and macOS), a helper that outlives a crashed child, a chattering helper and a 5 MiB line,
 # then an ordinary plug-in.
 edges = []
-# Builds a binary that lists only the port-limit plug-ins (32 and 65 audio output ports, see
-# src/notes.rs; issue #298).
+# Builds a binary that lists only the port-limit plug-ins (strict contract fixtures for the host's
+# audio port tables, see src/ports.rs; issue #298).
 ports = []
 
 [workspace]

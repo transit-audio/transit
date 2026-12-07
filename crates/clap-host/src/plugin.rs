@@ -107,19 +107,23 @@ struct Core {
 impl Core {
     /// Reads the audio ports, sizes their buffers and activates (inactive instance, main thread).
     /// Returns the latency read after a successful activation, `None` when it failed.
+    /// A layout the host cannot give in full, or buffers it cannot allocate, are refused before
+    /// `activate` (#298): logged with the plug-in's name, the instance stays inactive and its slot
+    /// silent, as for a plug-in that refuses to activate.
     fn activate(&mut self, info: &PluginInfo) -> Option<usize> {
         let id = info.id;
-        let (declared_ins, ins) = self.inst.audio_ports(true);
-        let (declared_outs, outs) = self.inst.audio_ports(false);
-        if let Some(w) = crate::ffi::port_limit_warning(info.name, declared_ins, declared_outs) {
-            log::warn!("{w}");
-        }
-        self.in_main = pick_main(&ins);
-        self.out_main = pick_main(&outs);
-        self.key_port = pick_key(&ins, self.in_main);
+        self.inst.deactivate();
+        // The old buffers go first: never both sets at once.
+        self.inputs = PortBuffers::empty();
+        self.outputs = PortBuffers::empty();
+        self.in_main = None;
+        self.out_main = None;
+        self.key_port = None;
         self.key_live = false;
-        self.inputs = PortBuffers::new(&ins.iter().map(|p| p.channels).collect::<Vec<_>>(), self.max_block);
-        self.outputs = PortBuffers::new(&outs.iter().map(|p| p.channels).collect::<Vec<_>>(), self.max_block);
+        if let Err(why) = self.size_buffers() {
+            log::warn!("{}: {why}; the plug-in was not activated", info.name);
+            return None;
+        }
         match self.inst.activate(self.sample_rate, 1, u32::try_from(self.max_block).unwrap_or(u32::MAX)) {
             Ok(()) => {
                 // `clap_host_latency.changed` is only legal during `activate`: reading the latency
@@ -132,6 +136,26 @@ impl Core {
                 None
             }
         }
+    }
+
+    /// Reads and validates both directions' ports, then allocates a buffer for every declared
+    /// port and channel (#298). Nothing is kept unless all of it succeeds.
+    fn size_buffers(&mut self) -> Result<(), String> {
+        use transit_host_common::audio_buffers::{allocation_failure, channel_budget};
+        let ins = self.inst.audio_ports(true)?;
+        let outs = self.inst.audio_ports(false)?;
+        let in_channels: Vec<u32> = ins.iter().map(|p| p.channels).collect();
+        let out_channels: Vec<u32> = outs.iter().map(|p| p.channels).collect();
+        let in_total = channel_budget("input", &in_channels)?;
+        let out_total = channel_budget("output", &out_channels)?;
+        let inputs = PortBuffers::try_new(&in_channels, self.max_block).map_err(|_| allocation_failure("input", in_total, self.max_block))?;
+        let outputs = PortBuffers::try_new(&out_channels, self.max_block).map_err(|_| allocation_failure("output", out_total, self.max_block))?;
+        self.in_main = pick_main(&ins);
+        self.out_main = pick_main(&outs);
+        self.key_port = pick_key(&ins, self.in_main);
+        self.inputs = inputs;
+        self.outputs = outputs;
+        Ok(())
     }
 }
 
@@ -486,17 +510,15 @@ impl ClapPlugin {
         let values = info.params.iter().zip(&ids).map(|(p, id)| inst.param_value(*id).map_or(p.default, |v| p.clamp(v as f32))).collect();
         let host = inst.host_state();
         let link = inst.link();
-        let key_input = {
-            let (_, ins) = inst.audio_ports(true);
-            pick_key(&ins, pick_main(&ins)).is_some()
-        };
+        // A layout refused at activation has no key input either.
+        let key_input = inst.audio_ports(true).is_ok_and(|ins| pick_key(&ins, pick_main(&ins)).is_some());
         let view: Box<[AtomicU64]> =
             info.params.iter().zip(&ids).map(|(p, id)| AtomicU64::new(inst.param_value(*id).unwrap_or(f64::from(p.default)).to_bits())).collect();
         let shared = Arc::new(Shared {
             core: Mutex::new(Core {
                 inst,
-                inputs: PortBuffers::new(&[], 0),
-                outputs: PortBuffers::new(&[], 0),
+                inputs: PortBuffers::empty(),
+                outputs: PortBuffers::empty(),
                 in_main: None,
                 out_main: None,
                 key_port: None,

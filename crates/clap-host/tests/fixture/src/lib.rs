@@ -58,6 +58,7 @@ mod destroy_edit;
 mod editor_modes;
 mod generator;
 mod notes;
+mod ports;
 mod stop_after;
 #[cfg(target_os = "linux")]
 mod xembed_plug;

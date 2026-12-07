@@ -1,5 +1,9 @@
-//! A plug-in declaring more audio buses than the host provides for (#298), against the fixture's
-//! `buses` build: each class writes `bus + 1` into every output bus it is given.
+//! A plug-in's audio bus layout against the host's limits (#298), with the fixture's strict
+//! `buses` build: each class accepts `setBusArrangements` only with one arrangement per declared
+//! bus, and its `process` checks, before touching a buffer, that it is active, that the
+//! negotiation was kept, that every bus left out was never activated and that every bus passed
+//! carries its declared channels; it fails the block otherwise and writes `bus + 1` into every
+//! output bus when the contract holds.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
@@ -13,44 +17,115 @@ fn instance(name: &str) -> Instance {
     Bundle::load(&d.path).unwrap().instantiate(&crate::parse_id(&d.id).unwrap()).unwrap()
 }
 
-/// Activates `inst`, runs one block over buffers for the whole layout, and returns the layout
-/// with the value each output bus holds afterwards (`None` for a bus whose channels disagree).
-fn activate_and_run(inst: &mut Instance) -> (Layout, Vec<Option<f32>>) {
-    let layout = inst.configure(48_000.0, FRAMES, false).unwrap();
-    let mut inputs = BusBuffers::new(&layout.inputs, FRAMES);
-    let mut outputs = BusBuffers::new(&layout.outputs, FRAMES);
-    inst.process(FRAMES, &mut inputs, &mut outputs, &mut [], &[], 0, 0, None).unwrap();
+/// Configures `inst`, runs one block over the buffers `configure` allocated, and returns the
+/// layout, the block's result and the value each output bus holds afterwards (`None` for a bus
+/// whose channels disagree).
+fn configure_and_run(inst: &mut Instance) -> (Layout, Result<u32, sb::tresult>, Vec<Option<f32>>) {
+    let Configured { layout, mut inputs, mut outputs } = inst.configure(48_000.0, FRAMES, false).unwrap();
+    assert_eq!((inputs.frames, outputs.frames), (FRAMES, FRAMES));
+    let status = inst.process(FRAMES, &mut inputs, &mut outputs, &mut [], &[], 0, 0, None);
     let values = (0..layout.outputs.len())
         .map(|b| {
             let first = outputs.channel(b, 0)?[0];
             (0..outputs.channels(b)).all(|ch| outputs.channel(b, ch).unwrap().iter().all(|&x| x == first)).then_some(first)
         })
         .collect();
-    (layout, values)
+    (layout, status, values)
+}
+
+fn refusal(inst: &mut Instance) -> String {
+    match inst.configure(48_000.0, FRAMES, false) {
+        Err(Vst3Error::Refused(why)) => {
+            assert!(!inst.is_active(), "a refused layout leaves the instance inactive");
+            why
+        }
+        Err(e) => panic!("not a refusal: {e}"),
+        Ok(_) => panic!("configured"),
+    }
 }
 
 #[test]
-fn thirty_two_output_buses_activate_with_the_full_layout() {
-    let mut inst = instance("Fixture Buses 32");
-    let (layout, values) = activate_and_run(&mut inst);
-    assert_eq!(layout.outputs, vec![2; 32], "every declared bus, stereo");
-    let expected: Vec<Option<f32>> = (1..=32).map(|b| Some(b as f32)).collect();
-    assert_eq!(values, expected, "the plug-in was given and wrote all 32 buses");
+fn sixty_four_and_thirty_two_stereo_output_buses_get_a_full_table() {
+    for n in [32, 64] {
+        let mut inst = instance(&format!("Fixture Buses {n}"));
+        let (layout, status, values) = configure_and_run(&mut inst);
+        assert_eq!(layout.outputs, vec![2; n], "every declared bus, stereo");
+        assert!(status.is_ok(), "the strict fixture found the negotiation and the tables kept");
+        assert_eq!(values, (1..=n).map(|b| Some(b as f32)).collect::<Vec<_>>(), "every bus was given and written");
+        assert_eq!(layout.bus_limit_warning(&format!("Fixture Buses {n}")), None, "within the limit: no warning");
+    }
 }
 
 #[test]
-fn sixty_five_output_buses_activate_with_the_first_sixty_four_and_a_warning() {
+fn sixty_five_output_buses_negotiate_every_bus_and_leave_the_last_unconnected() {
     let mut inst = instance("Fixture Buses 65");
-    let (layout, values) = activate_and_run(&mut inst);
-    assert!(inst.is_active(), "an over-limit layout is not refused");
-    assert_eq!(layout.outputs, vec![2; 64], "the first MAX_BUSES buses");
-    let expected: Vec<Option<f32>> = (1..=64).map(|b| Some(b as f32)).collect();
-    assert_eq!(values, expected, "the plug-in was given and wrote the first 64 buses");
+    let (layout, status, values) = configure_and_run(&mut inst);
+    assert!(inst.is_active());
+    // The fixture accepts setBusArrangements only with 65 arrangements and fails the block if
+    // the host activated a bus it then left out.
+    assert!(status.is_ok(), "negotiated with every declared bus; the left-out bus was never activated");
+    assert_eq!(layout.outputs, vec![2; 64], "the first 64 buses get buffers");
+    assert_eq!(values, (1..=64).map(|b| Some(b as f32)).collect::<Vec<_>>());
     assert_eq!((layout.declared_inputs, layout.declared_outputs), (0, 65));
     assert_eq!(
         layout.bus_limit_warning("Fixture Buses 65").as_deref(),
-        Some("Fixture Buses 65: declares 65 audio output buses; only the first 64 per direction are connected")
+        Some("Fixture Buses 65: declares 65 audio output buses; the buses past the first 64 per direction get no buffers and stay inactive")
     );
-    let mut within = instance("Fixture Buses 32");
-    assert_eq!(activate_and_run(&mut within).0.bus_limit_warning("Fixture Buses 32"), None, "within the limit: no warning");
+}
+
+#[test]
+fn sixty_five_input_buses_negotiate_every_bus_and_leave_the_last_unconnected() {
+    let mut inst = instance("Fixture Buses In 65");
+    let (layout, status, _) = configure_and_run(&mut inst);
+    assert!(status.is_ok());
+    assert_eq!(layout.inputs, vec![2; 64]);
+    assert_eq!(layout.key_bus, Some(1), "its first aux input is the sidechain");
+    assert_eq!(
+        layout.bus_limit_warning("Fixture Buses In 65").as_deref(),
+        Some("Fixture Buses In 65: declares 65 audio input buses; the buses past the first 64 per direction get no buffers and stay inactive")
+    );
+}
+
+#[test]
+fn more_declared_buses_than_an_arrangement_list_holds_are_refused() {
+    let mut inst = instance("Fixture Buses 1025");
+    assert_eq!(refusal(&mut inst), "declares 1025 audio output buses; at most 1024 per direction are supported");
+}
+
+#[test]
+fn the_bus_info_fallback_refuses_a_count_no_arrangement_holds() {
+    let mut inst = instance("Fixture Info 64 Channels");
+    let (layout, status, _) = configure_and_run(&mut inst);
+    assert_eq!((layout.outputs, status.is_ok()), (vec![64], true), "64 channels from BusInfo fit");
+    let mut inst = instance("Fixture Info 65 Channels");
+    assert_eq!(refusal(&mut inst), "audio output bus 0 reports 65 channels; a bus holds 0 to 64");
+    let mut inst = instance("Fixture Info Negative Channels");
+    assert_eq!(refusal(&mut inst), "audio output bus 0 reports -2 channels; a bus holds 0 to 64");
+}
+
+#[test]
+fn the_channel_budget_admits_1024_and_refuses_1025_in_either_direction() {
+    let mut inst = instance("Fixture Budget 1024");
+    let (layout, status, _) = configure_and_run(&mut inst);
+    assert_eq!((layout.outputs, status.is_ok()), (vec![64; 16], true));
+    let mut inst = instance("Fixture Budget In 1024");
+    let (layout, status, _) = configure_and_run(&mut inst);
+    assert_eq!((layout.inputs, status.is_ok()), (vec![64; 16], true));
+    let mut inst = instance("Fixture Budget 1025");
+    assert_eq!(refusal(&mut inst), "declares 1025 audio output channels in all; at most 1024 per direction are supported");
+    let mut inst = instance("Fixture Budget In 1025");
+    assert_eq!(refusal(&mut inst), "declares 1025 audio input channels in all; at most 1024 per direction are supported");
+}
+
+#[test]
+fn the_strict_fixture_fails_a_block_given_a_short_table_without_touching_it() {
+    let mut inst = instance("Fixture Buses 64");
+    let Configured { mut inputs, .. } = inst.configure(48_000.0, FRAMES, false).unwrap();
+    // A table whose last bus has one channel fewer than declared.
+    let mut short = vec![2; 64];
+    short[63] = 1;
+    let mut outputs = BusBuffers::new(&short, FRAMES);
+    let status = inst.process(FRAMES, &mut inputs, &mut outputs, &mut [], &[], 0, 0, None);
+    assert!(status.is_err(), "the fixture reports the violation as a failed block");
+    assert!((0..64).all(|b| outputs.channel(b, 0).unwrap().iter().all(|&x| x == 0.0)), "nothing was written");
 }

@@ -9,13 +9,11 @@
 //! - feature `probe-failures`: "Fixture Notes" first, then a class whose creation returns an error
 //!   ("Fixture Probe Error"), one that ends the process on creation ("Fixture Probe Crash"), one
 //!   that never returns from creation ("Fixture Probe Block"), then "Fixture Notes Silent".
-//! - feature `buses`: "Fixture Buses 32" and "Fixture Buses 65" (`Instrument|Synth`: 32 and 65
-//!   stereo audio output buses, one event input bus, one event output bus; #298). They accept any
-//!   output arrangement count from one up to their own with a stereo main bus, and write
-//!   `bus + 1` into every channel of each output bus they are given.
+//! - feature `buses`: the bus-limit classes of `buses.rs` (`Instrument|Synth`; #298), strict
+//!   contract fixtures for the host's bus negotiation and tables.
 //!
 //! "Fixture Notes" and the note effects write scripted note output and record what the host does
-//! (`generator.rs`, ADR 0064 slice HM1); the other classes but the `buses` pair write nothing, and
+//! (`generator.rs`, ADR 0064 slice HM1); the other classes but the `buses` set write nothing, and
 //! every audio output buffer is silent. The blocking class first writes `blocking.mark` into the process's working
 //! folder, so a test can see that its probe child is inside the creation before it stops it.
 
@@ -39,8 +37,6 @@ pub(crate) const PROBE_ESCAPE_CID: TUID = uid(0x5C0A1D1B, 0x11112222, 0x33334444
 pub(crate) const PROBE_HELPER_CRASH_CID: TUID = uid(0x5C0A1D1C, 0x11112222, 0x33334444, 0x55556666);
 pub(crate) const PROBE_CHATTER_CID: TUID = uid(0x5C0A1D1D, 0x11112222, 0x33334444, 0x55556666);
 pub(crate) const PROBE_LONG_LINE_CID: TUID = uid(0x5C0A1D1E, 0x11112222, 0x33334444, 0x55556666);
-pub(crate) const BUSES_32_CID: TUID = uid(0x5C0A1D1F, 0x11112222, 0x33334444, 0x55556666);
-pub(crate) const BUSES_65_CID: TUID = uid(0x5C0A1D20, 0x11112222, 0x33334444, 0x55556666);
 
 const MODULE: &str = "Audio Module Class";
 
@@ -88,8 +84,24 @@ pub(crate) const CLASSES: [(TUID, &str, &str, &str); 7] = [
 ];
 
 #[cfg(all(feature = "buses", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges"))))]
-pub(crate) const CLASSES: [(TUID, &str, &str, &str); 2] =
-    [(BUSES_32_CID, MODULE, "Fixture Buses 32", "Instrument|Synth"), (BUSES_65_CID, MODULE, "Fixture Buses 65", "Instrument|Synth")];
+pub(crate) const CLASSES: [(TUID, &str, &str, &str); 12] = {
+    let c = &crate::buses::CLASSES;
+    const SYNTH: &str = "Instrument|Synth";
+    [
+        (c[0].0, MODULE, c[0].1, SYNTH),
+        (c[1].0, MODULE, c[1].1, SYNTH),
+        (c[2].0, MODULE, c[2].1, SYNTH),
+        (c[3].0, MODULE, c[3].1, SYNTH),
+        (c[4].0, MODULE, c[4].1, SYNTH),
+        (c[5].0, MODULE, c[5].1, SYNTH),
+        (c[6].0, MODULE, c[6].1, SYNTH),
+        (c[7].0, MODULE, c[7].1, SYNTH),
+        (c[8].0, MODULE, c[8].1, SYNTH),
+        (c[9].0, MODULE, c[9].1, SYNTH),
+        (c[10].0, MODULE, c[10].1, SYNTH),
+        (c[11].0, MODULE, c[11].1, SYNTH),
+    ]
+};
 
 /// The buses a class declares.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,10 +114,6 @@ pub(crate) enum Shape {
     Effect,
     /// Seventeen audio outputs, event in, event out.
     Buses17,
-    /// Thirty-two stereo audio outputs, event in, event out; each written with its number.
-    Buses32,
-    /// Sixty-five stereo audio outputs, event in, event out; each written with its number.
-    Buses65,
     /// Audio out, event in, and -1 event output buses (a count no component may give).
     NegativeEvents,
 }
@@ -115,19 +123,8 @@ impl Shape {
         match self {
             Shape::Effect => 0,
             Shape::Buses17 => 17,
-            Shape::Buses32 => 32,
-            Shape::Buses65 => 65,
             _ => 1,
         }
-    }
-    /// Takes fewer output arrangements than it declares (from one up), as many multi-output
-    /// instruments do.
-    fn takes_fewer_outputs(self) -> bool {
-        matches!(self, Shape::Buses32 | Shape::Buses65)
-    }
-    /// What it writes into output bus `bus`.
-    fn output_value(self, bus: usize) -> f32 {
-        if self.takes_fewer_outputs() { (bus + 1) as f32 } else { 0.0 }
     }
     fn audio_out(self) -> bool {
         self.audio_outs() > 0
@@ -167,10 +164,9 @@ pub(crate) fn create(cid: &TUID) -> Option<vst3::ComPtr<FUnknown>> {
         block()
     } else if *cid == BUSES_17_CID {
         Shape::Buses17
-    } else if *cid == BUSES_32_CID {
-        Shape::Buses32
-    } else if *cid == BUSES_65_CID {
-        Shape::Buses65
+    } else if let Some(buses) = crate::buses::create(cid) {
+        note_created();
+        return Some(buses);
     } else if *cid == BUSES_NEGATIVE_CID {
         Shape::NegativeEvents
     } else if *cid == PROBE_HELPER_CID {
@@ -303,14 +299,13 @@ pub(crate) fn bus_info(shape: Shape, media: MediaType, dir: BusDirection, index:
 }
 
 /// `IAudioProcessor::setBusArrangements` for a class of this module: no audio input, and its
-/// audio outputs stereo (all of them, or from one up for a class that takes fewer).
+/// audio outputs stereo.
 ///
 /// # Safety
 /// `outputs` points to `n_out` arrangements.
 pub(crate) unsafe fn set_arrangements(shape: Shape, n_in: i32, outputs: *mut SpeakerArrangement, n_out: i32) -> tresult {
     let want = shape.audio_outs();
-    let count_ok = if shape.takes_fewer_outputs() { (1..=want).contains(&n_out) } else { n_out == want };
-    if n_in != 0 || !count_ok {
+    if n_in != 0 || n_out != want {
         return kResultFalse;
     }
     // SAFETY: the host passes n_out (checked above) output arrangements.
@@ -408,7 +403,7 @@ impl IAudioProcessorTrait for Notes {
             // SAFETY: numOutputs output buses, each with numChannels channel pointers of `frames`
             // valid samples, owned by the host for this call.
             for out in unsafe { channels(&*d.outputs.add(bus), frames) } {
-                out.fill(self.shape.output_value(bus));
+                out.fill(0.0);
             }
         }
         kResultOk

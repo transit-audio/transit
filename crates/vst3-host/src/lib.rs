@@ -126,6 +126,10 @@ pub enum Vst3Error {
     Instantiate(String, String),
     #[error("VST3 processing: {0}")]
     Process(String),
+    /// The host refused to activate the plug-in: its audio layout is past the host's limits, or
+    /// its buffers could not be allocated (#298).
+    #[error("refused before activation: {0}")]
+    Refused(String),
     #[error("VST3 plugins are not supported on this platform")]
     Unsupported,
 }
@@ -241,6 +245,14 @@ pub fn set_contain_fails(flag: Option<&str>) {
 #[doc(hidden)]
 pub fn set_watch_fails(flag: Option<&str>) {
     transit_host_common::child::hooks::set_watch_fails(flag)
+}
+
+/// `Some(n)`: the audio buffer reservation after the next `n` made on this thread fails, as out
+/// of memory would (`None` clears it). Only for activation tests (#298).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn fail_buffer_reservation_after(n: Option<usize>) {
+    transit_host_common::audio_buffers::hooks::fail_reservation_after(n)
 }
 
 /// Whether the scan lock is free right now (a probe pass never holds it). Only for scan tests.

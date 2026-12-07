@@ -1,6 +1,10 @@
-//! #298: a plug-in declaring more audio buses than the host provides for still activates and plays
-//! with its first ones, and each activation logs one warning naming it and the declared count.
-//! The fixture's "Fixture Buses 32" and "Fixture Buses 65" write `bus + 1` into every output bus.
+//! #298: a plug-in declaring more than 64 audio buses in a direction activates with every declared
+//! bus negotiated and the buses past the first 64 left inactive, and each activation logs one
+//! warning naming it and the declared count. A layout past the host's other limits, or buffers it
+//! cannot allocate, is refused before activation through the path of a plug-in that fails to
+//! activate (one warning; the slot stays silent). The fixture's strict `buses` classes fail any
+//! block whose negotiation or tables broke the VST3 contract, and write `bus + 1` into every
+//! output bus otherwise (so the main bus plays 1.0).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::RefCell;
@@ -43,31 +47,80 @@ fn create(name: &str) -> Box<dyn Plugin> {
     transit_vst3_host::create(&id).unwrap()
 }
 
-/// One block: the main output bus (bus 0) holds 1.0 when the plug-in is active and processing.
+/// One block: the main output bus (bus 0) holds 1.0 only when the plug-in is active and the
+/// strict fixture found the contract kept; a refused or failed plug-in leaves its slot silent.
 fn plays(p: &mut Box<dyn Plugin>) -> bool {
     let mut io = vec![vec![0.5; FRAMES]; 2];
     p.process(&mut io, FRAMES);
     io.iter().flatten().all(|&x| x == 1.0)
 }
 
-#[test]
-fn an_over_limit_layout_activates_and_warns_once_per_activation() {
-    let mut p = create("Fixture Buses 65");
+fn silent(p: &mut Box<dyn Plugin>) -> bool {
+    let mut io = vec![vec![0.5; FRAMES]; 2];
+    p.process(&mut io, FRAMES);
+    io.iter().flatten().all(|&x| x == 0.0)
+}
+
+/// Prepares and returns the warnings it logged.
+fn prepare(p: &mut Box<dyn Plugin>) -> Vec<String> {
     capture();
     p.prepare(48_000.0, FRAMES, 2);
-    let expected = "Fixture Buses 65: declares 65 audio output buses; only the first 64 per direction are connected";
-    assert_eq!(warnings(), [expected], "one warning for the activation");
-    assert!(plays(&mut p), "the plug-in is not refused: its main bus plays");
-    capture();
-    p.prepare(44_100.0, FRAMES, 2);
-    assert_eq!(warnings(), [expected], "a new activation warns again, once");
+    warnings()
+}
+
+fn refused(name: &str, why: &str) -> Vec<String> {
+    vec![format!("{name}: {why}; the plug-in was not activated")]
 }
 
 #[test]
-fn a_layout_within_the_limit_activates_without_a_warning() {
-    let mut p = create("Fixture Buses 32");
+fn sixty_five_output_buses_activate_with_the_last_inactive_and_warn_once_per_activation() {
+    let mut p = create("Fixture Buses 65");
+    let expected = ["Fixture Buses 65: declares 65 audio output buses; the buses past the first 64 per direction get no buffers and stay inactive"];
+    assert_eq!(prepare(&mut p), expected, "one warning for the activation");
+    assert!(plays(&mut p), "negotiated with all 65 buses, the 65th never activated: the main bus plays");
     capture();
-    p.prepare(48_000.0, FRAMES, 2);
-    assert_eq!(warnings(), Vec::<String>::new());
+    p.prepare(44_100.0, FRAMES, 2);
+    assert_eq!(warnings(), expected, "a new activation warns again, once");
     assert!(plays(&mut p));
+}
+
+#[test]
+fn layouts_within_the_limits_activate_without_a_warning() {
+    for name in ["Fixture Buses 32", "Fixture Buses 64", "Fixture Budget 1024", "Fixture Budget In 1024"] {
+        let mut p = create(name);
+        assert_eq!(prepare(&mut p), Vec::<String>::new(), "{name}");
+        assert!(plays(&mut p), "{name}: active, and the strict fixture found the contract kept");
+    }
+}
+
+#[test]
+fn layouts_past_the_limits_are_refused_before_activation() {
+    for (name, why) in [
+        ("Fixture Budget 1025", "declares 1025 audio output channels in all; at most 1024 per direction are supported"),
+        ("Fixture Budget In 1025", "declares 1025 audio input channels in all; at most 1024 per direction are supported"),
+        ("Fixture Buses 1025", "declares 1025 audio output buses; at most 1024 per direction are supported"),
+        ("Fixture Info 65 Channels", "audio output bus 0 reports 65 channels; a bus holds 0 to 64"),
+    ] {
+        let mut p = create(name);
+        assert_eq!(prepare(&mut p), refused(name, why));
+        assert!(silent(&mut p), "{name}: never processed, its slot silent");
+    }
+}
+
+#[test]
+fn an_allocation_failure_leaves_the_instance_inactive_with_an_error() {
+    let mut p = create("Fixture Buses 64");
+    // Reservations made while configuring: the two arrangement lists, four for the empty input
+    // side, then the output side; the 21st falls among the output channel buffers.
+    transit_vst3_host::fail_buffer_reservation_after(Some(20));
+    let logged = prepare(&mut p);
+    transit_vst3_host::fail_buffer_reservation_after(None);
+    assert_eq!(logged, refused("Fixture Buses 64", "could not allocate buffers for its 128 audio output channels of 64 frames"));
+    assert!(silent(&mut p), "not activated, never processed");
+    assert_eq!(prepare(&mut p), Vec::<String>::new(), "memory back: the next preparation activates it");
+    // After skipped blocks the slot's gate fades the plug-in back in over its first blocks.
+    for _ in 0..2 {
+        plays(&mut p);
+    }
+    assert!(plays(&mut p), "active and processed once faded in");
 }

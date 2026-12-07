@@ -44,11 +44,11 @@ pub fn note_effects_fixture_dir() -> &'static Path {
 }
 
 /// Builds the fixture with its `buses` feature once and returns a folder containing `Fixture.vst3`
-/// with "Fixture Buses 32" and "Fixture Buses 65" (#298).
+/// with the bus-limit classes of its `src/buses.rs` (#298).
 #[allow(dead_code)]
 pub fn buses_fixture_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| install(&["--features", "buses"], "vst3-buses-fixture-target", "vst3-buses-install", 2))
+    DIR.get_or_init(|| install(&["--features", "buses"], "vst3-buses-fixture-target", "vst3-buses-install", 12))
 }
 
 /// The same `buses` build for the private-FFI unit tests, not registered (see

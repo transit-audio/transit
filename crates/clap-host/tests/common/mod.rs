@@ -52,11 +52,11 @@ pub fn note_effects_fixture_dir() -> &'static Path {
 }
 
 /// Builds the fixture with its `ports` feature once and returns a folder containing `Ports.clap`
-/// with "Fixture Ports 32" and "Fixture Ports 65" (#298).
+/// with the port-limit plug-ins of its `src/ports.rs` (#298).
 #[allow(dead_code)]
 pub fn ports_fixture_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| install(&["--features", "ports"], "clap-ports-fixture-target", "clap-ports-install", "Ports", 2))
+    DIR.get_or_init(|| install(&["--features", "ports"], "clap-ports-fixture-target", "clap-ports-install", "Ports", 10))
 }
 
 /// The same `ports` build for the private-FFI unit tests, not registered (see

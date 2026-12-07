@@ -31,8 +31,8 @@ probe-failures = []
 # child's output pipe (one in its own process group on Linux and macOS), a helper that outlives a
 # crashed child, a chattering helper and a 5 MiB line, then an ordinary class.
 edges = []
-# Builds a binary that lists only the bus-limit classes (32 and 65 audio output buses, see
-# src/notes.rs; issue #298).
+# Builds a binary that lists only the bus-limit classes (strict contract fixtures for the host's
+# audio bus negotiation and tables, see src/buses.rs; issue #298).
 buses = []
 
 [workspace]

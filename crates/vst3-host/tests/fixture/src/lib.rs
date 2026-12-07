@@ -53,6 +53,7 @@
 #![allow(non_snake_case, clippy::missing_safety_doc)]
 
 mod audio_processor;
+mod buses;
 mod component;
 mod connection_point;
 mod edit_controller;

@@ -22,17 +22,39 @@ pub(crate) struct PortBuffers {
 unsafe impl Send for PortBuffers {}
 
 impl PortBuffers {
-    /// One buffer set per port, `channels[p]` channels each (capped), `frames` long.
+    /// No ports (nothing allocated).
+    pub fn empty() -> PortBuffers {
+        PortBuffers { data: Vec::new(), ptrs: Vec::new(), bufs: Vec::new(), frames: 0, constant: false, port_constant: Vec::new() }
+    }
+
+    /// One buffer set per port, exactly `channels[p]` channels each, `frames` long: a descriptor
+    /// and a channel pointer for every port and channel given, never fewer (#298). The caller has
+    /// validated the layout (`Instance::audio_ports` and the channel budget). Every reservation is
+    /// fallible: an allocation failure is returned, never an abort. Prepare and reactivation only.
+    pub fn try_new(channels: &[u32], frames: usize) -> Result<PortBuffers, std::collections::TryReserveError> {
+        use transit_host_common::audio_buffers::{try_collect, try_planar};
+        let data = try_planar(channels, frames)?;
+        let mut ptrs = Vec::new();
+        transit_host_common::audio_buffers::try_reserve(&mut ptrs, data.len())?;
+        for p in &data {
+            ptrs.push(try_collect(p.len(), |_| std::ptr::null_mut())?);
+        }
+        let bufs = try_collect(data.len(), |_| clap_audio_buffer {
+            data32: std::ptr::null_mut(),
+            data64: std::ptr::null_mut(),
+            channel_count: 0,
+            latency: 0,
+            constant_mask: 0,
+        })?;
+        let port_constant = try_collect(data.len(), |_| None)?;
+        Ok(PortBuffers { data, ptrs, bufs, frames, constant: false, port_constant })
+    }
+
+    /// [`PortBuffers::try_new`] for tests, whose layouts are small.
+    #[cfg(test)]
+    #[allow(clippy::expect_used)]
     pub fn new(channels: &[u32], frames: usize) -> PortBuffers {
-        let data: Vec<Vec<Vec<f32>>> =
-            channels.iter().take(MAX_PORTS as usize).map(|&c| (0..c.min(MAX_PORT_CHANNELS)).map(|_| vec![0.0; frames]).collect()).collect();
-        let ptrs = data.iter().map(|p| vec![std::ptr::null_mut(); p.len()]).collect();
-        let bufs = data
-            .iter()
-            .map(|_| clap_audio_buffer { data32: std::ptr::null_mut(), data64: std::ptr::null_mut(), channel_count: 0, latency: 0, constant_mask: 0 })
-            .collect();
-        let port_constant = vec![None; data.len()];
-        PortBuffers { data, ptrs, bufs, frames, constant: false, port_constant }
+        PortBuffers::try_new(channels, frames).expect("test buffers")
     }
 
     pub fn channels(&self, port: usize) -> usize {

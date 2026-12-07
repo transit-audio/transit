@@ -205,6 +205,14 @@ pub fn set_watch_fails(flag: Option<&str>) {
     transit_host_common::child::hooks::set_watch_fails(flag)
 }
 
+/// `Some(n)`: the audio buffer reservation after the next `n` made on this thread fails, as out
+/// of memory would (`None` clears it). Only for activation tests (#298).
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn fail_buffer_reservation_after(n: Option<usize>) {
+    transit_host_common::audio_buffers::hooks::fail_reservation_after(n)
+}
+
 /// Whether the scan lock is free right now (a probe pass never holds it). Only for scan tests.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
