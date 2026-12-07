@@ -420,7 +420,8 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
     let before = e.session_arc();
     let midi = journal.as_ref().ok().and_then(Option::as_ref).map(crate::midi_journal::JournalPass::midi);
-    let placed = crate::io::place_pass(e, &plan, takes, false, midi);
+    // Placed as Stop places it: material under the take stays as the previous take (#25).
+    let placed = crate::io::place_pass(e, &plan, takes, true, midi);
     let midi = match journal {
         Err(err) => Err(err),
         Ok(None) => Ok(no_midi()),

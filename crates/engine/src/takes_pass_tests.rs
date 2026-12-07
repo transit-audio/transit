@@ -20,6 +20,9 @@ use files::{read, write_take};
 #[path = "tests_takes_pass_whole.rs"]
 mod whole;
 
+#[path = "tests_recovery_preserves.rs"]
+mod preserves;
+
 fn track(e: &mut Engine, name: &str, kind: &str) -> TrackId {
     let id = e.execute("track.new", &json!({"name": name, "kind": kind})).unwrap()["tracks"][0].as_u64().unwrap();
     TrackId(id)
@@ -340,8 +343,8 @@ fn crashed(root: &Path, s: &transit_model::Session, a: TrackId, m: Option<TrackI
 
 /// B.5: crash recovery numbers a pass as live placement numbers it, one number per lap on the
 /// audio and the MIDI track; over one bare existing audio clip (no take yet) too, straight through
-/// and in two laps: that clip is the baseline take 1 and the pass starts at 2, though recovery does
-/// not yet keep the clip on a playlist copy as Stop does.
+/// and in two laps: that clip is the baseline take 1 and the pass starts at 2, and recovery keeps
+/// the clip on a playlist copy as Stop does, numbered 1.
 #[test]
 fn crash_recovery_numbers_a_pass_as_placement_does() {
     let mut e = Engine::default();
@@ -373,8 +376,7 @@ fn crash_recovery_numbers_a_pass_as_placement_does() {
         let dir = transit_test_support::TestDir::new("pass-recovery-bare-live");
         let live = place_recording_take(&mut e, &plan(0, pass, frames), vec![take(&dir, a, 1, frames)], true);
         assert_eq!(of(&e, &live), expected, "{pass:?}: live Stop");
-        let recovered: Vec<Option<u32>> = numbers(&r, a).into_iter().filter(Option::is_some).collect();
-        assert_eq!(recovered, expected, "{pass:?}: recovery numbers the pass as Stop does");
+        assert_eq!(numbers(&r, a), numbers(&e, a), "{pass:?}: recovery numbers the pass and the clip under it as Stop does");
     }
 }
 

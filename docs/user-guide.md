@@ -272,8 +272,9 @@ the newest when you stop. Takes work the same for audio and MIDI.
   recordings may carry the same number on two tracks; check the lanes. The next recording gets one
   number on all its tracks.
 - **Crash recovery** gives the interrupted recording the take numbers Stop would have given it,
-  audio and MIDI together. It does not yet keep the audio a recovered take covers as the previous
-  take, as Stop does: that audio is replaced on the track's playing playlist.
+  audio and MIDI together, and places it as Stop does: the audio a recovered take covers, in a
+  cycle's laps and inside a punch too, stays on the track as the previous take. Recovering again
+  from a later autosave does not place the take a second time.
 - **A recording that cannot be placed.** A recording that would need a take number past
   4,294,967,295, or whose audio or MIDI cannot go where it was recorded (its track was deleted, or it
   would keep the material under it on a frozen track as the previous take, and a frozen track's
