@@ -216,9 +216,13 @@ enum Plan {
     NoPresentation,
     /// A start (or a recovery) is owed, but the latest record's compensation was not measured under
     /// its plan: nothing but Stops is scheduled until a settled record arrives. `initial`: the held
-    /// start is a fresh applied start with the receiver stopped.
+    /// start is a fresh applied start with the receiver stopped. `from`: the record the start is
+    /// held from, its anchor, kept across later records that do not move the progression (an
+    /// unsettled Basis, such as a second adoption); a Start, Locate or Wrap supersedes it, and an
+    /// unsettled Rate or Loop becomes the anchor as a non-initial recovery.
     Unsettled {
         initial: bool,
+        from: AppliedEvent,
     },
     /// Faulted after the publication (`None`: any record of the current runtime is later).
     Fault {
@@ -828,23 +832,29 @@ impl Sender {
                 let replan = matches!(p.plan, Plan::Queued | Plan::Waiting { .. } | Plan::Outside | Plan::NoPresentation | Plan::Unsettled { .. });
                 if replan {
                     let held = match p.plan {
-                        Plan::Unsettled { initial } => Some(initial),
+                        Plan::Unsettled { initial, from } => Some((initial, from)),
                         _ => None,
                     };
                     let stop = self.queued_stop(i);
                     self.cancel_recovery(i);
                     let earliest = stop.map_or(now_ns as i64, |at| (at as i64).max(now_ns as i64));
-                    match (held, previous) {
-                        // The settlement of a held start: the record it was held from, with the plan
-                        // and the compensation now measured under it (the anchor is unchanged; only
-                        // its compensation was unknown). An unsettled Basis keeps holding.
-                        (Some(initial), Some(prev))
-                            if event.kind == AppliedKind::Basis && event.settled && prev.host_ns.is_some() && event.host_ns.is_some() =>
+                    match held {
+                        // The settlement of a held start: the record it was held from (not merely the
+                        // record before this one: round 2 review), with the plan and the compensation
+                        // now measured under it (the anchor is unchanged; only its compensation was
+                        // unknown).
+                        Some((initial, from))
+                            if event.kind == AppliedKind::Basis && event.settled && from.host_ns.is_some() && event.host_ns.is_some() =>
                         {
-                            let settled = AppliedEvent { plan: event.plan, compensation: event.compensation, settled: true, ..*prev };
+                            let settled = AppliedEvent { plan: event.plan, compensation: event.compensation, settled: true, ..from };
                             self.start(i, &settled, map, earliest, now_ns, initial);
                         }
-                        (Some(initial), _) if !event.settled => self.set_plan(i, Plan::Unsettled { initial }),
+                        // An unsettled Basis keeps holding from the same record.
+                        Some((initial, from)) if event.kind == AppliedKind::Basis && !event.settled => {
+                            self.set_plan(i, Plan::Unsettled { initial, from });
+                        }
+                        // A Rate or Loop (or a settled Basis with no presentation) replans from itself
+                        // as a recovery; unsettled, it is held from itself.
                         _ => self.start(i, event, map, earliest, now_ns, false),
                     }
                 }
@@ -866,7 +876,7 @@ impl Sender {
         if !event.settled {
             // No deadline may be derived from an unmeasured compensation: hold the start until a
             // settled record (installment 1d, review finding 4).
-            return self.set_plan(i, Plan::Unsettled { initial });
+            return self.set_plan(i, Plan::Unsettled { initial, from: *event });
         }
         let (song, delay) = (p.config.song_position, p.config.delay_ns());
         let Some(prog) = Progression::new(event, map, delay) else { return self.set_plan(i, Plan::NoPresentation) };

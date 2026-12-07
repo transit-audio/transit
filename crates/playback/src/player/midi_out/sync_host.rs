@@ -208,14 +208,29 @@ impl Worker {
 
     /// Claim the lease of every port that is to send and holds none, then apply a guard outcome
     /// waiting for them. A claim inheriting a receiver that may run owes it a Stop first.
+    ///
+    /// A lease is the endpoint the port's open handle resolved to, not the key the port was
+    /// requested by (round 2 review finding 1): a port that is not open claims nothing and stays
+    /// pending; a port whose reopened handle resolved to another endpoint lets the old endpoint's
+    /// lease go (a receiver it may have left running stays owed a Stop by that lease's next holder)
+    /// and claims the new one.
     fn sync_claim(&mut self) {
         let Some(mut sender) = self.sync.sender.take() else { return };
         let domain = self.io.domain();
         for i in 0..self.sync.leases.len() {
-            if !sender.wants(i) || self.sync.leases.get(i).is_some_and(Option::is_some) {
+            if !sender.wants(i) {
                 continue;
             }
-            let Some(key) = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p)).map(|p| p.key.clone()) else { continue };
+            let opened = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p)).and_then(|p| p.handle.as_ref());
+            let Some(key) = opened.map(|handle| handle.key().clone()) else { continue };
+            if let Some(slot) = self.sync.leases.get_mut(i)
+                && let Some(held) = slot.take_if(|held| !held.names(&key))
+            {
+                held.release(self.shared.instance);
+            }
+            if self.sync.leases.get(i).is_some_and(Option::is_some) {
+                continue;
+            }
             let lease = sync_link::lease(domain, &key);
             if let Claim::Held { running } = lease.claim(self.shared.instance, &self.shared) {
                 if running {
@@ -374,13 +389,24 @@ impl Out {
         true
     }
 
-    /// An explicit Resync of `port` (ADR 0043 section 5).
-    pub fn sync_resync(&mut self, port: MidiOutPort) {
+    /// An explicit Resync of `port` (ADR 0043 section 5). Only a port of the configuration the
+    /// worker accepted can be resynced; the mailbox keeps at most one per port and at most
+    /// [`SYNC_PORTS`] (the most one worker hosts), so it is bounded whatever control asks for.
+    /// False: nothing was left (not a configured port, or the mailbox is full).
+    pub fn sync_resync(&mut self, port: MidiOutPort) -> bool {
+        if !self.sync_last.as_ref().is_some_and(|outputs| outputs.iter().any(|o| o.port == port)) {
+            return false;
+        }
+        let mut left = false;
         self.mail(|mail| {
-            if !mail.resync.contains(&port) {
+            if mail.resync.contains(&port) {
+                left = true;
+            } else if mail.resync.len() < SYNC_PORTS {
                 mail.resync.push(port);
+                left = true;
             }
         });
+        left
     }
 
     /// This output worker's instance.

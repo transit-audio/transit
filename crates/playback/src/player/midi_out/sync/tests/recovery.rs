@@ -340,3 +340,42 @@ fn drops_before_the_first_observed_record_are_a_gap_from_publication_zero() {
     let messages: Vec<Message> = rig.run(H0, 3 * H0).iter().map(|w| w.message).collect();
     assert_eq!(messages, [Message::Stop, Message::Start], "the fault's sticky Stop precedes anything else");
 }
+
+/// Round 2 review item 0d: a start held for its unmeasured compensation is settled from the record
+/// it was held from, not from whatever record came just before the settling one. Start at song
+/// zero (unsettled), then an unsettled Basis half a sixteenth later (a second adoption), then the
+/// settled Basis: the receiver gets Start at song zero with the measured A (negative control:
+/// settled from the immediately preceding record, the unaligned Basis, the start was planned as a
+/// recovery: SPP 1 and Continue). An unsettled Rate becomes the anchor as a recovery.
+#[test]
+fn a_held_start_is_settled_from_its_own_record_through_later_unsettled_records() {
+    let unsettled = |mut e: AppliedEvent, a: u64| {
+        e.settled = false;
+        e.compensation = a;
+        e
+    };
+    let settled = |mut e: AppliedEvent, a: u64| {
+        e.compensation = a;
+        e
+    };
+    let a: u64 = 480;
+    let a_ns = (a * 1_000_000_000).div_ceil(48_000);
+    let mut rig = Rig::new(song());
+    rig.feed(unsettled(record(0, AppliedKind::Start, 0, true, 48_000), 0), H0);
+    rig.feed(unsettled(record(1, AppliedKind::Basis, SIXTEENTH / 2, true, 51_000), 0), H0);
+    assert!(rig.run(H0, 3 * H0).is_empty(), "held: nothing from unsettled records");
+    assert_eq!(rig.sender.status(0, H0), Status::Starting);
+    rig.feed(settled(record(2, AppliedKind::Basis, SIXTEENTH, true, 54_000), a), H0);
+    assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::Start, host(48_000) + a_ns - LEAD)], "the held Start at song zero, with the measured A");
+
+    // An unsettled Rate while held: the progression moved, so the start is held from the Rate as a
+    // recovery and settled from it.
+    let mut rig = Rig::new(song());
+    rig.feed(unsettled(record(0, AppliedKind::Start, 0, true, 48_000), 0), H0);
+    rig.feed(unsettled(record(1, AppliedKind::Rate, SIXTEENTH, true, 54_000), 0), H0);
+    rig.feed(unsettled(record(2, AppliedKind::Basis, SIXTEENTH * 3 / 2, true, 57_000), 0), H0);
+    assert!(rig.run(H0, 3 * H0).is_empty());
+    rig.feed(settled(record(3, AppliedKind::Basis, 2 * SIXTEENTH, true, 60_000), a), H0);
+    let at = host(54_000) + a_ns - LEAD;
+    assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::SongPosition(1), at), (Message::Continue, at)], "from the Rate's own record");
+}

@@ -434,8 +434,8 @@ fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
 /// review's finding 4): adopting a latent plan while playing publishes truthful evidence. Main's
 /// compensation is measured by rendering, so before a block rendered under the new plan its A is
 /// unknown: the records of that window name the new plan and are unsettled. Exactly one settled
-/// record carries the new plan, a Basis with its own A; no settled record pairs the new plan with
-/// another A. A sender fed the records one by one, dispatching between successive publications,
+/// record carries the new plan, a Basis with its own A, and exactly one unsettled record (the
+/// adoption's) precedes it; no settled record pairs the new plan with another A. A sender fed the records one by one, dispatching between successive publications,
 /// sees a single compensation change: it faults its sending port once (ruling 11) and never
 /// schedules from an unsettled record.
 #[test]
@@ -489,6 +489,7 @@ fn a_latent_plan_adoption_publishes_one_coherent_basis() {
     assert_eq!(settled.len(), 1, "one settled record carries the new plan: {events:?}");
     assert_eq!((settled[0].kind, settled[0].compensation), (AppliedKind::Basis, a));
     assert!(!adopted[0].settled && adopted[0].kind == AppliedKind::Basis, "the adoption itself is published, unsettled: {events:?}");
+    assert_eq!(adopted.iter().filter(|e| !e.settled).count(), 1, "exactly one unsettled record, no duplicate: {events:?}");
     assert!(
         events.iter().all(|e| !e.settled || e.plan != new || e.compensation == a),
         "no settled record pairs the new plan with another A: {events:?}"

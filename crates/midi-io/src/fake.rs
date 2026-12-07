@@ -26,16 +26,26 @@
 //! gives the [`FakeInputPort`] whose [`deliver`](FakeInputPort::deliver) plays the backend
 //! callback (it stays usable after the unplug, like a dying driver thread); [`Fake::input_opens`]
 //! counts the opens of an input ([`Fake::input_open_attempts`] also the refused ones); [`Fake::sent`]
-//! returns what was sent to an output ([`Fake::sends`] with instants and threads); [`Fake::key`] builds an id-less key.
+//! returns what was sent to an output ([`Fake::sends`] with instants and threads); [`Fake::key`] builds an id-less key;
+//! [`Fake::hold_sends`] makes every output send wait inside the driver until released, as a stuck
+//! driver call would ([`Fake::sends_waiting`] counts the sends waiting).
 
 use crate::backend::{Backend, InputConnection, OutputConnection};
 use crate::port::{BackendId, Direction, PortKey, RawPort, resolve};
 use crate::ring::InputSink;
 use crate::{MidiIo, MidiIoError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 type Slot = Arc<Mutex<Option<InputSink>>>;
 type Sent = Arc<Mutex<Vec<FakeSend>>>;
+
+/// Output sends held inside the driver ([`Fake::hold_sends`]).
+#[derive(Default)]
+struct Gate {
+    held: bool,
+    waiting: usize,
+}
+type Hold = Arc<(Mutex<Gate>, Condvar)>;
 
 /// One message a fake output received, with when and on which thread it was sent, so tests can
 /// check scheduling and that sends never happen on an audio thread.
@@ -79,13 +89,14 @@ impl State {
 #[derive(Clone)]
 pub struct Fake {
     state: Arc<Mutex<State>>,
+    hold: Hold,
 }
 
 impl Default for Fake {
     fn default() -> Self {
         static UNIVERSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let universe = UNIVERSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        Self { state: Arc::new(Mutex::new(State { universe, ..State::default() })) }
+        Self { state: Arc::new(Mutex::new(State { universe, ..State::default() })), hold: Hold::default() }
     }
 }
 
@@ -245,6 +256,20 @@ impl Fake {
         lock(&self.state).input_attempts.iter().filter(|asked| *asked == key).count()
     }
 
+    /// While `held`, every output send of this fake waits inside the driver (the connection's
+    /// `send`) until it is released, as a stuck driver call would; releasing lets them all finish.
+    pub fn hold_sends(&self, held: bool) {
+        let (gate, released) = &*self.hold;
+        lock(gate).held = held;
+        released.notify_all();
+    }
+
+    /// Output sends waiting inside the driver now ([`Fake::hold_sends`]).
+    #[must_use]
+    pub fn sends_waiting(&self) -> usize {
+        lock(&self.hold.0).waiting
+    }
+
     /// Everything sent to the output `key` names.
     #[must_use]
     pub fn sent(&self, key: &PortKey) -> Vec<Vec<u8>> {
@@ -268,9 +293,17 @@ impl Drop for FakeInput {
     }
 }
 
-struct FakeOutput(Sent);
+struct FakeOutput(Sent, Hold);
 impl OutputConnection for FakeOutput {
     fn send(&mut self, message: &[u8]) -> Result<(), MidiIoError> {
+        let (gate, released) = &*self.1;
+        let mut held = lock(gate);
+        held.waiting += 1;
+        while held.held {
+            held = released.wait(held).unwrap_or_else(PoisonError::into_inner);
+        }
+        held.waiting -= 1;
+        drop(held);
         lock(&self.0).push(FakeSend { message: message.to_vec(), at: std::time::Instant::now(), thread: std::thread::current().id() });
         Ok(())
     }
@@ -310,6 +343,6 @@ impl Backend for Fake {
         let state = lock(&self.state);
         let at = resolve(&raws(&state.outputs), key).ok_or_else(|| MidiIoError::PortNotFound(key.clone()))?;
         let sent = state.outputs.get(at).map(|p| Arc::clone(&p.data)).ok_or_else(|| MidiIoError::PortNotFound(key.clone()))?;
-        Ok((key_at(&state.outputs, at), Box::new(FakeOutput(sent))))
+        Ok((key_at(&state.outputs, at), Box::new(FakeOutput(sent, Arc::clone(&self.hold)))))
     }
 }

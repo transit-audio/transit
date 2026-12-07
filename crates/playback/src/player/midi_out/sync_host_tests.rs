@@ -252,9 +252,99 @@ fn acknowledge(out: &mut Out, clock: &MidiClock) {
 fn a_retired_workers_exit_stop_never_follows_its_successors_start() {
     let fake = Fake::default();
     let key = fake.add_output("Sync OUT");
+    retire_then_replace(&fake, &key, &key, &key);
+}
+
+/// Round 2 review finding 1: the lease is the endpoint the opened handle resolved to, not the key
+/// a worker requested. The old worker names the endpoint by its id with a stale name, its successor
+/// by a legacy id-less key that resolves to the same identified endpoint: one lease, so the
+/// successor inherits and stops the running receiver, and the old worker's exit Stop never follows
+/// the successor's Start (negative control: leases keyed by the requested identity gave each worker
+/// its own lease, and the wire ended Start, Start, Stop).
+#[test]
+fn one_endpoint_requested_by_a_stale_name_and_by_a_legacy_key_is_one_lease() {
+    let fake = Fake::default();
+    let endpoint = fake.add_output_with_id("New", "usb-x");
+    let stale = PortKey { name: "Old".into(), ..endpoint.clone() };
+    let legacy = PortKey { id: String::new(), ..endpoint.clone() };
+    retire_then_replace(&fake, &stale, &legacy, &endpoint);
+}
+
+/// Round 2 review finding 1, the inverse: an identified endpoint and an anonymous endpoint with the
+/// same name and ordinal are two devices, so two live workers each hold their own lease and each
+/// starts its receiver (negative control: matched by name and ordinal whenever either id was
+/// empty, they shared one lease and the second worker stayed pending, sending nothing).
+#[test]
+fn an_identified_and_an_anonymous_endpoint_with_one_name_are_two_leases() {
+    let fake = Fake::default();
+    let identified = fake.add_output("Keys");
+    let anonymous = fake.add_output_anonymous("Keys");
+    assert!(anonymous.id.is_empty() && anonymous.name == identified.name && anonymous.ordinal == identified.ordinal);
+    let first_clock = MidiClock::new(T0);
+    let (mut first, mut first_publisher) = worker(&fake, &first_clock, &identified, 1);
+    acknowledge(&mut first, &first_clock);
+    let second_clock = MidiClock::new(T0);
+    let (mut second, mut second_publisher) = worker(&fake, &second_clock, &anonymous, 2);
+    acknowledge(&mut second, &second_clock);
+    first_publisher.publish_test(AppliedKind::Start, 0, true, 48_000, host(48_000));
+    first_clock.step_to(host(48_000));
+    second_publisher.publish_test(AppliedKind::Start, 0, true, 48_000, host(48_000));
+    second_clock.step_to(host(48_000));
+    let sent = |key: &PortKey| fake.sent(key).iter().map(|m| m[0]).collect::<Vec<u8>>();
+    assert_eq!((sent(&identified), sent(&anonymous)), (vec![START], vec![START]), "each endpoint started by its own worker");
+    assert_eq!(second.sync_status().ports[0].status, Status::Running);
+    assert_eq!(first.sync_status().ports[0].status, Status::Running);
+}
+
+/// Round 2 review item 0d: a worker stuck inside a driver send holds its lease. A successor's
+/// claim does not wait and does not take it: the successor stays pending and sends nothing (fail
+/// closed). Once the send returns, the retired worker's exit Stop goes out under the lease it still
+/// holds and releases it; the successor then claims it (the receiver known stopped: no inherited
+/// Stop) and starts the receiver (negative control: a claim that ignored a lease locked by a send
+/// let the successor start while the old Start was still inside the driver).
+#[test]
+fn a_successor_never_claims_a_lease_held_by_a_send_inside_the_driver() {
+    let fake = Fake::default();
+    let key = fake.add_output("Sync OUT");
     let sent = || fake.sent(&key).iter().map(|m| m[0]).collect::<Vec<u8>>();
     let old_clock = MidiClock::new(T0);
     let (mut old, mut old_publisher) = worker(&fake, &old_clock, &key, 1);
+    acknowledge(&mut old, &old_clock);
+    fake.hold_sends(true);
+    old_publisher.publish_test(AppliedKind::Start, 0, true, 48_000, host(48_000));
+    // No settle: the pass that sends the Start is stuck inside the driver.
+    old_clock.set(host(48_000));
+    until("the old worker is inside its Start send", || fake.sends_waiting() == 1);
+    let old_shared = Arc::clone(&old.shared);
+    drop(old);
+    assert!(!old_shared.finished.load(Ordering::Acquire), "the old worker is still inside the driver past the drop timeout");
+
+    let new_clock = MidiClock::new(host(48_000));
+    let (mut new, mut new_publisher) = worker(&fake, &new_clock, &key, 2);
+    acknowledge(&mut new, &new_clock);
+    new_clock.settle();
+    assert_eq!(new.sync_status().ports[0].status, Status::GuardPending, "the lease is held by the send: pending");
+    assert!(sent().is_empty() && fake.sends_waiting() == 1, "nothing from the successor");
+
+    fake.hold_sends(false);
+    until("the old worker exits", || old_shared.finished.load(Ordering::Acquire));
+    assert_eq!(sent(), [START, STOP], "the held Start, then the retired worker's exit Stop under its lease");
+    new_clock.settle();
+    assert_eq!(new.sync_status().ports[0].status, Status::Stopped, "claimed after the release, nothing inherited");
+    new_publisher.publish_test(AppliedKind::Start, 0, true, 96_000, host(96_000));
+    new_clock.step_to(host(96_000));
+    assert_eq!(sent(), [START, STOP, START]);
+}
+
+/// The two-worker sequence: the old worker (requesting `old_key`) starts the receiver, stalls
+/// outside a send past its drop timeout and is retired; its successor (requesting `new_key`)
+/// inherits the running receiver, stops it before its own Start; the old worker resumes and exits
+/// with nothing more on the wire (read through `wire`).
+fn retire_then_replace(fake: &Fake, old_key: &PortKey, new_key: &PortKey, wire: &PortKey) {
+    let key = wire;
+    let sent = || fake.sent(key).iter().map(|m| m[0]).collect::<Vec<u8>>();
+    let old_clock = MidiClock::new(T0);
+    let (mut old, mut old_publisher) = worker(fake, &old_clock, old_key, 1);
     acknowledge(&mut old, &old_clock);
     old_publisher.publish_test(AppliedKind::Start, 0, true, 48_000, host(48_000));
     old_clock.step_to(host(48_000));
@@ -268,7 +358,7 @@ fn a_retired_workers_exit_stop_never_follows_its_successors_start() {
     assert!(!old_shared.finished.load(Ordering::Acquire), "the old worker is still stuck past the drop timeout");
 
     let new_clock = MidiClock::new(host(48_000));
-    let (mut new, mut new_publisher) = worker(&fake, &new_clock, &key, 2);
+    let (mut new, mut new_publisher) = worker(fake, &new_clock, new_key, 2);
     acknowledge(&mut new, &new_clock);
     assert_eq!(sent(), [START, STOP], "the successor inherited the running receiver: its Stop first");
     new_publisher.publish_test(AppliedKind::Start, 0, true, 96_000, host(96_000));
@@ -352,4 +442,26 @@ fn a_still_active_plans_map_survives_eight_newer_plans_and_an_evicted_one_fails_
     clock.step_to(host(144_000));
     assert_eq!(out.sync_status().ports[0].status, Status::Fault, "no map for an evicted plan: faulted, nothing scheduled");
     assert_eq!(fake.sent(&key).iter().map(|m| m[0]).collect::<Vec<_>>(), [0xf2, 0xfb, STOP], "nothing started without its map");
+}
+
+/// Round 2 review item 0c: the Resync mailbox is bounded whatever control asks for: only a port
+/// of the configuration the worker accepted is left, one entry per port, at most `SYNC_PORTS`
+/// (negative control: with every request kept, the held worker's mailbox grew past the bound).
+#[test]
+fn the_resync_mailbox_keeps_only_configured_ports_and_at_most_one_workers_ports() {
+    let mut rig = Rig::new(&[0.0]);
+    rig.out.shared.stall.store(true, Ordering::Release);
+    until("the worker is held", || rig.out.shared.stalled.load(Ordering::Acquire));
+    let port = |i: usize| MidiOutPort { backend: "fake".into(), name: format!("Many {i}"), ordinal: 0, id: String::new() };
+    let many: Vec<_> = (0..sync_host::SYNC_PORTS + 4).map(|i| sync_host::SyncOutput { port: port(i), config: sync::PortConfig::default() }).collect();
+    rig.out.sync_outputs(many);
+    assert!(!rig.out.sync_resync(port_of(&rig.keys[0])), "a port the accepted configuration no longer names");
+    assert!(!rig.out.sync_resync(port(999)), "an unknown port");
+    let left = (0..sync_host::SYNC_PORTS + 4).filter(|&i| rig.out.sync_resync(port(i))).count();
+    assert_eq!(left, sync_host::SYNC_PORTS);
+    assert!(rig.out.sync_resync(port(0)), "a port already waiting is still left (once)");
+    assert_eq!(rig.out.shared.mail.lock().unwrap().resync.len(), sync_host::SYNC_PORTS);
+    rig.out.shared.stall.store(false, Ordering::Release);
+    rig.clock.settle();
+    assert!(rig.out.shared.mail.lock().unwrap().resync.is_empty(), "the worker took them");
 }

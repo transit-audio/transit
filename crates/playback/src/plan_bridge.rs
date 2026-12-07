@@ -317,16 +317,17 @@ pub struct ReturnReport {
 }
 
 /// Main-thread compiler, publisher and reclaimer. Never held or dropped by a callback.
-/// Plans whose tempo maps a [`MapBook`] keeps (the newest), besides the active plan's.
+/// Plans whose tempo maps a [`MapBook`] keeps besides the active plan's: the newest this many
+/// other plans (so at most this many plus one maps).
 pub const MAP_BOOK: usize = 8;
 
 /// The tempo maps of issued plans, for the transport sender on the MIDI output worker (ADR 0043
 /// section 5; installment 1d part 2, the part 1 review's finding 7). The control side writes each
 /// plan's map here **before** it publishes the plan to the callback, so by the time the callback
 /// can adopt a plan (and publish a record naming it) its map is here already. The book keeps the
-/// newest [`MAP_BOOK`] maps and, however many newer plans are issued, the map of the plan the
-/// control side knows to be active. A reader that asks for an older plan finds nothing and fails
-/// closed.
+/// map of the plan the control side knows to be active, however many newer plans are issued, and
+/// the maps of the newest [`MAP_BOOK`] other plans. A reader that asks for an older plan finds
+/// nothing and fails closed.
 #[derive(Default)]
 pub struct MapBook {
     maps: std::sync::Mutex<Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>>,
@@ -338,7 +339,7 @@ impl MapBook {
         let mut maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         maps.retain(|(generation, _)| *generation != plan);
         maps.push((plan, map));
-        while maps.len() > MAP_BOOK {
+        while maps.iter().filter(|(generation, _)| *generation != active).count() > MAP_BOOK {
             let Some(oldest) = maps.iter().position(|(generation, _)| *generation != active) else { break };
             maps.remove(oldest);
         }

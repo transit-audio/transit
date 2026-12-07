@@ -22,8 +22,14 @@
 //! leases after its exit Stops.
 //!
 //! Leases live in one process-wide table keyed by the backend's port domain
-//! ([`transit_midi_io::MidiIo::domain`]) and the port's identity, so in-process fakes never share
-//! one.
+//! ([`transit_midi_io::MidiIo::domain`]) and the **resolved endpoint** identity of the opened
+//! handle ([`transit_midi_io::OutputHandle::key`]), never the identity the port was requested by:
+//! a key with a stale name and the endpoint's id, and a legacy id-less key that resolves to the same
+//! identified endpoint, are one lease; an identified endpoint and an anonymous endpoint that share a
+//! name and ordinal are two (the part 1 review round 2, finding 1). In-process fakes never share a
+//! domain. A lease nobody holds, whose receiver is known stopped, and that no worker references, is
+//! dropped from the table at the next lookup, so the table keeps only endpoints in use or left
+//! possibly running.
 
 use super::Shared;
 use super::sync::Message;
@@ -87,17 +93,30 @@ pub(super) enum Claim {
     Busy,
 }
 
-/// The same port: one backend, and the same id (or, without one, the same name and ordinal).
-fn same(a: &PortKey, b: &PortKey) -> bool {
-    a.backend == b.backend && if a.id.is_empty() || b.id.is_empty() { a.name == b.name && a.ordinal == b.ordinal } else { a.id == b.id }
+/// The same endpoint, for two keys as opened handles resolved them: one backend, and the same id,
+/// or both without one and the same name and (anonymous) ordinal. An identified endpoint is never
+/// an anonymous one.
+fn same_endpoint(a: &PortKey, b: &PortKey) -> bool {
+    a.backend == b.backend
+        && a.id.is_empty() == b.id.is_empty()
+        && if a.id.is_empty() { a.name == b.name && a.ordinal == b.ordinal } else { a.id == b.id }
 }
 
 static LEASES: Mutex<Vec<Arc<Lease>>> = Mutex::new(Vec::new());
 
-/// The lease of the port `key` in the port domain `domain`.
+/// The lease of the endpoint `key` (as an opened handle resolved it) in the port domain `domain`.
 pub(super) fn lease(domain: u64, key: &PortKey) -> Arc<Lease> {
     let mut leases = lock(&LEASES);
-    if let Some(lease) = leases.iter().find(|l| l.domain == domain && same(&l.key, key)) {
+    // Only the table references it (no worker holds the `Arc`, so none is inside a send): drop it
+    // when nobody holds it and its receiver is known stopped.
+    leases.retain(|l| {
+        Arc::strong_count(l) > 1
+            || match l.state.try_lock() {
+                Ok(state) => state.holder.is_some() || state.running,
+                Err(_) => true,
+            }
+    });
+    if let Some(lease) = leases.iter().find(|l| l.domain == domain && same_endpoint(&l.key, key)) {
         return Arc::clone(lease);
     }
     let lease = Arc::new(Lease { domain, key: key.clone(), state: Mutex::new(State::default()) });
@@ -106,6 +125,11 @@ pub(super) fn lease(domain: u64, key: &PortKey) -> Arc<Lease> {
 }
 
 impl Lease {
+    /// The lease is the endpoint `key` (as an opened handle resolved it).
+    pub(super) fn names(&self, key: &PortKey) -> bool {
+        same_endpoint(&self.key, key)
+    }
+
     /// Claim the lease for the worker `instance` (whose shared state is `shared`), without waiting.
     pub(super) fn claim(&self, instance: u64, shared: &Arc<Shared>) -> Claim {
         let mut state = match self.state.try_lock() {

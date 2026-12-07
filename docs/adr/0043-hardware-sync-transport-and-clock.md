@@ -1307,3 +1307,11 @@ Installment 1b of slice 1 adds sync-preference persistence, observational pendin
 - Item 6, only the strict rule that an identified port never matches an anonymous one.
 - Item 7, only the policy that an empty sync configuration writes no `midi_sync` key.
 - Item 7, additionally: when a merged sync value would not reload as the configuration being saved, replacing the entire `midi_sync` value rather than refusing the save or preserving recoverable unknown siblings separately.
+
+## Amendment 2026-12-07: installment 1d, a Stop owed under an unmeasured compensation
+
+Proposed 2026-12-07; not yet judged. The entry names the question it answers, followed by the added rule.
+
+1. **Unsettled basis.** Question: when is a Stop due that an applied record owes while the compensation A of that record's plan has not been measured?
+
+   Each applied record states whether its compensation was measured under its plan; it was not from a plan's adoption until a block renders under that plan, and before a runtime's first rendered block. No Start, Continue, Song Position or recovery deadline is derived from such a record: that work is held until a record with a measured compensation arrives, and is then scheduled from the record it was held from. A Stop such a record owes is the one exception: it is due at once rather than at its jump boundary, so the receiver may stop up to A plus the output delay early, never late. For unsettled records only, this conservative exception replaces section 5's rule that the Stop is due at the jump boundary, never early enough to truncate the old lap.

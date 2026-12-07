@@ -844,3 +844,28 @@ fn an_issued_plans_tempo_map_is_in_the_book_before_the_callback_can_adopt_it() {
     assert_eq!(audio.engine().active().generation, issued);
     control.retire(audio);
 }
+
+/// The map book's retention (round 2 review, item 0b): the active plan's map however many newer
+/// plans are issued, plus the newest `MAP_BOOK` other plans, whether or not the active plan is
+/// itself the newest (negative control: the earlier rule kept eight in all, so the eighth newest
+/// other plan was evicted).
+#[test]
+fn the_map_book_keeps_the_active_plan_and_the_newest_other_plans() {
+    let g = PlanGeneration::from_raw;
+    let map = || Arc::new(transit_time::TempoMap::default());
+    let book = plan_bridge::MapBook::default();
+    let active = g(1);
+    for n in 1..=12 {
+        book.issue(g(n), map(), active);
+    }
+    let kept: Vec<u64> = (0..=12).filter(|&n| book.get(g(n)).is_some()).collect();
+    let newest: Vec<u64> = (13 - plan_bridge::MAP_BOOK as u64..=12).collect();
+    assert_eq!(kept, [vec![1], newest].concat(), "the active plan and the newest {} others", plan_bridge::MAP_BOOK);
+    // The active plan among the newest: the newest `MAP_BOOK` others and it.
+    let book = plan_bridge::MapBook::default();
+    for n in 1..=12 {
+        book.issue(g(n), map(), g(n));
+    }
+    let kept: Vec<u64> = (0..=12).filter(|&n| book.get(g(n)).is_some()).collect();
+    assert_eq!(kept, (12 - plan_bridge::MAP_BOOK as u64..=12).collect::<Vec<_>>());
+}
