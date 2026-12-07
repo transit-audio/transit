@@ -107,9 +107,13 @@ struct Core {
 impl Core {
     /// Reads the audio ports, sizes their buffers and activates (inactive instance, main thread).
     /// Returns the latency read after a successful activation, `None` when it failed.
-    fn activate(&mut self, id: &str) -> Option<usize> {
-        let ins = self.inst.audio_ports(true);
-        let outs = self.inst.audio_ports(false);
+    fn activate(&mut self, info: &PluginInfo) -> Option<usize> {
+        let id = info.id;
+        let (declared_ins, ins) = self.inst.audio_ports(true);
+        let (declared_outs, outs) = self.inst.audio_ports(false);
+        if let Some(w) = crate::ffi::port_limit_warning(info.name, declared_ins, declared_outs) {
+            log::warn!("{w}");
+        }
         self.in_main = pick_main(&ins);
         self.out_main = pick_main(&outs);
         self.key_port = pick_key(&ins, self.in_main);
@@ -384,7 +388,7 @@ impl Shared {
         // Cleared first: a request made while it reactivates asks again.
         self.host.restart.store(false, Ordering::Relaxed);
         core.inst.deactivate();
-        let activated = core.activate(self.info.id);
+        let activated = core.activate(self.info);
         self.publish_activation(core, activated.is_some());
         self.key_input.store(core.key_port.is_some(), Ordering::Relaxed);
         let Some(latency) = activated else {
@@ -483,7 +487,7 @@ impl ClapPlugin {
         let host = inst.host_state();
         let link = inst.link();
         let key_input = {
-            let ins = inst.audio_ports(true);
+            let (_, ins) = inst.audio_ports(true);
             pick_key(&ins, pick_main(&ins)).is_some()
         };
         let view: Box<[AtomicU64]> =
@@ -974,7 +978,7 @@ impl Plugin for ClapPlugin {
         self.status = ProcessStatus::Continue;
         // A full (re)activation answers any restart request, including one left half done.
         self.host.restart.store(false, Ordering::Relaxed);
-        let activated = core.activate(self.info.id);
+        let activated = core.activate(self.info);
         shared.publish_activation(&core, activated.is_some());
         self.take_dialect();
         let latency = activated.unwrap_or(0);

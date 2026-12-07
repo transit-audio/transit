@@ -23,6 +23,10 @@ pub(crate) struct OutSink<'a> {
     pub frames: u32,
 }
 
+/// Most output note ports searched for a readable one (the audio port cap before #298 raised it;
+/// kept so that raising the audio limit changes nothing here).
+const MAX_NOTE_OUT_PORTS: u32 = 16;
+
 /// The dialects a stage reads an output port in (ADR 0064, decision 2.1).
 const READABLE: u32 = CLAP_NOTE_DIALECT_CLAP | CLAP_NOTE_DIALECT_MIDI | CLAP_NOTE_DIALECT_MIDI_MPE;
 
@@ -35,7 +39,7 @@ impl Instance {
         let (Some(count), Some(get)) = (p.count, p.get) else { return (0, None) };
         // SAFETY: vtable call with its instance.
         let n = unsafe { count(self.plugin, false) };
-        let read = (0..n.min(MAX_PORTS)).find(|&i| {
+        let read = (0..n.min(MAX_NOTE_OUT_PORTS)).find(|&i| {
             // SAFETY: plain data; all-zero is valid.
             let mut info: clap_note_port_info = unsafe { std::mem::zeroed() };
             // SAFETY: index below the count; `info` is writable.

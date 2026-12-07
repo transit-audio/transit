@@ -34,6 +34,18 @@ pub(crate) struct PortInfo {
     pub main: bool,
 }
 
+/// The warning for audio ports cut to the first `MAX_PORTS` in either direction (#298): the
+/// plug-in still activates and plays with those, and the warning names it and the counts it
+/// declared. `None` within the limit.
+pub(crate) fn port_limit_warning(plugin: &str, declared_inputs: u32, declared_outputs: u32) -> Option<String> {
+    let over: Vec<String> = [("input", declared_inputs), ("output", declared_outputs)]
+        .into_iter()
+        .filter(|&(_, n)| n > MAX_PORTS)
+        .map(|(dir, n)| format!("{n} audio {dir} ports"))
+        .collect();
+    (!over.is_empty()).then(|| format!("{plugin}: declares {}; only the first {MAX_PORTS} per direction are connected", over.join(" and ")))
+}
+
 /// One parameter as reported by `clap_plugin_params.get_info`.
 #[derive(Debug, Clone)]
 pub(crate) struct RawParam {
@@ -204,12 +216,15 @@ impl Instance {
         ok.then(|| read_name(&buf)).filter(|s| !s.is_empty())
     }
 
-    pub fn audio_ports(&self, is_input: bool) -> Vec<PortInfo> {
+    /// The audio ports the plug-in declares in one direction, and the first `MAX_PORTS` of them
+    /// (the ones the host provides buffers for, #298).
+    pub fn audio_ports(&self, is_input: bool) -> (u32, Vec<PortInfo>) {
         // SAFETY: see `params`.
-        let Some(p) = (unsafe { self.ports.as_ref() }) else { return Vec::new() };
-        let (Some(count), Some(get)) = (p.count, p.get) else { return Vec::new() };
+        let Some(p) = (unsafe { self.ports.as_ref() }) else { return (0, Vec::new()) };
+        let (Some(count), Some(get)) = (p.count, p.get) else { return (0, Vec::new()) };
         // SAFETY: vtable call with its instance.
-        let n = unsafe { count(self.plugin, is_input) }.min(MAX_PORTS);
+        let declared = unsafe { count(self.plugin, is_input) };
+        let n = declared.min(MAX_PORTS);
         let mut out = Vec::new();
         for i in 0..n {
             // SAFETY: plain data; all-zero (null port_type pointer) is valid.
@@ -222,7 +237,7 @@ impl Instance {
                 out.push(PortInfo { channels: 0, main: false });
             }
         }
-        out
+        (declared, out)
     }
 
     pub fn note_port(&self) -> Option<NotePort> {

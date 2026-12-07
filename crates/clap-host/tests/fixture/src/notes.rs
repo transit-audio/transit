@@ -13,10 +13,13 @@
 //!   error (the factory returns no instance, "Fixture Probe Error"), one that ends the process on
 //!   creation ("Fixture Probe Crash"), one that never returns from creation ("Fixture Probe
 //!   Block"), then "Fixture Notes Silent".
+//! - feature `ports`: "Fixture Ports 32" and "Fixture Ports 65" (feature `instrument`: 32 and 65
+//!   stereo audio output ports, port 0 the main one, and an input note port with the CLAP and MIDI
+//!   dialects; #298). They write `port + 1` into every channel of each output port they are given.
 //!
 //! "Fixture Notes" and the note effects write scripted note output and record what the host does
-//! (`generator.rs`, ADR 0064 slice HM1); the others write nothing, and every audio output buffer
-//! is silent. The blocking plug-in first writes `blocking.mark` into the process's working folder,
+//! (`generator.rs`, ADR 0064 slice HM1); the others but the `ports` pair write nothing, and every
+//! audio output buffer is silent. The blocking plug-in first writes `blocking.mark` into the process's working folder,
 //! so a test can see that its probe child is inside the creation before it stops it.
 
 // Each build lists one set, so the ids and descriptors of the other sets go unused in it.
@@ -64,6 +67,8 @@ static PROBE_ESCAPE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.pr
 static PROBE_HELPER_CRASH_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-helper-crash", c"Fixture Probe Helper Crash", &EFFECT);
 static PROBE_CHATTER_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-chatter", c"Fixture Probe Chatter", &EFFECT);
 static PROBE_LONG_LINE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-long-line", c"Fixture Probe Long Line", &EFFECT);
+static PORTS_32_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.ports-32", c"Fixture Ports 32", &INSTRUMENT);
+static PORTS_65_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.ports-65", c"Fixture Ports 65", &INSTRUMENT);
 
 #[cfg(feature = "notes")]
 pub(crate) static DESCS: [&clap_plugin_descriptor; 2] = [&NOTES_DESC, &NOTES_SILENT_DESC];
@@ -97,6 +102,9 @@ pub(crate) static DESCS: [&clap_plugin_descriptor; 9] = [
     &NOTES_DESC,
 ];
 
+#[cfg(all(feature = "ports", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges"))))]
+pub(crate) static DESCS: [&clap_plugin_descriptor; 2] = [&PORTS_32_DESC, &PORTS_65_DESC];
+
 /// The ports a plug-in declares.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shape {
@@ -114,6 +122,26 @@ pub(crate) enum Shape {
     PortsIncomplete,
     /// 5000 note outputs declared; no audio.
     PortFlood,
+    /// 32 stereo audio outs, each written with its number; note in.
+    Ports32,
+    /// 65 stereo audio outs, each written with its number; note in.
+    Ports65,
+}
+
+impl Shape {
+    /// The audio output ports it declares.
+    fn audio_outs(self) -> u32 {
+        match self {
+            Shape::Generator | Shape::Silent => 1,
+            Shape::Ports32 => 32,
+            Shape::Ports65 => 65,
+            _ => 0,
+        }
+    }
+    /// What it writes into output port `port`.
+    fn output_value(self, port: usize) -> f32 {
+        if matches!(self, Shape::Ports32 | Shape::Ports65) { (port + 1) as f32 } else { 0.0 }
+    }
 }
 
 #[repr(C)]
@@ -153,6 +181,10 @@ pub(crate) fn create(id: &CStr, host: *const clap_host) -> Option<*const clap_pl
         (&PORTS_INCOMPLETE_DESC, Shape::PortsIncomplete)
     } else if id == c"org.soundcraft.test.port-flood" {
         (&PORT_FLOOD_DESC, Shape::PortFlood)
+    } else if id == c"org.soundcraft.test.ports-32" {
+        (&PORTS_32_DESC, Shape::Ports32)
+    } else if id == c"org.soundcraft.test.ports-65" {
+        (&PORTS_65_DESC, Shape::Ports65)
     } else if id == c"org.soundcraft.test.probe-helper" {
         spawn_helper("helper", false);
         block()
@@ -308,16 +340,16 @@ unsafe extern "C" fn stop_processing(_p: *const clap_plugin) {}
 unsafe extern "C" fn reset(_p: *const clap_plugin) {}
 unsafe extern "C" fn on_main_thread(_p: *const clap_plugin) {}
 
-unsafe extern "C" fn process(_p: *const clap_plugin, pr: *const clap_process) -> clap_process_status {
-    // SAFETY: the host passes a valid process struct for this call.
-    let pr = unsafe { &*pr };
+unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> clap_process_status {
+    // SAFETY: the host passes a live plug-in of this module and a valid process struct for this call.
+    let (shape, pr) = unsafe { (note(p).shape, &*pr) };
     for i in 0..pr.audio_outputs_count as usize {
         // SAFETY: `audio_outputs_count` buffers, each with `channel_count` channels of
         // `frames_count` samples, owned by the host for this call.
         unsafe {
             let out = &*pr.audio_outputs.add(i);
             for c in 0..out.channel_count as usize {
-                std::slice::from_raw_parts_mut(*out.data32.add(c), pr.frames_count as usize).fill(0.0);
+                std::slice::from_raw_parts_mut(*out.data32.add(c), pr.frames_count as usize).fill(shape.output_value(i));
             }
         }
     }
@@ -326,7 +358,7 @@ unsafe extern "C" fn process(_p: *const clap_plugin, pr: *const clap_process) ->
 
 unsafe extern "C" fn audio_count(p: *const clap_plugin, is_input: bool) -> u32 {
     // SAFETY: the host passes a live plug-in of this module.
-    u32::from(!is_input && matches!(unsafe { note(p) }.shape, Shape::Generator | Shape::Silent))
+    if is_input { 0 } else { unsafe { note(p) }.shape.audio_outs() }
 }
 
 unsafe extern "C" fn audio_get(p: *const clap_plugin, index: u32, is_input: bool, info: *mut clap_audio_port_info) -> bool {
@@ -336,9 +368,9 @@ unsafe extern "C" fn audio_get(p: *const clap_plugin, index: u32, is_input: bool
     }
     // SAFETY: the host passes a writable clap_audio_port_info.
     let info = unsafe { &mut *info };
-    info.id = 1;
+    info.id = index + 1;
     write_name(&mut info.name, c"out");
-    info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+    info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
     info.channel_count = 2;
     info.port_type = CLAP_PORT_STEREO.as_ptr();
     info.in_place_pair = clap_sys::id::CLAP_INVALID_ID;

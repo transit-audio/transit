@@ -51,6 +51,22 @@ pub fn note_effects_fixture_dir() -> &'static Path {
     DIR.get_or_init(|| install(&["--features", "note-effects"], "clap-note-effects-fixture-target", "clap-note-effects-install", "NoteEffects", 3))
 }
 
+/// Builds the fixture with its `ports` feature once and returns a folder containing `Ports.clap`
+/// with "Fixture Ports 32" and "Fixture Ports 65" (#298).
+#[allow(dead_code)]
+pub fn ports_fixture_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| install(&["--features", "ports"], "clap-ports-fixture-target", "clap-ports-install", "Ports", 2))
+}
+
+/// The same `ports` build for the private-FFI unit tests, not registered (see
+/// [`unregistered_fixture_dir`]).
+#[allow(dead_code)]
+pub fn unregistered_ports_fixture_dir() -> &'static Path {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| install(&["--features", "ports"], "clap-ports-fixture-target", "clap-ports-unit-install", "Ports", 0))
+}
+
 fn install(features: &[&str], target_dir: &str, install_dir: &str, name: &str, plugins: usize) -> PathBuf {
     transit_clap_host::set_scan_extra_dirs_only(true);
     let dir = Path::new(option_env!("CARGO_TARGET_TMPDIR").unwrap_or(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/tmp")))
