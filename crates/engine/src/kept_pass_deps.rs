@@ -58,6 +58,7 @@ pub(crate) enum Node {
     Plain,
     /// Something that may redirect but cannot be read as a link (on Windows, a reparse point that
     /// is neither a symbolic link nor a junction).
+    #[cfg_attr(not(any(windows, test)), expect(dead_code, reason = "only the Windows disk probe and the tests build this variant"))]
     Unclear,
 }
 
