@@ -45,6 +45,20 @@ pub(crate) trait Probe {
     fn read_to_string(&self, path: &Path) -> std::io::Result<String>;
     /// The entries of a directory ([`std::fs::read_dir`]), each its own result.
     fn read_dir(&self, path: &Path) -> std::io::Result<Vec<std::io::Result<PathBuf>>>;
+    /// What the node at `path` itself is, its last name not followed ([`std::fs::symlink_metadata`]).
+    fn node(&self, path: &Path) -> std::io::Result<Node>;
+}
+
+/// What a file system node is, not following it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Node {
+    /// A link (a symbolic link, or on Windows a junction) and its target as stored in it.
+    Link(PathBuf),
+    /// A file or a folder that is not a link.
+    Plain,
+    /// Something that may redirect but cannot be read as a link (on Windows, a reparse point that
+    /// is neither a symbolic link nor a junction).
+    Unclear,
 }
 
 /// The file system itself.
@@ -66,6 +80,23 @@ impl Probe for Disk {
     fn read_dir(&self, path: &Path) -> std::io::Result<Vec<std::io::Result<PathBuf>>> {
         Ok(std::fs::read_dir(path)?.map(|entry| entry.map(|d| d.path())).collect())
     }
+
+    fn node(&self, path: &Path) -> std::io::Result<Node> {
+        let meta = std::fs::symlink_metadata(path)?;
+        // On Windows a symbolic link and a junction are both links here, and read as one.
+        if meta.file_type().is_symlink() {
+            return std::fs::read_link(path).map(Node::Link);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Ok(Node::Unclear);
+            }
+        }
+        Ok(Node::Plain)
+    }
 }
 
 /// What holds the folder `folder` under the autosave `root`; empty when nothing does. `open` are
@@ -79,9 +110,9 @@ impl Probe for Disk {
 /// audio or continuation file inside it; a pending file entry's path inside it (with or without a
 /// source); a legacy text entry any of whose candidate paths does. A surviving recording plan
 /// (`recording.json`) whose take or journal path lies inside it holds it too. (A journal file
-/// names no path, so it holds nothing.) Stored paths resolve as an open resolves them; a path is
-/// inside the folder when the file system resolves it, or any folder on the way to it, into the
-/// folder (see [`Inside::holds`]). A root, folder, snapshot, plan, origin or marker whose state
+/// names no path, so it holds nothing.) Stored paths resolve as an open resolves them; a path
+/// depends on the folder when any node the file system meets while resolving it, a link on the
+/// way included, lies inside the folder (see [`Inside::holds`]). A root, folder, snapshot, plan, origin or marker whose state
 /// cannot be read, and a path that cannot be resolved or compared, hold the folder as
 /// [`Dependency::Unknown`].
 pub fn dependencies(root: &Path, folder: &Path, open: &[&Session], links: Option<&Path>) -> Vec<Dependency> {
@@ -260,9 +291,111 @@ struct Inside {
     canonical: PathBuf,
 }
 
+/// The most links one path may pass through before it counts as one that cannot be resolved (below
+/// the 40 of Linux, so the check gives up before the file system does).
+const MAX_LINKS: usize = 32;
+
 impl Inside {
-    /// Whether the absolute `path` depends on the folder: the file system resolves it, or any
-    /// folder on the way to it, into the folder. The path is resolved as it is written, before
+    fn contains(&self, path: &Path) -> bool {
+        path.starts_with(&self.canonical)
+    }
+
+    /// Whether the absolute `path` depends on the folder: any file system node visited while
+    /// resolving it lies inside the folder, the links on the way included (deleting the folder
+    /// would break the path even when it ends outside). Three readings, any of which holds:
+    /// [`Inside::endpoints`] (the path and each of its prefixes resolved whole), and
+    /// [`Inside::walk`] with and without folding `..` lexically first (as a Windows path is, and
+    /// as a Unix path is not), so each platform's reading is one of them. An error in any reading
+    /// is `Err`, which holds.
+    fn holds(&self, probe: &dyn Probe, path: &Path) -> Result<bool, String> {
+        Ok(self.endpoints(probe, path)? || self.walk(probe, path, false)? || self.walk(probe, path, true)?)
+    }
+
+    /// Resolve the absolute `path` one name at a time through the file system and tell whether any
+    /// node visited lies inside the folder. From the root's canonical path, each name is looked at
+    /// unfollowed ([`Probe::node`]) at `<where the walk is>/<name>`, and that location is tested
+    /// first: a link inside the folder holds it before it is followed. A plain node moves the walk
+    /// to its canonical path (tested again). A link is followed: its target (absolute, or relative
+    /// to the link's folder) followed by the names still to come becomes the path walked, from its
+    /// root (folded again when `fold`). A `..` goes to the parent of where the walk is (with every
+    /// link before it resolved, as Unix resolves it). From the first name that is not found, the
+    /// rest is applied by name (`..` removing the name before it), every location tested. Not
+    /// found is the only error that counts as absence: any other failure, an unclear node, a link
+    /// target that is neither absolute nor relative (a Windows path rooted on no drive, or a
+    /// drive with no root), and more than [`MAX_LINKS`] links (a loop among them) are `Err`.
+    fn walk(&self, probe: &dyn Probe, path: &Path, fold: bool) -> Result<bool, String> {
+        let mut path = if fold { folded(path) } else { path.to_path_buf() };
+        let mut links = 0;
+        'path: loop {
+            let comps: Vec<Component<'_>> = path.components().collect();
+            let base = match comps.iter().position(|c| matches!(c, Component::RootDir)) {
+                Some(i) if path.is_absolute() => i + 1,
+                _ => return Err(format!("{}: not an absolute path", path.display())),
+            };
+            let root: PathBuf = comps[..base].iter().collect();
+            let mut at = probe.canonicalize(&root).map_err(|err| format!("{}: {err}", root.display()))?;
+            if self.contains(&at) {
+                return Ok(true);
+            }
+            let mut missing = false;
+            for (i, c) in comps.iter().enumerate().skip(base) {
+                let name = match c {
+                    Component::CurDir => continue,
+                    Component::ParentDir => {
+                        at.pop();
+                        if self.contains(&at) {
+                            return Ok(true);
+                        }
+                        continue;
+                    }
+                    Component::Normal(name) => name,
+                    Component::Prefix(_) | Component::RootDir => return Err(format!("{}: a root inside the path", path.display())),
+                };
+                let next = at.join(name);
+                if self.contains(&next) {
+                    return Ok(true);
+                }
+                if missing {
+                    at = next;
+                    continue;
+                }
+                match probe.node(&next) {
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        missing = true;
+                        at = next;
+                    }
+                    Err(err) => return Err(format!("{}: {err}", next.display())),
+                    Ok(Node::Unclear) => return Err(format!("{}: it may redirect, and cannot be read as a link", next.display())),
+                    Ok(Node::Plain) => {
+                        at = probe.canonicalize(&next).map_err(|err| format!("{}: {err}", next.display()))?;
+                        if self.contains(&at) {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(Node::Link(target)) => {
+                        links += 1;
+                        if links > MAX_LINKS {
+                            return Err(format!("{}: more than {MAX_LINKS} links on the way (or a loop)", next.display()));
+                        }
+                        if !target.is_absolute() && (target.has_root() || matches!(target.components().next(), Some(Component::Prefix(_)))) {
+                            return Err(format!("{} leads to {}, which is neither absolute nor relative", next.display(), target.display()));
+                        }
+                        // `at` is the link's folder; an absolute target replaces it.
+                        let mut then = at.join(&target);
+                        for rest in &comps[i + 1..] {
+                            then.push(rest.as_os_str());
+                        }
+                        path = if fold { folded(&then) } else { then };
+                        continue 'path;
+                    }
+                }
+            }
+            return Ok(false);
+        }
+    }
+
+    /// Whether the absolute `path` resolves, or any of its prefixes resolves, into the folder,
+    /// each resolved whole by the file system. The path is resolved as it is written, before
     /// anything is folded: first the whole path, then each of its prefixes (the root, the root and
     /// its first name, and so on). A prefix that exists and resolves into the folder holds it
     /// (the way to the file goes through the folder). When the whole path exists, its resolution
@@ -270,7 +403,7 @@ impl Inside {
     /// prefix followed by the rest of its names, a `..` there removing the name before it (none of
     /// those names exists, so none is a link). Only "not found" counts as not existing: any other
     /// failure, a path that is not absolute and a path none of whose prefixes exists are `Err`.
-    fn holds(&self, probe: &dyn Probe, path: &Path) -> Result<bool, String> {
+    fn endpoints(&self, probe: &dyn Probe, path: &Path) -> Result<bool, String> {
         let comps: Vec<Component<'_>> = path.components().collect();
         let base = match comps.iter().position(|c| matches!(c, Component::RootDir)) {
             Some(i) if path.is_absolute() => i + 1,
@@ -312,4 +445,21 @@ impl Inside {
         }
         Ok(at.starts_with(&self.canonical))
     }
+}
+
+/// `path` with `.` dropped and each `..` removing the name before it (never the root), by name only.
+fn folded(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
