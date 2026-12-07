@@ -437,61 +437,8 @@ mod tests {
             assert!(!is_device_name(f), "{f}");
         }
     }
-
-    /// Every file a command reads or writes by path goes through `io` (`read_file`, `write_file`
-    /// and the other checked helpers there), which check the roots. Engine code that reaches for
-    /// the file system itself would bypass them, so none may: every file under `src/` except
-    /// `io.rs` and its `io/` submodules, this module and the test files. Audio is decoded into the session when it enters
-    /// it (import, open, sampler load), so playback and bounce read nothing from disk and need no
-    /// check of their own. Plug-in scans live in the host crates. The engine modules that read and
-    /// write a fixed folder are `autosave.rs` and the kept-pass modules (`kept_pass.rs` and its
-    /// `kept_pass_check.rs` and `kept_pass_deps.rs`): crash-recovery copies and kept recordings in
-    /// the app's own data folder, which no command names, so they are skipped too. (A kept pass's
-    /// audio is still read through the checked access: `check_read`, then `io::disk::probe`.)
-    #[test]
-    fn commands_do_not_touch_the_file_system_themselves() {
-        fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    walk(&path, files);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    files.push(path);
-                }
-            }
-        }
-        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = vec![];
-        walk(&src, &mut files);
-        assert!(files.iter().any(|f| f.ends_with("lib.rs")) && files.iter().any(|f| f.ends_with("cmd/file.rs")), "{files:?}");
-        let mut offenders = vec![];
-        for path in files {
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            // `io` and this module are the checked gateway; `autosave` and the kept-pass modules
-            // write the app's own recovery folder; `tests*.rs` are test-only modules.
-            let gateway = path.parent() == Some(src.as_path())
-                && matches!(
-                    name,
-                    "io.rs" | "file_access.rs" | "autosave.rs" | "midi_journal.rs" | "kept_pass.rs" | "kept_pass_check.rs" | "kept_pass_deps.rs"
-                );
-            // `io/` holds submodules of `io.rs` (the bounce writers), behind the same checks.
-            if gateway || path.starts_with(src.join("io")) || name.starts_with("tests") {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path).unwrap();
-            // Test modules (which build their own fixtures) come last in each file.
-            let code = text.split("#[cfg(test)]").next().unwrap_or("");
-            for (n, line) in code.lines().enumerate() {
-                let line = line.trim_start();
-                let touches =
-                    ["std::fs", "fs::", "File::open", "File::create", "OpenOptions", ".is_file()", ".exists()", ".is_dir()", "canonicalize"]
-                        .iter()
-                        .any(|w| line.contains(w));
-                if !line.starts_with("//") && touches {
-                    offenders.push(format!("{}:{}: {line}", path.display(), n + 1));
-                }
-            }
-        }
-        assert!(offenders.is_empty(), "use the checked helpers in crate::io (read_file, write_file, ...): {offenders:#?}");
-    }
 }
+
+#[cfg(test)]
+#[path = "file_access_guard_tests.rs"]
+mod guard_tests;
