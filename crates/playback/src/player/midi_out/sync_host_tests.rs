@@ -23,7 +23,7 @@ fn host(frame: u64) -> u64 {
 }
 
 fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    // A deadline is only a deadlock guard; success always needs the observed state.
+    // timing: stall-bound ten seconds catches a stuck output thread; success always requires the named state
     let deadline = Instant::now() + Duration::from_secs(10);
     while !ready() {
         assert!(Instant::now() < deadline, "MIDI output thread did not reach: {what}");
