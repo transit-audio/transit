@@ -208,7 +208,10 @@ impl Instance {
     /// (#298): more than `MAX_PORTS` ports, or a port of more than `MAX_PORT_CHANNELS` channels.
     /// CLAP's `process` must carry exactly the declared ports and channels, so a layout the host
     /// cannot give in full is refused whole, never cut (this host implements no port
-    /// configuration negotiation). The reason names the direction and the declared figure.
+    /// configuration negotiation). The reason names the direction and the declared figure. A port
+    /// whose information cannot be read is refused too, naming the direction and its index: a
+    /// failed query does not establish an empty port, and the plug-in may still process its real
+    /// layout, so no table the host built for it could be trusted to be long enough.
     pub fn audio_ports(&self, is_input: bool) -> Result<Vec<PortInfo>, String> {
         let dir = if is_input { "input" } else { "output" };
         // SAFETY: see `params`.
@@ -226,18 +229,16 @@ impl Instance {
             // SAFETY: plain data; all-zero (null port_type pointer) is valid.
             let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
             // SAFETY: index below the count; `info` is writable.
-            if unsafe { get(self.plugin, i, is_input, &mut info) } {
-                if info.channel_count > MAX_PORT_CHANNELS {
-                    return Err(format!(
-                        "audio {dir} port {i} declares {} channels; at most {MAX_PORT_CHANNELS} per port are supported",
-                        info.channel_count
-                    ));
-                }
-                out.push(PortInfo { channels: info.channel_count, main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 });
-            } else {
-                // Keep port indices aligned: an unreadable port still needs a (silent) buffer slot.
-                out.push(PortInfo { channels: 0, main: false });
+            if !unsafe { get(self.plugin, i, is_input, &mut info) } {
+                return Err(format!("audio {dir} port {i} could not be read; its channel layout is unknown"));
             }
+            if info.channel_count > MAX_PORT_CHANNELS {
+                return Err(format!(
+                    "audio {dir} port {i} declares {} channels; at most {MAX_PORT_CHANNELS} per port are supported",
+                    info.channel_count
+                ));
+            }
+            out.push(PortInfo { channels: info.channel_count, main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 });
         }
         Ok(out)
     }

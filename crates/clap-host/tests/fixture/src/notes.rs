@@ -68,7 +68,7 @@ static PROBE_ESCAPE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.pr
 static PROBE_HELPER_CRASH_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-helper-crash", c"Fixture Probe Helper Crash", &EFFECT);
 static PROBE_CHATTER_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-chatter", c"Fixture Probe Chatter", &EFFECT);
 static PROBE_LONG_LINE_DESC: clap_plugin_descriptor = desc(c"org.soundcraft.test.probe-long-line", c"Fixture Probe Long Line", &EFFECT);
-static PORTS_DESCS: [clap_plugin_descriptor; 10] = {
+static PORTS_DESCS: [clap_plugin_descriptor; 11] = {
     let p = &crate::ports::PLUGINS;
     [
         desc(p[0].0, p[0].1, &INSTRUMENT),
@@ -81,6 +81,7 @@ static PORTS_DESCS: [clap_plugin_descriptor; 10] = {
         desc(p[7].0, p[7].1, &INSTRUMENT),
         desc(p[8].0, p[8].1, &INSTRUMENT),
         desc(p[9].0, p[9].1, &INSTRUMENT),
+        desc(p[10].0, p[10].1, &INSTRUMENT),
     ]
 };
 
@@ -117,7 +118,7 @@ pub(crate) static DESCS: [&clap_plugin_descriptor; 9] = [
 ];
 
 #[cfg(all(feature = "ports", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges"))))]
-pub(crate) static DESCS: [&clap_plugin_descriptor; 10] = [
+pub(crate) static DESCS: [&clap_plugin_descriptor; 11] = [
     &PORTS_DESCS[0],
     &PORTS_DESCS[1],
     &PORTS_DESCS[2],
@@ -128,6 +129,7 @@ pub(crate) static DESCS: [&clap_plugin_descriptor; 10] = [
     &PORTS_DESCS[7],
     &PORTS_DESCS[8],
     &PORTS_DESCS[9],
+    &PORTS_DESCS[10],
 ];
 
 /// The ports a plug-in declares.
@@ -179,6 +181,10 @@ pub(crate) struct Note {
     pub(crate) gen_state: std::sync::Mutex<crate::generator::State>,
     /// Between `activate` and `deactivate` (the port-limit plug-ins check it in `process`).
     pub(crate) active: std::sync::atomic::AtomicBool,
+    /// How many times the host called `activate` (the port-limit plug-ins report it).
+    pub(crate) activations: std::sync::atomic::AtomicU32,
+    /// The audio port whose information cannot be read, `(is_input, index)` (`ports.rs`).
+    pub(crate) unreadable: std::sync::Mutex<Option<(bool, u32)>>,
 }
 
 /// The plug-in for one of this module's ids: `Some(null)` for the one whose creation fails,
@@ -247,6 +253,8 @@ pub(crate) fn create(id: &CStr, host: *const clap_host) -> Option<*const clap_pl
     }
     let b = Box::new(Note { plugin, shape, host, gen_state: std::sync::Mutex::new(crate::generator::State::default()),
         active: std::sync::atomic::AtomicBool::new(false),
+        activations: std::sync::atomic::AtomicU32::new(0),
+        unreadable: std::sync::Mutex::new(None),
     });
     let raw = Box::into_raw(b);
     // SAFETY: `raw` is the live box just leaked; it is freed in `destroy`.
@@ -358,7 +366,9 @@ unsafe extern "C" fn destroy(p: *const clap_plugin) {
 }
 unsafe extern "C" fn activate(p: *const clap_plugin, _sr: f64, _min: u32, _max: u32) -> bool {
     // SAFETY: the host passes a live plug-in of this module.
-    unsafe { note(p) }.active.store(true, std::sync::atomic::Ordering::Relaxed);
+    let n = unsafe { note(p) };
+    n.activations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    n.active.store(true, std::sync::atomic::Ordering::Relaxed);
     true
 }
 unsafe extern "C" fn deactivate(p: *const clap_plugin) {
@@ -399,7 +409,11 @@ unsafe extern "C" fn audio_count(p: *const clap_plugin, is_input: bool) -> u32 {
 
 unsafe extern "C" fn audio_get(p: *const clap_plugin, index: u32, is_input: bool, info: *mut clap_audio_port_info) -> bool {
     // SAFETY: the host passes a live plug-in of this module.
-    let Some(channels) = unsafe { note(p) }.shape.audio_port(is_input, index) else { return false };
+    let n = unsafe { note(p) };
+    let Some(channels) = n.shape.audio_port(is_input, index) else { return false };
+    if crate::ports::unreadable(n) == Some((is_input, index)) {
+        return false;
+    }
     // SAFETY: the host passes a writable clap_audio_port_info.
     let info = unsafe { &mut *info };
     info.id = index + if is_input { 1000 } else { 1 };
@@ -471,6 +485,9 @@ unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> 
         &NOTE_PORTS_WITHOUT_GET as *const _ as *const c_void
     } else if id == CLAP_EXT_NOTE_PORTS {
         &NOTE_PORTS as *const _ as *const c_void
+    // SAFETY: as above.
+    } else if id == CLAP_EXT_STATE && matches!(unsafe { note(p) }.shape, Shape::Ports(_)) {
+        &crate::ports::STATE as *const _ as *const c_void
     } else {
         std::ptr::null()
     }

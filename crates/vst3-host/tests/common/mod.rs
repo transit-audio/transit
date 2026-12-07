@@ -48,7 +48,7 @@ pub fn note_effects_fixture_dir() -> &'static Path {
 #[allow(dead_code)]
 pub fn buses_fixture_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| install(&["--features", "buses"], "vst3-buses-fixture-target", "vst3-buses-install", 12))
+    DIR.get_or_init(|| install(&["--features", "buses"], "vst3-buses-fixture-target", "vst3-buses-install", 13))
 }
 
 /// The same `buses` build for the private-FFI unit tests, not registered (see

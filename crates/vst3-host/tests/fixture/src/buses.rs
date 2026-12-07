@@ -14,6 +14,12 @@
 //! host left out was never activated, and each bus passed carries its declared channel count and a
 //! channel table. A violation is answered with `kResultFalse` and nothing is read or written. When
 //! the contract holds, it writes `bus + 1` into every channel of each output bus.
+//!
+//! Test controls, through the component state: a `setState` holds `;`-separated commands,
+//! `fail:in:<i>` or `fail:out:<i>` (that audio bus answers neither `getBusArrangement` nor
+//! `getBusInfo` from now on) and `readable` (every bus answers again); `getState` writes
+//! `activations=<n>`, how many times the host called `setActive(1)`, so a test can tell a refusal
+//! made before activation from a component that was activated.
 
 use super::*;
 use std::sync::Mutex;
@@ -67,6 +73,9 @@ const fn outs(buses: i32, channels: i32, extra: i32) -> Layout {
 const fn ins(buses: i32, channels: i32, extra: i32) -> Layout {
     Layout { ins: Dir { buses, channels, extra }, outs: Dir::MAIN_STEREO, info: false }
 }
+const fn both(buses: i32, channels: i32) -> Layout {
+    Layout { ins: Dir { buses, channels, extra: 0 }, outs: Dir { buses, channels, extra: 0 }, info: false }
+}
 const fn info_outs(channels: i32) -> Layout {
     Layout { ins: Dir::NONE, outs: Dir { buses: 1, channels, extra: 0 }, info: true }
 }
@@ -76,7 +85,7 @@ const fn cid(n: u32) -> TUID {
 }
 
 /// Every class of the set: class id, name and layout.
-pub(crate) const CLASSES: [(TUID, &str, Layout); 12] = [
+pub(crate) const CLASSES: [(TUID, &str, Layout); 13] = [
     (cid(0), "Fixture Buses 32", outs(32, 2, 0)),
     (cid(1), "Fixture Buses 64", outs(64, 2, 0)),
     (cid(2), "Fixture Buses 65", outs(65, 2, 0)),
@@ -89,6 +98,8 @@ pub(crate) const CLASSES: [(TUID, &str, Layout); 12] = [
     (cid(9), "Fixture Info 64 Channels", info_outs(64)),
     (cid(10), "Fixture Info 65 Channels", info_outs(65)),
     (cid(11), "Fixture Info Negative Channels", info_outs(-2)),
+    // Two stereo buses each way; a bus can be made unreadable (see the module docs).
+    (cid(12), "Fixture Buses Query", both(2, 2)),
 ];
 
 /// The speaker arrangement of `channels` channels: one bit per speaker (stereo is L and R).
@@ -107,6 +118,10 @@ struct State {
     violation: Option<&'static str>,
     /// Audio buses the host activated, per direction (inputs, outputs).
     on: [Vec<bool>; 2],
+    /// The audio bus that answers no layout query: `(side, index)` (0 inputs, 1 outputs).
+    unreadable: Option<(usize, i32)>,
+    /// `setActive(1)` calls.
+    activations: u32,
 }
 
 pub(crate) struct Buses {
@@ -138,6 +153,24 @@ impl Buses {
 
     fn violate(&self, what: &'static str) {
         self.state().violation.get_or_insert(what);
+    }
+
+    /// Audio bus `index` of `dir` answers no layout query (a test control).
+    fn unreadable(&self, dir: BusDirection, index: i32) -> bool {
+        self.state().unreadable == Some((side(dir), index))
+    }
+
+    fn command(&self, line: &str) {
+        let mut st = self.state();
+        match line.split(':').collect::<Vec<_>>().as_slice() {
+            ["readable"] => st.unreadable = None,
+            ["fail", dir @ ("in" | "out"), index] => {
+                if let Ok(i) = index.parse() {
+                    st.unreadable = Some((usize::from(*dir == "out"), i));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// The contract check of `process` (see the module docs), before any buffer is touched.
@@ -208,6 +241,9 @@ impl IComponentTrait for Buses {
         if index < 0 || index >= unsafe { self.getBusCount(media, dir) } {
             return kInvalidArgument;
         }
+        if media == MediaTypes_::kAudio as MediaType && self.unreadable(dir, index) {
+            return kResultFalse;
+        }
         // SAFETY: the host passes a writable BusInfo.
         let b = unsafe { &mut *bus };
         b.mediaType = media;
@@ -251,14 +287,38 @@ impl IComponentTrait for Buses {
         }
     }
     unsafe fn setActive(&self, state: TBool) -> tresult {
-        self.state().active = state != 0;
+        let mut st = self.state();
+        st.active = state != 0;
+        if state != 0 {
+            st.activations += 1;
+        }
         kResultOk
     }
-    unsafe fn setState(&self, _state: *mut IBStream) -> tresult {
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        // SAFETY: the host's stream, live for this call.
+        let Some(s) = (unsafe { ComRef::from_raw(state) }) else { return kInvalidArgument };
+        let mut text = Vec::new();
+        let mut buf = [0u8; 256];
+        loop {
+            let mut n = 0;
+            // SAFETY: `buf` is writable for its length; `n` is a local.
+            if unsafe { s.read(buf.as_mut_ptr().cast(), buf.len() as i32, &mut n) } != kResultOk || n <= 0 {
+                break;
+            }
+            text.extend_from_slice(&buf[..n as usize]);
+        }
+        for line in String::from_utf8_lossy(&text).split(';') {
+            self.command(line.trim());
+        }
         kResultOk
     }
-    unsafe fn getState(&self, _state: *mut IBStream) -> tresult {
-        kResultOk
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        // SAFETY: the host's stream, live for this call.
+        let Some(s) = (unsafe { ComRef::from_raw(state) }) else { return kInvalidArgument };
+        let mut text = format!("activations={}", self.state().activations).into_bytes();
+        let mut n = 0;
+        // SAFETY: `text` is readable for its length; `n` is a local.
+        unsafe { s.write(text.as_mut_ptr().cast(), text.len() as i32, &mut n) }
     }
 }
 
@@ -287,7 +347,9 @@ impl IAudioProcessorTrait for Buses {
         kResultTrue
     }
     unsafe fn getBusArrangement(&self, dir: BusDirection, index: i32, arr: *mut SpeakerArrangement) -> tresult {
-        let Some(c) = self.layout.dir(dir).channels_of(index).filter(|_| !self.layout.info) else { return kResultFalse };
+        let Some(c) = self.layout.dir(dir).channels_of(index).filter(|_| !self.layout.info && !self.unreadable(dir, index)) else {
+            return kResultFalse;
+        };
         // SAFETY: the host passes a writable SpeakerArrangement.
         unsafe { *arr = arrangement_of(c) };
         kResultOk

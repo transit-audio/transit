@@ -104,3 +104,18 @@ fn the_strict_fixture_fails_a_block_while_inactive() {
     let status = inst.process(FRAMES, 0, &mut inputs, &mut outputs, &[], 0, None, None, None);
     assert_eq!(status, Err(ProcessError::PluginReported));
 }
+
+#[test]
+fn a_port_whose_information_cannot_be_read_is_refused_in_either_direction_until_it_can() {
+    let inst = instance("Fixture Ports Query");
+    assert_eq!((channels(&inst.audio_ports(true).unwrap()), channels(&inst.audio_ports(false).unwrap())), (vec![2, 2], vec![2, 2]));
+    // A failed `get` does not make the port empty: the layout is unknown, so it is refused.
+    assert!(inst.load_state(b"fail:in:1"));
+    assert_eq!(inst.audio_ports(true), Err("audio input port 1 could not be read; its channel layout is unknown".into()));
+    assert_eq!(channels(&inst.audio_ports(false).unwrap()), [2, 2], "the other direction reads as before");
+    assert!(inst.load_state(b"fail:out:0"));
+    assert_eq!(inst.audio_ports(false), Err("audio output port 0 could not be read; its channel layout is unknown".into()));
+    assert_eq!(channels(&inst.audio_ports(true).unwrap()), [2, 2]);
+    assert!(inst.load_state(b"readable"));
+    assert_eq!((channels(&inst.audio_ports(true).unwrap()), channels(&inst.audio_ports(false).unwrap())), (vec![2, 2], vec![2, 2]), "readable again");
+}

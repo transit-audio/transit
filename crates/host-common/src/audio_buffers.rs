@@ -51,6 +51,15 @@ pub fn try_collect<T>(n: usize, mut f: impl FnMut(usize) -> T) -> Result<Vec<T>,
     Ok(v)
 }
 
+/// One entry per item of `src`, made by `f`, in one fallible reservation (a list whose length a
+/// plug-in declared).
+pub fn try_map<T, U>(src: &[T], f: impl FnMut(&T) -> U) -> Result<Vec<U>, TryReserveError> {
+    let mut v = Vec::new();
+    try_reserve(&mut v, src.len())?;
+    v.extend(src.iter().map(f));
+    Ok(v)
+}
+
 /// Zeroed planar buffers: `channels[p]` channels of `frames` samples for each port or bus `p`,
 /// every reservation fallible.
 pub fn try_planar(channels: &[u32], frames: usize) -> Result<Vec<Vec<Vec<f32>>>, TryReserveError> {
@@ -131,5 +140,6 @@ mod tests {
         assert_eq!(p.iter().map(Vec::len).collect::<Vec<_>>(), [2, 0, 3]);
         assert!(p.iter().flatten().all(|ch| ch.len() == 5 && ch.iter().all(|&x| x == 0.0)));
         assert_eq!(try_collect(3, |i| i * 2).unwrap(), [0, 2, 4]);
+        assert_eq!(try_map(&[1u32, 2, 3], |&c| c + 1).unwrap(), [2, 3, 4]);
     }
 }

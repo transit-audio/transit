@@ -70,6 +70,30 @@ fn refused(name: &str, why: &str) -> Vec<String> {
     vec![format!("{name}: {why}; the plug-in was not activated")]
 }
 
+/// How many times the plug-in's `activate` ran (the fixture saves the count as its state).
+fn activations(p: &mut Box<dyn Plugin>) -> u32 {
+    let state = String::from_utf8(p.save_state().expect("the fixture's state")).unwrap();
+    state.strip_prefix("activations=").and_then(|n| n.parse().ok()).expect("activations=<n>")
+}
+
+/// Silent once the slot's gate has faded out the last output of a plug-in that was running (it
+/// fades out over 96 samples at 48 kHz: two 64-frame blocks).
+fn silent_once_faded_out(p: &mut Box<dyn Plugin>) -> bool {
+    for _ in 0..2 {
+        silent(p);
+    }
+    silent(p)
+}
+
+/// Plays after the slot's gate has faded the plug-in back in (it fades in over its first blocks
+/// after skipped ones).
+fn plays_once_faded_in(p: &mut Box<dyn Plugin>) -> bool {
+    for _ in 0..2 {
+        plays(p);
+    }
+    plays(p)
+}
+
 #[test]
 fn sixty_five_output_ports_are_refused_at_every_activation() {
     let mut p = create("ports-65");
@@ -78,6 +102,7 @@ fn sixty_five_output_ports_are_refused_at_every_activation() {
     assert!(silent(&mut p), "the refused plug-in is never processed: its slot is silent");
     assert_eq!(prepare(&mut p), expected, "a new preparation refuses it again");
     assert!(silent(&mut p));
+    assert_eq!(activations(&mut p), 0, "refused before the plug-in's activate was ever called");
 }
 
 #[test]
@@ -132,17 +157,66 @@ fn the_channel_budget_refuses_1025_channels_whole() {
 #[test]
 fn an_allocation_failure_leaves_the_instance_inactive_with_an_error() {
     let mut p = create("ports-64");
-    // Reservations made while sizing: the two port tables, four for the empty input side, then
-    // the output side; the 21st falls among the output channel buffers.
-    transit_clap_host::fail_buffer_reservation_after(Some(20));
+    // `create` prepares it once already.
+    let created = activations(&mut p);
+    // Reservations made while sizing: the two port tables (1, 2), the two channel lists (3, 4),
+    // four for the empty input side, then the output side; the 21st falls among the output
+    // channel buffers.
+    for (after, why) in [
+        (3, "could not allocate the channel list of its 64 audio output ports"),
+        (20, "could not allocate buffers for its 128 audio output channels of 64 frames"),
+    ] {
+        transit_clap_host::fail_buffer_reservation_after(Some(after));
+        let logged = prepare(&mut p);
+        transit_clap_host::fail_buffer_reservation_after(None);
+        assert_eq!(logged, refused("Fixture Ports 64", why), "failure after {after} reservations");
+        assert!(silent(&mut p), "not activated, never processed");
+        assert_eq!(activations(&mut p), created, "refused before activate");
+    }
+    assert_eq!(prepare(&mut p), Vec::<String>::new(), "memory back: the next preparation activates it");
+    assert!(plays_once_faded_in(&mut p), "active and processed once faded in");
+}
+
+#[test]
+fn a_port_whose_information_cannot_be_read_is_refused_before_activate_until_it_can_be() {
+    let mut p = create("ports-query");
+    let name = "Fixture Ports Query";
+    // `create` prepared it while every port was readable: the count from there.
+    let created = activations(&mut p);
+    assert!(p.load_state(b"fail:in:1"));
+    assert_eq!(prepare(&mut p), refused(name, "audio input port 1 could not be read; its channel layout is unknown"));
+    assert!(silent(&mut p));
+    assert!(p.load_state(b"fail:out:0"));
+    assert_eq!(prepare(&mut p), refused(name, "audio output port 0 could not be read; its channel layout is unknown"));
+    assert!(silent(&mut p));
+    assert_eq!(activations(&mut p), created, "both refusals came before the plug-in's activate");
+    assert!(p.load_state(b"readable"));
+    assert_eq!(prepare(&mut p), Vec::<String>::new(), "readable again: the next preparation activates it");
+    assert!(plays_once_faded_in(&mut p), "every declared port given in full");
+    assert_eq!(activations(&mut p), created + 1);
+}
+
+#[test]
+fn a_running_instance_whose_re_preparation_fails_is_left_inactive_and_recovers_later() {
+    let mut p = create("ports-query");
+    let name = "Fixture Ports Query";
+    assert_eq!(prepare(&mut p), Vec::<String>::new());
+    assert!(plays(&mut p), "running");
+    let running = activations(&mut p);
+    // Reservations: the two port tables, then the input channel list (the third) fails.
+    transit_clap_host::fail_buffer_reservation_after(Some(2));
     let logged = prepare(&mut p);
     transit_clap_host::fail_buffer_reservation_after(None);
-    assert_eq!(logged, refused("Fixture Ports 64", "could not allocate buffers for its 128 audio output channels of 64 frames"));
-    assert!(silent(&mut p), "not activated, never processed");
-    assert_eq!(prepare(&mut p), Vec::<String>::new(), "memory back: the next preparation activates it");
-    // After skipped blocks the slot's gate fades the plug-in back in over its first blocks.
-    for _ in 0..2 {
-        plays(&mut p);
-    }
-    assert!(plays(&mut p), "active and processed once faded in");
+    assert_eq!(logged, refused(name, "could not allocate the channel list of its 2 audio input ports"));
+    assert!(silent_once_faded_out(&mut p), "deactivated and not activated again: its slot is silent");
+    assert_eq!(activations(&mut p), running, "activate was not called for the failed preparation");
+    // A refusal on the next preparation leaves it inactive too.
+    assert!(p.load_state(b"fail:out:1"));
+    assert_eq!(prepare(&mut p), refused(name, "audio output port 1 could not be read; its channel layout is unknown"));
+    assert!(silent(&mut p));
+    assert_eq!(activations(&mut p), running);
+    assert!(p.load_state(b"readable"));
+    assert_eq!(prepare(&mut p), Vec::<String>::new(), "a later preparation recovers");
+    assert!(plays_once_faded_in(&mut p));
+    assert_eq!(activations(&mut p), running + 1);
 }

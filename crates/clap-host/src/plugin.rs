@@ -139,13 +139,15 @@ impl Core {
     }
 
     /// Reads and validates both directions' ports, then allocates a buffer for every declared
-    /// port and channel (#298). Nothing is kept unless all of it succeeds.
+    /// port and channel (#298). Nothing is kept unless all of it succeeds; every list sized by the
+    /// plug-in's declared ports is reserved fallibly.
     fn size_buffers(&mut self) -> Result<(), String> {
-        use transit_host_common::audio_buffers::{allocation_failure, channel_budget};
+        use transit_host_common::audio_buffers::{allocation_failure, channel_budget, try_map};
         let ins = self.inst.audio_ports(true)?;
         let outs = self.inst.audio_ports(false)?;
-        let in_channels: Vec<u32> = ins.iter().map(|p| p.channels).collect();
-        let out_channels: Vec<u32> = outs.iter().map(|p| p.channels).collect();
+        let list = |dir: &str, n: usize| format!("could not allocate the channel list of its {n} audio {dir} ports");
+        let in_channels = try_map(&ins, |p| p.channels).map_err(|_| list("input", ins.len()))?;
+        let out_channels = try_map(&outs, |p| p.channels).map_err(|_| list("output", outs.len()))?;
         let in_total = channel_budget("input", &in_channels)?;
         let out_total = channel_budget("output", &out_channels)?;
         let inputs = PortBuffers::try_new(&in_channels, self.max_block).map_err(|_| allocation_failure("input", in_total, self.max_block))?;

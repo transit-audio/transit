@@ -129,3 +129,20 @@ fn the_strict_fixture_fails_a_block_given_a_short_table_without_touching_it() {
     assert!(status.is_err(), "the fixture reports the violation as a failed block");
     assert!((0..64).all(|b| outputs.channel(b, 0).unwrap().iter().all(|&x| x == 0.0)), "nothing was written");
 }
+
+#[test]
+fn a_bus_whose_layout_cannot_be_read_is_refused_in_either_direction_until_it_can() {
+    let mut inst = instance("Fixture Buses Query");
+    // Neither getBusArrangement nor getBusInfo answers for the bus: its layout is unknown, not
+    // empty, so the host refuses it before any bus is activated.
+    assert!(inst.load_state(b"fail:in:1"));
+    assert_eq!(refusal(&mut inst), "audio input bus 1 could not be read; its channel layout is unknown");
+    assert!(inst.load_state(b"fail:out:0"));
+    assert_eq!(refusal(&mut inst), "audio output bus 0 could not be read; its channel layout is unknown");
+    assert!(inst.load_state(b"readable"));
+    let (layout, status, values) = configure_and_run(&mut inst);
+    assert_eq!((layout.inputs, layout.outputs), (vec![2, 2], vec![2, 2]), "readable again: every bus in full");
+    assert!(status.is_ok(), "the strict fixture found the negotiation and the tables kept");
+    assert_eq!(values, [Some(1.0), Some(2.0)]);
+    assert_eq!(layout.key_bus, Some(1));
+}

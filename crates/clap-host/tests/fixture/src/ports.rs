@@ -60,9 +60,12 @@ const fn outs(ports: u32, channels: u32, extra: u32) -> Layout {
 const fn ins(ports: u32, channels: u32, extra: u32) -> Layout {
     Layout { ins: Dir { ports, channels, extra }, outs: Dir::MAIN_STEREO }
 }
+const fn both(ports: u32, channels: u32) -> Layout {
+    Layout { ins: Dir { ports, channels, extra: 0 }, outs: Dir { ports, channels, extra: 0 } }
+}
 
 /// Every plug-in of the set: id, name and layout.
-pub(crate) const PLUGINS: [(&CStr, &CStr, Layout); 10] = [
+pub(crate) const PLUGINS: [(&CStr, &CStr, Layout); 11] = [
     (c"org.soundcraft.test.ports-32", c"Fixture Ports 32", outs(32, 2, 0)),
     (c"org.soundcraft.test.ports-64", c"Fixture Ports 64", outs(64, 2, 0)),
     (c"org.soundcraft.test.ports-65", c"Fixture Ports 65", outs(65, 2, 0)),
@@ -73,6 +76,8 @@ pub(crate) const PLUGINS: [(&CStr, &CStr, Layout); 10] = [
     (c"org.soundcraft.test.budget-1025", c"Fixture Budget 1025", outs(16, 64, 1)),
     (c"org.soundcraft.test.budget-in-1024", c"Fixture Budget In 1024", ins(16, 64, 0)),
     (c"org.soundcraft.test.budget-in-1025", c"Fixture Budget In 1025", ins(16, 64, 1)),
+    // Two stereo ports each way; a port's information can be made unreadable (see `command`).
+    (c"org.soundcraft.test.ports-query", c"Fixture Ports Query", both(2, 2)),
 ];
 
 /// What the strict `process` found wrong, before touching any buffer; `None` when the host kept
@@ -128,3 +133,56 @@ pub(crate) unsafe fn process(n: &super::notes::Note, layout: Layout, pr: &clap_p
     }
     CLAP_PROCESS_CONTINUE
 }
+
+/// The test controls of this set, through `clap.state`: a load is `;`-separated commands,
+/// `fail:in:<i>` or `fail:out:<i>` (the information of that port cannot be read from now on: its
+/// `get` fails) and `readable` (every port readable again); a save writes `activations=<n>`, how
+/// many times the host called `activate`, so a test can tell a refusal made before `activate`
+/// from a plug-in that was activated and failed.
+fn command(n: &super::notes::Note, line: &str) {
+    let mut unreadable = n.unreadable.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match line.split(':').collect::<Vec<_>>().as_slice() {
+        ["readable"] => *unreadable = None,
+        ["fail", dir @ ("in" | "out"), index] => {
+            if let Ok(i) = index.parse() {
+                *unreadable = Some((*dir == "in", i));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The port whose information cannot be read: `(is_input, index)`.
+pub(crate) fn unreadable(n: &super::notes::Note) -> Option<(bool, u32)> {
+    *n.unreadable.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+unsafe extern "C" fn state_save(p: *const clap_plugin, stream: *const clap_ostream) -> bool {
+    // SAFETY: the host passes a live plug-in of this module and a valid stream.
+    let (n, s) = unsafe { (super::notes::note(p), &*stream) };
+    let text = format!("activations={}", n.activations.load(Ordering::Relaxed));
+    // SAFETY: the stream's own write, with a buffer of `len` readable bytes.
+    let w = s.write.map_or(-1, |f| unsafe { f(stream, text.as_ptr().cast(), text.len() as u64) });
+    w == text.len() as i64
+}
+
+unsafe extern "C" fn state_load(p: *const clap_plugin, stream: *const clap_istream) -> bool {
+    // SAFETY: the host passes a live plug-in of this module and a valid stream.
+    let (n, s) = unsafe { (super::notes::note(p), &*stream) };
+    let mut text = Vec::new();
+    let mut buf = [0u8; 256];
+    loop {
+        // SAFETY: the stream's own read, into a writable buffer of its length.
+        let r = s.read.map_or(-1, |f| unsafe { f(stream, buf.as_mut_ptr().cast(), buf.len() as u64) });
+        if r <= 0 {
+            break;
+        }
+        text.extend_from_slice(&buf[..r as usize]);
+    }
+    for line in String::from_utf8_lossy(&text).split(';') {
+        command(n, line.trim());
+    }
+    true
+}
+
+pub(crate) static STATE: clap_plugin_state = clap_plugin_state { save: Some(state_save), load: Some(state_load) };

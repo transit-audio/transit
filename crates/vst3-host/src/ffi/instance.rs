@@ -328,7 +328,10 @@ impl Instance {
 
     /// The channels of one audio bus: from its speaker arrangement (64 at most, one bit per
     /// speaker), or failing that from `BusInfo`, whose count must fit an arrangement: a negative or
-    /// wider count is refused, never clamped (#298). A bus neither call describes gets none.
+    /// wider count is refused, never clamped (#298). A bus neither call describes is refused,
+    /// naming the direction and its index: a failed query does not establish an empty bus, and a
+    /// table built on a guess may be shorter than what the plug-in processes. Called only for the
+    /// buses that get buffers.
     fn bus_channels(&self, dir: sv::BusDirections, index: i32) -> Result<u32, String> {
         if let Some(arr) = self.arrangement(dir, index) {
             return Ok(arr.count_ones());
@@ -337,7 +340,7 @@ impl Instance {
         let mut info: sv::BusInfo = unsafe { std::mem::zeroed() };
         // SAFETY: valid component; index below the bus count; `info` is writable.
         if !ok(unsafe { self.component.getBusInfo(sv::MediaTypes_::kAudio as sv::MediaType, dir as sv::BusDirection, index, &mut info) }) {
-            return Ok(0);
+            return Err(format!("audio {} bus {index} could not be read; its channel layout is unknown", dir_name(dir)));
         }
         match u32::try_from(info.channelCount) {
             Ok(c) if c <= MAX_BUS_CHANNELS => Ok(c),
@@ -371,11 +374,16 @@ impl Instance {
     /// ("the host should always deliver the same number of input and output busses than the
     /// plug-in needs"). The first `MAX_BUSES` buses per direction get buffers; the rest are never
     /// activated (the caller warns). Refused before `setActive`, with the instance left inactive:
-    /// more than `MAX_DECLARED_BUSES` buses in a direction, a bus whose channel count does not fit
-    /// an arrangement, more than the channel budget per direction, or buffers that could not be
-    /// allocated.
+    /// more than `MAX_DECLARED_BUSES` buses in a direction, a bus that gets buffers whose layout
+    /// cannot be read or whose channel count does not fit an arrangement, more than the channel
+    /// budget per direction, or buffers that could not be allocated.
+    ///
+    /// A bus whose arrangement cannot be read is proposed as stereo in the negotiation (the
+    /// plug-in may refuse and keep its own). For a bus that gets buffers the layout is then read
+    /// again after the negotiation and refused if still unreadable; a trailing bus past
+    /// `MAX_BUSES` is never activated and gets no buffers, so the proposal never sizes memory.
     pub fn configure(&mut self, sample_rate: f64, max_frames: usize, mono: bool) -> Result<Configured, Vst3Error> {
-        use transit_host_common::audio_buffers::{allocation_failure, channel_budget, try_collect};
+        use transit_host_common::audio_buffers::{allocation_failure, channel_budget, try_collect, try_reserve};
         self.shutdown();
         let audio = sv::MediaTypes_::kAudio;
         let event = sv::MediaTypes_::kEvent;
@@ -436,8 +444,19 @@ impl Instance {
                 log::warn!("vst3: plugin refused an arrangement for its sidechain input; the key is not delivered");
             }
         }
-        let inputs = (0..nin).map(|i| self.bus_channels(din, i)).collect::<Result<Vec<u32>, String>>().map_err(Vst3Error::Refused)?;
-        let outputs = (0..nout).map(|i| self.bus_channels(dout, i)).collect::<Result<Vec<u32>, String>>().map_err(Vst3Error::Refused)?;
+        // The channels of the buses that get buffers, each read or refused, in a list reserved
+        // fallibly (its length is the plug-in's count).
+        let channels = |s: &Self, dir: sv::BusDirections, n: i32| -> Result<Vec<u32>, Vst3Error> {
+            let mut v = Vec::new();
+            try_reserve(&mut v, usize::try_from(n).unwrap_or(0))
+                .map_err(|_| Vst3Error::Refused(format!("could not allocate the channel list of its {n} audio {} buses", dir_name(dir))))?;
+            for i in 0..n {
+                v.push(s.bus_channels(dir, i).map_err(Vst3Error::Refused)?);
+            }
+            Ok(v)
+        };
+        let inputs = channels(self, din, nin)?;
+        let outputs = channels(self, dout, nout)?;
         let in_total = channel_budget("input", &inputs).map_err(Vst3Error::Refused)?;
         let out_total = channel_budget("output", &outputs).map_err(Vst3Error::Refused)?;
         let in_bufs = BusBuffers::try_new(&inputs, max_frames).map_err(|_| Vst3Error::Refused(allocation_failure("input", in_total, max_frames)))?;

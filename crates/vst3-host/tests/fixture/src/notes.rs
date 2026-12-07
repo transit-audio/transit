@@ -84,7 +84,7 @@ pub(crate) const CLASSES: [(TUID, &str, &str, &str); 7] = [
 ];
 
 #[cfg(all(feature = "buses", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges"))))]
-pub(crate) const CLASSES: [(TUID, &str, &str, &str); 12] = {
+pub(crate) const CLASSES: [(TUID, &str, &str, &str); 13] = {
     let c = &crate::buses::CLASSES;
     const SYNTH: &str = "Instrument|Synth";
     [
@@ -100,6 +100,7 @@ pub(crate) const CLASSES: [(TUID, &str, &str, &str); 12] = {
         (c[9].0, MODULE, c[9].1, SYNTH),
         (c[10].0, MODULE, c[10].1, SYNTH),
         (c[11].0, MODULE, c[11].1, SYNTH),
+        (c[12].0, MODULE, c[12].1, SYNTH),
     ]
 };
 
