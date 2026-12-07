@@ -67,9 +67,9 @@ fn the_ratios_are_harmonic_without_stiffness_and_stretch_with_it() {
         };
         let (mut stiffness, mut stretch) = (lut(f64::from(geometry)), 1.0f64);
         let m = modes(60.0, geometry, 0.5, 0.25, 0.3);
-        for k in 0..m.count {
+        for (k, mode) in m.modes.iter().enumerate().take(m.count) {
             let want = (k + 1) as f64 * stretch;
-            assert!((f64::from(m.modes[k].ratio) - want).abs() < 2e-4 * want, "geometry {geometry}, mode {k}: {} vs {want}", m.modes[k].ratio);
+            assert!((f64::from(mode.ratio) - want).abs() < 2e-4 * want, "geometry {geometry}, mode {k}: {} vs {want}", mode.ratio);
             stretch += stiffness;
             stiffness *= if stiffness < 0.0 { 0.93 } else { 0.98 };
         }
