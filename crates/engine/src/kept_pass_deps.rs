@@ -1,16 +1,76 @@
 //! The dependency check that guards deleting a kept or crash folder (ADR 0039 amendment, A.4):
 //! one check over every persisted media and recovery reference, never only the sources. It reads
 //! and deletes nothing itself; when it cannot be completed, the folder holds.
+//!
+//! Only a file system answer of "not found" proves that something is absent. Every other failure
+//! (permission denied, an I/O error, a path that is not a directory, anything else) leaves the
+//! state unknown, and an unknown state holds the folder as a reference does
+//! ([`Dependency::Unknown`]).
 
 use super::{KEPT_PASS, Readout, read_id};
 use crate::Engine;
 use crate::io::Recording;
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use transit_model::{PassId, Session, UnplacedTake};
 
-/// What holds the folder `folder` under the autosave `root`, one line per reference found; empty
-/// when nothing does. `open` are the open document and every step of its history, whose stored
-/// paths resolve against the session file `links` (else each document's own folder).
+/// One thing that holds a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dependency {
+    /// A reference to the folder or a file inside it.
+    Reference(String),
+    /// Something whose state could not be established (a folder, snapshot, plan, marker or origin
+    /// that cannot be read, a path that cannot be resolved or compared): it may refer to the
+    /// folder, so the folder is kept.
+    Unknown(String),
+}
+
+impl std::fmt::Display for Dependency {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Dependency::Reference(what) => f.write_str(what),
+            Dependency::Unknown(what) => write!(f, "{what}: it cannot be checked, so the folder is kept"),
+        }
+    }
+}
+
+/// What the dependency check asks of the file system. Every call returns the operating system's
+/// error as it is, so "not found" stays apart from every other failure.
+pub(crate) trait Probe {
+    /// The path with every link resolved ([`std::fs::canonicalize`]).
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf>;
+    /// Whether the path, followed through links, is a directory ([`std::fs::metadata`]).
+    fn is_dir(&self, path: &Path) -> std::io::Result<bool>;
+    /// The text of a file ([`std::fs::read_to_string`]).
+    fn read_to_string(&self, path: &Path) -> std::io::Result<String>;
+    /// The entries of a directory ([`std::fs::read_dir`]), each its own result.
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<std::io::Result<PathBuf>>>;
+}
+
+/// The file system itself.
+pub(crate) struct Disk;
+
+impl Probe for Disk {
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+        std::fs::canonicalize(path)
+    }
+
+    fn is_dir(&self, path: &Path) -> std::io::Result<bool> {
+        std::fs::metadata(path).map(|m| m.is_dir())
+    }
+
+    fn read_to_string(&self, path: &Path) -> std::io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<std::io::Result<PathBuf>>> {
+        Ok(std::fs::read_dir(path)?.map(|entry| entry.map(|d| d.path())).collect())
+    }
+}
+
+/// What holds the folder `folder` under the autosave `root`; empty when nothing does. `open` are
+/// the open document and every step of its history, whose stored paths resolve against the
+/// session file `links` (else each document's own folder).
 ///
 /// Every kind of reference is examined, in the open documents and in every other snapshot under
 /// the root (each folder's `session.transit`, the open session's own autosave and every kept
@@ -19,182 +79,237 @@ use transit_model::{PassId, Session, UnplacedTake};
 /// audio or continuation file inside it; a pending file entry's path inside it (with or without a
 /// source); a legacy text entry any of whose candidate paths does. A surviving recording plan
 /// (`recording.json`) whose take or journal path lies inside it holds it too. (A journal file
-/// names no path, so it holds nothing.) Paths resolve as an open resolves them and compare
-/// canonically, through the nearest folder that still exists when a file is gone. A snapshot,
-/// plan or marker that cannot be read, a path that cannot be resolved or compared, and a root that
-/// cannot be listed are dependencies too.
-pub fn dependencies(root: &Path, folder: &Path, open: &[&Session], links: Option<&Path>) -> Vec<String> {
-    let mut held = Vec::new();
-    let Some(inside) = Inside::new(folder) else { return vec![format!("{} cannot be compared", folder.display())] };
-    let pass = match read_id(&folder.join(KEPT_PASS)) {
-        Readout::Found(p) => Some(p),
-        Readout::Missing => None,
-        Readout::Damaged => {
-            held.push(format!("the {KEPT_PASS} of {} cannot be read", folder.display()));
-            None
-        }
+/// names no path, so it holds nothing.) Stored paths resolve as an open resolves them; a path is
+/// inside the folder when the file system resolves it, or any folder on the way to it, into the
+/// folder (see [`Inside::holds`]). A root, folder, snapshot, plan, origin or marker whose state
+/// cannot be read, and a path that cannot be resolved or compared, hold the folder as
+/// [`Dependency::Unknown`].
+pub fn dependencies(root: &Path, folder: &Path, open: &[&Session], links: Option<&Path>) -> Vec<Dependency> {
+    dependencies_with(&Disk, root, folder, open, links)
+}
+
+/// [`dependencies`], asking the file system through `probe`.
+pub(crate) fn dependencies_with(probe: &dyn Probe, root: &Path, folder: &Path, open: &[&Session], links: Option<&Path>) -> Vec<Dependency> {
+    let canonical = match probe.canonicalize(folder) {
+        Ok(c) => c,
+        Err(err) => return vec![Dependency::Unknown(format!("{}: {err}", folder.display()))],
     };
+    let mut c = Check { probe, inside: Inside { canonical }, pass: None, held: Vec::new() };
+    match read_id(&folder.join(KEPT_PASS)) {
+        Readout::Found(p) => c.pass = Some(p),
+        Readout::Missing => {}
+        Readout::Damaged => c.unknown(format!("the {KEPT_PASS} of {}", folder.display())),
+    }
     for (n, doc) in open.iter().enumerate() {
         let own = doc.folder.as_ref().map(|f| f.join("session.transit"));
         let links = links.map(Path::to_path_buf).or(own);
         let label = if n == 0 { "the open document".to_string() } else { format!("step {n} of its history") };
-        references(doc, links.as_deref(), pass, &inside, &label, &mut held);
+        c.references(doc, links.as_deref(), &label);
     }
-    let entries = match std::fs::read_dir(root) {
+    let entries = match probe.read_dir(root) {
         Ok(entries) => entries,
         Err(err) => {
-            held.push(format!("{}: {err}", root.display()));
-            return held;
+            c.unknown(format!("{}: {err}", root.display()));
+            return c.held;
         }
     };
     for entry in entries {
-        let dir = match entry {
-            Ok(d) => d.path(),
-            Err(err) => {
-                held.push(format!("{}: {err}", root.display()));
-                continue;
-            }
-        };
-        if !dir.is_dir() || std::fs::canonicalize(&dir).ok().as_ref() == Some(&inside.canonical) {
-            continue;
+        match entry {
+            Ok(dir) => c.folder(&dir),
+            Err(err) => c.unknown(format!("{}: {err}", root.display())),
         }
-        snapshot(&dir, pass, &inside, &mut held);
     }
-    held
+    c.held
 }
 
 impl Engine {
     /// [`dependencies`] of `folder` on the open document and its whole history (undo and redo).
-    pub fn kept_dependencies(&self, root: &Path, folder: &Path) -> Vec<String> {
+    pub fn kept_dependencies(&self, root: &Path, folder: &Path) -> Vec<Dependency> {
         let docs: Vec<&Session> = std::iter::once(&self.doc).chain(self.undo.iter().chain(&self.redo).map(|h| &h.doc)).map(|d| &**d).collect();
         dependencies(root, folder, &docs, self.path.as_deref().map(Path::new))
     }
 }
 
-/// The references to the folder of the snapshot and the plan in the autosave folder `dir`.
-fn snapshot(dir: &Path, pass: Option<PassId>, inside: &Inside, held: &mut Vec<String>) {
-    let file = dir.join("session.transit");
-    if std::fs::symlink_metadata(&file).is_ok() {
-        match std::fs::read_to_string(&file).ok().and_then(|text| Session::from_json(&text).ok()) {
-            Some(s) => {
-                let origin = crate::autosave::origin_of(dir).map(PathBuf::from);
-                let links = origin.unwrap_or_else(|| file.clone());
-                references(&s, Some(&links), pass, inside, &file.display().to_string(), held);
-            }
-            None => held.push(format!("{} cannot be read", file.display())),
+/// One run of the check.
+struct Check<'a> {
+    probe: &'a dyn Probe,
+    inside: Inside,
+    /// The folder's own pass (its `kept-pass`).
+    pass: Option<PassId>,
+    held: Vec<Dependency>,
+}
+
+impl Check<'_> {
+    fn unknown(&mut self, what: String) {
+        self.held.push(Dependency::Unknown(what));
+    }
+
+    /// Hold the folder when the absolute `path` lies inside it, or when that cannot be told.
+    fn path(&mut self, path: &Path, what: impl FnOnce() -> String) {
+        match self.inside.holds(self.probe, path) {
+            Ok(false) => {}
+            Ok(true) => self.held.push(Dependency::Reference(what())),
+            Err(why) => self.unknown(format!("{}: {why}", what())),
         }
     }
-    let plan = dir.join("recording.json");
-    if std::fs::symlink_metadata(&plan).is_ok() {
-        match std::fs::read_to_string(&plan).ok().and_then(|text| serde_json::from_str::<Recording>(&text).ok()) {
-            Some(r) => {
-                for path in r.takes.iter().map(|t| t.path.as_path()).chain(r.midi_journal.as_deref()) {
-                    if inside.contains(path) != Some(false) {
-                        held.push(format!("the recording plan {} names {}", plan.display(), path.display()));
+
+    /// Hold the folder when the stored path `stored` resolves (against the session file `links`)
+    /// inside it, or when it cannot be resolved or compared.
+    fn stored(&mut self, stored: &str, links: Option<&Path>, what: impl FnOnce() -> String) {
+        let path = match links {
+            Some(l) => crate::io::stored_path(stored, l),
+            None => Some(PathBuf::from(stored)).filter(|p| p.is_absolute()).ok_or_else(|| "a relative path with no session file".to_string()),
+        };
+        match path {
+            Ok(p) => self.path(&p, what),
+            Err(why) => self.unknown(format!("{}: {why}", what())),
+        }
+    }
+
+    /// The entry `dir` of the autosave root: a folder other than the one checked is a snapshot to
+    /// examine; an entry that is gone or is no folder holds nothing.
+    fn folder(&mut self, dir: &Path) {
+        match self.probe.is_dir(dir) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(err) if err.kind() == ErrorKind::NotFound => return,
+            Err(err) => return self.unknown(format!("{}: {err}", dir.display())),
+        }
+        match self.probe.canonicalize(dir) {
+            Ok(c) if c == self.inside.canonical => {}
+            Ok(_) => self.snapshot(dir),
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => self.unknown(format!("{}: {err}", dir.display())),
+        }
+    }
+
+    /// The text of the file `path`: `None` when there is none; unknown when it cannot be read.
+    fn read(&mut self, path: &Path) -> Option<String> {
+        match self.probe.read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => {
+                self.unknown(format!("{}: {err}", path.display()));
+                None
+            }
+        }
+    }
+
+    /// The references to the folder of the snapshot and the plan in the autosave folder `dir`.
+    fn snapshot(&mut self, dir: &Path) {
+        let file = dir.join("session.transit");
+        if let Some(text) = self.read(&file) {
+            match Session::from_json(&text) {
+                Ok(s) => {
+                    let origin = dir.join(crate::autosave::ORIGIN);
+                    let links = self.read(&origin).filter(|o| !o.is_empty()).map_or_else(|| file.clone(), PathBuf::from);
+                    self.references(&s, Some(&links), &file.display().to_string());
+                }
+                Err(_) => self.unknown(format!("{} is not a session this build can read", file.display())),
+            }
+        }
+        let plan = dir.join("recording.json");
+        if let Some(text) = self.read(&plan) {
+            match serde_json::from_str::<Recording>(&text) {
+                Ok(r) => {
+                    for path in r.takes.iter().map(|t| t.path.as_path()).chain(r.midi_journal.as_deref()) {
+                        self.path(path, || format!("the recording plan {} names {}", plan.display(), path.display()));
+                    }
+                }
+                Err(_) => self.unknown(format!("{} is not a recording plan this build can read", plan.display())),
+            }
+        }
+    }
+
+    /// The references of the document `s` (its stored paths resolving against `links`) to the folder.
+    fn references(&mut self, s: &Session, links: Option<&Path>, label: &str) {
+        if let Some(p) = self.pass {
+            if s.unplaced_takes.iter().any(|u| u.pass() == Some(p)) {
+                self.held.push(Dependency::Reference(format!("{label} holds a recording of the kept pass {p}")));
+            }
+            if s.placed_passes.contains(&p) {
+                self.held.push(Dependency::Reference(format!("{label} marks the kept pass {p} placed")));
+            }
+        }
+        let mut stored: Vec<(&str, &str)> = s.sources.iter().map(|src| (src.path.as_str(), "the source")).collect();
+        for frozen in s.tracks.iter().flat_map(|t| t.mixer.inserts.iter().flatten()).filter_map(|i| i.frozen_recording.as_ref()) {
+            stored.extend([&frozen.path, &frozen.continuation].into_iter().filter(|p| !p.is_empty()).map(|p| (p.as_str(), "the frozen recording")));
+        }
+        for (path, what) in stored {
+            self.stored(path, links, || format!("{label}: {what} {path}"));
+        }
+        for u in &s.unplaced_takes {
+            match u {
+                UnplacedTake::File { path, .. } => self.stored(path, links, || format!("{label}: the recording kept but not placed {path}")),
+                // A legacy entry is `<path> (<what it holds>)`, and its path may itself hold " (": the
+                // whole text and every prefix before a " (" are candidates, and each must resolve
+                // outside the folder.
+                UnplacedTake::Legacy(text) => {
+                    let candidates = std::iter::once(text.as_str()).chain(text.match_indices(" (").map(|(i, _)| &text[..i]));
+                    for c in candidates {
+                        self.stored(c, links, || format!("{label}: the recording kept but not placed {text}"));
                     }
                 }
             }
-            None => held.push(format!("{} cannot be read", plan.display())),
         }
     }
 }
 
-/// The references of the document `s` (its stored paths resolving against `links`) to the folder.
-fn references(s: &Session, links: Option<&Path>, pass: Option<PassId>, inside: &Inside, label: &str, held: &mut Vec<String>) {
-    if let Some(p) = pass {
-        if s.unplaced_takes.iter().any(|u| u.pass() == Some(p)) {
-            held.push(format!("{label} holds a recording of the kept pass {p}"));
-        }
-        if s.placed_passes.contains(&p) {
-            held.push(format!("{label} marks the kept pass {p} placed"));
-        }
-    }
-    let mut stored: Vec<(&str, &str)> = s.sources.iter().map(|src| (src.path.as_str(), "the source")).collect();
-    for frozen in s.tracks.iter().flat_map(|t| t.mixer.inserts.iter().flatten()).filter_map(|i| i.frozen_recording.as_ref()) {
-        stored.extend([&frozen.path, &frozen.continuation].into_iter().filter(|p| !p.is_empty()).map(|p| (p.as_str(), "the frozen recording")));
-    }
-    for (path, what) in stored {
-        if !resolves_outside(path, links, inside) {
-            held.push(format!("{label}: {what} {path}"));
-        }
-    }
-    for u in &s.unplaced_takes {
-        match u {
-            UnplacedTake::File { path, .. } => {
-                if !resolves_outside(path, links, inside) {
-                    held.push(format!("{label}: the recording kept but not placed {path}"));
-                }
-            }
-            // A legacy entry is `<path> (<what it holds>)`, and its path may itself hold " (": the
-            // whole text and every prefix before a " (" are candidates, and each must resolve
-            // outside the folder.
-            UnplacedTake::Legacy(text) => {
-                let candidates = std::iter::once(text.as_str()).chain(text.match_indices(" (").map(|(i, _)| &text[..i]));
-                if candidates.into_iter().any(|c| !resolves_outside(c, links, inside)) {
-                    held.push(format!("{label}: the recording kept but not placed {text}"));
-                }
-            }
-        }
-    }
-}
-
-/// Does the stored path `stored` resolve (against the session file `links`) to somewhere known to
-/// be outside the folder? Not when it cannot be resolved or compared.
-fn resolves_outside(stored: &str, links: Option<&Path>, inside: &Inside) -> bool {
-    let path = match links {
-        Some(l) => crate::io::stored_path(stored, l).ok(),
-        None => Some(PathBuf::from(stored)).filter(|p| p.is_absolute()),
-    };
-    path.is_some_and(|p| inside.contains(&p) == Some(false))
-}
-
-/// A folder, to tell whether a path lies inside it.
+/// A folder, by its canonical path, to tell whether a path depends on it.
 struct Inside {
     canonical: PathBuf,
-    lexical: PathBuf,
 }
 
 impl Inside {
-    fn new(folder: &Path) -> Option<Inside> {
-        Some(Inside { canonical: std::fs::canonicalize(folder).ok()?, lexical: lexical(folder)? })
-    }
-
-    /// Whether the absolute `path` lies inside the folder: compared lexically, then through the
-    /// canonical form of its nearest existing ancestor. `None` when it cannot be compared.
-    fn contains(&self, path: &Path) -> Option<bool> {
-        if path.is_relative() {
-            return None;
-        }
-        let plain = lexical(path)?;
-        if plain.starts_with(&self.lexical) || plain.starts_with(&self.canonical) {
-            return Some(true);
-        }
-        let mut rest = Vec::new();
-        let mut at = plain.as_path();
-        loop {
-            if let Ok(real) = std::fs::canonicalize(at) {
-                let full = rest.iter().rev().fold(real, |p: PathBuf, c| p.join(c));
-                return Some(full.starts_with(&self.canonical));
+    /// Whether the absolute `path` depends on the folder: the file system resolves it, or any
+    /// folder on the way to it, into the folder. The path is resolved as it is written, before
+    /// anything is folded: first the whole path, then each of its prefixes (the root, the root and
+    /// its first name, and so on). A prefix that exists and resolves into the folder holds it
+    /// (the way to the file goes through the folder). When the whole path exists, its resolution
+    /// is where it leads. When it does not, it leads to the resolution of its longest existing
+    /// prefix followed by the rest of its names, a `..` there removing the name before it (none of
+    /// those names exists, so none is a link). Only "not found" counts as not existing: any other
+    /// failure, a path that is not absolute and a path none of whose prefixes exists are `Err`.
+    fn holds(&self, probe: &dyn Probe, path: &Path) -> Result<bool, String> {
+        let comps: Vec<Component<'_>> = path.components().collect();
+        let base = match comps.iter().position(|c| matches!(c, Component::RootDir)) {
+            Some(i) if path.is_absolute() => i + 1,
+            _ => return Err("not an absolute path".into()),
+        };
+        let whole = match probe.canonicalize(path) {
+            Ok(real) if real.starts_with(&self.canonical) => return Ok(true),
+            Ok(real) => Some(real),
+            Err(err) if err.kind() == ErrorKind::NotFound => None,
+            Err(err) => return Err(err.to_string()),
+        };
+        // Every prefix shorter than the whole path, `prefix` holding the first `k` components.
+        let mut prefix: PathBuf = comps[..base].iter().collect();
+        let mut deepest: Option<(usize, PathBuf)> = None;
+        for k in base..comps.len() {
+            if k > base {
+                // Pushed as written: a `..` is kept for the file system to resolve.
+                prefix.push(comps[k - 1].as_os_str());
             }
-            rest.push(at.file_name()?.to_os_string());
-            at = at.parent()?;
-        }
-    }
-}
-
-/// `path` made absolute, with `.` and `..` folded away; `None` for a relative path that has no
-/// absolute form.
-fn lexical(path: &Path) -> Option<PathBuf> {
-    let absolute = std::path::absolute(path).ok()?;
-    let mut out = PathBuf::new();
-    for c in absolute.components() {
-        match c {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
+            match probe.canonicalize(&prefix) {
+                Ok(real) if real.starts_with(&self.canonical) => return Ok(true),
+                Ok(real) => deepest = Some((k, real)),
+                Err(err) if err.kind() == ErrorKind::NotFound => {}
+                Err(err) => return Err(format!("{}: {err}", prefix.display())),
             }
-            other => out.push(other.as_os_str()),
         }
+        if whole.is_some() {
+            return Ok(false);
+        }
+        let Some((k, mut at)) = deepest else { return Err("no folder on its way exists".into()) };
+        for c in &comps[k..] {
+            match c {
+                Component::ParentDir => {
+                    at.pop();
+                }
+                Component::CurDir => {}
+                other => at.push(other.as_os_str()),
+            }
+        }
+        Ok(at.starts_with(&self.canonical))
     }
-    Some(out)
 }

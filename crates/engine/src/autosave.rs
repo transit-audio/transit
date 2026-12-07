@@ -16,7 +16,7 @@ use transit_model::{Session, SourceAudio, SourceId};
 pub use crate::kept_pass::open_retained;
 
 const SESSION: &str = "session.transit";
-const ORIGIN: &str = "origin";
+pub(crate) const ORIGIN: &str = "origin";
 const LOCK: &str = "lock";
 /// The plan of a recording still running when the folder was written.
 const RECORDING: &str = "recording.json";
