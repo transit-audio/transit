@@ -1,7 +1,8 @@
 //! Issue #153: a Scale setting the open editor can take only by opening again (the Windows
 //! stretch turned on or off) makes the plug-in host thread close the editor and open it again, once,
 //! through the same close and open the UI's requests run. The fakes record every call in order; the
-//! waits are completion signals (a job queued behind the header has run), never the clock.
+//! waits are completion signals (a job queued behind the header has run), never the clock. The
+//! host thread here never ticks, so no editor idle lands in the record between the test's jobs.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
@@ -16,8 +17,13 @@ use transit_plugin_host::{Config, Host};
 
 const WAIT: Duration = Duration::from_secs(10);
 
+/// A host thread without ticks. The tick idles every open editor on a wall-clock period
+/// ([`Config::tick`]), between jobs; the fake's first idle while open is a recorded call, so a
+/// tick that fell between the open and the next job (a loaded machine, a test thread descheduled
+/// past one period) put an `editor_idle` into the sequences below. Nothing here needs a tick:
+/// the open state, the errors and the window places come from the jobs themselves.
 fn host() -> Host {
-    Host::new(Config { inline: false, ..Config::default() })
+    Host::new(Config { inline: false, tick: Duration::MAX, ..Config::default() })
 }
 
 /// The calls the fake saw, in order.
