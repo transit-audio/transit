@@ -266,8 +266,9 @@ impl StudioApp {
         self.admission.reset_generation += resets as u64;
         self.lifecycle.reset_generation = self.admission.reset_generation;
         let reset = resets > 0;
-        // The hosted transport sender's reset fence, before the reset is applied (step 5): no
-        // stopped SPP of the old session goes out after this (ADR 0043 section 5).
+        // The hosted transport sender's reset fence, before the reset is applied (step 5): every
+        // fence read after this cancels the old session's stopped SPP; one already past its read
+        // may still be in flight (ADR 0043 amendment 2026-12-07).
         if reset && let Some(player) = &self.player {
             player.fence_midi_sync(self.admission.reset_generation);
         }

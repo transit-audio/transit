@@ -440,8 +440,9 @@ impl Out {
     }
 
     /// The host admitted session reset generation `reset_generation` (ADR 0043 section 5): stopped
-    /// SPP work of an older generation is never sent from here on ([`Sender::fenced`]). The
-    /// host stores it before it applies the reset; never lowered.
+    /// SPP work of an older generation whose fence read comes after this store is canceled
+    /// ([`Sender::fenced`]); one whose read came before it may still be in flight. The host stores
+    /// it before it applies the reset; never lowered.
     pub fn sync_fence(&self, reset_generation: u64) {
         self.shared.reset_fence.fetch_max(reset_generation, Ordering::AcqRel);
     }

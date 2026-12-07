@@ -104,12 +104,12 @@ fn stopped_spp_needs_song_position_and_a_port_that_is_not_faulted() {
     assert!(rig.run(now, now).is_empty(), "a faulted port waits for its explicit recovery");
 }
 
-/// The reset fence (round 3 review finding 3): a stopped SPP queued for the old session is never
-/// sent once the host admitted a reset. Queued before the reset, with the worker resuming after it
-/// (the fence advances between the take and the dispatch): canceled and counted, nothing sent. An
-/// old session's publication taken after the reset: ignored. The new session's goes out.
+/// The reset fence (round 3 review finding 3), the host's store before the fence read: a stopped
+/// SPP queued for the old session, with the fence advanced between the take and the dispatch, is
+/// canceled and counted, nothing sent. An old session's publication taken after the reset:
+/// ignored. The new session's goes out.
 #[test]
-fn a_stopped_spp_of_a_reset_session_is_never_sent_after_the_reset() {
+fn a_stopped_spp_whose_fence_read_follows_the_reset_is_canceled() {
     let fence = Arc::new(AtomicU64::new(3));
     let mut rig = Rig::new(song());
     rig.sender = std::mem::replace(&mut rig.sender, Sender::new(0, 0)).fenced(Arc::clone(&fence));
@@ -123,4 +123,39 @@ fn a_stopped_spp_of_a_reset_session_is_never_sent_after_the_reset() {
     assert!(rig.sender.scheduled().is_empty() && rig.run(H0, H0).is_empty(), "an old session's publication taken after the reset");
     rig.sender.stopped(locate(4, 0, Some(6)), H0);
     assert_eq!(sent(&rig.run(H0, H0)), [(Message::SongPosition(6), H0)], "the new session's");
+}
+
+/// The reset fence, the host's store after a fence read (round 4 review: the in-flight exception):
+/// a stopped publication queues SPP on two ports; while port 0's SPP is being sent (its fence read
+/// done, inside the send) the host stores a newer reset generation. Port 0's SPP goes out (the
+/// fence read is the logical cutoff, not proof of wire delivery); port 1's, read after the store,
+/// is canceled and counted. Nothing else is sent.
+#[test]
+fn a_stopped_spp_past_its_fence_read_goes_out_and_a_later_read_cancels_the_next() {
+    let fence = Arc::new(AtomicU64::new(3));
+    let mut sender = Sender::new(2, 16).fenced(Arc::clone(&fence));
+    for _ in 0..2 {
+        let port = sender.add_port().unwrap();
+        sender.configure(port, song());
+    }
+    let request = sender.guard_request();
+    assert_eq!(request.sending, [0, 1]);
+    sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
+    sender.bind(1, LossWatch::detached(1));
+    sender.stopped(locate(3, 5, Some(2)), H0);
+    assert_eq!(
+        sender.scheduled().iter().map(|w| (w.port, w.message)).collect::<Vec<_>>(),
+        [(0, Message::SongPosition(2)), (1, Message::SongPosition(2))]
+    );
+    let mut sent = Vec::new();
+    sender.dispatch(H0, &mut |w| {
+        sent.push((w.port, w.message));
+        // The host admits the reset while this send is in flight.
+        fence.store(4, Ordering::Release);
+        Outcome::Sent
+    });
+    assert_eq!(sent, [(0, Message::SongPosition(2))], "the SPP past its fence read went out; the next read canceled the other");
+    assert_eq!((sender.counts(0).canceled, sender.counts(1).canceled), (0, 1));
+    assert!(sender.scheduled().is_empty() && sender.next_deadline().is_none(), "nothing else is owed");
+    assert_eq!((sender.status(0, H0), sender.status(1, H0)), (Status::Stopped, Status::Stopped), "an SPP starts nothing");
 }

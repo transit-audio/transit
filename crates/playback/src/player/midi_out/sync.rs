@@ -340,8 +340,11 @@ impl Sender {
     /// before it applies the reset (the Stop it submits, the replacement session). Stopped SPP
     /// work older than the fence is the old session's: a stopped publication of an older reset
     /// generation is ignored when it is taken, and a queued stopped SPP is checked against the
-    /// fence immediately before its send and canceled (counted) when it is older. An SPP whose
-    /// check came before the host's store was sent before the reset was admitted.
+    /// fence immediately before its send and canceled (counted) when it is older. The fence read is
+    /// the logical cutoff, not proof of what reached the wire: an SPP whose read came before the
+    /// host's store may still go out after the host stored the fence (the in-flight exception, ADR
+    /// 0043 amendment 2026-12-07), because nothing makes the reset wait for the worker. Such an SPP
+    /// starts nothing; the next ordered start carries its own position.
     #[must_use]
     pub fn fenced(mut self, fence: Arc<AtomicU64>) -> Self {
         self.fence = fence;
@@ -660,7 +663,8 @@ impl Sender {
             let Some((index, _)) = due else { break };
             let entry = self.queue.remove(index);
             let wire = entry.wire;
-            // A stopped SPP of a session reset since it was taken: the fence, read right before the send.
+            // A stopped SPP of a session reset since it was taken: the fence, read right before the
+            // send (the logical cutoff; a store after this read does not recall the send).
             let reset = entry.reset.is_some_and(|generation| generation < self.fence_now());
             let Some(p) = self.ports.get_mut(wire.port) else { continue };
             if reset || wire.generation != p.generation || !p.active || !p.sending_enabled() {

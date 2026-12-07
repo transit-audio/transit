@@ -493,11 +493,13 @@ fn the_hosts_stopped_position_reaches_the_wire_only_while_the_receiver_is_stoppe
 
 /// The reset fence through the worker (round 3 review finding 3): a stopped publication queues
 /// SPP on two ports and the worker is held inside the driver sending the first; the host admits a
-/// reset (the fence) before the worker resumes. The SPP already inside the driver went out before
-/// the reset; the one still queued is canceled; an old session's publication handed over after
-/// the reset sends nothing; the new session's goes out on both.
+/// reset (the fence) before the worker resumes. The SPP already inside the driver (past its fence
+/// read) completes: the in-flight exception, the fence is the logical cutoff and not proof of wire
+/// delivery. The one still queued is canceled at its read; an old session's publication handed
+/// over after the reset sends nothing; the new session's (a new reset generation with a lower
+/// revision) goes out on both.
 #[test]
-fn a_stopped_spp_queued_before_a_reset_is_never_sent_after_it() {
+fn a_stopped_spp_queued_before_a_reset_is_canceled_unless_already_inside_the_driver() {
     use super::sync::StoppedLocate;
     let mut rig = Rig::new(&[0.0, 0.0]);
     rig.acknowledge();
@@ -508,7 +510,7 @@ fn a_stopped_spp_queued_before_a_reset_is_never_sent_after_it() {
     rig.out.sync_fence(2);
     rig.fake.hold_sends(false);
     rig.clock.settle();
-    assert_eq!((rig.sent(0), rig.sent(1)), (vec![0xf2], vec![]), "only the SPP sent before the reset");
+    assert_eq!((rig.sent(0), rig.sent(1)), (vec![0xf2], vec![]), "only the SPP already inside the driver");
     assert_eq!(rig.status().ports[1].counts.canceled, 1, "the queued one canceled");
     rig.out.sync_stopped(StoppedLocate { reset_generation: 1, revision: 5, song_position: Some(4) });
     rig.clock.settle();
@@ -516,4 +518,42 @@ fn a_stopped_spp_queued_before_a_reset_is_never_sent_after_it() {
     rig.out.sync_stopped(StoppedLocate { reset_generation: 2, revision: 0, song_position: Some(4) });
     rig.clock.settle();
     assert_eq!((rig.sent(0), rig.sent(1)), (vec![0xf2, 0xf2], vec![0xf2]), "the new session's");
+}
+
+/// Replacement-worker ownership of stopped SPP (round 4 review): an old worker holds a stopped
+/// publication it has not yet taken (stalled at its loop) when its Player retires; the successor on
+/// the same endpoint takes the lease (no inherited Stop: the receiver never ran) and sends the new
+/// session's stopped SPP. When the old worker resumes it takes its stale publication and dispatches
+/// it under a lease that is no longer its own: nothing of it reaches the wire, before or after the
+/// old worker's exit. (Each Player's worker has its own fence; the lease is what separates them.)
+#[test]
+fn a_retired_workers_stopped_spp_never_reaches_an_endpoint_its_successor_owns() {
+    use super::sync::StoppedLocate;
+    let fake = Fake::default();
+    let key = fake.add_output("Sync OUT");
+    let old_clock = MidiClock::new(T0);
+    let (mut old, _old_publisher) = worker(&fake, &old_clock, &key, 1);
+    acknowledge(&mut old, &old_clock);
+    old.sync_fence(1);
+    let old_shared = Arc::clone(&old.shared);
+    old_shared.stall.store(true, Ordering::Release);
+    until("the old worker is held", || old_shared.stalled.load(Ordering::Acquire));
+    old.sync_stopped(StoppedLocate { reset_generation: 1, revision: 7, song_position: Some(8) });
+    drop(old);
+    assert!(fake.sent(&key).is_empty(), "the old worker took nothing yet");
+
+    let new_clock = MidiClock::new(T0);
+    let (mut new, _new_publisher) = worker(&fake, &new_clock, &key, 2);
+    acknowledge(&mut new, &new_clock);
+    assert!(fake.sent(&key).is_empty(), "the receiver never ran: no inherited Stop");
+    assert_eq!(new.sync_status().ports[0].status, Status::Stopped);
+    new.sync_fence(2);
+    new.sync_stopped(StoppedLocate { reset_generation: 2, revision: 0, song_position: Some(4) });
+    new_clock.settle();
+    assert_eq!(fake.sent(&key), [vec![0xf2, 4, 0]], "the successor's own stopped SPP");
+
+    old_shared.stall.store(false, Ordering::Release);
+    until("the old worker exits", || old_shared.finished.load(Ordering::Acquire));
+    new_clock.settle();
+    assert_eq!(fake.sent(&key), [vec![0xf2, 4, 0]], "the retired worker's stale SPP never went out");
 }

@@ -75,8 +75,10 @@ impl Player {
     }
 
     /// The host admitted session reset generation `reset_generation` (ADR 0043 section 5): the
-    /// hosted transport sender never sends stopped SPP work of an older generation after this
-    /// returns. A shared borrow, so it is refused only inside another MIDI call on this thread.
+    /// hosted transport sender cancels stopped SPP work of an older generation at every fence read
+    /// after this store; an SPP whose read preceded it may still be in flight (the fence is the
+    /// logical cutoff, not proof of wire delivery). A shared borrow, so it is refused only inside
+    /// another MIDI call on this thread.
     pub fn fence_midi_sync(&self, reset_generation: u64) {
         if let Ok(midi) = self.midi.try_borrow()
             && let Some(m) = midi.as_ref()
