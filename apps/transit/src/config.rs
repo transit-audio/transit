@@ -196,7 +196,7 @@ fn merge_object(raw: &mut serde_json::Value, previous: &serde_json::Value, curre
                 if raw.is_object() && previous.is_object() && value.is_object() {
                     merge_object(raw, previous, value, Some(scope));
                 } else {
-                    *raw = merge_entries(raw, previous, value, entry_identity(scope, key), scope);
+                    *raw = merge_entries(raw, previous, value, key, scope);
                 }
             } else {
                 raw.insert(key.clone(), value.clone());
@@ -236,22 +236,31 @@ fn entry_identity(scope: &str, key: &str) -> &'static [&'static str] {
     }
 }
 
-/// Preserve extra fields on retained entries even when a list is reordered or extended.
-fn merge_entries(
-    raw: &serde_json::Value,
-    previous: &serde_json::Value,
-    current: &serde_json::Value,
-    identity: &[&str],
-    scope: &str,
-) -> serde_json::Value {
+/// The value an entry of the list `key` (inside `scope`) is read with when its stored form omits
+/// the identity field `field`: the type's serde default, so a stored entry and the entry this
+/// version writes for it compare as the same entry. `None`: an omitted field matches nothing.
+fn identity_default(scope: &str, key: &str, field: &str) -> Option<serde_json::Value> {
+    match (scope, key, field) {
+        // `SyncPort` defaults every field (ADR 0043 amendment 2026-12-06, installment 1b ruling 7).
+        ("midi_sync", "inputs" | "outputs", "port/ordinal") => Some(0.into()),
+        ("midi_sync", "inputs" | "outputs", "port/backend" | "port/name" | "port/id") => Some("".into()),
+        _ => None,
+    }
+}
+
+/// Preserve extra fields on retained entries of the list `key` even when it is reordered or
+/// extended.
+fn merge_entries(raw: &serde_json::Value, previous: &serde_json::Value, current: &serde_json::Value, key: &str, scope: &str) -> serde_json::Value {
     let (Some(raw), Some(previous), Some(current_entries)) = (raw.as_array(), previous.as_array(), current.as_array()) else {
         return current.clone();
     };
+    let identity = entry_identity(scope, key);
     if identity.is_empty() {
         return current.clone();
     }
-    let field = |value: &'_ serde_json::Value, key: &str| -> Option<serde_json::Value> {
-        if key.contains('/') { value.pointer(&format!("/{key}")).cloned() } else { value.get(key).cloned() }
+    let field = |value: &'_ serde_json::Value, name: &str| -> Option<serde_json::Value> {
+        let stored = if name.contains('/') { value.pointer(&format!("/{name}")).cloned() } else { value.get(name).cloned() };
+        stored.or_else(|| identity_default(scope, key, name))
     };
     serde_json::Value::Array(
         current_entries
@@ -852,6 +861,44 @@ mod sync_preference_tests {
         assert_eq!(saved["midi_sync"]["inputs"][0]["port"]["future_port"], 18);
         assert_eq!(saved["midi_sync"]["outputs"][0]["future"], 19);
         assert_eq!(saved["midi_sync"]["inputs"][0]["input_delay_ms"], 5.0);
+        assert_eq!(saved["midi_sync"]["outputs"][0]["output_delay_ms"], 3.0);
+        assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync);
+    }
+
+    /// A stored port entry whose identity omits fields (here `ordinal` and `id` on the first
+    /// input, `backend` and `id` on the second, `id` alone on the output) is the entry this version
+    /// writes for it: an edit keeps its unknown fields (ADR 0043 amendment 2026-12-06, installment
+    /// 1b ruling 7's preservation gap; negative control: with omitted fields matching nothing, the
+    /// edit treated each entry as removed and added and lost its unknown fields).
+    #[test]
+    fn an_edit_keeps_unknown_fields_on_an_entry_whose_identity_omits_fields() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let stored = serde_json::json!({"midi_sync": {
+            "inputs": [
+                {"port": {"backend": "fake", "name": "In"}, "mode": "transport", "future": 17},
+                {"port": {"name": "Bare", "ordinal": 0}, "input_delay_ms": 2.0, "future": 21},
+            ],
+            "outputs": [{"port": {"backend": "fake", "name": "Out", "ordinal": 0, "future_port": 18}, "transport": true, "future": 19}],
+        }});
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        assert_eq!(ui.midi_sync.inputs.len(), 2);
+        let bare = SyncPort { name: "Bare".into(), ..Default::default() };
+        let changes = [
+            SyncChange::InputDelay { port: input(), ms: 5.0 },
+            SyncChange::InputDelay { port: bare, ms: 4.0 },
+            SyncChange::OutputDelay { port: output(), ms: 3.0 },
+        ];
+        ui.midi_sync.transact(&changes, true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert_eq!(saved["midi_sync"]["inputs"][0]["future"], 17, "the input entry without ordinal and id keeps its unknown field");
+        assert_eq!(saved["midi_sync"]["inputs"][1]["future"], 21, "the entry without backend and id keeps its unknown field");
+        assert_eq!(saved["midi_sync"]["outputs"][0]["future"], 19, "the output entry without id keeps its unknown field");
+        assert_eq!(saved["midi_sync"]["outputs"][0]["port"]["future_port"], 18);
+        assert_eq!(saved["midi_sync"]["inputs"][0]["input_delay_ms"], 5.0);
+        assert_eq!(saved["midi_sync"]["inputs"][1]["input_delay_ms"], 4.0);
         assert_eq!(saved["midi_sync"]["outputs"][0]["output_delay_ms"], 3.0);
         assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync);
     }

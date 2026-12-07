@@ -282,7 +282,14 @@ impl SyncPrefs {
         Ok(())
     }
 
+    /// The one entry of the input `port`, created at its defaults when there is none. A
+    /// hand-edited file may name one port in several entries: the first is the one every reader
+    /// uses ([`Self::input`]), so a change to that port keeps the first and removes the others,
+    /// and the change can never leave a later duplicate's mode requesting a source (ADR 0043
+    /// amendment 2026-12-06, installment 1b ruling 4: the duplicate repair on an explicit choice).
     fn input_mut(&mut self, port: &SyncPort) -> &mut InputSync {
+        let mut seen = false;
+        self.inputs.retain(|i| !i.port.same_port(port) || !std::mem::replace(&mut seen, true));
         match self.inputs.iter().position(|i| i.port.same_port(port)) {
             Some(at) => &mut self.inputs[at],
             None => {
@@ -293,7 +300,11 @@ impl SyncPrefs {
         }
     }
 
+    /// The one entry of the output `port`, created at its defaults when there is none; later
+    /// duplicates of that port are removed, as for [`Self::input_mut`].
     fn output_mut(&mut self, port: &SyncPort) -> &mut OutputSync {
+        let mut seen = false;
+        self.outputs.retain(|o| !o.port.same_port(port) || !std::mem::replace(&mut seen, true));
         match self.outputs.iter().position(|o| o.port.same_port(port)) {
             Some(at) => &mut self.outputs[at],
             None => {

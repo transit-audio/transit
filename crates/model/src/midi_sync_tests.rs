@@ -229,3 +229,50 @@ fn evidence_is_wanted_for_a_selected_source_with_every_output_off_and_never_befo
     assert!(p.requested_source().is_some());
     assert!(!p.evidence_wanted());
 }
+
+/// ADR 0043 amendment 2026-12-06 (installment 1b ruling 4, the activation prerequisite): a
+/// hand-edited file naming one logical port in several entries is repaired by a change to that
+/// port. An explicit non-Off choice leaves exactly one entry and one requested source; turning
+/// that port Off can never leave a later duplicate requesting it; output duplicates collapse the
+/// same way, keeping the first entry's other values (the ones every reader already used).
+#[test]
+fn a_change_to_a_port_named_by_duplicate_entries_leaves_one_entry() {
+    let dup = |first: &str, second: &str| -> SyncPrefs {
+        serde_json::from_value(json!({"inputs": [
+            {"port": {"backend": "fake", "name": "A"}, "mode": first, "input_delay_ms": 3.0},
+            {"port": {"backend": "fake", "name": "A", "ordinal": 0, "id": ""}, "mode": second, "input_delay_ms": 9.0},
+            {"port": {"backend": "fake", "name": "B"}, "mode": "off", "input_delay_ms": 1.0},
+        ]}))
+        .unwrap()
+    };
+    // An explicit choice of the duplicated port.
+    let mut p = dup("off", "transport_and_clock");
+    assert!(p.requested_source().is_some_and(|i| i.mode == SyncMode::TransportAndClock), "the stored inactive request");
+    p.transact(&[mode("A", SyncMode::Transport)], true).unwrap();
+    assert_eq!(p.inputs.iter().filter(|i| i.port.same_port(&port("A"))).count(), 1, "one entry for the port");
+    assert_eq!(p.requested_source().map(|i| (i.port.name.as_str(), i.mode, i.input_delay_ms)), Some(("A", SyncMode::Transport, 3.0)));
+    // Both duplicates requesting it: ambiguous until chosen, then one entry.
+    let mut p = dup("transport", "transport");
+    assert!(p.requested_source().is_none(), "two non-Off entries select nothing");
+    p.transact(&[mode("A", SyncMode::Transport)], true).unwrap();
+    assert_eq!(p.inputs.iter().filter(|i| i.port.same_port(&port("A"))).count(), 1);
+    assert_eq!(p.requested_source().map(|i| i.port.name.as_str()), Some("A"));
+    // Off on a duplicated port never activates the duplicate it leaves behind.
+    let mut p = dup("transport", "transport");
+    p.transact(&[mode("A", SyncMode::Off)], true).unwrap();
+    assert!(p.requested_source().is_none());
+    assert!(p.inputs.iter().all(|i| i.mode == SyncMode::Off));
+    // Another port's delay is not a change to A: its entries stay as stored.
+    let mut p = dup("off", "transport");
+    p.transact(&[SyncChange::InputDelay { port: port("B"), ms: 2.0 }], true).unwrap();
+    assert_eq!(p.inputs.iter().filter(|i| i.port.same_port(&port("A"))).count(), 2);
+    // Outputs.
+    let mut o: SyncPrefs = serde_json::from_value(json!({"outputs": [
+        {"port": {"backend": "fake", "name": "Out"}, "transport": true, "output_delay_ms": 4.0},
+        {"port": {"backend": "fake", "name": "Out"}, "clock": true},
+    ]}))
+    .unwrap();
+    o.transact(&[SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Transport, on: false }], true).unwrap();
+    assert_eq!(o.outputs.len(), 1, "one entry for the port");
+    assert_eq!(o.output(&port("Out")).map(|e| (e.clock, e.transport, e.output_delay_ms)), Some((false, false, 4.0)));
+}
