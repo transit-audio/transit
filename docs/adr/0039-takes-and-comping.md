@@ -3,7 +3,7 @@ title: Takes and comping: a take stack is clips across a track's playlists that 
 -->
 # ADR 0039: Takes and comping: take stacks, the active take, take lanes and Flatten
 
-- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 proposed, not yet judged (revised after judging round 1): swipe comping surface and slice 2 installments; see the amendments at the end
+- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 proposed, not yet judged (revised after judging rounds 1 and 2): swipe comping surface and slice 2 installments; see the amendments at the end
 - **Date:** 2026-10-31
 - **Implementation:** #317 landed derived played-span labels in take-lane headers and take numbers in arrangement clip labels. The amendment of 2026-12-06 has four slices: slice 1 implemented at 7437e347, slices 2 to 4 not started (slice 2's installments: amendment 2026-12-07).
 - **Reopen when:** a user asks for saved alternate comps (several comps of one stack to switch between), which needs a comp kept apart from the takes (**Amended 2026-12-06**: this replaces "swipe comping lands", which the amendment answers); a user needs a take's material to play on two tracks at once; the "copy of a clip on the active playlist is no take" rule hides a take someone recorded on purpose; or a comp crossfade is heard as a defect on material where a hard cut was wanted and the Off setting is not enough.
@@ -577,12 +577,12 @@ Acceptance by delegation accepts the following defaults independently. The maint
 
 ## Amendment 2026-12-07: swipe comping surface and slice 2 installments
 
-**Status:** Proposed; not yet judged (revised after judging round 1). It specifies what the amendment of
+**Status:** Proposed; not yet judged (revised after judging rounds 1 and 2). It specifies what the amendment of
 2026-12-06 leaves to the drawing and the gestures of slice 2, changes its rules where a rule below says
-**Supersedes**, protects recordings while slice 2 lands in parts, and splits slice 2 into five installments.
+**Supersedes**, protects recordings while slice 2 lands in parts and afterwards, and splits slice 2 into five installments.
 Nothing here touches slices 1, 3 and 4 except where a rule says so. A static mockup of slice 2 was shown to
 the maintainer, who liked it, including its 44-point take lanes; the decisions below settle what the mockup
-left open. Decisions S.1 to S.11 were made on the maintainer's behalf by delegation and are listed at the end
+left open. Decisions S.1 to S.12 were made on the maintainer's behalf by delegation and are listed at the end
 for him to overturn; choices this record made where every source was silent are marked **(choice)** and listed
 for the judging round. Facts about the code were read at `main` e16a0225; paths are under `crates/`.
 
@@ -620,6 +620,19 @@ for the judging round. Facts about the code were read at `main` e16a0225; paths 
   duplicated", `:285`) and the retry of a retained pass (`place_kept_core`, `:343`) all run through it. Audio
   placement writes each piece with `edit::place_clip`, which clears whatever the piece covers on the active
   playlist (`edit.rs:254-261`); settlement runs after it.
+- **Placement overwrites before settlement looks.** For each audio destination, `place_audio`
+  (`io/recording.rs:716`) duplicates the playlist when the pass covers material, captures the active playlist
+  as `base` (`:735`), overwrites the covered material with `edit::place_clip` (`:753`) and only then settles
+  (`:763`), which selects `base` again; the first new clip already plays there, so `activate_clip` returns
+  unchanged (`takes.rs:49`). Settlement therefore never sees the material the first clip overwrote. MIDI
+  replacement has the same order (`midi_take.rs:470-508`), and a MIDI overdub merge changes the existing clip in
+  place and bypasses settlement. Overwriting cuts the covered clips with `split_clip`, which resets the inner
+  fades of both pieces (`edit.rs:53-54`), so a pass that covers part of a fade window changes how the kept
+  piece outside the pass sounds.
+- **Retention of a refused pass.** After a refusal the host retains the pass in its own folder
+  (`ui-studio/src/host/recording.rs:574`, `host/autosave.rs:73`, `retain_refused`). When that write fails, the
+  failure is appended to the report, but no owner of the pass is kept to retry it: the take files and the
+  journal stay on disk and listed in the session, which is weaker than a pass the next launch offers.
 - **Colors.** F.2's `accent` is the design language's `signal` (`TOKENS.accent` is `SIGNAL`,
   `ui-studio/src/theme.rs:136` and `:210`), and egui measures in points, so F.2's "px" are points.
 - **Positions.** The transport counter prints `transit_time`'s bar, beat, sixteenth and tick as
@@ -657,27 +670,79 @@ for the judging round. Facts about the code were read at `main` e16a0225; paths 
 
 ### S.2 A lane click switches the comp section under the pointer (by delegation)
 
-1. **One logical-partition planner.** One pure engine function computes, for a take stack, the logical
-   partition of what plays: sort the stack's active-playlist clips by start, then end, then clip id; each
-   clip's logical interval is its stored range, except that where two consecutive clips overlap, the edge
-   between their intervals is the overlap's midpoint, `floor((overlap start + overlap end) / 2)`, which is
-   C.3's junction J for a recognized comp crossfade. A clip whose interval comes out empty or inverted owns
-   nothing and is dropped, and the edges are recomputed between the remaining consecutive clips until none is
-   dropped (each pass drops a clip, so this ends). Where consecutive intervals do not meet, the gap belongs to
-   no take. A **comp boundary** is a position where two logical intervals of different take numbers meet
-   (C.7, read through this partition). This is the virtually lifted ownership of A.3 and E.2. Execution of
-   every comp command and section click, the hover outline, the swipe ghost, lane drawing, lane hit-testing
-   and the take cache's boundaries (F.6) all read this one planner; none reads a clip's drawn extent or the
-   "on the active playlist" flag to decide who plays where. An overlap the planner places an edge in but C.3
-   does not recognize stays an edited overlap: an operation that must alter it refuses with C.3's text.
+1. **One logical-partition planner.** One pure engine function reads a take stack's active-playlist clips,
+   with their take numbers (explicit or derived, decision 2), and returns, in time order, two kinds of region:
+   **logical comp intervals**, each owned by one take, and **unsupported overlap regions**. It drops nothing:
+   every position that some active clip of the stack covers lies in exactly one logical interval or exactly
+   one unsupported region, and the positions no active clip covers are gaps, which belong to no take.
+   - **Recognized comp crossfades.** Where two active clips of different take numbers intersect, the
+     intersection is a recognized comp crossfade when C.3 recognizes it (two unlooped, unstretched audio
+     clips with a positive even overlap, both inner fades spanning exactly that overlap with identical shape
+     and curvature, and the lift-then-lay identity) and no third active clip of the stack shares a sample
+     with that overlap (this is how the planner reads C.3's "exactly two adjacent" clips). Its junction J is
+     C.3's integer midpoint: the left clip's take owns the overlap up to J and the right clip's take from J.
+   - **Unsupported overlap regions.** Every other intersection of two active clips of different take numbers
+     is unsupported: a clip nested inside another, a clip inside another's handle or crossfade window, fade
+     windows that do not match, three or more takes over the same samples, and every overlap between MIDI
+     clips (C.3 recognizes only audio). The union of these intersections, merged where they share a sample,
+     gives the unsupported regions, each a half-open range `[s, e)`. The midpoint rule never assigns them and
+     nothing in them is dropped.
+   - **Logical comp intervals.** Every other covered position belongs to the one take that covers it, or, inside
+     a recognized comp crossfade, to the side of J it lies on. Clips of one take number that overlap each
+     other, with no other take sharing those samples, are one take's interval (an ordinary edit, A.8's
+     material). Adjacent positions owned by the same take form one interval.
+
+   A **comp boundary** is a position where two logical intervals of different take numbers meet (C.7, read
+   through this partition); the edge of an unsupported region is not a comp boundary and gets no mark. This is
+   the virtually lifted ownership of A.3 and E.2. Execution of every comp command and section click, the hover
+   outline, the swipe ghost, lane drawing, lane hit-testing and the take cache's boundaries (F.6) all read this
+   one planner; none reads a clip's drawn extent or the "on the active playlist" flag to decide who plays where.
+   The planner's output is kept in the take cache under its existing key (the engine revision and the
+   document's identity, F.6); undo and redo advance the revision, so no new cache design is needed.
+
+   **What an unsupported region means.** It is drawn as it plays today: in the lane of take n, a take-n clip on
+   the active playlist is drawn at full strength over the region (it plays there, summed with the others) and
+   any other take-n clip at 35 percent. It is not clickable as a section (S.2.2 gives the hover). A comp
+   command (`takes.comp`, `takes.comp_boundary`, `takes.comp_crossfade`, `takes.set_active {at}`) whose
+   affected range meets an unsupported region, touching counts, is refused whole with "{track} has takes that
+   overlap in that range" and changes nothing (S.2.5's step 5). The affected range is the requested range of
+   `takes.comp`, the section of a section click, for a boundary move the span from the boundary to its
+   destination, for a boundary removal the right segment it extends over, and for `takes.comp_crossfade` the
+   boundary's requested fade window. A fade laid or laid back next to a region stays out of it through D.2's
+   segment bound: the region ends the adjacent logical segment. A recording pass whose untrimmed range meets one on an audio destination
+   is refused whole and kept (S.11.2 until 2.5, then 2.5's preflight). A whole-clip `takes.set_active` and the
+   lane label click are not comp commands: they keep A.4 and C.3, and refuse with C.3's text only when their
+   exchange must alter an overlap. Flatten and Delete Take are unchanged. Reason: the region's ownership is not
+   a choice between two takes, so any rule that assigned it would claim an answer the data does not hold; a
+   general solver for layered edits is out of scope. The user resolves the overlap by editing it (or by
+   Flatten) and then comps.
+
+   Worked examples (lengths in samples, every clip on the active playlist of one stack, audio unless stated):
+   - A `[0, 100)` and B `[20, 30)`, no matching fades: the planner returns A `[0, 20)`, unsupported `[20, 30)`,
+     A `[30, 100)`, and no comp boundary. With take C's clip `[0, 100)` on another playlist, a click in take C's
+     lane at 50 has the section `[0, 100)`, which meets the region, so it sends nothing and
+     `takes.set_active {at: 50}` is refused; a recording over `[50, 60)` does not meet the region and places (S.12 permitting); one over
+     `[25, 28)` or `[30, 40)` (touching) is refused and kept.
+   - A `[0, 100)`, B `[20, 90)`, C `[30, 40)`: the intersections `[20, 90)` and `[30, 40)` share samples, so the
+     planner returns A `[0, 20)`, unsupported `[20, 90)`, A `[90, 100)`. A recording over `[60, 70)` meets the
+     region and is refused and kept; no boundary is invented at 35 or 55.
+   - MIDI takes 1 `[0, 100)` and 2 `[40, 60)`: unsupported `[40, 60)`; a swipe of take 3 over `[50, 80)` is
+     refused.
+   - A `[0, 60)` and B `[40, 100)` with a recognized 20-sample crossfade centered on J = 50, and take C's clip
+     `[45, 55)` on the active playlist inside that window: no recognized crossfade remains; the planner returns
+     A `[0, 40)`, unsupported `[40, 60)`, B `[60, 100)`.
 2. **Lane drawing and hit-testing.** In the lane of take n, a take-n clip is drawn at full strength exactly
-   over the logical intervals where the planner says take n plays, and at 35 percent everywhere else,
-   including an active clip's crossfade extension past its logical interval. For a pointer at position p in
+   over the logical intervals where the planner says take n plays and, when it is on the active playlist, over
+   the unsupported regions it covers (S.2.1), and at 35 percent everywhere else, including an active clip's
+   crossfade extension past its logical interval. For a pointer at position p in
    that lane, the first rule that applies decides:
+   - p lies in an unsupported overlap region (S.2.1): no command, no outline; hover "Takes overlap here, so
+     this range cannot be comped";
    - the planner says take n plays at p: no command; hover "Take {n} plays here";
    - a take-n clip not on the active playlist has a stored range containing p: that clip is the candidate c
      (where several do, the one with the latest start, then the lowest clip id); hover "Play take {n} here"
-     with the section outline of S.2.3;
+     with the section outline of S.2.3, or, when that section meets an unsupported region (touching counts),
+     no outline, no command and the hover "Takes overlap in this section, so it cannot be comped";
    - otherwise (p lies only on an active take-n clip's crossfade extension, with no other take-n material
      there): no command, no outline, no hover text.
    So a click in the outgoing handle of take A past J chooses A's remainder clip from J, and a click in the
@@ -687,8 +752,9 @@ for the judging round. Facts about the code were read at `main` e16a0225; paths 
    boundary of c's stack at or before p, R the first after p. The section is `[max(cs, L), min(ce, R))`; with
    no boundary on one side, that side is c's own edge; with none on either side, the section is the whole of
    c, which is today's behavior. A click exactly at a boundary J chooses the section to its right. Boundaries
-   of other stacks are not considered. Gaps are not boundaries (C.7), so a section can span gaps and,
-   across a gap, material of other takes:
+   of other stacks are not considered. Gaps and the edges of unsupported regions are not boundaries, so a
+   section can span gaps and, across a gap, material of other takes; a section that meets an unsupported
+   region is refused (S.2.1):
    - A plays `[0, 4)`, nothing `[4, 6)`, B `[6, 10)`; take C's lane clip spans `[0, 10)`. A click at 2 gives the
      section `[0, 10)`: C plays over all of it, filling the gap and replacing both A and B, and the changed
      range is `[0, 10)` (where nothing played and C now plays counts as changed).
@@ -701,7 +767,8 @@ for the judging round. Facts about the code were read at `main` e16a0225; paths 
    shorter, under D.2's fade bounds and C.4's handle bounds, independently of the section.
 5. **The command.** `takes.set_active {track, clip, at?}` gains `at`: with it, clip c's take plays over the
    section containing `at`; without it, over the whole clip as today. Refusal "at must lie inside the clip"
-   when `at` is outside `[c.start, c.end)`. The engine computes the section with the planner; the UI calls
+   when `at` is outside `[c.start, c.end)`, then S.2.1's "{track} has takes that overlap in that range" when the
+   section meets an unsupported region, both before any change. The engine computes the section with the planner; the UI calls
    the same pure function on its cached data for the outline, so outline and command cannot disagree. The
    click runs A.3's transaction with the creation of new crossfades disabled (C.1, E.4), in five steps:
    1. reversibly lift every recognized comp crossfade whose window meets the section (handle extensions and
@@ -762,8 +829,8 @@ for the judging round. Facts about the code were read at `main` e16a0225; paths 
    command created gets the setting's" by this definition of created; C.5's other clauses stay.
 5. **A moved boundary keeps its kind (choice).** A boundary drag never creates a crossfade, nor does a
    Remove Boundary that stops at a gap and so moves the boundary (D.4): a crossfaded boundary keeps its length
-   request, shape and curvature (laid back under D.2's bounds and reported, S.10), and a hard boundary stays
-   hard. A restored crossfade that its bounds shortened to zero is hard from then on, and moving it later keeps
+   request, shape and curvature wherever it lands (laid back under D.2's bounds and reported with origin
+   `moved` and its previous overlap as `requested`, S.10.2), and a hard boundary stays hard. A restored crossfade that its bounds shortened to zero is hard from then on, and moving it later keeps
    it hard (no provenance is stored). **Supersedes** D.3's "a moved hard boundary uses the current
    automatic-crossfade setting" and removes `takes.comp_boundary` and "a boundary drag" from C.1's list of
    commands that create crossfades, leaving `takes.comp`, the lane swipe and Use Take {n} for Selection.
@@ -824,8 +891,9 @@ fade. Marks are drawn from the take cache's boundaries (F.6), which come from th
 
 ### S.6 The "n takes" chip (by delegation)
 
-One chip per stack, not per playing clip: on the stack's last playing piece (the active clip with the greatest
-logical end inside the stack, S.2.1), at its right end, the wide form (64 × 12.5 points, `{n} takes`) when that
+One chip per stack, not per playing clip: on the stack's last playing piece (the active clip whose take owns
+the stack's last logical interval, S.2.1, or, when an unsupported region ends the stack, the active clip with
+the latest stored end, ties to the lower clip id), at its right end, the wide form (64 × 12.5 points, `{n} takes`) when that
 piece is at least 72 points wide and the 10-point glyph `[end − 12, end − 2]` otherwise. A chip whose rectangle,
 widened by 2 points a side, would meet a boundary tab (a last piece narrower than about 19 points), or whose
 rectangle lies outside the timeline (the last piece is scrolled off), is not drawn in that frame **(choice)**.
@@ -879,37 +947,58 @@ the field stays inside the timeline vertically.
 
 ### S.9 Order of work: slice 2 in five installments (by delegation)
 
-Each installment builds, ships alone and adds no surface a later one replaces; each updates the control
-protocol, the user guide and help in the same landing (F.9). "Nothing in the app" does not mean invisible:
-2.1 and 2.2 change `takes.set_active`, the shared activation primitive and what the protocol can put in a
-document, so existing lanes, playlist selection, recording and Flatten meet those results at once; S.11
-protects recordings from 2.1 on.
+Each installment builds, lands independently and adds no surface a later one replaces; each updates the
+control protocol, the user guide and help in the same landing (F.9). "Nothing in the app" does not mean
+invisible: 2.1 and 2.2 change `takes.set_active`, the shared activation primitive and what the protocol can
+put in a document, so existing lanes, playlist selection, recording and Flatten meet those results at once;
+S.11 and S.12 protect recordings from 2.1 on.
 
-**Prerequisites of 2.1** (not only of 2.5), each landed first with its own tests: placement onto a frozen
-track refused for the whole pass, including a MIDI overdub merge; crash recovery preserving the earlier takes
-it covers, as live placement does; and a complete refusal boundary (notices, counters and internal journal
-entries rolled back with the document). **Prerequisites of 2.5** in addition: durable ownership of a refused
-pass until its retention succeeds, with an unreadable journal never deleted; and source identity that
-survives repeated recovery of a converted take. Linking each to its issue is a dispatch prerequisite of the
-installment that needs it, and that installment's result note names their landed commits.
+**Prerequisites of 2.1** (not only of 2.5), each landed first with its own tests:
+1. placement onto a frozen track refused for the whole pass, including a MIDI overdub merge;
+2. crash recovery preserving the earlier takes it covers, as live placement does;
+3. a complete refusal boundary: notices, counters and internal journal entries of the attempt rolled back
+   with the document (part 1 of a refusal, below);
+4. durable ownership of a refused pass: a refused pass has a durable, discoverable, retryable owner from the
+   refusal until a retry places it or the user discards it, which survives another recording, a save, a close
+   and a restart, and which every later launch offers; when retention fails, the failure is reported and the
+   pass stays owned by the running session, which keeps trying to retain it, until retention succeeds; an
+   unreadable journal is never deleted; nothing is reported as retained for recovery that is not. Its tests
+   include `a_retention_failure_then_restart_offers_the_pass_once` (a first retention fails and is reported, a
+   later one succeeds, and the next launch offers the pass exactly once).
+
+S.11 and S.12 refuse passes from 2.1 on, so these four come first. **Prerequisite of 2.5** in addition: source
+identity that survives repeated recovery of a converted take. Linking each to its issue is a dispatch
+prerequisite of the installment that needs it, and that installment's result note names their landed commits.
+
+**A refused pass, in two parts.** Every refusal of a recording pass in this record (S.2.1, S.11, S.12, 2.5's
+contract) is these two parts, in this order, and tests assert them separately:
+1. **Rollback of the attempted placement.** Everything the attempt changed is undone: the document's tracks,
+   playlists, clips, take numbers and settings, the clip-id allocator, and the attempt's notices, counters and
+   internal journal entries are as they were before the attempt, and no placement step is in the history.
+   Nothing of either media kind is placed.
+2. **Publication of the retained pass.** Then, as the pass's one "Record" history entry, the pass's take files
+   are added as sources and listed as unplaced with the reason, its MIDI journal is listed, and the pass is
+   handed to its durable owner (prerequisite 4) and offered for retry. That entry adds these and nothing else;
+   the status line says "Recording kept but not placed: {reason}" (A.4).
 
 | # | Work | What the user sees | Tests (new names in bold) |
 |---|---|---|---|
-| 2.1 | Engine comp model and boundary math: the planner (S.2.1); `takes.comp`, `takes.comp_boundary` (move and remove) and `takes.set_active {at}` (S.2) with the shared contract (A.2), the atomic plan (A.3), MIDI partition (A.5), clipping, minimum and absorption (A.6, D.2), boundary move and removal (D.3, D.4), pre-count positions (D.6), preservation (A.8); `edges` in every reply (S.10; in 2.1 every edge is hard with `requested` 0 and `limit` null, and 2.2 fills in requests); `CompCrossfade`, its load repair and `setup.session` fields (C.2). Every junction is hard in 2.1; an existing overlap the plan must alter refuses (C.3's edited-overlap rule). The interim recording refusal and the activation-caller audit (S.11). | Nothing in the app's controls. Over the protocol: comping with hard junctions, one undo step per command; the protocol page says crossfades arrive with 2.2. A recording pass that meets a comp crossfade (from a session loaded from another build or a hand-made overlap between takes) is refused and kept (S.11). | `a_swipe_plays_the_take_exactly_over_the_range_and_conserves_material`, `swiping_the_old_take_back_rejoins_one_clip_with_whole_notes_and_fades`, `a_boundary_moved_and_moved_back_restores_the_take_material`, `a_swipe_where_the_take_already_plays_leaves_no_undo_step`, `one_comp_command_is_one_undo_step`, `a_short_remainder_is_absorbed_and_a_short_segment_is_dropped`, `a_swipe_is_clipped_to_a_shorter_take`, `a_frozen_track_refuses_every_comp_command_before_any_change`, `comp_works_before_bar_one`, `a_midi_note_across_a_boundary_sounds_in_the_left_piece_and_returns_whole`, `delete_take_refuses_a_partly_comped_take`, `the_comp_crossfade_setting_round_trips_and_the_default_writes_nothing`, `setup_session_refuses_an_out_of_range_comp_crossfade`, `more_than_one_track_is_refused_until_group_comping`, `manual_asymmetric_crossfade_is_preserved_or_refused_without_change`, `comp_cut_through_existing_fade_preserves_render_or_refuses`, `comp_preserves_loop_phase_and_stretched_source_mapping`, `comp_does_not_expose_duplicate_playlist_copies_as_takes`, `unchanged_unnumbered_comp_does_not_materialize_or_allocate`, `batch_activation_does_not_invalidate_pending_piece_ids`, `one_sample_boundary_move_is_not_dropped_as_a_short_swipe`, `remove_boundary_stops_at_the_first_source_gap`, `comp_conserves_source_intervals_notes_and_controllers_not_only_lengths`, `comp_undo_redo_restores_exact_snapshots`, `midi_boundary_orders_note_off_and_pedal_release_before_right_events`, `midi_boundary_preserves_pitch_bend_and_program_stream_semantics`, `looped_midi_and_negative_pickups_keep_their_existing_mapping`, **`set_active_at_chooses_the_comp_section_under_the_position`**, **`set_active_at_with_no_boundary_chooses_the_whole_clip`**, **`set_active_at_outside_the_clip_is_refused`**, **`set_active_at_a_boundary_chooses_the_section_to_its_right`**, **`set_active_at_with_a_boundary_on_one_side_uses_the_clip_edge_on_the_other`**, **`a_section_across_gaps_reports_its_changed_ranges`** (both S.2.3 examples), **`a_section_click_keeps_an_existing_short_section_and_a_short_remainder`**, **`a_section_click_on_fragmented_take_material_changes_only_the_clicked_clip_range`**, **`a_refused_comp_leaves_allocator_revision_and_history_unchanged`**, **`the_planner_splits_overlaps_at_their_midpoint_and_drops_inverted_clips`**, **`comp_replies_list_every_changed_range_edge_in_time_order`**, **`a_pass_meeting_a_comp_crossfade_is_refused_whole_and_kept`** (live Stop, crash recovery, retained-pass retry, punch, cycle; audio with MIDI in the same pass), **`a_pass_over_hard_comp_boundaries_places_and_keeps_every_take`** (live and recovery), **`a_loaded_session_with_comp_crossfades_refuses_a_pass_over_them`**, **`settlement_refusals_propagate_from_every_activation_caller`** (audio, MIDI, Slice to MIDI) |
-| 2.2 | Engine crossfades: recognition, lift and lay (C.3 to C.5), creation reversibility and omission (C.3), fade bounds (C.4, D.2), `takes.comp_crossfade` (C.6), edge results with lengths, shapes and limits (S.10), reused junctions (S.3.4), a moved boundary keeps its kind (S.3.5), the section click's five steps over crossfades (S.2.5), `takes.set_active` lifting and laying back (A.4's first paragraph), Flatten over crossfades (A.7). | Nothing in the app's controls. Over the protocol: swipes make crossfades at created junctions. Existing take clicks lay back surviving crossfades; Flatten keeps them as ordinary crossfades. | `removing_a_boundary_leaves_no_fade_inside_a_take`, `laying_and_lifting_a_comp_crossfade_is_the_identity`, `no_comp_crossfade_next_to_a_looped_or_stretched_clip`, `a_comp_crossfade_is_shortened_symmetrically_to_the_handles`, `comp_crossfade_render_passes_the_discontinuity_probe_and_a_hard_cut_fails`, **`choosing_a_take_after_a_comp_leaves_no_fade_inside_a_take`** (the choosing half of `choosing_a_take_and_recording_after_a_comp_leave_no_fade_inside_a_take`), `flatten_keeps_what_the_comp_sounded_like`, `unequal_inner_fade_shapes_are_not_normalized_by_comping`, `crossfade_round_trip_preserves_complete_clips_after_save_reload`, `crossfade_handles_preserve_gain_points_sync_points_and_outer_fades`, `boundary_fade_resize_cannot_overlap_neighboring_fades`, `flatten_render_matches_before_and_after_with_short_handles`, `new_crossfade_lay_then_persisted_lift_restores_logical_clips`, `unrepresentable_automatic_fade_is_omitted_without_resetting_processing`, **`comp_crossfade_render_matches_the_fade_law_reference`**, **`a_moved_boundary_keeps_its_crossfade_or_its_hard_cut`**, **`comp_replies_report_every_new_and_restored_edge`**, **`a_click_in_either_crossfade_handle_chooses_by_logical_ownership`**, **`a_section_replacement_lays_back_a_surviving_crossfade_within_the_new_takes_handles`**, **`a_swipe_edge_on_an_existing_hard_junction_keeps_it_hard`**, **`a_restored_crossfade_shortened_to_zero_stays_hard_when_moved`**, **`tied_bounds_report_the_first_limit_in_precedence`**, **`off_reports_new_hard_edges_and_restored_crossfades_each_by_position`**, **`differing_effective_source_mappings_get_no_automatic_crossfade`**; `a_frozen_track_refuses_…` and `more_than_one_track_…` extended to `takes.comp_crossfade` |
-| 2.3 | The swipe: lane `click_and_drag` surface, ghost and readout (F.1, F.2, S.7), the section click with planner-driven drawing, hit-testing and hover outline (S.2), Use Take {n} for Selection (F.5), the take cache's boundaries (F.6), 44-point lanes (S.1), the noninteractive boundary marks (S.4.1 to S.4.3), the lane menu's Session Comp Crossfade and the Session Settings row (S.8), every status string with the edge suffix (S.10), help for the comp crossfade setting (F.7). | Swipe comping on audio and MIDI lanes with crossfades at created edges, each edge named in the status line; a click swaps one section; crossfaded and hard boundaries told apart at a glance; the session setting one menu row away. Boundaries cannot be dragged yet and nothing on them invites a drag. | `a_lane_drag_runs_one_comp_with_the_snapped_range`, `shift_drag_comps_without_snapping`, `the_ghost_changes_nothing_until_release`, `stale_or_cancelled_swipe_commits_nothing`, `use_take_for_selection_comps_the_time_selection_and_is_disabled_without_one`, `the_take_cache_recomputes_no_boundaries_without_an_edit`, **`a_lane_click_switches_only_the_comp_section_under_the_pointer`** (replaces `a_lane_click_still_chooses_the_whole_clip`), **`a_lane_click_with_no_comp_chooses_the_whole_clip`**, **`the_section_hover_outlines_what_a_click_switches`**, **`lane_drawing_and_hits_follow_logical_ownership_not_drawn_extents`**, **`a_swipe_over_a_gap_ghosts_only_covered_segments`**, **`the_swipe_readout_prints_transport_positions`**, **`the_swipe_readout_stays_inside_a_narrow_timeline`**, **`comp_status_names_every_edge_by_one_rule`** (includes a positive overlap under 0.1 ms), **`the_session_comp_crossfade_menu_and_session_row_set_the_setting`**, **`comp_crossfade_controls_are_absent_on_midi_lanes`**, **`take_lanes_are_44_points_from_micro_to_medium_and_draw_content`** (new-track Small, Medium, Micro), **`crossfaded_and_hard_boundaries_draw_different_tabs_at_every_zoom`**, **`boundary_marks_take_no_input`**, **`recording_over_a_comp_crossfade_is_refused_from_the_app_and_the_protocol`**, **`swipe_layout_holds_at_three_scales`** |
+| 2.1 | Engine comp model and boundary math: the planner with its unsupported overlap regions and C.3's recognition test, including the pure lift and lay functions its identity check uses (S.2.1; 2.2 is the first to change documents with them); `takes.comp`, `takes.comp_boundary` (move and remove) and `takes.set_active {at}` (S.2) with the shared contract (A.2), the atomic plan (A.3), MIDI partition (A.5), clipping, minimum and absorption (A.6, D.2), boundary move and removal (D.3, D.4), pre-count positions (D.6), preservation (A.8); `edges` in every reply (S.10; in 2.1 every edge is hard with `requested` 0 and `limit` null, and 2.2 fills in requests); `CompCrossfade`, its load repair and `setup.session` fields (C.2). Every junction is hard in 2.1; an existing overlap the plan must alter refuses (C.3's edited-overlap rule), and a command touching an unsupported region refuses (S.2.1). The interim recording refusal and the activation-caller audit (S.11); recording preservation before destructive placement (S.12). | Nothing in the app's controls. Over the protocol: comping with hard junctions, one undo step per command; the protocol page says crossfades arrive with 2.2. A recording pass is refused and kept, where today it places, when on an audio destination it meets a comp crossfade or takes that overlap (from a session loaded from another build or a hand edit, S.11), or on any destination it covers any part of a locked clip or, on audio, crosses the edge of a clip fade (S.12). | `a_swipe_plays_the_take_exactly_over_the_range_and_conserves_material`, `swiping_the_old_take_back_rejoins_one_clip_with_whole_notes_and_fades`, `a_boundary_moved_and_moved_back_restores_the_take_material`, `a_swipe_where_the_take_already_plays_leaves_no_undo_step`, `one_comp_command_is_one_undo_step`, `a_short_remainder_is_absorbed_and_a_short_segment_is_dropped`, `a_swipe_is_clipped_to_a_shorter_take`, `a_frozen_track_refuses_every_comp_command_before_any_change`, `comp_works_before_bar_one`, `a_midi_note_across_a_boundary_sounds_in_the_left_piece_and_returns_whole`, `delete_take_refuses_a_partly_comped_take`, `the_comp_crossfade_setting_round_trips_and_the_default_writes_nothing`, `setup_session_refuses_an_out_of_range_comp_crossfade`, `more_than_one_track_is_refused_until_group_comping`, `manual_asymmetric_crossfade_is_preserved_or_refused_without_change`, `comp_cut_through_existing_fade_preserves_render_or_refuses`, `comp_preserves_loop_phase_and_stretched_source_mapping`, `comp_does_not_expose_duplicate_playlist_copies_as_takes`, `unchanged_unnumbered_comp_does_not_materialize_or_allocate`, `batch_activation_does_not_invalidate_pending_piece_ids`, `one_sample_boundary_move_is_not_dropped_as_a_short_swipe`, `remove_boundary_stops_at_the_first_source_gap`, `comp_conserves_source_intervals_notes_and_controllers_not_only_lengths`, `comp_undo_redo_restores_exact_snapshots`, `midi_boundary_orders_note_off_and_pedal_release_before_right_events`, `midi_boundary_preserves_pitch_bend_and_program_stream_semantics`, `looped_midi_and_negative_pickups_keep_their_existing_mapping`, **`set_active_at_chooses_the_comp_section_under_the_position`**, **`set_active_at_with_no_boundary_chooses_the_whole_clip`**, **`set_active_at_outside_the_clip_is_refused`**, **`set_active_at_a_boundary_chooses_the_section_to_its_right`**, **`set_active_at_with_a_boundary_on_one_side_uses_the_clip_edge_on_the_other`**, **`a_section_across_gaps_reports_its_changed_ranges`** (both S.2.3 examples), **`a_section_click_keeps_an_existing_short_section_and_a_short_remainder`**, **`a_section_click_on_fragmented_take_material_changes_only_the_clicked_clip_range`**, **`a_refused_comp_leaves_allocator_revision_and_history_unchanged`**, **`the_planner_splits_a_recognized_crossfade_at_its_midpoint`**, **`the_planner_keeps_a_nested_clip_as_an_unsupported_region`** (S.2.1's first example), **`the_planner_keeps_three_overlapping_takes_as_one_unsupported_region`** (the second example, with the pass over `[60, 70)` refused and kept), **`the_planner_treats_every_midi_overlap_between_takes_as_unsupported`**, **`a_clip_inside_a_crossfade_window_makes_it_unsupported`** (the fourth example), **`the_planner_leaves_no_covered_position_unowned`** (every covered position in exactly one interval or region, over generated stacks), **`comp_commands_and_section_clicks_touching_overlapping_takes_are_refused_whole`**, **`a_pass_outside_a_nested_overlap_places`** (the first example's `[50, 60)`), **`comp_replies_list_every_changed_range_edge_in_time_order`**, **`a_pass_meeting_a_comp_crossfade_is_refused_whole_and_kept`** (live Stop, crash recovery, retained-pass retry, punch, cycle; audio with MIDI in the same pass), **`a_pass_meeting_overlapping_takes_is_refused_whole_and_kept`** (the same paths), **`a_pass_over_hard_comp_boundaries_places_and_keeps_every_take`** (live and recovery), **`a_loaded_session_with_comp_crossfades_refuses_a_pass_over_them`**, **`settlement_refusals_propagate_from_every_activation_caller`** (audio, MIDI, Slice to MIDI), **`a_pass_through_part_of_a_fade_is_refused_before_any_placement`** (S.12's example), **`a_pass_covering_a_whole_fade_window_or_touching_one_places`**, **`a_pass_over_a_locked_clip_is_refused_on_every_path`** (live Stop, crash recovery, retained-pass retry, punch, cycle, MIDI replacement, MIDI overdub merge) |
+| 2.2 | Engine crossfades: lift and lay applied to documents (C.3 to C.5; recognition and the pure lift and lay functions landed in 2.1), creation reversibility and omission (C.3), fade bounds (C.4, D.2), `takes.comp_crossfade` (C.6), edge results with lengths, shapes and limits (S.10), reused junctions (S.3.4), a moved boundary keeps its kind (S.3.5), the section click's five steps over crossfades (S.2.5), `takes.set_active` lifting and laying back (A.4's first paragraph), Flatten over crossfades (A.7). | Nothing in the app's controls. Over the protocol: swipes make crossfades at created junctions. Existing take clicks lay back surviving crossfades; Flatten keeps them as ordinary crossfades. | `removing_a_boundary_leaves_no_fade_inside_a_take`, `laying_and_lifting_a_comp_crossfade_is_the_identity`, `no_comp_crossfade_next_to_a_looped_or_stretched_clip`, `a_comp_crossfade_is_shortened_symmetrically_to_the_handles`, `comp_crossfade_render_passes_the_discontinuity_probe_and_a_hard_cut_fails`, **`choosing_a_take_after_a_comp_leaves_no_fade_inside_a_take`** (the choosing half of `choosing_a_take_and_recording_after_a_comp_leave_no_fade_inside_a_take`), `flatten_keeps_what_the_comp_sounded_like`, `unequal_inner_fade_shapes_are_not_normalized_by_comping`, `crossfade_round_trip_preserves_complete_clips_after_save_reload`, `crossfade_handles_preserve_gain_points_sync_points_and_outer_fades`, `boundary_fade_resize_cannot_overlap_neighboring_fades`, `flatten_render_matches_before_and_after_with_short_handles`, `new_crossfade_lay_then_persisted_lift_restores_logical_clips`, `unrepresentable_automatic_fade_is_omitted_without_resetting_processing`, **`comp_crossfade_render_matches_the_fade_law_reference`**, **`a_moved_boundary_keeps_its_crossfade_or_its_hard_cut`**, **`a_moved_crossfade_reports_its_previous_request_wherever_it_lands`**, **`comp_replies_report_every_new_and_restored_edge`**, **`a_click_in_either_crossfade_handle_chooses_by_logical_ownership`**, **`a_section_replacement_lays_back_a_surviving_crossfade_within_the_new_takes_handles`**, **`a_swipe_edge_on_an_existing_hard_junction_keeps_it_hard`**, **`a_restored_crossfade_shortened_to_zero_stays_hard_when_moved`**, **`tied_bounds_report_the_first_limit_in_precedence`**, **`off_reports_new_hard_edges_and_restored_crossfades_each_by_position`**, **`differing_effective_source_mappings_get_no_automatic_crossfade`**; `a_frozen_track_refuses_…` and `more_than_one_track_…` extended to `takes.comp_crossfade` |
+| 2.3 | The swipe: lane `click_and_drag` surface, ghost and readout (F.1, F.2, S.7), the section click with planner-driven drawing, hit-testing and hover outline (S.2), Use Take {n} for Selection (F.5), the take cache's boundaries (F.6), 44-point lanes (S.1), the noninteractive boundary marks (S.4.1 to S.4.3), the lane menu's Session Comp Crossfade and the Session Settings row (S.8), every status string with the edge suffix (S.10), help for the comp crossfade setting (F.7). | Swipe comping on audio and MIDI lanes with crossfades at created edges, each edge named in the status line; a click swaps one section; crossfaded and hard boundaries told apart at a glance; the session setting one menu row away. Boundaries cannot be dragged yet and nothing on them invites a drag. | `a_lane_drag_runs_one_comp_with_the_snapped_range`, `shift_drag_comps_without_snapping`, `the_ghost_changes_nothing_until_release`, `stale_or_cancelled_swipe_commits_nothing`, `use_take_for_selection_comps_the_time_selection_and_is_disabled_without_one`, `the_take_cache_recomputes_no_boundaries_without_an_edit`, **`the_take_cache_boundaries_follow_undo_and_redo`**, **`an_overlap_region_is_drawn_as_it_plays_and_takes_no_section_click`**, **`a_lane_click_switches_only_the_comp_section_under_the_pointer`** (replaces `a_lane_click_still_chooses_the_whole_clip`), **`a_lane_click_with_no_comp_chooses_the_whole_clip`**, **`the_section_hover_outlines_what_a_click_switches`**, **`lane_drawing_and_hits_follow_logical_ownership_not_drawn_extents`**, **`a_swipe_over_a_gap_ghosts_only_covered_segments`**, **`the_swipe_readout_prints_transport_positions`**, **`the_swipe_readout_stays_inside_a_narrow_timeline`**, **`comp_status_names_every_edge_by_one_rule`** (includes a positive overlap under 0.1 ms), **`the_session_comp_crossfade_menu_and_session_row_set_the_setting`**, **`comp_crossfade_controls_are_absent_on_midi_lanes`**, **`take_lanes_are_44_points_from_micro_to_medium_and_draw_content`** (new-track Small, Medium, Micro), **`crossfaded_and_hard_boundaries_draw_different_tabs_at_every_zoom`**, **`boundary_marks_take_no_input`**, **`recording_over_a_comp_crossfade_is_refused_from_the_app_and_the_protocol`**, **`swipe_layout_holds_at_three_scales`** |
 | 2.4 | Boundaries: hit area and priority, tooltip, cursor, drag with line and readout, the boundary menu (audio, hard, custom length, MIDI), the chip once per stack (S.4.4 to S.4.6, S.6, S.8.4), help for the boundary handle (F.7). | Boundaries can be dragged, adjusted and removed; the chip no longer sits under a tab. | `the_boundary_handle_drags_and_its_menu_removes`, **`the_boundary_menu_checks_the_actual_length_and_shows_a_custom_one`**, **`a_midi_boundary_menu_has_only_remove_boundary`**, **`the_boundary_drag_readout_shows_the_clamped_position`**, **`a_boundary_drag_is_one_undo_step`**, **`the_boundary_handle_wins_over_clip_move_trim_and_fade_handles`**, **`overlapping_tabs_paint_in_time_order_and_hit_the_nearest_boundary`**, **`boundary_hit_areas_at_micro_fit_the_clip_rect_and_never_invert`**, **`boundary_hit_areas_never_reach_a_lane`**, **`the_take_chip_never_touches_a_boundary_tab`**, **`the_take_chip_is_not_drawn_for_an_offscreen_last_piece`**, **`the_boundary_readout_falls_back_when_neither_side_fits`** |
-| 2.5 | Recording over a comp, after all the placement fixes above, under the contract below; the interim refusal of S.11 is removed in the same landing. | Recording over a comp keeps its surviving crossfades or refuses the pass with "Recording kept but not placed: {reason}", the pass kept for retry. | `recording_over_comp_lifts_before_duplicate_and_placement`, `refused_midi_placement_keeps_a_discoverable_unplaced_journal`, **`recording_after_a_comp_leaves_no_fade_inside_a_take`** (the recording half), **`crash_recovery_over_a_comp_keeps_earlier_takes_and_lifts_crossfades`**, **`a_comp_preflight_refusal_keeps_the_pass_durably_for_retry`**, **`live_recovery_and_retry_place_a_pass_over_a_comp_identically`**, **`a_failure_at_any_stage_of_a_pass_over_a_comp_rolls_back_whole`** (failure injected at each stage), **`a_mixed_audio_midi_pass_refused_by_one_side_places_neither`**, **`a_retention_failure_then_restart_offers_the_pass_once`**, **`undo_and_redo_across_recording_over_a_comp_restore_exact_snapshots`**, **`a_converted_source_keeps_its_identity_across_recovery_over_a_comp`**, **`recording_across_one_or_both_crossfade_edges_keeps_only_surviving_junctions`**, **`the_old_playlist_copy_never_becomes_a_take_after_recording_over_a_comp`**, **`punch_and_cycle_passes_over_a_comp_follow_the_same_contract`** |
+| 2.5 | Recording over a comp, after all the placement fixes above, under the contract below; the interim refusal of S.11 over recognized comp crossfades is removed in the same landing (the refusal over unsupported regions, S.2.1, and S.12 stay). | Recording over a comp keeps its surviving crossfades or refuses the pass with "Recording kept but not placed: {reason}", the pass kept for retry. | `recording_over_comp_lifts_before_duplicate_and_placement`, `refused_midi_placement_keeps_a_discoverable_unplaced_journal`, **`recording_after_a_comp_leaves_no_fade_inside_a_take`** (the recording half), **`crash_recovery_over_a_comp_keeps_earlier_takes_and_lifts_crossfades`**, **`a_comp_preflight_refusal_keeps_the_pass_durably_for_retry`**, **`live_recovery_and_retry_place_a_pass_over_a_comp_identically`**, **`a_failure_at_any_stage_of_a_pass_over_a_comp_rolls_back_whole`** (failure injected at each stage), **`a_mixed_audio_midi_pass_refused_by_one_side_places_neither`**, **`undo_and_redo_across_recording_over_a_comp_restore_exact_snapshots`**, **`a_converted_source_keeps_its_identity_across_recovery_over_a_comp`**, **`recording_across_one_or_both_crossfade_edges_keeps_only_surviving_junctions`**, **`the_old_playlist_copy_never_becomes_a_take_after_recording_over_a_comp`**, **`punch_and_cycle_passes_over_a_comp_follow_the_same_contract`** |
 
 **2.5's contract.** A recording pass over a comp is one transaction:
 
 1. **Boundary.** Preparation and numbering (B.2 to B.5) for both media kinds, then a preflight over every
-   destination track (frozen tracks, copyable playlists, the planner's partition, recognition of every comp
-   crossfade the pass's untrimmed placed range meets, the planned lifts, and A.3's copy rule), then lifting,
-   playlist duplication, placement, settlement, laying back and validation, published once as the pass's one
-   "Record" step (crash recovery's punch trim stays its own step after it, as today). A refusal at any stage, from either media kind, rolls back the document, history,
-   clip-id allocator, notices, counters and journal entries to the point before the pass and takes the
-   refused-pass path; nothing of either kind is placed.
+   destination track (frozen tracks, copyable playlists, the planner's partition and its unsupported regions on
+   audio destinations (S.2.1), recognition of every comp crossfade the pass's untrimmed range meets, the planned
+   lifts, S.12's checks over the lifted clips, and A.3's copy rule), then lifting, playlist duplication,
+   placement, settlement, laying back and validation, published once as the pass's one "Record" step (crash
+   recovery's punch trim stays its own step after it, as today). A refusal at any stage, from either media
+   kind, is a refusal in the two parts of S.9: the attempted placement is rolled back, then the retained pass is
+   published; nothing of either kind is placed.
 2. **Paths.** Live Stop, crash recovery (audio and MIDI from one prepared result, B.5), the retry of a retained
    pass, punch (the range before any trim is what is preflighted and lifted) and cycle (every lap's piece is
    in the one pass) all run this same transaction and give the same result for the same pass and session.
@@ -926,11 +1015,10 @@ installment that needs it, and that installment's result note names their landed
    back on the active playlist; a plan that cannot keep A.3's copy rule refuses with its text.
 5. **Refusals propagate.** Every activation and preflight refusal reaches the pass (S.11.3); no caller ignores
    one.
-6. **Outcomes.** Each media kind reports placed, empty or refused (A.4, B.5). A refused pass is owned durably:
-   its take files and sources stay listed as unplaced and its journal kept until a retry places it or the user
-   discards it; a retention failure keeps the pass on offer, and after a restart recovery offers the same pass
-   once. A retry that places the pass removes its listing in the same transaction, and retrying never places it
-   twice or adds a second source (`kept_source`).
+6. **Outcomes.** Each media kind reports placed, empty or refused (A.4, B.5). A refused pass is published as
+   part 2 of a refusal and owned as S.9's prerequisite 4 requires (landed before 2.1). A retry that places the
+   pass removes its listing in the same transaction, and retrying never places it twice or adds a second source
+   (`kept_source`).
 7. **Undo and redo.** Undo of the "Record" step restores the exact comp that was there before the pass,
    crossfades included (snapshot equality, A.8); a further undo reverses the comp before it; redo restores both
    in order, with no duplicated and no lost source.
@@ -950,16 +1038,20 @@ split in two and `a_lane_click_still_chooses_the_whole_clip` replaced.
    changed ranges (each end meets a gap, a clip end or the same take).
 2. **Fields.** `{at, origin, requested, samples, shape, limit}`:
    - `at`: the junction J in samples.
-   - `origin`: `"restored"` when a comp boundary existed at exactly this position before the command, whatever
-     the take numbers beside it now (S.3.4); otherwise `"new"`.
-   - `requested`: the overlap asked for, in samples, before bounds: for a restored edge, its overlap before the
-     command (0 when it was hard), except the junction `takes.comp_crossfade` addresses, whose request is the
-     command's `ms` laid as `2 × floor(floor(ms × rate / 1000) / 2)`; for a new edge of `takes.comp` on an audio
-     track, the session setting laid the same way (0 when Off); for every other new edge (a click, a whole-clip
-     choice, a boundary command, any MIDI track), 0. The request is whole samples and even, so flooring the
-     milliseconds to samples and to an even count is never a limit: this is how C.4's "Odd-sample rounding is
-     reported as rounding, not as missing source audio" is met, `requested` showing the rounded request.
-   - `samples`: the overlap laid, even, from 0 to `requested`. Samples are authoritative; every duration printed
+   - `origin`: `"moved"` for the boundary a boundary command moved (a drag, or a Remove Boundary that stopped
+     short, D.4 and S.3.5), wherever it lands; otherwise `"restored"` when a comp boundary existed at exactly this
+     position before the command, whatever the take numbers beside it now (S.3.4); otherwise `"new"`.
+   - `requested`: the overlap asked for, in samples, before bounds: for a moved edge, the moved boundary's
+     overlap before the command (0 when it was hard), with its shape and curvature; for a restored edge, its
+     overlap before the command (0 when it was hard), except the junction `takes.comp_crossfade` addresses, whose
+     request is the command's `ms` laid as `2 × floor(floor(ms × rate / 1000) / 2)`; for a new edge of
+     `takes.comp` on an audio track, the session setting laid the same way (0 when Off); for every other new edge
+     (a click, a whole-clip choice, any MIDI track), 0. The request is whole samples and even.
+     **Odd-sample rounding** (C.4's note): a sample lost to flooring the request to an even count is reported
+     only through `requested`, `samples` and the printed length, never as a `limit` or a reason; this replaces
+     C.4's "Odd-sample rounding is reported as rounding, not as missing source audio" for comp replies and
+     statuses.
+   - `samples`: the overlap laid, even, with `0 <= samples <= requested`. Samples are authoritative; every duration printed
      from them is derived. The edge is crossfaded when `samples` > 0 and hard otherwise.
    - `shape`: the fade shape id when `samples` > 0, else null.
    - `limit`: null, except `off` for a new edge of `takes.comp` on an audio track while the setting is Off, and,
@@ -980,7 +1072,7 @@ split in two and `a_lane_click_still_chooses_the_whole_clip` replaced.
    "No comp boundary change" for boundary moves and removal; "Comp crossfade changed on {target}" and "No comp
    crossfade change" for `takes.comp_crossfade`.
    **This is what "named after every comp" means:** every changed comp names the processing at each comp
-   boundary at the ends of what changed, new or restored, changed or not; a no-op says "No comp change"; a
+   boundary at the ends of what changed, new, restored or moved, changed or not; a no-op says "No comp change"; a
    change that leaves no comp boundary at its ends names none.
 4. **Reasons.** `off` "the session's comp crossfade is Off"; `source_handle` "the take has no more audio past its edge";
    `segment_length` "a neighboring section is short"; `neighboring_fade` "a neighboring fade is in the way";
@@ -997,7 +1089,7 @@ split in two and `a_lane_click_still_chooses_the_whole_clip` replaced.
    (the take has no more audio past its edge)". With Off, where the swipe ends on an existing crossfaded
    junction: "…; hard cut at 3. 1. 1. 000 (the session's comp crossfade is Off); 10 ms Equal Power crossfade at
    5. 1. 1. 000".
-7. **Supersedes** round 1's suffix forms; C.4's standalone text "No automatic crossfade for this clip mapping"
+7. **Supersedes** round 1's suffix forms; C.4's sentence on reporting odd-sample rounding (S.10.2); C.4's standalone text "No automatic crossfade for this clip mapping"
    and C.3's "No automatic crossfade at {position}: existing clip processing is preserved", which become edge
    phrases with the reasons above; and F.4's statuses "Comp crossfade {x} ms on {…}" and "Comp crossfade
    removed on {…}", which become "Comp crossfade changed on {target}" with the edge phrase.
@@ -1006,40 +1098,100 @@ split in two and `a_lane_click_still_chooses_the_whole_clip` replaced.
 
 From installment 2.1 until 2.5 lands:
 
-1. **Prerequisites.** The three placement fixes named as prerequisites of 2.1 in S.9 have landed: recording
+1. **Prerequisites.** The four placement fixes named as prerequisites of 2.1 in S.9 have landed: recording
    over hard-boundary comps and over non-comp material then places as live placement does, keeping every
-   earlier take, in live Stop and in crash recovery alike.
-2. **The interim refusal.** A recording pass is refused whole and kept recoverable when, on any audio
-   destination track, its placed range meets a crossfaded comp junction. Definitions: the placed range is the
-   union of the pass's pieces on that track before any punch trim; a crossfaded comp junction is a comp
-   boundary of the planner (S.2.1) where the two active clips overlap, whether or not C.3 recognizes the
-   overlap (so any overlap between active clips of different take numbers, explicit or derived, in one stack);
-   "meets" means the range intersects or touches the closed overlap `[start, end]`. The check runs in
-   `place_core`'s pre-commit check (with numbering and destination validation), so it covers live Stop, crash
-   recovery, the retry of a retained pass, punch and cycle, and every session alike, whether its comps were
-   made through the protocol or it was loaded from another build. A refusal commits neither media kind and
-   takes the existing refused-pass path: take files kept as sources and listed as unplaced, the MIDI journal
-   kept, status "Recording kept but not placed: {track} has a comp crossfade where this pass recorded". The
-   pass stays on offer; a retry after the crossfade is removed or the takes are flattened places it, and after
-   2.5 a retry places it under 2.5's contract. The refusal is a comp-preflight refusal in A.4's sense, so A.4's
-   and A.7's preservation guarantees hold throughout. Overlaps between clips of one take, or of clips that are not in a
-   stack, are not comp junctions and place as today.
+   earlier take, in live Stop and in crash recovery alike, and a refused pass has a durable owner.
+2. **The interim refusal.** A recording pass is refused whole and kept when, on any audio destination track,
+   its untrimmed range meets a recognized comp crossfade or an unsupported overlap region (S.2.1).
+   Definitions: the untrimmed range is the union of the pass's pieces on that track before any punch trim,
+   every lap of a cycle pass included (gaps between pieces stay gaps); a recognized comp crossfade's extent is
+   its closed overlap `[start, end]` and an unsupported region's is `[s, e]`; "meets" means the range
+   intersects or touches that closed extent. Because the planner drops nothing, every position where two
+   active clips of different take numbers (explicit or derived) intersect inside a stack lies in a recognized
+   crossfade or an unsupported region, so the predicate is exactly: the untrimmed range meets, on an audio
+   destination, the closed intersection of two active clips of different take numbers in one stack. The check
+   runs in `place_core`'s pre-commit check (with numbering and destination validation), before any number is
+   materialized, any playlist is duplicated or any clip is placed, so it covers live Stop, crash recovery, the
+   retry of a retained pass, punch and cycle, and every session alike, whether its comps were made through the
+   protocol or it was loaded from another build. A refusal is a refusal in the two parts of S.9, with the reason
+   "{track} has a comp crossfade where this pass recorded" for a recognized crossfade and "{track} has takes
+   that overlap where this pass recorded" for an unsupported region (when the range meets both on one track,
+   the earlier in time names it). The pass stays on offer; a retry after the overlap is removed or the takes
+   are flattened places it, and after 2.5 a retry over a recognized crossfade places it under 2.5's contract.
+   The refusal is a comp-preflight refusal in A.4's sense, so A.4's and A.7's preservation guarantees hold
+   throughout. Overlaps between clips of one take, or of clips that are not in a stack, are not comp
+   crossfades or unsupported regions; S.12 decides whether a pass across them places. MIDI destinations are not
+   checked here: a MIDI clip carries no crossfade, and the material a MIDI pass replaces stays whole on the
+   playlist the pass keeps (S.12 still applies).
 3. **The activation-caller audit (2.1 work).** `settle_new_takes` returns the activation's refusal instead of
    discarding it (`takes.rs:284`), and every caller turns it into a refusal of the whole operation, rolled back
    to its check point: audio placement (`io/recording.rs:763`, inside `place_audio`, whose error `place_core`
    already rolls back), MIDI placement (`midi_take.rs:508`, inside `commit`, likewise) and Slice to MIDI
    (`cmd/slice_to_midi.rs:332`, which refuses the command with the reason). `takes::set_active`, the load
    migration and `takes.set_active {clip}` already propagate; the audit confirms each with a test. No caller
-   may ignore an activation result.
+   may ignore an activation result. The audit is necessary but not sufficient: settlement runs after the first
+   new clip has overwritten the original material (Context), so it cannot see what that clip replaced. The
+   checks that protect the original material run before placement (S.11.2, S.12).
 4. **Why this is safe and the next rule if it is not.** Read from the code (not measured): the check needs only
    the pre-placement session and the staged pieces, both present at `place_core`'s check point, and the
    refused-pass path it uses is the one slice 1 already tests. The rule weakens no preservation guarantee: a
-   pass it does not refuse touches no crossfade, and a pass it refuses is kept whole. If 2.1's builder finds an audio
-   placement path that bypasses `place_core`, that path refuses every pass on a track whose stacks hold any
-   comp boundary, until 2.5.
+   pass it does not refuse meets no intersection of different takes' active clips on an audio destination, so
+   it lifts, cuts or overwrites no comp crossfade and no unsupported region; S.12 covers locks and fades; and a
+   pass it refuses is kept whole. If 2.1's builder finds an audio placement path that bypasses `place_core`,
+   that path refuses every pass on a track whose stacks hold any comp boundary or unsupported region, until
+   2.5.
 
 **Supersedes** round 1's "Between 2.3 and 2.5 (known limit)" paragraph: no build places a recording over a
-comp crossfade before 2.5.
+comp crossfade before 2.5. From 2.5 the refusal over recognized comp crossfades is replaced by 2.5's contract;
+the refusal over unsupported regions stays (S.2.1).
+
+### S.12 A recording never silently alters the material it records over (by delegation)
+
+From installment 2.1 on, permanently:
+
+1. **The check.** Before any placement step changes the session (before derived numbers are materialized, a
+   playlist is duplicated, `place_clip` overwrites, a MIDI clip is merged into or settlement exchanges
+   anything), placement checks, on each destination track, the original material the pass would
+   overwrite or change: the clips of the pre-placement session's active playlist that the pass's untrimmed
+   range (S.11.2) intersects, and, for a MIDI overdub, the clip it merges into. It runs in `place_core`'s
+   pre-commit check with S.11's, not at settlement (S.11.3 says why settlement is too late). The pass is refused
+   whole and kept (a refusal in the two parts of S.9) when:
+   - **a lock:** any of those clips is edit-locked or time-locked (A.8), on any destination, audio or MIDI,
+     including the destination of a MIDI overdub merge; reason "{track} has a locked clip where this pass
+     recorded";
+   - **a fade cut:** on an audio destination, a fade of nonzero length (fade in or fade out) of one of those
+     clips has samples both inside and outside the untrimmed range, so the piece kept outside the range would
+     lose or change its part of the fade (`split_clip` resets inner fades and trims clamp fades); reason
+     "{track} has a clip fade across an edge of this pass".
+2. **Scope of "processing".** Only fades count, because they are the processing a cut cannot carry into the
+   kept piece. Static gain, gain envelopes (the split keeps the gain at the cut), stretch, effective source
+   mapping and loop phase pass through the existing split contract unchanged (A.8) and refuse nothing. A fade
+   window wholly inside the range goes with the replaced material and refuses nothing; a fade window that only
+   touches the range has no sample inside it and refuses nothing. Sync points, names and other clip data inside
+   the replaced range stay with the original clip on the playlist the pass keeps. MIDI clips carry no fade, and
+   a MIDI cut is A.5's tick partition with the original kept whole on that playlist, so on MIDI only locks
+   count.
+3. **Paths.** The same check, with the same untrimmed range, on live Stop, crash recovery, the retry of a
+   retained pass, punch (the range before the punch trim), cycle (every lap), MIDI replacement and MIDI overdub
+   merge. Slice to MIDI is a command, not a pass; its refusals are S.11.3's.
+4. **Order.** After numbering and the existing destination checks (the frozen-track refusal among them, S.9),
+   destinations in session order; on one destination the first that applies of: a locked clip;
+   S.11.2's overlap reasons (takes that overlap, or until 2.5 a comp crossfade, the earlier in time when both
+   apply); a clip fade.
+5. **From 2.5** the check reads the clips as 2.5's preflight lifts them: the inner fades of a recognized comp
+   crossfade that the pass meets are lifted and laid back by 2.5's contract, so they are not counted; every
+   other fade is.
+6. **Example** (the test `a_pass_through_part_of_a_fade_is_refused_before_any_placement`): takes 1 and 2 meet at a
+   hard comp boundary at 100; the take-2 clip `[100, 300)` has a fade out over `[260, 300)`. A pass over
+   `[280, 400)` would cut that clip at 280 and reset the kept piece's fade out, so it is refused with
+   "Recording kept but not placed: {track} has a clip fade across an edge of this pass"; after the refusal the
+   track has as many playlists as before and the clip still ends with its whole fade. A pass over `[250, 400)`
+   (the fade window wholly inside) or `[300, 400)` (touching) places.
+
+**Delegated:** this refuses some recordings that place today (over a locked clip, or through part of a fade).
+Reason: takes and their processing are never silently altered; a refused pass is kept and can be retried after
+the user moves, unlocks or edits the clip. Alternative: place as today, resetting the kept piece's fade (the
+original stays whole on the playlist the pass keeps) and ignoring locks.
 
 ### Strings (every one, for the tests)
 
@@ -1061,8 +1213,9 @@ stay.
 | Lane menu | Use Take {n} for Selection (disabled hover "Make a time selection first"); Session Comp Crossfade (hover "Sets the session's comp crossfade for boundaries made after the change, on every track. Existing crossfades stay as they are.") with Off, 5 ms, 10 ms, 20 ms, `{x} ms` |
 | Session Settings | section "Takes", row "Comp crossfade", the hint "A swipe blends the two takes over this length at each edge it makes. Off makes hard cuts. Saved with the session." |
 | Setting statuses | `Comp crossfade for new boundaries: {len}, {shape}`, `Comp crossfade for new boundaries: Off` |
-| Recording | "Recording kept but not placed: {track} has a comp crossfade where this pass recorded" (S.11, until 2.5) |
-| Refusals | A.2, C.3, C.6, D.3 as written; S.2's "at must lie inside the clip" |
+| Recording | "Recording kept but not placed: {reason}" (A.4) with the reasons "{track} has a comp crossfade where this pass recorded" (S.11, until 2.5), "{track} has takes that overlap where this pass recorded" (S.11, then S.2.1 and 2.5), "{track} has a locked clip where this pass recorded" and "{track} has a clip fade across an edge of this pass" (S.12) |
+| Lane hovers | "Takes overlap here, so this range cannot be comped", "Takes overlap in this section, so it cannot be comped" (S.2.2) |
+| Refusals | A.2, C.3, C.6, D.3 as written; S.2's "at must lie inside the clip" and "{track} has takes that overlap in that range" |
 | Undo History labels | Comp Take (swipe, Use Take for Selection), Choose Take (click, label click), Move Comp Boundary, Remove Comp Boundary, Comp Crossfade (boundary menu lengths and Remove Crossfade), Session (the setting) |
 
 ### Gestures not covered above
@@ -1074,6 +1227,9 @@ stay.
 - **A second swipe over an existing comp** is one `takes.comp` (A.3): boundaries inside the range disappear
   with their crossfades; a changed-range end at an existing junction position reuses it with its kind (S.3.4);
   every created junction gets the session's crossfade under C.4's bounds; the status names each edge (S.10).
+- **A swipe or boundary drag over takes that overlap** (an unsupported region, S.2.1): the ghost draws no
+  segments, and the release sends the command, which refuses with "{track} has takes that overlap in that
+  range".
 - **Escape, capture loss and document change** cancel a swipe or a boundary drag without a command (F.8).
 
 ### Gates for every installment
@@ -1104,7 +1260,8 @@ What the new tests assert, where the name does not say it:
   in A's lane a click in `[J, J + h)` chooses A's remainder from J; in B's lane a click in `[J − h, J)` chooses
   B's earlier clip up to J; a click on A's lane in `[J − h, J)` sends nothing.
 - `lane_drawing_and_hits_follow_logical_ownership_not_drawn_extents`: the layout records full-strength
-  rectangles exactly over the planner's intervals and dimmed ones over each crossfade extension.
+  rectangles exactly over the planner's intervals (and over unsupported regions for clips on the active
+  playlist) and dimmed ones over each crossfade extension.
 - `comp_crossfade_render_matches_the_fade_law_reference`: the offline render over each crossfade window equals
   `out × F_out(t) + in × F_in(t)` from `fade_law` sample by sample within 1e-6; Off renders the left piece up to
   J and the right piece from J exactly.
@@ -1116,9 +1273,24 @@ What the new tests assert, where the name does not say it:
   paint order, visible widths and the winner at every pointer x, including the tie.
 - `the_take_chip_never_touches_a_boundary_tab`: comps with last pieces from 4 to 200 points wide; no chip
   rectangle widened by 2 points meets a tab.
-- `a_pass_meeting_a_comp_crossfade_is_refused_whole_and_kept`: for each path, the document, history and
-  allocator equal the pre-pass state, the take files are listed as unplaced, the MIDI journal of the same pass
-  stays listed, and a pass touching the window at one end only is refused too.
+- `a_pass_meeting_a_comp_crossfade_is_refused_whole_and_kept` (and `a_pass_meeting_overlapping_takes_…`,
+  `a_pass_over_a_locked_clip_…`, `a_pass_through_part_of_a_fade_…`): for each path, both parts of S.9's
+  refusal, asserted separately. Rollback: every track's playlists, clips and take numbers, the settings and the
+  clip-id allocator equal the pre-pass values, and the attempt's notices, counters and journal entries are
+  gone. Publication: the history grew by exactly one "Record" entry; the document differs from the pre-pass
+  document only by the pass's new sources and unplaced listings (its take files with the reason, and the MIDI
+  journal of the same pass); the pass is on offer for retry. A pass touching the extent at one end only is
+  refused too.
+- `the_planner_leaves_no_covered_position_unowned`: over generated stacks of audio and MIDI clips (nested,
+  chained, three-way, crossfaded with matching and mismatched fades), the logical intervals and unsupported
+  regions are disjoint, sorted, and their union equals the union of the active clips' ranges; every comp
+  boundary is a meeting of two logical intervals of different takes; no comp boundary lies on a region's edge.
+- `the_take_cache_boundaries_follow_undo_and_redo`: a swipe, then undo, then redo; after each, the cached
+  boundaries equal a fresh planner run on the document, and a frame with no edit between them recomputes
+  nothing. The cache key stays the engine revision and the document's identity.
+- `a_moved_crossfade_reports_its_previous_request_wherever_it_lands`: a 480-sample crossfade at J moved to an
+  unoccupied J′ with enough handle reports `origin: "moved"`, `requested` 480, `samples` 480 and its shape; with
+  a short handle at J′, `samples` below 480 with `limit` `source_handle`.
 
 ### Maintainer's hands-on checklist
 
@@ -1149,7 +1321,10 @@ F.2 names its colors `accent` and its sizes in px: `accent` is the `signal` toke
 
 - S.1: take lanes are `clamp(22 × H / 46, 44, 220)`: 44 points from Micro to Medium. Alternative: keep 22 at
   Small and below, with names only and no waveform.
-- S.2: a lane click switches the comp section under the pointer; with no comp, the whole clip.
+- S.2: a lane click switches the comp section under the pointer; with no comp, the whole clip. Takes that
+  overlap other than in a recognized comp crossfade are an unsupported region: drawn as they play, never
+  assigned, and every comp command, section click and audio recording touching one is refused. Alternative: a
+  general ownership rule for layered overlaps (not taken: it adds complexity without safe semantics).
 - S.3: the 10 ms Equal Power default stays; the crossfade is set per boundary and per session, and the lane
   menu's entry is a labeled shortcut to the session setting. Alternatives: Off by default; a per-lane setting
   (new stored state).
@@ -1158,9 +1333,12 @@ F.2 names its colors `accent` and its sizes in px: `accent` is the `signal` toke
 - S.6: one chip per stack at its right end.
 - S.7: position readouts during swipes and boundary drags.
 - S.8: the Session Settings length is a preset list plus a shown custom value; no typed field.
-- S.9: five installments; three placement fixes before 2.1, all five before 2.5; no release before 2.5.
-- S.10: one edge-result format and one status rule for every comp command.
-- S.11: recording over a comp crossfade is refused and kept until 2.5.
+- S.9: five installments; four placement fixes (durable refused-pass ownership among them) before 2.1, all
+  five before 2.5; no release before 2.5.
+- S.10: one edge-result format and one status rule for every comp command; a moved boundary keeps its request.
+- S.11: recording over a comp crossfade is refused and kept until 2.5; over takes that overlap, always.
+- S.12: a recording over a locked clip or through part of a clip fade is refused and kept, where today it
+  places. Alternative: place as today.
 
 ### Choices for the judging round (sources silent)
 
@@ -1184,7 +1362,14 @@ Round 1's rulings are given in brackets.
 12. No tagged release of slice 2 before 2.5 [accepted]; the interim refusal of S.11 replaces the known limit
     [changed].
 13. The interim refusal's reach: any overlap between active clips of different takes in a stack, touching
-    counts, before the punch trim (S.11.2).
+    counts, before the punch trim (S.11.2) [accepted; restated over recognized crossfades and unsupported
+    regions].
+14. How the planner reads C.3's "exactly two adjacent clips": no third active clip of the stack shares a
+    sample with the overlap (S.2.1).
+15. The affected range of each comp command for the unsupported-region refusal, and the lane hovers (S.2.1,
+    S.2.2).
+16. S.12's scope: fades and locks count; gain, envelopes, stretch, mapping and loop phase do not; MIDI counts
+    locks only.
 
 ### Round 1 responses
 
@@ -1202,15 +1387,35 @@ Round 1's rulings are given in brackets.
 - **M7, 2.5:** S.9's contract and test list.
 - Trims: S.4.4. Gates: "Gates for every installment".
 
+### Round 2 responses
+
+- **M1, nested and multi-clip overlaps:** S.2.1 now returns logical comp intervals and unsupported overlap
+  regions and drops nothing; the empty-or-inverted drop rule is removed; S.2.2, S.2.3, S.2.5 and S.6 read the
+  regions; the four worked examples (both counterexamples, MIDI, a clip inside a crossfade window) are 2.1 tests;
+  S.11.2's predicate is restated and its equivalence holds by construction.
+- **M2, moved crossfades:** S.10.2 adds origin `moved`, whose request is the boundary's previous overlap,
+  shape and curvature wherever it lands; `0 <= samples <= requested` holds; odd-sample rounding is stated.
+- **M3, durable ownership:** moved to S.9's prerequisites of 2.1 (item 4), described by behavior; 2.5 refers to
+  it.
+- **M4, preservation before placement:** new S.12 (locks and fade cuts, checked at `place_core` before any
+  placement step, every path), S.11.3 says the caller audit is necessary but not sufficient, the judging
+  round's example is a 2.1 test, and the refusals are delegated.
+- **M5, refusal assertions:** S.9 defines a refusal in two parts (rollback, then publication); S.11, S.12 and
+  2.5's contract use it; the test description is rewritten.
+- Notes: "lands independently"; `the_take_cache_boundaries_follow_undo_and_redo`; the ADR 0044 pointer stays an
+  open point.
+
 ### Open points
 
 1. **ADR 0044 needs a pointer.** S.1 supersedes a sentence and a gate line of ADR 0044; that record should
-   carry an "Amended by ADR 0039 (2026-12-07)" note when this amendment is accepted.
-2. **Settlement's new refusals.** From 2.1 the activation used by settlement is A.3's transaction, so a
-   recording over material A.8 refuses (a locked clip, processing that cannot be preserved) would now refuse
-   the pass, kept, where today it places. Inferred from the rules, not checked against the code paths; 2.1's
-   builder lists every refusal settlement can now return, and the maintainer decides whether recording keeps
-   today's behavior for any of them.
-3. **The placement fixes have no issue numbers in this record.** They need to be filed or linked before 2.1 is
-   dispatched.
-4. **One-sided trims at a boundary** are deferred (S.4.4) and need their task line on the tracking issue.
+   carry an "Amended by ADR 0039 (2026-12-07)" note when this amendment is accepted (a follow-up edit to ADR
+   0044, not part of this amendment).
+2. **The placement fixes have no issue numbers in this record.** The four prerequisites of 2.1 and the one of
+   2.5 need to be filed or linked before 2.1 is dispatched.
+3. **One-sided trims at a boundary** are deferred (S.4.4) and need their task line on the tracking issue.
+4. **Settlement refusals left after the pre-checks.** Inferred from the rules, not checked against the code:
+   after S.11's and S.12's checks, settlement should refuse no audio pass; on MIDI, a cycle pass whose later
+   laps' exchanges must alter takes that overlap could still be refused there. 2.1's builder lists every refusal
+   settlement can still return; each is kept whole through S.11.3.
+5. **S.12 changes recording behavior today's users meet** (locked clips, fades cut by a pass); the user guide
+   section on recording says so in 2.1's landing.
