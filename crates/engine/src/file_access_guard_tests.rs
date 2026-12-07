@@ -13,8 +13,10 @@
 //!
 //! Test-only code is what `#[cfg(test)]` (or `#[cfg(all(test, ..))]`) gates: the item after the
 //! attribute, wherever it is in the file, and every file a test-only module declaration names,
-//! with the modules those files declare in turn. Everything else is scanned, also below a test
-//! item: a production item after a test module is still production.
+//! with the modules those files declare in turn, unless a production module also references
+//! them. Everything else is scanned, also below a test item: a production item after a test
+//! module is still production. This is a source heuristic, not exhaustive enforcement: it does
+//! not expand macros, follow `include!`, or evaluate `cfg_attr`.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -65,7 +67,7 @@ fn code_only(text: &str) -> Vec<char> {
                 blank(&mut out, i, j);
                 i = j;
             }
-            'r' if (i == 0 || !ident(src[i - 1])) && matches!(next, Some('"' | '#')) => {
+            'r' if (i == 0 || !ident(src[i - 1]) || (src[i - 1] == 'b' && (i == 1 || !ident(src[i - 2])))) && matches!(next, Some('"' | '#')) => {
                 // A raw string, `r"..."` or `r#"..."#` (also after `b`).
                 let hashes = src[i + 1..].iter().take_while(|&&c| c == '#').count();
                 if src.get(i + 1 + hashes) != Some(&'"') {
@@ -282,7 +284,7 @@ fn module_files(file: &Path, d: &Declared, by_path: bool) -> Vec<PathBuf> {
 }
 
 /// Every production line under `src` that touches the file system, as `path:line: code`, except
-/// in the `gateway` files and the files test-only module declarations name.
+/// in the `gateway` files and files referenced only by test-only modules.
 fn offenders(src: &Path, gateway: impl Fn(&Path) -> bool) -> Vec<String> {
     fn walk(dir: &Path, files: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -314,9 +316,25 @@ fn offenders(src: &Path, gateway: impl Fn(&Path) -> bool) -> Vec<String> {
             break;
         }
     }
+    // A production reference wins, including for descendants of a shared file. Start with
+    // files not reached through test-only declarations, then follow their production modules.
+    let mut production: BTreeSet<PathBuf> = scanned.iter().filter(|(file, _)| !test_files.contains(file)).map(|(file, _)| file.clone()).collect();
+    loop {
+        let before = production.len();
+        for (file, s) in &scanned {
+            if production.contains(file) {
+                for d in s.declared.iter().filter(|d| !d.test) {
+                    production.extend(module_files(file, d, by_path.contains(file)));
+                }
+            }
+        }
+        if production.len() == before {
+            break;
+        }
+    }
     let mut out = vec![];
     for (file, s) in &scanned {
-        if gateway(file) || test_files.contains(file) {
+        if gateway(file) || !production.contains(file) {
             continue;
         }
         for (n, line) in &s.lines {
@@ -447,4 +465,32 @@ pub fn f() { let _ = std::fs::read("g"); }
     let (dir, src) = fixture("literals", &[("lib.rs", lib)]);
     assert_eq!(found(&src), vec!["lib.rs:6", "lib.rs:9"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn raw_byte_strings_do_not_fake_code_or_hide_later_code() {
+    let plain = r#"const A: &[u8] = br"\";
+pub fn real() { let _ = std::fs::read("x"); }
+"#;
+    let hashed = r##"const B: &[u8] = br#"" std::fs::read #[cfg(test)] mod fake { "#;
+pub fn real() { let _ = std::fs::read("x"); }
+"##;
+    for (name, lib) in [("raw-bytes", plain), ("raw-bytes-hashed", hashed)] {
+        let (_dir, src) = fixture(name, &[("lib.rs", lib)]);
+        assert_eq!(found(&src), vec!["lib.rs:2"], "{name}");
+    }
+}
+
+#[test]
+fn files_shared_by_test_and_production_modules_are_scanned_with_their_children() {
+    let lib = r#"#[cfg(test)]
+#[path = "shared.rs"]
+mod tests;
+#[path = "shared.rs"]
+mod production;
+"#;
+    let shared = "mod child;\nfn f() { let _ = std::fs::read(\"x\"); }\n";
+    let child = "fn g() { let _ = std::fs::read(\"y\"); }\n";
+    let (_dir, src) = fixture("shared", &[("lib.rs", lib), ("shared.rs", shared), ("child.rs", child)]);
+    assert_eq!(found(&src), vec!["child.rs:1", "shared.rs:2"]);
 }
