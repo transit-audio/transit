@@ -56,7 +56,7 @@ mod takes;
 mod track;
 mod track_group;
 mod unplaced_take;
-pub use unplaced_take::UnplacedTake;
+pub use unplaced_take::{PassId, UnplacedTake};
 
 pub use automation::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};
 pub use clip::{

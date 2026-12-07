@@ -3,6 +3,48 @@
 use crate::SourceId;
 use serde::{Deserialize, Serialize};
 
+/// The identity of a recording pass kept but not placed (ADR 0039 amendment, A.4): 128 random
+/// bits, written as 32 lowercase hexadecimal digits. It is opaque: nothing derives a time, a
+/// process or an order from it, and two passes are the same pass only when their identities are
+/// equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PassId(u128);
+
+impl PassId {
+    /// The identity whose 128 bits are `bits` (a random mint's, or a test's).
+    pub const fn from_bits(bits: u128) -> PassId {
+        PassId(bits)
+    }
+
+    /// The identity written as `text`: exactly 32 lowercase hexadecimal digits, nothing else.
+    pub fn from_text(text: &str) -> Option<PassId> {
+        let lower = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+        if text.len() != 32 || !text.bytes().all(lower) {
+            return None;
+        }
+        u128::from_str_radix(text, 16).ok().map(PassId)
+    }
+}
+
+impl std::fmt::Display for PassId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+impl Serialize for PassId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for PassId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        PassId::from_text(&text).ok_or_else(|| serde::de::Error::custom("a recording pass identity is 32 lowercase hexadecimal digits"))
+    }
+}
+
 /// A recorded file and its placement failure, or an older session's text entry.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -19,6 +61,10 @@ pub enum UnplacedTake {
         /// Try placing a formerly refused file when opening it in a newer build.
         #[serde(default)]
         retry_on_open: bool,
+        /// The kept pass this entry is a member of, when the refusal that listed it named one.
+        /// A tagged entry is never placed automatically on open, whatever `retry_on_open` says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pass: Option<PassId>,
     },
     /// Older files stored `<path> (<reason>)`; only the compatibility reader parses this.
     Legacy(String),
@@ -27,7 +73,25 @@ pub enum UnplacedTake {
 impl UnplacedTake {
     /// An entry whose file identity does not depend on its explanation.
     pub fn new(path: String, reason: String, source: Option<SourceId>, retry_on_open: bool) -> Self {
-        Self::File { path, reason, source, retry_on_open }
+        Self::File { path, reason, source, retry_on_open, pass: None }
+    }
+
+    /// This entry as a member of the kept pass `id`: tagged, and never retried on open. A legacy
+    /// text entry is not a member of any pass and stays as it is.
+    #[must_use]
+    pub fn tagged(self, id: PassId) -> Self {
+        match self {
+            Self::File { path, reason, source, .. } => Self::File { path, reason, source, retry_on_open: false, pass: Some(id) },
+            legacy @ Self::Legacy(_) => legacy,
+        }
+    }
+
+    /// The kept pass this entry is a member of.
+    pub fn pass(&self) -> Option<PassId> {
+        match self {
+            Self::File { pass, .. } => *pass,
+            Self::Legacy(_) => None,
+        }
     }
 
     /// Whether opening may place this take automatically.
@@ -92,3 +156,7 @@ impl std::fmt::Display for UnplacedTake {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pass_identity_tests.rs"]
+mod pass_identity_tests;

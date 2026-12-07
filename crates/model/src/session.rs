@@ -395,6 +395,10 @@ pub struct Session {
     /// as a load note and in the diagnostics report.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unplaced_takes: Vec<crate::UnplacedTake>,
+    /// The kept passes placed in this document (ADR 0039 amendment, A.4): the positive mark that
+    /// a pass is placed. Absence of its pending entries alone never marks a pass placed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub placed_passes: Vec<crate::PassId>,
     #[serde(skip)]
     pub pool: SourcePool,
     /// The folder relative source paths point into: where the session was opened or last saved.
@@ -521,6 +525,7 @@ impl Session {
             midi_originals: std::collections::BTreeMap::new(),
             midi_mappings: Default::default(),
             unplaced_takes: Vec::new(),
+            placed_passes: Vec::new(),
             pool: SourcePool::default(),
             folder: None,
             load_notes: Vec::new(),
