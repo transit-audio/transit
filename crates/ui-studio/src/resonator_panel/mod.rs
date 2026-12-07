@@ -48,14 +48,15 @@ pub const RESONATOR: &str = "resonator";
 pub const CREDIT: &str = "A port of Émilie Gillet's open-source resonator (MIT)";
 
 /// The line on how strums work.
-pub const STRUMS: &str = "Each note strikes the next voice; note-offs and the pedal leave it ringing";
+pub const STRUMS: &str = "Each note strikes the next voice and rings on; the Shaper can end it";
 
 /// The line on the rate.
 pub const RATE: &str = "Runs at 48 kHz in 24-frame blocks, converted at other session rates";
 
-/// The formula over the routing rows: the Resonator's matrix runs once for the whole instrument
-/// (one matrix on the part's output, its sources the instrument's: `ResonatorInstrument::sums`).
-pub const FORMULA: &str = "out = amount × curve(source) × via · once for the whole instrument";
+/// The formula over the routing rows: the Resonator's matrix runs per voice for the Shaper's
+/// destinations (each voice's own sources) and once for the whole instrument for the rest, Level
+/// and Pan included (the part-wide sources: `ResonatorInstrument::sums`; #780).
+pub const FORMULA: &str = "out = amount × curve(source) × via · per voice for the Shaper; once for the rest, Level and Pan included";
 
 /// The board's width and the narrowest the content lays out (the Macro Oscillator's: the Shaper
 /// and Modulation rows are the same; `width_tests` checks the Resonator's own sections fit).

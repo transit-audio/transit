@@ -8,7 +8,7 @@ use super::*;
 use crate::Plugin;
 use std::f64::consts::TAU;
 
-fn instrument(sr: u32, params: &[(&str, f32)]) -> ResonatorInstrument {
+pub(super) fn instrument(sr: u32, params: &[(&str, f32)]) -> ResonatorInstrument {
     let mut r = ResonatorInstrument::new();
     for (id, v) in params {
         assert!(r.set_param(id, *v), "{id}");
@@ -18,7 +18,7 @@ fn instrument(sr: u32, params: &[(&str, f32)]) -> ResonatorInstrument {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Ev {
+pub(super) enum Ev {
     On(u8, u8),
     Off(u8),
     Param(&'static str, f32),
@@ -29,7 +29,7 @@ enum Ev {
 /// Renders `frames` in host blocks of `block`; each event is delivered in the host block holding
 /// its frame, at its offset (a parameter at the block's start: script them on frames both splits
 /// start a block at).
-fn render(r: &mut ResonatorInstrument, frames: usize, block: usize, script: &[(usize, Ev)]) -> [Vec<f32>; 2] {
+pub(super) fn render(r: &mut ResonatorInstrument, frames: usize, block: usize, script: &[(usize, Ev)]) -> [Vec<f32>; 2] {
     let mut out = [Vec::with_capacity(frames), Vec::with_capacity(frames)];
     let mut io = vec![vec![0.0f32; block]; 2];
     let mut pos = 0;
@@ -54,15 +54,15 @@ fn render(r: &mut ResonatorInstrument, frames: usize, block: usize, script: &[(u
     out
 }
 
-fn same_bits(a: &[Vec<f32>; 2], b: &[Vec<f32>; 2]) -> bool {
+pub(super) fn same_bits(a: &[Vec<f32>; 2], b: &[Vec<f32>; 2]) -> bool {
     a.iter().zip(b).all(|(x, y)| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits()))
 }
 
-fn same_from(a: &[f32], b: &[f32], from: usize, to: usize) -> bool {
+pub(super) fn same_from(a: &[f32], b: &[f32], from: usize, to: usize) -> bool {
     a[from..to].iter().zip(&b[from..to]).all(|(x, y)| x.to_bits() == y.to_bits())
 }
 
-fn peak(x: &[f32]) -> f32 {
+pub(super) fn peak(x: &[f32]) -> f32 {
     x.iter().fold(0.0f32, |m, v| m.max(v.abs()))
 }
 
@@ -201,7 +201,7 @@ fn matrix_rows_move_the_parts_macros() {
 /// A script with every kind of change, parameters at frames that start a host block in both
 /// splits: model, polyphony, the shaper switched while keys are held and off again, the wheel
 /// and the bend.
-fn busy_script() -> Vec<(usize, Ev)> {
+pub(super) fn busy_script() -> Vec<(usize, Ev)> {
     vec![
         (0, Ev::On(60, 100)),
         (700, Ev::On(64, 90)),
@@ -229,7 +229,7 @@ fn busy_script() -> Vec<(usize, Ev)> {
 }
 
 /// The shaper's filter and envelopes, LFO 1 to Brightness, the wheel to the cutoff, LFO 2 to Pan.
-const BUSY_PARAMS: [(&str, f32); 14] = [
+pub(super) const BUSY_PARAMS: [(&str, f32); 14] = [
     ("filter_mode", 0.0),
     ("cutoff", 1500.0),
     ("resonance", 40.0),
@@ -309,7 +309,7 @@ fn the_edge_delays_an_impulse_by_its_reported_latency() {
 /// The frequency of the strongest spectral peak within 1.5% of `around_hz` and its log magnitude
 /// (a Hann-windowed DFT in 0.1 Hz steps, refined by a parabola), as the Time Stretcher's and the
 /// Texture's pitch tests measure.
-fn dft_peak(x: &[f64], rate: f64, around_hz: f64) -> (f64, f64) {
+pub(super) fn dft_peak(x: &[f64], rate: f64, around_hz: f64) -> (f64, f64) {
     let n = x.len();
     let w: Vec<f64> = x.iter().enumerate().map(|(i, v)| v * (0.5 - 0.5 * (TAU * i as f64 / n as f64).cos())).collect();
     let mag = |f: f64| {
@@ -382,7 +382,7 @@ fn the_pitch_measurement_refuses_octave_aliases() {
 }
 
 /// The largest step between neighboring samples in `x[range]`.
-fn largest_step(x: &[f32], range: std::ops::Range<usize>) -> f32 {
+pub(super) fn largest_step(x: &[f32], range: std::ops::Range<usize>) -> f32 {
     x[range].windows(2).fold(0.0f32, |m, w| m.max((w[1] - w[0]).abs()))
 }
 
@@ -573,18 +573,18 @@ fn an_earlier_notes_off_after_a_restrike_keeps_the_key_down() {
 }
 
 /// MIDI note `n`'s frequency (A4 = 440 Hz).
-fn note_hz(n: u8) -> f64 {
+pub(super) fn note_hz(n: u8) -> f64 {
     440.0 * 2f64.powf((f64::from(n) - 69.0) / 12.0)
 }
 
 /// The two outputs summed over `len` frames from `from`, as f64.
-fn mono(y: &[Vec<f32>; 2], from: usize, len: usize) -> Vec<f64> {
+pub(super) fn mono(y: &[Vec<f32>; 2], from: usize, len: usize) -> Vec<f64> {
     (from..from + len).map(|i| f64::from(y[0][i]) + f64::from(y[1][i])).collect()
 }
 
 /// The strongest spectral peak within 1.5% of `hz` and how far it stands above the spectrum at
 /// the window's two edges (dB): a voice ringing at `hz` stands well clear, leakage does not.
-fn partial(x: &[f64], hz: f64) -> (f64, f64) {
+pub(super) fn partial(x: &[f64], hz: f64) -> (f64, f64) {
     let (f, m) = dft_peak(x, 48_000.0, hz);
     let (_, lo) = dft_peak(x, 48_000.0, hz / 1.03);
     let (_, hi) = dft_peak(x, 48_000.0, hz * 1.03);

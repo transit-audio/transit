@@ -14,9 +14,13 @@
 //!   ordinary count, the safety slots and the refusals, `Queue::record_state`); the strum ring whole, its start and length; the held, pedalled
 //!   and poly-pressure tables; sustain; the newest strum's key and velocity and
 //!   the last release velocity; bend, wheel, channel pressure, the rack macros; the model and
-//!   polyphony the part was last told; the level smoother; both shapers; `shaped`, `gate`,
-//!   `fresh`; the running LFO phases; the tempo, bar length and bar origin; the transport anchor;
-//!   the host positions;
+//!   polyphony the part was last told; the level smoother; the part-wide shaper; every voice's
+//!   shapers, strike (key, velocity, random value), ownership, gate, latched release velocity,
+//!   poly aftertouch snapshot, path and velocity ramp (#780); the queued strums' snapshots (with
+//!   the strum ring) and the note-off table; `gate`, `fresh`; the running LFO phases; the tempo,
+//!   bar length and bar origin; the transport anchor; the host positions;
+//! - **test seam only** (`probe`): the tap override a test installs and what the last block shaped,
+//!   written by every block before anything reads it, never read by the audio;
 //! - **derived**, re-derived by restore from restored state and configuration, never kept from the
 //!   receiving instance: `matrix` is `Matrix::new` over the rows the parameter values set and
 //!   `settings` is `settings()` over the parameter values, the bar length and the bar origin (the
@@ -53,6 +57,7 @@ impl ResonatorInstrument {
             held,
             pedalled,
             sustain,
+            offs,
             key,
             velocity,
             release_velocity,
@@ -64,13 +69,14 @@ impl ResonatorInstrument {
             model,
             polyphony,
             level,
-            shapers,
+            shaper,
+            voices,
             // Derived (module docs).
             matrix: _,
             settings: _,
-            shaped,
             gate,
             fresh,
+            probe: _,
             free_phase,
             tempo,
             bar_quarters,
@@ -84,15 +90,19 @@ impl ResonatorInstrument {
             part.record(w);
             up.record_state(w);
             events.record_state(w, kind_record);
-            for (k, v) in strums {
-                w.u8(*k);
-                w.f32(*v);
+            for s in strums {
+                w.u8(s.key);
+                w.f32(s.velocity);
+                w.present(s.snapshot, |w, x| w.u8(x));
             }
             w.usize(*strum_at);
             w.usize(*strum_len);
             w.bytes(&held.map(u8::from));
             w.bytes(&pedalled.map(u8::from));
             w.bool(*sustain);
+            for o in offs {
+                w.present(*o, |w, x| w.u8(x));
+            }
             w.u8(*key);
             w.f32s(&[*velocity, *release_velocity, *bend, *wheel]);
             w.u8(*pressure);
@@ -101,8 +111,9 @@ impl ResonatorInstrument {
             model.record(w);
             w.usize(*polyphony);
             level.fingerprint(w);
-            shapers.iter().for_each(|s| s.record_state(w));
-            for b in [shaped, gate, fresh] {
+            shaper.record_state(w);
+            voices.iter().for_each(|v| v.record_state(w));
+            for b in [gate, fresh] {
                 w.bool(*b);
             }
             free_phase.iter().for_each(|&x| w.f64(x));
@@ -138,6 +149,7 @@ impl ResonatorInstrument {
             held,
             pedalled,
             sustain,
+            offs,
             key,
             velocity,
             release_velocity,
@@ -149,12 +161,13 @@ impl ResonatorInstrument {
             model,
             polyphony,
             level,
-            shapers,
+            shaper,
+            voices,
             matrix: _,
             settings: _,
-            shaped,
             gate,
             fresh,
+            probe: _,
             free_phase,
             tempo,
             bar_quarters,
@@ -168,9 +181,10 @@ impl ResonatorInstrument {
             part.restore(r)?;
             up.restore_state(r)?;
             events.restore_state(r, kind_restore)?;
-            for (k, v) in strums.iter_mut() {
-                *k = r.u8()?;
-                *v = r.f32()?;
+            for s in strums.iter_mut() {
+                s.key = r.u8()?;
+                s.velocity = r.f32()?;
+                s.snapshot = r.present(|r| r.u8())?;
             }
             *strum_at = r.usize().filter(|&x| x < MAX_STRUMS)?;
             *strum_len = r.usize().filter(|&x| x <= MAX_STRUMS)?;
@@ -180,6 +194,9 @@ impl ResonatorInstrument {
             r.bytes(&mut bytes)?;
             *pedalled = bytes.map(|b| b != 0);
             *sustain = r.bool()?;
+            for o in offs.iter_mut() {
+                *o = r.present(|r| r.u8())?;
+            }
             *key = r.u8()?;
             let mut v = [0.0f32; 4];
             r.f32s(&mut v)?;
@@ -190,10 +207,11 @@ impl ResonatorInstrument {
             model.restore(r)?;
             *polyphony = r.usize()?;
             level.restore(r)?;
-            for s in shapers.iter_mut() {
-                s.restore_state(r)?;
+            shaper.restore_state(r)?;
+            for v in voices.iter_mut() {
+                v.restore_state(r)?;
             }
-            for b in [shaped, gate, fresh] {
+            for b in [gate, fresh] {
                 *b = r.bool()?;
             }
             for x in free_phase.iter_mut() {
@@ -212,6 +230,104 @@ impl ResonatorInstrument {
         self.settings = self.settings();
         Some(())
     }
+}
+
+impl Voice {
+    /// A voice's complete state (#780): both shapers (the seed is the voice's index, configuration),
+    /// its strike, ownership, gate, latched release velocity, snapshot, path and velocity ramp.
+    fn record_state(&self, w: &mut Writer<'_>) {
+        let Voice { shapers, key, velocity, random, owns, gated, release_velocity, snapshot, shaped, old_scale, ramping } = self;
+        shapers.iter().for_each(|s| s.record_state(w));
+        w.u8(*key);
+        w.f32s(&[*velocity, *random, *release_velocity, *old_scale]);
+        for b in [owns, gated, shaped, ramping] {
+            w.bool(*b);
+        }
+        w.present(*snapshot, |w, x| w.u8(x));
+    }
+
+    fn restore_state(&mut self, r: &mut Reader<'_>) -> Option<()> {
+        let Voice { shapers, key, velocity, random, owns, gated, release_velocity, snapshot, shaped, old_scale, ramping } = self;
+        for s in shapers.iter_mut() {
+            s.restore_state(r)?;
+        }
+        *key = r.u8()?;
+        let mut v = [0.0f32; 4];
+        r.f32s(&mut v)?;
+        [*velocity, *random, *release_velocity, *old_scale] = v;
+        for b in [owns, gated, shaped, ramping] {
+            *b = r.bool()?;
+        }
+        *snapshot = r.present(|r| r.u8())?;
+        Some(())
+    }
+}
+
+/// A test's tap override: called after `render_voices` with the voice, the tap channel and the tap.
+pub type TapOverride = fn(usize, usize, &mut [f32]);
+
+/// The test seam's probe (#780): never read by the audio.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Probe {
+    /// Overwrites every tap after `render_voices`.
+    pub(super) tap_override: Option<TapOverride>,
+    /// Each voice's shaped taps of the last block (what the sum added).
+    pub(super) shaped: [[[f32; BLOCK]; 2]; MAX_POLYPHONY],
+    /// The part-wide Level sum of the last half block.
+    pub(super) level: f32,
+}
+
+impl ResonatorInstrument {
+    /// Installs (or with `None` removes) a tap override, called on every tap of every block after
+    /// the part rendered the voices and before they are shaped (#780).
+    pub fn set_tap_override(&mut self, f: Option<TapOverride>) {
+        self.probe.tap_override = f;
+    }
+
+    pub(super) fn override_taps(&mut self) {
+        if let Some(f) = self.probe.tap_override {
+            let polyphony = self.part.polyphony();
+            for v in 0..polyphony {
+                for c in 0..self.part.voice_taps() {
+                    f(v, c, self.part.tap_mut(v, c));
+                }
+            }
+        }
+    }
+
+    pub(super) fn keep_shaped_taps(&mut self) {
+        let polyphony = self.part.polyphony();
+        let channels = self.part.voice_taps();
+        for (v, kept) in self.probe.shaped.iter_mut().enumerate() {
+            for (c, k) in kept.iter_mut().enumerate() {
+                if v < polyphony && c < channels {
+                    k.copy_from_slice(self.part.tap_mut(v, c));
+                } else {
+                    k.fill(0.0);
+                }
+            }
+        }
+    }
+}
+
+/// What the witnesses and the #780 tests read of one voice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoiceObserved {
+    /// Its strike's key; whether its key gates it; whether its envelopes are gated; its path
+    /// (shaped or dry).
+    pub key: u8,
+    pub owns: bool,
+    pub gated: bool,
+    pub shaped: bool,
+    /// Its envelopes' levels and its amp velocity scale (channel 0's shaper).
+    pub amp: f32,
+    pub filter_env: f32,
+    pub scale: f32,
+    /// Its latched release velocity and its poly aftertouch as its matrix scope reads it (0..1).
+    pub release_velocity: f32,
+    pub pressure: f32,
+    /// Its shaped taps of the last block (channel 1 only at polyphony 1).
+    pub tap: [[f32; BLOCK]; 2],
 }
 
 /// A queued event's kind: the variant's position, then its fields.
@@ -285,11 +401,14 @@ pub struct Observed {
     pub held: bool,
     pub pedalled: bool,
     pub sustain: bool,
-    /// The shapers' envelopes are gated; the shaper shapes the output.
+    /// The part-wide shaper's envelopes are gated.
     pub gate: bool,
-    pub shaped: bool,
-    /// The shapers' amp envelope level.
+    /// The part-wide shaper's amp envelope level.
     pub amp: f32,
+    /// Every part voice (#780).
+    pub voices: [VoiceObserved; MAX_POLYPHONY],
+    /// The sum's Level gain of the last half block (the part-wide scope's, `voice_gains`).
+    pub level_gain: f32,
     /// Strums waiting for a part block; events queued for a later frame.
     pub strums: usize,
     pub pending: usize,
@@ -327,8 +446,23 @@ impl ResonatorInstrument {
             pedalled: self.pedalled.iter().any(|h| *h),
             sustain: self.sustain,
             gate: self.gate,
-            shaped: self.shaped,
-            amp: self.shapers[0].amp.level,
+            amp: self.shaper.amp.level,
+            voices: std::array::from_fn(|i| {
+                let (v, tap) = (&self.voices[i], self.probe.shaped[i]);
+                VoiceObserved {
+                    key: v.key,
+                    owns: v.owns,
+                    gated: v.gated,
+                    shaped: v.shaped,
+                    amp: v.shapers[0].amp.level,
+                    filter_env: v.shapers[0].filter_env.level,
+                    scale: v.shapers[0].amp_scale(),
+                    release_velocity: v.release_velocity,
+                    pressure: f32::from(v.pressure(&self.poly)) / 127.0,
+                    tap,
+                }
+            }),
+            level_gain: voice_gains(self.probe.level, 0.0).0,
             strums: self.strum_len,
             pending: self.events.pending(),
             ramping: self.level.settling(),

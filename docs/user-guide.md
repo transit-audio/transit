@@ -1230,8 +1230,9 @@ open-source resonator firmware (MIT license), checked sample by sample against h
   Structure picks the chord.
 - **Playing**: every note strikes the next voice in turn with the module's internal exciter while
   the others ring on (**Polyphony** 1, 2 or 4). The module takes one strike per 24-frame block, so
-  the notes of a chord strike 0.5 ms apart, like a fast strum. There is no gate: a note-off or the
-  sustain pedal does not stop a ringing voice; **Damping** decides how long it rings.
+  the notes of a chord strike 0.5 ms apart, like a fast strum. The resonator has no gate: with the
+  shaper off, a note-off or the sustain pedal does not stop a ringing voice and **Damping** decides
+  how long it rings; with the shaper on, the amp envelope's release ends each note.
 - **Accent** is how much velocity matters: a soft note darkens **Brightness** from that note on (one
   control for every voice, as on the module). **Tonic** is the note the sympathetic strings drone on
   at low Structure; a new note keeps its own pitch (MIDI 69 at 440 Hz), while voices still ringing shift with Tonic until they are struck again.
@@ -1241,9 +1242,17 @@ open-source resonator firmware (MIT license), checked sample by sample against h
   other, so notes alternate between the sides at 100%; lower, each side takes in the other, down to
   the module's mono mix at 0% (50% by default).
 - The shaper and the modulation matrix are the Macro Oscillator's (transit's addition, off by
-  default), on the instrument's output: the amp envelope opens at each note and closes when no key
-  is held (the pedal holds it). In the editor they sit behind the **Shaper** and **Modulation**
-  section bars, open while in use; the matrix runs once for the whole instrument.
+  default). The shaper works on each voice: its amp envelope opens when the voice is struck and
+  closes when that note's key is let go (the pedal holds it), so a short release ends only that
+  note, and velocity sets only the new note's envelope level. Switched while a key is held, that
+  note's voice takes it over at once with a short crossfade; other ringing voices keep their path
+  until they are struck again. When a voice is struck again while it still rings, that remainder
+  sounds through the new attack, as it does with the shaper off. At polyphony 1 the newest note
+  owns the envelope: letting go of it releases the sound even while an earlier key is held. In the
+  editor they sit behind the **Shaper** and **Modulation** section bars, open while in use; the
+  matrix runs per voice for the shaper's destinations (from that voice's own note) and once for the
+  whole instrument for the rest, from the newest note: Level and Pan included, so a Velocity to
+  Level row moves every ringing note.
 - **The editor** (the device card's editor button) is laid out like the Macro Oscillator's. The
   Model panel shows the model's name and description, a display of a fresh note at C3 held and
   rendered from your current settings, through the Shaper and the modulation as they are set (its

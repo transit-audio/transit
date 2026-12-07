@@ -40,10 +40,10 @@ fn obs(p: &ResonatorInstrument) -> Observed {
 }
 
 /// What the instrument tracks as idle (see the module docs): no key held or pedalled, no strum
-/// or event waiting, the shapers' envelopes released and silent.
+/// or event waiting, the part-wide shaper's and every voice's envelopes released and silent.
 fn idle(p: &ResonatorInstrument) -> bool {
     let o = obs(p);
-    !o.held && !o.pedalled && o.strums == 0 && o.pending == 0 && !o.gate && o.amp == 0.0
+    !o.held && !o.pedalled && o.strums == 0 && o.pending == 0 && !o.gate && o.amp == 0.0 && o.voices.iter().all(|v| !v.gated && v.amp == 0.0)
 }
 
 fn run_out(spans: &[Span], rate: f32) -> Step {
@@ -580,6 +580,34 @@ fn witnesses() -> Vec<W> {
         reached: |p| obs(p).pedalled && !obs(p).held && obs(p).gate,
         completed: |p| !obs(p).sustain && idle(p),
     });
+    // #780: one voice inside its own release while another voice's key holds it gated (the shaper
+    // per voice); the continuation runs the release out, strikes again (the released voice's
+    // turn comes round) and releases everything.
+    v.push(W {
+        boundary: Boundary::Entry("voice release beside a gated voice"),
+        history: |rate| {
+            let mut h = setup(2);
+            h.extend(shaper_on());
+            h.extend([Step::Param("model", MODAL), Step::On(57, 110, 0), Step::On(64, 60, 3), Step::Run(span(&[HOLD], rate))]);
+            h.extend([Step::Off(57, 1), Step::Run(span(&[Span::Seconds(0.01)], rate))]);
+            h
+        },
+        continuation: |rate| {
+            vec![
+                Step::Run(span(&[HOLD], rate)),
+                Step::On(60, 90, 2),
+                Step::Run(span(&[HOLD], rate)),
+                Step::Off(64, 0),
+                Step::Off(60, 4),
+                run_out(&[SHAPER_RELEASE], rate),
+            ]
+        },
+        reached: |p| {
+            let o = obs(p);
+            o.voices.iter().any(|v| !v.gated && v.amp > 0.0) && o.voices.iter().any(|v| v.gated && v.owns)
+        },
+        completed: idle,
+    });
     v.extend(model_witnesses());
     v
 }
@@ -646,7 +674,7 @@ fn release_history(rate: f32) -> Vec<Step> {
 
 fn in_release(p: &ResonatorInstrument) -> bool {
     let o = obs(p);
-    !o.held && !o.gate && o.amp > 0.0
+    !o.held && !o.gate && o.amp > 0.0 && o.voices.iter().any(|v| !v.gated && v.amp > 0.0)
 }
 
 /// The Resonator's entry: every checklist boundary has a witness.

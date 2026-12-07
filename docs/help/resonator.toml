@@ -76,17 +76,17 @@ text = "How many semitones a full pitch bend moves every voice, up and down. The
 [[entry]]
 id = "resonator.shaper"
 name = "Shaper"
-text = "Switches on the shaper on the instrument's output: the filter and the amp envelope, which opens at each note and closes when no key is held (the sustain pedal holds it). Switched while a key is held it takes over at once with a short crossfade; with no key held it waits for the next note. Off by default; the envelopes and LFOs run either way, as matrix sources."
+text = "Switches on the shaper on each voice: the filter and the amp envelope, which opens when the voice is struck and closes when that note's key is let go (the sustain pedal holds it), so a short release ends only that note. Switched while a key is held, that note's voice takes it over at once with a short crossfade; other ringing voices keep their path until they are struck again. Off by default; the envelopes and LFOs run either way, as matrix sources."
 
 [[entry]]
 id = "resonator.amp_adsr"
 name = "Amp Envelope"
-text = "The output's level envelope while the shaper is on: Attack (to full level, restarted from where it is at each note), Decay (toward Sustain), Sustain (while a key is held) and Release (after the last key). Decay and Release times are to -60 dB. Also the Amp envelope source of the matrix."
+text = "Each voice's level envelope while the shaper is on: Attack (to full level, restarted from where it is when the voice is struck), Decay (toward Sustain), Sustain (while the note's key is held) and Release (after its key is let go). Decay and Release times are to -60 dB. Also the Amp envelope source of the matrix."
 
 [[entry]]
 id = "resonator.filter_mode"
 name = "Filter Mode"
-text = "The shaper's filter: low pass, band pass or high pass, the Filter effect's state-variable filter, one per output."
+text = "The shaper's filter: low pass, band pass or high pass, the Filter effect's state-variable filter, one per voice."
 
 [[entry]]
 id = "resonator.filter_adsr"
@@ -96,12 +96,12 @@ text = "The envelope for the cutoff: Attack, Decay, Sustain and Release, restart
 [[entry]]
 id = "resonator.lfo_shape"
 name = "LFO Shape"
-text = "Sine, triangle, saw, square, sample and hold (a random step each cycle) or smooth random (random steps joined by a glide). The instrument has two LFOs, shared by all its voices."
+text = "Sine, triangle, saw, square, sample and hold (a random step each cycle) or smooth random (random steps joined by a glide). Each voice has its own two LFOs."
 
 [[entry]]
 id = "resonator.matrix"
 name = "Modulation Matrix"
-text = "Sixteen rows, each routing a source to a destination: the row adds its amount times the source, shaped by its curve and scaled by its via source. The resonator's macros and pitch are worked out once per 24-frame block, the shaper's destinations every 12 frames. A row whose source or destination is Off, or whose amount is 0%, does nothing."
+text = "Sixteen rows, each routing a source to a destination: the row adds its amount times the source, shaped by its curve and scaled by its via source. The resonator's macros and pitch are worked out once per 24-frame block, and level and pan every 12 frames, for the whole instrument from the newest note, so a Velocity to Level row moves every ringing note; the shaper's destinations every 12 frames for every voice, from that voice's own note. A row whose source or destination is Off, or whose amount is 0%, does nothing."
 
 [[entry]]
 id = "resonator.matrix_dest"
@@ -111,7 +111,7 @@ text = "What the row moves. At 100% and a full source: Pitch 24 semitones (every
 [[entry]]
 id = "resonator.strums"
 name = "Strums"
-text = "The resonator has no gate: a note-off or the sustain pedal does not stop a ringing voice; Damping decides how long it rings. All Notes Off lets the ringing run down; All Sound Off (a host panic) silences the instrument at once. Every note strikes with the module's internal exciter: an instrument cannot take a track's audio as its exciter yet."
+text = "The resonator has no gate: with the shaper off, a note-off or the sustain pedal does not stop a ringing voice and Damping decides how long it rings; with the shaper on, the amp envelope's release ends each note. All Notes Off lets the ringing run down; All Sound Off (a host panic) silences the instrument at once. Every note strikes with the module's internal exciter: an instrument cannot take a track's audio as its exciter yet."
 
 [[entry]]
 id = "resonator.rate"

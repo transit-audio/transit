@@ -122,3 +122,69 @@ fn the_shaper_fade_in_and_the_panics_allocate_nothing() {
         assert!(total.is_zero(), "{sr} Hz: {total:?}");
     }
 }
+
+/// The shaper per voice (#780) with the shaper on at polyphony 4: chords, re-strikes of one key,
+/// the pedal, switches while keys are held, model and polyphony changes, matrix rows reading the
+/// voice sources (poly aftertouch, release velocity, random), CC 123, CC 120, CC 121 and a reset,
+/// all inside the measured window.
+#[test]
+fn the_shaper_per_voice_allocates_nothing() {
+    for sr in [44_100.0, 48_000.0] {
+        let mut p = create("resonator").unwrap();
+        for (id, v) in [
+            ("shaper", 1.0),
+            ("polyphony", 2.0),
+            ("amp_release", 6.5),
+            ("mod1_source", 9.0),
+            ("mod1_dest", 7.0),
+            ("mod1_amount", 50.0),
+            ("mod2_source", 7.0),
+            ("mod2_dest", 12.0),
+            ("mod2_amount", 40.0),
+            ("mod3_source", 12.0),
+            ("mod3_dest", 10.0),
+            ("mod3_amount", 30.0),
+        ] {
+            assert!(p.set_param(id, v));
+        }
+        p.prepare(sr, BLOCK, 2);
+        let mut io = vec![vec![0.0f32; BLOCK]; 2];
+        let mut total = AllocStats::default();
+        for round in 0..120 {
+            let ((), stats) = measure(|| {
+                match round % 12 {
+                    0 => {
+                        for (i, key) in [48u8, 52, 55, 59].into_iter().enumerate() {
+                            p.note_on(i * 5, key, 70 + (round % 50) as u8);
+                        }
+                    }
+                    2 => {
+                        p.note_on(3, 52, 100);
+                        p.midi(4, [0xA0, 52, 90]);
+                        p.note_on(9, 52, 60);
+                    }
+                    4 => p.midi(1, [0xB0, 64, 127]),
+                    5 => {
+                        for key in [48u8, 52, 55, 59] {
+                            p.note_off(7, key);
+                        }
+                    }
+                    6 => p.midi(2, [0xB0, 64, 0]),
+                    7 => assert!(p.set_param("shaper", if round % 24 == 7 { 0.0 } else { 1.0 })),
+                    8 => assert!(p.set_param("model", (round % 6) as f32)),
+                    9 => assert!(p.set_param("polyphony", (round % 3) as f32)),
+                    10 => p.midi(0, [0xB0, [123, 120, 121][round % 3], 0]),
+                    _ => {}
+                }
+                if round == 90 {
+                    p.reset();
+                }
+                p.process(&mut io, BLOCK);
+            });
+            total.allocs += stats.allocs;
+            total.frees += stats.frees;
+            assert!(io.iter().flatten().all(|v| v.is_finite()));
+        }
+        assert!(total.is_zero(), "{sr} Hz: {total:?}");
+    }
+}

@@ -96,7 +96,7 @@ fn the_shaper_and_modulation_are_the_familys_with_the_resonators_keys_groups_and
     assert!(p.modulation_body.is_some(), "a route in use opens the section");
     let row = p.routes.iter().find(|r| r.row == 0).expect("the route's row");
     assert_eq!((row.texts[0].as_str(), row.texts[1].as_str()), ("Resonator", "Brightness"));
-    assert_eq!(p.formula, "out = amount × curve(source) × via · once for the whole instrument");
+    assert_eq!(p.formula, "out = amount × curve(source) × via · per voice for the Shaper; once for the rest, Level and Pan included");
     assert!(p.knob("brightness").unwrap().knob.mod_deg.is_some(), "the routed knob draws its ring");
     assert!(p.knob("structure").unwrap().knob.mod_deg.is_none());
     // Collapsing writes the Resonator's own key, not the Macro Oscillator's.

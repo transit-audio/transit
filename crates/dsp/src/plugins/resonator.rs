@@ -7,8 +7,9 @@
 //!   module's panel offers; the voices ring on together and a new strum takes the next one in
 //!   turn). The firmware takes one strum per 24-frame block, so notes that arrive in the same block
 //!   (a chord) strum on consecutive blocks, 0.5 ms apart, in arrival order, as a fast strum.
-//! - The resonator has no gate: a note-off does not stop a ringing voice and the sustain pedal
-//!   does nothing to it (the damping decides how long a strum rings). Velocity is the accent: it
+//! - The resonator has no gate: with the shaper off a note-off does not stop a ringing voice and
+//!   the sustain pedal does nothing to it (the damping decides how long a strum rings). Velocity is
+//!   the accent: it
 //!   darkens Brightness by `accent · (1 − velocity)` of its value from that strum on, the way a
 //!   velocity CV patched into the module's brightness input with the strum would (at full velocity,
 //!   or Accent 0, Brightness is the knob). The chord of the Chord Strings model follows Structure,
@@ -18,13 +19,17 @@
 //!   the matrix's Pitch move every voice at once, through the module's FM input. The tonic is where
 //!   the sympathetic strings drone at low Structure; it does not move the played pitch.
 //! - transit's addition (#243, shared with the Macro Oscillator), not part of the original module:
-//!   the shaper (amp and filter envelopes, a multimode filter, two LFOs) on the part's output, and
-//!   the sixteen-row modulation matrix, with the Macro Oscillator's sources and the resonator's
-//!   destinations. The part is one sound source, so there is one shaper: its envelopes gate on at
-//!   each strum and release when no key is held (the pedal holds them, as a held key does). Turning
-//!   the shaper on or off while a key is held takes effect at once with a 12-frame crossfade (the
-//!   held-note rule of #262); with no key held the switch waits for the next strum. With the shaper
-//!   off and no active row, the output is the part's, bit for bit.
+//!   the shaper (amp and filter envelopes, a multimode filter, two LFOs) and the sixteen-row
+//!   modulation matrix, with the Macro Oscillator's sources and the resonator's destinations. Per
+//!   voice (#780, ADR 0033 amendment 2026-12-07, `resonator_voices.rs`): each part voice's tap is
+//!   shaped before the part's sum (`Resonator::render_voices`, then `mix_voices`) by its own
+//!   shaper, gated by its own key (the pedal holds it), velocity setting only the struck voice's
+//!   envelope level (ramped over the strike's first 12 frames). The part-wide shaper stays the
+//!   source machine of the part-wide matrix scope (Pitch, the macros, Level, Pan); Level, Pan,
+//!   Spread and the limiter act on the sum in both switch positions. A voice whose key is held
+//!   follows a switch at once with a 12-frame crossfade (the held-note rule of #262); any other
+//!   voice keeps its path until it is struck again. With the shaper off throughout, the output is
+//!   the base build's, bit for bit (and with no active row, the part's).
 //! - Rate and blocks: the part runs at its firmware rate, 48 kHz, in 24-frame blocks (its control
 //!   block), whatever the host's block size. Events take effect at the first 24-frame block that
 //!   starts at or after their offset (at 48 kHz at most 0.5 ms late), the Macro Oscillator's rule
@@ -49,12 +54,12 @@ use crate::params::{Params, param_plumbing};
 use crate::plugins::instrument_queue::AdsrRates;
 use crate::plugins::instrument_queue::builtin::{self, Channels, Queue};
 use crate::plugins::macro_osc::matrix::{self, Matrix, NDST, NSRC, PITCH_SEMITONES, RATE_OCTAVES, Row, dst, src};
-use crate::plugins::macro_osc::shaper::{self, Fade, FilterMods, LfoSettings, Settings, Shaper};
+use crate::plugins::macro_osc::shaper::{self, FilterMods, LfoSettings, Settings, Shaper};
 use crate::plugins::macro_osc::voice::{key_source, voice_gains};
 use crate::plugins::resample::{Converter, Kernel, half_taps, ticks};
 use crate::util::{Smoother, frames_in, sane_channels, sane_sr};
 use crate::{Category, Plugin, PluginInfo, Transport, db_to_gain};
-use transit_resonator::{CHORD_COUNT, MAX_BLOCK_SIZE, Patch, PerformanceState, Resonator, ResonatorModel};
+use transit_resonator::{CHORD_COUNT, MAX_BLOCK_SIZE, MAX_POLYPHONY, Patch, PerformanceState, Resonator, ResonatorModel};
 
 /// The chord table's names (transit's wording), for the panel's readout.
 pub use transit_resonator::{CHORD_NAMES, INTERVAL_NAMES, chord_name};
@@ -63,8 +68,11 @@ pub use transit_resonator::{CHORD_NAMES, INTERVAL_NAMES, chord_name};
 mod params;
 #[path = "resonator_preview.rs"]
 pub mod preview;
+#[path = "resonator_voices.rs"]
+mod voices;
 
 use params::*;
+use voices::Voice;
 
 /// The firmware's rate, Hz: the part, the shaper and the matrix run at it.
 pub const ENGINE_RATE: u32 = 48_000;
@@ -230,7 +238,16 @@ pub(crate) fn edge(kernel: &Kernel, host: u32) -> (Converter, usize) {
     (Converter::new(kernel, ENGINE_RATE, host, pad), latency)
 }
 
-/// The shaper's path for one half block.
+/// A strum waiting for its block: the key, the velocity (0..1) and the poly aftertouch snapshot
+/// it took at a later note-on of its key (#780).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Strum {
+    key: u8,
+    velocity: f32,
+    snapshot: Option<u8>,
+}
+
+/// A voice's shaper path for one half block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Path {
     Dry,
@@ -253,15 +270,16 @@ pub struct ResonatorInstrument {
     /// The event queue with its ownership ledger (ADR 0059, R1-b): omni, so every channel pairs
     /// as one.
     events: Queue<Kind>,
-    /// Strums waiting for their block (key, velocity 0..1), oldest first, a ring of `strum_len`
-    /// from `strum_at`.
-    strums: [(u8, f32); MAX_STRUMS],
+    /// Strums waiting for their block, oldest first, a ring of `strum_len` from `strum_at`.
+    strums: [Strum; MAX_STRUMS],
     strum_at: usize,
     strum_len: usize,
     /// Keys held down, and keys released while the pedal was down.
     held: [bool; 128],
     pedalled: [bool; 128],
     sustain: bool,
+    /// Each key's latest applied note-off velocity since its note-on (#780).
+    offs: [Option<u8>; 128],
     /// The newest strum's key and velocity (0..1), and the last note-off's velocity.
     key: u8,
     velocity: f32,
@@ -274,17 +292,21 @@ pub struct ResonatorInstrument {
     model: ResonatorModel,
     polyphony: usize,
     level: Smoother,
-    /// One shaper per output (left on `out`, right on `aux`), driven alike: the same seed and the
-    /// same calls, so their envelopes and LFOs are equal.
-    shapers: [Shaper; 2],
+    /// The part-wide shaper: the part-wide matrix scope's source machine (its envelopes, LFOs and
+    /// random value; its filter does not run), gated at each strum and released once no key is
+    /// held or kept by the pedal (#780).
+    shaper: Shaper,
+    /// The part's voices' shaping, one per voice (#780).
+    voices: [Voice; MAX_POLYPHONY],
     matrix: Matrix,
     settings: Settings,
-    /// The shaper shapes the output (its switch as of the last strum or held-note switch).
-    shaped: bool,
-    /// The envelopes are gated.
+    /// The part-wide shaper's envelopes are gated.
     gate: bool,
     /// Nothing struck since the last reset: the shaper's switch applies without a crossfade.
     fresh: bool,
+    /// Test seam (feature `testing`): the tap override and what the last block shaped.
+    #[cfg(feature = "testing")]
+    probe: record::Probe,
     free_phase: [f64; 2],
     tempo: f64,
     bar_quarters: f64,
@@ -327,12 +349,13 @@ impl ResonatorInstrument {
             host_sr: ENGINE_RATE as f32,
             ch: 2,
             events: Queue::new(Channels::Omni),
-            strums: [(0, 0.0); MAX_STRUMS],
+            strums: [Strum { key: 0, velocity: 0.0, snapshot: None }; MAX_STRUMS],
             strum_at: 0,
             strum_len: 0,
             held: [false; 128],
             pedalled: [false; 128],
             sustain: false,
+            offs: [None; 128],
             key: 60,
             velocity: 1.0,
             release_velocity: 0.0,
@@ -344,12 +367,14 @@ impl ResonatorInstrument {
             model: ResonatorModel::Modal,
             polyphony: 1,
             level: Smoother::new(0.5),
-            shapers: [Shaper::new(SHAPER_SEED), Shaper::new(SHAPER_SEED)],
+            shaper: Shaper::new(SHAPER_SEED),
+            voices: std::array::from_fn(Voice::new),
             matrix: Matrix::default(),
             settings: Settings::default(),
-            shaped: false,
             gate: false,
             fresh: true,
+            #[cfg(feature = "testing")]
+            probe: record::Probe::default(),
             free_phase: [0.0; 2],
             tempo: 120.0,
             bar_quarters: 4.0,
@@ -366,15 +391,22 @@ impl ResonatorInstrument {
     fn update(&mut self) {
         self.level.set(db_to_gain(self.p.v(LEVEL)));
         let model = ResonatorModel::ALL.get(self.p.choice(MODEL)).copied().unwrap_or_default();
-        if model != self.model {
-            self.part.set_model(model);
-            self.model = model;
-        }
         let polyphony = match self.p.choice(POLYPHONY) {
             0 => 1,
             1 => 2,
             _ => 4,
         };
+        if model != self.model || polyphony != self.polyphony {
+            // A voice-only reset (decision 3): every voice's shapers, strike and ownership; the
+            // part-wide shaper, the keys, the pedal and the queued strums stay.
+            for v in &mut self.voices {
+                v.reset_voice();
+            }
+        }
+        if model != self.model {
+            self.part.set_model(model);
+            self.model = model;
+        }
         if polyphony != self.polyphony {
             self.part.set_polyphony(polyphony);
             self.polyphony = polyphony;
@@ -437,18 +469,18 @@ impl ResonatorInstrument {
         self.events.admit(offset, ev, |e, _| Kind::from_event(e))
     }
 
-    fn queue_strum(&mut self, key: u8, velocity: f32) {
+    fn queue_strum(&mut self, strum: Strum) {
         if self.strum_len == MAX_STRUMS {
             self.strum_at = (self.strum_at + 1) % MAX_STRUMS;
             self.strum_len -= 1;
         }
         if let Some(s) = self.strums.get_mut((self.strum_at + self.strum_len) % MAX_STRUMS) {
-            *s = (key, velocity);
+            *s = strum;
         }
         self.strum_len += 1;
     }
 
-    fn next_strum(&mut self) -> Option<(u8, f32)> {
+    fn next_strum(&mut self) -> Option<Strum> {
         if self.strum_len == 0 {
             return None;
         }
@@ -478,10 +510,12 @@ impl ResonatorInstrument {
         self.held = [false; 128];
         self.pedalled = [false; 128];
         self.sustain = false;
-        for sh in &mut self.shapers {
-            sh.reset();
+        self.offs = [None; 128];
+        self.shaper.reset();
+        let on = self.settings.on;
+        for v in &mut self.voices {
+            v.reset_all(on);
         }
-        self.shaped = self.settings.on;
         self.gate = false;
     }
 
@@ -490,8 +524,25 @@ impl ResonatorInstrument {
             Kind::On(key, 0) => self.apply(Kind::Off(key, 0)),
             Kind::On(key, vel) => {
                 let k = usize::from(key);
+                // Poly aftertouch snapshots (decision 3): every voice owning the key and every
+                // strum of it still queued takes the key's entry before this note-on clears it.
+                let entry = self.poly.get(k).copied().unwrap_or(0);
+                for v in self.voices.iter_mut().filter(|v| v.owns && v.key == key && v.snapshot.is_none()) {
+                    v.snapshot = Some(entry);
+                }
+                for i in 0..self.strum_len {
+                    if let Some(s) = self.strums.get_mut((self.strum_at + i) % MAX_STRUMS)
+                        && s.key == key
+                        && s.snapshot.is_none()
+                    {
+                        s.snapshot = Some(entry);
+                    }
+                }
                 if let Some(p) = self.poly.get_mut(k) {
                     *p = 0;
+                }
+                if let Some(o) = self.offs.get_mut(k) {
+                    *o = None;
                 }
                 if let Some(h) = self.held.get_mut(k) {
                     *h = true;
@@ -499,7 +550,7 @@ impl ResonatorInstrument {
                 if let Some(p) = self.pedalled.get_mut(k) {
                     *p = false;
                 }
-                self.queue_strum(key, f32::from(vel) / 127.0);
+                self.queue_strum(Strum { key, velocity: f32::from(vel) / 127.0, snapshot: None });
             }
             Kind::Off(key, velocity) => {
                 // An off that closes an earlier note-on of a key struck again since leaves the
@@ -516,6 +567,9 @@ impl ResonatorInstrument {
                         *p = self.sustain;
                     }
                     self.release_velocity = f32::from(velocity.min(127)) / 127.0;
+                    if let Some(o) = self.offs.get_mut(k) {
+                        *o = Some(velocity.min(127));
+                    }
                 }
             }
             Kind::AllOff => {
@@ -523,6 +577,12 @@ impl ResonatorInstrument {
                 self.pedalled = [false; 128];
                 self.sustain = false;
                 self.strum_len = 0;
+                self.offs = [None; 128];
+                // Every voice loses ownership at the delivery, release velocity 0; the envelopes
+                // release at the next block.
+                for v in &mut self.voices {
+                    v.disown(0.0, &self.poly);
+                }
             }
             Kind::SoundOff => self.silence(),
             Kind::Sustain(on) => {
@@ -545,6 +605,17 @@ impl ResonatorInstrument {
                 self.wheel = 0.0;
                 self.pressure = 0;
                 self.poly = [0; 128];
+                // Every snapshot (voices and queued strums) to 0 (decision 3).
+                for v in &mut self.voices {
+                    if let Some(x) = v.snapshot.as_mut() {
+                        *x = 0;
+                    }
+                }
+                for s in &mut self.strums {
+                    if let Some(x) = s.snapshot.as_mut() {
+                        *x = 0;
+                    }
+                }
             }
         }
     }
@@ -572,7 +643,7 @@ impl ResonatorInstrument {
                 *slot = x;
             }
         };
-        let [sh, _] = &self.shapers;
+        let sh = &self.shaper;
         if self.matrix.reads(src::LFO1) {
             set(src::LFO1, sh.lfo_value(&self.settings, 0));
         }
@@ -612,23 +683,24 @@ impl ResonatorInstrument {
     fn render_block(&mut self, at: usize) -> [[f32; 2]; BLOCK] {
         let strum = self.next_strum();
         let set = self.settings;
-        if let Some((key, velocity)) = strum {
-            self.key = key;
-            self.velocity = velocity;
-            for sh in &mut self.shapers {
-                sh.note(&set, velocity, self.free_phase);
-            }
+        // The part-wide shaper: today's gate rule.
+        if let Some(s) = strum {
+            self.key = s.key;
+            self.velocity = s.velocity;
+            self.shaper.note(&set, s.velocity, self.free_phase);
             self.gate = true;
         } else if self.gate && !self.holding() {
-            for sh in &mut self.shapers {
-                sh.release();
-            }
+            self.shaper.release();
             self.gate = false;
         }
         let quarters = self.position(at);
+        let polyphony = self.part.polyphony().min(MAX_POLYPHONY);
         if let Some(q) = quarters {
-            for sh in &mut self.shapers {
-                sh.anchor(&set, q);
+            self.shaper.anchor(&set, q);
+            for v in self.voices.iter_mut().take(polyphony) {
+                for sh in v.shapers.iter_mut().take(voices::channels(polyphony)) {
+                    sh.anchor(&set, q);
+                }
             }
         }
         let sums = self.sums();
@@ -642,6 +714,7 @@ impl ResonatorInstrument {
             damping: macro_value(pct(DAMPING), sum(&sums, D_DAMPING), 1.0),
             position: macro_value(pct(POSITION), sum(&sums, D_POSITION), 1.0),
         };
+        let feed = 1.0 - pct(SPREAD).clamp(0.0, 1.0);
         let pitch = sum(&sums, dst::PITCH);
         let fm = self.p.v(TUNE) + self.bend * self.p.v(BEND_RANGE) + if pitch == 0.0 { 0.0 } else { PITCH_SEMITONES * pitch };
         let tonic = TONIC_LOW + self.p.choice(TONIC).min(TONICS.len() - 1) as f32;
@@ -655,76 +728,60 @@ impl ResonatorInstrument {
             fm: if fm.is_finite() { fm.clamp(-MAX_FM, MAX_FM) } else { 0.0 },
             chord: chord_of(structure),
         };
-        let (mut out, mut aux) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
-        self.part.process(&performance, &patch, &[0.0; BLOCK], &mut out, &mut aux);
-        // Spread: at 100% the two outputs as they are; below, each takes some of the other, down
-        // to the module's mono mix (both outputs summed on each side) at 0%.
-        let feed = 1.0 - pct(SPREAD).clamp(0.0, 1.0);
-        if feed > 0.0 {
-            for (o, a) in out.iter_mut().zip(aux.iter_mut()) {
-                (*o, *a) = (*o + feed * *a, *a + feed * *o);
-            }
-        }
-
-        let mut frames = [[0.0f32; 2]; BLOCK];
-        for h in 0..BLOCK / HALF {
+        // The voices up to the sum, each shaped on its own taps (#780), then the sum.
+        self.part.render_voices(&performance, &patch, &[0.0; BLOCK]);
+        #[cfg(feature = "testing")]
+        self.override_taps();
+        let active = self.part.active_voice();
+        self.voice_rules(strum, active, self.shaper.random);
+        let struck = strum.map(|_| active);
+        let mut gains = [(1.0f32, 1.0f32); BLOCK / HALF];
+        for (h, g) in gains.iter_mut().enumerate() {
             let sums = if h == 0 { sums } else { self.sums() };
-            let path = self.path(h == 0 && strum.is_some());
-            let mods = FilterMods { cutoff: sum(&sums, dst::CUTOFF), resonance: sum(&sums, dst::RESONANCE), env_amount: sum(&sums, dst::ENV_AMOUNT) };
-            let range = h * HALF..(h + 1) * HALF;
-            let gains = voice_gains(sum(&sums, dst::LEVEL), sum(&sums, dst::PAN));
-            let rate = |d: usize| RATE_OCTAVES * sum(&sums, d).clamp(-1.0, 1.0);
-            let mut halves = [[0.0f32; HALF]; 2];
-            for ((half, sh), src) in halves.iter_mut().zip(&mut self.shapers).zip([&out, &aux]) {
-                let dry = src.get(range.clone()).unwrap_or(&[]);
-                half.copy_from_slice(dry);
-                // The filter always runs (on its own copy), so it is warm whenever the path turns to it.
-                sh.design(&set, f32::from(self.key), mods);
-                let mut wet = *half;
-                sh.process(&set, true, Fade::None, &mut wet);
-                for (k, (y, w)) in half.iter_mut().zip(wet).enumerate() {
-                    let t = (k + 1) as f32 / HALF as f32;
-                    *y = match path {
-                        Path::Dry => *y,
-                        Path::Shaped => w,
-                        Path::In => *y + (w - *y) * t,
-                        Path::Out => w + (*y - w) * t,
-                    };
-                }
-                sh.lfo_amount_mod = [sum(&sums, dst::LFO1_AMOUNT), sum(&sums, dst::LFO2_AMOUNT)];
-                sh.advance_lfos(&set, self.tempo, [rate(dst::LFO1_RATE), rate(dst::LFO2_RATE)], quarters.is_some());
+            // Level and Pan on the sum, from the part-wide scope, in both switch positions.
+            let level = sum(&sums, dst::LEVEL);
+            *g = voice_gains(level, sum(&sums, dst::PAN));
+            #[cfg(feature = "testing")]
+            {
+                self.probe.level = level;
             }
-            for (k, f) in frames.get_mut(range).unwrap_or_default().iter_mut().enumerate() {
-                let g = self.level.next();
-                let (l, r) = (halves[0][k], halves[1][k]);
-                *f = [l * g * gains.0, r * g * gains.1];
+            // The part-wide shaper: its envelopes a frame at a time and its LFOs, as before; its
+            // filter does not run.
+            for _ in 0..HALF {
+                self.shaper.amp_frame(&set);
+                self.shaper.filter_frame(&set, false, 0.0);
+            }
+            let rate = |d: usize| RATE_OCTAVES * sum(&sums, d).clamp(-1.0, 1.0);
+            self.shaper.lfo_amount_mod = [sum(&sums, dst::LFO1_AMOUNT), sum(&sums, dst::LFO2_AMOUNT)];
+            self.shaper.advance_lfos(&set, self.tempo, [rate(dst::LFO1_RATE), rate(dst::LFO2_RATE)], quarters.is_some());
+            self.shape_voices(h, struck, quarters.is_some());
+            if h == 0 && strum.is_some() {
+                self.fresh = false;
             }
             for (phase, lfo) in self.free_phase.iter_mut().zip(&set.lfo) {
                 let p = *phase + lfo.increment(self.tempo, 0.0, set.sr) * HALF as f64;
                 *phase = p - p.floor();
             }
         }
+        #[cfg(feature = "testing")]
+        self.keep_shaped_taps();
+        let (mut out, mut aux) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+        self.part.mix_voices(&mut out, &mut aux);
+        // Spread: at 100% the two outputs as they are; below, each takes some of the other, down
+        // to the module's mono mix (both outputs summed on each side) at 0%.
+        if feed > 0.0 {
+            for (o, a) in out.iter_mut().zip(aux.iter_mut()) {
+                (*o, *a) = (*o + feed * *a, *a + feed * *o);
+            }
+        }
+        let mut frames = [[0.0f32; 2]; BLOCK];
+        for (k, f) in frames.iter_mut().enumerate() {
+            let gains = gains.get(k / HALF).copied().unwrap_or((1.0, 1.0));
+            let g = self.level.next();
+            let (l, r) = (out[k], aux[k]);
+            *f = [l * g * gains.0, r * g * gains.1];
+        }
         frames
-    }
-
-    /// The shaper's path for a half block: a switch while a key holds the sound (or at a strum)
-    /// crossfades over it; otherwise the path stays until the next strum. Before anything is
-    /// struck the path follows the switch at once.
-    fn path(&mut self, strum: bool) -> Path {
-        let want = self.settings.on;
-        let fade = want != self.shaped && !self.fresh && (strum || self.holding());
-        if fade || self.fresh {
-            self.shaped = want;
-        }
-        if strum {
-            self.fresh = false;
-        }
-        match (fade, self.shaped) {
-            (true, true) => Path::In,
-            (true, false) => Path::Out,
-            (false, true) => Path::Shaped,
-            (false, false) => Path::Dry,
-        }
     }
 }
 
@@ -755,6 +812,7 @@ impl Plugin for ResonatorInstrument {
         self.held = [false; 128];
         self.pedalled = [false; 128];
         self.sustain = false;
+        self.offs = [None; 128];
         self.key = 60;
         self.velocity = 1.0;
         self.release_velocity = 0.0;
@@ -763,10 +821,11 @@ impl Plugin for ResonatorInstrument {
         self.pressure = 0;
         self.poly = [0; 128];
         self.level.snap();
-        for sh in &mut self.shapers {
-            sh.reset();
+        self.shaper.reset();
+        let on = self.settings.on;
+        for v in &mut self.voices {
+            v.reset_all(on);
         }
-        self.shaped = self.settings.on;
         self.gate = false;
         self.fresh = true;
         self.free_phase = [0.0; 2];
@@ -902,7 +961,7 @@ impl Plugin for ResonatorInstrument {
 #[path = "resonator_record.rs"]
 mod record;
 #[cfg(feature = "testing")]
-pub use record::Observed;
+pub use record::{Observed, TapOverride, VoiceObserved};
 
 #[cfg(test)]
 #[path = "resonator_tests.rs"]
@@ -915,6 +974,14 @@ mod r1b_tests;
 #[cfg(test)]
 #[path = "resonator_preview_tests.rs"]
 mod preview_tests;
+
+#[cfg(test)]
+#[path = "resonator_voice_tests.rs"]
+mod voice_tests;
+
+#[cfg(test)]
+#[path = "resonator_voice_output_tests.rs"]
+mod voice_output_tests;
 
 /// Test seam (feature `testing`): the semantic state the delivery log records after each call.
 #[cfg(feature = "testing")]
