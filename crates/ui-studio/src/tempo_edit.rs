@@ -22,6 +22,8 @@ pub const NUMERATOR_MAX: u32 = 32;
 #[derive(Debug, Clone)]
 pub struct Edit {
     pub text: String,
+    /// The text the field opened with: committed as it is, it writes nothing (#778).
+    opened: String,
     /// The tempo event it edits: the one in effect when the field opened.
     tick: i64,
     fresh: bool,
@@ -100,6 +102,14 @@ pub fn parse_meter(text: &str) -> Option<(u32, u32)> {
     let (n, d) = text.trim().split_once('/')?;
     let (n, d): (u32, u32) = (n.trim().parse().ok()?, d.trim().parse().ok()?);
     ((1..=NUMERATOR_MAX).contains(&n) && DENOMINATORS.contains(&d)).then_some((n, d))
+}
+
+/// What the tempo field opens with: the stored tempo written exactly, with at least two decimals
+/// (`120.00`, `93.456` where the display rounds to `93.46`) (#778).
+pub fn edit_text_bpm(bpm: f64) -> String {
+    // `f64`'s `Display` is the shortest text that reads back to the same bits.
+    let t = format!("{bpm}");
+    if t.split_once('.').is_some_and(|(_, d)| d.len() > 2) { t } else { format!("{bpm:.2}") }
 }
 
 fn round2(v: f64) -> f64 {
@@ -243,7 +253,8 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
     }
     if resp.double_clicked() {
         app.engine.end_merge();
-        app.tempo_ui.edit = Some(Edit { text: format!("{:.2}", g.bpm), tick: g.tick, fresh: true });
+        let text = edit_text_bpm(g.bpm);
+        app.tempo_ui.edit = Some(Edit { opened: text.clone(), text, tick: g.tick, fresh: true });
     }
     if resp.hovered() && app.tempo_ui.drag.is_none() {
         let (notches, shift) = ui.input(|i| {
@@ -271,7 +282,8 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
 }
 
 /// The in-place field: Enter or a click elsewhere applies, Escape cancels (the one value-field
-/// rule, `widgets::value_typing`, #484).
+/// rule, `widgets::value_typing`, #484). The text it opened with, committed as it is, writes
+/// nothing: a tempo outside the field's 20..999 (an imported 10 BPM) is not clamped by it (#778).
 fn edit_field(app: &mut StudioApp, ui: &mut Ui, r: Rect) {
     use crate::widgets::value_typing::{Typing, typing};
     let Some(mut e) = app.tempo_ui.edit.take() else { return };
@@ -296,6 +308,9 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, r: Rect) {
     // shows as the field letting go of the keyboard.
     let state = typing(ui, &resp, opened);
     if enter || matches!(state, Typing::Commit { .. }) {
+        if e.text.trim() == e.opened.trim() {
+            return;
+        }
         match parse_bpm(&e.text) {
             Some(v) => {
                 app.set_tempo_at(e.tick, v, None);

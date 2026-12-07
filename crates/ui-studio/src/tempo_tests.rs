@@ -479,3 +479,45 @@ fn a_mid_song_meter_edit_changes_that_meter_and_later_ones_keep_their_bars() {
     assert_eq!(bars(&t), [(1, 4, 4), (3, 3, 4), (5, 5, 4)], "the edited event stays at bar 3 and the later one at bar 5");
     assert_eq!(t.undo_len(), before + 1);
 }
+
+/// #778: a tempo outside the field's 20..999 (an imported 10 BPM; the engine takes 5..1000) used to
+/// be clamped to 20 by an unchanged Enter. The field's own text, committed as it is, writes nothing.
+#[test]
+fn a_tempo_below_the_fields_range_survives_an_unchanged_enter_or_click_elsewhere() {
+    let mut t = T::new();
+    t.app.run("event.tempo", json!({"bpm": 10.0, "at": 0})).unwrap();
+    t.frames(3);
+    let (doc, before) = (t.doc(), t.undo_len());
+    let at = t.rect("tempo");
+    t.double(at);
+    let opened = t.app.tempo_ui.edit.as_ref().map(|e| e.text.clone());
+    t.key("Enter");
+    assert_eq!(t.bpm(), 10.0, "the tempo after an unchanged Enter");
+    t.double(at);
+    t.click((5.0, 790.0));
+    assert_eq!(t.bpm(), 10.0, "the tempo after an unchanged click elsewhere");
+    assert!(t.app.tempo_ui.edit.is_none(), "the field closed");
+    assert_eq!((t.doc(), t.undo_len()), (doc, before), "no document change, no undo step");
+    assert_eq!(opened.as_deref(), Some("10.00"));
+}
+
+/// #778: the field opens on the stored tempo written exactly (the display rounds to hundredths);
+/// committed as it is it writes nothing, and a typed tempo still commits once.
+#[test]
+fn a_tempo_with_three_decimals_opens_exactly_and_a_typed_tempo_commits_once() {
+    use crate::tempo_edit::edit_text_bpm;
+    assert_eq!((edit_text_bpm(120.0), edit_text_bpm(93.5), edit_text_bpm(93.456)), ("120.00".into(), "93.50".into(), "93.456".into()));
+    let mut t = T::new();
+    t.app.run("event.tempo", json!({"bpm": 93.456, "at": 0})).unwrap();
+    t.frames(3);
+    let (doc, before) = (t.doc(), t.undo_len());
+    let at = t.rect("tempo");
+    t.double(at);
+    assert_eq!(t.app.tempo_ui.edit.as_ref().map(|e| e.text.as_str()), Some("93.456"));
+    t.key("Enter");
+    assert_eq!((t.bpm().to_bits(), t.doc(), t.undo_len()), (93.456f64.to_bits(), doc, before), "an unchanged Enter writes nothing");
+    t.double(at);
+    t.typed("100");
+    t.key("Enter");
+    assert_eq!((t.bpm(), t.undo_len()), (100.0, before + 1), "a typed tempo commits once");
+}
