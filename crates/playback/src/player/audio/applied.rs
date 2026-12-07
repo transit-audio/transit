@@ -444,3 +444,7 @@ mod sender_tests;
 #[cfg(test)]
 #[path = "applied_hold_tests.rs"]
 mod hold_tests;
+
+#[cfg(test)]
+#[path = "applied_render_tests.rs"]
+mod render_tests;

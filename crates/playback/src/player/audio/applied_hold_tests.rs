@@ -20,10 +20,10 @@ use transit_time::TempoMap;
 /// Session samples per sixteenth at 120 BPM and 48 kHz.
 const SIXTEENTH: i64 = 6_000;
 
-type Ctl = crate::player::Control<Command, crate::player::audio::ActionResult>;
+pub(super) type Ctl = crate::player::Control<Command, crate::player::audio::ActionResult>;
 
 /// A sender with one active Song Position port, bound to `consumer`'s runtime.
-fn sender_for(consumer: &Consumer) -> Sender {
+pub(super) fn sender_for(consumer: &Consumer) -> Sender {
     let mut sender = Sender::new(1, 16);
     let port = sender.add_port().unwrap();
     sender.configure(port, PortConfig { transport: true, ..PortConfig::default() });
@@ -34,7 +34,7 @@ fn sender_for(consumer: &Consumer) -> Sender {
 }
 
 /// Observe `events` one by one at `now`, dispatching everything due by `until` after each.
-fn observe(sender: &mut Sender, events: &[AppliedEvent], now: u64, until: u64) -> Vec<Wire> {
+pub(super) fn observe(sender: &mut Sender, events: &[AppliedEvent], now: u64, until: u64) -> Vec<Wire> {
     let map = TempoMap::default();
     let mut sent = Vec::new();
     for e in events {
@@ -48,7 +48,7 @@ fn observe(sender: &mut Sender, events: &[AppliedEvent], now: u64, until: u64) -
 }
 
 /// The callback's action service alone (no render): `command` is applied under the plan active now.
-fn apply(control: &mut Ctl, audio: &mut Audio, command: Command) {
+pub(super) fn apply(control: &mut Ctl, audio: &mut Audio, command: Command) {
     control.send_action(command, true).unwrap();
     audio.service_actions(&mut action_lane::callback_scope());
 }
@@ -67,6 +67,11 @@ struct Held {
 /// Stopped, the callback adopts a latent plan and applies a Play from 0 before any block renders
 /// under it: the unsettled Start is held (nothing sent, the port Starting).
 fn held() -> Held {
+    held_from(0)
+}
+
+/// [`held`], with the Play from `from`.
+fn held_from(from: i64) -> Held {
     let (mut control, mut audio, shared, consumer) = player(true);
     let mut consumer = consumer.unwrap();
     super::super::tests::recording_clock(&mut audio, 48_000);
@@ -76,7 +81,7 @@ fn held() -> Held {
     control.request(latent_session(), None).unwrap();
     control.service(&mut super::super::tests::make);
     let _ = audio.plans.service(&mut crate::plan_bridge::callback_scope(), true);
-    apply(&mut control, &mut audio, Command::Play { from: 0, end: None, looped: None });
+    apply(&mut control, &mut audio, Command::Play { from, end: None, looped: None });
     let records = drained(&mut consumer);
     assert_eq!(records.iter().map(|e| (e.kind, e.settled)).collect::<Vec<_>>(), [(AppliedKind::Start, false)], "{records:?}");
     let start = records[0];
@@ -100,7 +105,7 @@ fn settle(h: &mut Held) -> Vec<AppliedEvent> {
 }
 
 /// The held work, as scheduled: (message, deadline).
-fn scheduled(sender: &Sender) -> Vec<(Message, u64)> {
+pub(super) fn scheduled(sender: &Sender) -> Vec<(Message, u64)> {
     sender.scheduled().iter().map(|w| (w.message, w.deadline_ns)).collect()
 }
 
@@ -143,23 +148,72 @@ fn a_changed_speed_while_a_start_is_held_replaces_its_anchor() {
     assert_eq!(rate.iter().map(|e| (e.kind, e.speed, e.settled)).collect::<Vec<_>>(), [(AppliedKind::Rate, 500, false)], "{rate:?}");
     assert!(observe(&mut h.sender, &rate, h.now, u64::MAX).is_empty(), "still held");
     let records = settle(&mut h);
-    assert!(records.iter().any(|e| e.kind == AppliedKind::Basis && e.settled), "{records:?}");
+    let compensation = settled_compensation(&records);
     assert_recovery_from(&h.sender, &rate[0]);
-    assert!(h.start.position.sample <= rate[0].position.sample);
+    // Exact (round 4 review): the anchor is the Rate's record at half speed, so the lead is two tick
+    // periods at 120 BPM (41 666 667 ns) and A is twice as long in time; the Play's record would
+    // have given a Start one tick period (20 833 334 ns) ahead at full speed.
+    assert_eq!((rate[0].position.sample, rate[0].position.fraction), (0, 0));
+    let at = recovery_deadline(&rate[0], compensation, 0, 41_666_667);
+    assert_eq!(scheduled(&h.sender), [(Message::SongPosition(0), at), (Message::Continue, at)]);
+    let old = recovery_deadline(&h.start, compensation, 0, 20_833_334);
+    assert_ne!(at, old, "the replacement anchor's deadline differs from the old anchor's");
     h.control.retire(h.audio.plans, h.audio.actions);
 }
 
 /// Changed loop bounds while the start is held: the Loop record (unsettled) replaces the anchor, so
-/// the settled Basis schedules a recovery from the Loop's record, not the Play's Start.
+/// the settled Basis schedules a recovery from the Loop's record, not the Play's Start. Exact
+/// (round 4 review): the Play is from 1000 (unaligned) and the new loop ends at 4000, before the
+/// next sixteenth (6000). From the Loop's anchor this lap has no qualifying sixteenth, so nothing
+/// is scheduled; from the Play's anchor (no loop) it would have been Song Position 1 and Continue.
+/// The cycle then wraps to 0: the Wrap's record recovers at Song Position 0, one tick period ahead
+/// of the Wrap's presentation plus A.
 #[test]
 fn changed_loop_bounds_while_a_start_is_held_replace_its_anchor() {
-    let mut h = held();
-    apply(&mut h.control, &mut h.audio, Command::SetLoop(Some(transit_time::Range::new(0, 96_000))));
+    let mut h = held_from(1_000);
+    apply(&mut h.control, &mut h.audio, Command::SetLoop(Some(transit_time::Range::new(0, 4_000))));
     let looped = drained(&mut h.consumer);
     assert_eq!(looped.iter().map(|e| (e.kind, e.looped.is_some(), e.settled)).collect::<Vec<_>>(), [(AppliedKind::Loop, true, false)], "{looped:?}");
+    assert_eq!(looped[0].position.sample, 1_000);
     assert!(observe(&mut h.sender, &looped, h.now, u64::MAX).is_empty(), "still held");
     let records = settle(&mut h);
-    assert!(records.iter().any(|e| e.kind == AppliedKind::Basis && e.settled), "{records:?}");
-    assert_recovery_from(&h.sender, &looped[0]);
+    let compensation = settled_compensation(&records);
+    assert!(h.sender.scheduled().is_empty(), "no qualifying sixteenth before the loop end: {:?}", scheduled(&h.sender));
+    assert_ne!(h.sender.status(0, h.now), Status::Starting, "no longer held");
+    // Render to the wrap; nothing is due before it.
+    let mut wrap = None;
+    for _ in 0..200 {
+        fill(&mut h.audio, 64);
+        let more = drained(&mut h.consumer);
+        assert!(observe(&mut h.sender, &more, h.now, h.now).is_empty(), "nothing due yet: {more:?}");
+        if let Some(w) = more.iter().find(|e| e.kind == AppliedKind::Wrap) {
+            wrap = Some(*w);
+            break;
+        }
+    }
+    let wrap = wrap.expect("the cycle wraps");
+    assert_eq!((wrap.position.sample, wrap.compensation, wrap.settled), (0, compensation, true));
+    let at = recovery_deadline(&wrap, compensation, 0, 20_833_334);
+    assert_eq!(scheduled(&h.sender), [(Message::SongPosition(0), at), (Message::Continue, at)]);
     h.control.retire(h.audio.plans, h.audio.actions);
+}
+
+/// The compensation of the settled Basis among `records`.
+fn settled_compensation(records: &[AppliedEvent]) -> u64 {
+    let basis = records.iter().find(|e| e.kind == AppliedKind::Basis && e.settled);
+    basis.unwrap_or_else(|| panic!("a settled Basis: {records:?}")).compensation
+}
+
+/// The recovery deadline of position `position` (a sixteenth at or after `anchor`'s position, at
+/// zero output delay) under compensation `compensation`, with the preparation lead `lead_ns`:
+/// the presentation of `position` from the anchor, plus A as time at the anchor's speed (rounded
+/// up), minus the lead. The arithmetic of `sync/timing.rs`, written out for these anchors.
+pub(super) fn recovery_deadline(anchor: &AppliedEvent, compensation: u64, position: i64, lead_ns: u64) -> u64 {
+    let rate_milli = i128::from(anchor.sample_rate) * i128::from(anchor.speed);
+    let frames = i128::from(position - anchor.position.sample) * i128::from(anchor.device_rate) * 1000;
+    let frames = (frames + rate_milli - 1) / rate_milli;
+    let dr = i128::from(anchor.device_rate);
+    let presented = i128::from(anchor.host_ns.unwrap()) + (frames * 1_000_000_000 + dr - 1) / dr;
+    let a = (i128::from(compensation) * 1_000_000_000 * 1000 + rate_milli - 1) / rate_milli;
+    u64::try_from(presented + a).unwrap() - lead_ns
 }
