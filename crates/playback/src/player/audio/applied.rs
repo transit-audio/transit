@@ -440,3 +440,7 @@ mod settle_tests;
 #[cfg(test)]
 #[path = "applied_sender_tests.rs"]
 mod sender_tests;
+
+#[cfg(test)]
+#[path = "applied_hold_tests.rs"]
+mod hold_tests;

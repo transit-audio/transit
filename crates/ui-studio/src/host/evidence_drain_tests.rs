@@ -71,3 +71,41 @@ fn a_replacement_players_evidence_resolves_only_its_own_operations() {
     assert_eq!(located.resolved, before.resolved + 1, "the replacement's Locate resolved once: {located:?}");
     assert_eq!(located.refused, before.refused, "none of the replacement's records refused: {located:?}");
 }
+
+/// A delayed Record start through the host (installment 1d, a deferred integrated case): a Record
+/// with a one-bar count-in on an armed MIDI track. The Record's receipt retires while the count-in
+/// runs; the Start the callback publishes when the count-in ends, after that retirement, is
+/// applied as fresh evidence (it matches no tracked position operation), never refused, with no
+/// loss of the evidence lane.
+#[test]
+fn a_count_in_records_start_published_after_its_receipt_retired_is_applied() {
+    let dir = transit_test_support::TestDir::new("evidence-count-in");
+    let mut d = device_free_app();
+    d.app.autosave_dir = Some(dir.join("Autosave"));
+    let track = d.app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    d.app.run("mix.record_arm", json!({"tracks": [track], "value": true})).unwrap();
+    steps(&mut d, 3);
+    d.app.ui.count_in = true;
+    d.app.ui.count_in_bars = 1;
+    d.app.run("transport.record", json!({})).unwrap();
+    let counting = |d: &DeviceFree| d.app.count_in_state().is_some() && !super::testing::record_tracked(&d.app);
+    for _ in 0..40 {
+        if counting(&d) {
+            break;
+        }
+        d.step();
+    }
+    assert!(counting(&d), "counting in, the Record's receipt retired: {}", d.app.status);
+    let before = d.app.admission.evidence_report;
+    for _ in 0..400 {
+        if d.app.count_in_state().is_none() && d.app.is_playing() {
+            break;
+        }
+        d.step();
+    }
+    assert!(d.app.is_playing() && d.app.count_in_state().is_none(), "{}", d.app.status);
+    steps(&mut d, 2);
+    let after = d.app.admission.evidence_report;
+    assert!(after.unmatched > before.unmatched, "the delayed Start was applied: {before:?} then {after:?}");
+    assert_eq!((after.refused, after.losses), (0, 0), "{after:?}");
+}
