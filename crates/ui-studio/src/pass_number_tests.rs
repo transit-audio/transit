@@ -247,6 +247,23 @@ fn loop_plan(pass: i64) -> transit_engine::io::Recording {
     transit_engine::io::Recording { pass: Some(pass), rate: 48_000, count_in: Some(0), ..transit_engine::io::Recording::new(0) }
 }
 
+/// One track reports the laps actually placed, with a singular take for one lap.
+#[test]
+fn one_track_reports_one_or_three_loop_takes() {
+    for (laps, status) in [(1, "Recorded 1 take"), (3, "Recorded 3 takes")] {
+        let dir = folder(&format!("single-track-{laps}"));
+        let mut app = StudioApp::new(Engine::default(), None, Services::default());
+        let track = audio_track(&mut app, "A");
+        let lap = 2 * BEAT;
+        let file = dir.join("A_01.wav");
+        write_take(&file, usize::try_from(laps * lap).unwrap());
+        let ids = app.place_takes(&loop_plan(lap), vec![(track, file)], laps * lap, 1);
+        assert_eq!(ids.len(), usize::try_from(laps).unwrap());
+        assert_eq!(clips_on(app.engine.session(), track), ids.len());
+        assert_eq!(app.status.to_string(), status);
+    }
+}
+
 /// B.7: the status take count is the pass's distinct laps across every track, not the clips
 /// divided by the tracks: two audio tracks whose second dropped a short last lap, and two MIDI
 /// tracks of which one played in every lap.
@@ -261,6 +278,7 @@ fn uneven_lap_counts_report_the_pass_take_count() {
     write_take(&fb, usize::try_from(2 * lap + lap / 16).unwrap());
     let ids = app.place_takes(&loop_plan(lap), vec![(a, fa), (b, fb)], 3 * lap, 2);
     assert_eq!(ids.len(), 5);
+    assert_eq!((clips_on(app.engine.session(), a), clips_on(app.engine.session(), b)), (3, 2));
     assert_eq!(app.status.to_string(), "Recorded 3 takes");
     let (m1, m2) = (TrackId(app.run("track.new", json!({"kind": "midi", "name": "M1"})).unwrap()["tracks"][0].as_u64().unwrap()), {
         TrackId(app.run("track.new", json!({"kind": "midi", "name": "M2"})).unwrap()["tracks"][0].as_u64().unwrap())
@@ -269,6 +287,20 @@ fn uneven_lap_counts_report_the_pass_take_count() {
     events.extend(note(m2, 0));
     midi_pass(&mut app, vec![m1, m2], Some(lap), 3 * lap, events);
     assert!(app.status.to_string().starts_with("Recorded 3 takes (4 notes) on "), "{}", app.status);
+}
+
+/// Disjoint MIDI laps count their union, not the largest per-track count or the last index.
+#[test]
+fn different_tracks_recording_different_laps_count_each_nonempty_lap_once() {
+    let dir = folder("disjoint-laps");
+    let (mut app, a) = app_with(&dir, "midi");
+    let b = TrackId(app.run("track.new", json!({"kind": "midi", "name": "B"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let mut events = note(a, 0).to_vec();
+    events.extend(note(b, 4));
+    events.extend(note(b, 6));
+    midi_pass(&mut app, vec![a, b], Some(2 * BEAT), 8 * BEAT, events);
+    assert_eq!((clips_on(app.engine.session(), a), clips_on(app.engine.session(), b)), (1, 2));
+    assert!(app.status.to_string().starts_with("Recorded 3 takes (3 notes) on "), "{}", app.status);
 }
 
 /// B.7: the report counts what was placed: nothing played says so, an unreadable take file

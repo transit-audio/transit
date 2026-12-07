@@ -348,6 +348,33 @@ mod lap_clock {
         assert!(app.record_engaged(), "below the limit it records on");
     }
 
+    /// A backward Locate finalizes the old pass and resumes a new one; the jump is not a lap.
+    /// A real wrap after the resume still completes exactly one lap.
+    #[test]
+    fn a_backward_locate_during_cycle_recording_does_not_count_as_a_lap() {
+        let (mut app, _dir) = armed(10);
+        app.start_recording();
+        until_latched(&mut app);
+        run_until(&mut app, 100, |a| a.player.as_ref().unwrap().position() >= LOOP + LOOP / 2);
+        assert_eq!(completed(&app), 0);
+        let target = LOOP + LOOP / 4;
+        assert!(target < app.player.as_ref().unwrap().position());
+        app.run("transport.locate", json!({"at": target})).unwrap();
+        assert_eq!(crate::host::testing::resume_target(&app), Some(target));
+        assert!(app.take_plan.is_none() && app.record_clock.is_none(), "the old pass is finalized, not wrapped");
+        run_until(&mut app, 800, |a| a.record_clock.is_some_and(|c| c.start == target) && a.engine.transport.recording);
+        assert!(app.player.as_ref().unwrap().position() < LOOP + LOOP / 2, "the Player actually located backward");
+        assert_eq!(app.take_cycle, Some(Range::new(LOOP, 2 * LOOP)), "the resumed pass still cycles");
+        assert_eq!(completed(&app), 0, "the backward jump adds no lap to the resumed pass");
+        let first = 2 * LOOP - target;
+        run_until(&mut app, 100, |a| a.record_clock.is_some_and(|c| c.reach - c.start >= first - BLOCK));
+        assert_eq!(completed(&app), 0, "no lap before the actual loop end");
+        stall(&mut app, 2);
+        frame(&mut app);
+        assert_eq!(completed(&app), 1, "the actual wrap counts once");
+        assert!(app.record_engaged(), "the locate did not end recording at the lap limit");
+    }
+
     /// Record pressed while the loop plays, halfway in (#567): the first lap runs from the latch
     /// to the loop end, so it is complete at the first wrap, and every later lap one loop on.
     #[test]

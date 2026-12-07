@@ -855,7 +855,7 @@ impl StudioApp {
         // Cut into laps: loop recording, or a take that ran past the end of the loop it cycled over (#567).
         if plan.pass.is_some() || (plan.cycle.is_some() && passes > 1) {
             self.show_new_takes(ids);
-            *report = if passes > 1 { format!("Recorded {passes} takes") } else { format!("Loop-recorded {}", counted(passes, "take")) };
+            *report = if passes > 0 { format!("Recorded {}", counted(passes, "take")) } else { "Loop-recorded 0 takes".into() };
             return;
         }
         let s = self.engine.session_arc();
@@ -971,7 +971,7 @@ mod plural_tests {
         assert_eq!(counted(0, "note"), "0 notes");
         assert_eq!(counted(1, "note"), "1 note");
         assert_eq!(counted(2, "note"), "2 notes");
-        assert_eq!(format!("Loop-recorded {}", counted(1, "take")), "Loop-recorded 1 take");
+        assert_eq!(counted(1, "take"), "1 take");
     }
 
     #[test]
