@@ -28,13 +28,13 @@ fn the_sync_guard_is_settled_by_the_acknowledged_update_and_button_configuration
         f.tick();
         statuses(&f.native.sync_status()) == [Status::Stopped]
     });
-    assert_eq!(f.native.guard_sending(), [port.clone()], "acknowledged before the port activated");
+    assert_eq!(f.native.guard_sending(), std::slice::from_ref(&port), "acknowledged before the port activated");
     // The interface configures buttons every frame, with changed profiles here: the list stays.
     let mut profiles = transit_model::TransportProfiles::default();
     profiles.entry("Keys".into()).or_default().mmc_device_id = 5;
     f.native.configure_buttons(profiles);
     f.tick();
-    assert_eq!(f.native.guard_sending(), [port.clone()], "button configuration cannot overwrite the acknowledged list");
+    assert_eq!(f.native.guard_sending(), std::slice::from_ref(&port), "button configuration cannot overwrite the acknowledged list");
     // Off with no receiver running: relinquished at once, and the guard follows the new request.
     f.native.configure_sync(Vec::new());
     until(|| {
