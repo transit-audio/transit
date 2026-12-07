@@ -73,6 +73,31 @@ pub fn gesture_value(p: &ParamInfo, position: Option<f32>, reset: bool, typed: O
     position.map(|n| value_at(p, n)).or_else(|| typed.and_then(|t| parse(p, t, middle_c)))
 }
 
+/// The text a knob's value field opens with (#778): for a numeric parameter its stored value `v`
+/// written in the shortest form that reads back ([`parse`]) to the same `f32`, in the parameter's
+/// base unit with its suffix (`46.875%` where the knob prints `47%`, `1234.5677 Hz` where it prints
+/// `1.23 kHz`, `1500 ms` where it prints `1.50 s`, `4.5:1` for a ratio); a choice, a toggle, a
+/// note-labelled choice and the silent end of a decibel range (`-inf dB`) open on the text the knob
+/// prints, which is not a plain number. Either way the knob writes nothing when the text is
+/// committed unchanged.
+pub fn entry_text(p: &ParamInfo, v: f32, middle_c: transit_midi::MiddleC) -> String {
+    let shown = crate::middle_c::param_text(p, v, middle_c);
+    let suffix = match p.unit {
+        Unit::Choice | Unit::Toggle => return shown,
+        Unit::Db if shown.starts_with("-inf") => return shown,
+        Unit::Db => " dB",
+        Unit::Hz => " Hz",
+        Unit::Ms => " ms",
+        Unit::Percent => "%",
+        Unit::Ratio => ":1",
+        Unit::Semitones => " st",
+        Unit::Cents => " ct",
+        Unit::Seconds => " s",
+        Unit::None => "",
+    };
+    format!("{}{suffix}", p.clamp(v))
+}
+
 /// A value typed into a knob's field: a number in the parameter's unit (`1.2k` and `1.2 kHz` for
 /// kilohertz; for a time, a bare number or `ms` is milliseconds and a trailing `s` seconds), or a
 /// choice by name. A note-labelled choice reads its note or octave in the Middle C setting first
@@ -183,6 +208,9 @@ pub(crate) fn chevron(p: &egui::Painter, c: Pos2, w: f32, color: Color32) {
     let h = w / 2.0;
     p.add(egui::Shape::line(vec![c + vec2(-h, -h / 2.0), c + vec2(0.0, h / 2.0), c + vec2(h, -h / 2.0)], Stroke::new(1.5, color)));
 }
+
+#[cfg(test)]
+mod entry_tests;
 
 #[cfg(test)]
 mod tests {

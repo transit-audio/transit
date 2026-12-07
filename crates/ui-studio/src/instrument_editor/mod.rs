@@ -421,14 +421,15 @@ pub(crate) fn knob_at_shown(
     let Some(p) = dev.param(id) else { return cell };
     let v = dev.value(app, id);
     let text = shown_text.map_or_else(|| crate::middle_c::param_text(p, v, app.ui.middle_c), str::to_string);
-    let entry = shown_text.map(|_| exact_entry(p, v));
+    // The field opens on the exact value (#778), a derived text's on the parameter's own value.
+    let entry = shown_text.map_or_else(|| crate::device_editor::entry_text(p, v, app.ui.middle_c), |_| exact_entry(p, v));
     let dest = (family(dev.info.id).destination_of)(id);
     let synced = division_param(id);
     let k = knob::Knob {
         size,
         label,
         value_text: &text,
-        edit_text: entry.as_deref(),
+        edit_text: Some(&entry),
         value: if synced { division_norm(v) } else { p.to_normalized(v) },
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),

@@ -26,6 +26,8 @@ pub mod window;
 #[cfg(test)]
 mod collapse_tests;
 #[cfg(test)]
+mod entry_tests;
+#[cfg(test)]
 mod hero_tests;
 #[cfg(test)]
 mod history_tests;
@@ -244,11 +246,12 @@ pub(crate) fn knob_at(
     let Some(p) = dev.param(id) else { return cell };
     let v = dev.value(app, id);
     let text = crate::middle_c::param_text(p, v, app.ui.middle_c);
+    let entry = crate::device_editor::entry_text(p, v, app.ui.middle_c);
     let k = knob::Knob {
         size,
         label,
         value_text: &text,
-        edit_text: None,
+        edit_text: Some(&entry),
         value: p.to_normalized(v),
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),

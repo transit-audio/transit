@@ -34,7 +34,7 @@ pub mod slices;
 mod strip;
 mod view_bar;
 pub mod window;
-mod zone;
+pub(crate) mod zone;
 
 #[cfg(test)]
 mod bar_tests;

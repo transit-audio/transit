@@ -29,6 +29,8 @@ pub mod wells;
 pub mod window;
 
 #[cfg(test)]
+mod entry_tests;
+#[cfg(test)]
 mod hero_tests;
 #[cfg(test)]
 mod models_tests;

@@ -60,6 +60,12 @@ pub static DECAY: ParamInfo = param("decay_ms", "Decay", 1.0, 10_000.0, 300.0, U
 pub static SUSTAIN: ParamInfo = param("sustain", "Sustain", 0.0, 100.0, 100.0, Unit::Percent, Taper::Linear);
 pub static RELEASE: ParamInfo = param("release_ms", "Release", 1.0, 10_000.0, 150.0, Unit::Ms, Taper::Log);
 
+/// Every field a zone knob edits (the entry tests read each one's value field).
+#[cfg(test)]
+pub(crate) fn knob_fields() -> Vec<&'static ParamInfo> {
+    playback_fields().iter().chain(amp_fields().iter()).map(|f| f.info).collect()
+}
+
 /// Which store a knob writes.
 #[derive(Clone, Copy)]
 enum Store {
@@ -261,11 +267,12 @@ fn output_knob(app: &mut StudioApp, ui: &mut Ui, dev: Dev, at: egui::Pos2, slot:
     let Some(p) = dev.param(OUTPUT_PARAM) else { return };
     let v = dev.value(app, OUTPUT_PARAM);
     let text = crate::middle_c::param_text(p, v, app.ui.middle_c);
+    let entry = crate::device_editor::entry_text(p, v, app.ui.middle_c);
     let k = knob::Knob {
         size,
         label: p.name,
         value_text: &text,
-        edit_text: None,
+        edit_text: Some(&entry),
         value: p.to_normalized(v),
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),
@@ -316,11 +323,12 @@ fn knob_at(
     let p = f.info;
     let v = read(patch, zone, f);
     let text = crate::middle_c::param_text(p, v, app.ui.middle_c);
+    let entry = crate::device_editor::entry_text(p, v, app.ui.middle_c);
     let k = knob::Knob {
         size,
         label: f.label,
         value_text: &text,
-        edit_text: None,
+        edit_text: Some(&entry),
         value: p.to_normalized(v),
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),
