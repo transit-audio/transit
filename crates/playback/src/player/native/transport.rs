@@ -295,7 +295,7 @@ mod tests {
         assert!(buttons.admits(&a, 1, 11), "A's fresh offers are admitted once acknowledged");
         assert!(!buttons.admits(&a, 1, 9), "an echo queued before the change cannot escape");
         assert!(!buttons.admits(&b, 2, 21));
-        let previous = std::mem::replace(&mut buttons.sending, Vec::new());
+        let previous = std::mem::take(&mut buttons.sending);
         assert_eq!(buttons.settle_guard(previous, Vec::new(), true), Some(2), "revisions count acknowledgments");
         assert!(buttons.admits(&b, 2, 21) && !buttons.admits(&b, 2, 19));
     }
