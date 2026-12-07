@@ -1,10 +1,11 @@
 //! The placement transaction of a kept pass, on its original tracks (ADR 0039 amendment, A.4):
 //! whole or not at all, against Stop's placement of the same pass, one undo step, and a refusal
-//! that leaves the document, its history and what the engine said as they were. Every file is
+//! that leaves the document, its history, what the engine said and its command journal as they
+//! were. Every file is
 //! written to a test folder; nothing opens a device.
 
 use super::fixture::{Extra, Setup, refused, tree, write_take};
-use super::scene::{Cause, L, Timing, held, index, keep, picture, scene, state, stop};
+use super::scene::{Cause, L, Timing, held, hold_tempo_gesture, index, keep, picture, scene, state, stop};
 use super::*;
 use crate::kept::{NOT_AVAILABLE, Refusal, STEP, Target, place};
 use crate::kept_pass::check::{DAMAGED, Standing, standing};
@@ -131,7 +132,8 @@ fn a_kept_pass_still_refused_keeps_everything() {
 
 /// A retry that fails after its audio was placed (its MIDI clip does not land on a damaged track)
 /// rolls everything back: no step, no source, no clip, and nothing said or counted during the
-/// attempt survives (the lap note and its count included).
+/// attempt survives (the lap note and its count included); the playlist copy it ran as a command is
+/// not left in the command journal, and a tempo gesture in progress is not ended.
 #[test]
 fn a_failed_retry_adds_no_step_no_source_and_no_message() {
     let dir = transit_test_support::TestDir::created("kept-failed-retry");
@@ -143,17 +145,22 @@ fn a_failed_retry_adds_no_step_no_source_and_no_message() {
     sc.e.session_mut().track_mut(sc.m).unwrap().active_playlist = 9;
     let mut k = keep(sc, &dir.join("Autosave"), P);
     let idx = index(&k.root);
+    // A tempo drag held when the attempt starts: a command run inside it would end the gesture.
+    hold_tempo_gesture(&mut k.e, "tempo");
     let before = state(&k.e);
-    let (sources, laps) = (k.e.session().sources.len(), k.e.short_laps());
+    let (sources, laps, logged) = (k.e.session().sources.len(), k.e.short_laps(), k.e.journal.len());
     let err = place(&mut k.e, &k.root, &idx, P, Target::Again).unwrap_err();
     assert_eq!(err, Refusal::NotPlaced("the MIDI clip could not be placed on M".into()));
-    assert_eq!(state(&k.e), before, "document, history, messages and counts as they were");
+    assert_eq!(state(&k.e), before, "document, history, messages, counts, journal and gesture as they were");
     assert_eq!((k.e.session().sources.len(), k.e.short_laps()), (sources, laps));
-    // The attempt did reach the audio: the same pass on a sound track says the lap note.
+    // The attempt did reach the audio: the same pass on a sound track says the lap note, and the
+    // playlist copy over the old clip runs as a command, which the journal logs.
     k.e.session_mut().track_mut(k.m).unwrap().active_playlist = 0;
     let mark = k.e.message_pushes();
     place(&mut k.e, &k.root, &idx, P, Target::Again).unwrap();
     assert_eq!(k.e.short_laps(), laps + 1, "{:?}", k.e.messages_since(mark));
+    let ids: Vec<&str> = k.e.journal[logged..].iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["track.playlist_duplicate"]);
 }
 
 /// A placed pass leaves no entry tagged with it and its placed mark, in one step on top of the

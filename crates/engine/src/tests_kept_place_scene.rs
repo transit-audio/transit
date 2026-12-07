@@ -162,7 +162,8 @@ pub(super) fn keep(mut sc: Scene, root: &Path, pass: PassId) -> Kept {
 }
 
 /// Everything a refused retry must leave as it was: the document, its history and modified state,
-/// and what the engine said and counted.
+/// what the engine said and counted, its command journal, the previous selection, and the gesture
+/// in progress (its undo key and tempo gesture).
 #[derive(Debug, PartialEq)]
 pub(super) struct State {
     doc: String,
@@ -173,6 +174,10 @@ pub(super) struct State {
     messages: Vec<String>,
     said: u64,
     short_laps: u64,
+    journal: Vec<(String, serde_json::Value)>,
+    last_selection: Option<(Range, Vec<TrackId>)>,
+    merge_key: Option<String>,
+    tempo_gesture: Option<(String, usize)>,
 }
 
 pub(super) fn state(e: &Engine) -> State {
@@ -185,7 +190,18 @@ pub(super) fn state(e: &Engine) -> State {
         messages: e.messages.clone(),
         said: e.message_pushes(),
         short_laps: e.short_laps(),
+        journal: e.journal.clone(),
+        last_selection: e.last_selection.clone(),
+        merge_key: e.merge_key.clone(),
+        tempo_gesture: e.tempo_gesture.as_ref().map(|g| (g.key.clone(), g.journal_len)),
     }
+}
+
+/// A tempo gesture in progress under the undo key `key`, as a held tempo drag leaves it.
+pub(super) fn hold_tempo_gesture(e: &mut Engine, key: &str) {
+    e.merge_key = Some(key.to_string());
+    let (source, result) = (std::sync::Arc::clone(&e.doc), std::sync::Arc::clone(&e.doc));
+    e.tempo_gesture = Some(crate::TempoGesture { key: key.to_string(), source, result, journal_len: e.journal.len() });
 }
 
 /// One clip as the comparisons see it: no ids.

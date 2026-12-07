@@ -7,8 +7,9 @@
 //! plan but its timing: each audio member enters as the validated source the document holds, and
 //! the MIDI as the validated journal's events. A success is one undoable step: any new tracks, the
 //! pass placed through the shared placement core, every entry tagged with the pass removed and its
-//! placed mark added. A refusal puts the document, its history, its modified state and the engine's
-//! messages back as they were. Nothing here writes, repairs or deletes a file.
+//! placed mark added. A refusal puts the document, its history, its modified state, the engine's
+//! messages and counts, its command journal and any tempo gesture back as they were. Nothing here
+//! writes, repairs or deletes a file.
 
 use super::check::{self, DAMAGED, Damage, Refused, Standing, Validated};
 use super::{KeptIndex, Outcome};
@@ -93,8 +94,7 @@ pub(crate) fn place(e: &mut Engine, root: &Path, index: &KeptIndex, pass: PassId
     if indexed != Some(&valid.manifest) {
         return Err(Refusal::NotAvailable(Standing::NotListed));
     }
-    // What the engine has said so far: the checkpoint does not cover it.
-    let said = (e.messages.clone(), e.message_pushes, e.short_laps);
+    let outside = Outside::take(e);
     let back = e.checkpoint();
     let fold = e.checkpoint();
     match transact(e, &valid, pass, target) {
@@ -104,12 +104,47 @@ pub(crate) fn place(e: &mut Engine, root: &Path, index: &KeptIndex, pass: PassId
         }
         Err(stop) => {
             e.roll_back(back);
-            (e.messages, e.message_pushes, e.short_laps) = said;
+            outside.put_back(e);
             Err(match stop {
                 Stop::Damaged(damage) => Refusal::Damaged(damage),
                 Stop::NotPlaced(why) => Refusal::NotPlaced(why),
             })
         }
+    }
+}
+
+/// What the placement's own commands (a playlist copy, a punch trim, run through
+/// [`Engine::execute`]) change outside the checkpoint, kept to put back on a refusal: what the
+/// engine said and counted, the command journal (each command appends itself), and the tempo
+/// gesture in progress (a command that changes the document ends it). Nothing else of the engine
+/// changes: those commands change no selection (so `last_selection` stays), load no plug-in state
+/// and touch no cache but the slice candidates, which they leave alone (no sampler patch changes).
+struct Outside {
+    messages: Vec<String>,
+    message_pushes: u64,
+    short_laps: u64,
+    journal: Vec<(String, serde_json::Value)>,
+    tempo_gesture: Option<crate::TempoGesture>,
+}
+
+impl Outside {
+    /// Taken before the checkpoint. The tempo gesture is taken out: a placement that succeeds is a
+    /// document change, which ends it (as [`Engine::one_step_since`] ends the gesture's key).
+    fn take(e: &mut Engine) -> Outside {
+        Outside {
+            messages: e.messages.clone(),
+            message_pushes: e.message_pushes,
+            short_laps: e.short_laps,
+            journal: e.journal.clone(),
+            tempo_gesture: e.tempo_gesture.take(),
+        }
+    }
+
+    /// Put back after the checkpoint's roll-back: the refused attempt said, logged and ended nothing.
+    fn put_back(self, e: &mut Engine) {
+        (e.messages, e.message_pushes, e.short_laps) = (self.messages, self.message_pushes, self.short_laps);
+        e.journal = self.journal;
+        e.tempo_gesture = self.tempo_gesture;
     }
 }
 
@@ -166,7 +201,9 @@ fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Resu
 
 /// New tracks for the pass (Place on New Tracks): one Audio track per track its audio members
 /// recorded on, in the order of the members, then one Instrument track (with the default
-/// instrument) per track its journal recorded on, in the manifest's order; each named after the
+/// instrument) per track its journal recorded on, in the manifest's order (by track id). The
+/// manifest records no position of a track, so where audio and MIDI tracks were interleaved this is
+/// not their original order, which the record asks for: an open point, not a choice. Each is named after the
 /// track (its current name, else its name at the refusal, else the take file's for audio and `MIDI`
 /// for MIDI) with ` (kept)`, made unique. An audio track takes the format the track had at the
 /// refusal when it has the take's channels, else the format of exactly that many channels; a take

@@ -8,7 +8,7 @@ use super::fixture::{Setup, note, refused, tree, write_journal};
 use super::scene::{Cause, L, Timing, index, keep, picture, scene, state, stop, track, write_journal_at};
 use super::*;
 use crate::kept::{NOT_EXCLUSIVE, Refusal, Target, place};
-use crate::kept_pass::check::{Damage, Standing, check_raw_records, validate};
+use crate::kept_pass::check::{Damage, Standing, check_raw_records, standing, validate};
 use transit_model::{ChannelFormat, Track, TrackKind};
 
 /// A take of `channels` channels of the value `level`, `frames` long, at 48 kHz.
@@ -123,6 +123,47 @@ fn place_on_new_tracks_for_exhausted_numbers() {
     assert_eq!(err, Refusal::NotPlaced(crate::takes::pass::EXHAUSTED.into()));
     place(&mut k.e, &k.root, &idx, P, Target::NewTracks).unwrap();
     assert_eq!(k.e.session().placed_passes, [P]);
+}
+
+/// Place on New Tracks is one step: undo takes away the new tracks, their clips and the placed
+/// mark and brings the pending membership back (offered again), with the sources and selection as
+/// they were; redo puts the placement back whole; an edit after the undo leaves nothing to redo.
+#[test]
+fn place_on_new_tracks_undoes_and_redoes_whole() {
+    let dir = transit_test_support::TestDir::created("kept-new-undo-redo");
+    let mut k = keep(scene(&dir.join("Takes"), Cause::Frozen, Timing::Plain), &dir.join("Autosave"), P);
+    k.e.execute("edit.select", &json!({"tracks": [k.a.0]})).unwrap();
+    let idx = index(&k.root);
+    let before = k.e.session().clone();
+    let ids = |s: &Session| s.tracks.iter().map(|t| t.id).collect::<Vec<_>>();
+    let placed = place(&mut k.e, &k.root, &idx, P, Target::NewTracks).unwrap();
+    let after = k.e.session().clone();
+    assert_eq!(placed.new_tracks.len(), 2);
+    assert!(placed.new_tracks.iter().all(|t| after.track(*t).is_some_and(|x| !x.clips().is_empty())), "each new track holds the pass");
+    assert_eq!(after.edit.selected_tracks, [k.a], "the selection as it was");
+    assert_eq!(after.sources, before.sources, "the pass's sources are the kept ones; none added");
+    assert_eq!(standing(&after, P, &idx), Standing::Placed);
+    assert!(after.unplaced_takes.iter().all(|u| u.pass() != Some(P)));
+    assert_eq!(k.e.undo_history().last().map(String::as_str), Some(crate::kept::STEP));
+
+    assert!(k.e.undo());
+    let s = k.e.session();
+    assert_eq!(ids(s), ids(&before), "no new track");
+    assert_eq!((&s.unplaced_takes, &s.placed_passes), (&before.unplaced_takes, &before.placed_passes), "membership back, no mark");
+    assert_eq!((&s.sources, &s.edit.selected_tracks), (&before.sources, &before.edit.selected_tracks));
+    assert_eq!(s, &before, "the document as before the placement");
+    assert_eq!(standing(s, P, &idx), Standing::Offered);
+
+    assert!(k.e.redo());
+    assert_eq!(k.e.session(), &after, "the placement back whole");
+    assert_eq!(standing(k.e.session(), P, &idx), Standing::Placed);
+
+    assert!(k.e.undo());
+    k.e.execute("mix.volume", &json!({"tracks": [k.m.0], "db": -6.0})).unwrap();
+    assert_eq!(k.e.redo_label(), None, "an edit after the undo leaves nothing to redo");
+    assert!(!k.e.redo());
+    assert_eq!(ids(k.e.session()), ids(&before));
+    assert_eq!(standing(k.e.session(), P, &idx), Standing::Offered);
 }
 
 /// A retry on new tracks refused after some of its tracks were made leaves none of them: the
