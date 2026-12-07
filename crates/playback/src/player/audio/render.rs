@@ -3,6 +3,7 @@ use super::*;
 
 impl Audio {
     fn render_next(&mut self, quantum: usize, actions: &mut action_lane::Budget) -> Result<(), timeline_map::MapError> {
+        self.applied_plan();
         if self.transport.waiting.is_some() {
             // The clock was warming up when Record arrived: try again at this block boundary.
             let mut live = self.plans.processing();
@@ -24,7 +25,9 @@ impl Audio {
             let mut live = self.plans.processing();
             // A failure leaves the transport parked; `record` published it through the ticket's
             // stage (ADR 0062 section 6).
+            self.transport.cause = self.transport.count_in_cause.take();
             let _ = self.transport.record_ahead(counting.ticket, counting.from, counting.end, counting.looped, &mut live, ahead);
+            self.transport.cause = None;
             self.converter_follows_starts();
             self.publish_count_in();
         }
@@ -42,6 +45,8 @@ impl Audio {
             state.change(None, state.playing, state.looped)?;
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(state.epoch));
             state.render_position = range.start;
+            let next = state.timeline.next_output();
+            state.publish(applied::AppliedKind::Wrap, None, None, next);
         }
         let mut frames = quantum.clamp(1, self.plans.engine().max_block());
         if state.playing
@@ -56,6 +61,8 @@ impl Audio {
                 state.change(Some(end), false, None)?;
                 state.end = None;
                 self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(state.epoch));
+                let next = state.timeline.next_output();
+                state.publish(applied::AppliedKind::End, None, None, next);
                 self.plans.reset();
             } else {
                 frames = frames.min(usize::try_from(end - state.render_position).map_err(|_| timeline_map::MapError::Arithmetic)?);

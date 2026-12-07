@@ -24,6 +24,43 @@ impl Transport {
         }
     }
 
+    /// Publish an applied change (ADR 0043 section 5) when a publisher is installed: the epoch, play
+    /// state, rate and loop the transport now has, anchored at `output_frame`, which presents
+    /// `position` (the timeline's position when `None`). Without a publisher this does nothing.
+    pub(super) fn publish(
+        &mut self,
+        kind: applied::AppliedKind,
+        action: Option<action_lane::Sequence>,
+        position: Option<Samples>,
+        output_frame: u64,
+    ) {
+        let Some(publisher) = &mut self.applied else { return };
+        let position = match position {
+            Some(sample) => timeline_map::Position { sample, fraction: 0, denominator: 1 },
+            None => match self.timeline.position() {
+                Ok(position) => position,
+                Err(_) => return publisher.lost(),
+            },
+        };
+        let host_ns = match (self.clock_map, self.clock_now) {
+            (Some(map), Some(now)) => map.frame_to_host(self.clock_key, output_frame, now).ok(),
+            _ => None,
+        };
+        publisher.publish(applied::Draft {
+            action,
+            kind,
+            epoch: self.epoch,
+            position,
+            playing: self.playing,
+            output_frame,
+            host_ns,
+            sample_rate: self.sample_rate,
+            device_rate: self.device_rate,
+            speed: self.speed,
+            looped: self.looped,
+        });
+    }
+
     /// A clock that may yet validate: wait for it rather than refuse.
     fn clock_may_validate(reason: device_clock::Unavailable) -> bool {
         matches!(reason, device_clock::Unavailable::WarmingUp | device_clock::Unavailable::Stale)
@@ -45,6 +82,8 @@ impl Transport {
         self.epoch = epoch;
         live.set_transport_epoch(transit_mix::TransportEpoch(epoch));
         self.speed = speed;
+        let next = self.timeline.next_output();
+        self.publish(applied::AppliedKind::Rate, None, None, next);
         // Rule 10: the converter phase and the input alignment stay as they were at the old speed;
         // returning to 1x alone does not restore the term.
         self.aligned = false;
@@ -72,7 +111,10 @@ impl Transport {
         let waiting = self.waiting.take()?;
         let now = self.timeline.next_output();
         let patience = if now <= waiting.deadline { waiting.deadline } else { 0 };
-        Some(self.record_within(waiting.ticket, waiting.from, waiting.end, waiting.looped, live, Some(patience), ahead))
+        self.cause = waiting.cause;
+        let result = self.record_within(waiting.ticket, waiting.from, waiting.end, waiting.looped, live, Some(patience), ahead);
+        self.cause = None;
+        Some(result)
     }
 
     /// [`Self::record`] from `from` at a block boundary where the converter runs on (the end of a
@@ -121,7 +163,7 @@ impl Transport {
                 }
                 let now = self.timeline.next_output();
                 let deadline = patience.unwrap_or_else(|| now.saturating_add(self.wait_frames));
-                self.waiting = Some(Waiting { ticket, from, end, looped, deadline });
+                self.waiting = Some(Waiting { ticket, from, end, looped, deadline, cause: self.cause });
                 return ActionResult::Applied;
             }
             self.record_start.fail(ticket, StartFailure::of(ActionResult::RecordingSpeed));
@@ -166,7 +208,7 @@ impl Transport {
                     }
                     let now = self.timeline.next_output();
                     let deadline = patience.unwrap_or_else(|| now.saturating_add(self.wait_frames));
-                    self.waiting = Some(Waiting { ticket, from, end, looped, deadline });
+                    self.waiting = Some(Waiting { ticket, from, end, looped, deadline, cause: self.cause });
                     return ActionResult::Applied;
                 }
                 // Failure at its source: Failed with the reason, Cancelled when there is none.
@@ -192,6 +234,7 @@ impl Transport {
             self.realign |= !restart;
             self.hold = (point.output_frame > timeline.next_output()).then_some(Hold { until: point.output_frame, sample: from });
             live.set_transport_epoch(transit_mix::TransportEpoch(epoch));
+            self.publish(applied::AppliedKind::Start, self.cause, Some(from), point.output_frame);
         }
         // Punching in preserves already-rendered audio and DSP state. Monitoring
         // changes at its next render boundary, while capture uses this consumed D.
@@ -248,7 +291,10 @@ impl Transport {
         self.loop_engaged = false;
         self.discard_pending = true;
         self.count_in = Some(Counting { ticket, from, end, looped, plan, left: plan.frames });
+        self.count_in_cause = self.cause;
         live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
+        let next = self.timeline.next_output();
+        self.publish(applied::AppliedKind::CountIn, self.cause, Some(from), next);
         if was_playing {
             // Entered while playing it ends playback: Stop's mix reset, before the parked blocks
             // (ADR 0057, 5.11). Entered while stopped it changes nothing.
@@ -300,6 +346,25 @@ impl Transport {
     /// `ahead`: output frames from the next consumed one to the frame presenting the first block
     /// rendered after this command, which is where Play and Record start (#725).
     pub(super) fn command(&mut self, event: action_lane::Event<Command>, live: &mut plan_bridge::Processing<'_>, ahead: u64) -> ActionResult {
+        self.cause = Some(match event {
+            action_lane::Event::Action { sequence, .. } | action_lane::Event::Stop { sequence } | action_lane::Event::AllNotesOff { sequence } => {
+                sequence
+            }
+        });
+        let faulted = self.timeline_fault.is_some();
+        let result = self.apply_command(event, live, ahead);
+        if !faulted
+            && self.timeline_fault.is_some()
+            && let Some(publisher) = &mut self.applied
+        {
+            // The transport faulted part way through the command: no record can describe it.
+            publisher.lost();
+        }
+        self.cause = None;
+        result
+    }
+
+    fn apply_command(&mut self, event: action_lane::Event<Command>, live: &mut plan_bridge::Processing<'_>, ahead: u64) -> ActionResult {
         let result = match event {
             action_lane::Event::Action { payload: Command::Record { ticket, from, end, looped, count_in }, .. } => {
                 return match (from, count_in) {
@@ -325,6 +390,8 @@ impl Transport {
                     // The converter runs on: what is sounding stays continuous (#725).
                     self.lead_in(from, ahead);
                     live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
+                    let presented = self.hold.map_or(self.timeline.next_output(), |hold| hold.until);
+                    self.publish(applied::AppliedKind::Start, self.cause, Some(from), presented);
                 })
             }
             action_lane::Event::Action { payload: Command::Locate(at), .. } => {
@@ -337,6 +404,8 @@ impl Transport {
                     self.loop_engaged = self.looped.is_some_and(|r| at < r.end);
                     self.discard_pending = true;
                     live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
+                    let next = self.timeline.next_output();
+                    self.publish(applied::AppliedKind::Locate, self.cause, None, next);
                 })
             }
             action_lane::Event::Action { payload: Command::SetLoop(looped), .. } => {
@@ -359,6 +428,8 @@ impl Transport {
                     }
                     self.loop_engaged = engaged;
                     live.set_transport_epoch(transit_mix::TransportEpoch(epoch));
+                    let next = self.timeline.next_output();
+                    self.publish(applied::AppliedKind::Loop, self.cause, None, next);
                     Ok(())
                 })
             }
@@ -381,6 +452,10 @@ impl Transport {
                 live.reset();
                 if let Ok(position) = self.timeline.position() {
                     self.render_position = position.sample;
+                }
+                if result.is_ok() {
+                    let next = self.timeline.next_output();
+                    self.publish(applied::AppliedKind::Stop, self.cause, None, next);
                 }
                 result
             }

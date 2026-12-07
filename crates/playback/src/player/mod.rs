@@ -72,6 +72,8 @@ pub use native::{MutedInput as MutedMidiInput, Status as MidiStatus};
 pub mod sources;
 
 mod audio;
+/// Applied transport evidence (ADR 0043 section 5).
+pub use audio::applied;
 pub use audio::{ActionResult, Command as PlayerCommand, CountIn, StartFailure};
 mod device;
 #[cfg(feature = "test-hooks")]

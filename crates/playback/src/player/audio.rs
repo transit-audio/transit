@@ -17,6 +17,7 @@ const MIN_SPEED: u32 = 100;
 const MAX_SPEED: u32 = 4000;
 use phase::{HOLD_CHANNELS, History, Phase};
 mod align;
+pub mod applied;
 mod external;
 #[cfg(test)]
 pub(in crate::player) use external::FRAME_CLOCK_BASE;
@@ -154,6 +155,13 @@ struct Transport {
     /// 2026-11-16, rule 10): leaving speed 1 invalidates it, and only a converter restart at speed 1
     /// restores it ([`Audio::restart_converter`]).
     aligned: bool,
+    /// Applied transport evidence (ADR 0043 section 5), when Main installed a publisher; nothing in
+    /// production installs one before the record's activation, and without one nothing is published.
+    applied: Option<applied::Publisher>,
+    /// The action whose application is under way (its evidence carries it); `None` otherwise.
+    cause: Option<action_lane::Sequence>,
+    /// The Record command that began the count-in under way, for its start's evidence.
+    count_in_cause: Option<action_lane::Sequence>,
 }
 
 /// See [`Transport::hold`].
@@ -172,6 +180,8 @@ struct Waiting {
     looped: Option<Range>,
     /// The output frame after which the start falls back or fails.
     deadline: u64,
+    /// The Record command that began it (applied evidence, ADR 0043).
+    cause: Option<action_lane::Sequence>,
 }
 
 /// What the latch publishes besides the output frame and the session position.
@@ -378,6 +388,9 @@ impl Audio {
                     hold: None,
                     realign: false,
                     aligned: true,
+                    applied: None,
+                    cause: None,
+                    count_in_cause: None,
                 },
             },
             record_control,
@@ -387,6 +400,19 @@ impl Audio {
     pub(super) fn set_clock(&mut self, reader: Option<device_clock::service::SnapshotReader>, origin: device_clock::HostOrigin) {
         self.clock_reader = reader;
         self.clock_origin = origin;
+    }
+
+    /// Install the applied-evidence publisher (ADR 0043 section 5). Main, before the callback starts.
+    #[cfg_attr(not(test), allow(dead_code))] // Installed from the record's activation (installment 1d) on.
+    pub(super) fn set_applied(&mut self, publisher: applied::Publisher) {
+        self.transport.applied = Some(publisher);
+    }
+
+    /// The active plan generation the next applied records carry (only with a publisher).
+    fn applied_plan(&mut self) {
+        if let Some(publisher) = &mut self.transport.applied {
+            publisher.set_plan(self.plans.engine().active().generation);
+        }
     }
 
     pub(super) fn set_midi(&mut self, midi: action_lane::Audio<super::ingress::Packet, ActionResult>) {
@@ -424,6 +450,7 @@ impl Audio {
         AudioPorts { plans: self.plans, actions: self.actions, sources: self.sources }
     }
     fn consumed(&mut self, frames: usize) -> Result<(), timeline_map::MapError> {
+        self.applied_plan();
         self.transport.consumed(frames, &self.shared)?;
         if self.transport.playing
             && !self.transport.loop_engaged
@@ -433,6 +460,8 @@ impl Audio {
             self.transport.change(Some(end), false, None)?;
             self.transport.end = None;
             self.transport.render_position = end;
+            let next = self.transport.timeline.next_output();
+            self.transport.publish(applied::AppliedKind::End, None, None, next);
             self.restart_converter();
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(self.transport.epoch));
             self.plans.reset();
@@ -501,6 +530,7 @@ impl Audio {
 
     /// Apply the speed requested now to the transport at a block boundary (#522).
     fn follow_speed(&mut self) -> Result<(), timeline_map::MapError> {
+        self.applied_plan();
         let requested = self.shared.speed.load(Ordering::Relaxed);
         let mut live = self.plans.processing();
         self.transport.apply_speed(requested, &mut live)
@@ -524,6 +554,7 @@ impl Audio {
 
     /// The source and action lanes: revocations, then transport and note commands.
     fn service_lanes(&mut self, budget: &mut action_lane::Budget) {
+        self.applied_plan();
         let source_report = self.sources.service(budget, &mut self.plans, &mut |port, generation, live| {
             live.revoke_source(port, generation);
             Ok(())

@@ -1,0 +1,258 @@
+//! Applied transport evidence (ADR 0043 section 5, installment 1c): the bounded ring and its sticky
+//! loss, what the callback publishes for each applied change, that publishing allocates nothing on
+//! the callback, and that a callback with a publisher behaves exactly like one without.
+#![allow(clippy::unwrap_used, clippy::panic)]
+use super::super::tests::{fixture_session, make};
+use super::*;
+use crate::action_lane;
+use crate::player::audio::{ActionResult, Audio, Command};
+use crate::player::{Control, Notice};
+use std::sync::atomic::Ordering;
+use transit_model::Session;
+use transit_rt::testing::measure;
+
+fn draft(epoch: u64) -> Draft {
+    Draft {
+        action: None,
+        kind: AppliedKind::Locate,
+        epoch,
+        position: crate::timeline_map::Position { sample: 0, fraction: 0, denominator: 1 },
+        playing: false,
+        output_frame: 0,
+        host_ns: None,
+        sample_rate: 48_000,
+        device_rate: 48_000,
+        speed: 1000,
+        looped: None,
+    }
+}
+
+#[test]
+fn the_ring_holds_2048_records_and_an_overflow_is_a_sticky_loss_without_allocating() {
+    let (mut publisher, mut consumer) = channel(7);
+    let ((), heap) = measure(|| {
+        for epoch in 0..=CAPACITY as u64 {
+            publisher.publish(draft(epoch));
+        }
+    });
+    assert!(heap.is_zero(), "publishing and overflowing allocate nothing: {heap:?}");
+    let mut out = Vec::new();
+    assert!(consumer.drain(&mut out), "the record past 2048 was dropped: the loss is reported");
+    assert_eq!(out.len(), CAPACITY);
+    assert!(out.iter().enumerate().all(|(i, e)| e.publication == i as u64 && e.epoch == i as u64 && e.runtime == 7), "ordered ids, oldest first");
+    assert_eq!(consumer.dropped(), 1);
+    // Space again: later records arrive, the dropped one leaves its gap, and the loss stays.
+    publisher.publish(draft(5000));
+    out.clear();
+    assert!(consumer.drain(&mut out), "the loss is sticky for the runtime");
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].publication, CAPACITY as u64 + 1, "the dropped record's id is a gap");
+    assert!(consumer.lost());
+}
+
+#[test]
+fn a_ring_without_overflow_reports_no_loss() {
+    let (mut publisher, mut consumer) = channel(3);
+    publisher.publish(draft(1));
+    publisher.publish(draft(2));
+    let mut out = Vec::new();
+    assert!(!consumer.drain(&mut out));
+    assert_eq!(out.iter().map(|e| e.publication).collect::<Vec<_>>(), [0, 1]);
+    assert_eq!(consumer.runtime(), 3);
+}
+
+/// A fixture whose callback has a publisher when `publish` is true.
+fn player(publish: bool) -> (Control<Command, ActionResult>, Audio, Arc<crate::Shared>, Option<Consumer>) {
+    let (mut control, mut audio, shared) = fixture_session(48_000, Arc::new(Session::default()));
+    let consumer = publish.then(|| {
+        let (publisher, consumer) = channel(1);
+        audio.set_applied(publisher);
+        consumer
+    });
+    fill(&mut audio, 4);
+    control.service(&mut make);
+    (control, audio, shared, consumer)
+}
+
+fn fill(audio: &mut Audio, frames: usize) {
+    let mut out = vec![0.0; frames * 2];
+    audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
+}
+
+/// The receipts the control side reclaims now (the lane's credits renew), as (sequence, result).
+fn receipts(control: &mut Control<Command, ActionResult>) -> Vec<(action_lane::Sequence, Option<ActionResult>)> {
+    let mut notices = [None; 16];
+    let n = control.poll_notices(&mut notices);
+    notices[..n]
+        .iter()
+        .flatten()
+        .filter_map(|n| match n {
+            Notice::Action(r) => Some((r.sequence, r.handler_result)),
+            Notice::Session(_) => None,
+        })
+        .collect()
+}
+
+fn drained(consumer: &mut Consumer) -> Vec<AppliedEvent> {
+    let mut out = Vec::new();
+    assert!(!consumer.drain(&mut out), "nothing was lost");
+    out
+}
+
+#[test]
+fn each_applied_change_is_published_with_its_cause_epoch_and_anchor() {
+    let (mut control, mut audio, shared, consumer) = player(true);
+    let mut consumer = consumer.unwrap();
+    assert!(drained(&mut consumer).is_empty(), "nothing applied, nothing published");
+
+    // Play: a start caused by its command, under the epoch the transport now has.
+    let play = control.send_action(Command::Play { from: 1_000, end: None, looped: None }, true).unwrap();
+    let ((), heap) = measure(|| super::super::tests::fill(&mut audio, &mut [0.0; 8]));
+    assert!(heap.is_zero(), "publishing on the callback allocates nothing: {heap:?}");
+    let events = drained(&mut consumer);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let e = events[0];
+    assert_eq!((e.kind, e.action, e.playing), (AppliedKind::Start, Some(play), true));
+    assert_eq!(e.epoch, audio.transport.epoch);
+    assert_eq!(e.position.sample, 1_000);
+    assert_eq!((e.sample_rate, e.device_rate, e.speed, e.looped), (48_000, 48_000, 1000, None));
+    assert_eq!(e.plan, audio.plans.engine().active().generation);
+    assert!(e.host_ns.is_none(), "no valid device clock in this fixture: no presentation host time");
+    receipts(&mut control);
+
+    // A punch-in recording flag and an All Notes Off change no transport: nothing is published.
+    control.send_action(Command::Recording(true), false).unwrap();
+    control.all_notes_off().unwrap();
+    fill(&mut audio, 4);
+    assert!(drained(&mut consumer).is_empty(), "no applied transport change");
+    receipts(&mut control);
+
+    // A running Locate: its own cause, a new epoch, anchored where it is presented.
+    let locate = control.send_action(Command::Locate(9_600), true).unwrap();
+    fill(&mut audio, 4);
+    let events = drained(&mut consumer);
+    assert_eq!(events.len(), 1, "{events:?}");
+    let l = events[0];
+    assert_eq!((l.kind, l.action, l.playing, l.position.sample), (AppliedKind::Locate, Some(locate), true, 9_600));
+    assert!(l.epoch > e.epoch && l.publication == e.publication + 1);
+    receipts(&mut control);
+
+    // A loop set while running, then the autonomous wrap it causes: the wrap names no action.
+    let looped = transit_time::Range::new(9_600, 10_600);
+    let set = control.send_action(Command::SetLoop(Some(looped)), true).unwrap();
+    for _ in 0..4 {
+        fill(&mut audio, 512);
+    }
+    let events = drained(&mut consumer);
+    let set_loop = events.iter().find(|e| e.kind == AppliedKind::Loop).unwrap();
+    assert_eq!((set_loop.action, set_loop.looped), (Some(set), Some(looped)));
+    let wrap = events.iter().find(|e| e.kind == AppliedKind::Wrap).expect("a cycle wrap was applied");
+    assert_eq!(wrap.action, None, "an autonomous wrap carries no invented action");
+    assert!(wrap.epoch > set_loop.epoch && wrap.playing);
+    assert!(looped.start <= wrap.position.sample && wrap.position.sample < looped.end, "anchored after the wrap: {wrap:?}");
+    assert!(events.windows(2).all(|w| w[0].publication < w[1].publication), "ordered");
+    receipts(&mut control);
+
+    // A speed change is autonomous too.
+    shared.speed.store(500, Ordering::Relaxed);
+    fill(&mut audio, 4);
+    let events = drained(&mut consumer);
+    let rate = events.iter().find(|e| e.kind == AppliedKind::Rate).unwrap();
+    assert_eq!((rate.action, rate.speed), (None, 500));
+    shared.speed.store(1000, Ordering::Relaxed);
+    fill(&mut audio, 4);
+    drained(&mut consumer);
+
+    // Stop: caused, not playing.
+    let stop = control.stop().unwrap();
+    fill(&mut audio, 4);
+    let events = drained(&mut consumer);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!((events[0].kind, events[0].action, events[0].playing), (AppliedKind::Stop, Some(stop), false));
+    receipts(&mut control);
+
+    // A start with an end: the natural end is autonomous.
+    let bounded = control.send_action(Command::Play { from: 0, end: Some(1_500), looped: None }, true).unwrap();
+    for _ in 0..8 {
+        fill(&mut audio, 512);
+    }
+    let events = drained(&mut consumer);
+    assert_eq!(events.iter().map(|e| (e.kind, e.action)).collect::<Vec<_>>(), [(AppliedKind::Start, Some(bounded)), (AppliedKind::End, None)]);
+    assert_eq!((events[1].position.sample, events[1].playing), (1_500, false));
+    assert!(!shared.playing.load(Ordering::Relaxed));
+    control.retire(audio.plans, audio.actions);
+}
+
+#[test]
+fn a_record_start_and_a_count_in_are_published_with_the_record_command() {
+    use crate::record::start;
+    let (mut control, mut audio, _shared, consumer) = player(true);
+    let mut consumer = consumer.unwrap();
+    super::super::tests::recording_clock(&mut audio, 48_000);
+    let (mut starts, publisher) = start::pair(transit_mix::EngineEpoch(1));
+    audio.transport.record_start = publisher;
+    let reader = starts.prepare().unwrap();
+    let plan = crate::player::CountIn { frames: 1_000, beat: 250, per_bar: 4 };
+    let record = control
+        .send_action(Command::Record { ticket: reader.ticket(), from: Some(4_800), end: None, looped: None, count_in: Some(plan) }, true)
+        .unwrap();
+    for _ in 0..6 {
+        fill(&mut audio, 256);
+    }
+    let start::Status::Started(point) = reader.status() else { panic!("the count-in did not end in a start: {:?}", reader.status()) };
+    let events = drained(&mut consumer);
+    assert_eq!(
+        events.iter().map(|e| (e.kind, e.action)).collect::<Vec<_>>(),
+        [(AppliedKind::CountIn, Some(record)), (AppliedKind::Start, Some(record))]
+    );
+    assert!(!events[0].playing && events[0].position.sample == 4_800);
+    assert_eq!((events[1].output_frame, events[1].position.sample, events[1].playing), (point.output_frame, 4_800, true));
+    assert_eq!(events[1].host_ns, Some(point.host_ns), "the presentation host time is the latch's");
+    starts.cancel();
+    control.retire(audio.plans, audio.actions);
+}
+
+/// Preservation: a callback with a publisher behaves exactly like one without, over one script of
+/// every change the publisher reports.
+#[test]
+fn a_publisher_changes_nothing_the_callback_does() {
+    let run = |publish: bool| {
+        let (mut control, mut audio, shared, _consumer) = player(publish);
+        let mut seen = Vec::new();
+        let mut step = |control: &mut Control<Command, ActionResult>, audio: &mut Audio, frames: usize| {
+            fill(audio, frames);
+            let t = &audio.transport;
+            seen.push((
+                shared.position.load(Ordering::Relaxed),
+                shared.output_frame.load(Ordering::Relaxed),
+                shared.playing.load(Ordering::Relaxed),
+                t.epoch,
+                t.render_position,
+                t.playing,
+                t.loop_engaged,
+                receipts(control),
+            ));
+        };
+        control.send_action(Command::Play { from: 1_000, end: None, looped: Some(transit_time::Range::new(0, 3_000)) }, true).unwrap();
+        for _ in 0..12 {
+            step(&mut control, &mut audio, 512);
+        }
+        control.send_action(Command::Locate(200), true).unwrap();
+        step(&mut control, &mut audio, 300);
+        control.send_action(Command::SetLoop(None), true).unwrap();
+        step(&mut control, &mut audio, 300);
+        shared.speed.store(500, Ordering::Relaxed);
+        step(&mut control, &mut audio, 700);
+        shared.speed.store(1000, Ordering::Relaxed);
+        step(&mut control, &mut audio, 700);
+        control.stop().unwrap();
+        step(&mut control, &mut audio, 64);
+        control.send_action(Command::Play { from: 0, end: Some(900), looped: None }, true).unwrap();
+        for _ in 0..4 {
+            step(&mut control, &mut audio, 512);
+        }
+        control.retire(audio.plans, audio.actions);
+        seen
+    };
+    assert_eq!(run(true), run(false));
+}
