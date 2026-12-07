@@ -58,21 +58,32 @@ fn d1_toggle_cancels_a_clock_wait() {
 /// render only while the pass waits, so the armed capture never beats; on a real clock a loaded
 /// machine reached the recorder's two-second stall limit inside the wait, and the input's trouble
 /// (V2) parked the pass in the test above. Here the limit is reached only when the test steps the
-/// clock there: short of it the pass is kept; past it the input's trouble ends the pass (Park at
-/// the cursor, the take plan released) and the line says why.
+/// clock there: one block short of it the pass is kept; exactly at it the input's trouble ends the
+/// pass (Park at the cursor, the take plan released) and the line says why. The interval starts at
+/// the watchdog's last reading of the open, unarmed recorder at the rig's time (the frame before
+/// the Record), not at the recorder's construction, which reads the real clock (round 4 review).
+/// A capture heartbeat cannot start it inside the wait: a capture block ends the clock wait.
 #[test]
 fn the_clock_waits_input_watchdog_reads_the_rigs_clock() {
     let stall = std::time::Duration::from_secs(2);
     let block = crate::host::testing::RIG_BLOCK;
     let driver = scarlett_driver();
-    let (mut t, _dir) = waiting(&driver);
+    let (mut t, _track, _dir) = armed_audio(&driver);
+    t.app.run("edit.select", json!({"start": 48_000, "end": 49_024})).unwrap();
+    run(&mut t, &driver, 10);
+    // The initial observation: every frame above read the open recorder unarmed at the rig's time,
+    // the last one at the frame before the Record.
+    assert!(t.app.recorder.is_some() && !t.app.record_engaged(), "the recorder is open and unarmed");
+    t.app.run("transport.record", json!({})).unwrap();
+    run(&mut t, &driver, 5);
     let phase = t.app.lifecycle.phase;
-    // Armed at most five rig frames ago; with the next frame's block, one block short of the limit.
+    assert!(matches!(phase, TransportPhase::WaitingForClock { .. }), "{phase:?}");
+    // Armed readings at five frames so far; the next frame adds one more block.
     t.app.test_watch.as_ref().unwrap().advance(stall - block * 7);
     run(&mut t, &driver, 1);
-    assert_eq!(t.app.lifecycle.phase, phase, "no stall: the pass is kept");
+    assert_eq!(t.app.lifecycle.phase, phase, "one block short: the pass is kept");
     assert!(t.app.take_plan.is_some() && t.app.input_failure.is_none(), "{}", t.app.status);
-    t.app.test_watch.as_ref().unwrap().advance(stall);
+    // Exactly at the limit.
     run(&mut t, &driver, 1);
     assert_eq!(t.app.lifecycle.phase, TransportPhase::StopPending { then: AfterStop::Park { end: ParkEnd::AtCursor } }, "the stall parks the pass");
     assert!(t.app.status.to_string().contains("stopped sending audio"), "{}", t.app.status);
