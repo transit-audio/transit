@@ -231,8 +231,8 @@ fn evidence_is_wanted_for_a_selected_source_with_every_output_off_and_never_befo
 }
 
 /// ADR 0043 amendment 2026-12-06 (installment 1b ruling 4, the activation prerequisite): a
-/// hand-edited file naming one logical port in several entries is repaired by a change to that
-/// port. An explicit non-Off choice leaves exactly one entry and one requested source; turning
+/// hand-edited file naming one logical port in several entries is repaired by an explicit mode
+/// choice for that port, or by an output change. An explicit non-Off choice leaves exactly one entry and one requested source; turning
 /// that port Off can never leave a later duplicate requesting it; output duplicates collapse the
 /// same way, keeping the first entry's other values (the ones every reader already used).
 #[test]
@@ -275,4 +275,45 @@ fn a_change_to_a_port_named_by_duplicate_entries_leaves_one_entry() {
     o.transact(&[SyncChange::OutputSwitch { port: port("Out"), switch: SyncSwitch::Transport, on: false }], true).unwrap();
     assert_eq!(o.outputs.len(), 1, "one entry for the port");
     assert_eq!(o.output(&port("Out")).map(|e| (e.clock, e.transport, e.output_delay_ms)), Some((false, false, 4.0)));
+}
+
+/// Inputs `A` named by two entries with the modes `first` and `second` (delays 3 and 9), and `B`.
+fn duplicated(first: &str, second: &str) -> SyncPrefs {
+    serde_json::from_value(json!({"inputs": [
+        {"port": {"backend": "fake", "name": "A"}, "mode": first, "input_delay_ms": 3.0},
+        {"port": {"backend": "fake", "name": "A", "ordinal": 0, "id": ""}, "mode": second, "input_delay_ms": 9.0},
+        {"port": {"backend": "fake", "name": "B"}, "mode": "off", "input_delay_ms": 1.0},
+    ]}))
+    .unwrap()
+}
+
+/// A delay edit is not a selection (round 3 review finding 5): on a port named by duplicate
+/// entries it changes every entry's delay and removes none, so the requested source stays what it
+/// was: none for two non-Off entries (ambiguous), the one non-Off entry otherwise. An explicit Off
+/// then disables the logical port (one entry left, Off), whichever entry requested it.
+#[test]
+fn a_delay_edit_never_changes_which_input_requests_a_source() {
+    for (first, second) in [("transport", "transport"), ("off", "transport"), ("transport", "off")] {
+        let mut p = duplicated(first, second);
+        let requested = |p: &SyncPrefs| p.requested_source().map(|i| (i.mode, i.input_delay_ms));
+        let before = requested(&p).map(|(mode, _)| mode);
+        p.transact(&[SyncChange::InputDelay { port: port("A"), ms: 5.0 }], true).unwrap();
+        let entries: Vec<_> = p.inputs.iter().filter(|i| i.port.same_port(&port("A"))).map(|i| i.input_delay_ms).collect();
+        assert_eq!(entries, [5.0, 5.0], "{first}/{second}: both entries kept, both take the delay");
+        assert_eq!(requested(&p).map(|(mode, _)| mode), before, "{first}/{second}: the requested source is unchanged");
+        if first == second {
+            assert!(requested(&p).is_none(), "ambiguous stays ambiguous");
+        }
+        p.transact(&[mode("A", SyncMode::Off)], true).unwrap();
+        assert!(requested(&p).is_none(), "{first}/{second}: explicit Off disables the port");
+        assert_eq!(
+            p.inputs.iter().filter(|i| i.port.same_port(&port("A"))).map(|i| (i.mode, i.input_delay_ms)).collect::<Vec<_>>(),
+            [(SyncMode::Off, 5.0)]
+        );
+    }
+    // A delay edit of a port with no entry adds one, Off.
+    let mut p = duplicated("transport", "transport");
+    p.transact(&[SyncChange::InputDelay { port: port("C"), ms: 2.0 }], true).unwrap();
+    assert_eq!(p.input(&port("C")).map(|i| (i.mode, i.input_delay_ms)), Some((SyncMode::Off, 2.0)));
+    assert!(p.requested_source().is_none());
 }

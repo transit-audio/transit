@@ -14,6 +14,8 @@
 //!   from the preferences, stays stored but contributes nothing, and choosing another port's
 //!   available non-Off mode turns it Off in the same transaction (ADR 0043 amendment 2026-12-06,
 //!   ruling 8). At most one input requests a source: a non-Off choice turns every other input Off.
+//!   Only a mode choice selects or repairs: a delay edit never changes which input requests a
+//!   source, even when a hand-edited file names one port in several entries.
 //! - The effective accessors ([`SyncPrefs::effective_source`], [`SyncPrefs::effective_output`]):
 //!   what the app acts on. Until the activation of ADR 0043 slice 1 they answer Off whatever is
 //!   stored, so restored preferences cannot start following a source or sending sync.
@@ -282,11 +284,12 @@ impl SyncPrefs {
         Ok(())
     }
 
-    /// The one entry of the input `port`, created at its defaults when there is none. A
-    /// hand-edited file may name one port in several entries: the first is the one every reader
-    /// uses ([`Self::input`]), so a change to that port keeps the first and removes the others,
-    /// and the change can never leave a later duplicate's mode requesting a source (ADR 0043
-    /// amendment 2026-12-06, installment 1b ruling 4: the duplicate repair on an explicit choice).
+    /// The one entry of the input `port` for an explicit mode choice, created at its defaults when
+    /// there is none. A hand-edited file may name one port in several entries: the choice keeps the
+    /// first (the one [`Self::input`] reads) and removes the others, so it can never leave a later
+    /// duplicate's mode requesting a source (ADR 0043 amendment 2026-12-06, installment 1b ruling 4:
+    /// the duplicate repair on an explicit choice). The removed entries' delays and unknown fields
+    /// are gone from the next save. Only a mode choice repairs: a delay edit is not a selection.
     fn input_mut(&mut self, port: &SyncPort) -> &mut InputSync {
         let mut seen = false;
         self.inputs.retain(|i| !i.port.same_port(port) || !std::mem::replace(&mut seen, true));
@@ -327,7 +330,20 @@ impl SyncPrefs {
                 }
                 self.input_mut(port).mode = *mode;
             }
-            SyncChange::InputDelay { port, ms } => self.input_mut(port).input_delay_ms = sane_delay(*ms),
+            SyncChange::InputDelay { port, ms } => {
+                // Not a selection (round 3 review finding 5): every entry naming the port takes the
+                // delay and none is removed, so which input requests a source (or that restored
+                // duplicates leave it ambiguous) is unchanged.
+                let ms = sane_delay(*ms);
+                let mut found = false;
+                for entry in self.inputs.iter_mut().filter(|i| i.port.same_port(port)) {
+                    entry.input_delay_ms = ms;
+                    found = true;
+                }
+                if !found {
+                    self.inputs.push(InputSync { input_delay_ms: ms, ..InputSync::new(port.clone()) });
+                }
+            }
             SyncChange::OutputSwitch { port, switch, on } => {
                 let output = self.output_mut(port);
                 match switch {

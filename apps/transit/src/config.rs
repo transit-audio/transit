@@ -262,19 +262,24 @@ fn merge_entries(raw: &serde_json::Value, previous: &serde_json::Value, current:
         let stored = if name.contains('/') { value.pointer(&format!("/{name}")).cloned() } else { value.get(name).cloned() };
         stored.or_else(|| identity_default(scope, key, name))
     };
+    let same = |entry: &serde_json::Value, other: &serde_json::Value| {
+        identity.iter().all(|key| {
+            let own = field(entry, key);
+            own.is_some() && own == field(other, key)
+        })
+    };
     serde_json::Value::Array(
         current_entries
             .iter()
-            .map(|entry| {
-                let matches = |other: &&serde_json::Value| {
-                    identity.iter().all(|key| {
-                        let own = field(entry, key);
-                        own.is_some() && own == field(other, key)
-                    })
-                };
-                if let (Some(raw), Some(previous)) = (raw.iter().find(matches), previous.iter().find(matches)) {
-                    let mut kept = raw.clone();
-                    merge_object(&mut kept, previous, entry, Some(scope));
+            .enumerate()
+            .map(|(at, entry)| {
+                // Entries sharing one identity (a hand-edited list naming one item twice) pair in
+                // order: the second such entry keeps the second stored entry's unknown fields.
+                let nth = current_entries.iter().take(at).filter(|other| same(entry, other)).count();
+                let stored = |list: &[serde_json::Value]| list.iter().filter(|other| same(entry, other)).nth(nth).cloned();
+                if let (Some(raw), Some(previous)) = (stored(raw), stored(previous)) {
+                    let mut kept = raw;
+                    merge_object(&mut kept, &previous, entry, Some(scope));
                     kept
                 } else {
                     entry.clone()
@@ -901,6 +906,37 @@ mod sync_preference_tests {
         assert_eq!(saved["midi_sync"]["inputs"][1]["input_delay_ms"], 4.0);
         assert_eq!(saved["midi_sync"]["outputs"][0]["output_delay_ms"], 3.0);
         assert_eq!(load_ui(&path).unwrap().unwrap().midi_sync, ui.midi_sync);
+    }
+
+    /// Restored duplicates of one input, both requesting a source (round 3 review finding 5): a
+    /// delay edit keeps both entries, each with its own unknown fields, and the request stays
+    /// ambiguous after the save and reload; an explicit choice then keeps the first entry with its
+    /// unknown fields, and the later duplicate (its delay and unknown fields) is gone from the file.
+    #[test]
+    fn a_delay_edit_keeps_duplicate_inputs_and_their_unknown_fields() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let stored = serde_json::json!({"midi_sync": {"inputs": [
+            {"port": {"backend": "fake", "name": "In"}, "mode": "transport", "input_delay_ms": 1.0, "future": 1},
+            {"port": {"backend": "fake", "name": "In", "ordinal": 0, "id": ""}, "mode": "transport", "input_delay_ms": 2.0, "future": 2},
+        ]}});
+        std::fs::write(&path, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        assert!(ui.midi_sync.requested_source().is_none(), "ambiguous as restored");
+        ui.midi_sync.transact(&[SyncChange::InputDelay { port: input(), ms: 5.0 }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        let inputs = saved["midi_sync"]["inputs"].as_array().unwrap();
+        let kept: Vec<_> = inputs.iter().map(|i| (i["future"].clone(), i["input_delay_ms"].clone())).collect();
+        assert_eq!(kept, [(1.into(), 5.0.into()), (2.into(), 5.0.into())], "both entries, each with its own unknown field");
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        assert!(ui.midi_sync.requested_source().is_none(), "still ambiguous after the reload");
+        ui.midi_sync.transact(&[SyncChange::InputMode { port: input(), mode: SyncMode::Transport }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert_eq!(saved["midi_sync"]["inputs"].as_array().map(Vec::len), Some(1), "the later duplicate is gone");
+        assert_eq!(saved["midi_sync"]["inputs"][0]["future"], 1, "the first keeps its unknown field");
+        assert!(load_ui(&path).unwrap().unwrap().midi_sync.requested_source().is_some());
     }
 
     /// The default state still writes no sync key, and a configuration set and then reset gives
