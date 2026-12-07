@@ -436,3 +436,7 @@ mod fanout_tests;
 #[cfg(test)]
 #[path = "applied_settle_tests.rs"]
 mod settle_tests;
+
+#[cfg(test)]
+#[path = "applied_sender_tests.rs"]
+mod sender_tests;
