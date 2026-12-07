@@ -3,7 +3,7 @@ title: Takes and comping: a take stack is clips across a track's playlists that 
 -->
 # ADR 0039: Takes and comping: take stacks, the active take, take lanes and Flatten
 
-- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 proposed, not yet judged (revised after judging rounds 1 and 2): swipe comping surface and slice 2 installments; see the amendments at the end
+- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 proposed, not yet judged (revised after judging rounds 1 to 3): swipe comping surface and slice 2 installments; see the amendments at the end
 - **Date:** 2026-10-31
 - **Implementation:** #317 landed derived played-span labels in take-lane headers and take numbers in arrangement clip labels. The amendment of 2026-12-06 has four slices: slice 1 implemented at 7437e347, slices 2 to 4 not started (slice 2's installments: amendment 2026-12-07).
 - **Reopen when:** a user asks for saved alternate comps (several comps of one stack to switch between), which needs a comp kept apart from the takes (**Amended 2026-12-06**: this replaces "swipe comping lands", which the amendment answers); a user needs a take's material to play on two tracks at once; the "copy of a clip on the active playlist is no take" rule hides a take someone recorded on purpose; or a comp crossfade is heard as a defect on material where a hard cut was wanted and the Off setting is not enough.
@@ -577,7 +577,7 @@ Acceptance by delegation accepts the following defaults independently. The maint
 
 ## Amendment 2026-12-07: swipe comping surface and slice 2 installments
 
-**Status:** Proposed; not yet judged (revised after judging rounds 1 and 2). It specifies what the amendment of
+**Status:** Proposed; not yet judged (revised after judging rounds 1 to 3). It specifies what the amendment of
 2026-12-06 leaves to the drawing and the gestures of slice 2, changes its rules where a rule below says
 **Supersedes**, protects recordings while slice 2 lands in parts and afterwards, and splits slice 2 into five installments.
 Nothing here touches slices 1, 3 and 4 except where a rule says so. A static mockup of slice 2 was shown to
@@ -1279,8 +1279,11 @@ What the new tests assert, where the name does not say it:
   clip-id allocator equal the pre-pass values, and the attempt's notices, counters and journal entries are
   gone. Publication: the history grew by exactly one "Record" entry; the document differs from the pre-pass
   document only by the pass's new sources and unplaced listings (its take files with the reason, and the MIDI
-  journal of the same pass); the pass is on offer for retry. A pass touching the extent at one end only is
-  refused too.
+  journal of the same pass); the pass is on offer for retry. For the first two tests only (a recognized
+  comp crossfade and an unsupported overlap region, S.11), a pass touching the extent at one end only is
+  refused too. The locked-clip and partial-fade tests follow S.12 instead: a lock refuses only when the pass
+  intersects the locked clip, and a pass that covers a whole fade window or only touches one places
+  (`a_pass_covering_a_whole_fade_window_or_touching_one_places`).
 - `the_planner_leaves_no_covered_position_unowned`: over generated stacks of audio and MIDI clips (nested,
   chained, three-way, crossfaded with matching and mismatched fades), the logical intervals and unsupported
   regions are disjoint, sorted, and their union equals the union of the active clips' ranges; every comp
