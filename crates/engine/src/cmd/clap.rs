@@ -65,9 +65,9 @@ fn hosted_info(id: &str, wait: std::time::Duration) -> std::result::Result<Optio
         reads.iter().position(|(read, _)| read == id).map(|i| reads.swap_remove(i).1)
     };
     let submit = || {
-        let id = id.to_owned();
-        transit_plugin_host::shared().submit(move |_| {
-            transit_clap_host::plugin_info(&id).or_else(|| transit_vst3_host::plugin_info(&id)).or_else(|| transit_au_host::plugin_info(&id))
+        let owned = id.to_owned();
+        transit_plugin_host::shared().submit_for(id, move |_| {
+            transit_clap_host::plugin_info(&owned).or_else(|| transit_vst3_host::plugin_info(&owned)).or_else(|| transit_au_host::plugin_info(&owned))
         })
     };
     let mut fresh = running.is_none();

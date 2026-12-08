@@ -81,7 +81,7 @@ impl Host {
             // New creations never go to an abandoned thread.
             let current = lock(&self.inner.current).clone();
             if current.is_some_and(|c| Arc::ptr_eq(&c, &w)) {
-                self.take_over(&w);
+                self.take_over(&w, false);
             }
         }
         out

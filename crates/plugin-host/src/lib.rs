@@ -20,8 +20,10 @@
 //! **Slow creations are not stuck** (issue #82). A heavy instrument on a loaded machine can take
 //! longer than the request timeout to make; that is work, not a hang, so a creation has the long
 //! budget. Once it has run past the request timeout, the creations queued behind it move to a
-//! fresh thread (it is not marked wedged), and its result is delivered whenever it returns, even
-//! after it was reported stuck. A wedged
+//! fresh thread (it is not marked wedged), except creations of a plug-in module that thread has
+//! started: every creation of one module runs on one thread ([`Host::submit_for`], module
+//! `module_thread`). Its result is delivered whenever it returns, even after it was reported
+//! stuck. A wedged
 //! thread is never joined. **When the call returns, the thread is responsive again** and goes on
 //! serving its own instances (state reads, editors, destruction); only new creations stay on the
 //! fresh thread. A thread that never returns keeps its instances, leaked rather than destroyed
@@ -46,6 +48,7 @@
 mod editor_windows;
 mod give_up;
 mod hosted;
+mod module_thread;
 mod phases;
 mod stuck;
 
@@ -159,6 +162,9 @@ struct JobCell {
     creation: bool,
     /// What it runs, for the watchdog (issue #205).
     busy: Busy,
+    /// A creation's plug-in module, by the keys it is known by ([`Host::submit_for`]): every
+    /// creation of one module runs on one thread (`module_thread`).
+    module: Option<Box<[Arc<str>]>>,
 }
 
 impl JobCell {
@@ -346,11 +352,22 @@ impl Worker {
     /// Queues `job` (labeled `busy`), or leaks it (and whatever it owns) when the thread is gone:
     /// plug-in objects are never destroyed on another thread than their own.
     pub(crate) fn send_or_leak(&self, busy: Busy, job: impl FnOnce(&mut Ctx) + Send + 'static) {
-        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(job))), creation: false, busy });
+        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(job))), creation: false, busy, module: None });
         if let Err(cell) = self.send(cell) {
             log::debug!("plug-in host: the thread of an instance is gone; leaking what it owned");
             std::mem::forget(cell);
         }
+    }
+
+    /// Takes a creation of a module bound to this thread, handed on by the thread that received
+    /// it (`module_thread::take`): queued here and movable if this thread wedges. False when the
+    /// thread no longer takes jobs.
+    pub(crate) fn adopt_creation(&self, cell: Arc<JobCell>) -> bool {
+        let mut list = lock(&self.movable);
+        list.retain(|c| !c.claimed());
+        list.push(Arc::clone(&cell));
+        drop(list);
+        self.send(cell).is_ok()
     }
 
     pub(crate) fn is_current_thread(&self) -> bool {
@@ -677,6 +694,8 @@ struct Inner {
     inline: Mutex<Option<Ctx>>,
     closed: AtomicBool,
     wedged: AtomicUsize,
+    /// The thread each plug-in module is bound to, by each key it is known by (`module_thread`).
+    modules: Mutex<HashMap<Arc<str>, Arc<Worker>>>,
 }
 
 /// The plug-in host (see the crate docs). Cheap to clone; every clone is the same host.
@@ -699,6 +718,7 @@ impl Host {
                 inline: Mutex::new(None),
                 closed: AtomicBool::new(false),
                 wedged: AtomicUsize::new(0),
+                modules: Mutex::new(HashMap::new()),
             }),
         };
         let started = !inline && host.start_worker().is_some();
@@ -788,7 +808,19 @@ impl Host {
     pub fn submit<T: Send + 'static>(&self, job: impl FnOnce(&mut Ctx) -> T + Send + 'static) -> Pending<T> {
         self.check();
         let worker = lock(&self.inner.current).clone();
-        self.submit_on(worker, true, Busy::any(call::CREATING), job)
+        self.submit_on(worker, true, Busy::any(call::CREATING), None, job)
+    }
+
+    /// [`Host::submit`] for a job that makes (or loads the module of) plug-in `plugin_id`: every
+    /// creation of one plug-in module runs on one host thread for the life of the process, the
+    /// one that started its first creation, so the module and its instances see one main thread.
+    /// A creation of a module whose thread is busy waits behind it, also behind a slow creation;
+    /// the slow-load handover moves only creations of other modules (`module_thread`).
+    pub fn submit_for<T: Send + 'static>(&self, plugin_id: &str, job: impl FnOnce(&mut Ctx) -> T + Send + 'static) -> Pending<T> {
+        self.check();
+        let keys = module_thread::module_keys(plugin_id);
+        let worker = module_thread::route(&self.inner, &keys).or_else(|| lock(&self.inner.current).clone());
+        self.submit_on(worker, true, Busy::any(call::CREATING), Some(keys), job)
     }
 
     pub(crate) fn submit_to<T: Send + 'static>(
@@ -797,7 +829,7 @@ impl Host {
         busy: Busy,
         job: impl FnOnce(&mut Ctx) -> T + Send + 'static,
     ) -> Pending<T> {
-        self.submit_on(Some(Arc::clone(worker)), false, busy, job)
+        self.submit_on(Some(Arc::clone(worker)), false, busy, None, job)
     }
 
     fn submit_on<T: Send + 'static>(
@@ -805,6 +837,7 @@ impl Host {
         worker: Option<Arc<Worker>>,
         movable: bool,
         busy: Busy,
+        module: Option<Box<[Arc<str>]>>,
         job: impl FnOnce(&mut Ctx) -> T + Send + 'static,
     ) -> Pending<T> {
         let slot = Arc::new(Slot { state: AtomicU8::new(QUEUED), started: Mutex::new(None), value: Mutex::new(None), done: Condvar::new() });
@@ -855,7 +888,7 @@ impl Host {
             failed(&slot);
             return Pending { slot, cell: None, host: self.clone(), budget };
         };
-        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(wrapped))), creation: movable, busy });
+        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(wrapped))), creation: movable, busy, module });
         if movable {
             let mut list = lock(&worker.movable);
             list.retain(|c| !c.claimed());
@@ -893,12 +926,13 @@ impl Host {
         let budget = current.budget(&self.inner.config);
         if !current.overdue(budget).is_some_and(|section| current.mark_wedged(section)) {
             let timeout = self.inner.config.timeout;
-            let queued = || lock(&current.movable).iter().any(|c| !c.claimed());
+            // Creations of a module bound to the slow thread stay behind it (`module_thread`).
+            let queued = || self.unstarted(&current).iter().any(|c| !module_thread::bound_to(&self.inner, c, &current));
             if current.in_creation_longer_than(timeout) && queued() && !self.inner.closed.load(Ordering::Acquire) {
                 log::warn!(
                     "plug-in host: a plug-in has been loading for more than {timeout:?}; the plug-ins queued behind it load on a new host thread"
                 );
-                self.take_over(&current);
+                self.take_over(&current, true);
             }
             return;
         }
@@ -907,18 +941,34 @@ impl Host {
         if self.inner.closed.load(Ordering::Acquire) {
             return;
         }
-        self.take_over(&current);
+        self.take_over(&current, false);
+    }
+
+    /// The creations queued on `worker` that have not started (read without holding its list).
+    fn unstarted(&self, worker: &Worker) -> Vec<Arc<JobCell>> {
+        lock(&worker.movable).iter().filter(|c| !c.claimed()).cloned().collect()
     }
 
     /// Starts a fresh host thread for new creations and moves the creations `current` had not
-    /// started to it.
-    fn take_over(&self, current: &Arc<Worker>) {
+    /// started to it. `slow`: `current` is held by a slow creation, not wedged; the creations of
+    /// modules bound to it stay queued there, since a module's calls all come from one thread
+    /// (`module_thread`). A wedged thread hands them all over (ADR 0018 section 5).
+    fn take_over(&self, current: &Arc<Worker>, slow: bool) {
         let Some(fresh) = self.start_worker() else {
             *lock(&self.inner.current) = None;
             return;
         };
-        let waiting: Vec<_> = std::mem::take(&mut *lock(&current.movable));
-        for cell in waiting.into_iter().filter(|c| !c.claimed()) {
+        let waiting: Vec<_> = std::mem::take(&mut *lock(&current.movable)).into_iter().filter(|c| !c.claimed()).collect();
+        let (stay, go): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|c| slow && module_thread::bound_to(&self.inner, c, current));
+        if !stay.is_empty() {
+            log::info!(
+                "plug-in host: {} creation(s) of the plug-in module loading on {} stay queued behind it (one thread per module)",
+                stay.len(),
+                current.name
+            );
+            lock(&current.movable).extend(stay);
+        }
+        for cell in go {
             lock(&fresh.movable).push(Arc::clone(&cell));
             let _ = fresh.send(cell);
         }
@@ -1008,7 +1058,12 @@ fn run(worker: &Arc<Worker>, rx: mpsc::Receiver<Arc<JobCell>>, queue: &MessageQu
                 std::mem::forget(cell);
                 break;
             }
-            if let Some(job) = cell.take() {
+            // A creation runs on its module's thread; one for a module bound elsewhere is handed on.
+            let job = match ctx.host.upgrade() {
+                Some(inner) => module_thread::take(&inner, worker, &cell),
+                None => cell.take(),
+            };
+            if let Some(job) = job {
                 worker.busy_as(if cell.creation { Section::Creation } else { Section::Job }, cell.busy.clone(), || {
                     let _call = transit_dsp::host_call::enter();
                     // A job with no instance to name (the editor-windows apply) runs plug-in code
@@ -1222,7 +1277,7 @@ mod tests {
     }
 
     fn probe() -> Arc<JobCell> {
-        Arc::new(JobCell { job: Mutex::new(Some(Box::new(|_: &mut Ctx| ()))), creation: false, busy: Busy::any(call::START) })
+        Arc::new(JobCell { job: Mutex::new(Some(Box::new(|_: &mut Ctx| ()))), creation: false, busy: Busy::any(call::START), module: None })
     }
 
     /// Issue #420: the shutdown job closes the job gate before it runs the shutdown hook (the

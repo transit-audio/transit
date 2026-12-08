@@ -1,0 +1,88 @@
+//! One host thread per plug-in module (ADR 0018, issue: two instances of one module on two host
+//! threads).
+//!
+//! VST3 and CLAP give a plug-in module one main thread: its factory, every instance's creation,
+//! `initialize`/`init`, state restore, editor and later main-thread calls are expected from that
+//! one thread, and a module may keep state that its instances share on that assumption. The host
+//! keeps an instance on the thread that made it ([`crate::Ctx::adopt`]); this module keeps every
+//! creation of a module's plug-ins on one thread too:
+//!
+//! - A creation names its plug-in ([`crate::Host::submit_for`]). The module is known by the
+//!   plug-in id and, when a scan lists it, by the binary the plug-in lives in, so two plug-ins of
+//!   one binary share a thread.
+//! - The first creation of a module that starts running binds the module to its thread for the
+//!   rest of the process ([`take`]). Before that the module has made no call, so its queued
+//!   creation may still move to a fresh thread like any other.
+//! - A later creation of a bound module is sent to that thread ([`route`]) and waits there, also
+//!   behind a slow creation: the slow-load spill moves only creations of other modules
+//!   ([`bound_to`]). A thread that receives a creation of a module bound elsewhere hands it on
+//!   instead of running it.
+//! - A bound thread that is wedged (past its budget), given up on or gone no longer holds its
+//!   modules: their creations go to the current thread, which takes the module over. That is the
+//!   recorded Not responding, Retry and Give up behavior (ADR 0018 section 5, issues #82 and
+//!   #205), kept as it was; it is logged.
+
+use crate::{Inner, Job, JobCell, Worker, lock};
+use std::sync::Arc;
+
+/// The keys plug-in `id`'s module is known by: the id itself, and the binary it lives in when a
+/// scan lists it (never loads or scans anything).
+pub(crate) fn module_keys(id: &str) -> Box<[Arc<str>]> {
+    let binary = if id.starts_with(transit_clap_host::ID_PREFIX) {
+        transit_clap_host::binary_of(id)
+    } else if id.starts_with(transit_vst3_host::ID_PREFIX) {
+        transit_vst3_host::binary_of(id)
+    } else {
+        None
+    };
+    let mut keys: Vec<Arc<str>> = vec![Arc::from(id)];
+    if let Some(path) = binary {
+        keys.push(Arc::from(format!("binary:{}", path.display())));
+    }
+    keys.into_boxed_slice()
+}
+
+/// The thread module `keys` is bound to, if any.
+fn owner(inner: &Inner, keys: &[Arc<str>]) -> Option<Arc<Worker>> {
+    let map = lock(&inner.modules);
+    keys.iter().find_map(|k| map.get(k)).cloned()
+}
+
+/// Where a new creation of module `keys` goes: the module's thread while it responds; `None` (the
+/// current thread) for a module not bound yet or whose thread is wedged, given up on or gone.
+pub(crate) fn route(inner: &Inner, keys: &[Arc<str>]) -> Option<Arc<Worker>> {
+    owner(inner, keys).filter(|w| w.responsive())
+}
+
+/// Whether `cell` is a creation of a module bound to `worker` (it must stay on that thread).
+pub(crate) fn bound_to(inner: &Inner, cell: &JobCell, worker: &Arc<Worker>) -> bool {
+    cell.module.as_deref().and_then(|keys| owner(inner, keys)).is_some_and(|w| Arc::ptr_eq(&w, worker))
+}
+
+/// Takes `cell`'s job for `worker`, which is about to run it. A creation of a module not bound
+/// yet binds it to `worker`; one bound to another thread that responds is handed on to that
+/// thread (`None` here: that thread runs it); one bound to a thread that does not respond any more
+/// rebinds the module to `worker`. The binding and the claim are one step under the modules lock,
+/// so two threads never both start a module.
+pub(crate) fn take(inner: &Inner, worker: &Arc<Worker>, cell: &Arc<JobCell>) -> Option<Job> {
+    let Some(keys) = cell.module.as_deref() else { return cell.take() };
+    let mut map = lock(&inner.modules);
+    if cell.claimed() {
+        return None;
+    }
+    match keys.iter().find_map(|k| map.get(k)).cloned() {
+        Some(owner) if Arc::ptr_eq(&owner, worker) => {}
+        Some(owner) if owner.responsive() && owner.adopt_creation(Arc::clone(cell)) => return None,
+        Some(owner) => log::warn!(
+            "plug-in host: {} does not respond; new instances of {} are made on {} from now on",
+            owner.name,
+            keys.first().map_or("its plug-in", |k| &**k),
+            worker.name
+        ),
+        None => {}
+    }
+    for key in keys {
+        map.insert(Arc::clone(key), Arc::clone(worker));
+    }
+    cell.take()
+}

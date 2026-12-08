@@ -21,6 +21,16 @@ const SYNTH: &str = "macro_oscillator";
 /// The hosted id the session names (a third-party id, so the session's stored state reaches the
 /// factory); the factory makes the built-in synth for it.
 const HOSTED: &str = "clap:transit.test.late82";
+/// A second hosted plug-in, of another module (its own binary).
+const OTHER: &str = "clap:transit.test.other";
+
+/// What a fake module saw: each main-thread call (creation with its state restore, state read,
+/// destruction) of each instance, by plug-in id and the thread that made it.
+type Calls = Arc<Mutex<Vec<(String, &'static str, std::thread::ThreadId)>>>;
+
+fn note(calls: &Calls, id: &str, call: &'static str) {
+    calls.lock().unwrap().push((id.to_owned(), call, std::thread::current().id()));
+}
 
 fn target() -> RenderTarget {
     RenderTarget { device: transit_mix::DeviceGeneration(1), sample_rate: 48_000, max_block: 512, out_channels: 0, in_channels: 0 }
@@ -55,6 +65,8 @@ struct Gate {
     states: Mutex<Vec<Option<Vec<u8>>>>,
     /// A second gate the factory waits at once it reported the restoring phase (issue #67).
     mid: Mutex<Option<Arc<Gate>>>,
+    /// Every main-thread call the instances' modules saw.
+    module_calls: Calls,
     open: Mutex<bool>,
     opened: Condvar,
 }
@@ -66,6 +78,16 @@ impl Gate {
     fn open(&self) {
         *self.open.lock().unwrap() = true;
         self.opened.notify_all();
+    }
+    fn calls_seen(&self) -> Calls {
+        Arc::clone(&self.module_calls)
+    }
+    /// The threads that made main-thread calls into plug-in `id`'s module.
+    fn threads_of(&self, id: &str) -> Vec<std::thread::ThreadId> {
+        let mut threads: Vec<_> = self.module_calls.lock().unwrap().iter().filter(|(i, _, _)| i == id).map(|(_, _, t)| *t).collect();
+        threads.sort_by_key(|t| format!("{t:?}"));
+        threads.dedup();
+        threads
     }
     fn wait(&self) {
         let mut open = self.open.lock().unwrap();
@@ -88,9 +110,12 @@ struct Echo {
     inner: Box<dyn Plugin>,
     state: Option<Vec<u8>>,
     drops: Arc<AtomicUsize>,
+    id: String,
+    calls: Calls,
 }
 impl Drop for Echo {
     fn drop(&mut self) {
+        note(&self.calls, &self.id, "destroy");
         self.drops.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -126,8 +151,11 @@ impl Plugin for Echo {
         self.inner.event(offset, ev)
     }
     fn state_reader(&mut self) -> Option<Box<dyn transit_dsp::PluginStateReader>> {
-        let state = self.state.clone();
-        Some(Box::new(move || state.clone()))
+        let (state, id, calls) = (self.state.clone(), self.id.clone(), Arc::clone(&self.calls));
+        Some(Box::new(move || {
+            note(&calls, &id, "state read");
+            state.clone()
+        }))
     }
 }
 
@@ -136,6 +164,7 @@ fn gated(gate: &Arc<Gate>, hold: usize) -> Factory {
     let gate = Arc::clone(gate);
     Arc::new(move |spec: &transit_mix::InstanceSpec| {
         let n = gate.calls.fetch_add(1, Ordering::SeqCst);
+        note(&gate.calls_seen(), &spec.id, "create");
         gate.states.lock().unwrap().push(spec.state.as_deref().map(<[u8]>::to_vec));
         if n < hold {
             gate.wait();
@@ -148,7 +177,13 @@ fn gated(gate: &Arc<Gate>, hold: usize) -> Factory {
         }
         let made = transit_mix::create_instance(SYNTH, None, 48_000.0, 512, spec.ch)?;
         Some(NewInstance {
-            plugin: Box::new(Echo { inner: made.plugin, state: spec.state.as_deref().map(<[u8]>::to_vec), drops: Arc::clone(&gate.drops) }),
+            plugin: Box::new(Echo {
+                inner: made.plugin,
+                state: spec.state.as_deref().map(<[u8]>::to_vec),
+                drops: Arc::clone(&gate.drops),
+                id: spec.id.clone(),
+                calls: gate.calls_seen(),
+            }),
             refused_state: false,
         })
     })
@@ -166,8 +201,14 @@ struct Rig {
 /// made by a factory that holds its first `hold` creations, on a host with `config`; the display
 /// budget is `slow_after` on `clock`.
 fn rig(n: usize, state: Option<&[u8]>, config: Config, clock: Clock, slow_after: Duration, hold: usize) -> Rig {
+    rig_of(&vec![HOSTED; n], state, config, clock, slow_after, hold)
+}
+
+/// [`rig`] with one instrument track per id in `ids`, in that order.
+fn rig_of(ids: &[&str], state: Option<&[u8]>, config: Config, clock: Clock, slow_after: Duration, hold: usize) -> Rig {
     let mut session = Session::default();
-    let tracks: Vec<_> = (0..n).map(|i| session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&format!("keys {i}")))).collect();
+    let tracks: Vec<_> =
+        (0..ids.len()).map(|i| session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&format!("keys {i}")))).collect();
     let (mut runtime, mut ports) = RuntimeControl::<u8, u8>::new(Arc::new(session), None, target(), PlanLimits::default()).unwrap();
     runtime.service();
     ports.plans.service(&mut plan_bridge::callback_scope(), true);
@@ -176,13 +217,13 @@ fn rig(n: usize, state: Option<&[u8]>, config: Config, clock: Clock, slow_after:
     runtime.set_plugin_test_hooks(PluginTestHooks {
         host: Host::new(Config { inline: false, ..config }),
         factory: gated(&gate, hold),
-        deferred: Arc::new(|id: &str| id == HOSTED),
+        deferred: Arc::new(|id: &str| id == HOSTED || id == OTHER),
         clock,
         slow_after,
     });
     let mut edited = (**runtime.requested_session()).clone();
-    for t in &tracks {
-        let mut insert = Insert::new(HOSTED);
+    for (t, id) in tracks.iter().zip(ids) {
+        let mut insert = Insert::new(*id);
         insert.state = state.map(transit_model::b64::encode);
         edited.track_mut(*t).unwrap().instrument = Some(insert);
     }
@@ -398,7 +439,9 @@ fn an_abandoned_creation_returning_after_retry_is_destroyed_not_bound() {
 /// Review B2 of #82: the same hosted instrument picked again on a "Loading… (slow)" slot (the
 /// engine writes it without a state). The slot keeps its identity, so the compile keeps it vacant
 /// and stages nothing; the pending creation must start again with the new spec, and the slot
-/// ends bound. The late instance for the old state is destroyed, not bound.
+/// ends bound. The late instance for the old state is destroyed, not bound. The new creation is
+/// of the same plug-in module as the one still running, so it waits behind it on the module's
+/// host thread (one main thread per module) and is made once the old creation returns.
 #[test]
 fn picking_the_same_plug_in_again_on_a_slow_slot_makes_it_again_and_binds_it() {
     let mut rig =
@@ -413,10 +456,16 @@ fn picking_the_same_plug_in_again_on_a_slow_slot_makes_it_again_and_binds_it() {
     // mix.instrument with the same hosted id writes `Insert::new`: no state.
     edited.track_mut(t).unwrap().instrument = Some(Insert::new(HOSTED));
     rig.runtime.update_session(Arc::new(edited)).unwrap();
+    for _ in 0..20 {
+        rig.frame();
+    }
+    assert_eq!(rig.gate.calls(), 1, "the new creation waits behind the old one on the module's thread");
+    assert!(rig.runtime.any_loading() && rig.runtime.binding(t, SLOT).is_none());
+    rig.gate.open();
     assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the slot was made again and bound");
     assert_eq!(rig.gate.calls(), 2);
     assert_eq!(rig.gate.states.lock().unwrap()[1], None, "made again with the new (empty) state");
-    rig.gate.open();
+    assert_eq!(rig.gate.threads_of(HOSTED).len(), 1, "both creations ran on the module's thread");
     let drops = Arc::clone(&rig.gate.drops);
     assert!(rig.frames_until(Duration::from_secs(5), |_| drops.load(Ordering::SeqCst) == 1), "the late instance for the old state was destroyed");
     for _ in 0..20 {
@@ -471,4 +520,59 @@ fn a_load_publishes_its_phases_in_order_and_reports_the_time_in_each() {
     assert_eq!(loaded[0].phases.iter().map(|(_, d)| *d).sum::<Duration>(), loaded[0].total, "the phases add up to the total");
     assert!(rig.runtime.take_loaded().is_empty(), "taken once");
     rig.retire();
+}
+
+/// Two instances of one hosted plug-in, the first slow to load (a heavy instrument restoring a
+/// large state), and another plug-in queued behind them. VST3 and CLAP give a module one main
+/// thread: every creation, state restore, state read and destruction of the module's instances
+/// comes from one thread. The slow-load handover (issue #82) moves the other plug-in to a fresh
+/// host thread, so it loads while the slow one is held; the second instance of the slow plug-in
+/// stays queued behind the first on their module's thread, and is made there once the first
+/// returns. The other plug-in is a different module: its creation proves the handover happened
+/// before the slow creation returned, so the check needs no time window.
+#[test]
+fn a_second_instance_of_a_slow_plug_in_stays_on_its_module_thread_while_another_plug_in_loads_elsewhere() {
+    let stored = [0x42];
+    let mut rig = rig_of(
+        &[HOSTED, HOSTED, OTHER],
+        Some(&stored),
+        config(Duration::from_millis(200), Duration::from_secs(60)),
+        Arc::new(Instant::now),
+        Duration::from_millis(300),
+        1,
+    );
+    let (first, second, other) = (rig.tracks[0], rig.tracks[1], rig.tracks[2]);
+    let gate = Arc::clone(&rig.gate);
+    assert!(rig.frames_until(Duration::from_secs(5), |_| gate.calls() == 1), "the first instance's creation started");
+    // Past the request timeout the other plug-in moves to a fresh host thread and is bound while
+    // the first instance is still held.
+    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(other, SLOT).is_some()), "the other plug-in skipped the slow load");
+    assert_eq!(rig.runtime.plugin_host_wedged(), 0, "a slow creation does not wedge its thread");
+    assert_ne!(rig.gate.threads_of(OTHER), rig.gate.threads_of(HOSTED), "the other plug-in was made on another host thread");
+    assert_eq!(rig.gate.threads_of(HOSTED).len(), 1, "the second instance was made on a second thread while the first was held");
+    assert!(rig.runtime.binding(second, SLOT).is_none(), "the second instance waits behind the first");
+    // The first returns: the second is made after it, on the same thread.
+    rig.gate.open();
+    assert!(
+        rig.frames_until(Duration::from_secs(10), |r| r.binding(first, SLOT).is_some() && r.binding(second, SLOT).is_some() && !r.any_loading()),
+        "both instances are bound"
+    );
+    rig.runtime.service();
+    let session = Arc::clone(rig.runtime.requested_session());
+    let states = rig.runtime.capture_states(&session).unwrap();
+    assert_eq!(states.len(), 3, "a save reads every instance");
+    assert!(rig.play(first) > 0.0 && rig.play(second) > 0.0);
+    let calls = rig.gate.calls_seen();
+    let gate = Arc::clone(&rig.gate);
+    rig.retire();
+    // Destruction runs on the instances' host threads after the retire returns.
+    let destroyed = || calls.lock().unwrap().iter().filter(|(id, call, _)| id == HOSTED && *call == "destroy").count();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // timing: stall-bound wait for the two destroy jobs the retire sent; no assertion depends on the time taken
+    while destroyed() < 2 && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(destroyed(), 2, "both instances were destroyed");
+    let seen: Vec<_> = calls.lock().unwrap().iter().filter(|(id, _, _)| id == HOSTED).map(|(_, call, _)| *call).collect();
+    assert_eq!(gate.threads_of(HOSTED).len(), 1, "every call into the module came from one thread: {seen:?}");
 }
