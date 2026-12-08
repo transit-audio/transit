@@ -14,7 +14,7 @@ use transit_plugin_host::{Config, Host, Pending, Status};
 
 /// The app's shape (issue #82): a short request timeout and a long creation budget.
 fn slow_host() -> Host {
-    Host::new(Config { timeout: Duration::from_millis(200), creation_timeout: Duration::from_secs(30), inline: false, ..Config::default() })
+    Host::new(Config { timeout: Duration::from_millis(200), creation_timeout: SETUP_BUDGET, inline: false, ..Config::default() })
 }
 
 /// Polls `pending` once per "frame" until `done` holds for its status, at most `limit` (a stall
@@ -96,10 +96,21 @@ fn a_creation_of_a_module_another_thread_started_is_handed_to_that_thread() {
     assert!(host.shutdown(Duration::from_secs(5)));
 }
 
-/// The app's shape with a creation budget short enough for a test: a creation past it wedges its
-/// thread (the "Not responding" of ADR 0018 section 5).
-fn wedging_host() -> Host {
-    Host::new(Config { timeout: Duration::from_millis(200), creation_timeout: Duration::from_millis(1500), inline: false, ..Config::default() })
+/// The slow host's creation budget, while a test sets a situation up: creations are slow, never
+/// stuck, however starved the machine is.
+const SETUP_BUDGET: Duration = Duration::from_secs(30);
+
+/// From now on every creation that is running is past its budget: the next check wedges the
+/// threads that run one. A test calls it once the situation is set up (a handshake: no step of the
+/// set-up races the budget).
+fn wedge_running_creations(host: &Host) {
+    host.set_creation_timeout(Duration::ZERO);
+}
+
+/// Back to the long budget, once the creation meant to wedge has wedged its thread (the mark stays
+/// until that creation returns).
+fn long_budget(host: &Host) {
+    host.set_creation_timeout(SETUP_BUDGET);
 }
 
 /// A creation that records its thread and answers `value`, once `gate` (when given) lets it.
@@ -133,16 +144,20 @@ fn held(host: &Host, id: &str, seen: &Arc<Mutex<Option<ThreadId>>>) -> (mpsc::Se
     (release, pending)
 }
 
-/// Submits a creation of an unrelated plug-in and waits until it is made: past the request
-/// timeout the slow-load handover moves it to a fresh thread, which becomes current. Its thread.
-fn handed_over(host: &Host, id: &str) -> ThreadId {
+/// Submits a creation of plug-in `id` (a module of its own, so it goes to the current thread) and
+/// waits until it is made. Its thread. While the current thread is held by a slow creation, the
+/// slow-load handover moves it to a fresh thread, which becomes current. Once the current thread
+/// is free it proves, by making this one, that it has nothing submitted before it still queued.
+fn made_now(host: &Host, id: &str) -> ThreadId {
     let other = seen();
     let pending = host.submit_for(id, creation(&other, None));
-    assert!(
-        matches!(poll_until(&pending, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())),
-        "the unrelated plug-in loads"
-    );
+    assert!(matches!(poll_until(&pending, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())), "the plug-in loads");
     thread(&other).unwrap()
+}
+
+/// [`made_now`] while the current thread is held: the handover makes another thread current.
+fn handed_over(host: &Host, id: &str) -> ThreadId {
+    made_now(host, id)
 }
 
 /// Review M1 of the module-thread fix: the first creation of a module hangs on a thread that the
@@ -152,7 +167,7 @@ fn handed_over(host: &Host, id: &str) -> ThreadId {
 /// started move to it"), which takes the module over and makes it.
 #[test]
 fn a_creation_queued_behind_its_modules_hung_first_moves_when_that_thread_wedges() {
-    let host = wedging_host();
+    let host = slow_host();
     let first_seen = seen();
     let (release_first, first) = held(&host, "clap:test.hung", &first_seen);
     let second_seen = seen();
@@ -160,13 +175,16 @@ fn a_creation_queued_behind_its_modules_hung_first_moves_when_that_thread_wedges
     let current = handed_over(&host, "clap:test.unrelated");
     let hung = thread(&first_seen).unwrap();
     assert_ne!(current, hung, "the handover made another thread current");
+    assert_eq!(made_now(&host, "clap:test.after"), current);
     assert!(thread(&second_seen).is_none(), "the second creation waits behind the first on the module's thread while it is slow");
+    wedge_running_creations(&host);
     let status = poll_until(&second, Duration::from_secs(10), |s| matches!(s, Status::Ready(_)));
     assert!(matches!(status, Status::Ready(())), "the creation queued on the wedged module thread was stranded: {status:?}");
     assert_eq!(thread(&second_seen), Some(current), "made on the current thread, which took the module over");
     let first_status = poll_until(&first, Duration::from_secs(10), |s| matches!(s, Status::Stuck));
     assert!(matches!(first_status, Status::Stuck), "the hung creation reads not responding");
     assert_eq!(host.wedged(), 1);
+    long_budget(&host);
     drop(release_first);
     assert!(
         matches!(poll_until(&first, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())),
@@ -178,11 +196,12 @@ fn a_creation_queued_behind_its_modules_hung_first_moves_when_that_thread_wedges
 /// Review M1, the Give up variant and the "unrelated slow load" root: a module was made on a thread
 /// that then holds an unrelated creation; the handover makes another thread current; a new
 /// creation of the module is queued on its (slow, still responsive) thread. That thread wedges and
-/// the user gives up on it: the queued creation is made on the current thread, never quarantined
-/// with the given-up thread, and the given-up creation's late result is not delivered.
+/// the user gives up on it: the queued creation is made on the current thread (the check that
+/// marks the thread moves it; Give up only quarantines), never quarantined with the given-up
+/// thread, and the given-up creation's late result is not delivered.
 #[test]
 fn a_creation_queued_on_a_thread_given_up_on_is_made_on_the_current_thread() {
-    let host = wedging_host();
+    let host = slow_host();
     let made = seen();
     let early = host.submit_for("clap:test.given.module", creation(&made, None));
     assert!(matches!(poll_until(&early, Duration::from_secs(5), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
@@ -193,8 +212,12 @@ fn a_creation_queued_on_a_thread_given_up_on_is_made_on_the_current_thread() {
     let current = handed_over(&host, "clap:test.given.unrelated");
     let queued_seen = seen();
     let queued = host.submit_for("clap:test.given.module", creation(&queued_seen, None));
+    assert_eq!(made_now(&host, "clap:test.given.after"), current);
+    assert!(thread(&queued_seen).is_none(), "the creation of the module waits on the module's thread, behind the slow one");
     assert_eq!(host.wedged(), 0, "queued on the module's thread while it was slow, not wedged");
+    wedge_running_creations(&host);
     let _ = poll_until(&slow, Duration::from_secs(10), |_| !host.stuck().is_empty());
+    long_budget(&host);
     assert_eq!(host.wedged(), 1, "the unrelated creation wedges its thread");
     let gave = host.give_up();
     assert_eq!(gave.plugins.len(), 1, "{gave:?}");
@@ -212,7 +235,7 @@ fn a_creation_queued_on_a_thread_given_up_on_is_made_on_the_current_thread() {
 /// that needs its description).
 #[test]
 fn a_parameter_table_read_queued_on_a_thread_that_wedges_is_answered() {
-    let host = wedging_host();
+    let host = slow_host();
     let made = seen();
     let early = host.submit_for("clap:test.read.module", creation(&made, None));
     assert!(matches!(poll_until(&early, Duration::from_secs(5), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
@@ -221,10 +244,14 @@ fn a_parameter_table_read_queued_on_a_thread_that_wedges_is_answered() {
     let current = handed_over(&host, "clap:test.read.unrelated");
     let read_seen = seen();
     let read = host.submit_for("clap:test.read.module", answer(&read_seen, None, 42_u32));
+    assert_eq!(made_now(&host, "clap:test.read.after"), current);
+    assert!(thread(&read_seen).is_none(), "the read waits on the module's thread, behind the slow creation");
+    wedge_running_creations(&host);
     let status = poll_until(&read, Duration::from_secs(10), |s| matches!(s, Status::Ready(_)));
     assert!(matches!(status, Status::Ready(42)), "the read queued on the wedged thread was stranded: {status:?}");
     assert_eq!(thread(&read_seen), Some(current));
     assert!(matches!(poll_until(&slow, Duration::from_secs(10), |s| matches!(s, Status::Stuck)), Status::Stuck));
+    long_budget(&host);
     drop(release_slow);
     assert!(matches!(poll_until(&slow, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
     assert!(host.shutdown(Duration::from_secs(5)));
@@ -280,5 +307,157 @@ fn plug_ins_of_one_binary_bound_apart_converge_once_the_binary_is_known() {
     assert!(matches!(poll_until(&b2, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
     assert_eq!(thread(&again_a), Some(thread_a));
     assert_eq!(thread(&again_b), Some(thread_a), "the second plug-in of the binary is made on the binary's thread");
+    assert!(host.shutdown(Duration::from_secs(5)));
+}
+
+/// A creation of plug-in `id` that records its thread and adopts a fake instance, which the
+/// caller keeps alive.
+fn live_instance(host: &Host, id: &str, log: &Arc<Log>) -> (ThreadId, Box<dyn transit_dsp::Plugin>) {
+    let made = seen();
+    let (l, m) = (Arc::clone(log), Arc::clone(&made));
+    let pending = host.submit_for(id, move |ctx| {
+        *m.lock().unwrap() = Some(std::thread::current().id());
+        ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))
+    });
+    let Status::Ready(plugin) = poll_until(&pending, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))) else {
+        panic!("the plug-in is made")
+    };
+    (thread(&made).unwrap(), plugin)
+}
+
+/// Holds the current thread with a slow creation of an unrelated plug-in until the handover makes
+/// another thread current, then lets it finish. The new current thread.
+fn move_current_off(host: &Host, slow_id: &str, unrelated_id: &str) -> ThreadId {
+    let slow_seen = seen();
+    let (release_slow, slow) = held(host, slow_id, &slow_seen);
+    let current = handed_over(host, unrelated_id);
+    assert_ne!(Some(current), thread(&slow_seen), "the handover made another thread current");
+    drop(release_slow);
+    assert!(matches!(poll_until(&slow, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    current
+}
+
+/// Review of the module-thread fix (sibling first): plug-in X of a binary with two plug-ins was made
+/// before any scan listed the binary, so it is bound by its id; its instance lives on. After the
+/// scan names the binary, its sibling Y, never made before, is created while X's thread is not
+/// current. Y must not bind the binary to the current thread: the next X would follow the binary
+/// there and X would have instances on two threads. The unbound binary takes X's thread.
+#[test]
+fn a_sibling_first_made_after_the_scan_joins_its_binarys_plug_in_made_before() {
+    let host = slow_host();
+    let log = Arc::new(Log::default());
+    let (x_thread, x_instance) = live_instance(&host, "clap:test.sibling.x", &log);
+    let current = move_current_off(&host, "clap:test.sibling.slow", "clap:test.sibling.unrelated");
+    assert_ne!(current, x_thread);
+    let binary = std::path::Path::new("plug-ins/test-sibling.clap");
+    transit_clap_host::remember_listing("clap:test.sibling.x", binary);
+    transit_clap_host::remember_listing("clap:test.sibling.y", binary);
+    let y_seen = seen();
+    let y = host.submit_for("clap:test.sibling.y", creation(&y_seen, None));
+    assert!(matches!(poll_until(&y, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    assert_eq!(thread(&y_seen), Some(x_thread), "the sibling was made on another thread than its binary's live plug-in");
+    let x_again = seen();
+    let x2 = host.submit_for("clap:test.sibling.x", creation(&x_again, None));
+    assert!(matches!(poll_until(&x2, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    assert_eq!(thread(&x_again), Some(x_thread), "the plug-in has instances on two threads");
+    drop(x_instance);
+    assert!(host.shutdown(Duration::from_secs(5)));
+}
+
+/// Review of the module-thread fix: a plug-in made before the scan named its binary is bound by
+/// its id to its thread, where its instance lives on; a sibling bound the binary to another
+/// thread. When the binary's thread stops responding, a new creation of the plug-in goes to its own
+/// thread, which responds, not to the current thread: the module is moved off a thread only when
+/// none of its threads responds.
+#[test]
+fn a_plug_in_stays_on_its_own_thread_when_its_binarys_thread_stops_responding() {
+    let host = slow_host();
+    let log = Arc::new(Log::default());
+    let (x_thread, x_instance) = live_instance(&host, "clap:test.split.x", &log);
+    // Y, not listed yet either, is queued behind a slow creation on X's thread and moves on with
+    // the handover: bound by its id to the fresh thread.
+    let slow_seen = seen();
+    let (release_slow, slow) = held(&host, "clap:test.split.slow", &slow_seen);
+    let (y_thread, y_instance) = live_instance(&host, "clap:test.split.y", &log);
+    assert_ne!(y_thread, x_thread);
+    drop(release_slow);
+    assert!(matches!(poll_until(&slow, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    let binary = std::path::Path::new("plug-ins/test-split.clap");
+    transit_clap_host::remember_listing("clap:test.split.x", binary);
+    transit_clap_host::remember_listing("clap:test.split.y", binary);
+    // A creation of Y binds the binary to Y's thread, and hangs there until that thread wedges.
+    let hung_seen = seen();
+    let (release_hung, hung) = held(&host, "clap:test.split.y", &hung_seen);
+    assert_eq!(thread(&hung_seen), Some(y_thread));
+    wedge_running_creations(&host);
+    let _ = poll_until(&hung, Duration::from_secs(10), |_| !host.stuck().is_empty());
+    long_budget(&host);
+    assert_eq!(host.wedged(), 1, "the binary's thread does not respond");
+    let x_again = seen();
+    let x2 = host.submit_for("clap:test.split.x", creation(&x_again, None));
+    assert!(matches!(poll_until(&x2, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    assert_eq!(thread(&x_again), Some(x_thread), "the plug-in was moved off its own thread, which responds");
+    drop(release_hung);
+    assert!(matches!(poll_until(&hung, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    drop((x_instance, y_instance));
+    assert!(host.shutdown(Duration::from_secs(5)));
+}
+
+/// Review of the module-thread fix (the unconditional failure mark): a creation of a module is
+/// routed to the module's thread, which is not current. Before it is sent there, that thread wedges,
+/// the check moves the creation to the current thread, which starts it, and the user gives up on
+/// the module's thread, so the send fails. The slot must not read failed: the creation is running.
+/// (The current thread is held in a modal dialog meanwhile, whose budget the test leaves long, so
+/// the check that wedges the module's thread cannot catch the current one; it starts the moved
+/// creation once the dialog closes.)
+#[test]
+fn a_creation_moved_and_started_before_its_own_send_fails_does_not_read_failed() {
+    let host = slow_host();
+    let made = seen();
+    let early = host.submit_for("clap:test.send.module", creation(&made, None));
+    assert!(matches!(poll_until(&early, Duration::from_secs(5), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    let slow_seen = seen();
+    let (release_slow, slow) = held(&host, "clap:test.send.slow", &slow_seen);
+    assert_eq!(thread(&slow_seen), thread(&made));
+    let current = handed_over(&host, "clap:test.send.unrelated");
+    let (in_dialog_tx, in_dialog) = mpsc::channel::<()>();
+    let (close_dialog, dialog_gate) = mpsc::channel::<()>();
+    let dialog = host.submit(move |ctx| {
+        transit_plugin_host::act_as_modal_dialog(ctx);
+        let _ = in_dialog_tx.send(());
+        let _ = dialog_gate.recv();
+    });
+    // timing: stall-bound the limit only ends a wait for the dialog that never opens
+    in_dialog.recv_timeout(Duration::from_secs(10)).expect("the current thread holds a modal dialog");
+    let (started_tx, started) = mpsc::channel::<()>();
+    let (release_moved, moved_gate) = mpsc::channel::<()>();
+    let h = host.clone();
+    transit_plugin_host::before_creation_send(Box::new(move || {
+        wedge_running_creations(&h);
+        h.check();
+        long_budget(&h);
+        assert_eq!(h.wedged(), 1, "only the module's thread is wedged");
+        assert_eq!(h.give_up().plugins.len(), 1, "the module's thread is given up on");
+        drop(close_dialog);
+        // timing: stall-bound the limit only ends a wait for the moved creation that never starts
+        started.recv_timeout(Duration::from_secs(10)).expect("the moved creation started on the current thread");
+    }));
+    let moved_seen = seen();
+    let moved = host.submit_for("clap:test.send.module", {
+        let seen = Arc::clone(&moved_seen);
+        move |_| {
+            *seen.lock().unwrap() = Some(std::thread::current().id());
+            let _ = started_tx.send(());
+            let _ = moved_gate.recv();
+        }
+    });
+    let status = moved.poll();
+    assert!(matches!(status, Status::Waiting { running: true }), "a creation running on the current thread reads {status:?}");
+    assert_eq!(thread(&moved_seen), Some(current));
+    drop(release_moved);
+    assert!(matches!(poll_until(&moved, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    assert!(matches!(poll_until(&dialog, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
+    drop(release_slow);
+    assert!(slow.wait(Duration::from_secs(5)).is_none(), "the given-up creation's late result is not delivered");
     assert!(host.shutdown(Duration::from_secs(5)));
 }

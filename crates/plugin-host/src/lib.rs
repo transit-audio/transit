@@ -50,6 +50,7 @@ mod give_up;
 mod hosted;
 mod module_thread;
 mod phases;
+mod seams;
 mod stuck;
 
 use std::collections::HashMap;
@@ -64,6 +65,9 @@ use transit_rt::gui_thread::{MessageQueue, QueueWaker};
 pub use give_up::{GaveUp, Quarantined};
 use hosted::EditorShared;
 pub use phases::{Clock, LoadPhase, PhaseLog, loading_text, log_lines, open_log_line, report_phase, scope as phase_scope, seconds_text};
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub use seams::before_creation_send;
 pub use stuck::{Busy, RELOG_EVERY, StuckCall, call};
 
 /// How long a request may run before its host thread counts as wedged (ADR 0018).
@@ -162,9 +166,9 @@ struct JobCell {
     creation: bool,
     /// What it runs, for the watchdog (issue #205).
     busy: Busy,
-    /// A creation's plug-in module, by the keys it is known by ([`Host::submit_for`]): every
-    /// creation of one module runs on one thread (`module_thread`).
-    module: Option<Box<[Arc<str>]>>,
+    /// A creation's plug-in module ([`Host::submit_for`]): every creation of one module runs on
+    /// one thread (`module_thread`).
+    module: Option<module_thread::Module>,
 }
 
 impl JobCell {
@@ -309,12 +313,12 @@ impl Worker {
         wedged != 0 && self.section.load(Ordering::SeqCst) == wedged
     }
 
-    /// The budget of the current busy section.
-    fn budget(&self, config: &Config) -> Duration {
+    /// The budget of the current busy section (`creation`: the host's creation budget).
+    fn budget(&self, config: &Config, creation: Duration) -> Duration {
         if self.dispatching.load(Ordering::Acquire) {
             config.dispatch_timeout
         } else if self.creating.load(Ordering::Acquire) {
-            config.creation_timeout
+            creation
         } else {
             config.timeout
         }
@@ -498,8 +502,9 @@ pub struct Pending<T> {
     slot: Arc<Slot<T>>,
     cell: Option<Arc<JobCell>>,
     host: Host,
-    /// How long the job may run before it reads [`Status::Stuck`].
-    budget: Duration,
+    /// How long the job may run before it reads [`Status::Stuck`]; `None` for a creation: the
+    /// host's creation budget.
+    budget: Option<Duration>,
 }
 
 impl<T> Pending<T> {
@@ -512,7 +517,8 @@ impl<T> Pending<T> {
                 let ran = lock(&self.slot.started).map_or(Duration::ZERO, |t| t.elapsed());
                 // Every frame: a slow creation hands the ones queued behind it to a fresh thread.
                 self.host.check();
-                if ran >= self.budget { Status::Stuck } else { Status::Waiting { running: true } }
+                let budget = self.budget.unwrap_or_else(|| self.host.inner.creation_timeout());
+                if ran >= budget { Status::Stuck } else { Status::Waiting { running: true } }
             }
             _ => {
                 self.host.check();
@@ -696,6 +702,15 @@ struct Inner {
     wedged: AtomicUsize,
     /// The thread each plug-in module is bound to, by each key it is known by (`module_thread`).
     modules: Mutex<HashMap<Arc<str>, Arc<Worker>>>,
+    /// `config.creation_timeout` in nanoseconds (a test seam may change it, module `seams`).
+    creation_timeout: AtomicU64,
+}
+
+impl Inner {
+    /// How long a creation may run before its thread counts as wedged.
+    fn creation_timeout(&self) -> Duration {
+        Duration::from_nanos(self.creation_timeout.load(Ordering::Acquire))
+    }
 }
 
 /// The plug-in host (see the crate docs). Cheap to clone; every clone is the same host.
@@ -710,9 +725,11 @@ impl Host {
     #[must_use]
     pub fn new(config: Config) -> Host {
         let inline = config.inline;
+        let creation_timeout = AtomicU64::new(u64::try_from(config.creation_timeout.as_nanos()).unwrap_or(u64::MAX));
         let host = Host {
             inner: Arc::new(Inner {
                 config,
+                creation_timeout,
                 current: Mutex::new(None),
                 workers: Mutex::new(Vec::new()),
                 inline: Mutex::new(None),
@@ -818,9 +835,9 @@ impl Host {
     /// the slow-load handover moves only creations of other modules (`module_thread`).
     pub fn submit_for<T: Send + 'static>(&self, plugin_id: &str, job: impl FnOnce(&mut Ctx) -> T + Send + 'static) -> Pending<T> {
         self.check();
-        let keys = module_thread::module_keys(plugin_id);
-        let worker = module_thread::route(&self.inner, &keys).or_else(|| lock(&self.inner.current).clone());
-        self.submit_on(worker, true, Busy::any(call::CREATING), Some(keys), job)
+        let module = module_thread::module(plugin_id);
+        let worker = module_thread::route(&self.inner, &module).or_else(|| lock(&self.inner.current).clone());
+        self.submit_on(worker, true, Busy::any(call::CREATING), Some(module), job)
     }
 
     pub(crate) fn submit_to<T: Send + 'static>(
@@ -837,11 +854,11 @@ impl Host {
         worker: Option<Arc<Worker>>,
         movable: bool,
         busy: Busy,
-        module: Option<Box<[Arc<str>]>>,
+        module: Option<module_thread::Module>,
         job: impl FnOnce(&mut Ctx) -> T + Send + 'static,
     ) -> Pending<T> {
         let slot = Arc::new(Slot { state: AtomicU8::new(QUEUED), started: Mutex::new(None), value: Mutex::new(None), done: Condvar::new() });
-        let budget = if movable { self.inner.config.creation_timeout } else { self.inner.config.timeout };
+        let budget = (!movable).then_some(self.inner.config.timeout);
         let theirs = Arc::clone(&slot);
         // Marks the job failed if it is dropped without running (cancelled, or its thread gone).
         let unrun = Unrun(Arc::clone(&slot));
@@ -893,10 +910,14 @@ impl Host {
             let mut list = lock(&worker.movable);
             list.retain(|c| !c.claimed());
             list.push(Arc::clone(&cell));
+            drop(list);
+            seams::run_before_creation_send();
         }
         if worker.send(Arc::clone(&cell)).is_err() {
+            // Dropping the job marks the slot failed (`Unrun`). A job no longer here was claimed
+            // meanwhile: a check moved it to another thread, which settles the slot (it may be
+            // running it: marking it failed here would overwrite that).
             drop(cell.take());
-            failed(&slot);
         }
         Pending { slot, cell: Some(cell), host: self.clone(), budget }
     }
@@ -917,7 +938,7 @@ impl Host {
             if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, w)) {
                 continue;
             }
-            let budget = w.budget(&self.inner.config);
+            let budget = w.budget(&self.inner.config, self.inner.creation_timeout());
             if w.overdue(budget).is_some_and(|section| w.mark_wedged(section)) {
                 self.inner.wedged.fetch_add(1, Ordering::AcqRel);
                 w.log_first(budget, true);
@@ -931,7 +952,7 @@ impl Host {
             self.rehome(w);
         }
         let Some(current) = current else { return };
-        let budget = current.budget(&self.inner.config);
+        let budget = current.budget(&self.inner.config, self.inner.creation_timeout());
         if !current.overdue(budget).is_some_and(|section| current.mark_wedged(section)) {
             let timeout = self.inner.config.timeout;
             // Creations of a module bound to the slow thread stay behind it (`module_thread`).

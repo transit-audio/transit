@@ -763,6 +763,18 @@ pub fn binary_of(id: &str) -> Option<PathBuf> {
     r.scanned.iter().flatten().chain(&r.remembered).find(|d| d.id == id).map(|d| d.path.clone())
 }
 
+/// The other plug-ins the scan or the remembered scans list in the binary plug-in `id` lives in
+/// (empty for an id no scan has listed), without scanning or loading anything.
+pub fn listed_with(id: &str) -> Vec<String> {
+    let r = lock();
+    let listed = || r.scanned.iter().flatten().chain(&r.remembered);
+    let Some(path) = listed().find(|d| d.id == id).map(|d| &d.path) else { return Vec::new() };
+    let mut out: Vec<String> = listed().filter(|d| d.path == *path && d.id != id).map(|d| d.id.clone()).collect();
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Test hook: lists plug-in `id` as living in `path`, as a remembered scan would, without loading
 /// anything.
 #[cfg(feature = "test-hooks")]

@@ -445,6 +445,13 @@ pub fn binary_of(id: &str) -> Option<std::path::PathBuf> {
     api::binary_of(id)
 }
 
+/// The other plug-ins the scan or the remembered scans list in the binary plug-in `id` lives in,
+/// without scanning or loading anything. The plug-in host keys a module's thread on them too.
+#[must_use]
+pub fn listed_with(id: &str) -> Vec<String> {
+    api::listed_with(id)
+}
+
 /// Lists plug-in `id` as living in the binary `path`, as a remembered scan would, without loading
 /// anything ([`binary_of`] then names it). Only for host tests.
 #[cfg(feature = "test-hooks")]

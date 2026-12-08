@@ -78,12 +78,12 @@ impl Host {
             out.plugins.push(busy.plugin);
             out.windows += windows;
             out.quarantined += hosted;
-            // New creations never go to an abandoned thread, and none stays queued on it.
+            // New creations never go to an abandoned thread. The current one hands the creations it
+            // had not started to a fresh thread here; any other is not responsive, so every check
+            // already moves the creations queued on it (`Host::rehome`).
             let current = lock(&self.inner.current).clone();
             if current.is_some_and(|c| Arc::ptr_eq(&c, &w)) {
                 self.take_over(&w, false);
-            } else {
-                self.rehome(&w);
             }
         }
         out
