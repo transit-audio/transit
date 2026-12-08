@@ -7,7 +7,8 @@
 //!   connection, and the guard configuration in force the MIDI side reports
 //!   ([`transit_playback::player::MidiGuardView`]): an effective source is `missing` while its port
 //!   is not connected, `pending` until the configuration in force follows it with the current
-//!   source generation and holds no output of its device, then `following`.
+//!   source generation and holds no output of its device and the ingress worker has applied the
+//!   port's button configuration (so a fresh Start it scans is forwarded), then `following`.
 //! - [`StudioApp::push_sync_source`]: the effective source handed to the Player every frame and
 //!   after every sync change, with its **source generation** (rule 6): a new one at every change of
 //!   the effective source (its appearance, its disappearance, another port or mode), at its port's
@@ -217,9 +218,10 @@ pub(crate) struct Pane {
 /// The input route of `port` (item 3, rule 2's table): `disconnected`, `ignored` (its device's
 /// Transport buttons switch off), `blocked` (moved by an unresolved transition, or the effective
 /// source while the configuration in force does not yet follow it with the current generation, or
-/// the source with an output of its device in the guard set), then its route in the configuration
-/// in force: `follow`, `suspended` or `buttons`. `current` is the effective source handed to the
-/// Player.
+/// the source with an output of its device in the guard set, or the source whose port the ingress
+/// worker does not yet judge by its current button configuration), then its route in the
+/// configuration in force: `follow`, `suspended` or `buttons`. `current` is the effective source
+/// handed to the Player.
 pub(crate) fn route(
     port: &SyncPort,
     connected: bool,
@@ -245,7 +247,10 @@ pub(crate) fn route(
     }
     let device = guard.in_force.iter().any(|out| transit_model::same_midi_device(&port.backend, &port.name, &port.id, out));
     let in_force = guard.source.as_ref().is_some_and(|s| s.port.same_port(port));
-    if is_current && (guard.source.as_ref() != current || device) {
+    // The effective source is followed only once the configuration in force has it with the
+    // current generation, holds no output of its device, and the ingress worker has applied the
+    // port's button configuration (the view names its opening only then).
+    if is_current && (guard.source.as_ref() != current || device || guard.source_opening.is_none()) {
         return "blocked";
     }
     match (in_force, device) {
@@ -277,7 +282,11 @@ impl StudioApp {
                 let device = |g: &MidiGuardView| {
                     source.is_some_and(|p| g.in_force.iter().any(|out| transit_model::same_midi_device(&p.backend, &p.name, &p.id, out)))
                 };
-                let follows = world.guard.as_ref().is_some_and(|g| current.is_some() && g.source.as_ref() == current && !device(g));
+                // Readiness (the ingress worker judging the port by its current configuration)
+                // matters only where its messages are taken: with its Transport buttons off they
+                // are ignored, and the port may not be open at all.
+                let ready = |g: &MidiGuardView| route == Some("ignored") || g.source_opening.is_some();
+                let follows = world.guard.as_ref().is_some_and(|g| current.is_some() && g.source.as_ref() == current && !device(g) && ready(g));
                 if follows { "following" } else { "pending" }
             }
             other => other,

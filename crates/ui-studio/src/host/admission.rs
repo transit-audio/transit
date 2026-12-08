@@ -101,6 +101,9 @@ pub(crate) struct Admission {
     refusal: Option<String>,
     /// A started real-time render's reply.
     render_reply: Option<serde_json::Value>,
+    /// This admission's source Stop already re-sent the Reset's Stop in step 1 (ADR 0043 section
+    /// 2, "selected-source Stop while a Stop is pending"): step 5 applies nothing more for it.
+    source_stop_applied: bool,
 }
 
 /// What requests did: (submitted, held, deferred, first refusal).
@@ -276,12 +279,42 @@ impl StudioApp {
         if reset && let Some(player) = &self.player {
             player.fence_midi_sync(self.admission.reset_generation);
         }
-        let stop = matches!(cause, Cause::Stop | Cause::Source(lifecycle::SourceAction::Stop))
+        // The old session's queued input is rejected at its reset (ADR 0043 amendment 2026-12-07
+        // (2), item 3, rule 10, with the Player retained): every open input's ingress cutoff is
+        // taken here, before any receipt can complete the Reset, so nothing a port offered before
+        // the replacement acts in the new session on either path; the button messages waiting
+        // behind a pending Stop are the old session's too. The guard, its revisions and the routes
+        // are untouched.
+        if reset {
+            if let Some(player) = &self.player {
+                player.cancel_midi_buttons();
+            }
+            self.midi_transport.waiting.clear();
+        }
+        let source_stop = matches!(cause, Cause::Source(lifecycle::SourceAction::Stop));
+        let stop = matches!(cause, Cause::Stop)
+            || source_stop
             || self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
         if reset || stop {
             self.lifecycle.held.drop_held();
             self.lifecycle.deferred.discard();
             self.admission.resume_check = false;
+        }
+        // A followed Stop's ingress cancellation (record section 2, amended 2026-12-05): the button
+        // messages queued behind a pending Stop arrived before it, so they are canceled as an
+        // ordinary Stop cancels them (an older Play or Record never runs after this Stop). Later
+        // messages of the same dispatch still queue behind the pending Stop.
+        if source_stop {
+            self.midi_transport.waiting.clear();
+        }
+        // The same section: in Reset a source Stop re-sends Stop, and that required Stop is
+        // executed exactly once even if the receipt delivery of this admission would complete the
+        // Reset. It is executed here, before the drain, so the pre-drain phase (Reset) is the one
+        // it acts in and Reset completion waits for it too; step 5 applies nothing more for it.
+        if source_stop && self.player.is_some() && self.lifecycle.phase == (TransportPhase::StopPending { then: AfterStop::Reset }) {
+            let applied = self.lifecycle_admit_source(lifecycle::SourceAction::Stop);
+            self.account(&applied, None);
+            self.admission.source_stop_applied = true;
         }
         if self.player.is_some()
             && matches!(self.lifecycle.phase, TransportPhase::StopPending { then: AfterStop::Resume(_) })
@@ -377,6 +410,12 @@ impl StudioApp {
                 self.admission.reset_preparation_pending = false;
                 self.publish_transport();
             }
+            // Re-sent in step 1 already (a source Stop in Reset): exactly once.
+            Cause::Source(lifecycle::SourceAction::Stop) if std::mem::take(&mut self.admission.source_stop_applied) => {}
+            // Duplicate filtering after the matrix's precedence and against fresh state: this
+            // admission drained every receipt (an applied intention is retired) and refreshed the
+            // position before this step (record section 2, pending-locate equivalence).
+            Cause::Source(lifecycle::SourceAction::Locate(at)) if self.player.is_some() && self.locate_duplicate(at) => {}
             Cause::Source(action) if self.player.is_some() => {
                 let applied = self.lifecycle_admit_source(action);
                 self.account(&applied, None);

@@ -36,7 +36,8 @@ fn app_with(t: &mut T, stored: Value, inputs: &[&str], following: bool) {
     let mut world = facts(inputs);
     t.app.push_sync_source(&world);
     if following {
-        world.guard = Some(MidiGuardView { source: t.app.midi_sync.follow.current.clone(), ..MidiGuardView::default() });
+        world.guard =
+            Some(MidiGuardView { source: t.app.midi_sync.follow.current.clone(), source_opening: Some((1, 0)), ..MidiGuardView::default() });
     }
     t.app.midi_sync.world = Some(world);
     t.frames(3);
@@ -96,7 +97,7 @@ fn a_follow_click_chooses_the_source_and_its_caption_line_and_ext_follow() {
     // In force (the MIDI side acknowledged): following.
     let current = t.app.midi_sync.follow.current.clone();
     if let Some(w) = &mut t.app.midi_sync.world {
-        w.guard = Some(MidiGuardView { source: current, ..MidiGuardView::default() });
+        w.guard = Some(MidiGuardView { source: current, source_opening: Some((1, 0)), ..MidiGuardView::default() });
     }
     t.frames(3);
     assert_eq!(all(&t, "sync_source_line")[0].0, "Sync source: Drum · Transport · following");

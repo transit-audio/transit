@@ -15,7 +15,8 @@ fn entry(name: &str, mode: &str) -> Value {
 }
 
 fn guard_following(app: &StudioApp) -> MidiGuardView {
-    MidiGuardView { source: app.midi_sync.follow.current.clone(), ..MidiGuardView::default() }
+    // In force, the port open and its button configuration applied by the ingress worker.
+    MidiGuardView { source: app.midi_sync.follow.current.clone(), source_opening: Some((1, 0)), ..MidiGuardView::default() }
 }
 
 /// A world with `inputs` connected and `guard` as the configuration in force.

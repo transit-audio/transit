@@ -13,12 +13,13 @@ use serde_json::json;
 use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
 
-const START: u8 = 0xfa;
+pub(super) const START: u8 = 0xfa;
 const CONTINUE: u8 = 0xfb;
-const STOP: u8 = 0xfc;
+pub(super) const STOP: u8 = 0xfc;
 
-/// A rig with the input `Drum` enumerated, chosen with Follow: Transport and followed.
-fn following(name: &str) -> (Rig, PortKey) {
+/// A rig with the input `Drum` enumerated, chosen with Follow: Transport and followed (in force,
+/// and the ingress worker judging its port by its current configuration).
+pub(super) fn following(name: &str) -> (Rig, PortKey) {
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
     let mut r = Rig::new(fake, name);
@@ -30,26 +31,23 @@ fn following(name: &str) -> (Rig, PortKey) {
     (r, drum)
 }
 
-fn send(r: &Rig, key: &PortKey, bytes: &[u8]) {
+pub(super) fn send(r: &Rig, key: &PortKey, bytes: &[u8]) {
     assert!(r.fake.input_port(key).unwrap().deliver(0, bytes));
 }
 
-/// The followed device's Start, offered again at each step until transit plays: the ingress
-/// worker takes a newly opened port's configuration asynchronously, and what the port offers before
-/// it has is not taken (a later Start while playing has no effect).
-fn start_by_source(r: &mut Rig, key: &PortKey, what: &str) {
-    r.until(what, |r| {
-        send(r, key, &[START]);
-        r.app.is_playing()
-    });
+/// The followed device's Start, sent once: following is reported only once the ingress worker
+/// judges the port by its current configuration, so one Start starts transit.
+pub(super) fn start_by_source(r: &mut Rig, key: &PortKey, what: &str) {
+    send(r, key, &[START]);
+    r.until(what, |r| r.app.is_playing());
 }
 
-fn stopped(r: &mut Rig) -> bool {
+pub(super) fn stopped(r: &mut Rig) -> bool {
     r.app.lifecycle.phase == TransportPhase::Stopped && !r.app.is_playing()
 }
 
 /// One message of the followed port, as `take_midi_buttons` hands it to the feed.
-fn offered(r: &Rig, seq_after: u64, bytes: &[u8]) -> transit_playback::ButtonEvent {
+pub(super) fn offered(r: &Rig, seq_after: u64, bytes: &[u8]) -> transit_playback::ButtonEvent {
     let (opening, cutoff) = r.app.player.as_ref().unwrap().midi_guard_view().unwrap().source_opening.expect("the followed port is open");
     let mut raw = transit_midi_io::TransportEnvelope { bytes: [0; 13], len: bytes.len() as u8, host_arrival_ns: 0, seq: cutoff + seq_after };
     raw.bytes[..bytes.len()].copy_from_slice(bytes);

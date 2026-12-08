@@ -36,8 +36,21 @@ impl StudioApp {
     /// Which path `event` takes. `followed`: [`StudioApp::followed_source`], read once for the batch.
     pub(crate) fn source_path(&self, event: &ButtonEvent, followed: Option<&(SelectedSource, String)>) -> Path {
         let Some(current) = &self.midi_sync.follow.current else { return Path::Buttons };
-        if current.port.name != event.device {
-            return Path::Buttons;
+        // The port, not its name: inputs may share a name (two ports of one device, or a missing
+        // source of another backend and a current input), so the opening the message arrived on
+        // is resolved to its port first. An opening the Player no longer has (closed or lost: its
+        // offers are refused there anyway) fails closed when its name is the source's.
+        match self.player.as_ref().and_then(|p| p.midi_input_port(event.generation)) {
+            Some(key)
+                if current.port.same_port(&SyncPort {
+                    backend: key.backend.as_str().into(),
+                    name: key.name.clone(),
+                    ordinal: key.ordinal,
+                    id: key.id.clone(),
+                }) => {}
+            Some(_) => return Path::Buttons,
+            None if current.port.name == event.device => return Path::Discard,
+            None => return Path::Buttons,
         }
         let decoded = crate::host::lifecycle::decode(event.raw.message());
         let Some((selected, _)) = followed else {
@@ -73,13 +86,12 @@ impl StudioApp {
                 seq: event.raw.seq,
             }),
             SourceMessage::Stop => SourceAction::Stop,
+            // Duplicate filtering runs inside the admission, after the drain and the refresh
+            // (`Cause::Source` in `crate::host::admission`): never against a stale intention or
+            // position (record section 2: the matrix first, then duplicate filtering).
             SourceMessage::SongPosition(p) => {
                 let session = self.engine.session();
-                let at = session.tempo.tick_to_samples(p.ticks(), session.sample_rate);
-                if self.locate_duplicate(at) {
-                    return None;
-                }
-                SourceAction::Locate(at)
+                SourceAction::Locate(session.tempo.tick_to_samples(p.ticks(), session.sample_rate))
             }
         };
         self.midi_transport.dispatching = true;
@@ -115,7 +127,9 @@ impl StudioApp {
     }
 
     /// A Song Position (or a button Locate) to `at` is a duplicate to suppress (record section 2,
-    /// pending-locate equivalence; 2026-12-06 ruling 8): only in a column where suppression is
+    /// pending-locate equivalence; 2026-12-06 ruling 8). Read only inside an admission after its
+    /// drain and refresh, so an intention whose receipt was waiting is retired and the position is
+    /// fresh. Only in a column where suppression is
     /// eligible (never Reset or Rendering, never while the count is uncertain), never while a held
     /// start can still move the transport, and then either the effective latest position intention
     /// (the pending operation admitted last) leaves the transport at exactly `at` and no pending
