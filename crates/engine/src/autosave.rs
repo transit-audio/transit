@@ -40,7 +40,7 @@ pub struct Autosaver {
 pub struct Ticket(u64);
 
 enum Job {
-    Write(Arc<Session>, Option<String>, Option<Recording>, u64),
+    Write(Arc<Session>, Option<String>, Option<Box<Recording>>, u64),
     /// Done with the session's folder: keep it for the next launch, or delete it.
     Close(bool),
     Flush(Sender<std::result::Result<(), String>>),
@@ -65,7 +65,7 @@ impl Autosaver {
     /// recording running in it. The ticket says when it is on disk (see [`Autosaver::landed`]).
     pub fn write(&self, session: Arc<Session>, origin: Option<String>, recording: Option<Recording>) -> Ticket {
         let n = self.queued.fetch_add(1, Ordering::Relaxed) + 1;
-        self.send(Job::Write(session, origin, recording, n));
+        self.send(Job::Write(session, origin, recording.map(Box::new), n));
         Ticket(n)
     }
 
@@ -136,7 +136,7 @@ impl Writer {
                 (Some(_), last) => last.map_or(Duration::ZERO, |t| INTERVAL.saturating_sub(t.elapsed())),
             };
             match jobs.recv_timeout(wait) {
-                Ok(Job::Write(session, origin, recording, n)) => self.pending = Some((session, origin, recording, n)),
+                Ok(Job::Write(session, origin, recording, n)) => self.pending = Some((session, origin, recording.map(|r| *r), n)),
                 Ok(Job::Flush(reply)) => {
                     self.write_pending();
                     let _ = reply.send(self.written.clone());
@@ -451,7 +451,7 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
     let pass = match journal_pass(left) {
         Midi::None => None,
-        Midi::Pass(pass) => Some(pass),
+        Midi::Pass(pass) => Some(*pass),
         Midi::Unavailable { why, listed } => {
             // The MIDI the pass recorded can't be had: its audio is never placed without it (#25).
             // The status line gets the short form; the warning and the unplaced takes say what to do.
@@ -687,7 +687,7 @@ enum Midi {
     /// already holds the pass's clips.
     None,
     /// The journal, read back for placing (a journal holding no event places nothing).
-    Pass(crate::midi_journal::JournalPass),
+    Pass(Box<crate::midi_journal::JournalPass>),
     /// The plan names a journal recovery cannot use, said in `why`; `listed` is the journal when
     /// it is one transit wrote, to list with the pass. The journal is left exactly as it is.
     Unavailable { why: String, listed: Option<PathBuf> },
@@ -723,7 +723,7 @@ fn journal_pass(left: &Leftover) -> Midi {
     // The audio takes of the same pass: its laps are cut through the same end as theirs.
     let takes = plan_of(&left.dir).map(|p| p.takes).unwrap_or_default();
     match crate::midi_journal::read_pass(journal, takes) {
-        Ok(pass) => Midi::Pass(pass),
+        Ok(pass) => Midi::Pass(Box::new(pass)),
         Err(err) => unavailable(format!("its MIDI journal could not be read ({err})"), true),
     }
 }

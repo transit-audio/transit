@@ -809,7 +809,7 @@ fn prepare_audio(
                     None => match take_audio(e, &path) {
                         Ok(got) => got,
                         Err(entry) => {
-                            out.unplaced.extend(entry.map(|entry| Unreadable { member, track: tid, entry }));
+                            out.unplaced.extend(entry.map(|entry| Unreadable { member, track: tid, entry: *entry }));
                             continue;
                         }
                     },
@@ -1130,14 +1130,14 @@ impl Got {
 /// The audio of the take at `path`: played from the file when it is long (over the setting or the
 /// decode limit, ADR 0035), else decoded. `Err(Some(entry))` for a take that can be neither (the
 /// entry the session keeps for it, said loudly), `Err(None)` for an empty or missing file (said).
-fn take_audio(e: &mut Engine, path: &Path) -> std::result::Result<Got, Option<transit_model::UnplacedTake>> {
+fn take_audio(e: &mut Engine, path: &Path) -> std::result::Result<Got, Option<Box<transit_model::UnplacedTake>>> {
     let rate = e.session().sample_rate.hz();
     if let Some((info, len)) = super::disk::probe(path).filter(|(info, _)| super::disk::streams(e.session(), info)) {
         match super::disk::open_disk_audio(path, len, rate) {
             Ok(audio) => return Ok(Got::Disk(audio)),
             Err(why) if super::disk::over_decode_limit(&info) => {
                 let held = Held::Sized { frames: info.frames, channels: info.channels, rate: info.sample_rate };
-                return Err(Some(refuse_take(e, path, &held, Some(&why))));
+                return Err(Some(Box::new(refuse_take(e, path, &held, Some(&why)))));
             }
             // Short enough to hold: it is decoded instead.
             Err(why) => log::info!("{why}; the take is held in memory"),
@@ -1145,14 +1145,15 @@ fn take_audio(e: &mut Engine, path: &Path) -> std::result::Result<Got, Option<tr
     }
     let bytes = read_file(path).map_err(|err| {
         e.message(err.to_string());
-        unreadable_take(path)
+        unreadable_take(path).map(Box::new)
     })?;
     match transit_audio_io::decode(&bytes, None) {
         Ok((_, buf)) => Ok(Got::Memory(buf)),
-        Err(err @ transit_audio_io::AudioError::TooLarge(_)) => Err(Some(refuse_take(e, path, &Held::Unsized(err.to_string()), None))),
+        Err(err @ transit_audio_io::AudioError::TooLarge(_)) => Err(Some(Box::new(refuse_take(e, path, &Held::Unsized(err.to_string()), None)))),
         Err(err) => {
             e.message(format!("{}: {err}", path.display()));
-            Err((!bytes.is_empty()).then(|| transit_model::UnplacedTake::new(path.display().to_string(), "could not be decoded".into(), None, false)))
+            Err((!bytes.is_empty())
+                .then(|| Box::new(transit_model::UnplacedTake::new(path.display().to_string(), "could not be decoded".into(), None, false))))
         }
     }
 }
