@@ -1,6 +1,7 @@
-//! ADR 0043 slice 1 (installment 1b), the neutrality rule before the slice's activation: a
-//! nonempty restored sync configuration, one that names the button device itself as the source,
-//! stays effectively Off, and the MIDI transport buttons behave exactly as with no configuration.
+//! ADR 0043 slice 1: a nonempty restored sync configuration, one that names the button device itself
+//! as the source, follows nothing (installment 1e activates output only: the input request is
+//! unavailable), its output is effective but served only when connected, and the MIDI transport
+//! buttons behave exactly as with no configuration.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::{Services, StudioApp};
@@ -46,7 +47,7 @@ fn script(app: &mut StudioApp) -> Vec<(bool, bool, i64, i64, i64, String)> {
 }
 
 #[test]
-fn a_restored_sync_configuration_stays_off_and_changes_no_button_behavior() {
+fn a_restored_sync_configuration_follows_nothing_and_changes_no_button_behavior() {
     let port = |name: &str| json!({"backend": "winmm", "name": name, "ordinal": 0, "id": ""});
     let configured = json!({
         "inputs": [{"port": port("Controller"), "mode": "transport", "input_delay_ms": 3.0},
@@ -57,8 +58,13 @@ fn a_restored_sync_configuration_stays_off_and_changes_no_button_behavior() {
     // The one requested source is the button device itself (an ambiguous file would request none).
     assert_eq!(restored.ui.midi_sync.requested_source().map(|i| i.port.name.as_str()), Some("Controller"));
     let controller = transit_model::midi_sync::SyncPort { backend: "winmm".into(), name: "Controller".into(), ..Default::default() };
-    assert!(restored.ui.midi_sync.effective_source().is_none(), "no effective source before activation");
-    assert_eq!(restored.ui.midi_sync.effective_output(&controller), transit_model::midi_sync::EffectiveOutput::OFF);
+    assert!(restored.ui.midi_sync.effective_source().is_none(), "no input is followed in installment 1e");
+    // Output activation (installment 1e): the stored Transport and Song Position act, Clock and
+    // Idle clock do not; the device-free Player has no MIDI port connected, so nothing is served.
+    let effective = restored.ui.midi_sync.effective_output(&controller);
+    assert_eq!((effective.transport, effective.song_position, effective.clock, effective.idle_clock), (true, true, false, false));
+    let world = restored.sync_world();
+    assert_eq!(restored.served_sync_outputs(&world).map(|served| served.len()), Some(0), "a port that is not connected is never served");
     let mut plain = app(json!({}));
     let (with, without) = (script(&mut restored), script(&mut plain));
     assert!(with.iter().any(|s| s.0) && with.iter().any(|s| !s.0), "the script plays and stops: {with:?}");
