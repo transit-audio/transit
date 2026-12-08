@@ -642,8 +642,11 @@ mod move_tests {
         let t = e.session().tracks[0].id.0;
         let vol = format!("track:{t}:volume");
         e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:1:volume", "scope": "profile", "range": [0.1, 0.9]})).unwrap();
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "range": [0.1, 0.9], "from": {"target": "strip:1:volume", "scope": "profile"}}))
-            .unwrap();
+        e.execute(
+            "midi.map",
+            &json!({"source": src("K", 7), "target": vol, "range": [0.1, 0.9], "from": {"target": "strip:1:volume", "scope": "profile"}}),
+        )
+        .unwrap();
         assert!(e.midi_profile().is_empty());
         // A profile mapping made since, on the same source (no undo step of its own).
         e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:2:volume", "scope": "profile"})).unwrap();
