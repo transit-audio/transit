@@ -20,7 +20,7 @@ fn monitor_sysex_capture_reaches_unrouted_monitor_with_loss_counts_and_no_ingres
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 3,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -80,7 +80,7 @@ fn sysex_sent_once_the_routes_are_acknowledged_reaches_the_monitor() {
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 3,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -116,7 +116,7 @@ fn sysex_sent_once_the_routes_are_acknowledged_reaches_a_monitor_switched_on_bet
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 3,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -156,7 +156,7 @@ fn monitored_with(enabled: bool, config: InputConfig) -> (monitor::Hub, Pump, Fa
     let (handle, consumer) = fake.io().open_input(&key, config).unwrap();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 3,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -308,7 +308,7 @@ pub(super) fn pump(lane: action_lane::Control<Packet, ActionResult>) -> (SyncSen
 fn input(consumer: InputConsumer, permit: sources::Permit) -> Update {
     Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 1,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -753,7 +753,7 @@ fn one_raw_consumer_fans_out_with_independent_channels_and_identical_timestamps(
     let b = Route { target: (TrackId(8), transit_mix::INSTRUMENT_SLOT, SlotGen::VACANT), channels: 1 << 1, ..a };
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 1,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -804,7 +804,7 @@ fn reconfiguration_retires_only_removed_routes_and_new_routes_skip_old_raw_offer
     let target = route();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 1,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -859,7 +859,7 @@ fn pending_initial_route_preserves_post_boundary_input_until_acknowledged() {
     let (handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 1,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -906,7 +906,7 @@ fn monitor_on_a_route_attached_later_keeps_its_backlog_and_the_monitor_sees_each
     let (handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 1,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -957,7 +957,7 @@ fn monitor_on_a_port_without_an_admitting_route_is_trimmed_past_512_pending() {
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 1,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -1043,7 +1043,7 @@ fn a_preempted_echo_push_after_a_revocation_is_dropped_by_route_generation() {
     let echoing = Route { echo: true, ..route() };
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: 1,
         mon: Mon::default(),
         guard: storm::Guard::default(),

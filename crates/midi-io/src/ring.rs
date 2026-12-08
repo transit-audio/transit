@@ -174,6 +174,13 @@ impl InputBoundary {
     pub fn set_transport_enabled(&self, enabled: bool) {
         self.shared.transport_disabled.store(!enabled, Ordering::Release);
     }
+    /// Whether independent transport publication is enabled ([`Self::set_transport_enabled`]): the
+    /// input callback reads it for each offer, and a consumer can read it for each transport copy
+    /// it takes, so both judge a message by the switch as it is now. One atomic load.
+    #[must_use]
+    pub fn transport_enabled(&self) -> bool {
+        !self.shared.transport_disabled.load(Ordering::Acquire)
+    }
     /// Configure raw learned-source copies on control. Capture a cutoff after a change to
     /// invalidate offers during the transition; this never executes a transport action.
     pub fn set_transport_sources(&self, sources: &[crate::TransportSource]) {

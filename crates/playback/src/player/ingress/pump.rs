@@ -53,16 +53,15 @@ impl Pump {
         });
         for _ in 0..sources::PORTS {
             match self.receive.try_recv() {
-                Ok(Update::Buttons(number, buttons)) => {
+                Ok(Update::Buttons(mut buttons)) => {
+                    // Each input's learned sources are moved in (swapped with what it held, which
+                    // goes with the update), never copied: no allocation here.
                     for input in &mut self.inputs {
-                        let config = buttons.iter().find(|(id, _, _)| *id == input.id);
-                        input.buttons_enabled = config.is_some_and(|(_, enabled, _)| *enabled);
-                        input.buttons = config.map(|(_, _, sources)| sources.clone()).unwrap_or_default();
+                        match buttons.iter_mut().find(|(id, _, _)| *id == input.id) {
+                            Some((_, _, sources)) => std::mem::swap(&mut input.buttons, sources),
+                            None => input.buttons.clear(),
+                        }
                     }
-                    // Published after the configuration is in place: control reads it as "every
-                    // message scanned from now on is judged by this configuration" (ADR 0043
-                    // amendment 2026-12-07 (2), item 3: a source is followed only from then).
-                    self.shared.buttons_applied.store(number, Ordering::Release);
                 }
                 Ok(Update::Input(input)) => {
                     if self.inputs.len() < sources::PORTS && input.healthy() {
@@ -243,7 +242,7 @@ impl Pump {
         }
         let learning = self.shared.learn.load(Ordering::Acquire);
         for input in &mut self.inputs {
-            let Input { id, consumer, mon, buttons_enabled, .. } = input;
+            let Input { id, consumer, mon, boundary, .. } = input;
             consumer.scan_transport(|raw, independent| {
                 let short = InputEvent {
                     bytes: [raw.bytes[0], raw.bytes[1], raw.bytes[2]],
@@ -277,7 +276,7 @@ impl Pump {
                 // Suspended (#760) with Learn armed, a transport copy is not forwarded: what
                 // follows the boundary is captured (Learn) or not once the worker resumes, from the
                 // musical copy it keeps; what precedes it has no effect either way.
-                if independent && (!suspended || forward) && raw.bytes[0] != 0xf8 && *buttons_enabled && captured.is_none() {
+                if independent && (!suspended || forward) && raw.bytes[0] != 0xf8 && captured.is_none() && boundary.transport_enabled() {
                     self.transport_out.push(*id, raw);
                     worked = true;
                 }
@@ -485,7 +484,7 @@ impl Drop for Pump {
                 Ok(Update::Echo(echo)) => drop(echo),
                 Ok(Update::Monitor(tap)) => drop(tap),
                 Ok(Update::Maps(maps)) => drop(maps),
-                Ok(Update::Buttons(_, buttons)) => drop(buttons),
+                Ok(Update::Buttons(buttons)) => drop(buttons),
                 Ok(Update::Lane(lane)) => drop(lane),
                 Ok(Update::Resume { .. }) => {}
                 Ok(Update::Routes { routes, .. }) => {

@@ -252,6 +252,9 @@ struct Input {
     storm: Arc<AtomicBool>,
     /// The open was in flight at an audio device handover and is kept (#760).
     carried: bool,
+    /// A button cutoff was taken while the open was in flight (its reply not yet consumed): the
+    /// reply takes the cutoff when it attaches the input ([`Native::cancel_buttons`]).
+    cut_on_attach: bool,
 }
 
 /// A port the storm detector muted (#99). Kept by key, so closing and reopening the port (an
@@ -648,10 +651,21 @@ impl Native {
                         // nothing it received before now acts (#760). The routes this service
                         // makes take a cutoff drawn later still.
                         let floor = if input.carried { boundary.cutoff() } else { 0 };
-                        match self.worker.attach_input(consumer, Arc::clone(&input.storm), floor, self.buttons.enabled(&input.key)) {
+                        // A cutoff taken while the open was in flight (a reset, a Stop) covers what
+                        // the port offered before now.
+                        let cut = if input.carried {
+                            floor
+                        } else if input.cut_on_attach {
+                            boundary.cutoff()
+                        } else {
+                            0
+                        };
+                        // The port's switch as control holds it, before the worker sees the port.
+                        boundary.set_transport_enabled(self.buttons.enabled(&input.key));
+                        match self.worker.attach_input(consumer, Arc::clone(&input.storm), floor) {
                             Ok(id) => {
-                                if std::mem::take(&mut input.carried) {
-                                    self.buttons.cutoffs.insert(id, floor);
+                                if std::mem::take(&mut input.carried) | std::mem::take(&mut input.cut_on_attach) {
+                                    self.buttons.cutoffs.insert(id, cut);
                                 }
                                 input.attached = Some((id, boundary));
                                 input.dirty = true;
@@ -803,6 +817,7 @@ impl Native {
                         lost: false,
                         storm: Arc::default(),
                         carried: false,
+                        cut_on_attach: false,
                     }),
                     Err(error) => {
                         self.status.error = Some(error.into());

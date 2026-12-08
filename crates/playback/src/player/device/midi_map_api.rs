@@ -192,6 +192,18 @@ impl Player {
         }
     }
 
+    /// A followed sync source's Stop, before its admission: its ingress cancellation cutoff. Every
+    /// other input's offers so far are canceled as by [`Player::cancel_midi_buttons`]; on the
+    /// source's own opening `generation` (the Stop's [`crate::ButtonEvent::generation`]) only what
+    /// it offered before the Stop's sequence `seq`. Nothing happens while the MIDI side is busy.
+    pub fn cancel_midi_buttons_at_source_stop(&self, generation: u64, seq: u64) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.cancel_buttons_at_source_stop(generation, seq);
+        }
+    }
+
     /// The input port of the opening `generation` a [`crate::ButtonEvent`] names: its identity
     /// (backend, name, ordinal, id), so a caller tells apart ports that share a name. `None` when
     /// that opening is closed or lost (its offers are refused anyway), without MIDI, or while busy.

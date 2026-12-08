@@ -14,13 +14,13 @@ fn complete_transport_reaches_control_without_routes_monitor_or_learn() {
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     send.send(Update::Input(Box::new(Input {
         id: 7,
+        boundary: consumer.boundary(),
         consumer,
         routes: Vec::new(),
         mon: Mon::default(),
         guard: storm::Guard::default(),
         live: false,
         buttons: Vec::new(),
-        buttons_enabled: true,
     })))
     .ok()
     .unwrap();
@@ -112,13 +112,13 @@ fn learn_chooses_first_wire_candidate_across_both_copies_and_never_replays_it() 
     consumer.boundary().set_transport_sources(&[transit_midi_io::TransportSource { channel: None, note: false, number: 20 }]);
     send.send(Update::Input(Box::new(Input {
         id: 7,
+        boundary: consumer.boundary(),
         consumer,
         routes: Vec::new(),
         mon: Mon::default(),
         guard: storm::Guard::default(),
         live: false,
         buttons: Vec::new(),
-        buttons_enabled: true,
     })))
     .ok()
     .unwrap();

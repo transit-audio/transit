@@ -19,11 +19,6 @@ pub(super) struct Buttons {
     pub(super) sent: Vec<(u64, bool, Vec<transit_model::MidiSource>)>,
     /// Acknowledged guard updates so far ([`Native::update_guard`]).
     guard_revision: u64,
-    /// Per attached input (its opening), the number of the button configuration that last changed
-    /// whether its buttons are enabled: until the ingress worker has applied that configuration
-    /// it may still scan the port's messages under the previous one, consuming a transport message
-    /// it does not forward ([`Native::buttons_ready`]).
-    ready_from: BTreeMap<u64, u64>,
 }
 
 /// The outcome of the acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c).
@@ -119,11 +114,11 @@ pub struct GuardView {
     /// The effective source of the configuration in force.
     pub source: Option<GuardSource>,
     /// The in-force source port's current opening and its ingress cutoff, (opening, offered
-    /// sequence), while that port is attached and the ingress worker has applied the button
-    /// configuration it holds for that opening (before that, a transport message the worker scans
-    /// is judged by the previous configuration and may be consumed without being forwarded, so
-    /// the port is not followed yet: ADR 0043 amendment 2026-12-07 (2), item 3, rule 2's
-    /// `pending`).
+    /// sequence), while that port is attached. Whether its transport messages are forwarded is
+    /// control's own switch, which the input callback and the ingress worker read for every
+    /// message, so an attached port is judged by the configuration control holds from the moment
+    /// control holds it: no queued configuration has to be applied first (ADR 0043 amendment
+    /// 2026-12-07 (2), item 3, rule 2's `pending` ends with the configuration in force).
     pub source_opening: Option<(u64, u64)>,
     /// The latest guard revision and the revision in force (control's rising sequence).
     pub revision: u64,
@@ -165,6 +160,12 @@ impl Buttons {
         }
         self.sending = both;
         None
+    }
+
+    /// The cutoff of the opening `id` rises to `at` (it never falls).
+    fn raise(&mut self, id: u64, at: u64) {
+        let cutoff = self.cutoffs.entry(id).or_insert(0);
+        *cutoff = (*cutoff).max(at);
     }
 
     fn admits(&self, key: &PortKey, generation: u64, seq: u64) -> bool {
@@ -237,14 +238,49 @@ impl Native {
             return;
         }
         // Cut off even delayed publications, before changing the guard or switch.
-        for input in &self.inputs {
-            if let Some((id, boundary)) = &input.attached {
-                self.buttons.cutoffs.insert(*id, boundary.cutoff());
-            }
-        }
+        self.cut_inputs(None);
         self.buttons.profiles = profiles;
         self.buttons.active = true;
         self.sync_buttons();
+        self.publish_switches();
+    }
+
+    /// Each attached input's switch, as control holds it now, on its boundary: the input callback
+    /// reads it before publishing a transport copy and the ingress worker for every copy it scans,
+    /// so the switch is in force for both at once, whether or not the worker's queue took the
+    /// configuration (a refused or not yet applied one changes only the learned sources it
+    /// carries). Called after every change of what [`Buttons::enabled`] reads.
+    fn publish_switches(&self) {
+        for input in &self.inputs {
+            if let Some((_, boundary)) = &input.attached {
+                boundary.set_transport_enabled(self.buttons.enabled(&input.key));
+            }
+        }
+    }
+
+    /// Takes the ingress cutoff on every input: each attached opening's cutoff rises to its offered
+    /// sequence now, and an input whose open is in flight (open on the device thread, its reply
+    /// not yet consumed) takes its cutoff when the reply attaches it, so nothing it offered before
+    /// then is admitted. `exact`: (opening, sequence) of a message whose own position is the
+    /// boundary for its opening (a followed Stop: what that port offered after it stays).
+    /// Returns the attached openings' cutoffs taken now.
+    fn cut_inputs(&mut self, exact: Option<(u64, u64)>) -> Vec<(u64, u64)> {
+        let mut cutoffs = Vec::new();
+        for input in &mut self.inputs {
+            match &input.attached {
+                Some((id, boundary)) => {
+                    let at = match exact {
+                        Some((opening, seq)) if opening == *id => seq,
+                        _ => boundary.cutoff(),
+                    };
+                    self.buttons.raise(*id, at);
+                    cutoffs.push((*id, at));
+                }
+                None if !input.closed && !input.failed && !input.lost => input.cut_on_attach = true,
+                None => {}
+            }
+        }
+        cutoffs
     }
 
     /// The hosted transport sender's guard request, settled (ADR 0043 section 5, installment 1d):
@@ -320,7 +356,7 @@ impl Native {
         let source_opening = source.as_ref().and_then(|s| {
             self.inputs.iter().filter(|i| !i.closed && !i.lost && s.is(&i.key)).find_map(|i| {
                 let (id, _) = i.attached.as_ref()?;
-                self.buttons_ready(*id).then(|| (*id, self.buttons.cutoffs.get(id).copied().unwrap_or(0)))
+                Some((*id, self.buttons.cutoffs.get(id).copied().unwrap_or(0)))
             })
         });
         GuardView {
@@ -332,13 +368,6 @@ impl Native {
             revision: self.guard_view.revision,
             settled: self.guard_view.settled,
         }
-    }
-
-    /// The ingress worker has applied the button configuration that last changed whether the
-    /// opening `id`'s buttons are enabled, so every message of that port it scans from now on is
-    /// judged by the configuration control holds (none for an opening no configuration named yet).
-    pub(super) fn buttons_ready(&self, id: u64) -> bool {
-        self.buttons.ready_from.get(&id).is_some_and(|number| self.worker.buttons_applied() >= *number)
     }
 
     /// The input port of the attached opening `id` (`None`: closed, lost or unknown).
@@ -368,21 +397,17 @@ impl Native {
     /// even when it is unchanged (a revision that moves inputs is acknowledged only once that queue
     /// accepted it).
     fn perform_guard(&mut self, sending: Vec<MidiOutPort>, force: bool) -> GuardUpdate {
-        let mut cutoffs = Vec::new();
-        for input in &self.inputs {
-            if let Some((id, boundary)) = &input.attached {
-                let cutoff = boundary.cutoff();
-                self.buttons.cutoffs.insert(*id, cutoff);
-                cutoffs.push((*id, cutoff));
-            }
-        }
+        let cutoffs = self.cut_inputs(None);
         let previous = std::mem::replace(&mut self.buttons.sending, sending.clone());
         let wanted = self.wanted_buttons();
         let accepted = (wanted == self.buttons.sent && !force) || self.worker.set_buttons(wanted.clone()).is_ok();
         if accepted && wanted != self.buttons.sent {
             self.buttons_sent(wanted);
         }
-        match self.buttons.settle_guard(previous, sending, accepted) {
+        let settled = self.buttons.settle_guard(previous, sending, accepted);
+        // Refused, the previous and the requested outputs both suppress: their switches are off.
+        self.publish_switches();
+        match settled {
             Some(revision) => GuardUpdate::Acknowledged { revision, cutoffs },
             None => GuardUpdate::Pending(GuardPending::Refused),
         }
@@ -420,17 +445,7 @@ impl Native {
     }
 
     /// The worker took `wanted`: the boundaries follow it, and a port it held before is cut off.
-    /// An opening whose enabled flag this configuration changes (or first names) is ready only once
-    /// the worker has applied it ([`Native::buttons_ready`]).
     fn buttons_sent(&mut self, wanted: Vec<(u64, bool, Vec<transit_model::MidiSource>)>) {
-        let number = self.worker.buttons_queued();
-        for (id, enabled, _) in &wanted {
-            let was = self.buttons.sent.iter().find(|(port, _, _)| port == id).map(|(_, on, _)| *on);
-            if was != Some(*enabled) {
-                self.buttons.ready_from.insert(*id, number);
-            }
-        }
-        self.buttons.ready_from.retain(|id, _| wanted.iter().any(|(port, _, _)| port == id));
         for input in &self.inputs {
             if let Some((id, boundary)) = &input.attached {
                 let sources: Vec<_> = wanted
@@ -460,12 +475,20 @@ impl Native {
         self.buttons.sending.clone()
     }
 
+    /// Cancels every offer so far on every input ([`Native::cut_inputs`]): a Stop's cancellation,
+    /// a lost lane, a session reset with the Player retained. An input whose open reply control
+    /// has not consumed yet is covered too: its cutoff is taken when the reply attaches it.
     pub(crate) fn cancel_buttons(&mut self) {
-        for input in &self.inputs {
-            if let Some((id, boundary)) = &input.attached {
-                self.buttons.cutoffs.insert(*id, boundary.cutoff());
-            }
-        }
+        self.cut_inputs(None);
+    }
+
+    /// A followed Stop's ingress cancellation cutoff (ADR 0043 section 2, amended 2026-12-05;
+    /// 2026-12-06 ruling 4), taken before its admission: every other input's offers so far are
+    /// canceled ([`Native::cancel_buttons`]); on the source's own opening `opening` only what it
+    /// offered before the Stop's sequence `seq` is (what it sent after the Stop, a Start that
+    /// follows it in the same batch, stays).
+    pub(crate) fn cancel_buttons_at_source_stop(&mut self, opening: u64, seq: u64) {
+        self.cut_inputs(Some((opening, seq)));
     }
 
     pub(crate) fn take_buttons(&mut self) -> (bool, Vec<ButtonEvent>) {

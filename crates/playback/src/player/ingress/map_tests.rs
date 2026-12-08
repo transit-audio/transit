@@ -50,7 +50,7 @@ fn build(routed: bool) -> Rig {
     };
     send.send(Update::Input(Box::new(Input {
         buttons: Vec::new(),
-        buttons_enabled: true,
+        boundary: consumer.boundary(),
         id: PORT,
         mon: Mon::default(),
         guard: storm::Guard::default(),
@@ -305,7 +305,7 @@ fn a_port_the_armed_learn_opens_keeps_its_first_message_when_the_worker_sees_bot
     rig.send
         .send(Update::Input(Box::new(Input {
             buttons: Vec::new(),
-            buttons_enabled: true,
+            boundary: consumer.boundary(),
             id: PORT + 1,
             mon: Mon::default(),
             guard: storm::Guard::default(),
@@ -415,7 +415,7 @@ fn a_thousand_ccs_a_second_on_two_ports_against_a_sixty_hertz_apply_loop_lose_no
     rig.send
         .send(Update::Input(Box::new(Input {
             buttons: Vec::new(),
-            buttons_enabled: true,
+            boundary: consumer2.boundary(),
             id: PORT + 1,
             mon: Mon::default(),
             guard: storm::Guard::default(),
@@ -565,7 +565,7 @@ fn an_input_attached_with_the_mappings_in_one_step_skips_what_preceded_its_mappi
     rig.send
         .send(Update::Input(Box::new(Input {
             buttons: Vec::new(),
-            buttons_enabled: true,
+            boundary: consumer2.boundary(),
             id: PORT + 1,
             mon: Mon::default(),
             guard: storm::Guard::default(),
