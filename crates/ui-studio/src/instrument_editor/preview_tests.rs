@@ -7,8 +7,9 @@
 //! - A render overtaken by a newer request for its instance is still stored, and the newer one
 //!   renders next: during a drag (posts while a render is in hand, on the real worker thread) the
 //!   picture trails the pointer by one render, never goes back, and lands on the newest request.
-//! - A render that runs in steps is cut short at its next step once a newer request for its
-//!   instance waits: what it has is stored and the newer one renders; the newest renders whole.
+//! - A render that runs in steps runs whole even when a newer request for its instance waits
+//!   (only whole renders are shown); it ends at its next step only when its editor closed, and is
+//!   then not stored.
 //! - Closing an editor drops its waiting request and its results, and a render in hand for it is
 //!   not stored; the thread ends when no editor is open and when the owner is gone.
 //! - The editors are served first come, first served: a replaced request keeps its place, a
@@ -126,10 +127,10 @@ impl Render for Stepped {
 }
 
 #[test]
-fn a_render_overtaken_by_a_newer_request_ends_at_its_next_step_and_the_newest_renders_whole() {
+fn a_render_overtaken_by_a_newer_request_runs_whole_and_only_a_closed_editor_ends_one_early() {
     // A pad drag at a high Damping: each strike render is up to four seconds of audio. A render
-    // whose request a newer one overtook stops at its next step and shows what it has, so the
-    // picture follows the pointer in steps instead of a whole render behind it.
+    // cut short is not its request's picture (it drew a ring that stopped dead where the render
+    // stopped), so a render whose request a newer one overtook runs to its end and is shown whole.
     let ctx = egui::Context::default();
     let (g, started, release) = gate();
     let req = |v| Stepped { v, gate: Arc::clone(&g) };
@@ -137,25 +138,28 @@ fn a_render_overtaken_by_a_newer_request_ends_at_its_next_step_and_the_newest_re
     w.show(&ctx, 1, req(1));
     assert_eq!(starts(&started), 11, "the first request's first step");
     for v in 2..=4 {
-        // The pointer moves during step 1 of request v - 1.
+        // The pointer moves during step 1 of request v - 1: that render still runs every step.
         w.show(&ctx, 1, req(v));
-        release.send(()).expect("the step waits");
-        assert_eq!(starts(&started), v * 10 + 1, "the overtaken render ended after one step; the newer one starts");
-        assert_eq!(w.show(&ctx, 1, req(v)), Some(&(v - 1, 1, false)), "its picture so far is shown");
+        for k in 2..=STEPS {
+            release.send(()).expect("the step waits");
+            assert_eq!(starts(&started), (v - 1) * 10 + k, "an overtaken render is not cut");
+        }
+        release.send(()).expect("the last step waits");
+        assert_eq!(starts(&started), v * 10 + 1, "the newer request renders next");
+        assert_eq!(w.show(&ctx, 1, req(v)), Some(&(v - 1, STEPS, true)), "the overtaken render is shown whole");
     }
-    // The pointer stops: request 4 is the newest, nothing overtakes it, it renders whole.
+    // The editor closes during step 1 of request 4: that render ends at its next step and is not
+    // stored. Another editor's request is the signal that the worker moved on.
+    w.retain(|_| false);
+    release.send(()).expect("the step waits");
+    w.show(&ctx, 2, req(9));
+    assert_eq!(starts(&started), 91, "the closed editor's render ended after one step");
+    assert!(!w.holds(1), "nothing is kept for the closed editor");
     for k in 2..=STEPS {
         release.send(()).expect("the step waits");
-        assert_eq!(starts(&started), 40 + k, "the newest request is never cut");
+        assert_eq!(starts(&started), 90 + k, "the open editor's newest request renders whole");
     }
-    // Another editor's request is the signal that the worker stored request 4 and moved on.
-    w.show(&ctx, 2, req(9));
     release.send(()).expect("the last step waits");
-    assert_eq!(starts(&started), 91);
-    assert_eq!(w.show(&ctx, 1, req(4)), Some(&(4, STEPS, true)), "the final picture is the newest request's, whole");
-    for _ in 1..=STEPS {
-        release.send(()).expect("the step waits");
-    }
 }
 
 #[test]

@@ -15,9 +15,10 @@
 //!   it has fallen [`FLOOR_DB`] below its peak for [`QUIET`] frames, and the window is that time
 //!   rounded up to a whole second, at least [`MIN_SECONDS`] and at most [`MAX_SECONDS`] (the render
 //!   stops there: the budget of one request).
-//! - **Stopping early** ([`render_until`]): a render asked to stop (the panel's worker asks when a
-//!   newer request for the same editor waits) ends at the next segment once the spectrum's
-//!   [`FFT_SIZE`] frames are in, and is marked incomplete. It is the same strike cut short: its
+//! - **Stopping early** ([`render_until`]): a render asked to stop (the panel's worker asks when
+//!   its editor closed, and never shows a render it asked to stop: a strike cut short is not the
+//!   request's picture) ends at the next segment once the spectrum's [`FFT_SIZE`] frames are in,
+//!   and is marked incomplete. It is the same strike cut short: its
 //!   partials and its outline up to where it stopped are the full render's, its window is the one
 //!   the strike so far implies (the longest while it still rings), and past its end the outline
 //!   reads 0.

@@ -26,6 +26,8 @@ mod hero_tests;
 #[cfg(test)]
 mod sections_tests;
 #[cfg(test)]
+mod strike_drag_tests;
+#[cfg(test)]
 mod test_rig;
 #[cfg(test)]
 mod width_tests;

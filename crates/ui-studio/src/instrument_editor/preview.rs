@@ -25,12 +25,13 @@
 //!   result (the Macro Oscillator's note and kind from the rendered request, the Resonator's window
 //!   from the rendered strike), so they match the picture while it trails; the model and chord
 //!   names follow the controls, as before.
-//! - **Cutting a render short:** while it renders, the worker tells the render whether a newer
-//!   request for its editor waits (or the editor closed) through [`Render::render_until`]; a kind
-//!   whose render runs in steps (the Resonator's strike, up to four seconds of audio) ends at its
-//!   next step and returns what it has, a picture of the same request cut short. So during a drag
-//!   the picture follows the pointer step by step, and the worker never spends a whole render on a
-//!   request already overtaken. The newest request is never cut: nothing newer waits for it.
+//! - **Only whole renders are shown:** a render overtaken by a newer request runs to its end. A
+//!   picture cut short is not the request's picture (a strike cut at 0.4 s drew a ring that stopped
+//!   dead under a four-second window while a pad was dragged), so the picture during a drag is
+//!   always a whole render, at most one render old. While it renders, the worker tells the render
+//!   through [`Render::render_until`] whether its editor closed (or the owner is gone); a kind whose
+//!   render runs in steps (the Resonator's strike) then ends at its next step, and a render told to
+//!   stop is discarded, never stored.
 //! - **Starting:** taking a request in and making sure a thread runs are separate steps. Every
 //!   [`Worker::show`] checks, whether or not its request changed, that a thread runs while a
 //!   request waits. If the thread cannot be started, the request stays waiting and the panel asks
@@ -52,6 +53,7 @@
 //!   the result in the same frame, with no thread and no waiting; a test that posts while a render
 //!   is in hand uses a worker that spawns the real thread ([`Worker::threaded`]).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(test)]
 use std::sync::mpsc::Receiver;
@@ -71,8 +73,9 @@ pub trait Render: Clone + PartialEq + Send + 'static {
     /// Renders the request (allocates; never on the audio thread).
     fn render(&self) -> Self::Out;
 
-    /// Renders the request, ending early when `stop` returns `true` (a newer request for the same
-    /// editor waits, or the editor closed) if the kind can: the default renders it whole.
+    /// Renders the request, ending early when `stop` returns `true` (its editor closed, or the
+    /// owner is gone) if the kind can: the default renders it whole. A render told to stop is
+    /// discarded, never shown.
     fn render_until(&self, stop: &dyn Fn() -> bool) -> Self::Out {
         let _ = stop;
         self.render()
@@ -175,13 +178,6 @@ impl<R> Inbox<R> {
         Step::Wait
     }
 
-    /// Whether a render in hand for `uid` should end early: a newer request for it waits, or it is
-    /// no longer wanted (its editor closed, the owner is gone).
-    #[must_use]
-    pub fn overtaken(&self, uid: u64) -> bool {
-        self.waiting.contains_key(&uid) || !self.keep(uid)
-    }
-
     /// Whether a render of `uid` that just finished is stored: yes while its editor is open, even
     /// when a newer request for it arrived during the render (that one renders next and replaces
     /// it, so a drag shows a picture one render behind the pointer instead of none); not when its
@@ -212,17 +208,51 @@ impl<R> Inbox<R> {
     }
 }
 
+/// Tests: the points where the worker thread tells a probe what it does with a request, so a test
+/// can hold the thread there and drive a real render step by step (no clock).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Probe {
+    /// The render in hand asks whether to stop (a kind that renders in steps asks after each).
+    Asked,
+    /// The render's result was stored for the panel to collect.
+    Stored,
+}
+
+/// Tests: a probe the worker thread calls at each [`Probe`] point.
+#[cfg(test)]
+pub type ProbeFn<R> = Arc<dyn Fn(Probe, &R) + Send + Sync>;
+
 /// What the panel and the worker thread share.
 struct Shared<R: Render> {
     inbox: Mutex<Inbox<R>>,
     wake: Condvar,
     /// The completed results not yet collected by the panel. Lock order: `inbox`, then `done`.
     done: Mutex<HashMap<u64, R::Out>>,
+    /// Tests: the probe the worker thread calls, if any.
+    #[cfg(test)]
+    probe: Option<ProbeFn<R>>,
 }
 
 impl<R: Render> Default for Shared<R> {
     fn default() -> Self {
-        Shared { inbox: Mutex::new(Inbox::default()), wake: Condvar::new(), done: Mutex::new(HashMap::new()) }
+        Shared {
+            inbox: Mutex::new(Inbox::default()),
+            wake: Condvar::new(),
+            done: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            probe: None,
+        }
+    }
+}
+
+impl<R: Render> Shared<R> {
+    /// Tests: tells the probe, if any.
+    #[cfg(test)]
+    fn probe(&self, p: Probe, req: &R) {
+        if let Some(f) = &self.probe {
+            f(p, req);
+        }
     }
 }
 
@@ -388,6 +418,15 @@ impl<R: Render> Worker<R> {
         w
     }
 
+    /// Tests: a [`Worker::threaded`] worker whose thread calls `probe` at each [`Probe`] point.
+    #[cfg(test)]
+    #[must_use]
+    pub fn probed(probe: ProbeFn<R>) -> Self {
+        let mut w = Worker::threaded();
+        w.shared = Arc::new(Shared { probe: Some(probe), ..Shared::default() });
+        w
+    }
+
     /// Unit tests run the thread's loop inline, through the same mailbox, until nothing waits: the
     /// result is there in the same frame, no thread, no waiting. `fail_next_starts` makes a start
     /// fail; a [`Worker::threaded`] worker spawns the real thread.
@@ -438,20 +477,29 @@ pub fn latest<R>(queued: &mut HashMap<u64, R>, rx: &Receiver<(u64, R)>) {
     }
 }
 
-/// The worker thread: takes the next waiting request, renders it outside the lock (cut short when
-/// a newer request for its editor arrives meanwhile), stores it when it is still wanted and
-/// repaints; waits while an editor is open and nothing waits; ends when no editor is open or the
-/// owner is gone.
+/// The worker thread: takes the next waiting request, renders it outside the lock (ended early and
+/// discarded when its editor closes meanwhile), stores it when it is still wanted and repaints;
+/// waits while an editor is open and nothing waits; ends when no editor is open or the owner is
+/// gone.
 fn work<R: Render>(shared: &Shared<R>, ctx: &egui::Context) {
     let Ok(mut inbox) = shared.inbox.lock() else { return };
     loop {
         match inbox.next() {
             Step::Render(uid, req) => {
                 drop(inbox);
-                let r = req.render_until(&|| shared.inbox.lock().map_or(true, |i| i.overtaken(uid)));
+                let stopped = Cell::new(false);
+                let r = req.render_until(&|| {
+                    #[cfg(test)]
+                    shared.probe(Probe::Asked, &req);
+                    let stop = shared.inbox.lock().map_or(true, |i| !i.keep(uid));
+                    stopped.set(stopped.get() || stop);
+                    stop
+                });
                 let Ok(guard) = shared.inbox.lock() else { return };
                 inbox = guard;
-                if inbox.keep(uid) {
+                // A render told to stop may be cut short: it is never stored, so the panel only
+                // ever draws whole renders.
+                if !stopped.get() && inbox.keep(uid) {
                     // Stored under both locks (an editor closing meanwhile takes them in the same
                     // order); the result it replaces is dropped and the repaint asked for after
                     // them, so the panel never waits on the worker's deallocation or on egui.
@@ -459,6 +507,8 @@ fn work<R: Render>(shared: &Shared<R>, ctx: &egui::Context) {
                     drop(inbox);
                     if stored.is_some() {
                         ctx.request_repaint();
+                        #[cfg(test)]
+                        shared.probe(Probe::Stored, &req);
                     }
                     drop(stored);
                     let Ok(guard) = shared.inbox.lock() else { return };
