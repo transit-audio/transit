@@ -99,7 +99,7 @@ pub enum SyncRead {
 pub mod monitor;
 mod native;
 pub use native::ButtonEvent;
-pub use native::{GuardPending as MidiGuardPending, GuardUpdate as MidiGuardUpdate, GuardView as MidiGuardView};
+pub use native::{GuardPending as MidiGuardPending, GuardSource as MidiGuardSource, GuardUpdate as MidiGuardUpdate, GuardView as MidiGuardView};
 pub use native::{MutedInput as MutedMidiInput, Status as MidiStatus};
 pub mod sources;
 

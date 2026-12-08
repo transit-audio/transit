@@ -303,8 +303,8 @@ fn input_routes_follow_the_guard_in_force_and_the_buttons_switch() {
     let keys = port("Keys");
     let out = out_port(&port("Keys"));
     let key = transit_midi_io::PortKey { backend: transit_midi_io::BackendId::Fake, name: "Keys".into(), ordinal: 0, id: String::new() };
-    let in_force = MidiGuardView { in_force: vec![out.clone()], affected: vec![], unresolved: false };
-    let moving = MidiGuardView { in_force: vec![out], affected: vec![key], unresolved: true };
+    let in_force = MidiGuardView { in_force: vec![out.clone()], ..MidiGuardView::default() };
+    let moving = MidiGuardView { in_force: vec![out], affected: vec![key], unresolved: true, ..MidiGuardView::default() };
     assert_eq!(input_route(&keys, false, &profiles, Some(&in_force)), "disconnected");
     assert_eq!(input_route(&keys, true, &profiles, None), "buttons");
     assert_eq!(input_route(&keys, true, &profiles, Some(&in_force)), "suspended");

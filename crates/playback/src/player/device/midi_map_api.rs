@@ -47,6 +47,19 @@ impl Player {
         }
     }
 
+    /// The effective sync source for the guard (ADR 0043 amendment 2026-12-07 (2), item 3, rule
+    /// 6): a change is a new guard revision, settled through the acknowledged guard-and-cutoff
+    /// update; until then the inputs it moves are `blocked`. An equal source changes nothing, so the
+    /// host hands it over every frame; without MIDI or while busy it does nothing (the next frame
+    /// hands it over again).
+    pub fn configure_midi_sync_source(&self, source: Option<crate::player::MidiGuardSource>) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.configure_sync_source(source);
+        }
+    }
+
     /// An explicit Resync of a sync output (ADR 0043 section 5) for the fault identity (`worker`,
     /// `count`) read from the worker's published record, and its admission outcome (ADR 0043
     /// amendment 2026-12-07 (2), item 4, check 10): admitted means left in the worker's mailbox,

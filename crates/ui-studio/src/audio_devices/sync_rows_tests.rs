@@ -182,7 +182,7 @@ fn the_fault_card_carries_resync_and_its_uncertain_line() {
 fn the_input_block_says_when_sending_transport_suspends_its_buttons() {
     let mut facts = world(&["Keys"], vec![hosted("Keys", Status::Stopped)], vec![]);
     facts.inputs = vec![port("Keys"), port("Pads")];
-    facts.guard = Some(MidiGuardView { in_force: vec![out("Keys")], affected: vec![], unresolved: false });
+    facts.guard = Some(MidiGuardView { in_force: vec![out("Keys")], ..MidiGuardView::default() });
     let mut t = T::new();
     t.app.ui.midi_transport.insert("Keys".into(), Default::default());
     t.app.ui.midi_transport.insert("Pads".into(), Default::default());
