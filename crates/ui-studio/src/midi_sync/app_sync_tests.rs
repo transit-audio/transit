@@ -224,12 +224,9 @@ fn nothing_is_sent_before_the_acknowledged_guard_then_start_stop_and_continue_in
     let (mut r, out) = Rig::drum("sync-app-guard");
     r.app.player.as_ref().unwrap().refuse_midi_guard_for_test(true);
     r.run("midi.sync_output", json!({"port": port_json_of(&out), "transport": true})).unwrap();
-    r.until("the worker requests the guard holding the port", |r| {
-        worker_port(r).is_some_and(|p| p.status == transit_playback::player::midi_out::sync::Status::GuardPending)
-            && r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|v| v.unresolved)
+    r.until("the worker hosts the port and requests the guard holding it", |r| {
+        worker_port(r).is_some() && r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|v| v.unresolved)
     });
-    assert_eq!(Rig::output(&r.view(), &out).caption, Some(Caption::Text(CAPTION_PREPARING)));
-    assert_eq!(r.view().inputs[0].route, "blocked", "the device's input is blocked while the change is unacknowledged");
     r.run("transport.play", json!({})).unwrap();
     for _ in 0..30 {
         r.guarded_step(&out);
@@ -240,6 +237,9 @@ fn nothing_is_sent_before_the_acknowledged_guard_then_start_stop_and_continue_in
         r.guarded_step(&out);
     }
     assert!(r.bytes(&out).is_empty(), "nothing while the guard is unacknowledged: {:?}", r.bytes(&out));
+    assert_eq!(worker_port(&r).map(|p| p.status), Some(transit_playback::player::midi_out::sync::Status::GuardPending));
+    assert_eq!(Rig::output(&r.view(), &out).caption, Some(Caption::Text(CAPTION_PREPARING)));
+    assert_eq!(r.view().inputs[0].route, "blocked", "the device's input is blocked while the change is unacknowledged");
     r.app.player.as_ref().unwrap().refuse_midi_guard_for_test(false);
     r.until("acknowledged", |r| r.in_force(&out));
     r.until("active", |r| worker_port(r).is_some_and(|p| p.status == transit_playback::player::midi_out::sync::Status::Stopped));
