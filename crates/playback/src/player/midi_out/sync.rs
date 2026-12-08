@@ -232,10 +232,13 @@ pub struct GuardRequest {
     pub sending: Vec<usize>,
 }
 
-/// What an explicit Resync did with a port the caller found faulted (ADR 0043 amendment
-/// 2026-12-07 (2), item 4, the worker-side outcomes after **stale**, which the caller decides).
+/// What an explicit Resync of a hosted port did (ADR 0043 amendment 2026-12-07 (2), item 4, the
+/// worker-side outcomes in their order; the worker instance is the caller's to compare).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResyncOutcome {
+    /// Once every reported loss is observed, the port's fault count is not the request's, or it has
+    /// no unresolved fault: nothing changed (a newer fault is never recovered by an older request).
+    Stale,
     /// The port is not hosted with Transport on and active: nothing changed, the fault stays.
     Inactive,
     /// No trustworthy current evidence: the port stays faulted and owes only its Stop.
@@ -696,7 +699,11 @@ impl Sender {
         self.check_loss();
     }
 
-    /// Recover a faulted port explicitly, from trustworthy current evidence only: the latest record
+    /// Recover a faulted port explicitly for the fault the request names (`faults`: the port's fault
+    /// count in this sender when the request was admitted), in one call serialized with everything
+    /// else: every publication loss reported so far is observed first (it may fault the port again
+    /// and raise its count), then the request is compared ([`ResyncOutcome::Stale`] when the count
+    /// moved or no fault is unresolved), then recovered, from trustworthy current evidence only: the latest record
     /// observed with every reported loss accounted for, scheduled with its own plan's map, or, with
     /// nothing published by the bound runtime and no loss reported, its stopped start. Without such
     /// evidence (after a loss, before a gap observed after it or a new runtime) it does nothing
@@ -705,10 +712,13 @@ impl Sender {
     /// record plays, the ordered start sequence at its earliest qualifying sixteenth; while it is
     /// stopped, nothing more (no Start or Continue while transit is stopped). A port that is not
     /// faulted, active and with Transport on is [`ResyncOutcome::Inactive`] and unchanged.
-    pub fn resync(&mut self, port: usize, map: &TempoMap, plan: PlanGeneration, now_ns: u64) -> ResyncOutcome {
+    pub fn resync(&mut self, port: usize, faults: u64, map: &TempoMap, plan: PlanGeneration, now_ns: u64) -> ResyncOutcome {
         self.check_loss();
-        let Some(p) = self.ports.get(port) else { return ResyncOutcome::Inactive };
-        if !p.hosted || !matches!(p.plan, Plan::Fault { .. }) || !p.active || !p.config.transport {
+        let Some(p) = self.ports.get(port).filter(|p| p.hosted) else { return ResyncOutcome::Inactive };
+        if !matches!(p.plan, Plan::Fault { .. }) || p.counts.faults != faults {
+            return ResyncOutcome::Stale;
+        }
+        if !p.active || !p.config.transport {
             return ResyncOutcome::Inactive;
         }
         // A runtime starts stopped and publishes every start: bound, with nothing published and no

@@ -98,7 +98,7 @@ fn stopped_spp_needs_song_position_and_a_port_that_is_not_faulted() {
     rig.watch.lose();
     let now = 3 * H0;
     // Resync sees the loss (as in the recovery tests): the port faults and owes its sticky Stop.
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, now);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now);
     assert_eq!(sent(&rig.run(now, now)), [(Message::Stop, now)]);
     assert_eq!(rig.sender.status(0, now), Status::Fault);
     rig.sender.stopped(locate(0, 0, Some(8)), now);

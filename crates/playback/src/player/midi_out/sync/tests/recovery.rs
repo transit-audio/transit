@@ -26,14 +26,14 @@ fn resync_after_a_runtime_fault_sends_only_the_owed_stop() {
     let mut rig = running_with(song());
     rig.watch.lose();
     let now = 3 * H0;
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, now);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now);
     assert_eq!(rig.sender.status(0, now), Status::Fault, "Resync saw the loss itself");
     assert!(rig.sender.scheduled().is_empty(), "no recovery from the pre-loss record: {:?}", rig.sender.scheduled());
     assert_eq!(rig.sender.next_deadline(), Some(0), "only the owed Stop");
     assert_eq!(sent(&rig.run(now, now)), [(Message::Stop, now)]);
 
     // The review's order: the sticky Stop was sent, then Resync.
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, now);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now);
     assert!(rig.sender.scheduled().is_empty(), "{:?}", rig.sender.scheduled());
     assert!(rig.run(now, 10 * H0).is_empty(), "no SPP or Continue while transit is stopped");
     assert_eq!(rig.sender.status(0, 10 * H0), Status::Fault);
@@ -41,7 +41,7 @@ fn resync_after_a_runtime_fault_sends_only_the_owed_stop() {
     // A record of the faulted runtime leaves no gap that accounts for the loss: not trusted.
     rig.feed(record(1, AppliedKind::Start, 0, true, 576_000), 11 * H0);
     assert_eq!(rig.sender.untrusted(), 1);
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, 11 * H0);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, 11 * H0);
     assert!(rig.run(11 * H0, 20 * H0).is_empty());
     assert_eq!(rig.sender.status(0, 20 * H0), Status::Fault);
 
@@ -66,7 +66,7 @@ fn resync_after_an_overflow_dropped_the_final_stop_does_not_restart_the_receiver
     assert_eq!(sent(&rig.run(now, now)), [(Message::Stop, now)]);
     rig.feed(record(1, AppliedKind::Locate, 4 * SIXTEENTH, true, 150_000), now);
     assert_eq!(rig.sender.untrusted(), 1, "published before the drop");
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, now);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now);
     assert!(rig.sender.scheduled().is_empty(), "{:?}", rig.sender.scheduled());
     assert!(rig.run(now, 10 * H0).is_empty());
     assert_eq!(rig.sender.status(0, 10 * H0), Status::Fault);
@@ -74,7 +74,7 @@ fn resync_after_an_overflow_dropped_the_final_stop_does_not_restart_the_receiver
     rig.feed(record(3, AppliedKind::Locate, 8 * SIXTEENTH, false, 480_000), 10 * H0);
     assert_eq!(rig.sender.untrusted(), 1, "after the gap: trusted");
     assert_eq!(rig.sender.status(0, 10 * H0), Status::Fault, "a stopped locate is not a fresh start");
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, 10 * H0);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, 10 * H0);
     assert_eq!(rig.sender.status(0, 10 * H0), Status::Stopped, "recovered from current evidence");
     assert!(rig.run(10 * H0, 20 * H0).is_empty(), "stopped: no Start or Continue");
 }
@@ -226,14 +226,14 @@ fn an_earlier_unreported_gap_never_pays_for_a_later_runtime_fault() {
     rig.watch.lose();
     let later = 3 * H0;
     rig.feed(record(3, AppliedKind::Basis, 54_000, true, 102_000), later);
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, later);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, later);
     assert!(rig.sender.scheduled().is_empty(), "no recovery from the pre-fault record: {:?}", rig.sender.scheduled());
     assert!(rig.run(later, 20 * H0).is_empty(), "no Start, Continue or Song Position after the runtime fault");
     assert_eq!(rig.sender.untrusted(), 1, "publication 3 may predate the fault");
     assert_eq!(rig.sender.status(0, 20 * H0), Status::Fault);
 
     rig.feed(record(4, AppliedKind::Start, 0, true, 1_008_000), 20 * H0);
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, 20 * H0);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, 20 * H0);
     assert!(rig.run(20 * H0, 40 * H0).is_empty(), "a later record of the faulted runtime restarts nothing");
     assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 40 * H0)), (2, Status::Fault));
 }
@@ -290,7 +290,7 @@ fn two_losses_need_a_gap_each_observed_after_they_were_noticed() {
     rig.watch.lose();
     rig.watch.lose();
     rig.feed(record(2, AppliedKind::Start, 0, true, 480_000), now);
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, now);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now);
     assert_eq!(sent(&rig.run(now, 20 * H0)), [(Message::Stop, now)]);
     assert_eq!((rig.sender.untrusted(), rig.sender.status(0, 20 * H0)), (1, Status::Fault));
 

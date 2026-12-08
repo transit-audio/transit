@@ -119,7 +119,7 @@ fn resync_sends_the_sticky_stop_then_the_ordered_position_sequence() {
     let before = rig.sender.scheduled().len();
     rig.sender.dispatch(2 * H0, &mut |_| Outcome::Sent);
     assert_eq!((before, rig.sender.status(0, 2 * H0)), (0, Status::Fault));
-    rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, 2 * H0);
+    rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, 2 * H0);
     // The latest record presents sixteenth 4 at host(72_000) = 2.5 s; now is 2 s, so sixteenth 4's
     // lead fits.
     let at = host(72_000) - LEAD;

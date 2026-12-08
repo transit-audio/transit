@@ -99,22 +99,48 @@ fn a_port_hosted_again_with_an_unresolved_fault_is_faulted_and_owes_a_stop_unles
 }
 
 #[test]
-fn resync_answers_inactive_uncertain_or_recovered() {
+fn resync_answers_stale_inactive_uncertain_or_recovered() {
     let map = TempoMap::default();
-    // Not faulted, or not active: inactive.
+    // Not faulted: stale (there is no fault to resync); faulted but not active: inactive.
     let mut sender = sender_with(&[true]);
-    assert_eq!(sender.resync(0, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Inactive, "not faulted");
+    assert_eq!(sender.resync(0, sender.counts(0).faults, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Stale, "not faulted");
     sender.restore_fault(0, Some(Message::Stop));
-    assert_eq!(sender.resync(0, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Inactive, "awaiting its guard");
+    assert_eq!(sender.resync(0, sender.counts(0).faults, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Inactive, "awaiting its guard");
     // Faulted and active, bound with nothing published and no loss: stopped, recovered.
     acknowledge(&mut sender);
-    assert_eq!(sender.resync(0, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Recovered);
+    assert_eq!(sender.resync(0, sender.counts(0).faults, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Recovered);
     assert_eq!(sender.status(0, H0), Status::Stopped);
     // Faulted after a loss, with no evidence since: uncertain, still faulted.
     let mut rig = Rig::new(song());
     rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
     rig.run(H0, 2 * H0);
     rig.watch.lose();
-    assert_eq!(rig.sender.resync(0, &rig.map, PlanGeneration::EMPTY, 3 * H0), ResyncOutcome::Uncertain);
+    rig.sender.observe_loss();
+    assert_eq!(rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, 3 * H0), ResyncOutcome::Uncertain);
     assert_eq!(rig.sender.status(0, 3 * H0), Status::Fault);
+    // A request for an older fault count: stale, nothing changed.
+    assert_eq!(rig.sender.resync(0, rig.sender.counts(0).faults - 1, &rig.map, PlanGeneration::EMPTY, 3 * H0), ResyncOutcome::Stale);
+}
+
+/// Review r1, non-blocking 5: the comparison is inside the one loss-aware call. A request admitted
+/// for the port's fault (its count read then), and a loss reported after that and before the
+/// worker's call: the loss observed inside the call is a new fault (a new count), the request for
+/// the older fault is stale, not uncertain, and it changes nothing more and sends nothing.
+#[test]
+fn a_loss_reported_after_admission_makes_the_request_stale_inside_the_call() {
+    let mut rig = Rig::new(song());
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    assert_eq!(sent(&rig.run(H0, 2 * H0)).first().map(|(m, _)| *m), Some(Message::Start));
+    rig.watch.lose();
+    rig.sender.observe_loss();
+    assert_eq!(sent(&rig.run(2 * H0, 2 * H0)).iter().map(|(m, _)| *m).collect::<Vec<_>>(), [Message::Stop], "the fault's sticky Stop");
+    let admitted = rig.sender.counts(0).faults;
+    assert_eq!(admitted, 1);
+    // Reported after the admission read the identity, not yet observed by anyone.
+    rig.watch.lose();
+    assert_eq!(rig.sender.resync(0, admitted, &rig.map, PlanGeneration::EMPTY, 3 * H0), ResyncOutcome::Stale);
+    assert_eq!(rig.sender.counts(0).faults, admitted + 1, "the loss observed inside the call is a new fault");
+    assert_eq!(rig.sender.status(0, 3 * H0), Status::Fault, "the newer fault stays unresolved");
+    assert!(rig.sender.scheduled().is_empty(), "no recovery scheduled");
+    assert!(rig.run(3 * H0, 10 * H0).is_empty(), "nothing sent: the last message was the Stop");
 }

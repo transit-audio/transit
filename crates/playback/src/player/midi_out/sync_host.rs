@@ -492,30 +492,43 @@ impl Worker {
     /// published in the record with the identity it applied to.
     fn sync_resync(&mut self, request: &ResyncRequest) {
         let now = self.now();
-        if let Some(sender) = &mut self.sync.sender {
-            sender.observe_loss();
-        }
+        // Every slot's faults so far folded into its record, so a hosted port's record and slot
+        // agree on the base the request's count is measured from.
         self.sync_settle();
         let instance = self.shared.instance;
-        let current = self.sync.records.iter().find(|r| r.port.same_port(&request.port)).is_some_and(|r| r.unresolved && r.faults == request.count);
-        let result = if request.worker != instance || !current {
-            ResyncResult::Stale
-        } else {
-            match self.sync.slot_of(&request.port) {
-                Some(slot) if self.sync.sender.as_ref().is_some_and(|s| s.active(slot)) => {
-                    let Some(mut sender) = self.sync.sender.take() else { return };
-                    // The latest trustworthy record's own plan (no anchor: no map is needed).
-                    let anchor = sender.anchor_plan().unwrap_or_default();
-                    let (map, plan) = self.sync.map_for(anchor);
-                    let outcome = sender.resync(slot, map, plan, now);
-                    self.sync.sender = Some(sender);
-                    match outcome {
-                        ResyncOutcome::Inactive => ResyncResult::Inactive,
-                        ResyncOutcome::Uncertain => ResyncResult::Uncertain,
-                        ResyncOutcome::Recovered => ResyncResult::Recovered,
-                    }
+        let record = self.sync.records.iter().find(|r| r.port.same_port(&request.port)).map(|r| (r.faults, r.unresolved));
+        let result = match (request.worker == instance, record, self.sync.slot_of(&request.port)) {
+            (false, _, _) | (true, None, _) => ResyncResult::Stale,
+            // Hosted: the loss check, the comparison and the recovery are one sender call, so a loss
+            // reported after admission makes the request stale, never uncertain.
+            (true, Some((recorded, _)), Some(slot)) => {
+                let Some(mut sender) = self.sync.sender.take() else { return };
+                let folded = self.sync.folded.get(slot).copied().unwrap_or(0);
+                // The request's count as this slot counts: the record's faults before this slot are
+                // its base.
+                let expected = request.count.checked_sub(recorded.saturating_sub(folded));
+                // The latest trustworthy record's own plan (no anchor: no map is needed).
+                let anchor = sender.anchor_plan().unwrap_or_default();
+                let (map, plan) = self.sync.map_for(anchor);
+                let outcome = match expected {
+                    Some(faults) => sender.resync(slot, faults, map, plan, now),
+                    None => ResyncOutcome::Stale,
+                };
+                self.sync.sender = Some(sender);
+                match outcome {
+                    ResyncOutcome::Stale => ResyncResult::Stale,
+                    ResyncOutcome::Inactive => ResyncResult::Inactive,
+                    ResyncOutcome::Uncertain => ResyncResult::Uncertain,
+                    ResyncOutcome::Recovered => ResyncResult::Recovered,
                 }
-                _ => ResyncResult::Inactive,
+            }
+            // Not hosted: no loss can move its record; compare, then inactive.
+            (true, Some((recorded, unresolved)), None) => {
+                if unresolved && recorded == request.count {
+                    ResyncResult::Inactive
+                } else {
+                    ResyncResult::Stale
+                }
             }
         };
         self.sync_settle();
