@@ -94,6 +94,15 @@ impl StudioApp {
                 SourceAction::Locate(session.tempo.tick_to_samples(p.ticks(), session.sample_rate))
             }
         };
+        // A followed Stop applies its ingress cancellation cutoff before receipt delivery (record
+        // section 2, amended 2026-12-05; 2026-12-06 ruling 4, in every phase): every other
+        // input's offers so far, and on the source's own opening what it offered before this
+        // Stop, are refused from now on, including those still in ingress.
+        if message == SourceMessage::Stop
+            && let Some(player) = &self.player
+        {
+            player.cancel_midi_buttons_at_source_stop(event.generation, event.raw.seq);
+        }
         self.midi_transport.dispatching = true;
         let result = self.admit(crate::host::Cause::Source(action));
         self.midi_transport.dispatching = false;

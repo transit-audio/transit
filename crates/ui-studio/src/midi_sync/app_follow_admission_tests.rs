@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //! Input following through the real Player on the fake MIDI backend (ADR 0043 amendment
-//! 2026-12-07 (2), item 8, 1f: Integration), continued: when the followed port counts as followed,
-//! which port a message came from, what a followed Stop cancels, duplicate filtering against fresh
+//! 2026-12-07 (2), item 8, 1f: Integration), continued: which port a message came from, what a followed Stop cancels, duplicate filtering against fresh
 //! state, the Reset and Resume kinds of a pending Stop, and session replacement. Time is the
 //! stepped rig of [`super::app_sync_tests`]; a batch that must reach the feed in one dispatch, or
 //! an admission that must drain a receipt the audio block left, is handed over directly.
@@ -32,41 +31,6 @@ fn reset() -> TransportPhase {
     TransportPhase::StopPending { then: AfterStop::Reset }
 }
 
-/// Following is reported only once the ingress worker judges the followed port by its current
-/// configuration (item 3, rules 2 and 6: `pending` until following has started). The followed
-/// device's Transport buttons are switched on while the worker holds a pass that took its queued
-/// updates and has not scanned yet: the port opens and its enabling configuration is queued, but
-/// that scan would consume the device's Start without forwarding it, so the source stays
-/// `pending` and `blocked` until the worker has applied it; then a single Start starts transit.
-#[test]
-fn following_starts_only_once_the_ingress_worker_has_the_ports_configuration() {
-    let fake = Fake::default();
-    let drum = fake.add_input("Drum");
-    let mut r = Rig::new(fake, "sync-follow-ready");
-    r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Drum"));
-    r.app.ui.midi_transport.entry("Drum".into()).or_default().transport_buttons = false;
-    r.run("midi.sync_input", json!({"port": port_json_of(&drum), "mode": "transport"})).unwrap();
-    r.until("following, its messages ignored", |r| {
-        let v = view(r);
-        v.state == "following" && v.route == Some("ignored")
-    });
-    player(&r).hold_midi_ingress_scan_for_test(true);
-    r.until("the ingress worker held before its scan", |r| player(r).midi_ingress_scan_held_for_test());
-    r.app.ui.midi_transport.get_mut("Drum").unwrap().transport_buttons = true;
-    // The port opens (its buttons are enabled) while the worker is held.
-    r.until("the source's port is open", |r| player(r).midi_status().is_ok_and(|s| s.open_input_ports.contains(&drum)));
-    r.steps(2);
-    let v = view(&r);
-    assert_eq!((v.state, v.route), ("pending", Some("blocked")), "not following before the ingress worker has the port's configuration");
-    player(&r).hold_midi_ingress_scan_for_test(false);
-    r.until("following once the worker has the configuration", |r| {
-        let v = view(r);
-        v.state == "following" && v.route == Some("follow")
-    });
-    start_by_source(&mut r, &drum, "one Start plays");
-    assert_eq!(r.app.retained(), 0, "the source's Start: bar 1");
-}
-
 /// Ports are told apart by identity, not name (item 3, rule 2's routes): with two inputs of one
 /// name, following the first leaves the second's transport buttons on the button path (its Stop
 /// stops transit), and the first's Start is still the source's.
@@ -84,6 +48,7 @@ fn another_port_with_the_source_devices_name_keeps_its_transport_buttons() {
     start_by_source(&mut r, &first, "the first's Start plays");
     assert_eq!(r.app.retained(), 0, "the source's Start plays from bar 1, not the cursor");
     r.steps(4);
+    r.until("the second port is open", |r| player(r).midi_status().is_ok_and(|s| s.open_input_ports.contains(&second)));
     send(&r, &second, &[STOP]);
     r.until("stopped by the second port's Stop button", stopped);
 }
@@ -106,6 +71,9 @@ fn a_current_input_sharing_a_missing_sources_name_keeps_its_transport_buttons() 
     assert_eq!(view(&r).state, "missing", "the stored source is another backend's: not connected");
     r.run("transport.locate", json!({"at": 48_000})).unwrap();
     r.steps(2);
+    // Sent once the port is attached: a cutoff taken while its open reply was pending (the source
+    // change's) covers what it offered until the reply attached it.
+    r.until("the current input is open", |r| player(r).midi_status().is_ok_and(|s| s.open_input_ports.contains(&keys)));
     send(&r, &keys, &[START]);
     r.until("the current input's Start played", |r| r.app.is_playing());
     assert_eq!(r.app.retained(), 48_000, "a transport button plays from the cursor");

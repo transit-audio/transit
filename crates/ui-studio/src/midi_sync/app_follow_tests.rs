@@ -18,7 +18,7 @@ const CONTINUE: u8 = 0xfb;
 pub(super) const STOP: u8 = 0xfc;
 
 /// A rig with the input `Drum` enumerated, chosen with Follow: Transport and followed (in force,
-/// and the ingress worker judging its port by its current configuration).
+/// its port attached).
 pub(super) fn following(name: &str) -> (Rig, PortKey) {
     let fake = Fake::default();
     let drum = fake.add_input("Drum");
@@ -35,8 +35,8 @@ pub(super) fn send(r: &Rig, key: &PortKey, bytes: &[u8]) {
     assert!(r.fake.input_port(key).unwrap().deliver(0, bytes));
 }
 
-/// The followed device's Start, sent once: following is reported only once the ingress worker
-/// judges the port by its current configuration, so one Start starts transit.
+/// The followed device's Start, sent once: once following is reported, the port's messages are
+/// judged by control's own configuration, so one Start starts transit.
 pub(super) fn start_by_source(r: &mut Rig, key: &PortKey, what: &str) {
     send(r, key, &[START]);
     r.until(what, |r| r.app.is_playing());

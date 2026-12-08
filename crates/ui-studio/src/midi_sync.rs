@@ -561,6 +561,8 @@ pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<t
 #[cfg(test)]
 mod app_follow_admission_tests;
 #[cfg(test)]
+mod app_follow_ingress_tests;
+#[cfg(test)]
 mod app_follow_tests;
 #[cfg(test)]
 mod app_sync_tests;

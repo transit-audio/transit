@@ -254,6 +254,9 @@ impl StudioApp {
         let paths: Vec<crate::midi_sync::source_input::Path> = ordered.iter().map(|e| self.source_path(e, followed.as_ref())).collect();
         let skip = coalesced_with_source(&ordered, &paths, self);
         let mut queued = false;
+        // A followed Stop's ingress cutoff was taken in this batch: the button messages after it
+        // in the batch were taken before that cutoff, so each is judged by it again.
+        let mut cut = false;
         for (i, event) in ordered.into_iter().enumerate() {
             use crate::midi_sync::source_input::Path;
             match paths[i] {
@@ -261,6 +264,7 @@ impl StudioApp {
                 // Exactly once through admission, never queued behind a pending Stop (its own
                 // StopPending cells apply).
                 Path::Source(message) => {
+                    cut |= message == crate::host::lifecycle::SourceMessage::Stop;
                     let generation = followed.as_ref().map_or(0, |(s, _)| s.source_generation);
                     if let Some(label) = self.admit_source_message(&event, message, generation)
                         && let Some(line) =
@@ -273,6 +277,7 @@ impl StudioApp {
                     continue;
                 }
                 Path::Buttons if skip[i] => continue,
+                Path::Buttons if cut && !self.still_admitted(&event) => continue,
                 Path::Buttons => {}
             }
             // A pending Stop holds the button path's messages in arrival order: once one waits,
@@ -289,6 +294,15 @@ impl StudioApp {
             let action =
                 decode(event.raw.message(), prefs.mmc_device_id, self.engine.session()).or_else(|| self.midi_transport.learned(&event, &prefs));
             let Some(action) = action else { continue };
+            // Duplicate filtering judges fresh state (record section 2, pending-locate
+            // equivalence): drain and refresh first, then decide, before `transport.locate` moves
+            // the playhead and the selection for a Locate that would be suppressed.
+            if let Action::Locate(at) = action {
+                let _ = self.admit(crate::host::Cause::Refresh);
+                if self.locate_duplicate(at) {
+                    continue;
+                }
+            }
             let mmc = event.raw.bytes[0] == 0xf0;
             let prev = previous.insert((event.device.clone(), event.generation), (action, mmc));
             if matches!(action, Action::Play | Action::Stop) && prev.is_some_and(|(a, protocol)| a == action && protocol != mmc) {
@@ -304,7 +318,7 @@ impl StudioApp {
                 Action::Record => ("transport.record", json!({})),
                 Action::FastForward => ("transport.fast_forward", json!({"seconds": 1})),
                 Action::Rewind => ("transport.rewind", json!({"seconds": 1})),
-                Action::Locate(at) if !self.locate_duplicate(at) => ("transport.locate", json!({"at": at})),
+                Action::Locate(at) => ("transport.locate", json!({"at": at})),
                 Action::ReturnToZero => ("transport.rtz", json!({})),
                 Action::Cycle => ("options.loop_playback", json!({"value": !self.engine.session().edit.loop_playback})),
                 _ => continue,
@@ -348,6 +362,29 @@ impl StudioApp {
                 self.status.set(line);
             }
         }
+    }
+}
+
+impl StudioApp {
+    /// `event` still passes the Player's admission (its opening, switch, guard and cutoffs).
+    fn still_admitted(&self, event: &ButtonEvent) -> bool {
+        let Some(player) = &self.player else { return true };
+        let mut one = vec![event.clone()];
+        player.retain_midi_buttons(&mut one);
+        !one.is_empty()
+    }
+
+    /// A device's Transport buttons switch or MMC device ID changed in the settings: stored, the
+    /// offers so far canceled, and the Player configured now, in the frame that draws the change,
+    /// so a message the device sends once the switch shows on is judged by it (the switch is what
+    /// the input callback and the ingress worker read for every message).
+    pub(crate) fn midi_transport_prefs_changed(&mut self) {
+        self.engine.set_midi_transport(self.ui.midi_transport.clone());
+        if let Some(player) = &self.player {
+            player.cancel_midi_buttons();
+            player.configure_midi_buttons(self.ui.midi_transport.clone());
+        }
+        self.midi_transport.held.clear();
     }
 }
 
@@ -463,11 +500,7 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
         crate::midi_sync::follow_rows::run_input_change(app, params);
     }
     if changed {
-        app.engine.set_midi_transport(app.ui.midi_transport.clone());
-        if let Some(player) = &app.player {
-            player.cancel_midi_buttons();
-        }
-        app.midi_transport.held.clear();
+        app.midi_transport_prefs_changed();
     }
     let note = ui.add(egui::Label::new("MMC Record Exit ends recording and stops playback; it does not punch out and continue playing.").wrap());
     drawn.push((String::new(), "midi_note", note.rect));

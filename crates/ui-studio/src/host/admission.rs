@@ -37,6 +37,10 @@ pub(crate) enum Cause {
     /// installment 1f): admitted through the selected-source matrix. A source Stop supersedes in
     /// step 1, before any receipt can release held or deferred work.
     Source(lifecycle::SourceAction),
+    /// Nothing to apply: the drain and the refresh alone, so a decision about to be made outside
+    /// the lifecycle (the button path's duplicate Locate filtering) reads fresh state; what a
+    /// delivery released waits for the next admission of commands, as after any other cause.
+    Refresh,
 }
 
 /// What the host keeps across admissions (ADR 0062 section 7).
@@ -300,10 +304,11 @@ impl StudioApp {
             self.lifecycle.deferred.discard();
             self.admission.resume_check = false;
         }
-        // A followed Stop's ingress cancellation (record section 2, amended 2026-12-05): the button
-        // messages queued behind a pending Stop arrived before it, so they are canceled as an
-        // ordinary Stop cancels them (an older Play or Record never runs after this Stop). Later
-        // messages of the same dispatch still queue behind the pending Stop.
+        // A followed Stop's ingress cancellation (record section 2, amended 2026-12-05): its
+        // ingress cutoff was taken just before this admission (`admit_source_message`), so what is
+        // still in ingress is refused at the take; the button messages queued behind a pending
+        // Stop arrived before it, so they are canceled here (an older Play or Record never runs
+        // after this Stop).
         if source_stop {
             self.midi_transport.waiting.clear();
         }
@@ -422,6 +427,7 @@ impl StudioApp {
             }
             // Only a Player's MIDI side delivers a source's messages.
             Cause::Source(_) => {}
+            Cause::Refresh => {}
             Cause::Shutdown => {
                 self.close_input();
                 self.player = None;
