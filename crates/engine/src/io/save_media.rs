@@ -108,10 +108,8 @@ pub(super) fn bring_into(audio_dir: &Path, from: &Path, frames: u64, channels: u
     bring(audio_dir, from, Some((frames, channels)))
 }
 
-/// [`bring_into`] for a file whose audio is not read at all: a recovered copy or a kept take that
-/// recovery holds unread for a pass whose listing is not consistent (ADR 0039 amendment
-/// 2026-12-08, O.4.3), or a recovered copy it could not decode.
-/// Its bytes are copied and counted; its header is not read back.
+/// [`bring_into`] for a file whose audio could not be loaded: a recovered copy recovery could not
+/// decode or read. Its bytes are copied and counted; its header is not read back.
 pub(super) fn bring_bytes_into(audio_dir: &Path, from: &Path) -> Result<(String, bool)> {
     bring(audio_dir, from, None)
 }

@@ -199,20 +199,14 @@ fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Sess
             continue;
         }
         let Some(audio) = s.pool.get(src.id) else {
-            // An unsaved source with no audio in memory is a recovered copy whose audio was not
-            // loaded: one recovery holds unread for a pass whose listing is not consistent (ADR
-            // 0039 amendment 2026-12-08, O.4.3), or one it could not decode. Its file lies in the
-            // autosave folder it was recovered from, which a Discard removes, so a save copies it
-            // into `Audio Files` byte for byte, nothing decoded, before the session file is
-            // written: the saved session never names a file that folder holds, and a copy that
-            // fails fails the save. A file that is not there stays named as it was, as missing
-            // media does. An autosave copy (`overwrite`) references it where it is.
-            // A recording kept but not placed whose audio recovery held is the session's material
-            // as it is when loaded (then a save writes it into `Audio Files`): its file, where the
-            // take was recorded (an unsaved session's take folder, or another session folder this
-            // one was saved from), is brought in the same way; one already in `Audio Files` stays.
-            let kept = s.unplaced_takes.iter().any(|u| u.source() == Some(src.id));
-            if (src.unsaved || kept) && !overwrite {
+            // An unsaved source with no audio in memory is a recovered copy recovery could not
+            // load (damaged, or not readable then). Its file lies in the autosave folder it was
+            // recovered from, which a Discard removes, so a save copies it into `Audio Files` byte
+            // for byte, nothing decoded, before the session file is written: the saved session
+            // never names a file that folder holds, and a copy that fails fails the save, as for a
+            // disk-backed source (#573). A file that is not there stays named as it was, as
+            // missing media does. An autosave copy (`overwrite`) references it where it is.
+            if src.unsaved && !overwrite {
                 let named = from.as_deref().unwrap_or(&dir).join(&src.path);
                 if crate::file_access::check_read(&named).is_ok() && named.is_file() {
                     make_dir(&audio_dir)?;
@@ -470,35 +464,23 @@ pub fn open_session(e: &mut Engine, path: &str) -> Result<Vec<String>> {
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
-    open_session_as(e, path, links, true, true, &mut |_| Vec::new())
+    open_session_as(e, path, links, true, true)
 }
 
 /// [`open_session_linked`] for a caller that names what it was doing in its own sentence (crash
 /// recovery): a refusal is the model's reason alone, without "Could not open {file}: " and the
 /// private path of the file, so the caller's sentence does not stack a second opener on it (#719).
-/// The sources `held` names for the session as parsed are not loaded, before any media is read:
-/// they stay in the document unloaded and are not reported missing. Crash recovery holds those of
-/// a pass whose listing is not consistent, whose media is never read (ADR 0039 amendment
-/// 2026-12-08, O.4.3).
-pub(crate) fn open_session_holding(e: &mut Engine, path: &str, links: &Path, held: &mut dyn FnMut(&Session) -> Vec<SourceId>) -> Result<Vec<String>> {
-    open_session_as(e, path, links, false, true, held)
+pub(crate) fn open_session_reason(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
+    open_session_as(e, path, links, false, true)
 }
 
-/// [`open_session_holding`], holding nothing, without placing on open any take an older build
-/// left unplaced: a kept recording's snapshot opens with every recording kept but not placed still
-/// pending.
+/// [`open_session_reason`] without placing on open any take an older build left unplaced: a kept
+/// recording's snapshot opens with every recording kept but not placed still pending.
 pub(crate) fn open_session_retained(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
-    open_session_as(e, path, links, false, false, &mut |_| Vec::new())
+    open_session_as(e, path, links, false, false)
 }
 
-fn open_session_as(
-    e: &mut Engine,
-    path: &str,
-    links: &Path,
-    name_file: bool,
-    place_unplaced: bool,
-    held: &mut dyn FnMut(&Session) -> Vec<SourceId>,
-) -> Result<Vec<String>> {
+fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool, place_unplaced: bool) -> Result<Vec<String>> {
     let started = std::time::Instant::now();
     let text = read_text(path)?;
     let (mut s, mut stored) = Session::from_json_as_saved(&text).map_err(|err| {
@@ -506,14 +488,13 @@ fn open_session_as(
         EngineError::Io(if name_file { open_refusal(path, &err) } else { err.to_string() })
     })?;
     crate::cmd::fill_substituted_defaults(&mut s, stored.as_ref());
-    let held = held(&s);
     let dir = Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
     missing.extend(super::frozen_recording::load(&mut s, links));
     let sampler_sources = sampler_sources(&s);
     repair_source_rates(&mut s, &sampler_sources);
-    for src in s.sources.iter().filter(|src| !held.contains(&src.id)) {
+    for src in &s.sources {
         let rate = if sampler_sources.contains(&src.id) { src.sample_rate } else { s.sample_rate.hz() };
         let decoded = stored_path(&src.path, links)
             .map_err(|why| format!("{}: {why}", src.path))

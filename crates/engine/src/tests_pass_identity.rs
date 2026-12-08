@@ -3,9 +3,9 @@
 //! planned and its track; a take the document lists for that identity is found by its index, so a
 //! converted take keeps one source through any number of refusals, autosaves, saves and
 //! recoveries; a pass is listed once and unlisted by its identity when placed; an older plan
-//! without an identity gets one, written to its crash folder first, or keeps the path rule; a
-//! listing that is not consistent reads and places nothing; and a journal another offer names is
-//! never discarded with one of them. Take files and journals are written to temporary folders;
+//! without an identity gets one, written to its crash folder first, or keeps the path rule; for a
+//! listing that is not consistent, placement and recovery do no work for the pass; and a journal
+//! another offer names is never discarded with one of them. Take files and journals are written to temporary folders;
 //! nothing opens a device.
 
 use super::*;
@@ -279,121 +279,155 @@ fn member_indices_are_the_original_take_indices_when_a_take_is_unreadable() {
 }
 
 /// A document listing pass P with two entries for one take, a take past its plan's takes, or a
-/// take on another track than the plan's: placement and recovery read nothing and place nothing
-/// for P, the entries stay as they are, and the pass shows that it could not be read. Recovery runs
-/// with reads confined to the autosave root, so an attempt to read the pass's media is seen.
+/// take on another track than the plan's: placement and recovery do no work for P (O.4.3, amended
+/// 2026-12-08 (2)). Nothing is placed or relisted, the entries stay as they were, no take file of
+/// the pass is repaired or read, and the pass shows that it could not be read; the snapshot's own
+/// sources load as on every recovery.
+///
+/// How the two kinds of read are told apart: the listed take is converted (its audio only in
+/// memory), so the snapshot names the crash folder's copy, never a take file; the take files lie in
+/// the saved session's take folder, outside the autosave root, and recovery runs with reads
+/// confined to that root. Opening the snapshot reads the copy, inside the root. Work for the pass
+/// reads a take file through `take_audio` (its probe and its whole read both ask the read root),
+/// and a refused whole read is said as an engine message naming the file, which the test looks
+/// for. A repair writes the take's header without asking the root, so its check is the byte
+/// identity of every take file of the pass, each written with a header that covers less than it
+/// holds. A consistent listing of the same pass shows both seams see the work. Failures are
+/// collected so every case and check reports.
 #[test]
 fn duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing() {
     let root = fresh("identity-inconsistent");
     let mut base = Engine::default();
     let (a, b) = (track(&mut base, "A", "audio"), track(&mut base, "B", "audio"));
-    let takes = root.join("Untitled/Audio Files");
-    let audio = takes.join("A_01.wav");
-    write_take(&audio, L);
-    let p = plan_of(Some(P), &[(a, &audio)]);
+    let song = root.join("Song/Song.transit");
+    let (fa, fb) = (root.join("Song/Audio Files/A_01.wav"), root.join("Song/Audio Files/B_01.wav"));
+    let p = plan_of(Some(P), &[(a, &fa), (b, &fb)]);
     let buf = || transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800]] };
+    // Take i of the pass on track `t`, converted: the snapshot names its copy in the crash folder.
     let entry = |s: &mut Session, index: usize, t: TrackId| {
-        let src = crate::io::add_source(s, "A_01", buf(), Some(&audio.display().to_string()), transit_audio_io::FileFormat::Wav);
-        // The take file is the source's file, as for a take Stop kept: a snapshot names it, not a copy.
-        s.sources.last_mut().unwrap().unsaved = false;
-        s.unplaced_takes.push(UnplacedTake::new(audio.display().to_string(), "refused".into(), Some(src), false).member_of(P, index, t));
+        let src = crate::io::add_source(s, "A_01", buf(), None, transit_audio_io::FileFormat::Wav);
+        s.unplaced_takes.push(UnplacedTake::new(fa.display().to_string(), "refused".into(), Some(src), false).member_of(P, index, t));
     };
-    let cases: [(&str, &dyn Fn(&mut Session)); 4] = [
+    // Every take file of the pass with a stale header: a repair would rewrite it.
+    let stale = || -> Vec<Vec<u8>> {
+        [&fa, &fb]
+            .iter()
+            .map(|f| {
+                write_take(f, L);
+                let mut bytes = std::fs::read(f).unwrap();
+                bytes[..transit_audio_io::wav_float_header(1, 48_000, 0).unwrap().len()]
+                    .copy_from_slice(&transit_audio_io::wav_float_header(1, 48_000, 10).unwrap());
+                std::fs::write(f, &bytes).unwrap();
+                bytes
+            })
+            .collect()
+    };
+    let bytes = || -> Vec<Vec<u8>> { [&fa, &fb].iter().map(|f| std::fs::read(f).unwrap()).collect() };
+    // Recover `s`, autosaved from Song under `autosaves`, with reads confined to that root.
+    let recover_confined = |autosaves: &Path, s: &Session| {
+        let left = crash(autosaves, s, Some(&song), &p);
+        let roots = crate::file_access::AutomationRoots::new(Some(autosaves), None).unwrap();
+        let mut r = Engine::default();
+        let rec = crate::file_access::confine(roots.as_ref(), || recover(&mut r, &left)).unwrap();
+        (r, rec)
+    };
+    // What recovery said naming a take file of the pass: a read refused by the root.
+    let take_reads = |r: &Engine, rec: &crate::autosave::Recovery| -> Vec<String> {
+        let named = |m: &String| [&fa, &fb].iter().any(|f| m.contains(&f.display().to_string()));
+        r.messages_since(0).iter().chain(&rec.missing).filter(|m| named(m)).cloned().collect()
+    };
+    let mut failed = Vec::new();
+    let mut check = |ok: bool, what: String| {
+        if !ok {
+            failed.push(what);
+        }
+    };
+
+    // Positive control: take 0 listed consistently, take 1 not listed, so recovery repairs take 1
+    // and reads it to make its source; both are seen.
+    let mut consistent = Engine::new(base.session().clone());
+    entry(consistent.session_mut(), 0, a);
+    let before = stale();
+    let (r, rec) = recover_confined(&root.join("Autosave consistent"), consistent.session());
+    check(bytes()[1] != before[1], "consistent: the repair of take 1 is seen".into());
+    let reads = take_reads(&r, &rec);
+    check(reads.iter().any(|m| m.contains(&fb.display().to_string())), format!("consistent: the read of take 1 is seen: {reads:?}"));
+    check(!reads.iter().any(|m| m.contains(&fa.display().to_string())), format!("consistent: take 0 resolves to its source, unread: {reads:?}"));
+
+    let cases: [(&str, &dyn Fn(&mut Session)); 3] = [
         ("two entries for take 0", &|s| {
             entry(s, 0, a);
             entry(s, 0, a);
         }),
-        ("take 3 of a plan of one", &|s| entry(s, 3, a)),
+        ("take 3 of a plan of two", &|s| entry(s, 3, a)),
         ("take 0 on another track", &|s| entry(s, 0, b)),
-        // Another source, which nothing plays, names the take file: the file is the pass's media.
-        ("another source naming the take file", &|s| {
-            entry(s, 3, a);
-            crate::io::add_source(s, "A_01 again", buf(), Some(&audio.display().to_string()), transit_audio_io::FileFormat::Wav);
-            s.sources.last_mut().unwrap().unsaved = false;
-        }),
     ];
-    // Reads are confined to the autosave root (`file_access`): a read of the pass's take file is
-    // refused, and recovery reports it as missing media. A consistent listing shows the seam sees it.
-    let confined = |dir: &Path| crate::file_access::AutomationRoots::new(Some(dir), None).unwrap();
-    let mut consistent = Engine::new(base.session().clone());
-    entry(consistent.session_mut(), 0, a);
-    let left = crash(&root.join("Autosave consistent"), consistent.session(), None, &p);
-    let rec = crate::file_access::confine(confined(&root.join("Autosave consistent")).as_ref(), || recover(&mut Engine::default(), &left)).unwrap();
-    assert!(rec.missing.iter().any(|m| m.contains("A_01.wav")), "a read of the take file is seen: {:?}", rec.missing);
     for (n, (what, listed)) in cases.into_iter().enumerate() {
         let mut e = Engine::new(base.session().clone());
         listed(e.session_mut());
-        let before = e.session().clone();
-        let placed = place_pass(&mut e, &p, vec![(a, audio.clone())], true, None);
-        assert_eq!(placed.refused.as_deref(), Some(UNREADABLE_KEPT.trim_end_matches('.')), "{what}");
-        assert!(e.messages_since(0).iter().any(|m| m == UNREADABLE_KEPT), "{what}: the pass shows it");
-        assert_eq!(e.session(), &before, "{what}: nothing read, placed or relisted");
-        // Recovery: the take file's header covers less than it holds, so a repair would change it.
-        let mut stale = std::fs::read(&audio).unwrap();
-        stale[..transit_audio_io::wav_float_header(1, 48_000, 0).unwrap().len()]
-            .copy_from_slice(&transit_audio_io::wav_float_header(1, 48_000, 10).unwrap());
-        std::fs::write(&audio, &stale).unwrap();
-        let autosaves = root.join(format!("Autosave {n}"));
-        let left = crash(&autosaves, &before, None, &p);
-        let mut r = Engine::default();
-        let rec = crate::file_access::confine(confined(&autosaves).as_ref(), || recover(&mut r, &left)).unwrap();
-        assert_eq!(rec.refused.as_deref(), Some(UNREADABLE_KEPT.trim_end_matches('.')), "{what}: recovery");
-        assert!(!rec.missing.iter().any(|m| m.contains("A_01.wav")), "{what}: no read of the pass's media: {:?}", rec.missing);
-        assert_eq!(std::fs::read(&audio).unwrap(), stale, "{what}: the take file is not repaired");
-        assert_eq!(of_pass(&r, P).len(), of_pass(&e, P).len(), "{what}: the entries stay listed");
-        assert!(r.session().tracks.iter().all(|t| t.clips().is_empty()), "{what}: nothing placed");
-        write_take(&audio, L);
+        let snapshot = e.session().clone();
+        stale();
+        let placed = place_pass(&mut e, &p, vec![(a, fa.clone()), (b, fb.clone())], true, None);
+        check(placed.refused.as_deref() == Some(UNREADABLE_KEPT.trim_end_matches('.')), format!("{what}: placement refused"));
+        check(e.messages_since(0).iter().any(|m| m == UNREADABLE_KEPT), format!("{what}: the pass shows it"));
+        check(e.session() == &snapshot, format!("{what}: placement changed nothing"));
+
+        let before = stale();
+        let (r, rec) = recover_confined(&root.join(format!("Autosave {n}")), &snapshot);
+        check(rec.refused.as_deref() == Some(UNREADABLE_KEPT.trim_end_matches('.')), format!("{what}: recovery refused: {:?}", rec.refused));
+        check(r.session().tracks.iter().all(|t| t.clips().is_empty()), format!("{what}: nothing placed"));
+        check(
+            r.session().unplaced_takes == snapshot.unplaced_takes,
+            format!("{what}: the entries as they were, nothing relisted: {:?}", listing(&r)),
+        );
+        check(bytes() == before, format!("{what}: no take file repaired"));
+        check(take_reads(&r, &rec).is_empty(), format!("{what}: no take file read for the pass: {:?}", take_reads(&r, &rec)));
+        let sources: Vec<SourceId> = snapshot.unplaced_takes.iter().filter_map(UnplacedTake::source).collect();
+        check(sources.iter().all(|id| r.session().pool.get(*id).is_some()), format!("{what}: the snapshot's sources loaded"));
     }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
-/// A converted take of pass P (its audio only in memory, as Stop keeps it) whose listing is not
-/// consistent: recovery reads nothing of it, so its audio stays in the crash folder's copy. Saving
-/// the recovered document, then discarding the offer, leaves the saved session whole: it names a
-/// copy of its own and reopens with the take's audio and its entry. A clip on the timeline that
-/// plays the same source is placed material, not the pass: recovery loads it and it plays.
+/// A converted take of pass P (its audio only in memory, as Stop keeps it, so the crash folder's
+/// copy is its only one at the session's rate) whose listing is not consistent: recovery does no
+/// work for the pass, and opens the snapshot as every recovery does, so the take's audio is loaded.
+/// Saving the recovered document, discarding the offer and reopening the saved session gives the
+/// take whole and still listed.
 #[test]
-fn a_held_take_survives_a_save_and_the_discard_of_its_crash_folder() {
-    // Every case reports: the failures are collected.
+fn a_recovered_inconsistent_take_survives_a_save_and_the_discard_of_its_crash_folder() {
+    let root = fresh("identity-inconsistent-save");
+    let mut e = Engine::default();
+    let a = track(&mut e, "A", "audio");
+    let take = root.join("Untitled/Audio Files/A_01.wav");
+    write_take_at(&take, 44_100, 44_100);
+    let p = Recording { rate: 44_100, ..plan_of(Some(P), &[(a, &take)]) };
+    let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800]] };
+    let s = e.session_mut();
+    let src = crate::io::add_source(s, "A_01", buf, None, transit_audio_io::FileFormat::Wav);
+    assert!(s.sources[0].unsaved, "converted: only in memory");
+    // Take 3 of a plan of one: the listing is not consistent.
+    s.unplaced_takes.push(UnplacedTake::new(take.display().to_string(), "refused".into(), Some(src), false).member_of(P, 3, a));
+    let left = crash(&root.join("Autosave"), e.session(), None, &p);
+    let mut r = Engine::default();
+    let rec = recover(&mut r, &left).unwrap();
+    assert_eq!(rec.refused.as_deref(), Some(UNREADABLE_KEPT.trim_end_matches('.')));
     let mut failed = Vec::new();
-    for shared in [false, true] {
-        let mut check = |ok: bool, what: String| {
-            if !ok {
-                failed.push(format!("shared {shared}: {what}"));
-            }
-        };
-        let root = fresh(if shared { "identity-held-shared" } else { "identity-held" });
-        let mut e = Engine::default();
-        let (a, b) = (track(&mut e, "A", "audio"), track(&mut e, "B", "audio"));
-        let take = root.join("Untitled/Audio Files/A_01.wav");
-        write_take_at(&take, 44_100, 44_100);
-        let p = Recording { rate: 44_100, ..plan_of(Some(P), &[(a, &take)]) };
-        let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800]] };
-        let s = e.session_mut();
-        let src = crate::io::add_source(s, "A_01", buf, None, transit_audio_io::FileFormat::Wav);
-        assert!(s.sources[0].unsaved, "converted: only in memory");
-        // Take 3 of a plan of one: the listing is not consistent.
-        s.unplaced_takes.push(UnplacedTake::new(take.display().to_string(), "refused".into(), Some(src), false).member_of(P, 3, a));
-        if shared {
-            let id = s.new_clip_id();
-            s.track_mut(b).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "A_01", src, 0, 0, 4_800));
+    let mut check = |ok: bool, what: String| {
+        if !ok {
+            failed.push(what);
         }
-        let left = crash(&root.join("Autosave"), e.session(), None, &p);
-        let mut r = Engine::default();
-        let rec = recover(&mut r, &left).unwrap();
-        assert_eq!(rec.refused.as_deref(), Some(UNREADABLE_KEPT.trim_end_matches('.')), "shared {shared}");
-        let loaded = r.session().pool.get(src).is_some();
-        check(loaded == shared, format!("loaded only for the clip that plays it (loaded: {loaded})"));
-        let song = root.join("Saved/Song.transit");
-        crate::io::save_session(&mut r, &song.display().to_string()).unwrap();
-        discard(&left);
-        assert!(!left.dir.exists(), "the offer is discarded");
-        let mut back = Engine::default();
-        let missing = crate::io::open_session(&mut back, &song.display().to_string()).unwrap();
-        check(missing.is_empty(), format!("nothing of the saved session was in the discarded folder: {missing:?}"));
-        let audio = back.session().pool.get(src).map(|x| x.buffer.channels.clone());
-        check(audio == Some(vec![vec![0.25; 4_800]]), "the take's audio, whole".into());
-        check(of_pass(&back, P).len() == 1, "still listed".into());
-    }
+    };
+    check(r.session().pool.get(src).is_some(), "recovery loads the snapshot's source".into());
+    let song = root.join("Saved/Song.transit");
+    crate::io::save_session(&mut r, &song.display().to_string()).unwrap();
+    discard(&left);
+    assert!(!left.dir.exists(), "the offer is discarded");
+    let mut back = Engine::default();
+    let missing = crate::io::open_session(&mut back, &song.display().to_string()).unwrap();
+    check(missing.is_empty(), format!("nothing of the saved session was in the discarded folder: {missing:?}"));
+    let audio = back.session().pool.get(src).map(|x| x.buffer.channels.clone());
+    check(audio == Some(vec![vec![0.25; 4_800]]), "the take's audio, whole".into());
+    check(of_pass(&back, P).len() == 1, "still listed".into());
     assert!(failed.is_empty(), "{failed:#?}");
 }
 

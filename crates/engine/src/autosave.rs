@@ -1,7 +1,7 @@
 //! Crash-recovery copies of open sessions, one folder each, written in the background, and the
 //! recovery of the ones left behind with unsaved work.
 
-use crate::io::{Recording, open_session_holding, open_session_retained, sanitize_name};
+use crate::io::{Recording, open_session_reason, open_session_retained, sanitize_name};
 use crate::{Engine, EngineError, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -227,11 +227,10 @@ impl Autosave {
     /// running in it. Audio saved with it is referenced where it is; audio that exists only in
     /// memory is copied, once per recording or render.
     ///
-    /// An unsaved source whose audio is not loaded is a recovered copy: one recovery holds unread
-    /// for a pass whose listing is not consistent (ADR 0039 amendment 2026-12-08, O.4.3), or one it
-    /// could not decode. Its file lies in the crash folder it was recovered from, which a Discard,
-    /// or the release after a recovery, removes; so its bytes are copied into this folder, nothing
-    /// decoded, once per source, and the autosave names that copy. A copy that fails fails the
+    /// An unsaved source whose audio is not loaded is a recovered copy recovery could not load
+    /// (damaged, or not readable then). Its file lies in the crash folder it was recovered from,
+    /// which a Discard, or the release after a recovery, removes; so its bytes are copied into this
+    /// folder, nothing decoded, once per source, and the autosave names that copy. A copy that fails fails the
     /// write before anything is published: the folder keeps the autosave it had (which never
     /// depends on another folder), and the failure is reported as any autosave failure is.
     fn write(&mut self, session: &Session, origin: Option<&str>, recording: Option<&Recording>) -> Result<()> {
@@ -464,31 +463,25 @@ pub struct Recovery {
 ///
 /// The pass is refused and listed under its plan's identity (ADR 0039 amendment 2026-12-08, O.4):
 /// a take the autosave lists for that identity is found by its index in the plan, whatever path its
-/// source has now; a listing of that identity that is not consistent with the plan reads and
-/// places nothing, and the snapshot is opened without loading that pass's media, so none of it is
-/// read. A plan an older build wrote, without an identity, is given one before anything is tagged:
-/// its folder's `recovered-pass`, else a new one written there (synced) first; when neither can be
-/// had, the pass is refused untagged and found by path, as before.
+/// source has now; for a listing of that identity that is not consistent with the plan, recovery
+/// does no work for the pass: it repairs no take file, reads none to make or resolve a source,
+/// places nothing and relists nothing. The snapshot's own sources load as on every recovery (that
+/// is the document's open, not work for the pass). A plan an older build wrote, without an
+/// identity, is given one before anything is tagged: its folder's `recovered-pass`, else a new one
+/// written there (synced) first; when neither can be had, the pass is refused untagged and found
+/// by path, as before.
 pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     if crate::kept_pass::is_new_format(&left.dir) {
         return Err(EngineError::Io(format!("{}: a kept recording's folder is not recovered as an autosave", left.dir.display())));
     }
+    let (mut s, mut missing) = open_left(&left.dir, left.origin.as_deref(), true)?;
     let mut plan = plan_of(&left.dir);
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
     }
-    // The listing is checked against the plan as the snapshot is parsed, before any media is
-    // loaded: a pass whose listing is not consistent has none of its sources read (O.4.3).
-    let mut inconsistent = None;
-    let links = left.origin.as_deref().map_or_else(|| session_in(&left.dir), PathBuf::from);
-    let (mut s, mut missing) = open_left_holding(&left.dir, left.origin.as_deref(), &mut |s| {
-        let Some((p, id)) = plan.as_ref().and_then(|p| Some((p, p.pass_id?))) else { return Vec::new() };
-        let Some(why) = crate::io::inconsistent_listing(s, p, id) else { return Vec::new() };
-        inconsistent = Some(why);
-        held_media(s, p, id, &links)
-    })?;
-    if let Some(why) = inconsistent {
-        // Nothing is read, repaired or placed; the entries stay listed (O.4.3).
+    // Checked before any work for the pass (O.4.3, amended 2026-12-08 (2)).
+    if let Some(why) = plan.as_ref().and_then(|p| Some(crate::io::inconsistent_listing(&s, p, p.pass_id?)).flatten()) {
+        // No take file is repaired or read for the pass, nothing is placed; the entries stay listed.
         home_relative(&mut s, left.origin.as_deref());
         install(e, s, left.origin.clone());
         let refused = crate::io::unreadable_kept(e, &why, crate::io::MidiOutcome::Refused).refused;
@@ -533,70 +526,20 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     Ok(Recovery { missing, midi, refused: placed.refused })
 }
 
-/// The sources of `s` that recovery leaves unloaded for the pass `plan` (identified as `pass`),
-/// whose listing is not consistent, so that none of its media is read (O.4.3): every source an
-/// entry of the pass names, and every other source naming one of the pass's files (its take files
-/// and the files of those sources), held by file and not only by id. A source the document uses
-/// otherwise (a clip in any playlist, a freeze, a Sampler patch, an entry of another pass or an
-/// untagged one) is the document's material, not the pass's: it loads as it always does, and a
-/// clip that plays it is never silenced. Paths resolve as the open resolves them, against `links`;
-/// nothing is read.
-fn held_media(s: &Session, plan: &Recording, pass: transit_model::PassId, links: &Path) -> Vec<SourceId> {
-    let listed = |id: SourceId| s.unplaced_takes.iter().any(|u| u.pass() == Some(pass) && u.source() == Some(id));
-    let used = |id: SourceId| {
-        s.clips_using(id).next().is_some()
-            || s.unplaced_takes.iter().any(|u| u.pass() != Some(pass) && u.source() == Some(id))
-            || s.tracks.iter().any(|t| {
-                t.freeze.as_ref().is_some_and(|f| f.source == id)
-                    || t.instrument
-                        .iter()
-                        .chain(t.mixer.inserts.iter().flatten())
-                        .filter_map(|i| i.sampler_patch.as_ref())
-                        .any(|p| p.media().contains(&id))
-            })
-    };
-    // A file as the open would read it, resolved where the read root allows.
-    let file = |p: PathBuf| match crate::file_access::check_read(&p) {
-        Ok(()) => std::fs::canonicalize(&p).unwrap_or(p),
-        Err(_) => p,
-    };
-    let of = |src: &transit_model::Source| crate::io::stored_path(&src.path, links).ok().map(file);
-    let files: Vec<PathBuf> =
-        plan.takes.iter().map(|t| file(t.path.clone())).chain(s.sources.iter().filter(|src| listed(src.id)).filter_map(of)).collect();
-    s.sources.iter().filter(|src| !used(src.id) && (listed(src.id) || of(src).is_some_and(|f| files.contains(&f)))).map(|src| src.id).collect()
-}
-
 /// The snapshot in the autosave folder `dir`, autosaved from the session file `origin`, opened as
 /// recovery opens it (its paths resolved against `origin`), with the takes an older build left
 /// unplaced placed on open when `place_unplaced`. The session belongs to the folder of the file it
 /// came from, not to the autosave folder it was read from, which goes once it is recovered: a save
 /// resolves relative paths against this (#572). Returns it and the media that could not be loaded.
 pub(crate) fn open_left(dir: &Path, origin: Option<&str>, place_unplaced: bool) -> Result<(Session, Vec<String>)> {
-    if place_unplaced {
-        return open_left_holding(dir, origin, &mut |_| Vec::new());
-    }
+    let mut r = Engine::default();
     let session = session_in(dir);
     let links = origin.map_or(session.as_path(), Path::new);
-    let mut r = Engine::default();
-    let missing = open_session_retained(&mut r, &session.to_string_lossy(), links)?;
-    Ok((left_session(&r, origin), missing))
-}
-
-/// [`open_left`] with the takes an older build left unplaced placed on open, leaving unloaded the
-/// sources `held` names for the snapshot as parsed (nothing of them is read).
-fn open_left_holding(dir: &Path, origin: Option<&str>, held: &mut dyn FnMut(&Session) -> Vec<SourceId>) -> Result<(Session, Vec<String>)> {
-    let session = session_in(dir);
-    let links = origin.map_or(session.as_path(), Path::new);
-    let mut r = Engine::default();
-    let missing = open_session_holding(&mut r, &session.to_string_lossy(), links, held)?;
-    Ok((left_session(&r, origin), missing))
-}
-
-/// The session `r` opened from an autosave folder, belonging to the folder of its file `origin`.
-fn left_session(r: &Engine, origin: Option<&str>) -> Session {
+    let path = session.to_string_lossy();
+    let missing = if place_unplaced { open_session_reason(&mut r, &path, links)? } else { open_session_retained(&mut r, &path, links)? };
     let mut s = r.session().clone();
     s.folder = origin.and_then(|o| Path::new(o).parent()).map(Path::to_path_buf);
-    s
+    Ok((s, missing))
 }
 
 /// The saved sources of a recovered `s` relative to the folder of its session file `origin` again.
@@ -1018,5 +961,5 @@ mod tests;
 mod tests_journal;
 
 #[cfg(test)]
-#[path = "tests_autosave_held.rs"]
-mod tests_held;
+#[path = "tests_autosave_unloaded.rs"]
+mod tests_unloaded;
