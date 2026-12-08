@@ -54,11 +54,17 @@ impl Engine {
     }
 }
 
-/// What a kept folder says of its pass (`kept.json`). It names no path: the journal is a bare file
-/// name resolved only inside its own folder.
+/// What a kept folder says of its pass (`kept.json`). The journal is a bare local file
+/// name; `journal_source` is provenance only and is never opened by a manifest reader.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Manifest {
     pub pass: PassId,
+    pub tracks: Vec<RecordedTrack>,
+    pub midi_standing: MidiStanding,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub journal_source: Option<PathBuf>,
     /// When the pass was retained, in milliseconds since the Unix epoch (the caller's clock).
     pub kept_at: u64,
     /// The session rate at the refusal.
@@ -142,76 +148,155 @@ pub fn members(plan: &Recording, kept: &KeptPass, s: &Session) -> Vec<Member> {
         .collect()
 }
 
-/// What retaining a refused pass needs beyond the snapshot and its plan ([`retain_kept`]).
-pub struct Retention<'a> {
-    /// What the refusal tagged ([`crate::io::place_pass_as`]).
-    pub kept: &'a KeptPass,
-    /// The retention time, in milliseconds since the Unix epoch.
-    pub kept_at: u64,
-    pub midi_stop: Option<Samples>,
-    pub end: Option<Samples>,
-    /// The crash folder whose recovery refused the pass (its `recovered-pass` names it): this
-    /// retention completes that recovery's, and may do so although the folder, or an interrupted
-    /// retention of the same identity, already names the pass.
-    pub resume: Option<&'a Path>,
-}
+#[path = "kept_pass_record.rs"]
+mod record;
+pub use record::{JournalStanding, MidiStanding, RecordedTrack, RefusalRecord, TrackKind, track_inventory};
+mod retain {
+    //! Publication from refusal facts, without consulting unavailable journal provenance.
 
-/// Retain a refused pass as a kept folder under `root` (ADR 0039 amendment, A.4): a new folder in
-/// the autosave format, created exclusively; the identity checked against every other folder under
-/// the root, then written as `kept-pass`, synced; the journal copied and the snapshot and plan
-/// written as [`autosave::retain`] writes them; the owned journal read back; and `kept.json`
-/// written last, atomically. A failure removes the new folder and touches nothing else; the
-/// original journal and take files are never touched. Returns the folder.
-pub fn retain_kept(root: &Path, session: &Session, origin: Option<&str>, plan: &Recording, r: &Retention<'_>) -> Result<PathBuf> {
-    let pass = r.kept.pass;
-    let members = members(plan, r.kept, session);
-    let mut formats: Vec<TrackFormat> = Vec::new();
-    for m in &members {
-        if let Some(t) = session.track(m.track).filter(|_| !formats.iter().any(|f| f.track == m.track)) {
-            formats.push(TrackFormat { track: m.track, format: t.format });
+    use super::record::{Conversion, SnapshotMember};
+    use super::*;
+
+    /// Retain the description's resolved refusal. The caller supplies trusted material paths;
+    /// unavailable journal provenance never reaches a file operation. No host calls this yet.
+    pub fn retain_kept(root: &Path, session: &Session, origin: Option<&str>, record: &RefusalRecord, resume: Option<&Path>) -> Result<PathBuf> {
+        if session.sample_rate.hz() != record.session_rate
+            || record.members.len() != record.plan.takes.len()
+            || record.source_rates.len() != record.members.len()
+            || record.plan.midi_journal.is_none() != matches!(record.journal, JournalStanding::None)
+        {
+            return Err(EngineError::Io("inconsistent refusal record".into()));
         }
-    }
-    let before = |dir: &Path| -> Result<()> {
-        check_collision(root, dir, pass, r.resume)?;
-        autosave::write_synced(&dir.join(KEPT_PASS), pass.to_string().as_bytes()).map_err(|err| io_error(&dir.join(KEPT_PASS), &err))
-    };
-    let after = |dir: &Path, owned: &Recording| -> Result<()> {
-        let (journal, journal_len, journal_complete, midi_tracks) = match owned.midi_journal.as_deref() {
-            None => (None, 0, false, Vec::new()),
-            Some(copy) => {
-                let len = std::fs::metadata(copy).map_err(|err| io_error(copy, &err))?.len();
-                let read = crate::midi_journal::read(copy).ok();
-                let complete = read.as_ref().is_some_and(|j| !j.truncated);
-                let mut tracks: Vec<TrackId> = read.iter().flat_map(|j| j.records.iter().map(|rec| rec.track)).collect();
-                tracks.sort_unstable();
-                tracks.dedup();
-                let named = tracks
-                    .into_iter()
-                    .map(|track| NamedTrack { track, name: session.track(track).map(|t| t.name.clone()).unwrap_or_default() })
-                    .collect();
-                let name = copy.file_name().map(|n| n.to_string_lossy().into_owned());
-                (name, len, complete, named)
+        let mut plan = record.plan.clone();
+        // Never pass provenance to autosave::own_journal, even for a metadata probe.
+        plan.midi_journal = None;
+        plan.midi_placed = false;
+        let copied = std::cell::RefCell::new(None);
+        let before = |dir: &Path| -> Result<()> {
+            check_collision(root, dir, record.pass, resume)?;
+            autosave::write_synced(&dir.join(KEPT_PASS), record.pass.to_string().as_bytes()).map_err(|err| io_error(dir, &err))?;
+            *copied.borrow_mut() = Some(copy_journal(dir, &record.journal)?);
+            Ok(())
+        };
+        let after = |dir: &Path, owned: &Recording| -> Result<()> {
+            let (journal, journal_len, journal_source) =
+                copied.borrow_mut().take().ok_or_else(|| EngineError::Io("the journal copy was not completed".into()))?;
+            let mut members = record.members.clone();
+            let mut conversions = Vec::new();
+            let mut bindings = Vec::new();
+            for (index, (member, rate)) in members.iter_mut().zip(&record.source_rates).enumerate() {
+                if let Outcome::Source { id, channels, frames, disk } = &mut member.outcome {
+                    let source = session.source(*id).ok_or_else(|| EngineError::Io("a refused source is missing".into()))?;
+                    if *rate != source.sample_rate {
+                        if source.sample_rate != record.session_rate || usize::from(source.channels) != *channels {
+                            return Err(EngineError::Io("a refused source has an unsupported conversion".into()));
+                        }
+                        conversions.push(Conversion {
+                            member: index,
+                            source_frames: *frames,
+                            source_channels: *channels,
+                            source_rate: *rate,
+                            frames: source.frames,
+                        });
+                        *frames = source.frames;
+                    }
+                    *disk = source.disk;
+                    let entries: Vec<_> = session
+                        .unplaced_takes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, u)| {
+                            u.pass() == Some(record.pass) && matches!(u, transit_model::UnplacedTake::File { source: Some(s), .. } if *s == *id)
+                        })
+                        .collect();
+                    let [(entry, _)] = entries.as_slice() else {
+                        return Err(EngineError::Io("a refused member has no unique snapshot entry".into()));
+                    };
+                    bindings.push(SnapshotMember { member: index, track: member.track, entry: *entry });
+                }
             }
+            // The snapshot format has no conversion provenance yet. Keep this evidence in the
+            // snapshot itself, as an optional extension ignored by ordinary Session readers.
+            let snapshot_path = dir.join("session.transit");
+            let bytes = std::fs::read(&snapshot_path).map_err(|err| io_error(&snapshot_path, &err))?;
+            let mut snapshot: serde_json::Value = serde_json::from_slice(&bytes).map_err(json_error)?;
+            let object = snapshot.as_object_mut().ok_or_else(|| EngineError::Io("the kept snapshot is not an object".into()))?;
+            object.insert("kept_conversions".into(), serde_json::to_value(&conversions).map_err(json_error)?);
+            object.insert("kept_members".into(), serde_json::to_value(&bindings).map_err(json_error)?);
+            autosave::write_atomically(&snapshot_path, &serde_json::to_vec_pretty(&snapshot).map_err(json_error)?)?;
+            // O1 seam: write the identity as an envelope field until Recording owns pass_id.
+            let mut stored_plan = serde_json::to_value(owned).map_err(json_error)?;
+            let object = stored_plan.as_object_mut().ok_or_else(|| EngineError::Io("the kept plan is not an object".into()))?;
+            object.insert("pass_id".into(), serde_json::to_value(record.pass).map_err(json_error)?);
+            object.insert("midi_journal".into(), serde_json::to_value(journal.as_ref().map(|name| dir.join(name))).map_err(json_error)?);
+            autosave::write_atomically(&dir.join("recording.json"), &serde_json::to_vec_pretty(&stored_plan).map_err(json_error)?)?;
+            let manifest = Manifest {
+                pass: record.pass,
+                kept_at: record.kept_at,
+                session_rate: record.session_rate,
+                tracks: record.tracks.clone(),
+                midi_standing: record.journal.kind(),
+                midi_unavailable: record.journal.reason().map(str::to_string),
+                journal_source,
+                journal,
+                journal_len,
+                journal_complete: matches!(record.journal, JournalStanding::Complete { .. }),
+                midi_stop: record.midi_stop,
+                end: record.plan.end,
+                members,
+                midi_tracks: record
+                    .tracks
+                    .iter()
+                    .filter(|t| t.kind == TrackKind::Midi)
+                    .map(|t| NamedTrack { track: t.track, name: t.name.clone() })
+                    .collect(),
+                formats: record.formats.clone(),
+            };
+            autosave::write_atomically(&dir.join(KEPT_JSON), &serde_json::to_vec_pretty(&manifest).map_err(json_error)?)
         };
-        let manifest = Manifest {
-            pass,
-            kept_at: r.kept_at,
-            session_rate: session.sample_rate.hz(),
-            journal,
-            journal_len,
-            journal_complete,
-            midi_stop: r.midi_stop,
-            end: r.end,
-            members: members.clone(),
-            midi_tracks,
-            formats: formats.clone(),
-        };
-        let text = serde_json::to_vec_pretty(&manifest).map_err(|err| EngineError::Io(err.to_string()))?;
-        autosave::write_atomically(&dir.join(KEPT_JSON), &text)
-    };
-    autosave::retain_with(root, session, origin, plan, before, after)
-}
+        autosave::retain_with(root, session, origin, &plan, before, after)
+    }
 
+    fn json_error(err: serde_json::Error) -> EngineError {
+        EngineError::Io(err.to_string())
+    }
+
+    fn copy_journal(dir: &Path, standing: &JournalStanding) -> Result<(Option<String>, u64, Option<PathBuf>)> {
+        let (path, expected, optional) = match standing {
+            JournalStanding::None | JournalStanding::Unavailable { .. } => return Ok((None, 0, None)),
+            JournalStanding::Complete { path, len } | JournalStanding::CutOff { path, len, .. } => (path, Some(*len), false),
+            JournalStanding::KnownIncomplete { partial } => (partial, None, true),
+        };
+        let read = || -> Result<Vec<u8>> {
+            if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+                || path.extension().and_then(|e| e.to_str()) != Some(crate::midi_journal::EXTENSION)
+            {
+                return Err(EngineError::Io("not a regular journal file".into()));
+            }
+            crate::file_access::check_read(path).map_err(EngineError::Io)?;
+            std::fs::read(path).map_err(|err| io_error(path, &err))
+        };
+        let bytes = match read() {
+            Ok(bytes) => bytes,
+            Err(_) if optional => return Ok((None, 0, None)),
+            Err(err) => return Err(err),
+        };
+        let len = bytes.len() as u64;
+        if expected.is_some_and(|expected| expected != len) {
+            return Err(EngineError::Io("the journal length changed since refusal".into()));
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).ok_or_else(|| EngineError::Io("invalid journal name".into()))?.to_string();
+        autosave::write_synced(&dir.join(&name), &bytes).map_err(|err| io_error(dir, &err))?;
+        Ok((Some(name), len, Some(path.clone())))
+    }
+}
+pub use retain::retain_kept;
+
+#[cfg(test)]
+#[path = "kept_pass_fixture_adapter.rs"]
+mod fixture_adapter;
+#[cfg(test)]
+use fixture_adapter::{Retention, retain_fixture};
 /// Retention's collision check: no folder under `root` but `own` (the one being published) names
 /// `pass` in its `kept-pass`, `kept.json` or `recovered-pass`. A complete kept folder for `pass` is
 /// always a collision: a duplicate is never published. With `resume` (the crash folder whose

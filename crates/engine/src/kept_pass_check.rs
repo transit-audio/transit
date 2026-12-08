@@ -12,6 +12,269 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use transit_model::{PassId, Session, UnplacedTake};
 
+pub use storage_check::storage;
+
+mod storage_check {
+    //! Storage integrity against refusal facts, independent of placement.
+    use super::{Damage, PLAN_BYTES, RECORDING, damage, journal_in};
+    use crate::io::Recording;
+    use crate::kept_pass::record::{Conversion, SnapshotMember};
+    use crate::kept_pass::{self as kept, JournalStanding, Manifest, MidiStanding, Outcome, Readout, RefusalRecord};
+    use std::path::{Path, PathBuf};
+    use transit_model::{PassId, Session, UnplacedTake};
+
+    /// Prove O.2.5's stored state without a document, a full decode, or journal reads.
+    /// Failure authorizes no cleanup or ownership release.
+    pub fn storage(root: &Path, folder: &Path, record: &RefusalRecord) -> Result<Manifest, Damage> {
+        let root = std::fs::canonicalize(root).map_err(|e| Damage(e.to_string()))?;
+        if !kept::direct_child(&root, folder) {
+            return damage("not a kept folder directly under the root");
+        }
+        if kept::read_id(&folder.join(kept::KEPT_PASS)) != Readout::Found(record.pass) {
+            return damage("the marker names another pass");
+        }
+        let manifest = match kept::read_manifest(&folder.join(kept::KEPT_JSON)) {
+            Readout::Found(m) if m.pass == record.pass => m,
+            _ => return damage("the manifest cannot be read or names another pass"),
+        };
+        let value = read_json(&folder.join(RECORDING))?;
+        let identity: Option<PassId> = value.get("pass_id").cloned().map(serde_json::from_value).transpose().map_err(json_error)?;
+        let plan: Recording = serde_json::from_value(value).map_err(json_error)?;
+        if identity != Some(record.pass) {
+            return damage("the plan names another pass");
+        }
+        let original = &record.plan;
+        if original.midi_journal.is_none() != matches!(record.journal, JournalStanding::None) {
+            return damage("the refusal journal standing is inconsistent with its plan");
+        }
+        if plan.start != original.start
+            || plan.end != original.end
+            || plan.pass != original.pass
+            || plan.punch != original.punch
+            || plan.cycle != original.cycle
+            || plan.count_in != original.count_in
+            || plan.rate != original.rate
+            || plan.midi_placed
+            || manifest.end != original.end
+            || manifest.midi_stop != record.midi_stop
+            || manifest.session_rate != record.session_rate
+        {
+            return damage("the stored timing or rate differs from the refusal");
+        }
+        if manifest.members.len() != original.takes.len()
+            || manifest.members.len() != record.members.len()
+            || plan.takes.len() != manifest.members.len()
+            || record.source_rates.len() != record.members.len()
+        {
+            return damage("the stored membership differs from the refusal");
+        }
+        if manifest.tracks != record.tracks || manifest.formats != record.formats || manifest.kept_at != record.kept_at {
+            return damage("the refusal inventory differs");
+        }
+        super::inventory(&manifest)?;
+        let journal_name = plan.midi_journal.as_ref().and_then(|p| p.file_name()).and_then(|p| p.to_str());
+        if journal_name != manifest.journal.as_deref() {
+            return damage("the plan does not name the stored journal");
+        }
+        check_midi(folder, &manifest, record)?;
+        let value = read_json(&folder.join("session.transit"))?;
+        let conversions: Vec<Conversion> =
+            serde_json::from_value(value.get("kept_conversions").cloned().unwrap_or_else(|| serde_json::json!([]))).map_err(json_error)?;
+        let bindings: Vec<SnapshotMember> =
+            serde_json::from_value(value.get("kept_members").cloned().unwrap_or_else(|| serde_json::json!([]))).map_err(json_error)?;
+        let snapshot: Session = serde_json::from_value(value).map_err(json_error)?;
+        if snapshot.sample_rate.hz() != record.session_rate {
+            return damage("the snapshot rate differs from the refusal");
+        }
+        for (index, (((stored, promised), take), recorded_take)) in
+            manifest.members.iter().zip(&record.members).zip(&plan.takes).zip(&original.takes).enumerate()
+        {
+            let name = |path: &Path| path.file_name().and_then(|n| n.to_str()).map(str::to_string);
+            if stored.track != promised.track
+                || stored.track != take.track
+                || stored.track != recorded_take.track
+                || name(&take.path).as_deref() != Some(stored.file.as_str())
+                || name(&recorded_take.path).as_deref() != Some(stored.file.as_str())
+                || stored.file != promised.file
+                || stored.name != promised.name
+            {
+                return damage("the stored member order or file differs");
+            }
+            match (promised.outcome, stored.outcome) {
+                (Outcome::Source { .. }, Outcome::Absent | Outcome::Unresolved) => return damage("source material was not preserved"),
+                (_, Outcome::Source { id, channels, frames, disk }) => {
+                    let source = snapshot.source(id).ok_or_else(|| Damage("the snapshot source is missing".into()))?;
+                    let binding: Vec<_> = bindings.iter().filter(|b| b.member == index).collect();
+                    let listed = match binding.as_slice() {
+                        [b] if b.track == stored.track => snapshot
+                            .unplaced_takes
+                            .get(b.entry)
+                            .is_some_and(|u| u.pass() == Some(record.pass) && matches!(u, UnplacedTake::File { source: Some(s), .. } if *s == id)),
+                        _ => false,
+                    };
+                    if !listed || usize::from(source.channels) != channels || source.frames != frames || source.disk != disk {
+                        return damage("the snapshot does not map the member to its audio");
+                    }
+                    let converted: Vec<_> = conversions.iter().filter(|c| c.member == index).collect();
+                    let rate = if let Outcome::Source { channels: before_channels, frames: before_frames, disk: before_disk, .. } = promised.outcome {
+                        let before_rate = record.source_rates[index];
+                        if channels != before_channels {
+                            return damage("the source channels changed");
+                        }
+                        match converted.as_slice() {
+                            [] if frames == before_frames && disk == before_disk => before_rate,
+                            [c] if c.source_frames == before_frames
+                                && c.source_channels == channels
+                                && c.source_rate == before_rate
+                                && before_rate != record.session_rate
+                                && c.frames == frames =>
+                            {
+                                record.session_rate
+                            }
+                            _ => return damage("the source extent changed without a recorded conversion"),
+                        }
+                    } else {
+                        if !converted.is_empty() {
+                            return damage("a recovery improvement cannot claim a source conversion");
+                        }
+                        source.sample_rate
+                    };
+                    if source.sample_rate != rate {
+                        return damage("the source rate changed");
+                    }
+                    let path = PathBuf::from(&source.path);
+                    let path = if path.is_absolute() { path } else { folder.join(path) };
+                    super::audio_extent::check(&path, channels, rate, frames)?;
+                }
+                _ => {}
+            }
+        }
+        if bindings.len() != manifest.members.iter().filter(|m| matches!(m.outcome, Outcome::Source { .. })).count()
+            || bindings.iter().any(|b| bindings.iter().filter(|other| other.entry == b.entry).count() != 1)
+        {
+            return damage("the snapshot member bindings are inconsistent");
+        }
+        if conversions.iter().any(|c| c.member >= manifest.members.len() || !matches!(manifest.members[c.member].outcome, Outcome::Source { .. })) {
+            return damage("conversion names no source member");
+        }
+        Ok(manifest)
+    }
+
+    fn read_json(path: &Path) -> Result<serde_json::Value, Damage> {
+        match kept::read_bounded(path, PLAN_BYTES) {
+            Readout::Found(bytes) => serde_json::from_slice(&bytes).map_err(json_error),
+            _ => damage(format!("{} cannot be read", path.display())),
+        }
+    }
+
+    fn json_error(err: serde_json::Error) -> Damage {
+        Damage(err.to_string())
+    }
+
+    fn check_midi(folder: &Path, m: &Manifest, r: &RefusalRecord) -> Result<(), Damage> {
+        if m.midi_standing != r.journal.kind() || m.midi_unavailable.as_deref() != r.journal.reason() {
+            return damage("the MIDI standing differs from the refusal");
+        }
+        if let Some(name) = &m.journal {
+            let path = journal_in(folder, name)?;
+            if !std::fs::metadata(path).is_ok_and(|meta| meta.len() == m.journal_len) {
+                return damage("the stored journal length differs");
+            }
+        } else if m.journal_len != 0 || m.journal_source.is_some() {
+            return damage("journal metadata without a journal");
+        }
+        match &r.journal {
+            JournalStanding::Complete { path, len } | JournalStanding::CutOff { path, len, .. } => {
+                if m.journal.is_none()
+                    || m.journal_len != *len
+                    || m.journal_source.as_ref() != Some(path)
+                    || m.journal_complete != (m.midi_standing == MidiStanding::Complete)
+                {
+                    return damage("the promised journal was not stored");
+                }
+            }
+            JournalStanding::None | JournalStanding::Unavailable { .. } => {
+                if m.journal.is_some() || m.journal_complete {
+                    return damage("unexpected stored journal");
+                }
+            }
+            JournalStanding::KnownIncomplete { partial } => {
+                if m.journal_complete || m.journal.is_some() && m.journal_source.as_ref() != Some(partial) {
+                    return damage("known-incomplete MIDI was promoted or has another salvage source");
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+mod audio_extent {
+    //! Inspect float WAV headers and actual extent without trusting data chunk lengths.
+    use super::{Damage, damage};
+    use std::io::{Read, Seek, SeekFrom};
+    use std::path::Path;
+
+    pub(super) fn check(path: &Path, channels: usize, rate: u32, frames: u64) -> Result<(), Damage> {
+        if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            return damage("the stored audio is not a regular file");
+        }
+        crate::file_access::check_read(path).map_err(Damage)?;
+        let mut file = std::fs::File::open(path).map_err(io_error)?;
+        let len = file.metadata().map_err(io_error)?.len();
+        let mut riff = [0; 12];
+        file.read_exact(&mut riff).map_err(io_error)?;
+        if !matches!(&riff[..4], b"RIFF" | b"RF64") || &riff[8..] != b"WAVE" {
+            return damage("stored audio is not a take WAV");
+        }
+        let mut format = false;
+        loop {
+            let mut chunk = [0; 8];
+            file.read_exact(&mut chunk).map_err(io_error)?;
+            let size = u64::from(u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
+            let offset = file.stream_position().map_err(io_error)?;
+            match &chunk[..4] {
+                b"fmt " => {
+                    if !(16..=1024).contains(&size) {
+                        return damage("invalid stored audio format chunk");
+                    }
+                    let mut fmt = vec![0; size as usize];
+                    file.read_exact(&mut fmt).map_err(io_error)?;
+                    let word = |i| u16::from_le_bytes([fmt[i], fmt[i + 1]]);
+                    let hz = u32::from_le_bytes([fmt[4], fmt[5], fmt[6], fmt[7]]);
+                    let float = word(0) == 3
+                        || (word(0) == 0xfffe
+                            && size >= 40
+                            && word(16) == 22
+                            && word(18) == 32
+                            && fmt[24..40] == [3, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+                    format = float
+                        && word(14) == 32
+                        && usize::from(word(2)) == channels
+                        && hz == rate
+                        && usize::from(word(12)) == channels.saturating_mul(4)
+                        && channels != 0
+                        && rate != 0;
+                }
+                b"data" => {
+                    let needed = frames.checked_mul(channels as u64).and_then(|n| n.checked_mul(4));
+                    if !format || !needed.is_some_and(|n| len.saturating_sub(offset) >= n) {
+                        return damage("the stored audio header or extent differs from the refusal");
+                    }
+                    return Ok(());
+                }
+                _ => {}
+            }
+            let next = offset.checked_add(size).and_then(|n| n.checked_add(size % 2));
+            let Some(next) = next.filter(|next| *next <= len) else { return damage("audio chunk exceeds the file") };
+            file.seek(SeekFrom::Start(next)).map_err(io_error)?;
+        }
+    }
+
+    fn io_error(err: std::io::Error) -> Damage {
+        Damage(err.to_string())
+    }
+}
+
 /// Why a kept pass cannot be placed: said to the person as [`DAMAGED`], whatever the detail.
 pub const DAMAGED: &str = "The kept recording could not be read. Its files were kept.";
 /// The most `recording.json` is read.
@@ -92,7 +355,7 @@ pub fn standing(s: &Session, pass: PassId, index: &KeptIndex) -> Standing {
         && sources.iter().all(|id| tagged.iter().filter(|u| is_source(u, *id)).count() == 1)
         && tagged.iter().filter(|u| is_journal(u)).count() == usize::from(manifest.journal.is_some());
     let all_sources = sources.len() == manifest.members.len();
-    let complete_journal = manifest.journal.is_none() || manifest.journal_complete;
+    let complete_journal = (manifest.journal.is_none() || manifest.journal_complete) && manifest.midi_unavailable.is_none() && !two_kinds(manifest);
     match (exact, held, all_sources && complete_journal) {
         (true, _, true) => Standing::Offered,
         (_, true, false) => Standing::Unavailable,
@@ -182,6 +445,14 @@ pub fn validate(root: &Path, folder: &Path, pass: PassId, s: &Session) -> Result
         Readout::Found(m) if m.pass == pass => m,
         _ => return damage(format!("{KEPT_JSON} does not name {pass}")),
     };
+    if two_kinds(&manifest) {
+        return damage("a track recorded both audio and MIDI");
+    }
+    if manifest.midi_unavailable.is_some()
+        || matches!(manifest.midi_standing, super::MidiStanding::Unavailable | super::MidiStanding::KnownIncomplete)
+    {
+        return damage("the pass's MIDI is unavailable");
+    }
     let journal_file = match &manifest.journal {
         Some(name) => Some(journal_in(&folder, name)?),
         None => None,
@@ -213,8 +484,26 @@ pub fn validate(root: &Path, folder: &Path, pass: PassId, s: &Session) -> Result
         None if manifest.midi_tracks.is_empty() => (None, Vec::new()),
         None => return damage("MIDI tracks without a journal"),
     };
+    inventory(&manifest)?;
     availability(s, &manifest)?;
     Ok(Validated { folder, manifest, plan, journal, events })
+}
+
+fn two_kinds(manifest: &Manifest) -> bool {
+    manifest.members.iter().any(|m| manifest.midi_tracks.iter().any(|t| t.track == m.track))
+        || manifest.tracks.iter().any(|t| manifest.tracks.iter().any(|other| other.track == t.track && other.kind != t.kind))
+}
+
+/// The ordered inventory covers exactly the audio and MIDI tracks, without duplicates.
+fn inventory(m: &Manifest) -> Result<(), Damage> {
+    let audio: BTreeSet<_> = m.members.iter().map(|t| t.track).collect();
+    let midi: BTreeSet<_> = m.midi_tracks.iter().map(|t| t.track).collect();
+    let listed_audio: BTreeSet<_> = m.tracks.iter().filter(|t| t.kind == super::TrackKind::Audio).map(|t| t.track).collect();
+    let listed_midi: BTreeSet<_> = m.tracks.iter().filter(|t| t.kind == super::TrackKind::Midi).map(|t| t.track).collect();
+    if audio != listed_audio || midi != listed_midi || m.tracks.len() != audio.len() + midi.len() {
+        return damage("the track inventory does not match the recorded tracks");
+    }
+    Ok(())
 }
 
 /// The plan of a recording in an autosave folder.

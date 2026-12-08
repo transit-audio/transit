@@ -10,7 +10,7 @@ use serde_json::json;
 use transit_model::UnplacedTake;
 
 #[path = "tests_kept_pass_fixture.rs"]
-mod fixture;
+pub(super) mod fixture;
 
 #[path = "tests_kept_pass_check.rs"]
 mod check_tests;
@@ -105,7 +105,7 @@ fn pass_ids_are_collision_checked_at_retention() {
         std::fs::write(other.join(file), bytes).unwrap();
         let before = tree(&root);
         let r = Retention { kept: &source.kept, kept_at: KEPT_AT, midi_stop: Some(FRAMES), end: Some(FRAMES), resume: None };
-        let err = retain_kept(&root, source.e.session(), None, &source.plan, &r).unwrap_err().to_string();
+        let err = retain_fixture(&root, source.e.session(), None, &source.plan, &r).unwrap_err().to_string();
         assert!(err.contains("names this recording's identity"), "{file}: {err}");
         assert_eq!(tree(&root), before, "{file}: nothing published, the other folder untouched");
     }
@@ -118,13 +118,17 @@ fn pass_ids_are_collision_checked_at_retention() {
     }
     let before = tree(&root);
     let r = Retention { kept: &source.kept, kept_at: KEPT_AT, midi_stop: Some(FRAMES), end: Some(FRAMES), resume: None };
-    let err = retain_kept(&root, source.e.session(), None, &source.plan, &r).unwrap_err().to_string();
+    let err = retain_fixture(&root, source.e.session(), None, &source.plan, &r).unwrap_err().to_string();
     assert!(err.contains("already exists"), "{err}");
     assert_eq!(tree(&root), before);
     // Another identity is retained beside them, marker and manifest naming it.
     let other = KeptPass { pass: Q, ..source.kept.clone() };
     let r = Retention { kept: &other, kept_at: KEPT_AT, midi_stop: Some(FRAMES), end: Some(FRAMES), resume: None };
-    let kept = retain_kept(&root, source.e.session(), None, &source.plan, &r).unwrap();
+    let mut snapshot = source.e.session().clone();
+    for entry in &mut snapshot.unplaced_takes {
+        *entry = entry.clone().tagged(Q);
+    }
+    let kept = retain_fixture(&root, &snapshot, None, &source.plan, &r).unwrap();
     assert_eq!(std::fs::read_to_string(kept.join(KEPT_PASS)).unwrap(), Q.to_string());
     assert_eq!(discover(&root).get(Q).map(|f| f.complete.len()), Some(1));
 }
@@ -259,14 +263,14 @@ fn interrupted_retention_never_enters_destructive_legacy_cleanup() {
     write_recovered_pass(&crash, Q).unwrap();
     assert_eq!(recovered_pass(&crash), Readout::Found(P), "an identity already there stays");
     let resume = |crash| Retention { kept: &k.kept, kept_at: KEPT_AT, midi_stop: Some(FRAMES), end: Some(FRAMES), resume: Some(crash) };
-    let complete = retain_kept(&root, k.e.session(), None, &k.plan, &resume(&crash)).unwrap();
+    let complete = retain_fixture(&root, k.e.session(), None, &k.plan, &resume(&crash)).unwrap();
     let index = discover(&root);
     assert_eq!(index.get(P).map(|f| (f.complete.len(), f.interrupted.len())), Some((1, 2)), "the interrupted folders are left");
     assert_eq!(index.get(P).unwrap().complete[0].0, complete);
     assert!(with.join("Song_1.midijournal").is_file() && bare.join(KEPT_PASS).is_file());
     assert_eq!(standing(k.e.session(), P, &index), Standing::Offered);
     let before = tree(&root);
-    let again = retain_kept(&root, k.e.session(), None, &k.plan, &resume(&crash)).unwrap_err().to_string();
+    let again = retain_fixture(&root, k.e.session(), None, &k.plan, &resume(&crash)).unwrap_err().to_string();
     assert!(again.contains("already exists"), "{again}");
     assert_eq!(tree(&root), before, "never a duplicate");
 
@@ -274,7 +278,7 @@ fn interrupted_retention_never_enters_destructive_legacy_cleanup() {
     // folder's, a folder whose `recovered-pass` names it does.
     let collides = |root: &Path, r: &Retention<'_>| {
         let before = tree(root);
-        let err = retain_kept(root, k.e.session(), None, &k.plan, r).unwrap_err().to_string();
+        let err = retain_fixture(root, k.e.session(), None, &k.plan, r).unwrap_err().to_string();
         assert!(err.contains("names this recording's identity"), "{err}");
         assert_eq!(tree(root), before, "nothing published or touched");
     };
@@ -310,12 +314,12 @@ fn a_resume_without_its_recovered_identity_is_refused() {
             std::fs::write(crash.join(RECOVERED_PASS), bytes).unwrap();
         }
         let before = tree(&root);
-        let err = retain_kept(&root, k.e.session(), None, &k.plan, &r).unwrap_err().to_string();
+        let err = retain_fixture(&root, k.e.session(), None, &k.plan, &r).unwrap_err().to_string();
         assert!(err.contains(RECOVERED_PASS) || err.contains("names this recording's identity"), "{what}: {err}");
         assert_eq!(tree(&root), before, "{what}: nothing published or touched");
     }
     std::fs::write(crash.join(RECOVERED_PASS), P.to_string()).unwrap();
-    let kept = retain_kept(&root, k.e.session(), None, &k.plan, &r).unwrap();
+    let kept = retain_fixture(&root, k.e.session(), None, &k.plan, &r).unwrap();
     assert_eq!(discover(&root).get(P).map(|f| (f.complete.len(), f.interrupted.len())), Some((1, 1)));
     assert_eq!(discover(&root).get(P).unwrap().complete[0].0, kept);
 }
@@ -337,7 +341,7 @@ fn open_retained_neither_repairs_nor_places_recordings() {
     s.unplaced_takes.push(format!("{} (0.00 h of mono at 48 kHz)", older.display()).into());
     s.unplaced_takes.push(UnplacedTake::new(untagged.display().to_string(), "refused".into(), None, true));
     let r = Retention { kept: &k.kept, kept_at: KEPT_AT, midi_stop: Some(FRAMES), end: Some(FRAMES), resume: None };
-    let folder = retain_kept(&root, k.e.session(), None, &k.plan, &r).unwrap();
+    let folder = retain_fixture(&root, k.e.session(), None, &k.plan, &r).unwrap();
     // A take whose header covers less than its audio, as a crash leaves it: recovery would repair it.
     let take = k.plan.takes[0].path.clone();
     let stale = [transit_audio_io::wav_float_header(1, 48_000, 100).unwrap(), vec![0u8; 480 * 4]].concat();

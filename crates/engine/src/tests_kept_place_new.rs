@@ -104,7 +104,7 @@ fn place_on_new_tracks_for_a_deleted_track() {
     let idx = index(&k.root);
     let placed = place(&mut k.e, &k.root, &idx, P, Target::NewTracks).unwrap();
     let names: Vec<&str> = k.e.session().tracks.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["A", "M", "A (kept)", "B_01 (kept)", "M (kept)", "Master 1"]);
+    assert_eq!(names, ["A", "M", "A (kept)", "M (kept)", "B_01 (kept)", "Master 1"]);
     assert_eq!(placed.audio.len(), 2);
     let b = named(k.e.session(), "B_01 (kept)");
     let member = idx.get(P).unwrap().complete[0].1.members[1].outcome;

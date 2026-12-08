@@ -5,7 +5,7 @@
 use super::fixture::{FRAMES, KEPT_AT, Kept, write_take};
 use crate::Engine;
 use crate::io::{MidiPass, PassPlaced, Recording, Take, place_pass, place_pass_as};
-use crate::kept_pass::{KeptIndex, Retention, discover, retain_kept};
+use crate::kept_pass::{KeptIndex, Retention, discover, retain_fixture};
 use crate::midi_journal::{Header, Latch, Record, Writer};
 use crate::midi_take::{Msg, RecEvent};
 use serde_json::json;
@@ -157,7 +157,7 @@ pub(super) fn keep(mut sc: Scene, root: &Path, pass: PassId) -> Kept {
     assert!(placed.refused.is_some(), "the pass is refused");
     let kept = placed.kept.expect("the refusal says what it tagged");
     let retention = Retention { kept: &kept, kept_at: KEPT_AT, midi_stop: Some(sc.stop), end: sc.plan.end, resume: None };
-    let folder = retain_kept(root, sc.e.session(), None, &sc.plan, &retention).unwrap();
+    let folder = retain_fixture(root, sc.e.session(), None, &sc.plan, &retention).unwrap();
     Kept { e: sc.e, root: root.to_path_buf(), folder, plan: sc.plan, journal: sc.journal, a: sc.a, m: sc.m, kept }
 }
 

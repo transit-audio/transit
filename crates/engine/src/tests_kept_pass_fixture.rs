@@ -4,7 +4,7 @@
 
 use crate::Engine;
 use crate::io::{KeptPass, MidiPass, Recording, Take, place_pass_as};
-use crate::kept_pass::{Retention, retain_kept};
+use crate::kept_pass::{Retention, retain_fixture};
 use crate::midi_journal::{Header, Latch, Record, Writer};
 use crate::midi_take::Msg;
 use serde_json::json;
@@ -13,12 +13,12 @@ use std::path::{Path, PathBuf};
 use transit_model::{PassId, TrackId};
 
 /// The frames of every take, and the end of every pass.
-pub(super) const FRAMES: i64 = 4_800;
+pub(in crate::kept_pass) const FRAMES: i64 = 4_800;
 /// The retention time every kept folder records.
-pub(super) const KEPT_AT: u64 = 1_700_000_000_000;
+pub(in crate::kept_pass) const KEPT_AT: u64 = 1_700_000_000_000;
 
 /// A mono float take of `frames` frames at 48 kHz.
-pub(super) fn write_take(path: &Path, frames: i64) {
+pub(in crate::kept_pass) fn write_take(path: &Path, frames: i64) {
     let n = usize::try_from(frames).unwrap();
     let mut bytes = transit_audio_io::wav_float_header(1, 48_000, n as u64).unwrap();
     bytes.extend((0..n).flat_map(|i| (i as f32 / 10_000.0).to_le_bytes()));
@@ -27,7 +27,7 @@ pub(super) fn write_take(path: &Path, frames: i64) {
 }
 
 /// A journal at `path` for `plan`, with `records` on its `tracks`, as the recorder writes one.
-pub(super) fn write_journal(path: &Path, plan: &Recording, tracks: Vec<TrackId>, records: &[Record]) {
+pub(in crate::kept_pass) fn write_journal(path: &Path, plan: &Recording, tracks: Vec<TrackId>, records: &[Record]) {
     let latch = Latch { output_frame: 0, position: 0, device_rate: 48_000, session_rate: 48_000 };
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(path);
@@ -37,13 +37,13 @@ pub(super) fn write_journal(path: &Path, plan: &Recording, tracks: Vec<TrackId>,
 }
 
 /// A note on `track`, from frame 100 to frame 4 000.
-pub(super) fn note(track: TrackId) -> [Record; 2] {
+pub(in crate::kept_pass) fn note(track: TrackId) -> [Record; 2] {
     let on = Record { frame: 100, track, channel: 0, approximate: false, msg: Msg::NoteOn { pitch: 60, velocity: 90 } };
     [on, Record { frame: 4_000, msg: Msg::NoteOff { pitch: 60, velocity: 0 }, ..on }]
 }
 
 /// Every file under `dir`, with its bytes (a folder's own entry with none).
-pub(super) fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+pub(in crate::kept_pass) fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
     let mut out = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -62,7 +62,7 @@ pub(super) fn tree(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
 
 /// A further take of the pass, on a track of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Extra {
+pub(in crate::kept_pass) enum Extra {
     None,
     /// A take file that cannot be decoded: kept as an entry without a source.
     Undecodable,
@@ -72,7 +72,7 @@ pub(super) enum Extra {
 
 /// How the refused pass is made.
 #[derive(Clone, Copy)]
-pub(super) struct Setup {
+pub(in crate::kept_pass) struct Setup {
     pub pass: PassId,
     pub midi: bool,
     /// The takes are played from their files (a tiny streaming threshold).
@@ -83,13 +83,13 @@ pub(super) struct Setup {
 }
 
 impl Setup {
-    pub(super) fn new(pass: PassId) -> Setup {
+    pub(in crate::kept_pass) fn new(pass: PassId) -> Setup {
         Setup { pass, midi: true, disk: false, extra: Extra::None, truncated: false }
     }
 }
 
 /// A refused pass, tagged and retained.
-pub(super) struct Kept {
+pub(in crate::kept_pass) struct Kept {
     pub e: Engine,
     pub root: PathBuf,
     pub folder: PathBuf,
@@ -105,7 +105,7 @@ pub(super) struct Kept {
 /// A pass recorded in `dir` on the audio tracks A and B (and on C for an extra take) and, with
 /// MIDI, on the MIDI track M, whose track B was deleted before Stop: refused whole through the
 /// placement path, every entry tagged with the identity, and retained under `root`.
-pub(super) fn refused(dir: &Path, root: &Path, setup: Setup) -> Kept {
+pub(in crate::kept_pass) fn refused(dir: &Path, root: &Path, setup: Setup) -> Kept {
     let mut e = Engine::default();
     if setup.disk {
         e.session_mut().edit.values.insert(transit_model::disk::STREAM_MINUTES_KEY.to_string(), 0.001);
@@ -149,6 +149,6 @@ pub(super) fn refused(dir: &Path, root: &Path, setup: Setup) -> Kept {
     assert!(placed.refused.is_some(), "the pass is refused");
     let kept = placed.kept.expect("the refusal says what it tagged");
     let retention = Retention { kept: &kept, kept_at: KEPT_AT, midi_stop: setup.midi.then_some(FRAMES), end: Some(FRAMES), resume: None };
-    let folder = retain_kept(root, e.session(), None, &plan, &retention).unwrap();
+    let folder = retain_fixture(root, e.session(), None, &plan, &retention).unwrap();
     Kept { e, root: root.to_path_buf(), folder, plan, journal, a, m, kept }
 }

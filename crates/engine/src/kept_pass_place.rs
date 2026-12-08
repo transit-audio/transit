@@ -39,7 +39,7 @@ pub enum Target {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
     pub pass: PassId,
-    /// The tracks it was placed on, audio first, in the order of the pass.
+    /// The tracks it was placed on, in refusal inventory order.
     pub tracks: Vec<TrackId>,
     /// The tracks made for it (empty for [`Target::Again`]).
     pub new_tracks: Vec<TrackId>,
@@ -189,31 +189,29 @@ fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Resu
     if s.edit.selected_tracks != selection {
         s.edit.selected_tracks = selection;
     }
-    let mut tracks: Vec<TrackId> = Vec::new();
-    for t in audio.iter().map(|(t, _)| *t).chain(v.manifest.midi_tracks.iter().map(|t| to(t.track))) {
-        if !tracks.contains(&t) {
-            tracks.push(t);
-        }
-    }
+    let tracks: Vec<TrackId> = v.manifest.tracks.iter().map(|t| to(t.track)).collect();
     let mut new_tracks: Vec<TrackId> = map.values().copied().collect();
     new_tracks.sort_by_key(|t| tracks.iter().position(|x| x == t));
     Ok(Placed { pass, tracks, new_tracks, audio: placed.audio, midi: midi_ids })
 }
 
-/// New tracks for the pass (Place on New Tracks): one Audio track per track its audio members
-/// recorded on, in the order of the members, then one Instrument track (with the default
-/// instrument) per track its journal recorded on, in the manifest's order (by track id). The
-/// manifest records no position of a track, so where audio and MIDI tracks were interleaved this is
-/// not their original order, which the record asks for: an open point, not a choice. Each is named after the
-/// track (its current name, else its name at the refusal, else the take file's for audio and `MIDI`
-/// for MIDI) with ` (kept)`, made unique. An audio track takes the format the track had at the
-/// refusal when it has the take's channels, else the format of exactly that many channels; a take
-/// whose channels no format has refuses the placement. New tracks have every default: no input,
-/// arm and monitoring off, nothing routed or processed but by default. Returns the map from each
-/// recorded track to its new track.
+/// New tracks in the immutable refusal inventory order, preserving interleaving.
 fn new_tracks(e: &mut Engine, v: &Validated) -> Result<BTreeMap<TrackId, TrackId>, Stop> {
     let mut map = BTreeMap::new();
-    for m in &v.manifest.members {
+    for t in &v.manifest.tracks {
+        if t.kind == super::TrackKind::Midi {
+            let base = original_name(e, t.track, &t.name).unwrap_or_else(|| "MIDI".to_string());
+            let s = e.session_mut();
+            let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&format!("{base} (kept)")));
+            if let Some(track) = s.track_mut(id) {
+                track.instrument = Some(crate::cmd::track::new_instrument(None));
+            }
+            map.insert(t.track, id);
+            continue;
+        }
+        let Some(m) = v.manifest.members.iter().find(|m| m.track == t.track) else {
+            return Err(Stop::Damaged(Damage("inventory audio track has no member".into())));
+        };
         if map.contains_key(&m.track) {
             continue;
         }
@@ -232,18 +230,6 @@ fn new_tracks(e: &mut Engine, v: &Validated) -> Result<BTreeMap<TrackId, TrackId
         let s = e.session_mut();
         let id = s.add_track(TrackKind::Audio, format, Some(&format!("{base} (kept)")));
         map.insert(m.track, id);
-    }
-    for t in &v.manifest.midi_tracks {
-        if map.contains_key(&t.track) {
-            return Err(Stop::Damaged(Damage(format!("track {} recorded both audio and MIDI", t.track.0))));
-        }
-        let base = original_name(e, t.track, &t.name).unwrap_or_else(|| "MIDI".to_string());
-        let s = e.session_mut();
-        let id = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(&format!("{base} (kept)")));
-        if let Some(track) = s.track_mut(id) {
-            track.instrument = Some(crate::cmd::track::new_instrument(None));
-        }
-        map.insert(t.track, id);
     }
     Ok(map)
 }
