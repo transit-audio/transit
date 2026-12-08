@@ -473,3 +473,50 @@ fn a_block_skipped_while_main_holds_the_instance_is_a_fade() {
     let r = String::from_utf8(reader.save_state().unwrap()).unwrap();
     assert!(r.starts_with("gain=0.25;"), "the host's gain reached the plug-in: {}", &r[..40.min(r.len())]);
 }
+
+/// Runs one servicing pass on a new thread while `drop_on_main` drops an instance on its own main
+/// thread inside that pass (the pass is held open by the test hook until the drop has returned).
+/// The ids of the pass thread and the main thread.
+fn drop_during_a_pass(make: impl FnOnce() -> Box<dyn Plugin> + Send + 'static) -> (std::thread::ThreadId, std::thread::ThreadId) {
+    use std::sync::mpsc;
+    let (made_tx, made) = mpsc::channel::<()>();
+    let (drop_now, drop_gate) = mpsc::channel::<()>();
+    let (gone_tx, gone) = mpsc::channel::<()>();
+    let main = std::thread::spawn(move || {
+        let p = make();
+        made_tx.send(()).unwrap();
+        drop_gate.recv().unwrap();
+        drop(p);
+        gone_tx.send(()).unwrap();
+        std::thread::current().id()
+    });
+    made.recv().unwrap();
+    let pass = std::thread::spawn(move || {
+        let mut once = Some((drop_now, gone));
+        transit_clap_host::on_live_pass(Some(Box::new(move || {
+            if let Some((drop_now, gone)) = once.take() {
+                drop_now.send(()).unwrap();
+                gone.recv().unwrap();
+            }
+        })));
+        transit_clap_host::service_requests();
+        transit_clap_host::on_live_pass(None);
+        std::thread::current().id()
+    });
+    let pass_thread = pass.join().unwrap();
+    (pass_thread, main.join().unwrap())
+}
+
+/// Issue #781: CLAP wants `destroy` (and `deactivate`, the GUI's destruction) on the instance's
+/// main thread. A servicing pass on another thread (a second plug-in host thread, the UI frame or
+/// the playback runtime, all of which service every frame) must never hold an instance it does
+/// not service: if the instance's own thread drops it while that pass is open, the instance is
+/// still destroyed on its own thread, not by the pass letting go of the last reference.
+#[test]
+fn an_instance_dropped_during_another_threads_servicing_pass_is_destroyed_on_its_main_thread() {
+    common::requests_fixture_dir();
+    let (pass_thread, main_thread) = drop_during_a_pass(|| transit_clap_host::create(REQUESTS).expect("requests fixture"));
+    let destroyed = transit_clap_host::destroyed_on();
+    assert!(destroyed.iter().all(|(_, t)| *t != pass_thread), "an instance was destroyed on a thread that only serviced requests: {destroyed:?}");
+    assert!(destroyed.iter().any(|(_, t)| *t == main_thread), "the instance was destroyed on its main thread: {destroyed:?}");
+}

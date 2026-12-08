@@ -45,10 +45,9 @@ mod echoes;
 mod editor;
 mod live;
 mod note_out;
-use live::live;
 pub(crate) use live::service_requests;
 #[cfg(feature = "test-hooks")]
-pub(crate) use live::while_held;
+pub(crate) use live::{destroyed_on, on_pass, while_held};
 #[cfg(feature = "test-hooks")]
 pub(crate) use note_out::queued_edits;
 mod parameter_queue;
@@ -520,7 +519,7 @@ impl ClapPlugin {
             life_out: note_out::LifeOut::default(),
             reported: Reported::new(ids.len()),
         });
-        lock(live()).push(Arc::downgrade(&shared));
+        live::register(&shared);
         // #651: the plug-in's own values, held like echoes (see `Echoes::hold`).
         let mut echoes = Echoes::new(info.params.len());
         for (i, (p, id)) in info.params.iter().zip(&ids).enumerate() {

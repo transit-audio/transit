@@ -393,3 +393,76 @@ fn a_refused_reactivation_is_faded_silence() {
         assert!((x - want).abs() < 1e-6, "sample {i}: {x}, want {want}");
     }
 }
+
+/// Creates the fixture synth, prepared, on this thread (its main thread).
+fn synth_alone() -> Box<dyn Plugin> {
+    synth().0
+}
+
+/// Runs `pass` on a new thread while an instance `make` creates on its own main thread is dropped
+/// there inside the pass (the pass is held open by the test hook until the drop has returned).
+/// The ids of the pass thread and the main thread.
+fn drop_during_a_pass(make: fn() -> Box<dyn Plugin>, pass: impl FnOnce() + Send + 'static) -> (std::thread::ThreadId, std::thread::ThreadId) {
+    use std::sync::mpsc;
+    let (made_tx, made) = mpsc::channel::<()>();
+    let (drop_now, drop_gate) = mpsc::channel::<()>();
+    let (gone_tx, gone) = mpsc::channel::<()>();
+    let main = std::thread::spawn(move || {
+        let p = make();
+        made_tx.send(()).unwrap();
+        drop_gate.recv().unwrap();
+        drop(p);
+        gone_tx.send(()).unwrap();
+        std::thread::current().id()
+    });
+    made.recv().unwrap();
+    let passing = std::thread::spawn(move || {
+        let mut once = Some((drop_now, gone));
+        transit_vst3_host::on_live_pass(Some(Box::new(move || {
+            if let Some((drop_now, gone)) = once.take() {
+                drop_now.send(()).unwrap();
+                gone.recv().unwrap();
+            }
+        })));
+        pass();
+        transit_vst3_host::on_live_pass(None);
+        std::thread::current().id()
+    });
+    let pass_thread = passing.join().unwrap();
+    (pass_thread, main.join().unwrap())
+}
+
+fn assert_destroyed_on_main(pass_thread: std::thread::ThreadId, main_thread: std::thread::ThreadId) {
+    let destroyed = transit_vst3_host::destroyed_on();
+    assert!(destroyed.iter().all(|(_, t)| *t != pass_thread), "an instance was destroyed on a thread that only passed over the list: {destroyed:?}");
+    assert!(destroyed.iter().any(|(_, t)| *t == main_thread), "the instance was destroyed on its main thread: {destroyed:?}");
+}
+
+/// Issue #781: VST3 wants the view's removal, `setActive(false)` and `terminate` on the instance's
+/// main thread. A servicing pass on another thread (a second plug-in host thread, the UI frame or
+/// the playback runtime, all of which service every frame) must never hold an instance it does
+/// not service: if the instance's own thread drops it while that pass is open, the instance is
+/// still destroyed on its own thread, not by the pass letting go of the last reference.
+#[test]
+fn an_instance_dropped_during_another_threads_servicing_pass_is_destroyed_on_its_main_thread() {
+    let (pass_thread, main_thread) = drop_during_a_pass(synth_alone, || {
+        transit_vst3_host::service_requests();
+    });
+    assert_destroyed_on_main(pass_thread, main_thread);
+}
+
+/// Issue #781, the curve lookup: the UI thread converts parameter values through the curves of a
+/// live instance (`param_to_plain`); it must never hold the instance itself, so an instance its
+/// main thread drops meanwhile is still destroyed there. One host thread is enough for this one.
+#[test]
+fn an_instance_dropped_during_a_curve_lookup_on_another_thread_is_destroyed_on_its_main_thread() {
+    let id = transit_vst3_host::scan_paths(&[common::fixture_dir().to_path_buf()])
+        .into_iter()
+        .find(|d| d.name == "Fixture Synth")
+        .expect("fixture synth")
+        .id;
+    let (pass_thread, main_thread) = drop_during_a_pass(synth_alone, move || {
+        let _ = transit_vst3_host::param_to_plain(&id, "0", 0.5);
+    });
+    assert_destroyed_on_main(pass_thread, main_thread);
+}

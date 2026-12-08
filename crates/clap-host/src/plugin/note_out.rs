@@ -121,6 +121,6 @@ impl ClapPlugin {
 /// Test seam: the parameter values every live instance's host state has queued for the edit path.
 #[cfg(feature = "test-hooks")]
 pub(crate) fn queued_edits() -> Vec<(u32, f64)> {
-    let all: Vec<std::sync::Arc<Shared>> = super::lock(super::live()).iter().filter_map(std::sync::Weak::upgrade).collect();
+    let all = super::live::all_held();
     all.iter().flat_map(|s| super::lock(&s.host.edits).clone()).collect()
 }

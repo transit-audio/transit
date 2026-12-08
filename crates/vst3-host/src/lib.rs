@@ -386,6 +386,23 @@ pub fn while_instances_held<R>(f: impl FnOnce() -> R) -> R {
     plugin::while_held(f)
 }
 
+/// Runs `f` in each of this thread's passes over the live instances ([`service_requests`], the
+/// curve lookup of [`param_to_plain`]) while the pass is open; `None` stops it. Only for host
+/// tests.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn on_live_pass(f: Option<Box<dyn FnMut()>>) {
+    plugin::on_pass(f)
+}
+
+/// The plug-in id and the thread of every instance destroyed so far. Only for host tests.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+#[must_use]
+pub fn destroyed_on() -> Vec<(&'static str, std::thread::ThreadId)> {
+    plugin::destroyed_on()
+}
+
 /// Runs `f` while this thread holds the loaded-module cache lock, as a second plug-in main
 /// thread running its own [`shutdown`] does (#235). Only for host tests.
 #[cfg(feature = "test-hooks")]

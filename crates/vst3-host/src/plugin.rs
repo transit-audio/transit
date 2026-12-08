@@ -61,9 +61,8 @@ mod editor;
 mod live;
 mod note_out;
 mod state;
-use live::live;
 #[cfg(feature = "test-hooks")]
-pub(crate) use live::while_held;
+pub(crate) use live::{destroyed_on, on_pass, while_held};
 pub(crate) use live::{service_requests, with_curve};
 
 /// Largest block we set a plugin up for.
@@ -583,7 +582,7 @@ impl Vst3Plugin {
             link,
             reported: Reported::new(ids.len()),
         });
-        lock(live()).push(Arc::downgrade(&shared));
+        live::register(&shared);
         let mut p = Vst3Plugin {
             info,
             param_index: info.params.iter().enumerate().rev().map(|(i, p)| (p.id, i)).collect(),

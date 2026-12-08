@@ -344,6 +344,22 @@ pub fn while_instances_held<R>(f: impl FnOnce() -> R) -> R {
     plugin::while_held(f)
 }
 
+/// Runs `f` in each of this thread's [`service_requests`] passes over the live instances while the
+/// pass is open; `None` stops it. Only for host tests.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn on_live_pass(f: Option<Box<dyn FnMut()>>) {
+    plugin::on_pass(f)
+}
+
+/// The plug-in id and the thread of every instance destroyed so far. Only for host tests.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+#[must_use]
+pub fn destroyed_on() -> Vec<(&'static str, std::thread::ThreadId)> {
+    plugin::destroyed_on()
+}
+
 /// The parameter values live instances' plug-ins reported through their output events and the
 /// host queued for the session's edit path (ADR 0064 HM1), without taking them. Only for host
 /// tests.
