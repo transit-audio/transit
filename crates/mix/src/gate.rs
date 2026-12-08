@@ -255,8 +255,11 @@ impl<'a> GateRun<'a> {
     }
 
     /// The gate of `hand` and `lane` over the block of `frames` from `pos` (`stopped`: every sample at
-    /// `pos`), counted in ramps of `n` samples.
+    /// `pos`), counted in ramps of `n` samples. A ramp of 0 samples (a strip's state before its first
+    /// render, `StripGains::default()`) counts as 1, so the ratio is never `0 / 0`: its hand run is
+    /// then at 0 and the gate is exactly 0, never NaN.
     pub(crate) fn new(hand: HandRun, lane: StepLane<'a>, n: u32, pos: Samples, frames: usize, stopped: bool) -> Self {
+        let n = n.max(1);
         let nn = f64::from(n) * f64::from(n);
         let fixed = if hand.at_rest() { LaneGate::constant(lane, n, pos, frames, stopped).map(|c| f64::from(hand.h0 * c) / nn) } else { None };
         // `c_h · c_a` stays below 2^53 through 768 kHz (`N_s` 3,840), so the ratio is one division.

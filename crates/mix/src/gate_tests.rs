@@ -73,14 +73,15 @@ fn mute_scene(rate: u32, mute: &[(Samples, f32)]) -> Session {
 fn assert_lane_gate(what: &str, s: &Session, rate: u32, mute: &[(Samples, f32)], total: usize) {
     let ns = i64::from(crate::monitor_gate::switch_samples(rate));
     let nn = u64::try_from(ns * ns).unwrap();
+    let counts: Vec<i64> = (0..total as i64).map(|n| count(mute, n, ns)).collect();
+    let wants: Vec<f32> = counts.iter().map(|&ca| rounded_ratio(u64::try_from(ns * ca).unwrap(), nn)).collect();
     let mut first = None;
     for b in [1usize, 7, 64, 100, 256, 1024] {
         let out = render_parts_at(s, rate, 1024, &[(0, total)], &[b]);
         for c in &out {
+            assert_eq!(c.len(), total, "{what}, block {b}: rendered length");
             for (n, &g) in c.iter().enumerate() {
-                let ca = count(mute, n as i64, ns);
-                let want = rounded_ratio(u64::try_from(ns * ca).unwrap(), nn);
-                assert_eq!(g.to_bits(), want.to_bits(), "{what}, block {b}, sample {n}: c_a {ca}");
+                assert_eq!(g.to_bits(), wants[n].to_bits(), "{what}, block {b}, sample {n}: c_a {}", counts[n]);
             }
         }
         let bits = crate::fader_tests::bits(&out);
@@ -121,6 +122,169 @@ fn the_lane_gate_ramps_over_5_ms_from_its_breakpoint_with_exact_values() {
     let out = render_parts_at(&s, 44_100, 1024, &[(0, 2_048)], &[64]);
     assert_eq!(out[0][1_219].to_bits(), rounded_ratio(1, 221).to_bits());
     assert_eq!(out[0][1_220].to_bits(), 0, "0 at the 221st sample");
+}
+
+#[test]
+fn the_lane_gate_is_exact_at_96_and_192_khz() {
+    // The same lanes as at 48 kHz, with ramps of 480 and 960 samples (decision 9).
+    let mute = [(0, 0.0), (1_000, 1.0)];
+    let unmute = [(0, 1.0), (1_000, 0.0)];
+    let mut toggles = vec![(0, 0.0f32)];
+    toggles.extend((0..12).map(|k| (1_000 + 50 * k, if k % 2 == 0 { 1.0 } else { 0.0 })));
+    for (rate, ns) in [(96_000u32, 480usize), (192_000, 960)] {
+        assert_eq!(crate::monitor_gate::switch_samples(rate) as usize, ns);
+        for (what, points) in [("a mute at 1000", &mute[..]), ("an unmute at 1000", &unmute[..]), ("twelve toggles", &toggles[..])] {
+            let s = mute_scene(rate, points);
+            assert_lane_gate(&format!("{what} at {rate} Hz"), &s, rate, points, 4_096);
+        }
+        // The mute's ramp: 1 before the breakpoint, its last nonzero value 1/N_s, exactly +0.0 from the
+        // N_s-th sample.
+        let s = mute_scene(rate, &mute);
+        let out = render_parts_at(&s, rate, 1024, &[(0, 4_096)], &[256]);
+        assert!(out[0][..1_000].iter().all(|&x| x == 1.0), "{rate} Hz: exactly 1.0 before the breakpoint");
+        assert_eq!(out[0][1_000 + ns - 2].to_bits(), rounded_ratio(1, ns as u64).to_bits(), "{rate} Hz: the ramp's last nonzero sample");
+        assert!(out[0][1_000 + ns - 1..].iter().all(|x| x.to_bits() == 0), "{rate} Hz: exactly +0.0 from the N_s-th sample");
+    }
+}
+
+#[test]
+fn a_gate_counted_in_a_ramp_of_zero_samples_is_exactly_zero_never_nan() {
+    // A strip's gain state before its first render holds `n` 0 and hand runs at 0. No path routes a
+    // strip that has not rendered in the block; were one to, its gates must be exactly 0, not 0 / 0.
+    let st = crate::gate::StripGains::default();
+    assert_eq!(st.n, 0);
+    let mute = lane(AutoParam::Mute, &[(0, 0.0), (10, 1.0), (40, 0.0)]);
+    let lanes = [crate::gate::StepLane::default(), crate::gate::StepLane { points: &mute.points, index: None }];
+    for (k, step) in lanes.into_iter().enumerate() {
+        for hand in [st.block, st.send_block[0]] {
+            for pos in [-100i64, 0, 5, 1_000] {
+                for stopped in [false, true] {
+                    let what = format!("lane {k}, pos {pos}, stopped {stopped}");
+                    let mut g = crate::gate::GateRun::new(hand, step, st.n, pos, 64, stopped);
+                    if let Some(v) = g.constant() {
+                        assert_eq!(v.to_bits(), 0, "{what}: the block's one value");
+                    }
+                    let (mut h, mut whole) = ([1.0f64; 64], g);
+                    whole.mul(&mut h);
+                    assert!(h.iter().all(|x| x.to_bits() == 0), "{what}: mul gives +0.0");
+                    assert!((0..64).all(|_| g.next().to_bits() == 0), "{what}: every sample +0.0");
+                }
+            }
+        }
+    }
+}
+
+/// Renders `s` at 48 kHz from 0 to `total` in blocks cycling through `sizes` (cut at each edit),
+/// publishing `edits[k].1` before the sample `edits[k].0`; `read` sees the rig and each block's main
+/// mix with its length.
+fn render_edited(s: &Session, total: usize, sizes: &[usize], edits: &[(usize, Session)], mut read: impl FnMut(&PlanRig, &[Vec<f32>], usize)) {
+    let max = 1024;
+    let mut rig = PlanRig::new(max);
+    rig.eng.serial = true;
+    rig.publish(s);
+    let mut buf = vec![vec![0.0f32; max]; rig.eng.main_channels().max(2)];
+    let (mut done, mut k) = (0usize, 0usize);
+    while done < total {
+        if let Some((_, e)) = edits.iter().find(|(at, _)| *at == done) {
+            rig.publish(e);
+        }
+        let next_edit = edits.iter().map(|(at, _)| *at).filter(|&at| at > done).min().unwrap_or(total);
+        let n = sizes[k % sizes.len()].min(next_edit.min(total) - done).min(max);
+        k += 1;
+        rig.eng.render_active(done as i64, n, &mut buf);
+        read(&rig, &buf, n);
+        done += n;
+    }
+}
+
+const PARTITIONS: [&[usize]; 7] = [&[1], &[7], &[64], &[100], &[256], &[1024], &[3, 250, 64]];
+
+#[test]
+fn a_hand_send_mute_ramps_over_5_ms_and_turns_back_at_the_same_slope_at_every_partition() {
+    // Send 0 at 0 dB of a stereo track playing 1.0, into a bus read by an aux that passes it bit for
+    // bit: the main mix is the send's gain, `c_h / N_s` correctly rounded once (`c_a` at `N_s`).
+    let (s, t) = send_scene(48_000, false, false, Vec::new());
+    let mut muted = s.clone();
+    muted.track_mut(t).unwrap().mixer.sends[0].as_mut().unwrap().mute = true;
+    let scenes: [(&str, Vec<(usize, Session)>, fn(usize) -> u64); 2] = [
+        // Muted at 640 (exactly 0 from 640 + 239), unmuted at 1,200 (exactly 1 from 1,200 + 239).
+        ("mute, unmute", vec![(640, muted.clone()), (1_200, s.clone())], |n| match n {
+            0..640 => 240,
+            640..1_200 => 239u64.saturating_sub(n as u64 - 640),
+            _ => (n as u64 - 1_199).min(240),
+        }),
+        // Unmuted 128 samples into the ramp: c_h turns back from 112 at the same slope.
+        ("turn back", vec![(640, muted.clone()), (768, s.clone())], |n| match n {
+            0..640 => 240,
+            640..768 => 239 - (n as u64 - 640),
+            _ => (112 + (n as u64 - 767)).min(240),
+        }),
+    ];
+    for (what, edits, ch) in &scenes {
+        let mut first = None;
+        for sizes in PARTITIONS {
+            let mut out = vec![Vec::new(); 2];
+            render_edited(&s, 1_536, sizes, edits, |_, b, n| {
+                for (o, c) in out.iter_mut().zip(b) {
+                    o.extend_from_slice(&c[..n]);
+                }
+            });
+            for c in &out {
+                for (n, &g) in c.iter().enumerate() {
+                    let h = ch(n);
+                    assert_eq!(g.to_bits(), rounded_ratio(h, 240).to_bits(), "{what}, blocks {sizes:?}, sample {n}: c_h {h}");
+                }
+            }
+            let bits = crate::fader_tests::bits(&out);
+            assert_eq!(first.get_or_insert(bits.clone()), &bits, "{what}: blocks {sizes:?} render as the first");
+        }
+    }
+    // The first scene's shape, spelled out: 239/240 on the mute's first sample, 1/240 on its 239th,
+    // exact silence from its 240th until the unmute, 1/240 on the unmute's first sample.
+    let mut out = Vec::new();
+    render_edited(&s, 1_536, &[64], &scenes[0].1, |_, b, n| out.extend_from_slice(&b[0][..n]));
+    assert_eq!((out[639], out[640], out[878]), (1.0, rounded_ratio(239, 240), rounded_ratio(1, 240)));
+    assert!(out[879..1_200].iter().all(|x| x.to_bits() == 0), "exact silence from the ramp's end");
+    assert_eq!((out[1_200], out[1_438], out[1_439]), (rounded_ratio(1, 240), rounded_ratio(239, 240), 1.0));
+}
+
+#[test]
+fn a_send_hand_gate_starts_at_its_target_when_the_send_changes_destination() {
+    // Send 0 of a stereo track playing 1.0 feeds bus A; at 640 the same slot is pointed at bus B
+    // (decision 15: a send's hand gate is kept only while its slot and its target are unchanged).
+    let (mut s, t) = send_scene(48_000, false, false, Vec::new());
+    let b = s.add_bus("Other", ChannelFormat::Stereo);
+    let a = match s.track(t).unwrap().mixer.sends[0].as_ref().unwrap().target {
+        Route::Bus(b) => b,
+        _ => unreachable!(),
+    };
+    let edit = |s: &Session, mute: bool, to: BusId| {
+        let mut x = s.clone();
+        let snd = x.track_mut(t).unwrap().mixer.sends[0].as_mut().unwrap();
+        (snd.mute, snd.target) = (mute, Route::Bus(to));
+        x
+    };
+    let muted_a = edit(&s, true, a);
+    // (start, edit at 640, want on A, want on B): an open send muted as it moves is silent on B at
+    // once; a muted send unmuted as it moves plays B at full level at once (no ramp from either side).
+    let cases = [
+        ("open on A, muted onto B", s.clone(), edit(&s, true, b), [1.0f32, 0.0], [0.0f32, 0.0]),
+        ("muted on A, unmuted onto B", muted_a.clone(), edit(&s, false, b), [0.0, 0.0], [0.0, 1.0]),
+    ];
+    for (what, start, moved, on_a, on_b) in &cases {
+        for sizes in [&[64usize][..], &[100], &[7]] {
+            let (mut ya, mut yb) = (Vec::new(), Vec::new());
+            render_edited(start, 1_280, sizes, &[(640, moved.clone())], |rig, _, n| {
+                let tables = &rig.eng.plan.as_deref().unwrap().tables;
+                ya.extend_from_slice(&tables.busses.bus(a).unwrap().buf[0][..n]);
+                yb.extend_from_slice(&tables.busses.bus(b).unwrap().buf[0][..n]);
+            });
+            for (bus, y, want) in [("A", &ya, on_a), ("B", &yb, on_b)] {
+                assert!(y[..640].iter().all(|v| v.to_bits() == want[0].to_bits()), "{what}, blocks {sizes:?}: bus {bus} before the move");
+                assert!(y[640..].iter().all(|v| v.to_bits() == want[1].to_bits()), "{what}, blocks {sizes:?}: bus {bus} from the move");
+            }
+        }
+    }
 }
 
 /// Renders blocks of 64 from 0 to `total` on one engine, publishing `edits[k].1` before the block at
