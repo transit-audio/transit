@@ -170,3 +170,37 @@ bullets = [
   "Switching monitoring fades instead of clicking.",
   "Plug-in scanning stays out of your way.",
 ]
+
+[[entries]]
+id = "landing-e3234a00"
+kind = "landing"
+date = 2026-12-08T09:21:20Z
+url = "https://github.com/transit-audio/transit/compare/a857846a...e3234a00"
+bullets = [
+  "Volume automation is now sample-accurate: track and master faders, the trim lane and VCA faders follow their lanes sample by sample, so a mix sounds the same at every buffer size and a bounce matches playback (#609).",
+  "Fast fader fades and ducks are now rendered correctly; sessions with volume automation render slightly differently from earlier builds.",
+  "A master fader saved above +12 dB now plays at +12 dB.",
+]
+
+[[entries]]
+id = "landing-f36c8979"
+kind = "landing"
+date = 2026-12-08T19:13:47Z
+url = "https://github.com/transit-audio/transit/compare/553c89ec...f36c8979"
+bullets = [
+  "MIDI sync, following (#733): in Audio Devices > MIDI choose Follow: Transport for one MIDI input, and transit follows that device's Start, Stop, Continue and Song Position. Tempo is not followed yet.",
+  "A new EXT button in the transport bar switches following on and off (click while stopped; right-click opens the MIDI settings; hover shows what it is doing). It only appears when an input is set to follow.",
+  "While transit follows a device it does not send transport back to that device, and a real-time bounce asks you to switch EXT off first.",
+]
+
+[[entries]]
+id = "landing-3f3cfa46"
+kind = "landing"
+date = 2026-12-08T21:58:53Z
+url = "https://github.com/transit-audio/transit/compare/f36c8979...3f3cfa46"
+bullets = [
+  "Typing a value: the edit field on a mixer strip's pan (and on the tempo and device knob readouts) is now one line, sitting where the readout was, instead of a tall box.",
+  "Resonator: the strike picture always shows a whole strike while you drag the XY pad; it no longer shows a block cut off at 0.4 s.",
+  "Recording: a recording does not start if its pass cannot be given an identity (it says why); crash recovery of a MIDI journal cut off by the crash says how many MIDI events it recovered; a crash during the count-in no longer leaves a recording offered with a missing MIDI journal.",
+  "Plug-ins: two instances of the same plug-in are now always loaded on one host thread, also when the first is slow to load. A session with a slow-loading plug-in used twice could crash shortly after opening (#781).",
+]
