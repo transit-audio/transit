@@ -226,3 +226,27 @@ fn the_mixer_gain_predicate_names_exactly_the_records_lanes() {
     assert!(AutoParam::Mute.steps() && AutoParam::SendMute(1).steps());
     assert!(!AutoParam::Volume.steps() && !AutoParam::Pan(0).steps() && !plugin(u8::MAX, "trim").steps());
 }
+
+#[test]
+fn a_piece_is_the_evaluator_value_with_its_group_slope_and_neighbors() {
+    let pts: [(Samples, f32); 6] = [(10, -6.0), (100, 0.0), (100, -12.0), (100, -3.0), (400, -9.0), (700, -9.0)];
+    let index = build_group_index(&pts).unwrap();
+    for ix in [None, Some(&index[..])] {
+        let at = |n: Samples| {
+            let mut c = GainCursor::seek(&pts, 0);
+            c.advance(&pts, ix, n);
+            c.piece(&pts, ix, n).unwrap()
+        };
+        // Before the first group: flat at its first value.
+        assert_eq!(at(3), GainPiece { value: -6.0, outgoing: -6.0, slope: 0.0, prev: None, next: Some(10) });
+        // Inside a segment: the evaluator's value, the segment's slope.
+        let p = at(55);
+        assert_eq!(p.value, gain_value_at(&pts, 55, false).unwrap());
+        assert_eq!((p.outgoing, p.slope, p.prev, p.next), (p.value, (0.0 - -6.0) / 90.0, Some(10), Some(100)));
+        // On a group: its first value in, its last value out, the next segment's slope.
+        assert_eq!(at(100), GainPiece { value: 0.0, outgoing: -3.0, slope: (-9.0 - -3.0) / 300.0, prev: Some(100), next: Some(400) });
+        // After the last group: flat at its last value.
+        assert_eq!(at(900), GainPiece { value: -9.0, outgoing: -9.0, slope: 0.0, prev: Some(700), next: None });
+    }
+    assert_eq!(GainCursor::seek::<(Samples, f32)>(&[], 5).piece::<(Samples, f32)>(&[], None, 5), None);
+}

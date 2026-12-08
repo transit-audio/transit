@@ -170,6 +170,57 @@ impl GainCursor {
             }
         }
     }
+
+    /// The straight piece of a linear lane (not a step lane) at `at`, for a cursor positioned there
+    /// ([`Self::seek`] or [`Self::advance`] to `at`); `None` for an empty lane. ADR 0058 decision 17's
+    /// anchored stepping reads it at an anchor: [`GainPiece::value`] is exactly what [`Self::value`]
+    /// returns there. A group's last member is one lookup through `index`; without it the group is
+    /// walked.
+    #[must_use]
+    pub fn piece<P: GainPoint>(&self, points: &[P], index: Option<&[u32]>, at: Samples) -> Option<GainPiece> {
+        let next = points.get(self.next);
+        if let Some(head) = next.filter(|w| w.at() == at) {
+            let mut last = index.and_then(|ix| ix.get(self.next)).and_then(|&l| usize::try_from(l).ok()).unwrap_or(self.next).max(self.next);
+            if index.is_none() {
+                while points.get(last + 1).is_some_and(|p| p.at() == at) {
+                    last += 1;
+                }
+            }
+            let outgoing = f64::from(points.get(last).map_or(head.value(), GainPoint::value));
+            let right = points.get(last + 1);
+            let slope = right.map_or(0.0, |w| (f64::from(w.value()) - outgoing) / position_difference(w.at(), at));
+            return Some(GainPiece { value: f64::from(head.value()), outgoing, slope, prev: Some(at), next: right.map(GainPoint::at) });
+        }
+        let left = self.next.checked_sub(1).and_then(|i| points.get(i));
+        let (value, slope, prev, next) = match (left, next) {
+            (None, None) => return None,
+            (None, Some(w)) => (f64::from(w.value()), 0.0, None, Some(w.at())),
+            (Some(u), None) => (f64::from(u.value()), 0.0, Some(u.at()), None),
+            (Some(u), Some(w)) => {
+                let slope = (f64::from(w.value()) - f64::from(u.value())) / position_difference(w.at(), u.at());
+                (self.value(points, at, false)?, slope, Some(u.at()), Some(w.at()))
+            }
+        };
+        Some(GainPiece { value, outgoing: value, slope, prev, next })
+    }
+}
+
+/// A linear lane's straight piece at a position ([`GainCursor::piece`]): between `prev` and `next` the
+/// lane is `outgoing` at the position plus `slope` per sample, up to the evaluator's rounding.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GainPiece {
+    /// The lane's value at the position: at a group's own sample its incoming (first) value.
+    pub value: f64,
+    /// The value the piece after the position starts from: at a group's own sample its outgoing (last)
+    /// value, else [`Self::value`].
+    pub outgoing: f64,
+    /// The piece's slope in the lane's unit per sample, `(w - u) / (b - a)` between the groups at `a`
+    /// and `b`; 0 before the first and after the last group.
+    pub slope: f64,
+    /// The time of the group at or before the position, if any.
+    pub prev: Option<Samples>,
+    /// The time of the first group after the position, if any.
+    pub next: Option<Samples>,
 }
 
 /// `x - y` as the nearest `f64`, exact in integers first. When the difference fits an `i64` (every real

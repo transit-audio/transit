@@ -317,8 +317,11 @@ fn the_trim_lane_and_a_static_vca_sum_in_db_before_one_conversion() {
         let trim = if n >= 512 { -24.0 } else { -24.0 * (n as f64 / 512.0) };
         let exact = 10f64.powf((trim - 6.0) / 20.0);
         assert!(faithful(g, exact), "sample {n}: {g:e} against {exact:e}");
-        // The record's order: volume + trim lane + VCA, in f64, one conversion.
-        assert_eq!(g.to_bits(), db_to_gain_f64((0.0 + trim) + -6.0, FADER_CAP_DB).to_bits(), "sample {n}");
+        // The record's order: volume + trim lane + VCA, in f64, one conversion; at an anchor of the
+        // stepping (decision 17) the level is the per-sample value itself, elsewhere within one step.
+        if n % 64 == 0 {
+            assert_eq!(g.to_bits(), db_to_gain_f64((0.0 + trim) + -6.0, FADER_CAP_DB).to_bits(), "sample {n}");
+        }
     }
 }
 
@@ -353,13 +356,21 @@ fn static_levels_take_the_exact_conversion_the_vca_sums_in_f64_and_the_master_is
 
 #[test]
 fn a_touch_return_blends_per_sample_and_renders_alike_at_every_partition() {
+    // A flat lane (every value exact) and a sloped one (stepped after the return, decision 17).
+    for end in [-20.0f32, -30.0] {
+        touch_return_case(end);
+    }
+}
+
+fn touch_return_case(end: f32) {
+    let lane_db = |k: usize| -20.0 + (f64::from(end) - -20.0) * (k as f64 / 40_000.0);
     let mut s = Session::default();
     let t = stereo_dc(&mut s, 1.0, 48_000, 910);
     let tr = s.track_mut(t).unwrap();
     tr.mixer.automation_mode = AutomationMode::Touch;
     tr.mixer.volume_db = -6.0;
     tr.mixer.touched = vec![AutoParam::Volume];
-    tr.automation.push(lane(AutoParam::Volume, &[(0, -20.0), (40_000, -20.0)]));
+    tr.automation.push(lane(AutoParam::Volume, &[(0, -20.0), (40_000, end)]));
     let len = crate::touch::return_samples(48_000) as usize;
     let release = 2_048usize;
     let total = release + len + 2_048;
@@ -386,19 +397,25 @@ fn a_touch_return_blends_per_sample_and_renders_alike_at_every_partition() {
     }
     let (_, first) = &renders[0];
     for (k, &g) in first.iter().enumerate() {
+        if k >= release && k - release >= len && end != -20.0 {
+            // After the return a sloped lane is stepped: within one step of its closed form.
+            let exact = 10f64.powf(lane_db(k) / 20.0);
+            assert!(faithful(g, exact), "lane to {end}, sample {k}: {g:e} against {exact:e}");
+            continue;
+        }
         let want = if k < release {
             db_to_gain_f64(-6.0, FADER_CAP_DB)
         } else if k - release >= len {
             db_to_gain_f64(-20.0, FADER_CAP_DB)
         } else {
             let left = (len - (k - release)) as f64;
-            db_to_gain_f64(-6.0 + (-20.0 - -6.0) * (1.0 - left / len as f64), FADER_CAP_DB)
+            db_to_gain_f64(-6.0 + (lane_db(k) - -6.0) * (1.0 - left / len as f64), FADER_CAP_DB)
         };
-        assert_eq!(g.to_bits(), want.to_bits(), "sample {k}");
+        assert_eq!(g.to_bits(), want.to_bits(), "lane to {end}, sample {k}");
     }
     let first: Vec<u32> = first.iter().map(|x| x.to_bits()).collect();
     for (b, out) in &renders {
-        assert_eq!(out.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), first, "block {b}");
+        assert_eq!(out.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), first, "lane to {end}, block {b}");
     }
 }
 
@@ -425,4 +442,76 @@ fn a_group_of_100_000_points_sharing_a_time_is_crossed_in_one_step() {
     assert_eq!(bits(&full), bits(&render_parts(&group(false), 1024, &[(0, 1024)], &[1024])), "the same as the group's first and last");
     assert_eq!(full[0][300], db_to_gain_f64(-6.0, FADER_CAP_DB), "the group's first value at its time");
     assert_eq!(full[0][301], db_to_gain_f64(-12.0 + (0.0 - -12.0) * (1.0 / 300.0), FADER_CAP_DB), "its last value after");
+}
+
+/// A scene of pseudo-random Volume, trim and VCA lanes (groups sharing a time, stretches past the cap
+/// and at the floor), from a fixed seed: what the stepping must follow.
+fn random_scene(seed: u64) -> (Session, Vec<Samples>) {
+    let mut x = seed;
+    let mut next = move |m: u64| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (x >> 33) % m
+    };
+    let mut times = Vec::new();
+    let mut points = |next: &mut dyn FnMut(u64) -> u64, lo: i64, span: u64| {
+        let mut at = 0i64;
+        let mut pts = Vec::new();
+        while at < 20_000 {
+            let v = if next(23) == 0 { -144.0 } else { lo as f32 + next(span) as f32 * 0.37 };
+            pts.push((at, v));
+            times.push(at);
+            // Mostly a step forward; sometimes a second point at the same time (a group).
+            at += if next(9) == 0 { 0 } else { 1 + next(700) as i64 };
+        }
+        pts
+    };
+    let (vol, trim, vca_pts) = (points(&mut next, -60, 190), points(&mut next, -12, 60), points(&mut next, -9, 40));
+    let mut s = Session::default();
+    let t = stereo_dc(&mut s, 1.0, 24_000, 912);
+    let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    let tr = s.track_mut(t).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Read;
+    tr.mixer.vca = Some(vca.0);
+    tr.automation.push(lane(AutoParam::Volume, &vol));
+    tr.automation.push(lane(trim_param(), &trim));
+    let tr = s.track_mut(vca).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Read;
+    tr.automation.push(lane(AutoParam::Volume, &vca_pts));
+    (s, times)
+}
+
+#[test]
+fn the_stepping_is_partition_invariant_exact_at_its_anchors_and_within_one_step_of_the_per_sample_rule() {
+    for seed in [1u64, 2, 3] {
+        let (s, times) = random_scene(seed);
+        let per_sample = |on: bool, sizes: &[usize]| {
+            crate::fader::PER_SAMPLE.with(|p| p.set(on));
+            let out = render_parts(&s, 4096, &[(0, 21_000)], sizes);
+            crate::fader::PER_SAMPLE.with(|p| p.set(false));
+            out
+        };
+        let reference = per_sample(true, &[4096]);
+        crate::fader::STEPPED.with(|c| c.set(0));
+        let stepped = per_sample(false, &[1]);
+        assert!(crate::fader::STEPPED.with(std::cell::Cell::get) > 10_000, "seed {seed}: the stepping runs");
+        let mut differ = 0usize;
+        for (n, (&g, &r)) in stepped[0].iter().zip(&reference[0]).enumerate() {
+            let anchor = n % 64 == 0 || times.binary_search(&(n as i64)).is_ok();
+            if anchor {
+                assert_eq!(g.to_bits(), r.to_bits(), "seed {seed}, anchor {n}: the per-sample value itself");
+            }
+            assert!(
+                g.to_bits().abs_diff(r.to_bits()) <= 1 && g.is_sign_positive() == r.is_sign_positive(),
+                "seed {seed}, sample {n}: {g:e} against {r:e}"
+            );
+            differ += usize::from(g != r);
+        }
+        println!("seed {seed}: {differ} of {} samples one step from the per-sample rule", stepped[0].len());
+        let first = bits(&stepped);
+        for sizes in [&[7usize][..], &[64], &[100], &[256], &[1024], &[2048], &[5, 300, 1, 4096, 77, 1024, 2, 640]] {
+            assert_eq!(bits(&per_sample(false, sizes)), first, "seed {seed}, partition {sizes:?}");
+        }
+        let bounce = render_range(&s, Range::new(0, 21_000), 1024);
+        assert_eq!(bits(&bounce), first, "seed {seed}: the bounce");
+    }
 }

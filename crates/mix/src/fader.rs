@@ -6,6 +6,17 @@
 //!   blended per sample in `f64` (decision 8), or the static value widened (decision 4). The level is
 //!   `db_to_gain_f64_unrounded(D(n), FADER_CAP_DB)`, the stage's gain `f32(level · gate)`, rounded
 //!   once. The master has the Volume term alone and no gate (decision 12).
+//! - **Anchored geometric stepping** (decision 17's fallback, which G1 lands with: the per-sample
+//!   conversion missed the cost budget). Anchors are every group time of each ruling lane and every
+//!   timeline multiple of 64. Over the interval from an anchor `a` to the next, where every term is
+//!   one straight piece of its lane (a group at `a` whose first and last values differ breaks that),
+//!   and `D` at the interval's two ends lies in (-144 dB, cap], the level is `y(a) = exp2(D(a) · C)`
+//!   at the anchor (the per-sample value itself) and `y(n) = y(n - 1) · r` after it, `r = exp2(s · C)`
+//!   with `s` the interval's slope in dB per sample. A block that starts inside an interval replays
+//!   the chain from its anchor (at most 63 multiplies), so the level is a function of the snapshot and
+//!   `n` alone at every block size. Any other interval, a sample with a Touch return running and a
+//!   stopped transport are evaluated per sample. The result is within one `f32` step of the exact
+//!   level, not promised bit-equal to the per-sample rule (decision 17).
 //! - **Constant or moving** (decision 5). A stage is constant over a block when every term is: a
 //!   static value, a held control, or a lane whose points bounding the segments the block touches
 //!   (the last before it, those inside it, the first after it) hold bitwise-equal values, or the block
@@ -24,12 +35,14 @@
 //!   sample (so a locate, a loop wrap or a stop needs nothing more) and walks forward, crossing each
 //!   group of breakpoints sharing a time in one step through the lane's group index.
 //!
-//! Allocation-free; per sample at most one conversion per moving stage and one group crossing per lane.
+//! Allocation-free; per sample at most one conversion per moving stage and one group crossing per lane;
+//! on a stepped interval one conversion per anchor and one multiply per sample.
 
 use super::*;
 use crate::compile::{GainIndexes, LaneIx, TrackGain};
-use transit_math::gain::{FADER_CAP_DB, db_to_gain_f64_unrounded};
-use transit_model::gain_lane::GainCursor;
+use transit_math::consts::DB_TO_LOG2_F64;
+use transit_math::gain::{FADER_CAP_DB, MIN_DB, db_to_gain_f64_unrounded};
+use transit_model::gain_lane::{GainCursor, GainPiece};
 use transit_model::{AutomationLane, AutomationMode, AutomationPoint};
 
 #[cfg(test)]
@@ -37,6 +50,25 @@ std::thread_local! {
     /// Test seam: the most steps one lane's cursor took for one sample on this thread (ADR 0058,
     /// decision 2's bounded traversal: at most one group crossing per sample).
     pub(crate) static MOST_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test seam: evaluate every sample per sample, without the anchored stepping (the reference
+    /// the stepping is compared with).
+    pub(crate) static PER_SAMPLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test seam: the samples whose level came from the stepping on this thread.
+    pub(crate) static STEPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The anchor grid of the stepping (decision 17): every timeline multiple of 64.
+const ANCHOR_GRID: Samples = 64;
+
+/// The stepping over one interval between anchors (decision 17): the level `y` at the current sample
+/// and the ratio `r` per sample, up to the next anchor `end`; `stepped` false when the interval is
+/// evaluated per sample.
+#[derive(Clone, Copy)]
+struct Chain {
+    end: Samples,
+    y: f64,
+    r: f64,
+    stepped: bool,
 }
 
 /// The in-place rule for one sample (ADR 0058, decision 5): `+0.0` for a gain of exactly 0, the
@@ -96,6 +128,35 @@ impl Term<'_> {
         match *self {
             Term::Static(_) => GainCursor::default(),
             Term::Lane { points, .. } => GainCursor::seek(points, at),
+        }
+    }
+
+    /// The term's straight piece at `n` (a lane's; `None` for a static term), its cursor moved to `n`.
+    fn piece(&self, cursor: &mut GainCursor, n: Samples) -> Option<GainPiece> {
+        match *self {
+            Term::Static(_) => None,
+            Term::Lane { points, index, .. } => {
+                let _steps = cursor.advance(points, index, n);
+                #[cfg(test)]
+                MOST_STEPS.with(|m| m.set(m.get().max(_steps)));
+                cursor.piece(points, index, n)
+            }
+        }
+    }
+
+    /// The term's straight piece at `a`, earlier than its cursor: one binary search.
+    fn piece_at(&self, a: Samples) -> Option<GainPiece> {
+        match *self {
+            Term::Static(_) => None,
+            Term::Lane { points, index, .. } => GainCursor::seek(points, a).piece(points, index, a),
+        }
+    }
+
+    /// The samples of the block from its first on during which this term's Touch return runs.
+    fn returning_for(&self) -> usize {
+        match *self {
+            Term::Lane { ret: Some((left, _)), .. } => usize::try_from(left).unwrap_or(usize::MAX),
+            _ => 0,
         }
     }
 
@@ -243,6 +304,55 @@ impl<'a> Level<'a> {
         (a.value(ca, n, offset) + b.value(cb, n, offset)) + c.value(cc, n, offset)
     }
 
+    /// The stepping over the interval holding `n` (decision 17), at `n`: the interval runs from the
+    /// latest anchor at or before `n` to the next one; the chain is replayed from that anchor.
+    fn chain(&self, cursors: &mut [GainCursor; 3], n: Samples) -> Chain {
+        let grid = n - n.rem_euclid(ANCHOR_GRID);
+        let (mut a, mut end) = (grid, grid.saturating_add(ANCHOR_GRID));
+        let mut pieces = [None; 3];
+        for ((t, c), p) in self.terms.iter().zip(cursors.iter_mut()).zip(pieces.iter_mut()) {
+            *p = t.piece(c, n);
+            if let Some(q) = p {
+                a = q.prev.map_or(a, |v| a.max(v));
+                end = q.next.map_or(end, |v| end.min(v));
+            }
+        }
+        if a < n {
+            // No lane has a group in (a, n]: each term is on the same piece at `a` as at `n`.
+            for (t, p) in self.terms.iter().zip(pieces.iter_mut()) {
+                *p = t.piece_at(a);
+            }
+        }
+        let mut straight = true;
+        let mut d = [0.0f64; 3];
+        let mut s = [0.0f64; 3];
+        for ((t, p), (d, s)) in self.terms.iter().zip(&pieces).zip(d.iter_mut().zip(s.iter_mut())) {
+            match (*t, p) {
+                (Term::Static(v), _) => *d = v,
+                (Term::Lane { .. }, Some(q)) => {
+                    straight &= q.value.to_bits() == q.outgoing.to_bits();
+                    *d = q.value;
+                    *s = q.slope;
+                }
+                (Term::Lane { base, .. }, None) => *d = base,
+            }
+        }
+        let [d0, d1, d2] = d;
+        let [s0, s1, s2] = s;
+        let (da, slope) = ((d0 + d1) + d2, (s0 + s1) + s2);
+        let de = da + slope * ((end - 1 - a) as f64);
+        let floor = f64::from(MIN_DB);
+        if !(straight && da > floor && de > floor && da <= FADER_CAP_DB && de <= FADER_CAP_DB) {
+            return Chain { end, y: 0.0, r: 1.0, stepped: false };
+        }
+        let r = transit_math::f64::exp2(slope * DB_TO_LOG2_F64);
+        let mut y = db_to_gain_f64_unrounded(da, FADER_CAP_DB);
+        for _ in a..n {
+            y *= r;
+        }
+        Chain { end, y, r, stepped: true }
+    }
+
     /// Hands `out` the stage's gain over the block of `frames` at `pos` (every sample at `pos` when
     /// `stopped`): once, when the stage is constant over the block; else in chunks of the curves'
     /// length, with the per-sample level and gate written into `level` and `gate`.
@@ -258,12 +368,32 @@ impl<'a> Level<'a> {
         let mut stack = ([0.0f64; 64], [0.0f64; 64]);
         let (level, gate) = if level.is_empty() || gate.is_empty() { (&mut stack.0[..], &mut stack.1[..]) } else { (level, gate) };
         let chunk = level.len().min(gate.len());
+        // Per sample while a Touch return runs (it starts at the block's first sample) and when
+        // stopped; else the stepping where an interval allows it.
+        #[cfg(test)]
+        let stopped = stopped || PER_SAMPLE.with(std::cell::Cell::get);
+        let exact_until = if stopped { frames } else { self.terms.iter().map(Term::returning_for).max().unwrap_or(0) };
+        let mut chain = Chain { end: Samples::MIN, y: 0.0, r: 1.0, stepped: false };
         let mut start = 0;
         while start < frames {
             let n = chunk.min(frames - start);
             for (k, (h, m)) in level.iter_mut().zip(gate.iter_mut()).take(n).enumerate() {
                 let i = start + k;
-                *h = db_to_gain_f64_unrounded(self.db(&mut cursors, at(i), i), FADER_CAP_DB);
+                let p = at(i);
+                if !stopped {
+                    if p >= chain.end {
+                        chain = self.chain(&mut cursors, p);
+                    } else {
+                        chain.y *= chain.r;
+                    }
+                }
+                *h = if chain.stepped && i >= exact_until {
+                    #[cfg(test)]
+                    STEPPED.with(|c| c.set(c.get() + 1));
+                    chain.y
+                } else {
+                    db_to_gain_f64_unrounded(self.db(&mut cursors, p, i), FADER_CAP_DB)
+                };
                 *m = self.gate;
             }
             out(Gain::Moving { start, level: level.get(..n).unwrap_or_default(), gate: gate.get(..n).unwrap_or_default() });
