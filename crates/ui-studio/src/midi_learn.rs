@@ -502,7 +502,7 @@ pub struct Row {
     /// This row is being re-learned.
     pub learning: bool,
     /// Which stored mapping this row is.
-    pub key: RowKey,
+    pub key: RowId,
     /// A plug-in parameter's device is in its slot (false: the mapping does nothing until it is
     /// given a new target).
     pub assigned: bool,
@@ -555,7 +555,7 @@ pub fn rows(app: &StudioApp) -> Vec<Row> {
                 pass_through: m.pass_through,
                 live: track.is_some(),
                 learning: learn.as_ref().is_some_and(|l| l.scope == scope && l.target == m.target),
-                key: RowKey::new(scope, &m.target, &m.source.port),
+                key: RowId::new(scope, &m.target, &m.source.port),
                 assigned,
             });
         }
@@ -576,7 +576,7 @@ pub fn rows(app: &StudioApp) -> Vec<Row> {
                 pass_through: false,
                 live: profile.transport_buttons,
                 learning: learn.as_ref().is_some_and(|l| l.target == m.target),
-                key: RowKey::new(Scope::Profile, &m.target, port),
+                key: RowId::new(Scope::Profile, &m.target, port),
                 assigned: true,
             });
         }
@@ -1018,7 +1018,7 @@ mod picker;
 mod table;
 mod window;
 pub use edit::{
-    ADD_TIP, Conflict, Draft, EMPTY_TEXT, Edit, Hit, Origin, PickerFor, RowKey, SourceEdit, TARGET_TIP, TRANSPORT_SCOPE_TIP, UNASSIGNED_TIP,
+    ADD_TIP, Conflict, Draft, EMPTY_TEXT, Edit, Hit, Origin, PickerFor, RowId, SourceEdit, TARGET_TIP, TRANSPORT_SCOPE_TIP, UNASSIGNED_TIP,
     port_choices,
 };
 pub use window::*;

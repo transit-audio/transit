@@ -10,13 +10,13 @@ use super::*;
 pub(super) enum Ev {
     Row(usize, Action),
     /// Open a stored row's source editors (focus the number field).
-    OpenSource(RowKey, SourceEdit, bool),
+    OpenSource(RowId, SourceEdit, bool),
     /// What is typed on a row; commit it when the flag is set.
     Source(Origin, SourceEdit, bool),
     CloseSource,
     Replace(Origin),
     CancelConflict(Origin),
-    RowScope(RowKey, Scope),
+    RowScope(RowId, Scope),
     DraftScope(Scope),
     DraftEditing,
     DraftLearn,
@@ -428,11 +428,10 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
                         te.request_focus();
                     }
                 }
-                let enter = te.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                // Read from the frame's raw events: an Escape handler that ran earlier may have
-                // consumed the key after egui took the field's focus away for it.
-                let escape = te.lost_focus()
-                    && ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
+                let enter = te.lost_focus() && ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::ReadoutApply));
+                // Read from the frame's raw events, as a typed value does: a handler that ran
+                // earlier may have consumed the key after egui took the field's focus for it.
+                let escape = te.lost_focus() && ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::ReadoutCancel));
                 if escape && d.is_empty() {
                     cx.evs.push(Ev::Discard);
                 }

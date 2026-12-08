@@ -3,7 +3,7 @@
 //! typed text and keys on the window, the controller's messages fed in as the `MapMsg`s the
 //! worker would publish. No device.
 use super::*;
-use crate::midi_learn::{self, Origin, RowKey};
+use crate::midi_learn::{self, Origin, RowId};
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2};
 use transit_model::{Control, ControlTarget, Scope, SourceKind, Strip};
 use transit_playback::MapMsg;
@@ -193,7 +193,7 @@ fn add_mapping_type_enter_and_a_knob_store_the_mapping_and_ready_the_next_row() 
     let d = r.app.midi_learn.edit.draft.clone().expect("the next draft row is ready");
     assert!(d.target.is_none() && d.device.is_none());
     assert!(r.ctx.egui_wants_keyboard_input(), "its Target field has the keyboard");
-    assert_eq!(r.app.midi_learn.edit.selected, Some(RowKey::new(Scope::Session, &want, KB)));
+    assert_eq!(r.app.midi_learn.edit.selected, Some(RowId::new(Scope::Session, &want, KB)));
 }
 
 /// 2f, 3c and decision 7: a source typed into the draft row, a note by name; leaving a stored row's
@@ -289,7 +289,7 @@ fn a_target_that_has_a_mapping_is_marked_and_jumps_to_its_row() {
     r.click(mid(item));
     assert!(r.app.midi_learn.edit.draft.is_none(), "the draft closes");
     assert!(r.app.engine.learn().is_none(), "no second mapping is learned");
-    let key = RowKey { scope: Scope::Session, target: vol.clone(), port: String::new() };
+    let key = RowId { scope: Scope::Session, target: vol.clone(), port: String::new() };
     assert_eq!(r.app.midi_learn.edit.selected, Some(key));
     let note = format!("Drums: Volume already has a mapping ({P1}, any, CC 7). Learn changes its source.");
     assert!(r.drawn(&note), "the row says so");

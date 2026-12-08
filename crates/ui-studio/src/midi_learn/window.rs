@@ -147,7 +147,7 @@ fn close_editing(app: &mut StudioApp) {
 
 /// Editing state that names a row which is gone lets go of it.
 fn prune(app: &mut StudioApp, rows: &[Row]) {
-    let has = |k: &RowKey| rows.iter().any(|r| r.key == *k);
+    let has = |k: &RowId| rows.iter().any(|r| r.key == *k);
     let e = &mut app.midi_learn.edit;
     if e.selected.as_ref().is_some_and(|k| !has(k)) {
         e.selected = None;

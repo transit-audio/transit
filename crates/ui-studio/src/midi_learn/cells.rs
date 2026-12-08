@@ -205,7 +205,7 @@ pub fn source_editor(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::D
         te.request_focus();
     }
     if te.lost_focus() {
-        out = if ui.input(|i| i.key_pressed(egui::Key::Escape)) { Typed::Revert } else { Typed::Commit };
+        out = if ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::ReadoutCancel)) { Typed::Revert } else { Typed::Commit };
     }
     out
 }

@@ -29,16 +29,16 @@ const MOVE_KEY: &str = "midi:mapping-move";
 /// Which stored mapping a window row shows: its scope and its target as stored, plus the port for
 /// a transport row (each port keeps its own transport profile).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
-pub struct RowKey {
+pub struct RowId {
     pub scope: Scope,
     pub target: String,
     pub port: String,
 }
 
-impl RowKey {
+impl RowId {
     pub fn new(scope: Scope, target: &ControlTarget, port: &str) -> Self {
         let port = if matches!(target.control, Control::Transport(_)) { port.to_string() } else { String::new() };
-        RowKey { scope, target: target.to_string(), port }
+        RowId { scope, target: target.to_string(), port }
     }
 }
 
@@ -121,14 +121,14 @@ impl Default for Draft {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
     Draft,
-    Row(RowKey),
+    Row(RowId),
 }
 
 /// Which picker is open.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PickerFor {
     Draft,
-    Row(RowKey),
+    Row(RowId),
 }
 
 /// One thing the window drew, for tests and `ui.inspect`: the row ("header", "draft", "add" or
@@ -147,16 +147,16 @@ pub struct Edit {
     /// The empty window's draft was discarded: show the Add mapping row until the window closes.
     pub dismissed: bool,
     /// A stored row whose Port, Ch and Source show their editors, and what is typed there.
-    pub row_source: Option<(RowKey, SourceEdit)>,
+    pub row_source: Option<(RowId, SourceEdit)>,
     /// The number field of the source editor asks for the keyboard in the next frame.
     pub source_focus: bool,
     /// A stored row waiting for Replace or Cancel.
-    pub row_conflict: Option<(RowKey, Conflict)>,
-    pub selected: Option<RowKey>,
+    pub row_conflict: Option<(RowId, Conflict)>,
+    pub selected: Option<RowId>,
     /// Scroll the selected row into view in the next frame.
     pub scroll_to: bool,
     /// The target already had a mapping: its row is selected and says so.
-    pub note: Option<(RowKey, String)>,
+    pub note: Option<(RowId, String)>,
     pub picker: Option<PickerFor>,
     pub query: String,
     pub picker_focus: bool,
@@ -201,7 +201,7 @@ impl StudioApp {
     }
 
     /// The stored mapping a row shows.
-    pub(crate) fn mapping_at(&self, key: &RowKey) -> Option<Mapping> {
+    pub(crate) fn mapping_at(&self, key: &RowId) -> Option<Mapping> {
         let target: ControlTarget = key.target.parse().ok()?;
         if matches!(target.control, Control::Transport(_)) {
             return self.ui.midi_transport.get(&key.port)?.mappings.iter().find(|m| m.target == target).cloned();
@@ -232,27 +232,27 @@ impl StudioApp {
 
     /// The row of a mapping that already has `target` (session form), in either scope, other than
     /// `except`. One mapping per target: the picker marks it and choosing it jumps to that row.
-    pub(crate) fn mapping_taken(&self, target: &ControlTarget, except: Option<&RowKey>) -> Option<RowKey> {
+    pub(crate) fn mapping_taken(&self, target: &ControlTarget, except: Option<&RowId>) -> Option<RowId> {
         if matches!(target.control, Control::Transport(_)) {
             return self
                 .ui
                 .midi_transport
                 .iter()
-                .flat_map(|(port, p)| p.mappings.iter().filter(|m| m.target == *target).map(move |m| RowKey::new(Scope::Profile, &m.target, port)))
+                .flat_map(|(port, p)| p.mappings.iter().filter(|m| m.target == *target).map(move |m| RowId::new(Scope::Profile, &m.target, port)))
                 .find(|k| except != Some(k));
         }
         [Scope::Session, Scope::Profile].into_iter().find_map(|scope| {
             let t = self.stored_target(target, scope)?;
             self.store(scope).for_target(&t)?;
-            Some(RowKey::new(scope, &t, "")).filter(|k| except != Some(k))
+            Some(RowId::new(scope, &t, "")).filter(|k| except != Some(k))
         })
     }
 
     /// The mapping of `scope`'s store (a transport target: its port's profile) that `source`
     /// would displace: an overlapping source driving another target, other than `except`.
-    fn source_taken(&self, stored: &ControlTarget, scope: Scope, source: &MidiSource, except: Option<&RowKey>) -> Option<(RowKey, Mapping)> {
+    fn source_taken(&self, stored: &ControlTarget, scope: Scope, source: &MidiSource, except: Option<&RowId>) -> Option<(RowId, Mapping)> {
         let differs = |m: &Mapping, scope: Scope| {
-            let key = RowKey::new(scope, &m.target, &m.source.port);
+            let key = RowId::new(scope, &m.target, &m.source.port);
             (m.source.overlaps(source) && m.target != *stored && except != Some(&key)).then(|| (key, m.clone()))
         };
         if matches!(stored.control, Control::Transport(_)) {
@@ -290,7 +290,7 @@ impl StudioApp {
     }
 
     /// Select `key`'s row, scroll to it and say that the target already has this mapping.
-    pub(crate) fn mapping_jump(&mut self, key: RowKey) {
+    pub(crate) fn mapping_jump(&mut self, key: RowId) {
         let text = rows(self)
             .into_iter()
             .find(|r| r.key == key)
@@ -367,7 +367,7 @@ impl StudioApp {
             Origin::Draft => (None, None),
             Origin::Row(k) => (Some(k.clone()), Some(self.mapping_at(k).ok_or("that mapping is gone")?)),
         };
-        let new_key = RowKey::new(scope, &stored, &source.port);
+        let new_key = RowId::new(scope, &stored, &source.port);
         if old.as_ref().is_some_and(|o| o.source == source) && old_key.as_ref() == Some(&new_key) {
             // The same source again: nothing to store, no undo step.
             self.cancel_window_learn();
@@ -502,7 +502,7 @@ impl StudioApp {
 
     /// A stored row's target was repicked: the mapping moves there with its source, range and
     /// scope; a target that already has a mapping jumps to that row instead.
-    pub(crate) fn row_retarget(&mut self, key: &RowKey, target: ControlTarget) -> Result<(), String> {
+    pub(crate) fn row_retarget(&mut self, key: &RowId, target: ControlTarget) -> Result<(), String> {
         self.midi_learn.edit.picker = None;
         let old = self.mapping_at(key).ok_or("that mapping is gone")?;
         if self.session_form(&old.target).as_ref() == Some(&target) {
@@ -516,7 +516,7 @@ impl StudioApp {
     }
 
     /// A stored row's Scope: the mapping moves to the other store.
-    pub(crate) fn row_scope(&mut self, key: &RowKey, scope: Scope) -> Result<(), String> {
+    pub(crate) fn row_scope(&mut self, key: &RowId, scope: Scope) -> Result<(), String> {
         if scope == key.scope || !key.port.is_empty() {
             return Ok(());
         }
