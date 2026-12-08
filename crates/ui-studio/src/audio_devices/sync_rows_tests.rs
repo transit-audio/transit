@@ -28,6 +28,7 @@ fn world(outputs: &[&str], ports: Vec<SyncPortStatus>, records: Vec<SyncRecord>)
         backend: Some("fake".into()),
         outputs: Some(outputs.iter().map(|n| port(n)).collect()),
         inputs: Vec::new(),
+        inputs_known: true,
         read: Read::Status(SyncStatus { instance: 3, ports, records, ..SyncStatus::default() }),
         guard: None,
         worker: None,
@@ -89,13 +90,13 @@ fn the_output_rows_show_their_switches_captions_and_nothing_of_following_or_cloc
     assert_eq!(all(&t, "sync_song_position").len(), 4);
     assert_eq!(all(&t, "sync_delay").len(), 4);
     assert_eq!(all(&t, "sync_heading")[0].0, "Send sync to MIDI devices");
-    // Not drawn in this build: Clock, Idle clock, Follow, a sync source line, EXT.
+    // Not drawn in this build: Clock, Idle clock, Transport and Clock; with no input and no request,
+    // no Follow row and no EXT (installment 1f), and the sync source line reads none.
     for (label, _, _) in controls(&t) {
-        assert!(
-            !["Clock", "Idle clock", "Follow", "Off", "Transport and Clock"].contains(&label.as_str()) && !label.starts_with("Sync source"),
-            "{label}"
-        );
+        assert!(!["Clock", "Idle clock", "Follow", "Off", "Transport and Clock"].contains(&label.as_str()), "{label}");
     }
+    assert_eq!(all(&t, "sync_source_line").into_iter().map(|(l, _)| l).collect::<Vec<_>>(), ["Sync source: none"]);
+    assert!(all(&t, "sync_follow").is_empty());
     assert!(!t.app.arrange.layout.transport.contains_key("ext"), "no EXT in the transport bar");
     // The Learn block sits below the output group.
     let last_row = all(&t, "sync_delay").iter().map(|(_, r)| r[3]).fold(f32::MIN, f32::max);

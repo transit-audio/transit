@@ -14,14 +14,13 @@
 //! Slice S2f: the status line (section 12), its state text derived from the phase and arbitrated
 //! once per transition (`status_line`).
 //!
-//! ADR 0043 slice 1 groundwork (unused by the app until that slice's activation): the typed
-//! ingress of the selected sync source's transport messages (`source`) and the slice-1
-//! selected-source matrix as a literal table (`source_matrix`).
-//! Installment 1b: the pending position intentions beside the ledger, observational only
-//! (`intent`), and the source-aware lifecycle events decided through that table (`source_reducer`),
-//! unreached by the host until the activation.
+//! ADR 0043 slice 1: the typed ingress of the selected sync source's transport messages
+//! (`source`) and the slice-1 selected-source matrix as a literal table (`source_matrix`).
+//! Installment 1b: the pending position intentions beside the ledger (`intent`, read by duplicate
+//! filtering from installment 1f), and the source-aware lifecycle events decided through that
+//! table (`source_reducer`), admitted by the host from installment 1f.
 //! Installment 1c: application evidence into the ledger, consumed before the receipts of the same
-//! drain pass retire their operations (`evidence`), unreached until the activation.
+//! drain pass retire their operations (`evidence`).
 //!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).

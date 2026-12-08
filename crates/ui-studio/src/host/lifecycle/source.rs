@@ -1,11 +1,11 @@
 //! ADR 0043 slice 1 groundwork: the typed ingress of the selected sync source's transport
 //! messages, up to but not including lifecycle admission (ADR 0043 sections 1, 2 and 6).
 //!
-//! Pure data and pure functions. Nothing in the app calls them yet: the MIDI transport buttons
-//! still decode every message through `midi_transport::decode` and dispatch it as a local control.
-//! Slice 1's activation routes the selected source's Start, Continue, Stop and Song Position
-//! Pointer through [`decode`], [`SelectedSource::check`] and the selected-source matrix
-//! ([`super::source_matrix`]) instead, exactly once and never also through the button path.
+//! Pure data and pure functions. From installment 1f the followed source's Start, Continue, Stop
+//! and Song Position Pointer go through [`decode`], [`SelectedSource::check`] and the
+//! selected-source matrix ([`super::source_matrix`]) (`crate::midi_sync::source_input`), exactly
+//! once and never also through the button path; every other port, and the followed port's MMC and
+//! learned buttons, keep `midi_transport::decode` and the button path.
 //!
 //! What is here:
 //! - [`decode`]: a complete transport envelope's bytes to a [`SourceMessage`]. The input parser

@@ -1,6 +1,6 @@
 //! ADR 0043 slice 1 (installment 1b): the source-aware lifecycle events in the reducer, decided
-//! through the selected-source matrix of installment 1a ([`super::source_matrix`]) and unreached
-//! by the host until the slice's activation.
+//! through the selected-source matrix of installment 1a ([`super::source_matrix`]); the host admits
+//! them from installment 1f (`crate::midi_sync::source_input`).
 //!
 //! The record's events, as [`SourceAction`]: SourceStart(kind) (FA or FB, with the source and port
 //! generations it was received under), SourceStop (FC) and SourceLocate (F2, at the Song Position's
@@ -37,6 +37,9 @@ pub struct SourceStart {
     pub source_generation: u64,
     /// The port opening it arrived on.
     pub port_generation: u64,
+    /// Its offered sequence within that opening, so the ingress cutoff can be checked again before
+    /// a held start is released (record section 2).
+    pub seq: u64,
 }
 
 /// A source-aware lifecycle event: one selected-source message after ingress validation and the

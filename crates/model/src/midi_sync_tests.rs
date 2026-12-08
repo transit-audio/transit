@@ -204,9 +204,10 @@ fn an_explicit_idle_clock_off_survives_clock_off_and_on() {
 
 /// Installment 1e (ADR 0043 amendment 2026-12-07 (2), item 8, Model): `effective_output` for every
 /// stored combination of the four switches answers its Transport and Song Position on locate, and
-/// never Clock or Idle clock; `effective_source` stays None for every restored input preference.
+/// never Clock or Idle clock. Installment 1f: `effective_source` is the one available request
+/// whose stored following names its mode, and nothing for every other restored input preference.
 #[test]
-fn effective_outputs_follow_transport_and_song_position_and_no_source_is_ever_effective() {
+fn effective_outputs_follow_transport_and_song_position_and_only_a_followed_transport_request_is_a_source() {
     for bits in 0..16u8 {
         let (clock, transport, song_position, idle_clock) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
         let p: SyncPrefs = serde_json::from_value(json!({"outputs": [{"port": {"backend": "fake", "name": "Out"},
@@ -218,21 +219,63 @@ fn effective_outputs_follow_transport_and_song_position_and_no_source_is_ever_ef
     }
     assert_eq!(SyncPrefs::default().effective_output(&port("Out")), EffectiveOutput::OFF, "no entry: Off");
     let entry = |name: &str, mode: &str| json!({"port": {"backend": "fake", "name": name}, "mode": mode});
-    for (inputs, following) in [
-        (vec![entry("A", "transport")], None),
-        (vec![entry("A", "transport")], Some("transport")),
-        (vec![entry("A", "transport_and_clock")], Some("transport_and_clock")),
-        (vec![entry("A", "transport"), entry("B", "transport")], Some("transport")),
-        (vec![entry("A", "transport"), entry("A", "transport")], None),
+    for (inputs, following, effective) in [
+        (vec![entry("A", "transport")], None, false),
+        (vec![entry("A", "transport")], Some(json!("transport")), true),
+        (vec![entry("A", "transport")], Some(json!("transport_and_clock")), false),
+        (vec![entry("A", "transport")], Some(json!(true)), false),
+        (vec![entry("A", "transport_and_clock")], Some(json!("transport_and_clock")), false),
+        (vec![entry("A", "transport"), entry("B", "transport")], Some(json!("transport")), false),
+        (vec![entry("A", "transport"), entry("A", "transport")], Some(json!("transport")), false),
     ] {
         let mut value = json!({"inputs": inputs});
         if let Some(f) = following {
-            value["following"] = json!(f);
+            value["following"] = f;
         }
         let p: SyncPrefs = serde_json::from_value(value).unwrap();
-        assert!(p.effective_source().is_none(), "{p:?}");
-        assert!(!p.evidence_wanted(), "no source and no sending output: {p:?}");
+        assert_eq!(p.effective_source().map(|i| i.port.name.as_str()), effective.then_some("A"), "{p:?}");
+        assert_eq!(p.evidence_wanted(), effective, "a source wants evidence with every output off: {p:?}");
     }
+}
+
+/// Item 3, rules 2 and 3 (installment 1f): the stored half of the state derivation, and
+/// `set_following` with its refusals in item 4's order (no source, ambiguous, unavailable, then
+/// `exclusive_ok`), each leaving the preferences unchanged; on writes the requested mode, off
+/// removes the key, omitted flips, and a value equal to the stored one is still a transaction.
+#[test]
+fn following_is_set_only_for_one_available_request_and_refusals_come_before_exclusive_ok() {
+    use super::RequestState;
+    let entry = |name: &str, mode: &str| json!({"port": {"backend": "fake", "name": name}, "mode": mode});
+    let prefs = |inputs: Vec<serde_json::Value>| -> SyncPrefs { serde_json::from_value(json!({"inputs": inputs})).unwrap() };
+    for (mut p, refusal) in [
+        (SyncPrefs::default(), SyncRefusal::NoSource),
+        (prefs(vec![entry("A", "transport"), entry("B", "transport")]), SyncRefusal::Ambiguous),
+        (prefs(vec![entry("A", "transport"), entry("A", "transport")]), SyncRefusal::Ambiguous),
+        (prefs(vec![entry("A", "transport_and_clock")]), SyncRefusal::ClockFollowUnavailable),
+    ] {
+        let before = p.clone();
+        for exclusive_ok in [true, false] {
+            for value in [None, Some(true), Some(false)] {
+                assert_eq!(p.set_following(value, exclusive_ok), Err(refusal), "{p:?}");
+                assert_eq!(p, before);
+            }
+        }
+    }
+    assert_eq!(SyncRefusal::NoSource.text(), "No sync source is chosen. Choose one in Audio Devices > MIDI.");
+    assert_eq!(SyncRefusal::Ambiguous.text(), "More than one input is set to follow sync. Choose one in Audio Devices > MIDI.");
+    let mut p = prefs(vec![entry("A", "transport"), entry("B", "off")]);
+    assert!(matches!(p.request_state(), RequestState::Off(i) if i.port.name == "A"));
+    assert_eq!(p.set_following(Some(true), false), Err(SyncRefusal::NotExclusive), "an available request, not exclusive_ok");
+    assert_eq!(p.set_following(Some(false), false), Err(SyncRefusal::NotExclusive), "equal to the stored value: still refused");
+    assert_eq!(p.following, None);
+    p.set_following(None, true).unwrap();
+    assert_eq!(p.following, Some(json!("transport")), "flipped on: the requested mode");
+    assert!(matches!(p.request_state(), RequestState::Effective(i) if i.port.name == "A"));
+    p.set_following(Some(true), true).unwrap();
+    assert_eq!(p.following, Some(json!("transport")), "equal: unchanged");
+    p.set_following(None, true).unwrap();
+    assert_eq!(p.following, None, "flipped off: the key removed");
+    assert_eq!(serde_json::to_value(&p).unwrap().get("following"), None);
 }
 
 #[test]
@@ -468,19 +511,24 @@ fn an_explicit_input_mode_choice_updates_following_by_the_request_before_and_aft
 fn unavailable_fields_and_the_capacity_are_refused_in_order_before_exclusive_ok() {
     let p = SyncPrefs::default();
     assert_eq!(p.admissible(&[mode("A", SyncMode::Off)]), Ok(()));
-    assert_eq!(p.admissible(&[mode("A", SyncMode::Transport)]), Err(SyncRefusal::FollowUnavailable));
+    assert_eq!(p.admissible(&[mode("A", SyncMode::Transport)]), Ok(()), "Transport following is available (installment 1f)");
     assert_eq!(p.admissible(&[mode("A", SyncMode::TransportAndClock)]), Err(SyncRefusal::ClockFollowUnavailable));
     assert_eq!(p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 0.0 }]), Err(SyncRefusal::InputDelayUnavailable));
     assert_eq!(
-        p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 1.0 }, mode("A", SyncMode::Transport)]),
-        Err(SyncRefusal::FollowUnavailable),
+        p.admissible(&[SyncChange::InputDelay { port: port("A"), ms: 1.0 }, mode("A", SyncMode::TransportAndClock)]),
+        Err(SyncRefusal::ClockFollowUnavailable),
         "the mode comes before the delay"
     );
     assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Clock, false)]), Err(SyncRefusal::ClockOutputUnavailable), "also false");
     assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::IdleClock, true)]), Err(SyncRefusal::ClockOutputUnavailable));
     assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Transport, true), out_switch("O", SyncSwitch::SongPosition, false)]), Ok(()));
     let mut q = SyncPrefs::default();
-    assert_eq!(q.transact_admissible(&[mode("A", SyncMode::Transport)], false), Err(SyncRefusal::FollowUnavailable), "before exclusive_ok");
+    assert_eq!(
+        q.transact_admissible(&[mode("A", SyncMode::TransportAndClock)], false),
+        Err(SyncRefusal::ClockFollowUnavailable),
+        "before exclusive_ok"
+    );
+    assert_eq!(q.transact_admissible(&[mode("A", SyncMode::Transport)], false), Err(SyncRefusal::NotExclusive), "available: exclusive_ok decides");
     assert_eq!(q.transact_admissible(&[out_switch("O", SyncSwitch::Transport, true)], false), Err(SyncRefusal::NotExclusive));
     assert_eq!(SyncRefusal::FollowUnavailable.text(), "Following a MIDI input is not available in this build.");
     assert_eq!(SyncRefusal::InputDelayUnavailable.text(), "Input delay is not available in this build.");

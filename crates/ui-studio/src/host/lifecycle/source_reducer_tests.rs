@@ -16,7 +16,7 @@ const PARK: TransportPhase = TransportPhase::StopPending { then: AfterStop::Park
 const RESUME: TransportPhase = TransportPhase::StopPending { then: AfterStop::Resume(700) };
 
 fn start(kind: StartKind, source_generation: u64) -> SourceAction {
-    SourceAction::Start(SourceStart { kind, source_generation, port_generation: 3 })
+    SourceAction::Start(SourceStart { kind, source_generation, port_generation: 3, seq: 0 })
 }
 
 fn targets() -> StartTargets {
@@ -79,8 +79,10 @@ fn park_has_one_held_slot_and_a_newer_start_replaces_whatever_it_holds() {
     let held = admit(&mut l, &mut port, start(StartKind::Start, 7));
     assert_eq!(held.step.result, Ok(Disposition::Held));
     assert!(!held.step.effects.iter().any(|e| matches!(e, Effect::SetRetained(_) | Effect::SetCursor(_) | Effect::SetPosition(_))));
-    let source =
-        |kind, source_generation| Held { start: StartCommand::Source(SourceStart { kind, source_generation, port_generation: 3 }), generation: 2 };
+    let source = |kind, source_generation| Held {
+        start: StartCommand::Source(SourceStart { kind, source_generation, port_generation: 3, seq: 0 }),
+        generation: 2,
+    };
     assert_eq!(l.held.get(), Some(source(StartKind::Start, 7)));
     assert_eq!(l.phase, PARK);
     // A newer source start replaces it.

@@ -58,7 +58,7 @@ fn a_restored_sync_configuration_follows_nothing_and_changes_no_button_behavior(
     // The one requested source is the button device itself (an ambiguous file would request none).
     assert_eq!(restored.ui.midi_sync.requested_source().map(|i| i.port.name.as_str()), Some("Controller"));
     let controller = transit_model::midi_sync::SyncPort { backend: "winmm".into(), name: "Controller".into(), ..Default::default() };
-    assert!(restored.ui.midi_sync.effective_source().is_none(), "no input is followed in installment 1e");
+    assert!(restored.ui.midi_sync.effective_source().is_none(), "no stored following: nothing is followed (state off)");
     // Output activation (installment 1e): the stored Transport and Song Position act, Clock and
     // Idle clock do not; the device-free Player has no MIDI port connected, so nothing is served.
     let effective = restored.ui.midi_sync.effective_output(&controller);

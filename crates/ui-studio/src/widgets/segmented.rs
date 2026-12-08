@@ -29,6 +29,9 @@ pub struct SegmentedOut {
     pub layout: SegmentedLayout,
     /// The segment the user clicked, when it is not the selected one.
     pub picked: Option<usize>,
+    /// The segment the user clicked, the selected one included (a control whose click re-applies
+    /// the shown choice, as the sync Follow row's does).
+    pub clicked: Option<usize>,
 }
 
 /// Draws `options` with `selected` highlighted; `width` spreads the segments evenly (`None`: each
@@ -46,6 +49,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, options: &[&str], selected: usize, width:
     let mut segments = Vec::new();
     let mut inks = Vec::new();
     let mut picked = None;
+    let mut clicked = None;
     let p = ui.painter().clone();
     p.rect_filled(track, radius::DISPLAY, t.surface_inset);
     p.rect_stroke(track, radius::DISPLAY, Stroke::new(1.0, t.line), StrokeKind::Inside);
@@ -54,8 +58,11 @@ pub fn show(ui: &mut Ui, id: egui::Id, options: &[&str], selected: usize, width:
         let seg = Rect::from_min_size(pos2(x, inner.min.y), vec2(w, inner.height()));
         x += w;
         let r = ui.interact(seg, id.with(i), Sense::click());
-        if r.clicked() && i != selected {
-            picked = Some(i);
+        if r.clicked() {
+            clicked = Some(i);
+            if i != selected {
+                picked = Some(i);
+            }
         }
         let ink = if i == selected { t.text } else { t.text_faint };
         if i == selected {
@@ -65,5 +72,5 @@ pub fn show(ui: &mut Ui, id: egui::Id, options: &[&str], selected: usize, width:
         segments.push(r4(seg));
         inks.push(ink);
     }
-    SegmentedOut { layout: SegmentedLayout { track: r4(track), segments, selected, inks, selected_fill: t.surface_selected }, picked }
+    SegmentedOut { layout: SegmentedLayout { track: r4(track), segments, selected, inks, selected_fill: t.surface_selected }, picked, clicked }
 }

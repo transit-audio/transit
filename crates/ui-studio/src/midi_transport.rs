@@ -190,8 +190,10 @@ impl StudioApp {
         if self.player.is_none() {
             return;
         }
-        // What the runtime published, read once: the served outputs, and the faults to announce.
+        // What the runtime published, read once: the effective source (a new source generation
+        // first when it changed), the served outputs, and the faults to announce.
         let world = self.sync_world();
+        self.push_sync_source(&world);
         let served = self.served_sync_outputs(&world);
         let view = self.sync_view(&world);
         self.announce_sync_faults(&view);
@@ -247,12 +249,38 @@ impl StudioApp {
         let mut previous: BTreeMap<(String, u64), (Action, bool)> = BTreeMap::new();
         let mut running = self.running_for_buttons();
         let mut recording = self.record_engaged_for_buttons();
-        let mut events = ordered.into_iter();
-        while let Some(event) = events.next() {
-            if self.midi_stop_pending() {
+        // The followed sync source (ADR 0043 section 2, installment 1f), read once for the batch.
+        let followed = self.followed_source();
+        let paths: Vec<crate::midi_sync::source_input::Path> = ordered.iter().map(|e| self.source_path(e, followed.as_ref())).collect();
+        let skip = coalesced_with_source(&ordered, &paths, self);
+        let mut queued = false;
+        for (i, event) in ordered.into_iter().enumerate() {
+            use crate::midi_sync::source_input::Path;
+            match paths[i] {
+                Path::Discard => continue,
+                // Exactly once through admission, never queued behind a pending Stop (its own
+                // StopPending cells apply).
+                Path::Source(message) => {
+                    let generation = followed.as_ref().map_or(0, |(s, _)| s.source_generation);
+                    if let Some(label) = self.admit_source_message(&event, message, generation)
+                        && let Some(line) =
+                            self.midi_transport.line(&event.device, event.raw.host_arrival_ns, format!("Transport from {}: {label}", event.device))
+                    {
+                        self.status.set(line);
+                    }
+                    running = self.running_for_buttons();
+                    recording = self.record_engaged_for_buttons();
+                    continue;
+                }
+                Path::Buttons if skip[i] => continue,
+                Path::Buttons => {}
+            }
+            // A pending Stop holds the button path's messages in arrival order: once one waits,
+            // every later one waits behind it.
+            if queued || self.midi_stop_pending() {
+                queued = true;
                 self.midi_transport.waiting.push(event);
-                self.midi_transport.waiting.extend(events);
-                break;
+                continue;
             }
             let prefs = self.ui.midi_transport.get(&event.device).cloned().unwrap_or_default();
             if !prefs.transport_buttons {
@@ -276,11 +304,7 @@ impl StudioApp {
                 Action::Record => ("transport.record", json!({})),
                 Action::FastForward => ("transport.fast_forward", json!({"seconds": 1})),
                 Action::Rewind => ("transport.rewind", json!({"seconds": 1})),
-                Action::Locate(at)
-                    if !self.midi_locate_pending(at) && at != if running { self.engine.transport.position } else { self.retained() } =>
-                {
-                    ("transport.locate", json!({"at": at}))
-                }
+                Action::Locate(at) if !self.locate_duplicate(at) => ("transport.locate", json!({"at": at})),
                 Action::ReturnToZero => ("transport.rtz", json!({})),
                 Action::Cycle => ("options.loop_playback", json!({"value": !self.engine.session().edit.loop_playback})),
                 _ => continue,
@@ -327,20 +351,64 @@ impl StudioApp {
     }
 }
 
+/// ADR 0043 amendment 2026-11-04, Conflicts: an MMC Play or Deferred Play (or an MMC Stop) of the
+/// followed source next to its equivalent FA (or FC) in that device's ordered stream, in either
+/// order: the selected source's semantics win, so the MMC button is dropped and the real-time
+/// message acts exactly once through admission.
+fn coalesced_with_source(ordered: &[ButtonEvent], paths: &[crate::midi_sync::source_input::Path], app: &StudioApp) -> Vec<bool> {
+    use crate::host::lifecycle::SourceMessage;
+    use crate::midi_sync::source_input::Path;
+    let session = app.engine.session();
+    ordered
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            if paths[i] != Path::Buttons || e.raw.bytes[0] != 0xf0 {
+                return false;
+            }
+            let id = app.ui.midi_transport.get(&e.device).map_or(0, |p| p.mmc_device_id);
+            let want = match decode(e.raw.message(), id, session) {
+                Some(Action::Play) => SourceMessage::Start,
+                Some(Action::Stop) => SourceMessage::Stop,
+                _ => return false,
+            };
+            let same = |j: &usize| ordered[*j].device == e.device && ordered[*j].generation == e.generation;
+            let before = (0..i).rev().find(same);
+            let after = (i + 1..ordered.len()).find(same);
+            [before, after].into_iter().flatten().any(|j| paths[j] == Path::Source(want))
+        })
+        .collect()
+}
+
 /// What the MIDI section drew, for the window's layout report: (text, key, rect).
 pub(crate) type Drawn = Vec<(String, &'static str, egui::Rect)>;
 
 pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
+    use transit_model::midi_sync::SyncMode;
     let mut drawn = Drawn::new();
     let world = app.sync_world();
-    let connected: BTreeSet<String> =
-        app.player.as_ref().and_then(|p| p.midi_status().ok()).map(|s| s.inputs.into_iter().map(|p| p.key.name).collect()).unwrap_or_default();
-    let names: BTreeSet<String> = connected.iter().cloned().chain(app.ui.midi_transport.keys().cloned()).collect();
+    let follow = app.follow_view(&world);
+    let view = app.sync_view(&world);
+    let reason = view.not_exclusive.clone().unwrap_or_default();
+    let connected: BTreeSet<String> = world.inputs.iter().map(|p| p.name.clone()).collect();
+    // Stored sync entries of the current backend are listed in their device's block; another
+    // backend's stored request after them (ADR 0043 amendment 2026-12-07 (2), item 5).
+    let current = |p: &transit_model::midi_sync::SyncPort| world.backend.as_deref() == Some(p.backend.as_str());
+    let stored: BTreeSet<String> = app.ui.midi_sync.inputs.iter().filter(|i| current(&i.port)).map(|i| i.port.name.clone()).collect();
+    let names: BTreeSet<String> = connected.iter().cloned().chain(app.ui.midi_transport.keys().cloned()).chain(stored).collect();
+    let others: Vec<crate::midi_sync::InputView> =
+        view.inputs.iter().filter(|i| !current(&i.port) && !i.connected && i.mode != SyncMode::Off).cloned().collect();
     ui.heading("Transport from MIDI devices");
-    if names.is_empty() {
+    if let Some(error) = app.midi_sync.error.clone() {
+        let shown = crate::chrome::status_label(ui, error.clone(), 11.5, crate::chrome::Severity::Error);
+        drawn.push((error, "sync_error", shown.rect));
+    }
+    drawn.extend(crate::midi_sync::follow_rows::source_line(ui, &follow));
+    if names.is_empty() && others.is_empty() {
         ui.weak("No MIDI inputs available");
     }
     let mut changed = false;
+    let mut run = None;
     for name in names {
         let prefs = app.ui.midi_transport.entry(name.clone()).or_default();
         ui.push_id(&name, |ui| {
@@ -368,6 +436,31 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
             let shown = crate::midi_sync::rows::caption(ui, text);
             drawn.push((text.into(), "midi_suspended", shown.rect));
         }
+        // One Follow row per port of this name (connected, or stored for the current backend).
+        let mut ports: Vec<&crate::midi_sync::InputView> =
+            view.inputs.iter().filter(|i| i.port.name == name && (i.connected || current(&i.port))).collect();
+        ports.sort_by_key(|i| i.port.ordinal);
+        for input in ports {
+            let display = app.input_display(&world, &input.port);
+            if let Some(params) = crate::midi_sync::follow_rows::follow_row(ui, input, &display, &follow, view.exclusive_ok, &reason, &mut drawn) {
+                run = Some(params);
+            }
+        }
+    }
+    for input in &others {
+        let block = format!("{} · {} (disconnected)", input.port.name, input.port.backend);
+        ui.push_id(("sync_other", &input.port.backend, &input.port.name, input.port.ordinal, &input.port.id), |ui| {
+            let label = ui.label(&block);
+            drawn.push((block.clone(), "sync_other_block", label.rect));
+            if let Some(params) =
+                crate::midi_sync::follow_rows::follow_row(ui, input, &input.port.name, &follow, view.exclusive_ok, &reason, &mut drawn)
+            {
+                run = Some(params);
+            }
+        });
+    }
+    if let Some(params) = run {
+        crate::midi_sync::follow_rows::run_input_change(app, params);
     }
     if changed {
         app.engine.set_midi_transport(app.ui.midi_transport.clone());

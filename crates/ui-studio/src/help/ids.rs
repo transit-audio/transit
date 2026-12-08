@@ -471,6 +471,8 @@ ids! {
     SyncOutSongPosition => "transport.sync_out_song_position",
     SyncOutDelay => "transport.sync_out_delay",
     SyncResync => "transport.sync_resync",
+    SyncFollow => "transport.sync_follow",
+    SyncExt => "transport.sync_ext",
     TransportRecord => "transport.record",
     TransportCycle => "transport.cycle",
     TransportMetronome => "transport.metronome",

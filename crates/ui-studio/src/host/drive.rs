@@ -104,6 +104,19 @@ impl StudioApp {
         applied
     }
 
+    /// Admit the followed source's message (ADR 0043 section 2, installment 1f) through the
+    /// selected-source matrix with the Player port, observed now; Start's and Continue's targets
+    /// are resolved here, at admission (a Park-held start's only when Park completes).
+    pub(crate) fn lifecycle_admit_source(&mut self, action: lc::SourceAction) -> Applied<TransportRequest> {
+        let before = self.lifecycle.phase;
+        let targets =
+            lc::StartTargets { effective_cycle: self.wanted_loop(), session_start: self.engine.session().start(), retained: self.retained() };
+        let (o, now) = (self.observed(), self.host_now);
+        let applied = lc::admit_source_on(&mut PlayerPort::new(self), action, targets, o, now);
+        self.after_transition(before, &applied);
+        applied
+    }
+
     /// Deliver a drained event with its runtime (nothing for a retired Player's).
     pub(crate) fn lifecycle_deliver(&mut self, tagged: Tagged<Event>) -> Option<Applied<TransportRequest>> {
         let before = self.lifecycle.phase;

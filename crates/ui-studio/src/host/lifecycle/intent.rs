@@ -13,9 +13,9 @@
 //!   submitted Locate. Retargeting the continuation replaces its target under the same identity.
 //!
 //! Observational: nothing here changes what the ledger submits, retires, counts or blocks on. The
-//! Locates the matrix counts stay the ledger's own list; `midi_locate_pending` still answers the
-//! MIDI buttons. [`Intentions::effective`] is the effective latest position intention a later
-//! installment's duplicate filtering reads: the live operation admitted last. Retiring an
+//! Locates the matrix counts stay the ledger's own list. [`Intentions::effective`] is the effective
+//! latest position intention that duplicate filtering reads (installment 1f,
+//! `StudioApp::locate_duplicate`): the live operation admitted last. Retiring an
 //! operation removes only that operation; late evidence for a retired operation, or evidence from
 //! another runtime, recreates and resolves nothing.
 

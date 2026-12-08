@@ -252,13 +252,16 @@ impl Port<Sequence> for PlayerPort<'_> {
 
     fn admit_held(&mut self, held: Held) {
         let request = match held.start {
-            // ADR 0043 slice 1: a selected-source start is held only through the source-aware
-            // events, which the app does not reach before the slice's activation; its release
-            // (target resolution and the recheck of its generations) arrives with that activation.
-            StartCommand::Source(_) => {
-                log::warn!("transport: a held selected-source start was dropped before sync activation");
-                return;
-            }
+            // ADR 0043 section 2: the followed source's held start, checked again (generations,
+            // opening, cutoff, feedback) and its target resolved only now; one source-aware exact
+            // start at it, or dropped when stale.
+            StartCommand::Source(start) => match self.app.held_source_target(start) {
+                Some(at) => TransportRequest::PlayExact(at),
+                None => {
+                    log::info!("transport: a held source start was stale at its release and was dropped");
+                    return;
+                }
+            },
             StartCommand::Play => TransportRequest::Play,
             StartCommand::PlayExact(at) => TransportRequest::PlayExact(at),
             StartCommand::PlaySelection => TransportRequest::PlaySelection,

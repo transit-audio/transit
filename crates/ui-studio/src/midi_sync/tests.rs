@@ -41,6 +41,7 @@ pub(super) fn world(outputs: &[&str], read: Read) -> World {
         backend: Some("fake".into()),
         outputs: Some(outputs.iter().map(|n| port(n)).collect()),
         inputs: Vec::new(),
+        inputs_known: true,
         read,
         guard: None,
         worker: None,

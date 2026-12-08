@@ -4,6 +4,8 @@
 
 #[path = "audio_devices/calibration_tests.rs"]
 mod calibration_tests;
+#[path = "audio_devices/follow_rows_tests.rs"]
+mod follow_rows_tests;
 #[path = "audio_devices/jack_rebuild_tests.rs"]
 mod jack_rebuild_tests;
 #[path = "audio_devices/layout_gate_tests.rs"]

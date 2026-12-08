@@ -1,5 +1,6 @@
 //! ADR 0043 slice 1 groundwork: the slice-1 selected-source matrix (record section 2, amended
-//! 2026-12-05) as a literal table, unused by the app until slice 1's activation.
+//! 2026-12-05) as a literal table, read by the host's admission of the followed source from
+//! installment 1f.
 //!
 //! [`source_row`] has one line per selected-source message (Start, Continue, Stop, Song Position)
 //! and eleven cells per line in the column order of ADR 0062's matrix ([`Col`]): S, SP, P, RP, CI,

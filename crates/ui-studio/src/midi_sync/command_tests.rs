@@ -1,5 +1,5 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-//! The `midi.sync` command family in installment 1e (ADR 0043 amendment 2026-12-07 (2), item 4 and
+//! The `midi.sync` command family in installments 1e and 1f (ADR 0043 amendment 2026-12-07 (2), item 4 and
 //! item 8, Commands and Resync admission): every refusal in its order, also where conditions
 //! overlap, with the stored preferences (what `ui.json` is saved from) unchanged; the replies and
 //! their fields; setters naming only a port; port matching; the not-exclusive reason by cause; the
@@ -58,7 +58,6 @@ fn setter_refusals_come_in_their_order_and_change_nothing() {
     refused(&mut app, "midi.sync_input", json!({"port": p("Nowhere"), "mode": "off"}), "No MIDI input \"Nowhere\" is connected or saved.");
     // 3. Unavailable in this build, in field order, before exclusive_ok (also overlapping it).
     playing(&mut app);
-    refused(&mut app, "midi.sync_input", json!({"port": p("In"), "mode": "transport"}), "Following a MIDI input is not available in this build.");
     refused(
         &mut app,
         "midi.sync_input",
@@ -70,13 +69,15 @@ fn setter_refusals_come_in_their_order_and_change_nothing() {
         &mut app,
         "midi.sync_input",
         json!({"port": p("In"), "mode": "transport", "delay_ms": 3.0}),
-        "Following a MIDI input is not available in this build.",
+        "Input delay is not available in this build.",
     );
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "clock": false}), "Clock output is not available in this build.");
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "idle_clock": true}), "Clock output is not available in this build.");
-    refused(&mut app, "midi.sync_follow", json!({}), "Following a MIDI input is not available in this build.");
-    // 6. Not exclusive_ok, the stop sentence (Off is never refused as unavailable).
+    // 6. Not exclusive_ok, the stop sentence (Off is never refused as unavailable; Transport and
+    // following are available from installment 1f).
     let stop = "Stop the transport and finish pending work before changing sync settings.";
+    refused(&mut app, "midi.sync_input", json!({"port": p("In"), "mode": "transport"}), stop);
+    refused(&mut app, "midi.sync_follow", json!({}), stop);
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "transport": true}), stop);
     refused(&mut app, "midi.sync_input", json!({"port": p("In"), "mode": "off"}), stop);
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "delay_ms": 0.0}), stop);
@@ -129,7 +130,7 @@ fn a_successful_change_answers_the_state_with_every_field() {
     assert_eq!((out["fault"].clone(), out["resync_ready"].clone(), out["last_resync"].clone()), (Value::Null, json!(false), Value::Null));
     assert_eq!(
         state["follow"],
-        json!({"available": false, "state": "none", "effective": false, "source": null, "mode": "off", "following": false, "route": null})
+        json!({"available": true, "state": "none", "effective": false, "source": null, "mode": "off", "following": false, "route": null})
     );
     assert_eq!(state["exclusive_ok"], true);
     assert_eq!(state["not_exclusive_reason"], Value::Null);
@@ -259,9 +260,9 @@ fn resync_is_requested_only_when_every_check_passes_and_reports_each_admission_o
 #[test]
 fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     let stored = json!({
-        "inputs": [{"port": p("In"), "mode": "transport", "input_delay_ms": 20.0}],
+        "inputs": [{"port": p("In"), "mode": "transport_and_clock", "input_delay_ms": 20.0}],
         "outputs": [{"port": p("Out"), "clock": true, "idle_clock": true, "transport": false}],
-        "following": "transport",
+        "following": "transport_and_clock",
     });
     let mut w = world(&["Out"], status(vec![], vec![]));
     w.inputs = vec![port("In")];
@@ -271,9 +272,14 @@ fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     assert_eq!((state["follow"]["effective"].clone(), state["follow"]["state"].clone()), (json!(false), json!("unavailable")));
     assert!(app.served_sync_outputs(&app.sync_world()).unwrap().is_empty(), "nothing served: no clock");
     assert!(app.ui.midi_sync.effective_source().is_none());
-    refused(&mut app, "midi.sync_input", json!({"port": p("In"), "mode": "transport"}), "Following a MIDI input is not available in this build.");
+    refused(
+        &mut app,
+        "midi.sync_input",
+        json!({"port": p("In"), "mode": "transport_and_clock"}),
+        "Transport and Clock is not available in this build.",
+    );
     refused(&mut app, "midi.sync_input", json!({"port": p("In"), "delay_ms": 0.0}), "Input delay is not available in this build.");
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "clock": true}), "Clock output is not available in this build.");
-    refused(&mut app, "midi.sync_follow", json!({"value": false}), "Following a MIDI input is not available in this build.");
+    refused(&mut app, "midi.sync_follow", json!({"value": false}), "Transport and Clock is not available in this build.");
     assert!(app.run("midi.sync_input", json!({"port": p("In"), "mode": "off"})).is_ok());
 }

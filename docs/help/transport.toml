@@ -39,6 +39,16 @@ name = "Resync"
 text = "After a sync fault, sends this device transit's position again and resumes sending when transit can. While transit is stopped it does not start the device; the device starts with transit's next start."
 
 [[entry]]
+id = "transport.sync_follow"
+name = "Follow"
+text = "Chooses this device as the sync source: while EXT in the transport bar is on, transit follows its Start, Stop, Continue and Song Position (its Transport buttons switch must be on). One device at a time; choosing one turns the others Off. Change it while the transport is stopped."
+
+[[entry]]
+id = "transport.sync_ext"
+name = "EXT"
+text = "Follow the chosen sync source. Click to switch following on or off while the transport is stopped; right-click to open Audio Devices > MIDI."
+
+[[entry]]
 id = "transport.rtz"
 name = "Return to Zero"
 text = "Moves the playhead to the start of the session. While playing it jumps and keeps playing."

@@ -188,6 +188,39 @@ shows **MIDI sync fault: resync required** with a **Resync** button. Resync send
 transit's position again. While transit is stopped it does not start the device; the device
 starts with transit's next start. Pressing Play also clears the fault.
 
+## Following a MIDI device's transport
+
+transit can also follow one external device: its Start, Stop, Continue and Song Position then run
+transit's transport. In **Audio > Audio Devices > MIDI**, each MIDI input has a **Follow** row
+under its Transport buttons row: choose **Transport** for the device to follow (one device at a
+time: choosing one turns the others Off), or **Off**. The line **Sync source:** at the top of the
+section names the chosen device. The row applies at once, only while the transport is stopped
+with nothing pending, and is saved on this machine, not in the session.
+
+Once a source is chosen, **EXT** appears in the transport bar, after the tempo and meter. Click it
+while the transport is stopped to switch following on (lit) or off; right-click it to open Audio
+Devices > MIDI. Hover over it for the source, its mode, the outputs transit sends to and what it is
+doing now. Nothing appears there while transit is its own master.
+
+While following:
+
+- Start on the device plays from the cycle start (with Cycle on and the cycle at or after bar 1),
+  otherwise from bar 1; Continue resumes where transit is; Stop stops and keeps the position for
+  Continue; Song Position moves transit there without starting it.
+- The device's Transport buttons switch must be on: with it off, its Start, Stop, Continue and
+  Song Position are ignored, and EXT shows a warning triangle.
+- Sending transport to that same device is suspended (its output row says "Sending is suspended:
+  this device is the sync source."), so it cannot start itself through transit.
+- A real-time bounce is refused ("Switch off EXT to render in real time: transit must run on its
+  own transport."): switch EXT off first.
+- If the device is unplugged, EXT shows a dashed edge and a warning triangle; your settings are
+  kept, and nothing starts by itself when it returns.
+
+With EXT off the device's buttons still work as ordinary transport buttons (Start plays from the
+cursor). Recording still needs an armed track and Record engaged; Start from the device does not
+arm or record on its own. Following uses the device's transport messages only: transit keeps its
+own tempo.
+
 The switch, ID and learned assignments are saved by exact device name in this machine's
 `ui.json`, under `midi_transport`. They carry across sessions and reconnects; they are never
 saved in a session. Devices with the same name share these preferences.

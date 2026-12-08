@@ -1,10 +1,10 @@
 //! Audio Devices > MIDI's **Send sync to MIDI devices** group (ADR 0043 amendment 2026-12-07 (2),
 //! item 5, installment 1e): one block per output port of the current backend with **Transport**,
 //! **Song Position on locate** and **Delay**, the caption or the fault card with **Resync** under a
-//! configured sending output, and the refused-race error line. The rows apply at once through the
-//! `midi.sync` commands and are disabled, with the not-exclusive reason on their hover, while the
-//! host is not `exclusive_ok`. Clock, Idle clock, the Follow rows and EXT are not drawn in this
-//! build.
+//! configured sending output. The rows apply at once through the `midi.sync` commands and are
+//! disabled, with the not-exclusive reason on their hover, while the host is not `exclusive_ok`; a
+//! refused row shows in the error line at the top of the section's sync rows (drawn with the input
+//! rows, `crate::midi_transport::settings`). Clock and Idle clock are not drawn in this build.
 
 use super::*;
 use crate::midi_transport::Drawn;
@@ -83,10 +83,6 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
     let view = app.sync_view(&world);
     let heading = ui.heading(HEADING);
     drawn.push((HEADING.into(), "sync_heading", heading.rect));
-    if let Some(error) = app.midi_sync.error.clone() {
-        let shown = crate::chrome::status_label(ui, error.clone(), 11.5, crate::chrome::Severity::Error);
-        drawn.push((error, "sync_error", shown.rect));
-    }
     // The current backend's ports, by name then ordinal; another backend's are kept, not shown.
     let mut rows: Vec<&OutputView> =
         view.outputs.iter().filter(|o| o.connected || view.backend.as_deref().is_some_and(|b| b == o.port.backend)).collect();

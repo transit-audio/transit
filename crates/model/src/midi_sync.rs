@@ -19,11 +19,13 @@
 //!   those entries (one left at its defaults stays while another names its port).
 //! - The effective accessors ([`SyncPrefs::effective_source`], [`SyncPrefs::effective_output`]):
 //!   what the app acts on. Output activation (installment 1e) makes `effective_output` answer an
-//!   output's stored Transport and Song Position within the limit; `effective_source` stays None
-//!   until input following (installment 1f), so restored input preferences follow nothing.
+//!   output's stored Transport and Song Position within the limit; input following (installment
+//!   1f) makes `effective_source` answer the one requested source whose mode this build offers
+//!   (Transport) while stored following is on ([`SyncPrefs::request_state`]).
 //! - `following` (ADR 0043 amendment 2026-12-07 (2), item 3): whether transit follows the requested
 //!   source, stored as the mode it was switched on for and kept exactly as read; an explicit input
-//!   mode choice updates it by the request before and after the transaction (rule 4).
+//!   mode choice updates it by the request before and after the transaction (rule 4), and
+//!   [`SyncPrefs::set_following`] (`midi.sync_follow` and the EXT click) sets it (rule 3).
 //! - The refusals before `exclusive_ok` ([`SyncPrefs::admissible`]): a field this build does not
 //!   offer, then the limit of [`MAX_SENDING_OUTPUTS`] configured sending outputs; a restored file
 //!   beyond the limit keeps the first sixteen in stored order and the others act on nothing.
@@ -50,7 +52,12 @@ pub const CAPACITY_REFUSED: &str = "Sync can be set for at most 16 MIDI outputs.
 pub const MAX_SENDING_OUTPUTS: usize = 16;
 /// Following an input in Transport mode is available in this build (ADR 0043 amendment
 /// 2026-12-07 (2), item 2: from installment 1f).
-pub const FOLLOW_AVAILABLE: bool = false;
+pub const FOLLOW_AVAILABLE: bool = true;
+/// `midi.sync_follow` and the EXT click with more than one input requesting a source (item 4,
+/// refusal 4; item 6).
+pub const FOLLOW_AMBIGUOUS: &str = "More than one input is set to follow sync. Choose one in Audio Devices > MIDI.";
+/// `midi.sync_follow` with no input requesting a source (item 4, refusal 4).
+pub const FOLLOW_NO_SOURCE: &str = "No sync source is chosen. Choose one in Audio Devices > MIDI.";
 /// Clock output (Clock and Idle clock) is available in this build (from slice 2).
 pub const CLOCK_OUTPUT_AVAILABLE: bool = false;
 /// Input delay and Transport and Clock are available in this build (from slice 3).
@@ -207,6 +214,10 @@ pub enum SyncRefusal {
     ClockOutputUnavailable,
     /// The transaction would configure more than [`MAX_SENDING_OUTPUTS`] sending outputs.
     Capacity,
+    /// Following was set with no input requesting a source.
+    NoSource,
+    /// Following was set with more than one input requesting a source.
+    Ambiguous,
 }
 
 impl SyncRefusal {
@@ -220,6 +231,8 @@ impl SyncRefusal {
             Self::InputDelayUnavailable => INPUT_DELAY_UNAVAILABLE,
             Self::ClockOutputUnavailable => CLOCK_OUTPUT_UNAVAILABLE,
             Self::Capacity => CAPACITY_REFUSED,
+            Self::NoSource => FOLLOW_NO_SOURCE,
+            Self::Ambiguous => FOLLOW_AMBIGUOUS,
         }
     }
 }
@@ -252,6 +265,35 @@ enum Request {
     None,
     Ambiguous,
     One(SyncPort, SyncMode),
+}
+
+/// The requested-source slot and stored following, the stored half of item 3's state derivation
+/// (rule 2, its first four rows and whether the source is effective); connection and the guard
+/// configuration in force, which split an effective source into `missing`, `pending` and
+/// `following`, are the runtime's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum RequestState<'a> {
+    /// No stored input entry is not Off.
+    None,
+    /// More than one stored input entry is not Off.
+    Ambiguous,
+    /// One request, its mode not available in this build.
+    Unavailable(&'a InputSync),
+    /// One available request, stored following off.
+    Off(&'a InputSync),
+    /// One available request followed: the effective source.
+    Effective(&'a InputSync),
+}
+
+/// The input `mode` can be requested and followed in this build: Transport from installment 1f,
+/// Transport and Clock from slice 3.
+#[must_use]
+pub fn mode_available(mode: SyncMode) -> bool {
+    match mode {
+        SyncMode::Off => true,
+        SyncMode::Transport => FOLLOW_AVAILABLE,
+        SyncMode::TransportAndClock => CLOCK_FOLLOW_AVAILABLE,
+    }
 }
 
 /// An input mode's stored spelling (`"transport"`, `"transport_and_clock"`), as `following` stores
@@ -413,11 +455,51 @@ impl SyncPrefs {
         requested.next().is_none().then_some(first)
     }
 
-    /// The sync source the app follows. Off (`None`) whatever is stored until the activation of
-    /// ADR 0043 slice 1; a stored Transport and Clock request contributes no source even then.
+    /// The stored half of item 3's state derivation (see [`RequestState`]).
+    #[must_use]
+    pub fn request_state(&self) -> RequestState<'_> {
+        let mut requested = self.inputs.iter().filter(|i| i.mode != SyncMode::Off);
+        match (requested.next(), requested.next()) {
+            (None, _) => RequestState::None,
+            (Some(_), Some(_)) => RequestState::Ambiguous,
+            (Some(one), None) if !mode_available(one.mode) => RequestState::Unavailable(one),
+            (Some(one), None) if !self.following_on() => RequestState::Off(one),
+            (Some(one), None) => RequestState::Effective(one),
+        }
+    }
+
+    /// The sync source the app follows (item 3, rule 2): the one requested source whose mode this
+    /// build offers, while stored following is on, connected or not (a disconnected one is the
+    /// effective source in state `missing`). A stored Transport and Clock request contributes no
+    /// source before slice 3, nor does an ambiguous request or following off.
     #[must_use]
     pub fn effective_source(&self) -> Option<&InputSync> {
-        None
+        match self.request_state() {
+            RequestState::Effective(source) => Some(source),
+            _ => None,
+        }
+    }
+
+    /// Item 3, rule 3 (`midi.sync_follow` and the EXT click): sets stored following on (`Some(true)`:
+    /// the requested source's mode is written), off (`Some(false)`: the key is removed) or flips it
+    /// (`None`). Refusals in item 4's order: no request, an ambiguous request, a request whose mode
+    /// is not available, then not `exclusive_ok`; a refused call changes nothing. A value equal to
+    /// the stored one is still a transaction, refused like any other while not `exclusive_ok`.
+    pub fn set_following(&mut self, value: Option<bool>, exclusive_ok: bool) -> Result<(), SyncRefusal> {
+        let source = match self.request_state() {
+            RequestState::None => return Err(SyncRefusal::NoSource),
+            RequestState::Ambiguous => return Err(SyncRefusal::Ambiguous),
+            RequestState::Unavailable(_) => return Err(SyncRefusal::ClockFollowUnavailable),
+            RequestState::Off(source) | RequestState::Effective(source) => source.mode,
+        };
+        if !exclusive_ok {
+            return Err(SyncRefusal::NotExclusive);
+        }
+        let on = value.unwrap_or(!self.following_on());
+        if on != self.following_on() {
+            self.following = on.then(|| spelling(source));
+        }
+        Ok(())
     }
 
     /// The switches the app acts on for the output `port` (ADR 0043 amendment 2026-12-07 (2),
@@ -431,8 +513,7 @@ impl SyncPrefs {
 
     /// Whether the app wants applied transport evidence from playback (ADR 0043 section 5,
     /// installment 1c): an effective selected source, or an output that effectively sends Clock or
-    /// Transport. A selected source with every output Off still wants it. False whatever is stored
-    /// until the activation, because both effective accessors are Off until then.
+    /// Transport. A selected source with every output Off still wants it.
     #[must_use]
     pub fn evidence_wanted(&self) -> bool {
         Self::wants_evidence(self.effective_source().is_some(), self.outputs.iter().map(|o| self.effective_output(&o.port)))

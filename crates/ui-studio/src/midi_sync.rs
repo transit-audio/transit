@@ -1,19 +1,25 @@
-//! Sending sync to MIDI devices (ADR 0043 section 5; amendment 2026-12-07 (2), installment 1e):
-//! the state every surface reads (the Audio Devices > MIDI rows, the `midi.sync` command family's
-//! replies, the status line), derived from the stored preferences and what the runtime publishes.
+//! MIDI sync (ADR 0043 section 5; amendment 2026-12-07 (2), installments 1e and 1f): the state
+//! every surface reads (the Audio Devices > MIDI rows, EXT in the transport bar, the `midi.sync`
+//! command family's replies, the status line), derived from the stored preferences and what the
+//! runtime publishes.
 //!
 //! One derivation ([`StudioApp::sync_view`]) gives each output port its configured-sending, served,
-//! hosted and open facts, its caption (item 5's ordered table) or fault card, its fault identity
-//! and Resync readiness (item 4's checks 3 to 9), and each input port its route (item 3, rule 2,
-//! from the guard in force). Input following is not available in this build: every single non-Off
-//! request is `unavailable` and the effective source is none (item 3, rule 11).
+//! suspended, hosted and open facts, its caption (item 5's ordered table) or fault card, its fault
+//! identity and Resync readiness (item 4's checks 3 to 9), and each input port its route (item 3,
+//! rule 2, from the guard configuration in force). Input following ([`follow`]) gives the source
+//! state, the source generation handed to the Player and the followed source's texts.
 //!
-//! What runs here: the commands ([`commands`]), the settings rows ([`rows`]), the served outputs
-//! handed to the Player every step ([`StudioApp::served_sync_outputs`]) and the status line shown
-//! once per fault identity ([`StudioApp::announce_sync_faults`]).
+//! What runs here: the commands ([`commands`]), the settings rows ([`rows`], [`follow_rows`]), EXT
+//! ([`ext`]), the followed source's messages through admission ([`source_input`]), the served
+//! outputs handed to the Player every step ([`StudioApp::served_sync_outputs`]) and the status line
+//! shown once per fault identity ([`StudioApp::announce_sync_faults`]).
 
 pub(crate) mod commands;
+pub(crate) mod ext;
+pub(crate) mod follow;
+pub(crate) mod follow_rows;
 pub(crate) mod rows;
+pub(crate) mod source_input;
 
 use crate::StudioApp;
 use serde_json::{Value, json};
@@ -77,6 +83,8 @@ pub(crate) struct World {
     pub outputs: Option<Vec<SyncPort>>,
     /// The input ports the current backend enumerates.
     pub inputs: Vec<SyncPort>,
+    /// `inputs` is known this time (false: the MIDI side was busy or there is no Player).
+    pub inputs_known: bool,
     pub read: Read,
     pub guard: Option<MidiGuardView>,
     /// The current output worker's instance (`None`: not known, every status read counts): a status
@@ -123,6 +131,10 @@ pub(crate) struct State {
     /// A sync row's refused command, shown at the top of the sync rows until the next accepted
     /// sync change or until the window closes (item 5, Availability).
     pub(crate) error: Option<String>,
+    /// The source generation and the effective source handed to the Player (item 3, rule 6).
+    pub(crate) follow: follow::Tracker,
+    /// What EXT drew this frame (none in state `none`): its rect, look and hover pane.
+    pub(crate) ext_drawn: Option<ext::ExtDrawn>,
     /// Tests: the runtime facts instead of the Player's.
     #[cfg(test)]
     pub(crate) world: Option<World>,
@@ -168,6 +180,8 @@ pub(crate) struct OutputView {
     /// Configured sending: its stored Transport is on.
     pub sending: bool,
     pub served: bool,
+    /// Same device as the effective source: not served (12-06 ruling 6).
+    pub suspended: bool,
     pub hosted: bool,
     pub open: Option<SyncOpenState>,
     /// The unresolved fault's identity (worker instance, count) while served.
@@ -212,25 +226,15 @@ fn mode_name(mode: SyncMode) -> &'static str {
     }
 }
 
-/// The route of input `port` (item 3, rule 2) in installment 1e, where no input is the source:
-/// `disconnected`, `ignored` (its device's Transport buttons switch off), `blocked` (moved by an
-/// unresolved guard transition), `suspended` (an output of its device in the guard in force) or
-/// `buttons`.
+/// The route of input `port` (item 3, rule 2) for a port that is not the effective source handed
+/// to the Player: [`follow::route`] without a current source.
 pub(crate) fn input_route(port: &SyncPort, connected: bool, profiles: &TransportProfiles, guard: Option<&MidiGuardView>) -> &'static str {
-    if !connected {
-        return "disconnected";
-    }
-    if profiles.get(&port.name).is_some_and(|p| !p.transport_buttons) {
-        return "ignored";
-    }
-    let Some(guard) = guard else { return "buttons" };
-    if guard.unresolved && guard.affected.iter().any(|k| sync_port!(k).same_port(port)) {
-        return "blocked";
-    }
-    if guard.in_force.iter().any(|out| transit_model::same_midi_device(&port.backend, &port.name, &port.id, out)) {
-        return "suspended";
-    }
-    "buttons"
+    follow::route(port, connected, profiles, guard, None)
+}
+
+/// The output `out` is a device of the effective source `source` (12-06 ruling 6).
+pub(crate) fn same_device_as(source: Option<&SyncPort>, out: &SyncPort) -> bool {
+    source.is_some_and(|s| transit_model::same_midi_device(&s.backend, &s.name, &s.id, &out_port(out)))
 }
 
 /// Display names: two listed ports of one backend sharing a name read `<name> · port <n>`.
@@ -257,12 +261,13 @@ impl StudioApp {
         // The output worker lists its backend's output ports; the device thread its input ports.
         let outputs = status.as_ref().map(|s| s.output.ports.iter().map(|p| sync_port!(&p.key)).collect());
         let inputs = status.as_ref().map(|s| s.inputs.iter().map(|p| sync_port!(&p.key)).collect()).unwrap_or_default();
+        let inputs_known = status.is_some();
         let read = match player.midi_sync_read() {
             transit_playback::player::SyncRead::NoMidi => Read::NoMidi,
             transit_playback::player::SyncRead::Busy => Read::Busy,
             transit_playback::player::SyncRead::Status(s) => Read::Status(s),
         };
-        World { backend, outputs, inputs, read, guard: player.midi_guard_view(), worker: player.midi_sync_instance() }
+        World { backend, outputs, inputs, inputs_known, read, guard: player.midi_guard_view(), worker: player.midi_sync_instance() }
     }
 
     /// The not-exclusive reason (item 4), `None` while `exclusive_ok`: Rendering, then the host's
@@ -297,6 +302,7 @@ impl StudioApp {
         let names = display_names(&ports);
         // Only the current worker's status counts (a retired worker's is none).
         let status = world.read.status().filter(|s| world.worker.is_none_or(|w| w == s.instance));
+        let source = prefs.effective_source().map(|i| &i.port);
         let outputs = ports
             .iter()
             .zip(names)
@@ -305,7 +311,8 @@ impl StudioApp {
                 let entry = prefs.output(port).cloned().unwrap_or_else(|| OutputSync { port: port.clone(), ..OutputSync::default() });
                 let sending = entry.transport;
                 let beyond = prefs.beyond_limit(port);
-                let served = sending && !beyond && connected;
+                let suspended = same_device_as(source, port);
+                let served = sending && !beyond && connected && !suspended;
                 let key = out_port(port);
                 let hosted_status = status.and_then(|s| s.hosted(&key));
                 let record = status.and_then(|s| s.record(&key));
@@ -314,6 +321,8 @@ impl StudioApp {
                 let caption = sending.then(|| {
                     if !connected {
                         Some(Caption::Text(CAPTION_DISCONNECTED))
+                    } else if suspended {
+                        Some(Caption::Text(follow::CAPTION_SUSPENDED))
                     } else if beyond {
                         Some(Caption::Text(CAPTION_BEYOND_LIMIT))
                     } else if world.read.not_running() {
@@ -342,6 +351,8 @@ impl StudioApp {
                     Some(named(RESYNC_TRANSPORT_OFF, &display))
                 } else if !connected {
                     Some(named(RESYNC_DISCONNECTED, &display))
+                } else if suspended {
+                    Some(named(follow::RESYNC_SUSPENDED, &display))
                 } else if beyond {
                     Some(named(RESYNC_BEYOND_LIMIT, &display))
                 } else if world.read.not_running() {
@@ -364,6 +375,7 @@ impl StudioApp {
                     connected,
                     sending,
                     served,
+                    suspended,
                     hosted: hosted_status.is_some(),
                     open: hosted_status.and_then(|h| h.open),
                     fault,
@@ -390,7 +402,7 @@ impl StudioApp {
                 let connected = world.inputs.iter().any(|p| p.same_port(&port));
                 let mode = entries.iter().find(|i| i.mode != SyncMode::Off).map_or(SyncMode::Off, |i| i.mode);
                 InputView {
-                    route: input_route(&port, connected, &self.ui.midi_transport, world.guard.as_ref()),
+                    route: follow::route(&port, connected, &self.ui.midi_transport, world.guard.as_ref(), self.midi_sync.follow.current.as_ref()),
                     connected,
                     mode,
                     delay_ms: entries.first().map_or(0.0, |i| i.input_delay_ms()),
@@ -415,18 +427,7 @@ impl StudioApp {
     pub(crate) fn sync_reply(&self) -> Value {
         let world = self.sync_world();
         let view = self.sync_view(&world);
-        let prefs = &self.ui.midi_sync;
-        // Input following is not available in this build: state none, ambiguous or unavailable.
-        let requested: Vec<_> = prefs.inputs.iter().filter(|i| i.mode != SyncMode::Off).collect();
-        let (state, source, mode) = match requested.as_slice() {
-            [] => ("none", None, SyncMode::Off),
-            [one] => ("unavailable", Some(&one.port), one.mode),
-            _ => ("ambiguous", None, SyncMode::Off),
-        };
-        let route = source.map(|p| {
-            let connected = world.inputs.iter().any(|c| c.same_port(p));
-            input_route(p, connected, &self.ui.midi_transport, world.guard.as_ref())
-        });
+        let follow = self.follow_view(&world);
         let outputs: Vec<Value> = view
             .outputs
             .iter()
@@ -444,7 +445,7 @@ impl StudioApp {
                     "served": o.served,
                     "hosted": o.hosted,
                     "open": o.open.map(|s| match s { SyncOpenState::Open => "open", SyncOpenState::Failed => "failed" }),
-                    "suspended": false,
+                    "suspended": o.suspended,
                     "status": o.caption.map(|c| match c { Caption::Text(t) => t, Caption::FaultCard => SYNC_FAULT }),
                     "fault": o.fault.map(|(worker, count)| json!({"worker": worker, "count": count})),
                     "resync_ready": o.resync_block.is_none(),
@@ -477,12 +478,12 @@ impl StudioApp {
             "not_exclusive_reason": view.not_exclusive,
             "follow": {
                 "available": transit_model::midi_sync::FOLLOW_AVAILABLE,
-                "state": state,
-                "effective": false,
-                "source": source.map(port_json),
-                "mode": mode_name(mode),
-                "following": prefs.following_on(),
-                "route": route,
+                "state": follow.state,
+                "effective": follow.effective(),
+                "source": follow.source.as_ref().map(port_json),
+                "mode": mode_name(follow.mode),
+                "following": follow.following,
+                "route": follow.route,
             },
             "inputs": inputs,
             "outputs": outputs,
@@ -531,12 +532,18 @@ impl StudioApp {
 /// The served outputs from the stored preferences and the connected ports (see
 /// [`StudioApp::served_sync_outputs`]). Each is named by the connected port's identity (the one the
 /// backend enumerates now, so a saved port whose device was renamed is served, looked up, guarded
-/// and resynced under its current name); every lookup matches ports by [`SyncPort::same_port`].
+/// and resynced under its current name); every lookup matches ports by [`SyncPort::same_port`]. An
+/// output of the effective source's device is never served (12-06 ruling 6): following that
+/// device suspends sending to it.
 pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<transit_playback::player::SyncOutput> {
+    let source = prefs.effective_source().map(|i| &i.port);
     prefs
         .output_ports()
         .filter_map(|o| {
             let present = connected.iter().find(|c| c.same_port(&o.port))?;
+            if same_device_as(source, present) || same_device_as(source, &o.port) {
+                return None;
+            }
             let effective = prefs.effective_output(&o.port);
             effective.transport.then(|| transit_playback::player::SyncOutput {
                 port: out_port(present),
@@ -552,9 +559,13 @@ pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<t
 }
 
 #[cfg(test)]
+mod app_follow_tests;
+#[cfg(test)]
 mod app_sync_tests;
 #[cfg(test)]
 mod command_tests;
+#[cfg(test)]
+mod follow_tests;
 #[cfg(test)]
 mod save_tests;
 #[cfg(test)]

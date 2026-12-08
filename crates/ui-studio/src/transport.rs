@@ -252,6 +252,10 @@ pub fn bar(app: &mut StudioApp, ui: &mut Ui) {
                 ui.add_space(2.0 * crate::theme::SPACE);
                 crate::tempo_edit::tempo_field(app, ui);
                 crate::tempo_edit::meter_field(app, ui);
+                // EXT (ADR 0043 amendment 2026-12-07 (2), item 6): only while an input requests a
+                // sync source.
+                app.arrange.layout.transport.remove("ext");
+                app.midi_sync.ext_drawn = crate::midi_sync::ext::button(app, ui);
                 ui.add_space(2.0 * crate::theme::SPACE);
                 main_meter(app, ui);
                 crate::load_readout::readout(app, ui);

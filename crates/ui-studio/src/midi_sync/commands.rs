@@ -61,9 +61,8 @@ impl StudioApp {
             "midi.sync_output" => self.sync_output_command(p),
             "midi.sync_input" => self.sync_input_command(p),
             "midi.sync_follow" => {
-                bool_param(id, p, "value")?;
-                // Input following is not available in this build (refusal 3).
-                Err(SyncRefusal::FollowUnavailable.text().to_owned())
+                let value = bool_param(id, p, "value")?;
+                self.sync_follow(value)
             }
             "midi.sync_resync" => self.sync_resync_command(p),
             _ => Err(format!("unknown command: {id}")),
@@ -87,19 +86,39 @@ impl StudioApp {
         let exclusive_ok = self.host_capabilities().exclusive_ok;
         let mut prefs = self.ui.midi_sync.clone();
         match prefs.transact_admissible(changes, exclusive_ok) {
-            Ok(()) => {
-                let before = std::mem::replace(&mut self.ui.midi_sync, prefs);
-                if let Err(error) = self.save_sync_prefs() {
-                    // Not saved, so not done: memory goes back to what the file says, before the
-                    // output worker or a checkpoint can act on the change.
-                    self.ui.midi_sync = before;
-                    return Err(format!("{SAVE_FAILED}: {error}"));
-                }
-                self.midi_sync.error = None;
-                Ok(self.sync_reply())
-            }
+            Ok(()) => self.sync_commit(prefs),
             Err(refusal) => Err(self.sync_refusal_text(refusal)),
         }
+    }
+
+    /// `midi.sync_follow {value?}` (item 3, rule 3; item 4): stored following on, off, or flipped
+    /// when `value` is omitted, as one transaction with refusal 4 (no source, ambiguous,
+    /// unavailable) before refusal 6 (not `exclusive_ok`). The EXT click runs it.
+    pub(crate) fn sync_follow(&mut self, value: Option<bool>) -> Result<Value, String> {
+        let exclusive_ok = self.host_capabilities().exclusive_ok;
+        let mut prefs = self.ui.midi_sync.clone();
+        match prefs.set_following(value, exclusive_ok) {
+            Ok(()) => self.sync_commit(prefs),
+            Err(refusal) => Err(self.sync_refusal_text(refusal)),
+        }
+    }
+
+    /// An admitted transaction's result `prefs`: saved at once (rolled back when the save fails),
+    /// then the effective source handed to the Player, so the reply shows the new state and routes
+    /// (a source that stops being effective takes its state at once, its port `blocked` until the
+    /// new guard revision is acknowledged).
+    fn sync_commit(&mut self, prefs: transit_model::midi_sync::SyncPrefs) -> Result<Value, String> {
+        let before = std::mem::replace(&mut self.ui.midi_sync, prefs);
+        if let Err(error) = self.save_sync_prefs() {
+            // Not saved, so not done: memory goes back to what the file says, before the output
+            // worker, the guard or a checkpoint can act on the change.
+            self.ui.midi_sync = before;
+            return Err(format!("{SAVE_FAILED}: {error}"));
+        }
+        self.midi_sync.error = None;
+        let world = self.sync_world();
+        self.push_sync_source(&world);
+        Ok(self.sync_reply())
     }
 
     /// Writes `midi_sync` into `ui.json` now (item 4: a successful change saves `ui.json`), by the

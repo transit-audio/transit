@@ -321,15 +321,13 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
         admit_on(&mut Pair { lifecycle: self, port }, event, o, command, now)
     }
 
-    /// ADR 0043 slice 1 (unreached by the host until the slice's activation): the step for the
-    /// source-aware event `action` with the current facts.
+    /// ADR 0043 slice 1: the step for the source-aware event `action` with the current facts.
     pub fn next_source(&self, action: &SourceAction, targets: &StartTargets, o: Observed) -> Step {
         next_source(&self.phase, action, &self.facts(o), targets)
     }
 
-    /// ADR 0043 slice 1 (unreached by the host until the slice's activation): admit the
-    /// source-aware event `action`, decided and applied in one call like [`Lifecycle::admit`]. It
-    /// carries no host command, so it never defers one.
+    /// ADR 0043 slice 1: admit the source-aware event `action`, decided and applied in one call
+    /// like [`Lifecycle::admit`]. It carries no host command, so it never defers one.
     pub fn admit_source(&mut self, action: SourceAction, targets: StartTargets, o: Observed, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
         admit_source_on(&mut Pair { lifecycle: self, port }, action, targets, o, now)
     }
@@ -464,8 +462,8 @@ pub fn admit_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, event: HostEvent, o:
     apply(h, step, command, now)
 }
 
-/// Admit the source-aware event `action` on the lifecycle `h` holds (ADR 0043 slice 1, unreached
-/// by the host until the slice's activation): decided and applied in one call.
+/// Admit the source-aware event `action` on the lifecycle `h` holds (ADR 0043 slice 1; the host's
+/// `Cause::Source` from installment 1f): decided and applied in one call.
 pub fn admit_source_on<S: Copy + Ord, C, H: Host<S, C>>(
     h: &mut H,
     action: SourceAction,

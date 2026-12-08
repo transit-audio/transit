@@ -33,6 +33,10 @@ pub(crate) enum Cause {
     OldPlayerRetired,
     /// The app quits: the take is finished, the input returned, the Player dropped.
     Shutdown,
+    /// A message of the followed sync source, after ingress validation (ADR 0043 section 2,
+    /// installment 1f): admitted through the selected-source matrix. A source Stop supersedes in
+    /// step 1, before any receipt can release held or deferred work.
+    Source(lifecycle::SourceAction),
 }
 
 /// What the host keeps across admissions (ADR 0062 section 7).
@@ -272,7 +276,7 @@ impl StudioApp {
         if reset && let Some(player) = &self.player {
             player.fence_midi_sync(self.admission.reset_generation);
         }
-        let stop = matches!(cause, Cause::Stop)
+        let stop = matches!(cause, Cause::Stop | Cause::Source(lifecycle::SourceAction::Stop))
             || self.engine.transport_requests.iter().any(|r| matches!(r, TransportRequest::Stop | TransportRequest::Pause));
         if reset || stop {
             self.lifecycle.held.drop_held();
@@ -307,6 +311,13 @@ impl StudioApp {
                 self.admission.note_refused(crate::finish::REALTIME_REFUSED_TRANSPORT);
             }
             Cause::Locate(at) => self.sim_locate(at),
+            // ADR 0043 amendment 2026-12-07 (2), item 6: a real-time render needs transit on its own
+            // transport; while there is an effective source (missing, pending or following) it is
+            // refused before anything else. An inert stored request never blocks it.
+            Cause::RenderStart(_) if self.ui.midi_sync.effective_source().is_some() => {
+                self.status.set(crate::midi_sync::follow::RENDER_REFUSED);
+                self.admission.note_refused(crate::midi_sync::follow::RENDER_REFUSED);
+            }
             // E1: the phase becomes Rendering and the render's Play is tracked, or the start is
             // refused (Tx, a render already running, or the render's own checks).
             Cause::RenderStart(p) if self.player.is_some() => {
@@ -366,6 +377,12 @@ impl StudioApp {
                 self.admission.reset_preparation_pending = false;
                 self.publish_transport();
             }
+            Cause::Source(action) if self.player.is_some() => {
+                let applied = self.lifecycle_admit_source(action);
+                self.account(&applied, None);
+            }
+            // Only a Player's MIDI side delivers a source's messages.
+            Cause::Source(_) => {}
             Cause::Shutdown => {
                 self.close_input();
                 self.player = None;

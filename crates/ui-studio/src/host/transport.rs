@@ -15,13 +15,6 @@ impl StudioApp {
         matches!(self.lifecycle.phase, TransportPhase::StopPending { .. })
     }
 
-    /// A Locate to `at` is already on its way: a pending Resume targets it, or a tracked Locate
-    /// was sent there.
-    pub(crate) fn midi_locate_pending(&self, at: Samples) -> bool {
-        self.lifecycle.phase == (TransportPhase::StopPending { then: AfterStop::Resume(at) })
-            || (self.lifecycle.requests.tracked().locates > 0 && self.retained() == at)
-    }
-
     /// A start from `from`: with a Player, the lifecycle's PlayExact (tracked from submission;
     /// only an open-ended start is one); the simulated transport's (no Player; tables B) here.
     pub(crate) fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
