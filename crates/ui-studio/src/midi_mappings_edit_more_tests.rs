@@ -305,21 +305,20 @@ fn a_transport_row_on_one_port_leaves_the_other_ports_alone() {
     r.key(Key::Enter);
     assert_eq!(transport_ports(&r, "transport:play"), [P1.to_string()]);
     assert_eq!(transport_ports(&r, "transport:stop"), [PAD.to_string()]);
-    // Moving it onto a port that already has Stop shows that port's row and replaces nothing.
-    transport_map(&mut r, P1, 22, "transport:stop");
+    // Moving it onto a port that already has Stop (on another source, so no Replace prompt comes
+    // first) shows that port's row and replaces nothing.
+    transport_map(&mut r, KB, 22, "transport:stop");
     r.frames(3);
     let i = row_index(&r, PAD, "Stop");
     let row = open_row_editors(&mut r, i);
     r.click(text_in(&r, PAD, row).center());
-    r.click(r.text(&format!("{P1} (not connected)")).center());
-    let mut want = vec![PAD.to_string(), P1.to_string()];
+    r.click(r.text(&format!("{KB} (not connected)")).center());
+    let mut want = vec![PAD.to_string(), KB.to_string()];
     want.sort();
     assert_eq!(transport_ports(&r, "transport:stop"), want, "both ports keep their Stop");
-    assert_eq!(
-        r.app.engine.midi_transport()[P1].mappings.iter().find(|m| m.target.to_string() == "transport:stop").map(|m| m.source.number),
-        Some(22)
-    );
-    assert_eq!(r.app.midi_learn.edit.selected, Some(RowId { scope: Scope::Profile, target: "transport:stop".into(), port: P1.into() }));
+    let kb_stop = r.app.engine.midi_transport()[KB].mappings.iter().find(|m| m.target.to_string() == "transport:stop").map(|m| m.source.number);
+    assert_eq!(kb_stop, Some(22), "the other port's Stop keeps its source");
+    assert_eq!(r.app.midi_learn.edit.selected, Some(RowId { scope: Scope::Profile, target: "transport:stop".into(), port: KB.into() }));
 }
 
 /// Review note 6: Replace after a Scope move waits does the move it says.
