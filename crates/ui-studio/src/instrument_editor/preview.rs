@@ -25,6 +25,12 @@
 //!   result (the Macro Oscillator's note and kind from the rendered request, the Resonator's window
 //!   from the rendered strike), so they match the picture while it trails; the model and chord
 //!   names follow the controls, as before.
+//! - **Cutting a render short:** while it renders, the worker tells the render whether a newer
+//!   request for its editor waits (or the editor closed) through [`Render::render_until`]; a kind
+//!   whose render runs in steps (the Resonator's strike, up to four seconds of audio) ends at its
+//!   next step and returns what it has, a picture of the same request cut short. So during a drag
+//!   the picture follows the pointer step by step, and the worker never spends a whole render on a
+//!   request already overtaken. The newest request is never cut: nothing newer waits for it.
 //! - **Starting:** taking a request in and making sure a thread runs are separate steps. Every
 //!   [`Worker::show`] checks, whether or not its request changed, that a thread runs while a
 //!   request waits. If the thread cannot be started, the request stays waiting and the panel asks
@@ -64,6 +70,13 @@ pub trait Render: Clone + PartialEq + Send + 'static {
     const THREAD: &'static str;
     /// Renders the request (allocates; never on the audio thread).
     fn render(&self) -> Self::Out;
+
+    /// Renders the request, ending early when `stop` returns `true` (a newer request for the same
+    /// editor waits, or the editor closed) if the kind can: the default renders it whole.
+    fn render_until(&self, stop: &dyn Fn() -> bool) -> Self::Out {
+        let _ = stop;
+        self.render()
+    }
 }
 
 /// The worker's mailbox: the waiting requests (one per instance), the order the instances with a
@@ -160,6 +173,13 @@ impl<R> Inbox<R> {
             return Step::Exit;
         }
         Step::Wait
+    }
+
+    /// Whether a render in hand for `uid` should end early: a newer request for it waits, or it is
+    /// no longer wanted (its editor closed, the owner is gone).
+    #[must_use]
+    pub fn overtaken(&self, uid: u64) -> bool {
+        self.waiting.contains_key(&uid) || !self.keep(uid)
     }
 
     /// Whether a render of `uid` that just finished is stored: yes while its editor is open, even
@@ -418,23 +438,31 @@ pub fn latest<R>(queued: &mut HashMap<u64, R>, rx: &Receiver<(u64, R)>) {
     }
 }
 
-/// The worker thread: takes the next waiting request, renders it outside the lock, stores it when
-/// it is still wanted and repaints; waits while an editor is open and nothing waits; ends when no
-/// editor is open or the owner is gone.
+/// The worker thread: takes the next waiting request, renders it outside the lock (cut short when
+/// a newer request for its editor arrives meanwhile), stores it when it is still wanted and
+/// repaints; waits while an editor is open and nothing waits; ends when no editor is open or the
+/// owner is gone.
 fn work<R: Render>(shared: &Shared<R>, ctx: &egui::Context) {
     let Ok(mut inbox) = shared.inbox.lock() else { return };
     loop {
         match inbox.next() {
             Step::Render(uid, req) => {
                 drop(inbox);
-                let r = req.render();
+                let r = req.render_until(&|| shared.inbox.lock().map_or(true, |i| i.overtaken(uid)));
                 let Ok(guard) = shared.inbox.lock() else { return };
                 inbox = guard;
-                if inbox.keep(uid)
-                    && let Ok(mut done) = shared.done.lock()
-                {
-                    done.insert(uid, r);
-                    ctx.request_repaint();
+                if inbox.keep(uid) {
+                    // Stored under both locks (an editor closing meanwhile takes them in the same
+                    // order); the result it replaces is dropped and the repaint asked for after
+                    // them, so the panel never waits on the worker's deallocation or on egui.
+                    let stored = shared.done.lock().ok().map(|mut done| done.insert(uid, r));
+                    drop(inbox);
+                    if stored.is_some() {
+                        ctx.request_repaint();
+                    }
+                    drop(stored);
+                    let Ok(guard) = shared.inbox.lock() else { return };
+                    inbox = guard;
                 }
             }
             Step::Wait => {

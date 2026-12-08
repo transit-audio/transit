@@ -15,6 +15,12 @@
 //!   it has fallen [`FLOOR_DB`] below its peak for [`QUIET`] frames, and the window is that time
 //!   rounded up to a whole second, at least [`MIN_SECONDS`] and at most [`MAX_SECONDS`] (the render
 //!   stops there: the budget of one request).
+//! - **Stopping early** ([`render_until`]): a render asked to stop (the panel's worker asks when a
+//!   newer request for the same editor waits) ends at the next segment once the spectrum's
+//!   [`FFT_SIZE`] frames are in, and is marked incomplete. It is the same strike cut short: its
+//!   partials and its outline up to where it stopped are the full render's, its window is the one
+//!   the strike so far implies (the longest while it still rings), and past its end the outline
+//!   reads 0.
 //! - **The outline** is the render's own minimum and maximum over each of [`COLUMNS`] equal spans of
 //!   the window (zero only for a span past the render's end).
 //! - **The partials** are the peaks of the spectrum of the first [`FFT_SIZE`] frames (Hann window):
@@ -81,22 +87,38 @@ pub struct Strike {
     pub columns: Vec<[f32; 2]>,
     /// The partials: frequency (Hz) and level (dB under the strongest, 0 for it), by frequency.
     pub partials: Vec<[f32; 2]>,
+    /// Whether the render ran to its end (`false`: it was stopped early, [`render_until`]).
+    pub complete: bool,
 }
 
 /// Renders `req`. Allocates: never on the audio thread.
 #[must_use]
 pub fn render(req: &Request) -> Strike {
-    let samples = strike(req);
+    render_until(req, &|| false)
+}
+
+/// Renders `req`, ending early when `stop` returns `true`: it is asked after each segment once
+/// the first [`FFT_SIZE`] frames are in (so the partials are always the full render's), and a
+/// render it stops is marked incomplete. Allocates: never on the audio thread.
+#[must_use]
+pub fn render_until(req: &Request, stop: &dyn Fn() -> bool) -> Strike {
+    let (samples, complete) = strike_until(req, stop);
     let (ring_s, window_s) = window(&samples);
     let frames = window_s * RATE as usize;
     let peak = samples.iter().take(frames).fold(0.0f32, |m, x| m.max(x.abs()));
-    Strike { window_s, ring_s, peak, columns: outline(&samples, frames), partials: partials(&samples) }
+    Strike { window_s, ring_s, peak, columns: outline(&samples, frames), partials: partials(&samples), complete }
 }
 
 /// The instrument's mono output from the strike on: whole segments, until the strike has stayed
 /// under the floor for [`QUIET`] frames and its window is rendered, or [`MAX_SECONDS`].
 #[must_use]
 pub fn strike(req: &Request) -> Vec<f32> {
+    strike_until(req, &|| false).0
+}
+
+/// [`strike`], ending after a segment when `stop` returns `true` once [`FFT_SIZE`] frames are in;
+/// `false` with the samples when it was stopped.
+fn strike_until(req: &Request, stop: &dyn Fn() -> bool) -> (Vec<f32>, bool) {
     let mut inst = ResonatorInstrument::new();
     for (p, v) in RESONATOR_INFO.params.iter().zip(&req.values) {
         inst.set_param(p.id, *v);
@@ -116,8 +138,11 @@ pub fn strike(req: &Request) -> Vec<f32> {
         {
             break;
         }
+        if out.len() >= FFT_SIZE && out.len() < max && stop() {
+            return (out, false);
+        }
     }
-    out
+    (out, true)
 }
 
 /// The frame after which the render stays under the floor, rounded to a segment.

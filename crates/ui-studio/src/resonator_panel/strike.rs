@@ -13,7 +13,7 @@ use super::models::{CHORD_STRINGS, model_text};
 use crate::StudioApp;
 use crate::instrument_editor::Dev;
 use crate::instrument_editor::preview::Render;
-use transit_dsp::plugins::resonator::preview::{NOTE, Request, Strike, render};
+use transit_dsp::plugins::resonator::preview::{NOTE, Request, Strike, render, render_until};
 use transit_dsp::plugins::resonator::{STRUCTURE_MAX, chord_name, chord_of};
 
 impl Render for Request {
@@ -22,6 +22,12 @@ impl Render for Request {
 
     fn render(&self) -> Strike {
         render(self)
+    }
+
+    /// A strike renders in 100 ms steps: one overtaken by a newer request ends at its next step
+    /// (once its partials are in) with the strike so far.
+    fn render_until(&self, stop: &dyn Fn() -> bool) -> Strike {
+        render_until(self, stop)
     }
 }
 

@@ -104,7 +104,14 @@ fn well(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, model: usize, ou
     let shown = app.builtin_editor.devices.strike.show(ui.ctx(), dev.uid(), req).cloned();
     let readout = strike::readout(app, dev, model);
     let right = strike::right_readout(app, shown.as_ref());
-    let empty = transit_dsp::plugins::resonator::preview::Strike { window_s: 1, ring_s: None, peak: 0.0, columns: Vec::new(), partials: Vec::new() };
+    let empty = transit_dsp::plugins::resonator::preview::Strike {
+        window_s: 1,
+        ring_s: None,
+        peak: 0.0,
+        columns: Vec::new(),
+        partials: Vec::new(),
+        complete: false,
+    };
     let s = shown.as_ref().unwrap_or(&empty);
     let w = strike_well::StrikeWell {
         readout: &readout,

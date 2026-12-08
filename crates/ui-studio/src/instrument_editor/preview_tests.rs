@@ -7,6 +7,8 @@
 //! - A render overtaken by a newer request for its instance is still stored, and the newer one
 //!   renders next: during a drag (posts while a render is in hand, on the real worker thread) the
 //!   picture trails the pointer by one render, never goes back, and lands on the newest request.
+//! - A render that runs in steps is cut short at its next step once a newer request for its
+//!   instance waits: what it has is stored and the newer one renders; the newest renders whole.
 //! - Closing an editor drops its waiting request and its results, and a render in hand for it is
 //!   not stored; the thread ends when no editor is open and when the owner is gone.
 //! - The editors are served first come, first served: a replaced request keeps its place, a
@@ -76,6 +78,84 @@ fn gate() -> (Arc<Gate>, Receiver<u32>, Sender<()>) {
 /// The value the next render that starts was asked for (blocks until one starts).
 fn starts(rx: &Receiver<u32>) -> u32 {
     rx.recv().expect("the worker thread runs")
+}
+
+/// A request rendered in [`STEPS`] steps on the real worker thread, each held until the test lets
+/// it go: it says which step of which request started (`v * 10 + step`), and asks after each step
+/// but the last whether to stop. Its picture is (request, steps rendered, whole).
+#[derive(Debug, Clone)]
+struct Stepped {
+    v: u32,
+    gate: Arc<Gate>,
+}
+
+const STEPS: u32 = 4;
+
+impl PartialEq for Stepped {
+    fn eq(&self, other: &Stepped) -> bool {
+        self.v == other.v
+    }
+}
+
+impl Stepped {
+    fn step(&self, k: u32) {
+        if let Ok(tx) = self.gate.started.lock() {
+            let _ = tx.send(self.v * 10 + k);
+        }
+        if let Ok(rx) = self.gate.release.lock() {
+            let _ = rx.recv();
+        }
+    }
+}
+
+impl Render for Stepped {
+    type Out = (u32, u32, bool);
+    const THREAD: &'static str = "test-preview-stepped";
+    fn render(&self) -> (u32, u32, bool) {
+        self.render_until(&|| false)
+    }
+    fn render_until(&self, stop: &dyn Fn() -> bool) -> (u32, u32, bool) {
+        for k in 1..=STEPS {
+            self.step(k);
+            if k < STEPS && stop() {
+                return (self.v, k, false);
+            }
+        }
+        (self.v, STEPS, true)
+    }
+}
+
+#[test]
+fn a_render_overtaken_by_a_newer_request_ends_at_its_next_step_and_the_newest_renders_whole() {
+    // A pad drag at a high Damping: each strike render is up to four seconds of audio. A render
+    // whose request a newer one overtook stops at its next step and shows what it has, so the
+    // picture follows the pointer in steps instead of a whole render behind it.
+    let ctx = egui::Context::default();
+    let (g, started, release) = gate();
+    let req = |v| Stepped { v, gate: Arc::clone(&g) };
+    let mut w: Worker<Stepped> = Worker::threaded();
+    w.show(&ctx, 1, req(1));
+    assert_eq!(starts(&started), 11, "the first request's first step");
+    for v in 2..=4 {
+        // The pointer moves during step 1 of request v - 1.
+        w.show(&ctx, 1, req(v));
+        release.send(()).expect("the step waits");
+        assert_eq!(starts(&started), v * 10 + 1, "the overtaken render ended after one step; the newer one starts");
+        assert_eq!(w.show(&ctx, 1, req(v)), Some(&(v - 1, 1, false)), "its picture so far is shown");
+    }
+    // The pointer stops: request 4 is the newest, nothing overtakes it, it renders whole.
+    for k in 2..=STEPS {
+        release.send(()).expect("the step waits");
+        assert_eq!(starts(&started), 40 + k, "the newest request is never cut");
+    }
+    // Another editor's request is the signal that the worker stored request 4 and moved on.
+    w.show(&ctx, 2, req(9));
+    release.send(()).expect("the last step waits");
+    assert_eq!(starts(&started), 91);
+    assert_eq!(w.show(&ctx, 1, req(4)), Some(&(4, STEPS, true)), "the final picture is the newest request's, whole");
+    for _ in 1..=STEPS {
+        release.send(()).expect("the step waits");
+    }
 }
 
 #[test]

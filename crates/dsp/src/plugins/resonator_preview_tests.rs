@@ -3,8 +3,8 @@
 //! spectral peaks, and rendering one leaves a playing instrument alone.
 
 use super::preview::{
-    COLUMNS, FFT_SIZE, MAX_SECONDS, MIN_SECONDS, NOTE, PARTIALS_FLOOR_DB, PARTIALS_HIGH_HZ, PARTIALS_LOW_HZ, Request, VELOCITY, outline, partials,
-    render, strike, window,
+    COLUMNS, FFT_SIZE, MAX_SECONDS, MIN_SECONDS, NOTE, PARTIALS_FLOOR_DB, PARTIALS_HIGH_HZ, PARTIALS_LOW_HZ, RATE, Request, SEGMENT, VELOCITY,
+    outline, partials, render, render_until, strike, window,
 };
 use super::{BLOCK, RESONATOR_INFO, ResonatorInstrument};
 use crate::Plugin;
@@ -75,6 +75,33 @@ fn the_window_follows_how_long_the_strike_rings() {
     assert_eq!(window(&x), (Some(1.0), 1));
     assert_eq!(window(&[0.5f32; 96_000]), (None, MAX_SECONDS));
     assert_eq!(window(&[0.0f32; 1_000]), (None, MIN_SECONDS), "silence");
+}
+
+#[test]
+fn a_render_asked_to_stop_ends_once_the_spectrum_is_in_and_is_the_full_strike_cut_short() {
+    // The panel's worker asks a render to stop when a newer request waits (a pad drag): it ends at
+    // the first segment past the spectrum's frames, and what it has is the full render's.
+    let r = req(&[("damping", 100.0), ("brightness", 70.0)]);
+    let full = render(&r);
+    let asked = std::cell::Cell::new(0usize);
+    let cut = render_until(&r, &|| {
+        asked.set(asked.get() + 1);
+        true
+    });
+    assert!(full.complete && !cut.complete, "the stopped render says so");
+    assert_eq!(asked.get(), 1, "asked once, after the first segment that completes the spectrum's frames");
+    let rendered = FFT_SIZE.div_ceil(SEGMENT) * SEGMENT;
+    assert_eq!(cut.partials, full.partials, "the partials are the full render's");
+    assert_eq!((cut.window_s, cut.ring_s), (full.window_s, full.ring_s), "a strike still ringing: the longest window, as the full render's");
+    // The outline: the full render's spans up to where it stopped, zero past it.
+    let frames = full.window_s * RATE as usize;
+    let inside = (0..COLUMNS).take_while(|c| (c + 1) * frames / COLUMNS <= rendered).count();
+    assert!(inside > 0 && inside < COLUMNS);
+    assert_eq!(cut.columns[..inside], full.columns[..inside]);
+    assert!(cut.columns[inside + 1..].iter().all(|s| *s == [0.0, 0.0]), "nothing drawn past the end");
+    assert!(cut.peak > 0.0 && cut.peak <= full.peak);
+    // Negative control: a render never asked to stop is the full one.
+    assert_eq!(render_until(&r, &|| false), full);
 }
 
 #[test]
