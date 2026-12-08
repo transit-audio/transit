@@ -22,7 +22,7 @@ pub(crate) fn stereo_dc(s: &mut Session, level: f32, frames: usize, src: u64) ->
 }
 
 /// [`stereo_dc`] with its source at `rate` Hz.
-fn stereo_dc_at(s: &mut Session, rate: u32, level: f32, frames: usize, src: u64) -> TrackId {
+pub(crate) fn stereo_dc_at(s: &mut Session, rate: u32, level: f32, frames: usize, src: u64) -> TrackId {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
     let buf = AudioBuffer { sample_rate: rate, channels: vec![vec![level; frames]; 2] };
     s.pool.insert(SourceId(src), Arc::new(SourceAudio::new(buf)));
@@ -50,7 +50,7 @@ pub(crate) fn render_parts(s: &Session, max: usize, segments: &[(Samples, usize)
 }
 
 /// [`render_parts`] on a device at `rate` Hz.
-fn render_parts_at(s: &Session, rate: u32, max: usize, segments: &[(Samples, usize)], sizes: &[usize]) -> Vec<Vec<f32>> {
+pub(crate) fn render_parts_at(s: &Session, rate: u32, max: usize, segments: &[(Samples, usize)], sizes: &[usize]) -> Vec<Vec<f32>> {
     let mut rig = PlanRig::at_rate(max, rate);
     rig.eng.serial = true;
     rig.publish(s);
@@ -92,7 +92,7 @@ fn case_db(n: i64) -> f64 {
 }
 
 /// True when `g` is one of the two `f32` values bracketing `exact` (within one `f32` step).
-fn faithful(g: f32, exact: f64) -> bool {
+pub(crate) fn faithful(g: f32, exact: f64) -> bool {
     let near = exact as f32;
     let (lo, hi) = if f64::from(near) <= exact { (near, near.next_up()) } else { (near.next_down(), near) };
     g == lo || g == hi

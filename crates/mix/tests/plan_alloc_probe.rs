@@ -233,6 +233,60 @@ fn moving_fader_trim_vca_and_master_lanes_and_a_touch_return_allocate_nothing() 
     assert_eq!(rest, AllocStats::default(), "a locate, overlapping blocks and stopped blocks");
 }
 
+/// ADR 0058 slice G2 (test 11 and the amendment's test 7): the gate, the sends and the pans per
+/// sample: moving Mute, SendLevel (stepping, with a group), SendPan, SendMute and Pan lanes, a hand
+/// mute ramp, a pre-fader and a post-fader send, a send level and a pan Touch return and a pan knot
+/// interval running, playing, across a locate and stopped, allocate and free nothing.
+#[test]
+fn moving_gates_sends_and_pans_and_their_touch_returns_allocate_nothing() {
+    use transit_model::{AutoParam, AutomationLane, AutomationMode, AutomationPoint, Route, SendSlot};
+    let (mut s, t, _) = session_with_clip();
+    s.touch_return_ms = 500;
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let mono = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let moving = |p: AutoParam, lo: f32, hi: f32| {
+        let mut l = AutomationLane::new(p);
+        l.points = (0..400).map(|k| AutomationPoint { at: k * 97, value: if k % 2 == 0 { lo } else { hi } }).collect();
+        l.points.splice(10..10, (0..50).map(|k| AutomationPoint { at: 9 * 97 + 40, value: lo + (hi - lo) * (k as f32 / 50.0) }));
+        l
+    };
+    for (id, touched) in [(t, vec![AutoParam::SendLevel(0), AutoParam::Pan(0)]), (mono, vec![AutoParam::SendPan(1)])] {
+        let tr = s.track_mut(id).unwrap();
+        tr.mixer.automation_mode = AutomationMode::Touch;
+        tr.mixer.touched = touched;
+        tr.mixer.sends[0] = Some(SendSlot { level_db: -6.0, pre_fader: true, ..SendSlot::new(Route::Bus(bus)) });
+        tr.mixer.sends[1] = Some(SendSlot { level_db: -6.0, ..SendSlot::new(Route::Bus(bus)) });
+        tr.automation.push(moving(AutoParam::SendLevel(0), -3.0, -15.0));
+        tr.automation.push(moving(AutoParam::SendLevel(1), -9.0, -1.0));
+        tr.automation.push(moving(AutoParam::SendPan(1), -1.0, 1.0));
+        tr.automation.push(moving(AutoParam::SendMute(0), 0.0, 1.0));
+        tr.automation.push(moving(AutoParam::Mute, 0.0, 1.0));
+        tr.automation.push(moving(AutoParam::Pan(0), -0.5, 0.7));
+        tr.automation.push(moving(AutoParam::Pan(1), 0.5, -0.7));
+    }
+    let mut rig = Rig::new(&s);
+    for id in [t, mono] {
+        let tr = s.track_mut(id).unwrap();
+        tr.mixer.touched.clear();
+        tr.mixer.mute = true;
+    }
+    no_cost("a hand mute and Touch releases over moving gates, sends and pans", &rig.edit(&s));
+    let (_, rest) = measure(|| {
+        rig.pos = 20_000;
+        for _ in 0..BLOCKS {
+            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
+            rig.pos += 61;
+        }
+        rig.mix.monitor_only = true;
+        for _ in 0..BLOCKS {
+            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
+        }
+    });
+    assert_eq!(rest, AllocStats::default(), "a locate, overlapping blocks and stopped blocks");
+}
+
 #[test]
 fn new_document_replaces_every_slot_kind_without_callback_allocation() {
     let (mut s, t, clip) = session_with_clip();

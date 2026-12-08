@@ -97,6 +97,8 @@ mod fm_loop_wrap_tests;
 #[cfg(test)]
 mod frozen_state_tests;
 mod gate;
+#[cfg(test)]
+mod gate_tests;
 mod graph;
 #[cfg(test)]
 mod grid_end_tests;
@@ -109,7 +111,11 @@ mod key;
 #[cfg(test)]
 mod loop_wrap_tests;
 mod low_latency;
+#[cfg(test)]
+mod pan_tests;
 mod render_path;
+#[cfg(test)]
+mod send_tests;
 pub use low_latency::{SlotLatencies, low_latency_bypass, low_latency_frames};
 mod matrix;
 mod meter_rms;

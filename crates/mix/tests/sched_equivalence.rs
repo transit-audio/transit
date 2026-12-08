@@ -311,3 +311,56 @@ fn regression_a_strip_recovered_from_a_worker_goes_on_with_its_touch_return() {
         panic!("{e}");
     }
 }
+
+/// ADR 0058 slice G2 (the amendment's test 5): a send level in Touch, released so its return runs,
+/// whose strip a worker holds through a block and the pool recovers, renders the same output and
+/// settled state as the muted serial render, the send's return read at the block's first sample. Bass
+/// sends at a stored 0 dB to a bus read by an aux into the main mix, its SendLevel lane flat at
+/// -20 dB; the hold is released at block 3, Bass held late in block 6 and recovered in block 7. On
+/// the graph path (the chain's keys) and the graph tail (routing in `strip_pool/tail.rs`), and on the
+/// plain pool path (the same session without its keys; routing in `tail.rs`).
+#[test]
+fn a_strip_recovered_from_a_worker_goes_on_with_its_send_level_touch_return() {
+    for (what, keyed, tail) in [("graph", true, false), ("graph tail", true, true), ("plain pool", false, false)] {
+        let _on = graph_on();
+        transit_mix::MixEngine::force_tail(tail);
+        let mut held = chain_with(false);
+        if !keyed {
+            for t in &mut held.tracks {
+                for ins in t.mixer.inserts.iter_mut().flatten() {
+                    ins.key = None;
+                }
+            }
+        }
+        let bus = held.add_bus("Send", transit_model::ChannelFormat::Stereo);
+        let aux = held.add_track(transit_model::TrackKind::Aux, transit_model::ChannelFormat::Stereo, Some("Return"));
+        held.track_mut(aux).unwrap().mixer.input = transit_model::Route::Bus(bus);
+        let bass_id = track(&held, "Bass");
+        let t = held.track_mut(bass_id).unwrap();
+        t.mixer.automation_mode = AutomationMode::Touch;
+        t.mixer.touched = vec![AutoParam::SendLevel(0)];
+        let mut snd = transit_model::SendSlot::new(transit_model::Route::Bus(bus));
+        snd.level_db = 0.0;
+        t.mixer.sends[0] = Some(snd);
+        let mut l = AutomationLane::new(AutoParam::SendLevel(0));
+        l.points = vec![AutomationPoint { at: 0, value: -20.0 }];
+        t.automation.push(l);
+        let top = Topology::new(&format!("a send level's Touch return through a recovered strip, {what}"), held, vec![]);
+        let mut released = top.session.clone();
+        released.track_mut(bass_id).unwrap().mixer.touched.clear();
+        let change = Change { at: 3, session: released };
+        let bass = top.rig().mix.strip_index(bass_id).unwrap();
+        let (_, names) = shape(&top, 2);
+        let schedule = Schedule::new(&[(bass, 6, 1)]);
+        let g = graph_run(&top, 2, &schedule, Some(&change), false).unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(g.causes[6].iter().find(|c| c.0 == bass).map(|c| c.1), Some(OverrunCause::Late), "{what}: Bass is late in block 6");
+        assert!(g.causes[7].iter().all(|c| c.0 != bass), "{what}: and rendered in block 7");
+        let m = muted_run(&top, &g.mutes, Some(&change), false);
+        let result = compare(&top, &names, &g, &m);
+        transit_mix::MixEngine::force_tail(false);
+        if let Err(e) = result {
+            let e = report(&top, 2, &names, &schedule, Some(&change), e);
+            panic!("{what}: {e}");
+        }
+    }
+}

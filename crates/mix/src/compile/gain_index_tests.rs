@@ -262,3 +262,71 @@ fn adoption_swaps_the_gain_table_together_with_the_session() {
         rig.comp.reclaim(env);
     }
 }
+
+/// ADR 0058 slice G2 (test 11a): every strip's count holds the summing stages' scratch chunk beside
+/// the fader curves (its send state is fixed storage in the strip, counted with it), and the track
+/// table holds each track's Mute, Pan and send lanes. A session whose new storage (a strip with its
+/// scratch and send state, the new lanes' indexes) exceeds the prepared-plan limit is refused before
+/// anything is allocated, the active plan rendering on bit for bit; exactly at the limit it is
+/// admitted, its lanes resolved and its scratch in place.
+#[test]
+fn a_plan_refused_for_its_send_storage_allocates_nothing_and_leaves_the_active_plan_rendering() {
+    use crate::compile::strip_bytes;
+    assert_eq!(
+        strip_bytes(1, 256, 0, 0, 0).unwrap(),
+        256 * (5 * size_of::<f32>() + 2 * size_of::<f64>()) + size_of::<crate::matrix::Chunk>() + size_of::<Strip>() + StripMeter::CHANNEL_BYTES,
+        "four f32 buffers, the scratch, two f64 curves, the summing chunk and the strip itself"
+    );
+    let (base, a, _) = audio_session();
+    let mut more = base.clone();
+    let bus = more.add_bus("Send", ChannelFormat::Stereo);
+    let c = more.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let tr = more.track_mut(c).unwrap();
+    tr.mixer.sends[3] = Some(transit_model::SendSlot::new(Route::Bus(bus)));
+    for p in [AutoParam::SendLevel(3), AutoParam::SendPan(3), AutoParam::SendMute(3), AutoParam::Mute, AutoParam::Pan(0)] {
+        tr.automation.push(transit_model::AutomationLane { param: p, points: points(&[(0, 0.0), (100, 1.0), (100, 0.0)]), enabled: true });
+    }
+
+    let mut reference = Rig::new();
+    assert_eq!(reference.publish(&base), Adoption::Adopted);
+    let want: Vec<u32> = reference.render(8).iter().map(|x| x.to_bits()).collect();
+    let mut rig = Rig::new();
+    assert_eq!(rig.publish(&base), Adoption::Adopted);
+    let mut got = rig.render(4);
+    let attempt = |rig: &mut Rig, s: &Session| {
+        rig.issued += 1;
+        let (active, next) = (rig.comp.active(), PlanGeneration::from_raw(rig.issued));
+        let mut make = factory(&rig.log);
+        let session = Arc::new(s.clone());
+        transit_rt::testing::measure(|| rig.comp.compile(Arc::clone(&session), active, next, &mut make))
+    };
+    rig.comp.limits.prepared_bytes = 1;
+    let need = match attempt(&mut rig, &more).0 {
+        Err(CompileError::ResourceLimit { what: "prepared_bytes", need, .. }) => need,
+        other => panic!("{other:?}"),
+    };
+    rig.comp.limits.prepared_bytes = need - 1;
+    let (r, stats) = attempt(&mut rig, &more);
+    assert!(matches!(r, Err(CompileError::ResourceLimit { what: "prepared_bytes", .. })), "{r:?}");
+    assert_eq!(stats.allocs, 0, "refused before anything was allocated");
+    got.extend(rig.render(4));
+    assert_eq!(got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), want, "the active plan keeps rendering, bit for bit");
+
+    rig.comp.limits.prepared_bytes = need;
+    let mut env = rig.compile(&more);
+    let tables = env.plan().tables.as_ref().unwrap();
+    assert!(tables.strips.iter().all(|st| st.chunk.len() == 1), "every strip has its summing scratch");
+    let ti = more.tracks.iter().position(|t| t.id == c).unwrap();
+    let g = *env.plan().gain_indexes.track(ti).unwrap();
+    let lane = |l: Option<LaneIx>| l.map(|x| (x.lane, x.index.is_some()));
+    assert_eq!(
+        [lane(g.sends[3].level), lane(g.sends[3].pan), lane(g.sends[3].mute), lane(g.mute), lane(g.pan[0])],
+        [Some((0, true)), Some((1, true)), Some((2, true)), Some((3, true)), Some((4, true))],
+        "the new track's lanes, resolved with their indexes"
+    );
+    assert_eq!(lane(g.sends[0].level), None);
+    let ai = more.tracks.iter().position(|t| t.id == a).unwrap();
+    assert_eq!(env.plan().gain_indexes.track(ai).unwrap().mute, None, "a track without the lane resolves none");
+    assert_eq!(rig.eng.adopt_plan(&mut env), Adoption::Adopted);
+    rig.comp.reclaim(env);
+}
