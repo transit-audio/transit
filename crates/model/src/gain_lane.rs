@@ -188,20 +188,23 @@ impl GainCursor {
             }
             let outgoing = f64::from(points.get(last).map_or(head.value(), GainPoint::value));
             let right = points.get(last + 1);
-            let slope = right.map_or(0.0, |w| (f64::from(w.value()) - outgoing) / position_difference(w.at(), at));
-            return Some(GainPiece { value: f64::from(head.value()), outgoing, slope, prev: Some(at), next: right.map(GainPoint::at) });
+            let to = right.map_or(outgoing, |w| f64::from(w.value()));
+            let slope = right.map_or(0.0, |w| (to - outgoing) / position_difference(w.at(), at));
+            let (value, next) = (f64::from(head.value()), right.map(GainPoint::at));
+            return Some(GainPiece { value, outgoing, slope, from: outgoing, to, prev: Some(at), next });
         }
         let left = self.next.checked_sub(1).and_then(|i| points.get(i));
-        let (value, slope, prev, next) = match (left, next) {
+        let (value, slope, from, to, prev, next) = match (left, next) {
             (None, None) => return None,
-            (None, Some(w)) => (f64::from(w.value()), 0.0, None, Some(w.at())),
-            (Some(u), None) => (f64::from(u.value()), 0.0, Some(u.at()), None),
+            (None, Some(w)) => (f64::from(w.value()), 0.0, f64::from(w.value()), f64::from(w.value()), None, Some(w.at())),
+            (Some(u), None) => (f64::from(u.value()), 0.0, f64::from(u.value()), f64::from(u.value()), Some(u.at()), None),
             (Some(u), Some(w)) => {
-                let slope = (f64::from(w.value()) - f64::from(u.value())) / position_difference(w.at(), u.at());
-                (self.value(points, at, false)?, slope, Some(u.at()), Some(w.at()))
+                let (from, to) = (f64::from(u.value()), f64::from(w.value()));
+                let slope = (to - from) / position_difference(w.at(), u.at());
+                (self.value(points, at, false)?, slope, from, to, Some(u.at()), Some(w.at()))
             }
         };
-        Some(GainPiece { value, outgoing: value, slope, prev, next })
+        Some(GainPiece { value, outgoing: value, slope, from, to, prev, next })
     }
 }
 
@@ -217,6 +220,17 @@ pub struct GainPiece {
     /// The piece's slope in the lane's unit per sample, `(w - u) / (b - a)` between the groups at `a`
     /// and `b`; 0 before the first and after the last group.
     pub slope: f64,
+    /// The value the piece starts from: the outgoing value `u` of the group at or before the
+    /// position (the first group's first value before it; at a group's own sample its outgoing
+    /// value).
+    pub from: f64,
+    /// The value the piece runs to: the incoming value `w` of the first group after the position
+    /// (`from` after the last group). Every value the evaluator gives between the piece's groups,
+    /// `u + (w - u) * f` with the rounded fraction `f` in `[0, 1]`, lies between `from` and
+    /// `from + (to - from)`, each operation rounded once (each is monotone in `f`): bounds a consumer
+    /// can use without evaluating (ADR 0058 decision 17's eligibility). A group's own sample gives
+    /// [`Self::value`], which these do not cover.
+    pub to: f64,
     /// The time of the group at or before the position, if any.
     pub prev: Option<Samples>,
     /// The time of the first group after the position, if any.

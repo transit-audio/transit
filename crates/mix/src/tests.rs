@@ -20,7 +20,12 @@ pub(crate) struct PlanRig {
 
 impl PlanRig {
     pub(crate) fn new(block: usize) -> Self {
-        let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: block as u32, out_channels: 0, in_channels: 0 };
+        Self::at_rate(block, 48_000)
+    }
+
+    /// [`Self::new`] on a device running at `rate` Hz.
+    pub(crate) fn at_rate(block: usize, rate: u32) -> Self {
+        let target = RenderTarget { device: DeviceGeneration(1), sample_rate: rate, max_block: block as u32, out_channels: 0, in_channels: 0 };
         PlanRig { eng: MixEngine::realtime(target), comp: PlanCompiler::new(target, PlanLimits::default()), fakes: Vec::new(), issued: 0, block }
     }
 

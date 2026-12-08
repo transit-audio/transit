@@ -18,8 +18,13 @@ mod device;
 
 /// A stereo audio track playing a constant `level` on both channels from sample 0 (source `src`).
 pub(crate) fn stereo_dc(s: &mut Session, level: f32, frames: usize, src: u64) -> TrackId {
+    stereo_dc_at(s, 48_000, level, frames, src)
+}
+
+/// [`stereo_dc`] with its source at `rate` Hz.
+fn stereo_dc_at(s: &mut Session, rate: u32, level: f32, frames: usize, src: u64) -> TrackId {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
-    let buf = AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; frames]; 2] };
+    let buf = AudioBuffer { sample_rate: rate, channels: vec![vec![level; frames]; 2] };
     s.pool.insert(SourceId(src), Arc::new(SourceAudio::new(buf)));
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "dc", SourceId(src), 0, 0, frames as i64));
@@ -41,7 +46,12 @@ fn trim_param() -> AutoParam {
 /// Renders `s` over `segments` (start, length) in blocks whose sizes cycle through `sizes` (each cut
 /// at its segment's end), on an engine whose largest block is `max`; channel-major output.
 pub(crate) fn render_parts(s: &Session, max: usize, segments: &[(Samples, usize)], sizes: &[usize]) -> Vec<Vec<f32>> {
-    let mut rig = PlanRig::new(max);
+    render_parts_at(s, 48_000, max, segments, sizes)
+}
+
+/// [`render_parts`] on a device at `rate` Hz.
+fn render_parts_at(s: &Session, rate: u32, max: usize, segments: &[(Samples, usize)], sizes: &[usize]) -> Vec<Vec<f32>> {
+    let mut rig = PlanRig::at_rate(max, rate);
     rig.eng.serial = true;
     rig.publish(s);
     let ch = rig.eng.main_channels().max(2);
@@ -445,7 +455,8 @@ fn a_group_of_100_000_points_sharing_a_time_is_crossed_in_one_step() {
 }
 
 /// A scene of pseudo-random Volume, trim and VCA lanes (groups sharing a time, stretches past the cap
-/// and at the floor), from a fixed seed: what the stepping must follow.
+/// and at the floor), from a fixed seed: what the stepping must follow. Also returns every lane's
+/// group times (unsorted; [`check_stepping`] sorts them).
 fn random_scene(seed: u64) -> (Session, Vec<Samples>) {
     let mut x = seed;
     let mut next = move |m: u64| {
@@ -480,38 +491,188 @@ fn random_scene(seed: u64) -> (Session, Vec<Samples>) {
     (s, times)
 }
 
+/// The stepping (decision 17) over `0..total` of `s` on a device at `rate` Hz, against the
+/// per-sample rule (the `PER_SAMPLE` seam): bit-equal at every anchor (multiples of 64 and the lanes'
+/// group times `times`, in any order), within one `f32` step with the same sign everywhere (so
+/// exactly `+0.0` wherever the per-sample rule is: the floor), bit-identical at every partition and
+/// in the bounce. Returns the samples the stepping produced in the one-sample-block render, and how
+/// many differ from the per-sample rule.
+fn check_stepping(what: &str, s: &Session, rate: u32, total: usize, mut times: Vec<Samples>) -> (usize, usize) {
+    times.sort_unstable();
+    times.dedup();
+    let run = |on: bool, sizes: &[usize]| {
+        crate::fader::PER_SAMPLE.with(|p| p.set(on));
+        let out = render_parts_at(s, rate, 4096, &[(0, total)], sizes);
+        crate::fader::PER_SAMPLE.with(|p| p.set(false));
+        out
+    };
+    let reference = run(true, &[4096]);
+    crate::fader::STEPPED.with(|c| c.set(0));
+    let stepped = run(false, &[1]);
+    let count = crate::fader::STEPPED.with(std::cell::Cell::get);
+    let mut differ = 0usize;
+    for (n, (&g, &r)) in stepped[0].iter().zip(&reference[0]).enumerate() {
+        if n % 64 == 0 || times.binary_search(&(n as i64)).is_ok() {
+            assert_eq!(g.to_bits(), r.to_bits(), "{what}, anchor {n}: the per-sample value itself");
+        }
+        assert!(g.to_bits().abs_diff(r.to_bits()) <= 1 && g.is_sign_positive() == r.is_sign_positive(), "{what}, sample {n}: {g:e} against {r:e}");
+        differ += usize::from(g != r);
+    }
+    let first = bits(&stepped);
+    for sizes in [&[7usize][..], &[64], &[100], &[256], &[1024], &[2048], &[5, 300, 1, 4096, 77, 1024, 2, 640]] {
+        assert_eq!(bits(&run(false, sizes)), first, "{what}, partition {sizes:?}");
+    }
+    let bounce = render_range(s, Range::new(0, total as i64), 1024);
+    assert_eq!(bits(&bounce), first, "{what}: the bounce");
+    (count, differ)
+}
+
 #[test]
 fn the_stepping_is_partition_invariant_exact_at_its_anchors_and_within_one_step_of_the_per_sample_rule() {
     for seed in [1u64, 2, 3] {
         let (s, times) = random_scene(seed);
-        let per_sample = |on: bool, sizes: &[usize]| {
-            crate::fader::PER_SAMPLE.with(|p| p.set(on));
-            let out = render_parts(&s, 4096, &[(0, 21_000)], sizes);
-            crate::fader::PER_SAMPLE.with(|p| p.set(false));
-            out
-        };
-        let reference = per_sample(true, &[4096]);
-        crate::fader::STEPPED.with(|c| c.set(0));
-        let stepped = per_sample(false, &[1]);
-        assert!(crate::fader::STEPPED.with(std::cell::Cell::get) > 10_000, "seed {seed}: the stepping runs");
-        let mut differ = 0usize;
-        for (n, (&g, &r)) in stepped[0].iter().zip(&reference[0]).enumerate() {
-            let anchor = n % 64 == 0 || times.binary_search(&(n as i64)).is_ok();
-            if anchor {
-                assert_eq!(g.to_bits(), r.to_bits(), "seed {seed}, anchor {n}: the per-sample value itself");
-            }
-            assert!(
-                g.to_bits().abs_diff(r.to_bits()) <= 1 && g.is_sign_positive() == r.is_sign_positive(),
-                "seed {seed}, sample {n}: {g:e} against {r:e}"
-            );
-            differ += usize::from(g != r);
-        }
-        println!("seed {seed}: {differ} of {} samples one step from the per-sample rule", stepped[0].len());
-        let first = bits(&stepped);
-        for sizes in [&[7usize][..], &[64], &[100], &[256], &[1024], &[2048], &[5, 300, 1, 4096, 77, 1024, 2, 640]] {
-            assert_eq!(bits(&per_sample(false, sizes)), first, "seed {seed}, partition {sizes:?}");
-        }
-        let bounce = render_range(&s, Range::new(0, 21_000), 1024);
-        assert_eq!(bits(&bounce), first, "seed {seed}: the bounce");
+        let (count, differ) = check_stepping(&format!("seed {seed}"), &s, 48_000, 21_000, times);
+        assert!(count > 10_000, "seed {seed}: the stepping runs");
+        println!("seed {seed}: {differ} of 21000 samples one step from the per-sample rule");
     }
+}
+
+/// A track playing 1.0 at `rate` Hz (and monitoring its input, for the stopped renders) with a
+/// Volume lane, a trim lane and a VCA, either with a lane or a static level.
+fn lanes_scene(rate: u32, vol: &[(Samples, f32)], trim: &[(Samples, f32)], vca: Result<&[(Samples, f32)], f32>) -> Session {
+    let mut s = Session { sample_rate: transit_time::SampleRate::new(rate).unwrap(), ..Session::default() };
+    let t = stereo_dc_at(&mut s, rate, 1.0, 24_000, 913);
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    let tr = s.track_mut(t).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Read;
+    tr.mixer.input_monitor = true;
+    tr.mixer.vca = Some(v.0);
+    if !vol.is_empty() {
+        tr.automation.push(lane(AutoParam::Volume, vol));
+    }
+    if !trim.is_empty() {
+        tr.automation.push(lane(trim_param(), trim));
+    }
+    let tr = s.track_mut(v).unwrap();
+    match vca {
+        Ok(pts) => {
+            tr.mixer.automation_mode = AutomationMode::Read;
+            tr.automation.push(lane(AutoParam::Volume, pts));
+        }
+        Err(db) => tr.mixer.volume_db = db,
+    }
+    s
+}
+
+/// Every group time of `lanes`.
+fn times_of(lanes: &[&[(Samples, f32)]]) -> Vec<Samples> {
+    lanes.iter().flat_map(|l| l.iter().map(|p| p.0)).collect()
+}
+
+/// The review's reproduction of a stepped interval past the floor: Volume from -56 dB at 0 to -144 dB
+/// at 766 under a static -44 dB VCA. Over the interval [320, 384) the level summed at the interval's
+/// line end, -136.76... + slope * 63, is -143.99999999999997, but the lane's own value at 383 is
+/// exactly -100, so `D(383)` is exactly -144: the floor, gain `+0.0`.
+const FLOOR_VOL: [(Samples, f32); 2] = [(0, -56.0), (766, -144.0)];
+/// The mirror at the cap: Volume from -32 dB at 0 to +10 dB at 98 over a trim lane holding +17 dB.
+/// Over [0, 64) the line's end is exactly +12, but `D(63)` is 12.000000000000004, above the cap.
+const CAP_VOL: [(Samples, f32); 2] = [(0, -32.0), (98, 10.0)];
+const CAP_TRIM: [(Samples, f32); 1] = [(0, 17.0)];
+
+/// The level of `s` stopped at `pos` (every sample of the block there), from its monitored input.
+fn stopped_level(s: &Session, pos: i64) -> f32 {
+    let mut rig = PlanRig::new(64);
+    rig.eng.serial = true;
+    rig.publish(s);
+    rig.eng.monitor_only = true;
+    rig.eng.input = vec![vec![1.0f32; 64]; 2];
+    let mut out = rig.render(pos);
+    for _ in 0..2 {
+        out = rig.render(pos);
+    }
+    assert!(out[0].iter().all(|x| x.to_bits() == out[0][0].to_bits()), "stopped at {pos}: one value");
+    out[0][0]
+}
+
+#[test]
+fn a_stepped_interval_never_crosses_the_floor() {
+    let s = lanes_scene(48_000, &FLOOR_VOL, &[], Err(-44.0));
+    for b in SIZES {
+        let out = render_parts(&s, 2048, &[(0, 1024)], &[b]);
+        for c in &out {
+            assert_eq!(c[383].to_bits(), 0, "block {b}: D(383) is exactly the floor, so +0.0 (got {:e})", c[383]);
+            assert!(c[320..383].iter().all(|&x| x > 0.0), "block {b}: above the floor before it");
+            assert!(c[383..].iter().all(|&x| x.to_bits() == 0), "block {b}: at or below the floor from it on");
+        }
+    }
+    assert_eq!(stopped_level(&s, 383).to_bits(), render_parts(&s, 2048, &[(0, 1024)], &[1024])[0][383].to_bits(), "stopped at 383 as played");
+    check_stepping("the floor", &s, 48_000, 2048, times_of(&[&FLOOR_VOL[..]]));
+}
+
+#[test]
+fn a_stepped_interval_never_crosses_the_cap() {
+    let s = lanes_scene(48_000, &CAP_VOL, &CAP_TRIM, Err(0.0));
+    crate::fader::STEPPED.with(|c| c.set(0));
+    let out = render_parts(&s, 64, &[(0, 64)], &[64]);
+    assert_eq!(crate::fader::STEPPED.with(std::cell::Cell::get), 0, "D(63) is above the cap: [0, 64) is not stepped");
+    let cap = db_to_gain_f64(12.0, FADER_CAP_DB);
+    assert_eq!(out[0][63].to_bits(), cap.to_bits(), "at the cap at 63");
+    assert_eq!(stopped_level(&s, 63).to_bits(), cap.to_bits(), "stopped at 63 as played");
+    check_stepping("the cap", &s, 48_000, 2048, times_of(&[&CAP_VOL[..], &CAP_TRIM[..]]));
+}
+
+#[test]
+fn the_stepping_follows_the_per_sample_rule_in_explicit_scenes_at_48_and_192_khz() {
+    type Pts = &'static [(Samples, f32)];
+    let cases: [(&str, Pts, Pts, Pts); 4] = [
+        (
+            "coincident groups across the three lanes",
+            &[(0, -10.0), (1_000, -20.0), (1_000, -3.0), (3_000, -30.0)],
+            &[(0, 0.0), (1_000, 2.0), (1_000, -1.0), (2_500, 4.0)],
+            &[(0, 0.0), (1_000, -6.0), (1_000, 0.0), (2_800, -9.0)],
+        ),
+        (
+            "adjacent groups across the three lanes",
+            &[(0, -10.0), (2_000, -4.0), (2_001, -8.0), (4_000, 0.0)],
+            &[(0, 0.0), (2_001, 3.0), (2_002, -3.0), (4_000, 0.0)],
+            &[(0, 0.0), (1_999, -2.0), (2_000, -5.0), (4_000, -1.0)],
+        ),
+        ("points at 64k - 1", &[(0, -30.0), (4_095, -2.0), (8_191, -40.0)], &[(127, 0.0), (127, 5.0), (6_143, -5.0)], &[(63, -3.0), (12_287, 3.0)]),
+        ("lanes starting after the first blocks", &[(5_000, -20.0), (7_000, 0.0)], &[(9_000, -3.0), (9_500, 3.0)], &[(6_000, 0.0), (11_000, -12.0)]),
+    ];
+    for rate in [48_000u32, 192_000] {
+        for (what, vol, trim, vca) in cases {
+            let s = lanes_scene(rate, vol, trim, Ok(vca));
+            let (count, _) = check_stepping(&format!("{what} at {rate} Hz"), &s, rate, 13_000, times_of(&[vol, trim, vca]));
+            assert!(count > 1_000, "{what} at {rate} Hz: the stepping runs");
+        }
+        let floor = lanes_scene(rate, &FLOOR_VOL, &[], Err(-44.0));
+        check_stepping(&format!("the floor at {rate} Hz"), &floor, rate, 2048, times_of(&[&FLOOR_VOL[..]]));
+        let cap = lanes_scene(rate, &CAP_VOL, &CAP_TRIM, Err(0.0));
+        check_stepping(&format!("the cap at {rate} Hz"), &cap, rate, 2048, times_of(&[&CAP_VOL[..], &CAP_TRIM[..]]));
+    }
+}
+
+#[test]
+fn a_constant_block_on_a_group_of_100_000_equal_points_reads_a_bounded_number_of_points() {
+    let mut pts = vec![(0, -6.0f32)];
+    pts.extend((0..100_000).map(|_| (300, -6.0f32)));
+    pts.push((600, -6.0));
+    let mut s = Session::default();
+    let t = stereo_dc(&mut s, 1.0, 4096, 914);
+    let tr = s.track_mut(t).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Read;
+    tr.mixer.input_monitor = true;
+    tr.automation.push(lane(AutoParam::Volume, &pts));
+    let want = db_to_gain_f64(-6.0, FADER_CAP_DB);
+    // Playing through the group in one 256-sample block, then stopped on it for three blocks.
+    crate::fader::CONSTANT_READS.with(|c| c.set(0));
+    let out = render_parts(&s, 256, &[(200, 256)], &[256]);
+    let played = crate::fader::CONSTANT_READS.with(std::cell::Cell::get);
+    assert!(out[0].iter().all(|x| x.to_bits() == want.to_bits()), "a constant -6 dB");
+    assert!(played <= 8, "a block over the group reads its first and last points, not all of them: {played}");
+    crate::fader::CONSTANT_READS.with(|c| c.set(0));
+    assert_eq!(stopped_level(&s, 300).to_bits(), want.to_bits());
+    let stopped = crate::fader::CONSTANT_READS.with(std::cell::Cell::get);
+    assert!(stopped <= 3 * 8, "three stopped blocks on the group: {stopped}");
 }

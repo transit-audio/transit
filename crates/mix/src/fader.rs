@@ -10,7 +10,8 @@
 //!   conversion missed the cost budget). Anchors are every group time of each ruling lane and every
 //!   timeline multiple of 64. Over the interval from an anchor `a` to the next, where every term is
 //!   one straight piece of its lane (a group at `a` whose first and last values differ breaks that),
-//!   and `D` at the interval's two ends lies in (-144 dB, cap], the level is `y(a) = exp2(D(a) · C)`
+//!   and every sample's `D` provably lies in (-144 dB, cap] (decided from each term's per-sample
+//!   values at the interval's first and last samples, see [`Level::chain`]), the level is `y(a) = exp2(D(a) · C)`
 //!   at the anchor (the per-sample value itself) and `y(n) = y(n - 1) · r` after it, `r = exp2(s · C)`
 //!   with `s` the interval's slope in dB per sample. A block that starts inside an interval replays
 //!   the chain from its anchor (at most 63 multiplies), so the level is a function of the snapshot and
@@ -19,7 +20,8 @@
 //!   level, not promised bit-equal to the per-sample rule (decision 17).
 //! - **Constant or moving** (decision 5). A stage is constant over a block when every term is: a
 //!   static value, a held control, or a lane whose points bounding the segments the block touches
-//!   (the last before it, those inside it, the first after it) hold bitwise-equal values, or the block
+//!   (the last before it, the first and last of each group inside it, the first after it; a group's
+//!   inner points are never read) hold bitwise-equal values, or the block
 //!   lies wholly before its first or after its last group, with no Touch return running; stopped,
 //!   every sample evaluates at the parked position, so only a running return moves. A constant stage
 //!   computes its gain once; a moving one writes its per-sample level and gate into the strip's `f64`
@@ -55,6 +57,8 @@ std::thread_local! {
     pub(crate) static PER_SAMPLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test seam: the samples whose level came from the stepping on this thread.
     pub(crate) static STEPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Test seam: the breakpoints the constant-or-moving decision read on this thread.
+    pub(crate) static CONSTANT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The anchor grid of the stepping (decision 17): every timeline multiple of 64.
@@ -94,6 +98,18 @@ pub(crate) fn apply_constant(buf: &mut [Vec<f32>], frames: usize, g: f32) {
     }
 }
 
+/// The index of the last point of the group whose first point is `i` (points sorted by time): one
+/// lookup through the lane's group index, checked against the points (an index changes cost, never
+/// values), else one binary search.
+fn group_last(points: &[AutomationPoint], index: Option<&[u32]>, i: usize) -> usize {
+    let Some(at) = points.get(i).map(|p| p.at) else { return i };
+    let ends_group = |l: usize| points.get(l).is_some_and(|p| p.at == at) && points.get(l + 1).is_none_or(|p| p.at != at);
+    match index.and_then(|ix| ix.get(i)).and_then(|&l| usize::try_from(l).ok()) {
+        Some(l) if l >= i && ends_group(l) => l,
+        _ => points.partition_point(|p| p.at <= at).saturating_sub(1).max(i),
+    }
+}
+
 /// One term of the fader's dB sum.
 #[derive(Clone, Copy)]
 enum Term<'a> {
@@ -111,14 +127,33 @@ impl Term<'_> {
         match *self {
             Term::Static(_) => true,
             Term::Lane { ret: Some(_), .. } => false,
-            Term::Lane { points, .. } => {
-                // The points that bound the segments the block touches: the last before it, those
-                // inside it and the first after it. Before the first or after the last group that is
-                // one point.
-                let lo = points.partition_point(|p| p.at < p0).saturating_sub(1);
-                let hi = points.partition_point(|p| p.at <= p1).saturating_add(1).min(points.len());
-                let bound = points.get(lo..hi).unwrap_or_default();
-                bound.first().is_none_or(|a| bound.iter().all(|b| b.value.to_bits() == a.value.to_bits()))
+            Term::Lane { points, index, .. } => {
+                // The values that bound the segments the block touches: the last point before it
+                // (the outgoing value of the group there), the first and last point of each group
+                // inside it, and the first point after it (the incoming value there). A group's
+                // inner points are never read by the evaluator, so they are skipped: the work is
+                // one point per group bound, at most the block's length plus two, whatever a
+                // group's size. Before the first or after the last group that is one point.
+                let first_in = points.partition_point(|p| p.at < p0);
+                let after = points.partition_point(|p| p.at <= p1);
+                let read = |i: usize| {
+                    #[cfg(test)]
+                    CONSTANT_READS.with(|c| c.set(c.get() + 1));
+                    points.get(i).map(|p| p.value.to_bits())
+                };
+                let Some(v) = read(first_in.saturating_sub(1)) else { return true };
+                if after < points.len() && read(after) != Some(v) {
+                    return false;
+                }
+                let mut i = first_in;
+                while i < after {
+                    let last = group_last(points, index, i);
+                    if read(i) != Some(v) || read(last) != Some(v) {
+                        return false;
+                    }
+                    i = last + 1;
+                }
+                true
             }
         }
     }
@@ -323,28 +358,62 @@ impl<'a> Level<'a> {
                 *p = t.piece_at(a);
             }
         }
+        // Eligibility (decision 17: no sample of a stepped interval may be at or below the floor or
+        // above the cap, where the per-sample rule gives `+0.0` or the cap and the chain would not).
+        // Proof: on a straight interval every sample n in [a, end - 1] lies on one piece of each
+        // lane, whose value the evaluator computes as `u + (w - u) * ((n - p) / (q - p))` (at a
+        // group sample `a`, the group's first value, which straightness makes its last, `u`: the
+        // same formula at `n = p`); each operation is rounded once with one operand varying with n,
+        // so a term is monotone in n. `D(n)` is `(t0 + t1) + t2`, and rounded addition is
+        // non-decreasing in each operand, so with `lo_i <= t_i(n) <= hi_i` on the interval,
+        // `(lo0 + lo1) + lo2 <= D(n) <= (hi0 + hi1) + hi2` at every sample, summed in that order.
+        // Two such bounds, the first cheap: the piece's own ends ([`GainPiece::from`] and
+        // `from + (to - from)`, between which every value of the piece lies); when those do not
+        // clear the floor and the cap, the term's values at `a` and `end - 1` as the per-sample
+        // rule computes them (its extremes over the interval, by the monotonicity). The second is
+        // exact and decides the interval (tight when the terms move the same way); the first only
+        // accepts what the second would, as its bounds hold the second's.
+        let clear = |b: &[(f64, f64); 3]| {
+            let [(l0, h0), (l1, h1), (l2, h2)] = *b;
+            (l0 + l1) + l2 > f64::from(MIN_DB) && (h0 + h1) + h2 <= FADER_CAP_DB
+        };
         let mut straight = true;
         let mut d = [0.0f64; 3];
         let mut s = [0.0f64; 3];
-        for ((t, p), (d, s)) in self.terms.iter().zip(&pieces).zip(d.iter_mut().zip(s.iter_mut())) {
+        let mut bounds = [(0.0f64, 0.0f64); 3];
+        for (((t, p), b), (d, s)) in self.terms.iter().zip(&pieces).zip(bounds.iter_mut()).zip(d.iter_mut().zip(s.iter_mut())) {
             match (*t, p) {
-                (Term::Static(v), _) => *d = v,
+                (Term::Static(v), _) => (*d, *b) = (v, (v, v)),
                 (Term::Lane { .. }, Some(q)) => {
                     straight &= q.value.to_bits() == q.outgoing.to_bits();
-                    *d = q.value;
-                    *s = q.slope;
+                    let z = q.from + (q.to - q.from);
+                    (*d, *s, *b) = (q.value, q.slope, (q.from.min(z), q.from.max(z)));
                 }
-                (Term::Lane { base, .. }, None) => *d = base,
+                (Term::Lane { base, .. }, None) => (*d, *b) = (base, (base, base)),
+            }
+        }
+        if !straight {
+            return Chain { end, y: 0.0, r: 1.0, stepped: false };
+        }
+        if !clear(&bounds) {
+            let last = end - 1;
+            for (((t, c), b), &d) in self.terms.iter().zip(cursors.iter()).zip(bounds.iter_mut()).zip(&d) {
+                if let Term::Lane { points, index, base, .. } = *t {
+                    // The cursor is at `n <= last` with no group in (n, last]: a copy moved to
+                    // `last` crosses at most the group at `n`.
+                    let mut c = *c;
+                    c.advance(points, index, last);
+                    let e = c.value(points, last, false).unwrap_or(base);
+                    *b = (d.min(e), d.max(e));
+                }
+            }
+            if !clear(&bounds) {
+                return Chain { end, y: 0.0, r: 1.0, stepped: false };
             }
         }
         let [d0, d1, d2] = d;
         let [s0, s1, s2] = s;
         let (da, slope) = ((d0 + d1) + d2, (s0 + s1) + s2);
-        let de = da + slope * ((end - 1 - a) as f64);
-        let floor = f64::from(MIN_DB);
-        if !(straight && da > floor && de > floor && da <= FADER_CAP_DB && de <= FADER_CAP_DB) {
-            return Chain { end, y: 0.0, r: 1.0, stepped: false };
-        }
         let r = transit_math::f64::exp2(slope * DB_TO_LOG2_F64);
         let mut y = db_to_gain_f64_unrounded(da, FADER_CAP_DB);
         for _ in a..n {
