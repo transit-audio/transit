@@ -17,13 +17,26 @@ pub fn save_session_as(e: &mut Engine, path: &str) -> Result<usize> {
     save_from(e, &renamed, path, &super::save_media::open_copy)
 }
 
-/// `a` and `b` name one session file: the same path once made a session file's, or two paths that
-/// resolve to one existing file.
+/// `a` and `b` name one session file as a save replaces it: the same path once made a session
+/// file's, the same name in one folder (the folder resolved), or two paths, neither of them a link,
+/// that resolve to one existing file. A save renames its file over the path it is given, a link
+/// included, never through it: a link to a session file is another file to a save.
 pub(crate) fn same_session_file(a: &str, b: &str) -> bool {
     let (a, b) = (session_file(a), session_file(b));
+    if a == b {
+        return true;
+    }
     // Only paths the read root allows are resolved, as `session_file` probes only what it may.
-    let resolved = |p: &Path| crate::file_access::check_read(p).ok().and_then(|()| std::fs::canonicalize(p).ok());
-    a == b || resolved(&a).is_some_and(|x| resolved(&b) == Some(x))
+    if crate::file_access::check_read(&a).is_err() || crate::file_access::check_read(&b).is_err() {
+        return false;
+    }
+    let entry = |p: &Path| {
+        let folder = p.parent().filter(|f| !f.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Some(std::fs::canonicalize(folder).ok()?.join(p.file_name()?))
+    };
+    let link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
+    let resolved = |p: &Path| std::fs::canonicalize(p).ok();
+    entry(&a).is_some_and(|x| entry(&b) == Some(x)) || (!link(&a) && !link(&b) && resolved(&a).is_some_and(|x| resolved(&b) == Some(x)))
 }
 
 /// A new session identity: 128 bits from the operating system's random source (O.4.6).
@@ -185,7 +198,27 @@ fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Sess
             src.path = format!("Audio Files/{f}");
             continue;
         }
-        let Some(audio) = s.pool.get(src.id) else { continue };
+        let Some(audio) = s.pool.get(src.id) else {
+            // An unsaved source with no audio in memory is a recovered copy whose audio was not
+            // loaded: one recovery holds unread for a pass whose listing is not consistent (ADR
+            // 0039 amendment 2026-12-08, O.4.3), or one it could not decode. Its file lies in the
+            // autosave folder it was recovered from, which a Discard removes, so a save copies it
+            // into `Audio Files` byte for byte, nothing decoded, before the session file is
+            // written: the saved session never names a file that folder holds, and a copy that
+            // fails fails the save. A file that is not there stays named as it was, as missing
+            // media does. An autosave copy (`overwrite`) references it where it is.
+            if src.unsaved && !overwrite {
+                let named = from.as_deref().unwrap_or(&dir).join(&src.path);
+                if crate::file_access::check_read(&named).is_ok() && named.is_file() {
+                    make_dir(&audio_dir)?;
+                    let (name, new) = super::save_media::bring_bytes_into(&audio_dir, &named)?;
+                    written += usize::from(new);
+                    src.path = format!("Audio Files/{name}");
+                    src.unsaved = false;
+                }
+            }
+            continue;
+        };
         // A disk-backed source's file is its audio (ADR 0035): never rewritten. A save references
         // it where it is when it is the session folder's own, else copies it into `Audio Files`
         // byte for byte (#573), before the session file is written, so the folder holds every

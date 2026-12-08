@@ -438,11 +438,12 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     // The listing is checked against the plan as the snapshot is parsed, before any media is
     // loaded: a pass whose listing is not consistent has none of its sources read (O.4.3).
     let mut inconsistent = None;
+    let links = left.origin.as_deref().map_or_else(|| session_in(&left.dir), PathBuf::from);
     let (mut s, mut missing) = open_left_holding(&left.dir, left.origin.as_deref(), &mut |s| {
         let Some((p, id)) = plan.as_ref().and_then(|p| Some((p, p.pass_id?))) else { return Vec::new() };
         let Some(why) = crate::io::inconsistent_listing(s, p, id) else { return Vec::new() };
         inconsistent = Some(why);
-        s.unplaced_takes.iter().filter(|u| u.pass() == Some(id)).filter_map(transit_model::UnplacedTake::source).collect()
+        held_media(s, p, id, &links)
     })?;
     if let Some(why) = inconsistent {
         // Nothing is read, repaired or placed; the entries stay listed (O.4.3).
@@ -488,6 +489,39 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         (Some(_), crate::io::MidiOutcome::Refused) => crate::midi_journal::Recovered { refused: placed.refused.clone(), ..no_midi() },
     });
     Ok(Recovery { missing, midi, refused: placed.refused })
+}
+
+/// The sources of `s` that recovery leaves unloaded for the pass `plan` (identified as `pass`),
+/// whose listing is not consistent, so that none of its media is read (O.4.3): every source an
+/// entry of the pass names, and every other source naming one of the pass's files (its take files
+/// and the files of those sources), held by file and not only by id. A source the document uses
+/// otherwise (a clip in any playlist, a freeze, a Sampler patch, an entry of another pass or an
+/// untagged one) is the document's material, not the pass's: it loads as it always does, and a
+/// clip that plays it is never silenced. Paths resolve as the open resolves them, against `links`;
+/// nothing is read.
+fn held_media(s: &Session, plan: &Recording, pass: transit_model::PassId, links: &Path) -> Vec<SourceId> {
+    let listed = |id: SourceId| s.unplaced_takes.iter().any(|u| u.pass() == Some(pass) && u.source() == Some(id));
+    let used = |id: SourceId| {
+        s.clips_using(id).next().is_some()
+            || s.unplaced_takes.iter().any(|u| u.pass() != Some(pass) && u.source() == Some(id))
+            || s.tracks.iter().any(|t| {
+                t.freeze.as_ref().is_some_and(|f| f.source == id)
+                    || t.instrument
+                        .iter()
+                        .chain(t.mixer.inserts.iter().flatten())
+                        .filter_map(|i| i.sampler_patch.as_ref())
+                        .any(|p| p.media().contains(&id))
+            })
+    };
+    // A file as the open would read it, resolved where the read root allows.
+    let file = |p: PathBuf| match crate::file_access::check_read(&p) {
+        Ok(()) => std::fs::canonicalize(&p).unwrap_or(p),
+        Err(_) => p,
+    };
+    let of = |src: &transit_model::Source| crate::io::stored_path(&src.path, links).ok().map(file);
+    let files: Vec<PathBuf> =
+        plan.takes.iter().map(|t| file(t.path.clone())).chain(s.sources.iter().filter(|src| listed(src.id)).filter_map(of)).collect();
+    s.sources.iter().filter(|src| !used(src.id) && (listed(src.id) || of(src).is_some_and(|f| files.contains(&f)))).map(|src| src.id).collect()
 }
 
 /// The snapshot in the autosave folder `dir`, autosaved from the session file `origin`, opened as

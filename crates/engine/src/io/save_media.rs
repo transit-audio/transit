@@ -105,6 +105,18 @@ pub(super) fn in_session_folder(dir: &Path, from: &Path) -> Option<String> {
 /// synced, checked (every byte copied, and its header reads back as the same audio) and renamed
 /// over the reservation. Any failure removes what this call wrote and names the file.
 pub(super) fn bring_into(audio_dir: &Path, from: &Path, frames: u64, channels: usize) -> Result<(String, bool)> {
+    bring(audio_dir, from, Some((frames, channels)))
+}
+
+/// [`bring_into`] for a file whose audio is not read at all: a recovered copy of a pass whose
+/// listing is not consistent, which recovery holds unread (ADR 0039 amendment 2026-12-08, O.4.3).
+/// Its bytes are copied and counted; its header is not read back.
+pub(super) fn bring_bytes_into(audio_dir: &Path, from: &Path) -> Result<(String, bool)> {
+    bring(audio_dir, from, None)
+}
+
+/// [`bring_into`], checking the copy's header against `shape` (frames, channels) when given.
+fn bring(audio_dir: &Path, from: &Path, shape: Option<(u64, usize)>) -> Result<(String, bool)> {
     let fail = |why: &dyn std::fmt::Display| EngineError::Io(format!("{} could not be copied into {}: {why}", from.display(), audio_dir.display()));
     crate::file_access::check_read(from).map_err(|why| fail(&why))?;
     let len = std::fs::metadata(from).map_err(|err| fail(&err))?.len();
@@ -126,7 +138,7 @@ pub(super) fn bring_into(audio_dir: &Path, from: &Path, frames: u64, channels: u
                 let tmp = audio_dir.join(format!("{name}.copying"));
                 let copied = crate::file_access::check_write(&tmp)
                     .map_err(|why| why.to_string())
-                    .and_then(|()| copy_checked(from, &tmp, len, frames, channels))
+                    .and_then(|()| copy_checked(from, &tmp, len, shape))
                     .and_then(|()| std::fs::rename(&tmp, &path).map_err(|err| err.to_string()));
                 if let Err(why) = copied {
                     let _ = std::fs::remove_file(&tmp);
@@ -146,9 +158,10 @@ pub(super) fn bring_into(audio_dir: &Path, from: &Path, frames: u64, channels: u
     Err(fail(&"no free file name"))
 }
 
-/// Copy `from` (`len` bytes) to `to` and sync it; an error unless every byte arrived and the copy's
-/// header says it holds `frames` frames of `channels` channels, as the source does.
-fn copy_checked(from: &Path, to: &Path, len: u64, frames: u64, channels: usize) -> std::result::Result<(), String> {
+/// Copy `from` (`len` bytes) to `to` and sync it; an error unless every byte arrived and, when
+/// `shape` is given, the copy's header says it holds that many frames of that many channels, as the
+/// source does.
+fn copy_checked(from: &Path, to: &Path, len: u64, shape: Option<(u64, usize)>) -> std::result::Result<(), String> {
     let mut src = std::fs::File::open(from).map_err(|err| err.to_string())?;
     let mut dst = std::fs::File::create(to).map_err(|err| format!("{}: {err}", to.display()))?;
     // `io::copy` streams through a small buffer (or the system's own file copy).
@@ -159,6 +172,7 @@ fn copy_checked(from: &Path, to: &Path, len: u64, frames: u64, channels: usize) 
     if copied != len || on_disk != len {
         return Err(format!("{on_disk} of {len} bytes were copied"));
     }
+    let Some((frames, channels)) = shape else { return Ok(()) };
     match super::disk::probe(to) {
         Some((info, _)) if info.frames == frames && usize::from(info.channels) == channels => Ok(()),
         Some((info, _)) => {
