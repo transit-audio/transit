@@ -8,6 +8,10 @@
 //!
 //! Imitates the device clock's stepped host clock: a shared value the test sets, installed on the
 //! starting thread so a Player that starts the output thread itself picks it up.
+//!
+//! Caller integration tests (the `test-hooks` feature) reach it through [`SteppedMidiClock`] and
+//! `Player::enable_midi_stepped_for_test`; product builds compile none of it.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::cell::RefCell;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -151,4 +155,40 @@ impl Drop for Installed {
 
 pub(super) fn installed() -> Option<MidiClock> {
     INSTALLED.with(|installed| installed.borrow().clone())
+}
+
+/// A caller integration test's handle on the stepped clock of a Player's MIDI output thread
+/// (`Player::enable_midi_stepped_for_test`): the same operations as the crate's own tests use.
+#[derive(Clone)]
+pub struct SteppedMidiClock(pub(in crate::player) MidiClock);
+
+impl SteppedMidiClock {
+    /// The stepped host time, in nanoseconds.
+    #[must_use]
+    pub fn now_ns(&self) -> u64 {
+        self.0.now_ns()
+    }
+
+    /// Steps forward to `now_ns` (never back), then waits for a whole pass of the output thread at
+    /// that time.
+    pub fn step_to(&self, now_ns: u64) {
+        self.0.step_to(now_ns);
+    }
+
+    /// Waits for a whole pass of the output thread that started after this call, the time unchanged.
+    pub fn settle(&self) {
+        self.0.settle();
+    }
+
+    /// The earliest deadline pending after the latest finished pass.
+    #[must_use]
+    pub fn next_due(&self) -> Option<u64> {
+        self.0.next_due()
+    }
+
+    /// Every message sent, with the stepped instant it went out at.
+    #[must_use]
+    pub fn sent(&self) -> Vec<(u64, Vec<u8>)> {
+        self.0.sent()
+    }
 }

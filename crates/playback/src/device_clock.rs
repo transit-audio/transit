@@ -223,6 +223,30 @@ fn checked_round(base: u64, delta: f64) -> Result<u64, Unavailable> {
     u64::try_from(i128::from(base) + delta.round() as i128).map_err(|_| Unavailable::Arithmetic)
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+impl ClockMap {
+    /// Tests: a map on whose line output frame `f` presents at `host_origin + f / rate`, valid at
+    /// every host time and for every frame a test reaches (the frame-derived presentation of a
+    /// device-free Player, `Player::present_device_free_by_frame`).
+    pub(crate) fn linear_for_test(key: ClockKey, host_origin: u64, rate: u32) -> Self {
+        Self {
+            key,
+            revision: 1,
+            quality: Quality::BackendEstimate,
+            offset_uncertainty_ns: None,
+            residual_ns: 0.0,
+            frame_origin: 0,
+            host_origin,
+            offset: 0.0,
+            ns_per_frame: 1e9 / f64::from(rate.max(1)),
+            first_frame: 0,
+            last_frame: 1 << 34,
+            observed_at: 0,
+            valid_until: u64::MAX,
+        }
+    }
+}
+
 impl ClockMap {
     fn valid(&self, key: ClockKey, now: u64) -> Result<(), Unavailable> {
         if key != self.key {

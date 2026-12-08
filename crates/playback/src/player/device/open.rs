@@ -49,6 +49,41 @@ impl Player {
         }
     }
 
+    /// [`Self::enable_midi_for_test`] with the MIDI output thread on a host time the test steps,
+    /// starting at `now_ns` (the crate's own stepped clock, `midi_out::stepped`): a sync or note
+    /// message due at T goes out when the test steps the returned clock to T, never on a real
+    /// instant.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn enable_midi_stepped_for_test(&mut self, io: transit_midi_io::MidiIo, now_ns: u64) -> crate::player::SteppedMidiClock {
+        let clock = crate::player::midi_out::stepped::MidiClock::new(now_ns);
+        let _installed = crate::player::midi_out::stepped::install(&clock);
+        self.enable_midi_for_test(io);
+        crate::player::SteppedMidiClock(clock)
+    }
+
+    /// The device-free blocks this thread steps ([`Self::step_device_free`]) present output frame
+    /// `f` at `base_ns + f / device rate` exactly (`Some`), or read the device clock as before
+    /// (`None`): applied records and external MIDI stamps then follow the frames rendered.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn present_device_free_by_frame(base_ns: Option<u64>) {
+        crate::player::audio::FRAME_PRESENTATION.set(base_ns);
+    }
+
+    /// Refuse (`true`) or accept again every guard-and-cutoff update the MIDI side queues for its
+    /// ingress worker, as an unavailable queue would: the hosted transport sender's guard request
+    /// stays unacknowledged while refused.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn refuse_midi_guard_for_test(&self, refuse: bool) {
+        if let Ok(midi) = self.midi.try_borrow()
+            && let Some(native) = midi.as_ref()
+        {
+            native.refuse_guard_for_test(refuse);
+        }
+    }
+
     /// Consume one complete stereo block for device-free caller integration tests.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]

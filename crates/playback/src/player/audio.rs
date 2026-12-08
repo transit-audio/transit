@@ -21,6 +21,8 @@ pub mod applied;
 mod external;
 #[cfg(test)]
 pub(in crate::player) use external::FRAME_CLOCK_BASE;
+#[cfg(any(test, feature = "test-hooks"))]
+pub(in crate::player) use external::FRAME_PRESENTATION;
 #[cfg(test)]
 pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
 mod midi;

@@ -108,7 +108,7 @@ struct Shared {
     #[cfg(test)]
     stall: AtomicBool,
     /// Tests: [`Worker::set_buttons`] refuses every configuration, as an unavailable queue would.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     refuse_buttons: AtomicBool,
     /// The latest audio device handover Main started (#760): while it is above the last one the
     /// worker resumed, nothing is matched, learned or captured.
@@ -534,7 +534,7 @@ impl Worker {
     }
 
     /// Tests: refuse (or accept again) every button configuration ([`Self::set_buttons`]).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub(super) fn refuse_buttons(&self, refuse: bool) {
         self.shared.refuse_buttons.store(refuse, Ordering::Release);
     }
@@ -555,7 +555,7 @@ impl Worker {
     /// Queues the button configuration. `Ok` means the worker's queue accepted it, not that the
     /// worker has applied it yet.
     pub(super) fn set_buttons(&self, buttons: Vec<(u64, bool, Vec<transit_model::MidiSource>)>) -> Result<(), &'static str> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if self.shared.refuse_buttons.load(Ordering::Acquire) {
             return Err("MIDI transport configuration queue unavailable");
         }

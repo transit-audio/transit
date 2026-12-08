@@ -357,6 +357,12 @@ impl Native {
         self.out.sync_cancel_resyncs()
     }
 
+    /// Tests: the ingress worker refuses (or accepts again) every guard-and-cutoff update.
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn refuse_guard_for_test(&self, refuse: bool) {
+        self.worker.refuse_buttons(refuse);
+    }
+
     /// The output worker runs.
     pub(super) fn sync_running(&self) -> bool {
         self.out.sync_running()

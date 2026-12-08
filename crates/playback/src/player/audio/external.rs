@@ -19,6 +19,15 @@ std::thread_local! {
     pub(in crate::player) static FRAME_CLOCK_BASE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+std::thread_local! {
+    /// Test seam (caller integration tests): on the calling thread (a device-free Player's block,
+    /// `Player::present_device_free_by_frame`), the device clock map is the exact frame-derived line
+    /// `base + output_frame / device rate` and the callback's host time is its own first frame's,
+    /// so applied records are presented on a time the test decides, never on a real instant.
+    pub(in crate::player) static FRAME_PRESENTATION: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 std::thread_local! {
     /// Test seam (#709): on the calling thread (the test's device callback), the presentation

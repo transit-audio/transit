@@ -42,14 +42,14 @@ impl Worker {
             releases: Vec::with_capacity(MAX_DESTINATIONS),
             track_releases: Vec::with_capacity(MAX_DESTINATIONS),
             monitor: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             clock: None,
             sync: sync_host::SyncHost::new(reset_fence),
         }
     }
 
     pub(super) fn now(&self) -> u64 {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = &self.clock {
             return clock.now_ns();
         }
@@ -66,7 +66,7 @@ impl Worker {
                 }
                 self.shared.stalled.store(false, Ordering::Release);
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             let asked = self.clock.as_ref().map(stepped::MidiClock::begin);
             self.control();
             self.drain();
@@ -82,7 +82,7 @@ impl Worker {
             if self.dirty {
                 self.publish();
             }
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             if let (Some(clock), Some(asked)) = (&self.clock, asked) {
                 let next = [self.pending.first().map(|p| p.deadline), self.sync_next()].into_iter().flatten().min();
                 clock.end(asked, next);
@@ -101,7 +101,7 @@ impl Worker {
     }
 
     fn wait(&self) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         if let Some(clock) = &self.clock {
             clock.wait();
             return;
@@ -550,7 +550,7 @@ impl Worker {
                     p.used |= 1 << (status & 0x0F);
                 }
                 self.counters.sent.fetch_add(1, Ordering::Relaxed);
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 if let Some(clock) = &self.clock {
                     clock.record(message);
                 }

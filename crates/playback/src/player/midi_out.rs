@@ -366,14 +366,14 @@ impl Out {
         let counters = Arc::clone(&self.counters);
         let shared = Arc::clone(&self.shared);
         let monitor = self.monitor.take();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         let clock = stepped::installed();
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-hooks"))]
         let attach = clock.clone();
         let thread = std::thread::Builder::new().name("transit-midi-out".into()).spawn(move || {
             let mut worker = Worker::new(io, origin, receive, playback, echo, counters, Arc::clone(&shared));
             worker.monitor = monitor;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-hooks"))]
             {
                 worker.clock = clock;
             }
@@ -383,7 +383,7 @@ impl Out {
         });
         match thread {
             Ok(thread) => {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-hooks"))]
                 if let Some(clock) = attach {
                     clock.attach(thread.thread().clone());
                 }
@@ -604,7 +604,7 @@ struct Worker {
     /// Tests: the scheduler's clock, stepped by the test (`None`: the host clock), so a test of
     /// what is due when drives the scheduler, on this thread or synchronously, without the wall
     /// clock (#423, E49, E81). See [`stepped`].
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-hooks"))]
     clock: Option<stepped::MidiClock>,
     /// The hosted transport sender (ADR 0043 section 5, installment 1d).
     sync: sync_host::SyncHost,
@@ -623,7 +623,7 @@ pub(super) fn test_ring(capacity: usize) -> (Producer, rtrb::Consumer<OutEvent>)
     (Producer { tx, counters: Arc::default() }, rx)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-hooks"))]
 pub(in crate::player) mod stepped;
 
 #[cfg(test)]

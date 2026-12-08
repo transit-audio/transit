@@ -65,6 +65,9 @@ pub mod ingress;
 pub mod midi_map;
 pub mod midi_out;
 pub use midi_map::{Heard as MapHeard, MapSpec};
+#[cfg(any(test, feature = "test-hooks"))]
+#[doc(hidden)]
+pub use midi_out::stepped::SteppedMidiClock;
 pub use midi_out::sync_host::{LastResync, OpenState as SyncOpenState, ResyncResult, SyncOutput, SyncPortStatus, SyncRecord, SyncStatus};
 
 /// What an explicit Resync request met at the Player (ADR 0043 amendment 2026-12-07 (2), item 4,
