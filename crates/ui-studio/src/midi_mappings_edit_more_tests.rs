@@ -416,3 +416,167 @@ fn the_mapping_editors_keys_have_their_own_rows() {
     assert_eq!(rows(Action::MappingCancel), [(S::MidiMappings, "Escape".to_string())]);
     assert!(S::ALL.contains(&S::MidiMappings));
 }
+
+fn session_view(r: &Rig) -> Vec<(String, u8, f32, f32)> {
+    r.app.engine.session().midi_mappings.iter().map(|m| (m.target.to_string(), m.source.number, m.min, m.max)).collect()
+}
+
+fn profile_view(r: &Rig) -> Vec<(String, u8, f32, f32)> {
+    r.app.engine.midi_profile().iter().map(|m| (m.target.to_string(), m.source.number, m.min, m.max)).collect()
+}
+
+fn map_ranged(r: &mut Rig, target: &str, scope: Scope) {
+    r.app
+        .run(
+            "midi.map",
+            json!({"source": {"port": KB, "channel": 1, "kind": "cc", "number": 7}, "target": target, "scope": scope, "range": [0.2, 0.8]}),
+        )
+        .unwrap();
+}
+
+/// A row whose Learn waits, its move done, and what the window and engine show then: nothing
+/// listens, and the next control maps nothing.
+fn assert_nothing_listens_and_a_knob_maps_nothing(r: &mut Rig, why: &str) {
+    assert_eq!(armed(r), None, "{why}: the engine's learn is canceled");
+    assert_eq!(r.app.midi_learn.edit.learning, None, "{why}: the window forgot it");
+    assert!(!r.drawn("Listening..."), "{why}: no row shows Listening");
+    let (s, p, pushes) = (session_view(r), profile_view(r), r.pushes());
+    r.candidate(KB, SourceKind::Cc, 7);
+    assert_eq!((session_view(r), profile_view(r), r.pushes()), (s, p, pushes), "{why}: the next control changes no mapping");
+}
+
+/// Review round 2, must-fix 1: a row that moves while it listens takes its learn with it.
+#[test]
+fn a_row_that_is_repicked_while_it_listens_cancels_its_learn() {
+    let mut r = Rig::new(1.5);
+    let pan = format!("track:{}:pan", r.drums.0);
+    map_ranged(&mut r, &pan, Scope::Session);
+    r.open();
+    let i = row_index(&r, KB, "Drums: Pan");
+    let row = r.hit(&i.to_string(), "row");
+    r.click(text_in(&r, "Learn", row).center());
+    assert_eq!(armed(&r), Some(pan.parse().unwrap()), "the row listens");
+    assert!(r.drawn("Listening..."));
+    r.click(mid(r.hit(&i.to_string(), "target")));
+    r.type_text("drums vol");
+    r.key(Key::Enter);
+    let vol = format!("track:{}:volume", r.drums.0);
+    assert_eq!(session_view(&r), [(vol, 7, 0.2, 0.8)], "the mapping moved with its range");
+    assert_nothing_listens_and_a_knob_maps_nothing(&mut r, "retarget");
+}
+
+/// Review round 2, must-fix 1: the same for a Scope change, Session to Controller.
+#[test]
+fn a_row_moved_to_the_controller_while_it_listens_cancels_its_learn() {
+    let mut r = Rig::new(1.5);
+    let pan = format!("track:{}:pan", r.drums.0);
+    map_ranged(&mut r, &pan, Scope::Session);
+    r.open();
+    let i = row_index(&r, KB, "Drums: Pan");
+    let row = r.hit(&i.to_string(), "row");
+    r.click(text_in(&r, "Learn", row).center());
+    assert!(armed(&r).is_some());
+    r.click(r.text("Session").center());
+    r.click(r.last("Controller").center());
+    assert_eq!((session_view(&r), profile_view(&r)), (vec![], vec![("strip:1:pan".to_string(), 7, 0.2, 0.8)]), "the mapping moved");
+    assert_nothing_listens_and_a_knob_maps_nothing(&mut r, "session to controller");
+}
+
+/// Review round 2, must-fix 1: and Controller to Session.
+#[test]
+fn a_row_moved_to_the_session_while_it_listens_cancels_its_learn() {
+    let mut r = Rig::new(1.5);
+    let pan = format!("track:{}:pan", r.drums.0);
+    map_ranged(&mut r, &pan, Scope::Profile);
+    r.open();
+    let i = row_index(&r, KB, "Strip 1: Pan");
+    let row = r.hit(&i.to_string(), "row");
+    r.click(text_in(&r, "Learn", row).center());
+    assert!(armed(&r).is_some());
+    r.click(r.text("Controller").center());
+    r.click(r.last("Session").center());
+    assert_eq!((session_view(&r), profile_view(&r)), (vec![(pan, 7, 0.2, 0.8)], vec![]), "the mapping moved");
+    assert_nothing_listens_and_a_knob_maps_nothing(&mut r, "controller to session");
+}
+
+/// The draft listens for Bass: Volume; a stored row is then repicked to that target (the engine
+/// disarms the draft). Returns the draft's target.
+fn repick_a_row_onto_the_drafts_target(r: &mut Rig) -> ControlTarget {
+    let pan = format!("track:{}:pan", r.drums.0);
+    map_ranged(r, &pan, Scope::Session);
+    r.open();
+    r.draft_search("bass vol");
+    r.key(Key::Enter);
+    let bass_vol = r.session_target(r.bass, Control::Volume);
+    assert_eq!(armed(r), Some(bass_vol.clone()), "the draft listens");
+    let i = row_index(r, KB, "Drums: Pan");
+    r.click(mid(r.hit(&i.to_string(), "target")));
+    r.type_text("bass vol");
+    r.key(Key::Enter);
+    assert_eq!(session_view(r), [(bass_vol.to_string(), 7, 0.2, 0.8)], "the row moved");
+    assert_eq!(armed(r), None, "the move disarmed the draft");
+    assert!(r.app.midi_learn.edit.draft.is_some(), "the draft is still there, with its target");
+    bass_vol
+}
+
+fn assert_the_moved_mapping_stays(r: &Rig, bass_vol: &ControlTarget, pushes: u64) {
+    assert_eq!(session_view(r), [(bass_vol.to_string(), 7, 0.2, 0.8)], "source, range and mapping unchanged");
+    assert_eq!(r.pushes(), pushes, "no undo step");
+    assert!(r.app.midi_learn.edit.draft.is_none(), "the draft closes");
+    assert_eq!(armed(r), None);
+    let key = RowId { scope: Scope::Session, target: bass_vol.to_string(), port: String::new() };
+    assert_eq!(r.app.midi_learn.edit.selected, Some(key), "the moved row is shown");
+    assert!(r.drawn(&format!("Bass: Volume already has a mapping ({KB}, 1, CC 7). Learn changes its source.")), "and says why");
+}
+
+/// Review round 2, item 2: a draft that learns a target that got a mapping meanwhile jumps to it.
+#[test]
+fn a_draft_learning_a_target_that_got_a_mapping_jumps_to_it() {
+    let mut r = Rig::new(1.5);
+    let bass_vol = repick_a_row_onto_the_drafts_target(&mut r);
+    let draft = r.hit("draft", "row");
+    r.click(text_in(&r, "Learn", draft).center());
+    assert_eq!(armed(&r), Some(bass_vol.clone()), "the draft listens again");
+    let pushes = r.pushes();
+    r.candidate(KB, SourceKind::Cc, 9);
+    assert_the_moved_mapping_stays(&r, &bass_vol, pushes);
+}
+
+/// Review round 2, item 2: and a typed source.
+#[test]
+fn a_draft_with_a_typed_source_for_a_target_that_got_a_mapping_jumps_to_it() {
+    let mut r = Rig::new(1.5);
+    let bass_vol = repick_a_row_onto_the_drafts_target(&mut r);
+    let pushes = r.pushes();
+    draft_type_source(&mut r, &format!("{KB} (not connected)"), "9");
+    assert_the_moved_mapping_stays(&r, &bass_vol, pushes);
+}
+
+/// Review round 2, item 3: Replace on a stored row leaves the draft's own waiting prompt.
+#[test]
+fn replace_on_a_stored_row_keeps_the_drafts_pending_conflict() {
+    let mut r = Rig::new(1.5);
+    let (d, b) = (r.drums.0, r.bass.0);
+    session_map(&mut r, KB, 1, 7, &format!("track:{d}:volume"));
+    session_map(&mut r, KB, 1, 8, &format!("track:{b}:volume"));
+    r.map(KB, "strip:2:pan", 8, Scope::Profile);
+    r.open();
+    // The draft waits: CC 7 already drives Drums: Volume.
+    r.click(mid(r.hit("add", "row")));
+    draft_type_source(&mut r, &format!("{KB} (not connected)"), "7");
+    r.click(mid(r.hit("draft", "target")));
+    r.type_text("drums pan");
+    r.key(Key::Enter);
+    assert!(r.app.midi_learn.edit.draft.as_ref().unwrap().conflict.is_some(), "the draft waits");
+    // A stored row waits too: Bass: Volume to the Controller, where CC 8 drives Strip 2: Pan.
+    let i = row_index(&r, KB, "Bass: Volume");
+    let row = r.hit(&i.to_string(), "row");
+    r.click(text_in(&r, "Session", row).center());
+    r.click(r.last("Controller").center());
+    assert!(r.app.midi_learn.edit.row_conflict.is_some(), "the row waits");
+    let row = r.hit(&row_index(&r, KB, "Bass: Volume").to_string(), "row");
+    r.click(text_in(&r, "Replace", row).center());
+    assert!(r.app.midi_learn.edit.row_conflict.is_none());
+    assert_eq!(profile_view(&r), [("strip:2:volume".to_string(), 8, 0.0, 1.0)], "the row replaced and moved");
+    assert!(r.app.midi_learn.edit.draft.as_ref().unwrap().conflict.is_some(), "the draft still waits for its own Replace");
+}

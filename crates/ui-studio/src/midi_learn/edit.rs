@@ -422,6 +422,16 @@ impl StudioApp {
             Origin::Row(k) => (Some(k.clone()), Some(self.mapping_at(k).ok_or("that mapping is gone")?)),
         };
         let new_key = RowId::new(scope, &stored, &source.port);
+        if *origin == Origin::Draft
+            && let Some(k) = self.mapping_taken(target, None)
+        {
+            // The target got a mapping while the draft waited for a source (a row was repicked to
+            // it): one mapping per target, so that row is shown and nothing is replaced.
+            self.cancel_learn_of(origin);
+            self.midi_learn.edit.draft = None;
+            self.mapping_jump(k);
+            return Ok(());
+        }
         if old_key.as_ref().is_some_and(|k| *k != new_key) && self.mapping_at(&new_key).is_some() {
             // The move lands on a mapping of the same target (a transport button the new port
             // already has): one mapping per target, so its row is shown instead.
@@ -476,9 +486,9 @@ impl StudioApp {
             }
         }
         self.run("midi.map", params).inspect_err(|e| self.status.set(e.clone()))?;
-        if self.midi_learn.edit.learning.as_ref() == Some(origin) {
-            self.midi_learn.edit.learning = None;
-        }
+        // A learned commit already disarmed the engine (armed_for finds nothing, this only lets
+        // go); a move left the arm on the row's old target or scope, which this cancels.
+        self.cancel_learn_of(origin);
         self.status.set(format!("Mapped {} to {}", target.control.label(), source.describe()));
         let e = &mut self.midi_learn.edit;
         e.selected = Some(new_key);
