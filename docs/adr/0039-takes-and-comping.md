@@ -3,7 +3,7 @@ title: Takes and comping: a take stack is clips across a track's playlists that 
 -->
 # ADR 0039: Takes and comping: take stacks, the active take, take lanes and Flatten
 
-- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 proposed, not yet judged (revised after judging rounds 1 to 4): durable ownership of a refused recording pass; see the amendments at the end
+- **Status:** proposed 2026-10-31 (#25 slice 1); amendment 2026-12-06 accepted by delegation after three judging rounds: swipe comping (#25 slice 2); the maintainer may overturn the seven listed product defaults; amendment 2026-12-07 accepted by delegation after four judging rounds: swipe comping surface and slice 2 installments; the maintainer may overturn the listed delegated decisions; amendment 2026-12-08 proposed, not yet judged (revised after judging rounds 1 to 5): durable ownership of a refused recording pass; see the amendments at the end
 - **Date:** 2026-10-31
 - **Implementation:** #317 landed derived played-span labels in take-lane headers and take numbers in arrangement clip labels. The amendment of 2026-12-06 has four slices: slice 1 implemented at 7437e347, slices 2 to 4 not started (slice 2's installments: amendment 2026-12-07).
 - **Reopen when:** a user asks for saved alternate comps (several comps of one stack to switch between), which needs a comp kept apart from the takes (**Amended 2026-12-06**: this replaces "swipe comping lands", which the amendment answers); a user needs a take's material to play on two tracks at once; the "copy of a clip on the active playlist is no take" rule hides a take someone recorded on purpose; or a comp crossfade is heard as a defect on material where a hard cut was wanted and the Off setting is not enough.
@@ -1425,7 +1425,7 @@ Round 1's rulings are given in brackets.
 
 ## Amendment 2026-12-08: durable ownership of a refused recording pass
 
-**Status:** Proposed 2026-12-08, not yet judged (revised after judging rounds 1 to 4). It settles prerequisite 4
+**Status:** Proposed 2026-12-08, not yet judged (revised after judging rounds 1 to 5). It settles prerequisite 4
 of installment 2.1 (S.9: "durable ownership of a refused pass") and the follow-up lines of the tracking issue
 (#25) that a read-only review of the recording and recovery code tied to it: a retention that fails or has no
 autosave folder, retention file work on the UI thread, recovery offers told apart only by session name and time,
@@ -1459,8 +1459,10 @@ paths are under `crates/` unless they start with `apps/`.
   lock file, so `leftovers` never removes it (`autosave.rs:356`).
 - **The settings folder.** The app's settings folder (`config::config_dir`, `apps/transit/src/config.rs:41`)
   holds `ui.json`, the autosave root `Autosave` and `logs`. A run without preferences (`TRANSIT_NO_PREFS`, test
-  runs) neither reads nor writes anything there (`apps/transit/src/main.rs:218-222`); an empty
-  `TRANSIT_CONFIG_DIR` means no settings folder at all.
+  runs) reads and writes none of its preferences, autosaves or logs there (`apps/transit/src/main.rs:218-222`),
+  though a `--control` run without preferences still writes the default `control-token` path today, since that
+  path's resolution does not consult `TRANSIT_NO_PREFS` (not changed here); an empty `TRANSIT_CONFIG_DIR` means no
+  settings folder at all.
 - **The temporary autosave root is deleted.** A run without preferences uses a fresh folder in the system's
   temporary folder as its autosave root, and its owner's destructor removes it recursively at shutdown
   (`apps/transit/src/config.rs:352-376`, `apps/transit/src/main.rs:538-545`), with any unsaved recording folder
@@ -1542,7 +1544,8 @@ paths are under `crates/` unless they start with `apps/`.
    **registry** (O.1.3), with an **owner record** in the running app as its cache. Once the pass is stored, the
    kept folder owns it under the Kept design's rules, the registry entry and the description are removed and the
    record ends. A refused pass is never owned twice and never by nobody, within the one transit that uses a
-   settings folder (O.1.10).
+   settings folder (O.1.10). A discarded pass has no owner; a description kept as discarded (O.1.9) owns
+   nothing and is only the record of its MIDI standing.
 2. **The pass description.** At the initial refusal of a pass (live Stop, crash recovery, the keep-whole path for
    an unusable journal; not a refused retry of a kept pass, O.4.2), right after S.9's part 2 has published the
    pass in the document, the UI thread writes the description with `write_atomically`, under the owner guard
@@ -1571,6 +1574,10 @@ paths are under `crates/` unless they start with `apps/`.
      frames, channels and sample rate, or unresolved or absent, as `kept_pass::members` reads it, and the journal entry); the
      journal's standing (O.5.1); the session rate; the track inventory (O.6.1) with each member track's channel
      format.
+   - **Discarded.** `discarded`, absent in every description except one O.1.9 rewrites at a Discard of a pass
+     whose MIDI is known incomplete, where it is true. Such a **discarded description** keeps every other field
+     as it was (the identity, the material paths with the journal paths, the pending standing) and is read only
+     by O.5.7's first step and by cleanup's on-disk check (O.1.8).
    - **Damaged.** A description is used only when it is a regular file of at most 16 MiB whose name and content
      name the same identity, it parses, it is consistent (its listing has one outcome per take of its plan, and
      its journal standing is "no MIDI" exactly when its plan names no journal), and every material path passes
@@ -1585,8 +1592,10 @@ paths are under `crates/` unless they start with `apps/`.
      whole with `write_atomically` under the owner guard (O.1.8); the copy becomes the list only when the write
      returned, so a failed write leaves both the list and the file as they were.
    - **When.** The UI thread adds the entry right after the description; an entry is removed only together with
-     its description, the entry first (O.2.6, O.1.9), so an entry outlives its description only when something
-     outside transit removed the description.
+     its description, the entry first (O.2.6, O.1.9), or right after its description was rewritten as discarded
+     (O.1.9), so an entry outlives its description only when something outside transit removed the description,
+     and names a discarded description only when a crash or a failed removal came between the rewrite and the
+     entry's removal.
    - **Unreadable.** A registry that cannot be read (an error, more than 16 MiB, or it does not parse) is left as
      it is and never overwritten in that run (the log names it); every entry that run would write fails as O.1.7
      says, and that run's launch does no cleanup (O.1.6). The cost of a registry write grows with the number of
@@ -1598,7 +1607,8 @@ paths are under `crates/` unless they start with `apps/`.
    refusal's "Record" step, as the shared immutable session the autosave takes), the captured MIDI events while
    O.2.3 needs them, and a state: `Storing`; `Failed {why}`; `NoFolder {why}` (O.3); `Damaged`, a description
    found damaged or in a collision (O.1.5); `Missing`, a registry entry whose description is not there, or a
-   description that was written and is no longer at its path (removed outside transit). A record made from a
+   description that was written and is no longer at its path (removed outside transit), never a record that holds
+   captured events not yet committed (O.2.8). A record made from a
    description found on disk holds no snapshot. Records live in one list on the app,
    in refusal order, apart from the open document: opening, creating, recovering or closing a session, an undo of
    the "Record" step (#705), another recording, a placement of the pass by any route, and any later edit leave
@@ -1610,22 +1620,29 @@ paths are under `crates/` unless they start with `apps/`.
    when their bytes are equal (the registered one is used; the other is neither registered nor removed); when
    their bytes differ, both records are `Damaged`, the log names both paths, neither authorizes reading or
    deleting the other's material, and Discard of one removes only that description (the other is read again at
-   once).
+   once). A discarded description (O.1.9) takes no part in any of this: it is never a record, never registered
+   and never compared. A refusal of a pass that has no record but a discarded description (a crash folder
+   recovered after the Discard) makes a new record and writes a new description as O.1.2 says, which replaces the
+   discarded one when it is at the same path; the new description copies the discarded one's pending standing,
+   so the pass's MIDI stays known incomplete (O.2.3).
 6. **Finding descriptions.** The registry is the only list of unstored passes the launch offers; no other folder
    is searched for offers.
    - **At launch**, after the instance lock (O.1.10) and before the scan for leftover autosaves and any cleanup it
      does, the app reads the registry. If it cannot be read, that launch removes nothing at all (no `leftovers`
      removal, no other launch-time cleanup) and says once "transit could not read its list of kept recordings, so
      it removed no old recovery files this time. ({path}: {error})" (O.7). For each entry: a description that is
-     not there gives a `Missing` record; a damaged one gives a `Damaged` record; for a valid one, when the kept
+     not there gives a `Missing` record; a damaged one gives a `Damaged` record; a discarded one has its entry
+     removed (finishing a Discard that a crash or a failed removal interrupted, O.1.9) and gives no record; for a
+     valid one, when the kept
      folders under the autosave root hold exactly one complete folder for the identity and it passes the storage
      check (O.2.5), the pass is stored: its entry, then its description are removed and no record is made; when
      that folder fails the check, a record is made in state `Failed` with "its kept folder could not be read";
      otherwise a record is made in state `Failed` with "it was not stored before transit last stopped".
    - **When a session is opened or recovered**, the app lists the regular files named `pass-*.json` directly in
      that session's recording folder, and for a recovery also in the crash folder (one folder each, no
-     recursion). Each whose identity has no record is registered (in a run with a registry) and treated as at
-     launch; one whose identity has a record at another path is compared as O.1.5 says. This finds a description
+     recursion). A discarded description is skipped (never registered, never a record). Each other whose identity
+     has no record is registered (in a run with a registry) and treated as at launch; one whose identity has a
+     record at another path is compared as O.1.5 says. This finds a description
      whose registry entry was never written (O.10) or that a run without a registry wrote (O.3). Until then such
      a description is protected from cleanup by O.1.8's check, not by being found.
 7. **When the description or its entry cannot be written.** The record is made all the same, in state
@@ -1635,7 +1652,8 @@ paths are under `crates/` unless they start with `apps/`.
    itself after the journal (O.2.3). Every attempt (O.2.8) first writes the description (if not yet durable) and
    the entry again, and runs retention only once both are durable. A description this record has never written
    successfully is written by the next attempt; it is never taken as removed: only a description that was
-   written, or found on disk, and is later not at its path makes the record `Missing` (O.1.4). Until the
+   written, or found on disk, and is later not at its path makes the record `Missing` (O.1.4), and only a record
+   that holds no captured events not yet committed (O.2.8). Until the
    description is written the pass exists only in memory and in its take files and journals, and a crash loses
    what never reached the disk.
 8. **Nothing deletes what an owner may name.** Cleanup never relies on a description having been found. Every
@@ -1647,7 +1665,11 @@ paths are under `crates/` unless they start with `apps/`.
      removed, is removed only when no `pass-{P}.json` exists in any folder O.1.2 could have written P's
      description to (the folder of the take files its plan names, the folder of its journal, the crash folder
      itself); when its `recovered-pass` or its plan cannot be read, it is not removed. The Kept design's
-     conditional release passes this check once the pass is stored, because storing removes the description.
+     conditional release passes this check once the pass is stored, because storing removes the description. A
+     discarded description (O.1.9) protects what it names, like any description: every folder and file rule here
+     counts it, except that it keeps a crash folder only when it names that crash folder or a file in it as
+     material, so the launch-window Discard of a discarded pass's crash folder can still run (O.5.7 then finds the
+     discarded description in its own folder).
    - **A single file removed** (a journal, an old audio copy) is not removed when a `pass-*.json` in its own
      folder names it as material or cannot be read, or when it lies inside a crash folder that the rule above
      keeps.
@@ -1663,7 +1685,8 @@ paths are under `crates/` unless they start with `apps/`.
      publication that name one place, one runs wholly before the other: a removal after the publication finds
      the description and removes nothing; a publication after a removal describes what is still on disk (a crash
      folder already removed is not named as material). No other process takes part (O.1.10). A Stop may wait for
-     a removal this process is running; that wait is measured (open point 2).
+     the whole of a recursive search and removal already running under the guard, slow file system included; no
+     bound on that wait is claimed, and open point 2 measures the actual stall.
    When the check stops a removal, that path removes nothing of that folder or file and logs why; a removal the
    user asked for (Discard of a launch-window offer) that is stopped, or fails part way, keeps its row and says
    "It could not be discarded: {reason}." ("its files belong to a kept recording", or the error), never that it
@@ -1681,11 +1704,13 @@ paths are under `crates/` unless they start with `apps/`.
    journal and, after a reconstruction, the partial journal; no code truncates, moves, rewrites or deletes them
    while a description names them. Explicitly permitted: the user's ordinary saves of any session, the session
    file the pass was recorded in included (a save copies media as today and leaves the material where it is);
-   rewriting the description (O.2.3); and rewriting the reconstruction output, the complete journal under the
-   name chosen at Stop, while the description still says "reconstruction pending" (a retry of the MIDI stage).
-   The only removals of owner files are a description's and its entry once its pass is stored (O.2.6, O.1.6) and
-   the user's Discard (O.1.9). No description is ever removed automatically otherwise, damaged
-   or not.
+   rewriting the description (O.2.3, and as discarded, O.1.9); and rewriting the reconstruction output, the
+   complete journal under the name chosen at Stop, while the description still says "reconstruction pending" (a
+   retry of the MIDI stage). The only removals of owner files are a description's and its entry once its pass is
+   stored (O.2.6, O.1.6) and the user's Discard (O.1.9). No description is ever removed automatically otherwise,
+   damaged or not. A discarded description is never removed: this amendment defines no action that removes the
+   recorded material it is evidence for, so it stays (a small file, the size of the description it was), unless a new refusal of its
+   pass replaces it (O.1.5).
 9. **Discard.** Each unstored record's row in Kept Recordings has Discard. It is disabled while the record is
    `Storing`, and enabled again when the job finishes, stored or not. It is also disabled while the record holds
    captured MIDI events that are not yet committed to a complete journal (a failed MIDI stage, O.2.3), with the
@@ -1696,16 +1721,34 @@ paths are under `crates/` unless they start with `apps/`.
    quit question) owns that loss. Otherwise Discard
    asks "Stop keeping this recording for crash recovery?" with the detail "Its take files and MIDI journal stay
    on disk in {folders}. transit will not offer it from this description again." (Stop Keeping; Cancel, the
-   default, Escape). Stop Keeping removes the description's registry entry if it has one, then the description
-   (for `Missing`, the entry only), and ends the record; take files and journals are untouched **(choice)**. A removal that fails keeps the
-   record: when the entry could not be removed nothing has changed and the row says "It could not be discarded:
-   {error}."; when the entry was removed and the description could not be, the row says "It could not be
-   discarded: {error}. Its description stays at {path}." and Discard stays enabled to try again; the record is
-   never ended on a failed removal. The promise is that narrow: a crash folder that still holds the pass is still
-   offered in the launch window, and recovering it refuses the pass again under the same identity, which writes a
-   new description (O.1.2); a kept folder that already names the pass means it was stored, and it is offered as
-   the Kept design says. Discarding also gives up the description's record of the MIDI standing: a later
-   recovery of a surviving crash folder reads its journal as O.5.7 says for a pass with no description.
+   default, Escape). Stop Keeping does one of three things, and ends the record; take files and journals are
+   untouched **(choice)**:
+   - **Known-incomplete MIDI.** When the description's standing is "reconstruction pending" (with Discard
+     enabled, no run holds the events, so the MIDI is known incomplete, O.2.3), the description is not removed:
+     it is rewritten in place (same file, same name, `write_atomically`, under the owner guard) as a **discarded
+     description**, `discarded` set and every other field kept (O.1.2), and only then is its registry entry, if
+     it has one, removed. A discarded description is never offered, never listed, never a record and never
+     retained; it exists only so that O.5.7's first step still finds it, and every reader that meets it treats
+     the pass's MIDI as known incomplete, whatever journal path it was given. Cleanup's on-disk check counts it
+     (O.1.8); it is never removed (O.1.8).
+   - **Any other standing** (complete, cut off, unavailable for another reason, no MIDI), and a `Damaged`
+     description: the registry entry, if it has one, is removed, then the description.
+   - **A `Missing` record** (no events held, O.2.8): its registry entry only, if it has one; the description
+     check does not stop this Discard.
+
+   A removal or rewrite that fails keeps the record and is said: when nothing has changed yet (the entry, or for
+   known-incomplete MIDI the rewrite, failed first) the row says "It could not be discarded: {error}."; when the
+   entry was removed and the description could not be, the row says "It could not be discarded: {error}. Its
+   description stays at {path}."; when the description was rewritten as discarded and the entry could not be
+   removed, the row says "It could not be discarded: {error}." and Store Again is disabled on it (the next
+   launch removes that entry, O.1.6). Discard stays enabled to try again (the rewrite is repeated unchanged), and
+   the record is never ended on a failed removal. The promise is that narrow: a crash folder that still holds
+   the pass is still offered in the launch window, and recovering it refuses the pass again under the same
+   identity, which writes a new description (O.1.2, O.1.5; after a known-incomplete Discard it keeps the pending
+   standing); a kept folder that already names the pass means it was stored, and it is offered as the Kept
+   design says. A `Damaged` description's standing cannot be read, so its Discard removes it: if it was a pending
+   one, a later recovery of a surviving crash folder reads the pass's MIDI by O.5.7's later steps (a stated
+   limitation; a damaged description already makes the MIDI unavailable while it exists).
 10. **One transit per settings folder (a delegated product decision).** Only one transit process uses a settings
     folder at a time.
     - **The instance lock.** A run that uses a settings folder (preferences on and a settings folder named) takes
@@ -1714,24 +1757,30 @@ paths are under `crates/` unless they start with `apps/`.
       (`File::try_lock`), and held by `main` until the process ends. It is taken after the legacy folder
       migration (which renames the folder the lock file lives in) and before the log file is attached, the
       preferences are read or anything else in the settings folder is touched (Context, Startup). A plug-in scan
-      child and the command-line modes that exit at once take none (`--report` only reads); child processes do
+      child and the command-line modes that exit at once take none (`--report` reads the settings folder and its
+      logs and writes only its report output, as today); child processes do
       not inherit the file (the standard library's default). The operating system releases the lock when the
       process ends, crash included, so the next launch takes it; no process id, heartbeat or age is consulted.
     - **Held: a second launch.** When `try_lock` reports `WouldBlock`, the launch starts no window, audio or MIDI
-      device or plug-in scan, reads no registry and touches no pass or other file in the settings folder: it
-      shows one message box, "transit is already running. Switch to its window to keep working." (with a session
-      named on its command line, followed by " {file} was not opened."), writes the same text to standard error
-      when it has one, and exits with status 1 **(choice)**. Bringing the running window forward or handing it
-      the file is a later nicety: it needs a channel between the two processes on each platform, which the app
-      does not have.
+      device or plug-in scan, reads no registry and touches no pass or other file in the settings folder. It
+      says "transit is already running. Switch to its window to keep working." (with a session named on its
+      command line, followed by " {file} was not opened.") and exits with status 1 **(choice)**, by the existing
+      control-launch console convention (`graphics_fallback::Channel`, `say`): a launch with `--control` or one
+      started from a console prints the text to standard error and exits without a message box, so a scripted
+      launch returns its status at once; any other launch shows the text in a message box and exits when it is
+      dismissed. That it touches nothing holds once the legacy folder migration is behind it: two first launches
+      can both enter that migration before either takes the lock, a race that exists today and is outside this
+      promise. Bringing the running window forward or handing it the file is a later nicety: it needs a channel
+      between the two processes on each platform, which the app does not have.
     - **Not taken for another reason.** Any other result (the folder or the file cannot be created or opened, the
       file system refuses the lock, any `TryLockError::Error`) is never taken as another running transit. The run
       continues with its preferences and autosave as today, but for this amendment it is a run with no settings
       folder in use (O.3): no registry, no launch-time cleanup, its passes `NoFolder` with "the settings folder
       could not be locked", and it says once "transit could not lock its settings folder, so it keeps no list of
       kept recordings and removed no old recovery files this run. ({path}: {error})" (O.7). Several such runs
-      may overlap; none of them cleans up, and they share nothing this amendment writes but recording folders
-      (next bullet).
+      may overlap; none performs launch-time cleanup (an explicit Discard of a launch-window offer and the
+      deletion of a session's own autosave folder still run there, each with O.1.8's check), and they share
+      nothing this amendment writes but recording folders (next bullet).
     - **Runs that use no settings folder** by contract (preferences off, an empty `TRANSIT_CONFIG_DIR`) take no
       lock and may run beside a normal run. A test that injects a settings folder takes the lock in that folder.
     - **What stays uncoordinated.** Runs with different settings folders that use one recording folder (two
@@ -1793,7 +1842,8 @@ window's Stop.
    `write_atomically` so that its standing names that journal as complete and the partial journal stays among its
    material paths (the **commit**). This runs whether or not the registry entry was written, whether or not an
    autosave root exists, and in runs without preferences. When the description itself was never written (O.1.7),
-   the stage still writes the journal and then writes the description, already naming the journal as complete;
+   or was written and is no longer at its path (O.2.8), the stage still writes the journal and then writes a fresh
+   description from the record, already naming the journal as complete;
    if that write fails, the journal stays written and the next attempt writes the description again (the journal
    is rewritten only while the standing is pending, O.1.8). Only after the commit does any later step run. The
    record keeps the events until the commit has returned; if a write fails, the job ends with "its MIDI journal
@@ -1897,17 +1947,27 @@ window's Stop.
    latest attempt was submitted (the writer counts its failures; the record keeps the count at its latest attempt,
    so an old failure never triggers a second retry); (c) the user chooses Try Again in the quit question
    (O.2.11); (d) the user chooses Store Again. A record without a snapshot is tried only by Store Again (O.2.9).
-   Every attempt, Store Again and Discard first check that a description the record wrote or found is still at
-   its path; when it is not, the record becomes `Missing` and nothing else is done (O.1.4, O.1.7). A record still
-   holding captured events whose MIDI stage failed is tried again on the same events at (a), (b), (c) and (d),
-   also in a `NoFolder` record. A worker that cannot take the
+   **The description check, and what wins over `Missing`.** Every attempt, Store Again and Discard first check
+   that a description the record wrote or found is still at its path (a description never written is not
+   checked, O.1.7). When it is not, the first of these rules that applies decides:
+   1. **Held events win.** A record that holds captured events not yet committed (O.2.3) never becomes
+      `Missing`: its attempt runs the MIDI stage, which writes the complete journal and a fresh description from
+      the record (O.2.3), then the steps that apply (O.2.2). Its Store Again stays enabled and its Discard
+      disabled (O.1.9, O.2.9), and it is in the lose-MIDI quit question whatever its state (O.2.11).
+   2. **Otherwise the record becomes `Missing`.** An attempt or a Store Again then does nothing more, and Store
+      Again is disabled from then on (nothing is left to store from); a Discard goes on as O.1.9's entry-only
+      Discard (its registry entry, if it has one, removed; the record ended), which the check does not stop. What
+      was removed outside transit is beyond what any rule here keeps (O.10).
+   A record still holding captured events whose MIDI stage failed is tried again on the same events at (a), (b),
+   (c) and (d), also in a `NoFolder` record. A worker that cannot take the
    job (the writer stopped, its channel closed) or panics in it ends the attempt at once (`Failed`, or `NoFolder`
    in a run without a settings folder) with "the autosave writer is not running" or "internal error (see the
    log)", never a lasting `Storing`.
 9. **Store Again.** Disabled while the record is `Storing`, `NoFolder`, `Damaged` or `Missing`, and when the open
    document holds the pass's placed mark ("This recording is already placed in the open session."), except that a
-   record holding captured events not yet committed is enabled in every state but `Storing`, and its attempt runs
-   the steps that apply (O.2.2: in a `NoFolder` record, the MIDI stage alone). A record holding a snapshot
+   record holding captured events not yet committed is enabled in every state but `Storing` (such a record is
+   never `Missing`, O.2.8), and its attempt runs the steps that apply (O.2.2: in a `NoFolder` record, the MIDI
+   stage alone). A `Missing` record holds no events, so its Store Again is always disabled. A record holding a snapshot
    submits an attempt. A record found on disk never stores into an unrelated document:
    - **The open document lists the pass whole** (an entry tagged with the identity for every member index of the
      description and, when the description names a journal, the journal entry) and runs at the description's
@@ -1941,14 +2001,15 @@ window's Stop.
       quit waits until the writer has finished every job submitted to it, a running MIDI stage included, and the
       UI thread has drained their results (a forced handshake, as the quit order already flushes the autosave),
       before the session's autosave is closed and before anything is deleted. If a record refused in this run is
-      then `Failed` or `NoFolder`, the quit asks with the app's modal (O.7's question and detail): Try Again (the
-      default, Enter) retries those records and asks again if any is still not stored; Cancel (Escape) returns to
-      the app; Quit Anyway quits. A record that still holds captured events not yet written (its MIDI stage
-      failed) gets the question that says its MIDI would be lost (O.7), distinct from the one that says its files
-      stay on disk. Quit Anyway releases nothing: each description and registry entry stays; held events are lost
-      with the process, and that pass's description keeps the pending standing, so a later run treats its MIDI
-      as known incomplete (O.2.3). Records found on disk at this run's start are not asked about: quitting changes
-      nothing for them.
+      then `Failed` or `NoFolder`, or any record, whatever its state, still holds captured events not yet
+      committed (O.2.8), the quit asks with the app's modal (O.7's question and detail): Try Again (the default,
+      Enter) retries those records and asks again if any is still not stored or still holds such events; Cancel
+      (Escape) returns to the app; Quit Anyway quits. When any record in the question still holds such events (its
+      MIDI stage failed), the question is the one that says its MIDI would be lost (O.7), distinct from the one
+      that says its files stay on disk. Quit Anyway releases nothing: each description and registry entry stays;
+      held events are lost with the process, and a pass whose description was written keeps its pending
+      standing, so a later run treats its MIDI as known incomplete (O.2.3). Records found on disk at this run's
+      start hold no events and are not asked about: quitting changes nothing for them.
     - **A shutdown without a question** (a lost graphics device, a panic on the UI thread): the same wait, then the
       shutdown; descriptions stay.
     - **A crash** ends the records with the process; the descriptions and entries stay (O.10).
@@ -1963,6 +2024,7 @@ window's Stop.
 | Description durable, crash before its entry | Nothing at launch; found and listed when its session is opened or recovered (O.1.6); until then cleanup leaves its folder alone (O.1.8) |
 | Description never written (O.1.7) | Nothing is found. The take files, and the journal if it was written, stay where they were recorded; a saved session lists them as unplaced takes |
 | `NoFolder` (a run with no settings folder in use) | A pass recorded into a saved session is found when that session is opened in a later run with a registry (and one recorded under a durable autosave root, in a run whose instance lock failed, when its session is recovered); a pass recorded into an unsaved session in the system's temporary folder or under a temporary root is listed by no later run (O.3); a temporary root holding it is left on disk |
+| Discarded with known-incomplete MIDI (O.1.9) | No record and no row; the discarded description stays beside the take files, and every later reader of the pass's MIDI, a recovery of a surviving crash folder included, finds it and reads the MIDI as known incomplete (O.5.7); a crash between its rewrite and the entry's removal leaves an entry that the launch removes, making no record (O.1.6) |
 | transit still running when it is launched again | The new launch says transit is already running and exits, touching nothing (O.1.10) |
 | The registry cannot be read | No record from it and no launch-time cleanup in that run, said once (O.1.6) |
 
@@ -2115,8 +2177,10 @@ thread, runs while recording and is waited for at quit (open points 2 and 3 say 
    outside the kept folder. Not decided now: it needs a window control and a mark the Kept design does not have.
 7. **Which result a reader of a pass's MIDI uses.** Every reader of the MIDI of a pass that has an identity
    (retention, crash recovery of a crash folder or of a session autosave, placement and Store Again's Restore of
-   a tagged journal entry) decides in this order, whatever journal path it was given (the original journal a
-   recording autosave names, the `-complete` name, a kept copy):
+   a tagged journal entry, and every indirect reader whose behavior depends on a journal's contents, such as
+   `io::recording::pass_end`, which reads the journal to estimate where a pass ends) decides in this order,
+   whatever journal path it was given (the original journal a recording autosave names, the `-complete` name, a
+   kept copy):
    1. **A description for the pass**, found by identity in the registry or as `pass-{identity}.json` in a folder
       O.1.2 could have written it to (the folder of the plan's take files, the folder of the journal the reader
       was given, the crash folder): its standing decides. Pending, read by a run that does not hold the events,
@@ -2125,7 +2189,9 @@ thread, runs while recording and is waited for at quit (open points 2 and 3 say 
       complete names the complete journal, read at its recorded path with its recorded byte length; cut off,
       no MIDI and unavailable as recorded. A description that exists but is damaged or cannot be read makes the
       MIDI unavailable with "its kept recording's description could not be read" and is never passed over for
-      the next step.
+      the next step. A discarded description (O.1.9) is found and decides like any other: its standing is
+      pending and no run holds its events, so the MIDI is known incomplete, whatever journal path the reader was
+      given and whatever else this step finds (a registry lookup no longer names it; the folder search does).
    2. **Otherwise, a kept folder for the pass** under the autosave root that is whole (O.2.5's first part, which
       needs no description): its manifest's `midi_standing` decides (O.6.4); complete reads the folder's
       journal copy. So a committed reconstruction keeps its standing after storage removed its description.
@@ -2176,10 +2242,10 @@ not in the Stop. Alternative: place what can be placed automatically; not taken 
 | State texts (the lasting notice) | "Storing a kept recording for crash recovery…"; "A kept recording is not stored for crash recovery. See Transport > Kept Recordings."; with two or more: "Kept recordings are not stored for crash recovery. See Transport > Kept Recordings." |
 | Quit question | question "Quit without storing the kept recording?" / "Quit without storing the kept recordings?"; detail, for one record, "It is not stored for crash recovery ({why}). Its files stay on disk in {folders}." followed by one of " transit lists it again at the next start." (its description and registry entry are durable), " transit lists it again when its session is next opened." (its description is durable without a registry entry, in a saved session's recording folder or in an unsaved one under a durable autosave root, whose recovery opens it), " transit will not list it again." (its description could not be written, or it has no registry entry and is in the system's temporary `Audio Files` or under a temporary root); for two or more, "They are not stored for crash recovery. Their files stay on disk in {folders}. Transport > Kept Recordings says for each whether transit lists it again."; buttons Try Again, Cancel, Quit Anyway |
 | Quit question, MIDI still in memory (O.2.11) | question "Quit and lose the MIDI of the kept recording?" / "Quit and lose the MIDI of the kept recordings?"; detail "Its MIDI could not be written to disk yet ({why}) and is only in memory: quitting now loses it. Its audio files stay on disk in {folders}." (for two or more: "Their MIDI could not be written to disk yet and is only in memory: quitting now loses it. Their audio files stay on disk in {folders}."); buttons Try Again, Cancel, Quit Anyway; asked instead of the question above when any record in it still holds unwritten events |
-| Second launch (O.1.10) | message box "transit is already running. Switch to its window to keep working." with " {file} was not opened." when a session was named; the same text on standard error |
+| Second launch (O.1.10) | "transit is already running. Switch to its window to keep working." with " {file} was not opened." when a session was named; on standard error with no message box for a `--control` launch or one started from a console, in a message box otherwise |
 | Instance lock not taken (O.1.10) | "transit could not lock its settings folder, so it keeps no list of kept recordings and removed no old recovery files this run. ({path}: {error})" |
 | Discard disabled, MIDI in memory (O.1.9) | "Its MIDI is only in memory. Choose Store Again to write it to disk." |
-| Discard failed (O.1.9) | "It could not be discarded: {error}."; after the entry was removed: "It could not be discarded: {error}. Its description stays at {path}." |
+| Discard failed (O.1.9) | "It could not be discarded: {error}." (nothing changed yet, or the description was rewritten as discarded and its entry could not be removed); after the entry was removed: "It could not be discarded: {error}. Its description stays at {path}." |
 | Launch-window Discard stopped or failed (O.1.8) | "It could not be discarded: {reason}." with "its files belong to a kept recording" or the error |
 | Stored, old description left (O.2.6) | "The kept recording is stored, but its old description could not be removed ({path}: {error})." |
 | Registry unreadable at launch (O.1.6) | "transit could not read its list of kept recordings, so it removed no old recovery files this time. ({path}: {error})" |
@@ -2215,16 +2281,16 @@ folders it made (the process is not ended; the test then runs the launch path on
 compare exact bytes (take files, journals, the description, the registry) and the events, membership (identity,
 member index, track) and timing (start, end, punch, cycle, count-in, `midi_stop`) rebuilt from what is on disk,
 never only that a file exists. The instance lock is tested through the startup decision as a function of the
-settings folder (taken, held, error), without a window; a held lock is a second handle in the test process
+settings folder (taken, held, error) and of how the launch was started (with `--control`, from a console, neither), without a window; a held lock is a second handle in the test process
 (the primitive conflicts between two handles of one process on every supported system), and a crashed
 instance is a handle closed without `unlock`. Orderings through the owner guard are forced with hooks inside
 the guard, never with timing.
 
 | # | Work | What the user sees | Tests (new) | Negative controls |
 |---|---|---|---|---|
-| O1 | Identity, engine and model: `pass_id` on the plan, minted when a pass begins (the host's one mint point), every initial refusal path tagging with it, older plans' path behavior until a `recovered-pass` is synced, `member` on tagged entries by original index with the inconsistent-listing rule, resolution by identity in placement and recovery (O.4.3), one listing per pass (O.4.4), `Leftover`'s identity, the session identity (O.4.6), `discard`'s shared-journal rule (O.1.8), the journal reader's four results and the plan naming the journal once its header is written or its writer failed, and the cut-off note (O.5.1 to O.5.3). | A recording whose identity cannot be minted does not start. Otherwise nothing; a refused pass's entries now carry its identity. | `a_pass_identity_is_minted_with_its_plan_and_autosaved_with_it`, `every_initial_refusal_path_tags_the_pass_with_its_plan_identity` (live Stop, crash recovery, unusable journal), `an_older_cycle_plan_with_a_numeric_pass_loads_and_recovers_by_path` (a plan whose `pass` is a loop length and has no `pass_id`: laps cut as before, `recovered-pass` written and synced before the first tag, reused by a second recovery), `repeated_recovery_of_a_converted_take_reuses_its_source` (input 44.1 kHz, session 48 kHz: refuse, autosave, recover, refuse, save, recover again: one source each time), `a_converted_take_places_after_repeated_refusals_with_one_source`, `member_indices_are_the_original_take_indices_when_a_take_is_unreadable`, `duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing`, `a_refused_pass_is_listed_once_with_one_journal_entry`, `placing_a_pass_removes_every_entry_of_its_identity_and_no_other`, `discarding_an_offer_never_deletes_a_journal_another_offer_names`, `an_untagged_older_entry_keeps_the_path_rule`, `a_session_gets_an_identity_once_and_save_as_and_save_copy_give_new_ones` (created, loaded without one, autosaved and recovered, Save As, Save Session Copy In), `a_failed_save_as_keeps_the_identity` (an injected write failure: the open document's identity unchanged), `a_session_from_a_template_gets_a_fresh_identity` (Save As Template writes none; two sessions loaded from one template file get different ones), `a_crash_during_the_count_in_offers_no_missing_journal`, `a_journal_header_failure_names_the_journal_and_keeps_the_pass_whole`, `a_named_zero_byte_journal_keeps_the_pass_unplaced`, `the_journal_reader_tells_cut_off_from_malformed_from_a_read_error` (a last line without its break; a broken line with its break; a broken line before the last; an injected read error), `recovering_a_cut_off_journal_says_how_many_events_it_kept` | the path comparison put back (a second source appears); member index taken from the filtered list (the unreadable-take test fails); placement unlisting by path (the original's entry stays); `discard` without the shared-journal check (the other offer's journal is gone); Save As keeping the identity (the session test fails); the new identity given before the write (the failed Save As test sees it changed); `template_session` keeping the identity (the template test sees two equal ones); the plan naming the journal before the latch (the count-in test offers a missing journal); `truncated` for all three cases (the reader test fails) |
+| O1 | Identity, engine and model: `pass_id` on the plan, minted when a pass begins (the host's one mint point), every initial refusal path tagging with it, older plans' path behavior until a `recovered-pass` is synced, `member` on tagged entries by original index with the inconsistent-listing rule, resolution by identity in placement and recovery (O.4.3), one listing per pass (O.4.4), `Leftover`'s identity, the session identity (O.4.6), `discard`'s shared-journal rule (O.1.8), the journal reader's four results (every direct and indirect reader of a journal audited and moved to them, `io::recording::pass_end` included; O3 then routes each through O.5.7) and the plan naming the journal once its header is written or its writer failed, and the cut-off note (O.5.1 to O.5.3). | A recording whose identity cannot be minted does not start. Otherwise nothing; a refused pass's entries now carry its identity. | `a_pass_identity_is_minted_with_its_plan_and_autosaved_with_it`, `every_initial_refusal_path_tags_the_pass_with_its_plan_identity` (live Stop, crash recovery, unusable journal), `an_older_cycle_plan_with_a_numeric_pass_loads_and_recovers_by_path` (a plan whose `pass` is a loop length and has no `pass_id`: laps cut as before, `recovered-pass` written and synced before the first tag, reused by a second recovery), `repeated_recovery_of_a_converted_take_reuses_its_source` (input 44.1 kHz, session 48 kHz: refuse, autosave, recover, refuse, save, recover again: one source each time), `a_converted_take_places_after_repeated_refusals_with_one_source`, `member_indices_are_the_original_take_indices_when_a_take_is_unreadable`, `duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing`, `a_refused_pass_is_listed_once_with_one_journal_entry`, `placing_a_pass_removes_every_entry_of_its_identity_and_no_other`, `discarding_an_offer_never_deletes_a_journal_another_offer_names`, `an_untagged_older_entry_keeps_the_path_rule`, `a_session_gets_an_identity_once_and_save_as_and_save_copy_give_new_ones` (created, loaded without one, autosaved and recovered, Save As, Save Session Copy In), `a_failed_save_as_keeps_the_identity` (an injected write failure: the open document's identity unchanged), `a_session_from_a_template_gets_a_fresh_identity` (Save As Template writes none; two sessions loaded from one template file get different ones), `a_crash_during_the_count_in_offers_no_missing_journal`, `a_journal_header_failure_names_the_journal_and_keeps_the_pass_whole`, `a_named_zero_byte_journal_keeps_the_pass_unplaced`, `the_journal_reader_tells_cut_off_from_malformed_from_a_read_error` (a last line without its break; a broken line with its break; a broken line before the last; an injected read error), `recovering_a_cut_off_journal_says_how_many_events_it_kept` | the path comparison put back (a second source appears); member index taken from the filtered list (the unreadable-take test fails); placement unlisting by path (the original's entry stays); `discard` without the shared-journal check (the other offer's journal is gone); Save As keeping the identity (the session test fails); the new identity given before the write (the failed Save As test sees it changed); `template_session` keeping the identity (the template test sees two equal ones); the plan naming the journal before the latch (the count-in test offers a missing journal); `truncated` for all three cases (the reader test fails) |
 | O2 | Manifest and storage check, engine only (`retain_kept` is still not called by the host): `tracks`, `midi_standing` with `midi_unavailable` and `journal_source`, the two-kinds damage for both targets, retention reading no untrusted journal (O.5.5, O.6), and the storage check (O.2.5) as its own function beside `check::validate`, taking the description's record of the refusal as its input (that type lands here; O3 writes and reads it as a file). | Nothing. | `the_manifest_lists_every_recorded_track_in_session_order`, `place_on_new_tracks_keeps_interleaved_audio_and_midi_order`, `a_track_gone_at_retention_goes_after_the_others_in_a_fixed_order`, `a_track_with_audio_and_midi_is_damage_for_both_targets`, `retention_never_reads_an_untrusted_journal`, `an_unavailable_journal_is_kept_as_unavailable_not_as_no_midi`, `the_storage_check_needs_no_document_and_accepts_an_unavailable_pass` (unavailable MIDI, cut-off MIDI, an unresolved member, a track of two kinds: each passes the storage check and fails `validate`), `the_storage_check_refuses_a_missing_or_short_file_and_a_member_mismatch` (journal one byte short, a snapshot audio file gone, members in another order, another identity in the plan), `the_storage_check_refuses_present_but_short_audio` (an audio file with its header and no data; data one frame short of the description's frames; another channel count; another rate; a converted copy one frame short of its recorded converted count), `the_storage_check_refuses_a_changed_extent_of_a_source_member` (a source member stored with more frames than the description's: refused, the stated limitation), `the_manifest_records_the_midi_standing_and_the_committed_journal` (each standing; a committed reconstruction's manifest names the copy of the complete journal and its source path), `the_storage_check_compares_the_stored_pass_with_its_description` (each refused: a description with a complete journal and a manifest saying `midi_unavailable` with no journal; a source member stored as absent; a source member stored as unresolved; another start, punch, count-in or `midi_stop`; another session rate), `the_storage_check_allows_only_the_named_differences` (each passes: remapped source ids; a source converted to the session rate and recorded as converted; a member the description lists as unresolved stored as a source; known-incomplete MIDI stored as `midi_unavailable` with its salvage copy) | audio-first creation put back (the interleaving test fails); the two-kinds check only for new tracks (Place Again places); an untrusted journal read (the read counter or path guard trips); the storage check calling `validate` (the unavailable-pass test fails); the length comparison removed (the short-journal case passes); the MIDI standing comparison removed (the `midi_unavailable` case passes); the outcome comparison removed (the absent-member case passes); the timing comparison removed (the other-start case passes); the audio check reduced to the file's presence (the short-audio cases pass); the header's data length trusted instead of the bytes present (the truncated-data case passes); `midi_standing` not written (the manifest test fails) |
-| O3 | Ownership, engine and host: the instance lock at startup and the second launch's message (O.1.10), the pass description (its schema and reader, written at the refusal, O.1.2), the registry kept in memory and written whole (O.1.3), finding descriptions at launch and on open, and an unreadable registry skipping launch cleanup (O.1.6), the owner record and list with lookup by identity and collisions (O.1.4, O.1.5), the owner guard (O.1.8), every deletion path running the on-disk check before it removes (O.1.8: `Autosave::discard`, the replacement of old audio copies, `leftovers`' removals, `journal_pass`'s placed-journal removal, `autosave::discard` and the release after a recovery, the journal writer's discard and the placed-journal handoff, the temporary root's destructor, the dependency check of the Kept design), Discard and its failure states (O.1.9), retention as its own job kind with the MIDI stage independent of registration and of the autosave root, known-incomplete MIDI and every reader's resolution of a pass's MIDI (O.2.2, O.2.3, O.5.7), the storage check as the release test and its result list (O.2.2 to O.2.6), messages and state texts (O.2.7, O.7), retry events and Store Again with Restore (O.2.8, O.2.9), the window's record rows (O.2.10), the quit wait and question (O.2.11), `NoFolder` (O.3), recovery refusals retained with their crash folder (O.4.2). It is the "live Stop and recovery supply identities and publish kept folders" part of the Kept design's installment 4 and lands in that installment's landing, under its rule that nothing kept is published or reachable before then. | A refused pass is described beside its files and registered at once, and stored off the UI thread; failures stay in the lasting notice and Kept Recordings and are retried; a crash or a quit loses no description; Quit asks before leaving a pass refused in this run unstored, and says when MIDI would be lost; Discard waits until MIDI held in memory is written; a second launch says transit is already running. | `a_retention_failure_then_restart_offers_the_pass_once` (S.9: exactly one offer, never zero), `the_description_and_its_entry_are_written_at_the_refusal` (its bytes rebuild the plan, membership by original index, timing, listing, reason and journal standing; the entry names its identity and path), `a_description_is_written_in_every_recording_folder_case` (saved session; unsaved with a durable root; no settings folder; temporary root), `the_ui_thread_writes_only_the_description_and_the_registry` (the UI thread's file writes from the refusal to the next frame, counted through the I/O hooks, are exactly the description and the registry; the journal stage and retention run on the writer), `launch_finds_unstored_passes_only_through_the_registry` (a description in a folder the registry does not name is not listed at launch), `save_as_first_save_and_rename_keep_the_pass_found` (each, then quit and launch: one record, the description unmoved), `opening_a_session_registers_a_description_found_in_its_recording_folder` (a crash between the description and its entry), `a_registry_entry_without_its_description_is_missing_and_discard_removes_the_entry`, `two_descriptions_with_one_identity_are_both_damaged_and_neither_deletes`, `provenance_may_be_anywhere_and_material_must_be_contained` (a session file outside the folder is valid; a take path outside it is damaged), `nothing_says_stored_before_the_storage_check_passes`, `a_manifest_published_before_the_result_is_drained_is_one_stored_offer` (crash after `kept.json`, before the frame drains: launch removes the entry and the description, one offer), `an_unavailable_stored_pass_round_trips_as_stored_after_a_crash_before_polling`, `a_manifest_that_fails_the_storage_check_keeps_the_description`, `a_crash_at_each_publication_step_leaves_exactly_one_offer` (after the description, the entry, the MIDI stage, the folder, the marker, the journal copy, the snapshot and plan, the manifest, the entry's removal, the description's removal: each then launch, the session opened, and `discover` twice: one record or one stored offer, never zero, never two; an interrupted folder removed and redone), `a_crash_while_storing_or_after_a_failure_recreates_the_owner_with_store_again`, `store_again_without_a_snapshot_stores_from_a_document_that_lists_the_pass`, `store_again_restores_only_into_the_origin_session_at_its_rate` (origin open: one "Restore Kept Recording" step, stored; another document, the origin at another rate, an origin file whose identity changed: disabled with the string, document unchanged), `undoing_the_restore_step_removes_only_the_listing` (the attempt still lands, the folder stays; redo lists it again), `a_failed_store_after_restore_keeps_the_listing_and_fails_the_record`, `a_failed_retention_keeps_its_owner_through_a_switch_a_save_and_another_recording`, `a_second_refusal_of_the_same_pass_while_storing_or_failed_reuses_its_owner` (no second job, no replaced request, no second description), `a_retention_job_never_advances_the_snapshot_ticket`, `closing_a_session_does_not_cancel_a_retention_job`, `a_landed_autosave_after_a_failure_retries_once_and_an_old_failure_does_not` (two landed writes after one failure: one retry), `a_stale_attempt_result_does_not_change_the_record`, `a_writer_that_cannot_take_the_job_fails_the_record_at_once`, `a_panic_in_a_retention_job_fails_the_record`, `every_quit_route_waits_for_retention_and_drains_its_results` (menu, close button, system request, lost graphics device, UI panic), `quit_asks_for_a_pass_refused_in_this_run_and_not_for_one_found_on_disk`, `try_again_in_the_quit_question_retries_and_quit_anyway_keeps_the_description`, `cancel_after_the_save_question_returns_to_the_app_with_records_unchanged`, `a_live_journal_failure_is_rebuilt_on_the_writer_before_retention` (header, append, mark and flush failures: the description names the pending reconstruction at Stop; the complete journal written by the stage holds exactly the captured events and marks; the rewritten description names it and keeps the partial journal, byte-identical, as material), `a_crash_before_the_midi_stage_commit_keeps_the_midi_known_incomplete` (the partial journal a newline-terminated prefix of ten records, a header alone, a cut-off line, missing: each stored and offered unavailable with "its MIDI was not fully saved before transit stopped", never complete and never "No MIDI was recorded"; the salvage copy present when the partial journal opens), `an_uncommitted_reconstruction_output_is_never_read_as_complete` (crash recovery of an autosave listing the `-complete` name: with a pending description, known incomplete; with no description and no kept folder, read as cut off), `recovery_by_the_original_journal_path_with_a_pending_description_is_known_incomplete` (a recording autosave names the original journal, a newline-terminated prefix that reads as complete, and a pending description lies beside the take files: known incomplete, never complete), `a_committed_reconstruction_keeps_its_standing_after_its_description_is_removed` (stored, the description removed by the stored result, then a surviving autosave naming the `-complete` journal recovered: complete, from the kept folder's manifest), `a_damaged_description_makes_the_midi_unavailable_for_every_reader` (crash recovery, placement of the tagged entry and retention: unavailable with the reason, never the journal's own result), `the_midi_stage_runs_without_a_registry_entry_an_autosave_root_or_preferences` (a failing registry write, no settings folder, preferences off: in each the complete journal is written and the description committed), `a_failed_midi_stage_keeps_the_events_and_retries`, `discard_is_disabled_while_captured_midi_is_only_in_memory` (an injected MIDI stage failure: Discard disabled with the row text and Store Again enabled, also in a `NoFolder` record; Store Again with the fault cleared commits the journal and Discard is enabled; quitting instead asks the lose-MIDI question), `a_description_never_written_is_written_by_the_next_retry` (an audio-only refusal whose description write fails; the fault cleared; a save: the description and the entry are written and the record is not ended or `Missing`), `a_description_removed_outside_transit_makes_the_record_missing`, `a_recovery_refusal_with_an_untrusted_journal_never_opens_it`, `a_description_that_cannot_be_written_keeps_the_events_and_the_stage_writes_the_journal_then_the_description`, `quit_with_unwritten_midi_asks_the_lose_midi_question_and_waits_for_a_running_stage`, `without_a_settings_folder_a_saved_session_pass_is_found_on_open` (preferences off, the session saved before recording: refuse, quit; a run with a settings folder: nothing at launch, found and registered when the session opens, Store Again, stored, one offer), `without_a_settings_folder_an_unsaved_session_pass_is_not_listed_later` (preferences off, the session unsaved at the refusal and saved afterwards: the quit detail says "transit will not list it again"; a later run opening the saved session lists nothing; the description and take files stay where they were recorded), `a_temporary_root_never_says_stored_and_keeps_its_files_at_shutdown`, `cleanup_never_removes_a_folder_holding_an_owned_file` (each deletion path with a take file, the journal, the description and a resume folder inside the folder it removes), `cleanup_never_relies_on_discovery` (an unregistered description, an unreadable one, and a crash folder whose pass's unregistered description lies in its take files' folder: each deletion path removes nothing of them; a search that fails part way removes nothing; the same crash folder once its pass is stored or discarded is released), `an_unreadable_registry_skips_launch_cleanup_and_says_so_once`, `saving_the_origin_session_while_its_pass_is_owned_leaves_the_material_unchanged`, `discard_is_disabled_while_storing_and_removes_only_the_entry_and_description`, `a_failed_discard_keeps_the_record_and_says_so` (entry removal failing; description removal failing after the entry), `a_stored_pass_whose_description_cannot_be_removed_says_so`, `a_launch_window_discard_stopped_by_a_kept_recording_keeps_its_row`, `a_second_launch_against_a_held_instance_lock_exits_without_touching_anything` (the lock held by another handle: the startup decision is "already running" with the message text, with and without a session named; the registry, every description, pass file and file in the settings folder byte-identical afterwards; no log file attached and no preferences read), `an_instance_lock_error_is_not_taken_for_a_running_transit` (the settings folder a file, read-only, and an injected `TryLockError::Error`: the run starts, keeps no registry, does no launch cleanup, says it once, and a refusal is `NoFolder` with "the settings folder could not be locked"), `a_crashed_instance_leaves_a_lock_the_next_launch_takes` (the handle closed without `unlock`: the next launch takes the lock; the lock file is never removed), `a_failed_registry_write_changes_neither_the_list_nor_the_file`, `cleanup_holds_the_owner_guard_from_its_check_to_its_removal` (a deletion path stopped by a hook after its check, inside the guard; a description write for a pass in that folder started on another thread reports through a hook that it waits for the guard and has written nothing until the removal ends; the reverse order: a description write stopped inside the guard, then a deletion whose check runs after it and removes nothing), `a_damaged_description_is_listed_and_removed_only_by_discard`, `a_session_switch_during_storing_stores_the_refused_snapshot`, `two_refusals_are_stored_in_refusal_order`, `the_original_journal_and_take_files_survive_every_owner_state`, `a_recovery_refusal_is_stored_with_its_crash_folder_identity`, `a_refused_place_again_changes_nothing_and_keeps_the_owner_and_listing` (Place Again, Place on New Tracks: no new step, no relisting, document, history and messages unchanged), `an_undone_record_step_does_not_change_what_is_stored` | the description written after the job is queued (the crash-after-refusal test finds nothing); launch scanning folders (the registry-only test lists the unregistered description); the entry removed before storage (the restart test offers nothing); the record released on failure (the restart test offers nothing); the manifest written before the snapshot (the crash-step test offers an incomplete pass); the entry and description kept after storing (two offers); release decided by `validate` (the unavailable round trip test fails); a retention that stores into the snapshot ticket (the ticket test fails); the MIDI stage run on the UI thread (the UI-thread test counts an extra write); Restore into any open document (the origin test lists the pass in the other document); "stored" said at the refusal (the message test fails); every landed write a retry (the event test counts attempts); the partial journal retained when the events were held (the reconstruction test fails); a deletion path without the owner check (the cleanup test finds a file gone); Discard enabled while storing (the discard test publishes after discard); Discard enabled while events are held (the MIDI-in-memory test ends the record with the events); the second launch continuing past the held lock (the settings folder test sees a log file or a changed byte); a lock error taken as another running transit (the error test exits); the instance lock file removed at shutdown (the crash test finds it gone); the registry list changed before the write returned (the failed-write test sees the entry); the owner guard released between check and removal (the guard test sees the description written before the removal); a never-written description taken as removed (the retry test sees the record `Missing`); a reader taking the journal's own result before the description (the original-path test reads complete); the kept manifest's standing ignored (the committed-reconstruction test reads cut off); cleanup checking only the registry (the discovery test finds a folder gone); a pending standing read by what its partial journal looks like (the known-incomplete test stores the prefix as complete); the MIDI stage gated on the registry entry (the registry-failure case has no complete journal); a failed removal reported as done (the failed-discard test sees the record end) |
+| O3 | Ownership, engine and host: the instance lock at startup and the second launch's message (O.1.10), the pass description (its schema and reader, written at the refusal, O.1.2), the registry kept in memory and written whole (O.1.3), finding descriptions at launch and on open, and an unreadable registry skipping launch cleanup (O.1.6), the owner record and list with lookup by identity and collisions (O.1.4, O.1.5), the owner guard (O.1.8), every deletion path running the on-disk check before it removes (O.1.8: `Autosave::discard`, the replacement of old audio copies, `leftovers`' removals, `journal_pass`'s placed-journal removal, `autosave::discard` and the release after a recovery, the journal writer's discard and the placed-journal handoff, the temporary root's destructor, the dependency check of the Kept design), Discard with the discarded description and its failure states (O.1.9), the description check's precedence over `Missing` (O.2.8), retention as its own job kind with the MIDI stage independent of registration and of the autosave root, known-incomplete MIDI and every reader's resolution of a pass's MIDI (O.2.2, O.2.3, O.5.7), the storage check as the release test and its result list (O.2.2 to O.2.6), messages and state texts (O.2.7, O.7), retry events and Store Again with Restore (O.2.8, O.2.9), the window's record rows (O.2.10), the quit wait and question (O.2.11), `NoFolder` (O.3), recovery refusals retained with their crash folder (O.4.2). It is the "live Stop and recovery supply identities and publish kept folders" part of the Kept design's installment 4 and lands in that installment's landing, under its rule that nothing kept is published or reachable before then. | A refused pass is described beside its files and registered at once, and stored off the UI thread; failures stay in the lasting notice and Kept Recordings and are retried; a crash or a quit loses no description; Quit asks before leaving a pass refused in this run unstored, and says when MIDI would be lost; Discard waits until MIDI held in memory is written; a second launch says transit is already running. | `a_retention_failure_then_restart_offers_the_pass_once` (S.9: exactly one offer, never zero), `the_description_and_its_entry_are_written_at_the_refusal` (its bytes rebuild the plan, membership by original index, timing, listing, reason and journal standing; the entry names its identity and path), `a_description_is_written_in_every_recording_folder_case` (saved session; unsaved with a durable root; no settings folder; temporary root), `the_ui_thread_writes_only_the_description_and_the_registry` (the UI thread's file writes from the refusal to the next frame, counted through the I/O hooks, are exactly the description and the registry; the journal stage and retention run on the writer), `launch_finds_unstored_passes_only_through_the_registry` (a description in a folder the registry does not name is not listed at launch), `save_as_first_save_and_rename_keep_the_pass_found` (each, then quit and launch: one record, the description unmoved), `opening_a_session_registers_a_description_found_in_its_recording_folder` (a crash between the description and its entry), `a_registry_entry_without_its_description_is_missing_and_discard_removes_the_entry`, `two_descriptions_with_one_identity_are_both_damaged_and_neither_deletes`, `provenance_may_be_anywhere_and_material_must_be_contained` (a session file outside the folder is valid; a take path outside it is damaged), `nothing_says_stored_before_the_storage_check_passes`, `a_manifest_published_before_the_result_is_drained_is_one_stored_offer` (crash after `kept.json`, before the frame drains: launch removes the entry and the description, one offer), `an_unavailable_stored_pass_round_trips_as_stored_after_a_crash_before_polling`, `a_manifest_that_fails_the_storage_check_keeps_the_description`, `a_crash_at_each_publication_step_leaves_exactly_one_offer` (after the description, the entry, the MIDI stage, the folder, the marker, the journal copy, the snapshot and plan, the manifest, the entry's removal, the description's removal: each then launch, the session opened, and `discover` twice: one record or one stored offer, never zero, never two; an interrupted folder removed and redone), `a_crash_while_storing_or_after_a_failure_recreates_the_owner_with_store_again`, `store_again_without_a_snapshot_stores_from_a_document_that_lists_the_pass`, `store_again_restores_only_into_the_origin_session_at_its_rate` (origin open: one "Restore Kept Recording" step, stored; another document, the origin at another rate, an origin file whose identity changed: disabled with the string, document unchanged), `undoing_the_restore_step_removes_only_the_listing` (the attempt still lands, the folder stays; redo lists it again), `a_failed_store_after_restore_keeps_the_listing_and_fails_the_record`, `a_failed_retention_keeps_its_owner_through_a_switch_a_save_and_another_recording`, `a_second_refusal_of_the_same_pass_while_storing_or_failed_reuses_its_owner` (no second job, no replaced request, no second description), `a_retention_job_never_advances_the_snapshot_ticket`, `closing_a_session_does_not_cancel_a_retention_job`, `a_landed_autosave_after_a_failure_retries_once_and_an_old_failure_does_not` (two landed writes after one failure: one retry), `a_stale_attempt_result_does_not_change_the_record`, `a_writer_that_cannot_take_the_job_fails_the_record_at_once`, `a_panic_in_a_retention_job_fails_the_record`, `every_quit_route_waits_for_retention_and_drains_its_results` (menu, close button, system request, lost graphics device, UI panic), `quit_asks_for_a_pass_refused_in_this_run_and_not_for_one_found_on_disk`, `try_again_in_the_quit_question_retries_and_quit_anyway_keeps_the_description`, `cancel_after_the_save_question_returns_to_the_app_with_records_unchanged`, `a_live_journal_failure_is_rebuilt_on_the_writer_before_retention` (header, append, mark and flush failures: the description names the pending reconstruction at Stop; the complete journal written by the stage holds exactly the captured events and marks; the rewritten description names it and keeps the partial journal, byte-identical, as material), `a_crash_before_the_midi_stage_commit_keeps_the_midi_known_incomplete` (the partial journal a newline-terminated prefix of ten records, a header alone, a cut-off line, missing: each stored and offered unavailable with "its MIDI was not fully saved before transit stopped", never complete and never "No MIDI was recorded"; the salvage copy present when the partial journal opens), `an_uncommitted_reconstruction_output_is_never_read_as_complete` (crash recovery of an autosave listing the `-complete` name: with a pending description, known incomplete; with no description and no kept folder, read as cut off), `recovery_by_the_original_journal_path_with_a_pending_description_is_known_incomplete` (a recording autosave names the original journal, a newline-terminated prefix that reads as complete, and a pending description lies beside the take files: known incomplete, never complete), `a_committed_reconstruction_keeps_its_standing_after_its_description_is_removed` (stored, the description removed by the stored result, then a surviving autosave naming the `-complete` journal recovered: complete, from the kept folder's manifest), `a_damaged_description_makes_the_midi_unavailable_for_every_reader` (crash recovery, placement of the tagged entry and retention: unavailable with the reason, never the journal's own result), `the_midi_stage_runs_without_a_registry_entry_an_autosave_root_or_preferences` (a failing registry write, no settings folder, preferences off: in each the complete journal is written and the description committed), `a_failed_midi_stage_keeps_the_events_and_retries`, `discard_is_disabled_while_captured_midi_is_only_in_memory` (an injected MIDI stage failure: Discard disabled with the row text and Store Again enabled, also in a `NoFolder` record; Store Again with the fault cleared commits the journal and Discard is enabled; quitting instead asks the lose-MIDI question), `a_description_never_written_is_written_by_the_next_retry` (an audio-only refusal whose description write fails; the fault cleared; a save: the description and the entry are written and the record is not ended or `Missing`), `a_description_removed_outside_transit_makes_the_record_missing` (a record holding no events), `a_record_holding_midi_whose_description_disappears_rewrites_it_and_is_never_missing` (an injected MIDI stage failure, then the written description removed outside transit: the row keeps Store Again enabled and Discard disabled; Store Again with the fault cleared writes the complete journal and a fresh description naming it as complete, the record is never `Missing`), `quit_asks_the_lose_midi_question_for_every_record_holding_events_whatever_its_state` (a `Failed`, a `NoFolder` and a `Damaged` record, each holding events after an injected MIDI stage failure: the lose-MIDI question names all three), `a_missing_record_without_events_disables_store_again_and_discards_its_entry_only` (a `Missing` record from launch, and one that became `Missing` in this run after its stage committed: Store Again disabled; Discard removes only the registry entry, or nothing when it has none, and ends the record; no other file changes), `a_known_incomplete_discard_survives_a_restart_and_original_journal_recovery` (a pending description found at launch, with a surviving crash folder whose recording autosave names the original journal, a newline-terminated prefix that reads as complete: Discard rewrites the description with `discarded` set and every other field unchanged, then removes the entry; a crash injected between the two leaves an entry that the next launch removes with no record; after a restart there is no record and no row, opening the session registers nothing, cleanup leaves the description and its folder; recovering the crash folder by the original journal path reads the MIDI as known incomplete, never complete, and the new refusal's description keeps the pending standing; the same Discard of a pass whose standing is complete removes its description), `a_recovery_refusal_with_an_untrusted_journal_never_opens_it`, `a_description_that_cannot_be_written_keeps_the_events_and_the_stage_writes_the_journal_then_the_description`, `quit_with_unwritten_midi_asks_the_lose_midi_question_and_waits_for_a_running_stage`, `without_a_settings_folder_a_saved_session_pass_is_found_on_open` (preferences off, the session saved before recording: refuse, quit; a run with a settings folder: nothing at launch, found and registered when the session opens, Store Again, stored, one offer), `without_a_settings_folder_an_unsaved_session_pass_is_not_listed_later` (preferences off, the session unsaved at the refusal and saved afterwards: the quit detail says "transit will not list it again"; a later run opening the saved session lists nothing; the description and take files stay where they were recorded), `a_temporary_root_never_says_stored_and_keeps_its_files_at_shutdown`, `cleanup_never_removes_a_folder_holding_an_owned_file` (each deletion path with a take file, the journal, the description and a resume folder inside the folder it removes), `cleanup_never_relies_on_discovery` (an unregistered description, an unreadable one, and a crash folder whose pass's unregistered description lies in its take files' folder: each deletion path removes nothing of them; a search that fails part way removes nothing; the same crash folder once its pass is stored or discarded is released, unless a discarded description names it as material), `an_unreadable_registry_skips_launch_cleanup_and_says_so_once`, `saving_the_origin_session_while_its_pass_is_owned_leaves_the_material_unchanged`, `discard_is_disabled_while_storing_and_removes_only_the_entry_and_description`, `a_failed_discard_keeps_the_record_and_says_so` (entry removal failing; description removal failing after the entry; for known-incomplete MIDI, the discarded rewrite failing, and the entry removal failing after the rewrite), `a_stored_pass_whose_description_cannot_be_removed_says_so`, `a_launch_window_discard_stopped_by_a_kept_recording_keeps_its_row`, `a_second_launch_against_a_held_instance_lock_exits_without_touching_anything` (the lock held by another handle: the startup decision is "already running" with the message text, with and without a session named; the registry, every description, pass file and file in the settings folder byte-identical afterwards; no log file attached and no preferences read; the output is standard error with no message box for a `--control` launch and one started from a console, and the message box otherwise), `an_instance_lock_error_is_not_taken_for_a_running_transit` (the settings folder a file, read-only, and an injected `TryLockError::Error`: the run starts, keeps no registry, does no launch cleanup, says it once, and a refusal is `NoFolder` with "the settings folder could not be locked"), `a_crashed_instance_leaves_a_lock_the_next_launch_takes` (the handle closed without `unlock`: the next launch takes the lock; the lock file is never removed), `a_failed_registry_write_changes_neither_the_list_nor_the_file`, `cleanup_holds_the_owner_guard_from_its_check_to_its_removal` (a deletion path stopped by a hook after its check, inside the guard; a description write for a pass in that folder started on another thread reports through a hook that it waits for the guard and has written nothing until the removal ends; the reverse order: a description write stopped inside the guard, then a deletion whose check runs after it and removes nothing), `a_damaged_description_is_listed_and_removed_only_by_discard`, `a_session_switch_during_storing_stores_the_refused_snapshot`, `two_refusals_are_stored_in_refusal_order`, `the_original_journal_and_take_files_survive_every_owner_state`, `a_recovery_refusal_is_stored_with_its_crash_folder_identity`, `a_refused_place_again_changes_nothing_and_keeps_the_owner_and_listing` (Place Again, Place on New Tracks: no new step, no relisting, document, history and messages unchanged), `an_undone_record_step_does_not_change_what_is_stored` | the description written after the job is queued (the crash-after-refusal test finds nothing); launch scanning folders (the registry-only test lists the unregistered description); the entry removed before storage (the restart test offers nothing); the record released on failure (the restart test offers nothing); the manifest written before the snapshot (the crash-step test offers an incomplete pass); the entry and description kept after storing (two offers); release decided by `validate` (the unavailable round trip test fails); a retention that stores into the snapshot ticket (the ticket test fails); the MIDI stage run on the UI thread (the UI-thread test counts an extra write); Restore into any open document (the origin test lists the pass in the other document); "stored" said at the refusal (the message test fails); every landed write a retry (the event test counts attempts); the partial journal retained when the events were held (the reconstruction test fails); a deletion path without the owner check (the cleanup test finds a file gone); Discard enabled while storing (the discard test publishes after discard); Discard enabled while events are held (the MIDI-in-memory test ends the record with the events); the second launch continuing past the held lock (the settings folder test sees a log file or a changed byte); a lock error taken as another running transit (the error test exits); the instance lock file removed at shutdown (the crash test finds it gone); the registry list changed before the write returned (the failed-write test sees the entry); the owner guard released between check and removal (the guard test sees the description written before the removal); a never-written description taken as removed (the retry test sees the record `Missing`); a reader taking the journal's own result before the description (the original-path test reads complete); the kept manifest's standing ignored (the committed-reconstruction test reads cut off); cleanup checking only the registry (the discovery test finds a folder gone); a pending standing read by what its partial journal looks like (the known-incomplete test stores the prefix as complete); the MIDI stage gated on the registry entry (the registry-failure case has no complete journal); a failed removal reported as done (the failed-discard test sees the record end); the description check applied before the held-events rule (the disappearing-description test sees the record `Missing` and no journal written); the quit question limited to `Failed` and `NoFolder` records (the quit test quits without asking about the `Damaged` record); the description check stopping a `Missing` record's Discard (the entry-only test keeps the record); Discard removing the description whatever its standing (the known-incomplete Discard test reads the prefix as complete); a discarded description registered when its session is opened (the same test lists a row after the restart); a message box shown for a `--control` launch (the second-launch test sees the box) |
 | O4 | Partial placement (O.5.6). | Place Audio Only and Place Audio and Readable MIDI on a pass whose MIDI is unavailable. | named when it is dispatched | named then |
 | O5 | Recover to New Session for a found pass whose origin session is gone (O.2.9): a new unsaved document at the recorded rate holding the pass's tracks by the inventory, with a mapping of the recorded track ids to the new tracks that the Kept design's placement and the journal's records both follow. | A row action on such a pass. | named when it is dispatched | named then |
 | O6 | Set aside a complete kept folder that fails the storage check (O.2.4): an explicit row action that moves it aside under a new name, never deletes it (it may hold unique material), and stores the pass again. | A row action on a pass whose kept folder could not be read. | named when it is dispatched | named then |
@@ -2272,7 +2338,9 @@ What the code gives, and so all this amendment promises:
     deleted;
   - between the removal of an entry and of its description: an unregistered description of a pass that was
     stored (found stored and removed when its session's folder is next looked at) or discarded (listed again
-    then, as O.1.9 allows).
+    then, as O.1.9 allows);
+  - between a description's rewrite as discarded and the removal of its entry: the next launch removes the entry
+    and makes no record (O.1.6).
 - **A transit that hangs** (alive, not responding) keeps the instance lock: every new launch says transit is
   already running until the hung process is ended. No rule here detects a hang.
 - **A power loss or an operating system crash:** a synced file's contents survive, but a rename, a creation or a
@@ -2332,6 +2400,11 @@ What the code gives, and so all this amendment promises:
   O.1.8's owner guard); a `-complete` journal read as cut off after its description was removed by storage
   (replaced by O.5.7); the storage check's "audio file present" (replaced by its extent); Discard enabled with
   captured events held in memory.
+- Round 5 of this amendment: Discard removing a description whose MIDI is known incomplete, with its stated limit
+  that a later recovery reads the journal as for a pass with no description (replaced by the discarded
+  description, O.1.9); "the record becomes `Missing` and nothing else is done" (replaced by O.2.8's ordered rule);
+  the quit question asked only for `Failed` and `NoFolder` records (O.2.11); the second launch's unconditional
+  message box (O.1.10); "none of them cleans up" for runs whose instance lock failed; "`--report` only reads".
 - What stays: A.4's text and string, the two-part refusal of S.9, S.11 and S.12, 2.5's contract, and the
   behavior of the two changes landed before this.
 
@@ -2380,15 +2453,17 @@ What the code gives, and so all this amendment promises:
    `transit.lock` in the settings folder (O.1.3, O.1.10); the complete journal's name, chosen at Stop, is the
    partial journal's name with `-complete` before its extension.
 6. Discard of an unstored pass removes only its registry entry and description, after a question, and is
-   disabled while storing and while captured MIDI is only in memory (O.1.9).
+   disabled while storing and while captured MIDI is only in memory; when its MIDI is known incomplete, the
+   description is rewritten as discarded instead of removed (settled after judging round 5) (O.1.9).
 7. The date format, the second row line's label of at least eight digits lengthened until unique, and the launch
    row's disambiguation (O.7). Round 1: accepted (full identity internally).
 8. An automatic retry with the same error says nothing new; an explicit retry always ends in a message (O.2.7).
    Round 1: accepted.
 9. The session identity is given at creation and at a load without one, and renewed by a successful Save As and
    in a Save Session Copy In copy; templates carry none (O.4.6).
-10. A second launch shows a message box and exits with status 1, and does not bring the running window forward
-    or hand it the file (a later nicety, O.1.10).
+10. A second launch says so and exits with status 1, on standard error for a `--control` or console launch and
+    in a message box otherwise, and does not bring the running window forward or hand it the file (a later
+    nicety, O.1.10).
 11. Known incomplete is derived from a pending standing read without the events, not written as a standing, so
     a crash needs no rewrite to establish it (O.2.3, O.5.1).
 
@@ -2428,6 +2503,24 @@ cross-process locks, is replaced by one transit per settings folder (round 4, it
 
 The judge's note on the Discard-while-storing test lapses with the two-window tests.
 
+### Round 5 responses
+
+1. **Known-incomplete MIDI survives Discard:** Discard of a pass whose standing is pending rewrites its
+   description as discarded, before the registry entry is removed, instead of removing it; every reader that
+   meets it reads the MIDI as known incomplete (O.1.2, O.1.9, O.5.7), with the restart and original-journal
+   recovery test the judge named. The stated limit is gone, except for a `Damaged` description, whose standing
+   cannot be read (O.1.9).
+2. **`Missing` precedence:** one ordered rule (O.2.8): held events win, so such a record runs its MIDI stage
+   and rewrites its description and is never `Missing`; every record holding events is in the lose-MIDI quit
+   question whatever its state (O.2.11); a `Missing` record without events has Store Again disabled and an
+   entry-only Discard the check does not stop (O.1.9, O.2.9), with a test for each.
+3. **Notes:** the second launch touches nothing once the legacy migration is behind it, and prints to standard
+   error without a box for a `--control` or console launch (O.1.10); runs whose lock failed perform no
+   launch-time cleanup, while explicit Discard and per-session autosave deletion still run there; `--report`
+   writes its report output; the preferences-off control-token write is today's (Context); indirect journal
+   readers such as `io::recording::pass_end` are within O.5.7 and audited in O1; the Stop's wait for a removal
+   under the owner guard has no claimed bound and is measured (O.1.8, open point 2).
+
 ### Cases the earlier change left open, ruled here
 
 1. **A crash during the count-in** was offered as a pass whose MIDI journal is missing although nothing was
@@ -2454,7 +2547,9 @@ The judge's note on the Discard-while-storing test lapses with the two-window te
    number of unstored passes), and a retention running while a recording runs, compete with the take writer
    (read from the code, not measured). O3's builder measures the time of the Stop's writes with one and with a
    hundred unstored passes in the registry, the longest wait for the owner guard a Stop sees while the writer
-   removes a session's autosave folder, and the recorder's lost-input count
+   searches and removes a session's autosave folder (the actual stall is reported; it establishes no bound, and
+   none is claimed: making that wait bounded would need deferred removal with renewed checks, a separate design),
+   and the recorder's lost-input count
    (`Recorder::lost_ms`) in two cases: a retention of a long converted take submitted while a
    recording runs, and a recording started while such a retention is already running. If input is lost in the
    first case, retention jobs wait while a recording runs (the admission rule). If it is lost only in the second,
