@@ -124,9 +124,12 @@ accent outline; a mapped one a small dot at its top right (dimmed when overridde
 stored mapping: port, channel, source, target, range, pass through, scope, Learn and Delete. Since #142
 mappings are also added and edited there (`midi_learn/edit.rs`, `table.rs`, `cells.rs`, `picker.rs`): the
 draft row is window state (`Edit::draft`) until it has a target and a source; target, port, channel, source
-and scope are editable cells. Every change is `midi.map` (a new target or scope: `midi.unmap` and `midi.map`
-merged into one undo step). A learn the window arms (`Edit::learning`) does not replace silently: a source
-another mapping of the same store drives waits on the row for Replace or Cancel; right-click learn keeps
+and scope are editable cells. Every change is one `midi.map`; a new target, scope or port moves the mapping with
+`from` (all or nothing; a move between the session and the profile is one undo step that restores both stores,
+`engine/src/midi_undo.rs`), and a transport row names its port (`midi.unmap` and `from` take `port`, so the
+same button on another port stays). A learn the window arms (`Edit::learning`, one row at a time, let go when a
+learn armed elsewhere takes over) does not replace silently: a source other mappings of the same store drive
+waits on the row for Replace or Cancel, naming every mapping Replace removes; right-click learn keeps
 replacing. One mapping per target stays: choosing a mapped target jumps to its row (`mapping_taken`, either
 scope). A Controller-scope row to a track names the strip position ("Strip 2: Volume").
 

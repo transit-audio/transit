@@ -161,10 +161,15 @@ in the table itself.
   A typed source is stored on Enter or when you leave the field with a changed value.
 - **Editing a row:** click its Target to choose another target (the source and range stay),
   click Port, Ch or Source to retype the source, and choose Session or Controller in Scope to
-  move it. Escape puts a field back; Escape on an empty new row discards it.
+  move it. A move is all or nothing (a target the other scope cannot take leaves the mapping
+  where it was) and one undo step, even between Session and Controller: Undo puts it back where
+  it came from. A transport row belongs to its port: moving or deleting it leaves the same
+  button on another controller alone. Escape puts a field back; Escape on an empty new row
+  discards it.
 - **A source already in use:** the row waits, with a warning glyph, and offers **Replace**
-  (which moves the source here and removes the other mapping) or **Cancel**. Nothing is stored
-  until Replace. Right-click MIDI Learn keeps replacing as it always has.
+  (which moves the source here and removes the other mappings) or **Cancel**; the hover names
+  every mapping Replace removes (a source on any channel overlaps one per channel). Nothing is
+  stored until Replace. Right-click MIDI Learn keeps replacing as it always has.
 - **A target that already has a mapping:** the picker marks it with a link glyph (hover: its
   source); choosing it selects that row instead of adding a second one. A target has one mapping.
 - A transport target belongs to this computer, so its Scope is Controller and cannot change. A
