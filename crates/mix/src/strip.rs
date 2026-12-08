@@ -390,10 +390,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
 
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let StripRender { s, pos, frames, any_solo, live, .. } = *block;
-    // The mute lane, read once per block until slice G2's gate, by the gain-lane evaluator.
-    let auto_mute = t.mixer.automation_mode.reads() && t.lane(&AutoParam::Mute).is_some_and(|l| l.gain_value_at(pos, 0.0) >= 0.5);
     let soloed_out = any_solo && !t.mixer.solo && !t.mixer.solo_safe && !receives_solo(s, t);
-    strip.muted = t.mixer.mute || auto_mute || soloed_out;
     if strip.key_pre || t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
             d.clear();
@@ -404,15 +401,21 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // the member. The VCA's return ramp lives on its own strip, so a released VCA fader goes back to
     // its lane without one here.
     let gains: &crate::compile::GainIndexes = live.gains;
-    let vca = match gains.track(usize::from(strip.track)) {
+    let track = usize::from(strip.track);
+    let vca = match gains.track(track) {
         Some(e) => e.vca.and_then(|i| s.tracks.get(i)),
         None => t.mixer.vca.and_then(|vid| s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)),
     };
-    if vca.is_some_and(|v| v.mixer.mute) {
-        strip.muted = true;
-    }
+    // The gate (ADR 0058, decision 6): the hand gate steps toward closed while the track is muted by
+    // hand, soloed out or behind a muted VCA, and the Mute lane's gate counts its window, each over
+    // the 5 ms switch ramp; the fader multiplies its level by their ratio.
+    let n = switch_samples(s.sample_rate.hz());
+    let open = !(t.mixer.mute || soloed_out || vca.is_some_and(|v| v.mixer.mute));
+    let hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
+    let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
+    let gate = crate::gate::GateRun::new(hand, lane, n, pos, frames, live.monitor_only);
     // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain.
-    let level = crate::fader::Level::track(s, t, gains, usize::from(strip.track), &strip.touch, strip.muted);
+    let mut level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate);
     let Strip { buf, level: curve, gate, .. } = &mut *strip;
     level.render(pos, frames, live.monitor_only, curve, gate, |g| g.apply_in_place(buf, frames));
     strip.touch.rendered(frames);
@@ -466,7 +469,7 @@ pub(crate) fn process_master(
     }
     // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
     // cap and the in-place rule, written into the main mix.
-    let level = crate::fader::Level::master(t, live.gains, usize::from(strip.track), &strip.touch);
+    let mut level = crate::fader::Level::master(t, live.gains, usize::from(strip.track), &strip.touch);
     let Strip { buf, level: curve, gate, .. } = &mut *strip;
     level.render(pos, frames, live.monitor_only, curve, gate, |g| g.apply_into(buf, main, frames));
     strip.touch.rendered(frames);

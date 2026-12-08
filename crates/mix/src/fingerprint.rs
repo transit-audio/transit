@@ -309,7 +309,9 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         midi_checked,
         chase,
         edited,
-        muted,
+        gains,
+        // Scratch for one block's summing stages: written before it is read, sample chunk by chunk.
+        chunk: _,
         // Output only: the gain-reduction reading, the meter and the failure report counters.
         gr: _,
         meter: _,
@@ -409,7 +411,7 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
             w.bool(*chase);
             w.bool(*edited);
             w.bool(*midi_checked);
-            w.bool(*muted);
+            gains.record(w);
             touch.record(w);
             monitor.record(w);
             for (_, fx) in chains {

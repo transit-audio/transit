@@ -1,7 +1,7 @@
 use super::*;
 
 /// Per-block routing gains: `m[src][dst]`.
-type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
+pub(crate) type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
 
 /// How a source is panned: the stereo pan pair (mono uses `[0]`) and the optional surround pan.
 pub(crate) struct PanSpec<'a> {
@@ -227,6 +227,36 @@ pub(crate) fn build_matrix(src_fmt: ChannelFormat, ns: usize, dst_fmt: ChannelFo
     m
 }
 
+/// Row `r` of [`build_matrix`] with `stereo[r]` set to `v` (ADR 0058, decision 10: in every branch
+/// where a lane-driven pan enters, row `r` depends on `stereo[r]` alone, so this is the row's pan law).
+/// The stereo destinations of a mono or stereo source compute the row directly, as `build_matrix`
+/// does; every other case takes its row from `build_matrix`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pan_row(
+    src_fmt: ChannelFormat,
+    ns: usize,
+    dst_fmt: ChannelFormat,
+    nd: usize,
+    stereo: [f32; 2],
+    r: usize,
+    v: f32,
+    surround: Option<&SurroundPan>,
+    law: PanLaw,
+) -> [f32; MAX_CHANNELS] {
+    let mut row = [0.0f32; MAX_CHANNELS];
+    if nd == 2 && !dst_fmt.is_ambisonic() && r < ns && ns <= 2 {
+        let (l, rr) = gains(v, if ns == 1 { law } else { PanLaw::Zero });
+        row[0] = l;
+        row[1] = rr;
+        return row;
+    }
+    let mut st = stereo;
+    if let Some(x) = st.get_mut(r) {
+        *x = v;
+    }
+    build_matrix(src_fmt, ns, dst_fmt, nd, &PanSpec { stereo: st, surround }, law).get(r).copied().unwrap_or(row)
+}
+
 /// `dst[d] += Σ_s src[s] × gain × m[s][d]` for every destination channel (no allocation).
 pub(crate) fn apply_matrix(src: &[Vec<f32>], frames: usize, dst: &mut [Vec<f32>], m: &Matrix, gain: f32) {
     apply_matrix_span(src, 0..frames, dst, m, gain);
@@ -257,6 +287,109 @@ pub(crate) fn apply_matrix_span(src: &[Vec<f32>], span: std::ops::Range<usize>, 
                 acc += src.get(s).and_then(|c| c.get(i)).copied().unwrap_or(0.0) * gain * g;
             }
             *o += acc;
+        }
+    }
+}
+
+/// Samples per chunk of [`apply_matrix_moving`]'s per-sample gains and rows.
+pub(crate) const CHUNK: usize = 64;
+
+/// Per-sample gains and moving rows for one chunk of [`apply_matrix_moving`]: `gains[k]` is the
+/// summing stage's gain at sample `k` of the chunk, `rows[r][d][k]` row `r`'s coefficient into
+/// destination channel `d` there (for the first `moving` rows; the rest are the matrix's).
+pub(crate) struct Chunk {
+    pub(crate) gains: [f32; CHUNK],
+    pub(crate) rows: [[[f32; CHUNK]; MAX_CHANNELS]; 2],
+    pub(crate) moving: usize,
+}
+
+impl Chunk {
+    pub(crate) fn new() -> Self {
+        Chunk { gains: [0.0; CHUNK], rows: [[[0.0; CHUNK]; MAX_CHANNELS]; 2], moving: 0 }
+    }
+}
+
+/// The summing rule per sample (ADR 0058, decisions 5 and 11) over the `n` samples of `chunk` from
+/// frame `start`: at each destination sample the taps whose gain or coefficient is exactly 0 there do
+/// not contribute; with none contributing the destination is untouched; otherwise `acc = +0.0`,
+/// `acc += (x · g) · c` for each contributing source channel in ascending order, then `dst += acc`.
+/// Rows past `chunk.moving` take `m`'s constant coefficients (pruned once, being zero at every sample).
+pub(crate) fn apply_matrix_moving(src: &[Vec<f32>], start: usize, n: usize, dst: &mut [Vec<f32>], m: &Matrix, chunk: &Chunk) {
+    let ns = src.len().min(MAX_CHANNELS);
+    let moving = chunk.moving.min(ns).min(2);
+    let gains = chunk.gains.get(..n).unwrap_or(&[]);
+    for (d, out) in dst.iter_mut().enumerate().take(MAX_CHANNELS) {
+        let mut idx = [(0usize, 0.0f32); MAX_CHANNELS];
+        let mut k = 0;
+        for (s, row) in m.iter().enumerate().take(ns).skip(moving) {
+            let g = row.get(d).copied().unwrap_or(0.0);
+            if g != 0.0
+                && let Some(slot) = idx.get_mut(k)
+            {
+                *slot = (s, g);
+                k += 1;
+            }
+        }
+        let taps = idx.get(..k).unwrap_or(&[]);
+        if taps.is_empty() && moving == 0 {
+            continue;
+        }
+        let Some(out) = out.get_mut(start..start.saturating_add(n)) else { continue };
+        let x = |s: usize| src.get(s).and_then(|c| c.get(start..start + n)).unwrap_or(&[]);
+        // A sample where no term contributes keeps its destination by selection, so the loops
+        // vectorize; a term contributes where its gain and its coefficient are not 0.
+        let row = |r: usize| chunk.rows.get(r).and_then(|rr| rr.get(d)).and_then(|c| c.get(..n)).unwrap_or(&[]);
+        match (moving, taps) {
+            (1, &[]) => {
+                for (((o, &x), &g), &c) in out.iter_mut().zip(x(0)).zip(gains).zip(row(0)) {
+                    let acc = 0.0 + x * g * c;
+                    *o = if g != 0.0 && c != 0.0 { *o + acc } else { *o };
+                }
+            }
+            (2, &[]) => {
+                for (((((o, &x0), &x1), &g), &c0), &c1) in out.iter_mut().zip(x(0)).zip(x(1)).zip(gains).zip(row(0)).zip(row(1)) {
+                    let a0 = if c0 != 0.0 { 0.0 + x0 * g * c0 } else { 0.0 };
+                    let acc = if c1 != 0.0 { a0 + x1 * g * c1 } else { a0 };
+                    *o = if g != 0.0 && (c0 != 0.0 || c1 != 0.0) { *o + acc } else { *o };
+                }
+            }
+            (0, &[(s, c)]) => {
+                for ((o, &x), &g) in out.iter_mut().zip(x(s)).zip(gains) {
+                    let acc = 0.0 + x * g * c;
+                    *o = if g != 0.0 { *o + acc } else { *o };
+                }
+            }
+            (0, &[(s0, c0), (s1, c1)]) => {
+                for (((o, &x0), &x1), &g) in out.iter_mut().zip(x(s0)).zip(x(s1)).zip(gains) {
+                    let acc = 0.0 + x0 * g * c0 + x1 * g * c1;
+                    *o = if g != 0.0 { *o + acc } else { *o };
+                }
+            }
+            _ => {
+                for (j, (o, &g)) in out.iter_mut().zip(gains).enumerate() {
+                    if g == 0.0 {
+                        continue;
+                    }
+                    let i = start + j;
+                    let xs = |s: usize| src.get(s).and_then(|c| c.get(i)).copied().unwrap_or(0.0);
+                    let mut acc = 0.0f32;
+                    let mut any = false;
+                    for (s, rows) in chunk.rows.iter().enumerate().take(moving) {
+                        let c = rows.get(d).and_then(|r| r.get(j)).copied().unwrap_or(0.0);
+                        if c != 0.0 {
+                            acc += xs(s) * g * c;
+                            any = true;
+                        }
+                    }
+                    for &(s, c) in taps {
+                        acc += xs(s) * g * c;
+                        any = true;
+                    }
+                    if any {
+                        *o += acc;
+                    }
+                }
+            }
         }
     }
 }

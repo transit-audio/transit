@@ -268,7 +268,7 @@ fn trim_term<'a>(t: &'a Track, gains: &'a GainIndexes, entry: Option<&'a TrackGa
 /// A level stage's terms and gate for one block, and what it needs to evaluate them.
 pub(crate) struct Level<'a> {
     terms: [Term<'a>; 3],
-    gate: f64,
+    gate: crate::gate::GateRun<'a>,
 }
 
 /// The gain over a block, as [`Level::render`] hands it out.
@@ -317,8 +317,16 @@ impl Gain<'_> {
 
 impl<'a> Level<'a> {
     /// A track's fader stage (decision 4): its Volume term with its own return, its trim lane, its
-    /// VCA's Volume term (the VCA's hold respected, no return ramp); `muted` closes the gate.
-    pub(crate) fn track(s: &'a Session, t: &'a Track, gains: &'a GainIndexes, track: usize, ramps: &TouchRamps, muted: bool) -> Self {
+    /// VCA's Volume term (the VCA's hold respected, no return ramp), times the strip's `gate`
+    /// (decision 6).
+    pub(crate) fn track(
+        s: &'a Session,
+        t: &'a Track,
+        gains: &'a GainIndexes,
+        track: usize,
+        ramps: &TouchRamps,
+        gate: crate::gate::GateRun<'a>,
+    ) -> Self {
         let entry = gains.track(track);
         let vca = match entry {
             Some(e) => e.vca.and_then(|i| s.tracks.get(i)),
@@ -328,12 +336,15 @@ impl<'a> Level<'a> {
             let ve = entry.and_then(|e| e.vca).and_then(|i| gains.track(i));
             volume_term(v, gains, ve, None)
         });
-        Level { terms: [volume_term(t, gains, entry, Some(ramps)), trim_term(t, gains, entry, ramps), vca_term], gate: if muted { 0.0 } else { 1.0 } }
+        Level { terms: [volume_term(t, gains, entry, Some(ramps)), trim_term(t, gains, entry, ramps), vca_term], gate }
     }
 
     /// The master's level stage (decision 12): its Volume term with its own return, no gate.
     pub(crate) fn master(t: &'a Track, gains: &'a GainIndexes, track: usize, ramps: &TouchRamps) -> Self {
-        Level { terms: [volume_term(t, gains, gains.track(track), Some(ramps)), Term::Static(0.0), Term::Static(0.0)], gate: 1.0 }
+        Level {
+            terms: [volume_term(t, gains, gains.track(track), Some(ramps)), Term::Static(0.0), Term::Static(0.0)],
+            gate: crate::gate::GateRun::fixed(1.0),
+        }
     }
 
     /// `D(n)` (decision 4), summed in `f64` in the terms' order.
@@ -440,13 +451,33 @@ impl<'a> Level<'a> {
     /// Hands `out` the stage's gain over the block of `frames` at `pos` (every sample at `pos` when
     /// `stopped`): once, when the stage is constant over the block; else in chunks of the curves'
     /// length, with the per-sample level and gate written into `level` and `gate`.
-    pub(crate) fn render(&self, pos: Samples, frames: usize, stopped: bool, level: &mut [f64], gate: &mut [f64], mut out: impl FnMut(Gain<'_>)) {
+    pub(crate) fn render(&mut self, pos: Samples, frames: usize, stopped: bool, level: &mut [f64], gate: &mut [f64], mut out: impl FnMut(Gain<'_>)) {
         let at = |i: usize| if stopped { pos } else { pos.saturating_add(i as i64) };
         let last = at(frames.saturating_sub(1));
         let mut cursors = [self.terms[0].seek(pos), self.terms[1].seek(pos), self.terms[2].seek(pos)];
-        if self.gate == 0.0 || self.terms.iter().all(|t| t.constant(pos, last)) {
+        let fixed = self.gate.constant();
+        let level_fixed = fixed != Some(0.0) && self.terms.iter().all(|t| t.constant(pos, last));
+        if fixed == Some(0.0) || fixed.is_some() && level_fixed {
             let h = db_to_gain_f64_unrounded(self.db(&mut cursors, pos, 0), FADER_CAP_DB);
-            return out(Gain::Constant((h * self.gate) as f32));
+            return out(Gain::Constant((h * fixed.unwrap_or(0.0)) as f32));
+        }
+        if level_fixed {
+            // A constant level under a moving gate: the level once, the gate per sample (decision 5's
+            // constant level gives the same value at every sample).
+            let h = db_to_gain_f64_unrounded(self.db(&mut cursors, pos, 0), FADER_CAP_DB);
+            let mut stack = ([0.0f64; 64], [0.0f64; 64]);
+            let (level, gate) = if level.is_empty() || gate.is_empty() { (&mut stack.0[..], &mut stack.1[..]) } else { (level, gate) };
+            let chunk = level.len().min(gate.len());
+            let mut start = 0;
+            while start < frames {
+                let n = chunk.min(frames - start);
+                let (l, g) = (level.get_mut(..n).unwrap_or_default(), gate.get_mut(..n).unwrap_or_default());
+                l.fill(h);
+                g.iter_mut().for_each(|m| *m = self.gate.next());
+                out(Gain::Moving { start, level: l, gate: g });
+                start += n;
+            }
+            return;
         }
         // Chunks of the curves' length: the values do not depend on where a chunk starts.
         let mut stack = ([0.0f64; 64], [0.0f64; 64]);
@@ -478,10 +509,43 @@ impl<'a> Level<'a> {
                 } else {
                     db_to_gain_f64_unrounded(self.db(&mut cursors, p, i), FADER_CAP_DB)
                 };
-                *m = self.gate;
+                *m = self.gate.next();
             }
             out(Gain::Moving { start, level: level.get(..n).unwrap_or_default(), gate: gate.get(..n).unwrap_or_default() });
             start += n;
         }
     }
 }
+
+/// A resolved mixer lane of a track beyond the fader's (ADR 0058 G2).
+#[derive(Clone, Copy)]
+pub(crate) enum MixerLane {
+    Mute,
+    Pan(usize),
+    SendLevel(usize),
+    SendPan(usize),
+    SendMute(usize),
+}
+
+/// The lane `which` of the track `t` at `track` in the plan's session, when it has points, with its
+/// group index; a table that does not cover the track finds the lane by searching (no index).
+pub(crate) fn mixer_lane<'a>(
+    t: &'a Track,
+    gains: &'a GainIndexes,
+    track: usize,
+    which: MixerLane,
+) -> Option<(&'a AutomationLane, Option<&'a [u32]>)> {
+    let entry = gains.track(track);
+    let byte = |i: usize| u8::try_from(i).unwrap_or(u8::MAX);
+    let (ix, param) = match which {
+        MixerLane::Mute => (entry.map(|e| e.mute.as_ref()), AutoParam::Mute),
+        MixerLane::Pan(i) => (entry.map(|e| e.pan.get(i).and_then(Option::as_ref)), AutoParam::Pan(byte(i))),
+        MixerLane::SendLevel(i) => (entry.map(|e| e.sends.get(i).and_then(|x| x.level.as_ref())), AutoParam::SendLevel(byte(i))),
+        MixerLane::SendPan(i) => (entry.map(|e| e.sends.get(i).and_then(|x| x.pan.as_ref())), AutoParam::SendPan(byte(i))),
+        MixerLane::SendMute(i) => (entry.map(|e| e.sends.get(i).and_then(|x| x.mute.as_ref())), AutoParam::SendMute(byte(i))),
+    };
+    lane_of(t, gains, ix, |p| *p == param)
+}
+
+pub(crate) mod pan;
+pub(crate) mod send;

@@ -10,6 +10,9 @@ pub(crate) struct MixOut<'a> {
     pub(crate) law: PanLaw,
     /// The slowest path into the main mix this block ([`pdc_visit`]).
     pub(crate) main_arrival: usize,
+    /// The plan's resolved mixer lanes and their group indexes (ADR 0058), from the same plan as the
+    /// session the strip renders with.
+    pub(crate) gains: &'a crate::compile::GainIndexes,
 }
 
 pub(crate) struct PdcWalk<'a> {
@@ -73,14 +76,21 @@ pub(crate) fn pdc_visit(t: &Track, st: &mut Strip, at: usize, live: bool, walk: 
 /// this block is a routing loop's feedback and is dropped. Returns the longest delay a plan-mode
 /// line had to clamp (0: none).
 pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usize, out: MixOut<'_>) -> usize {
-    let MixOut { busses, main, main_fmt, sinks, law, main_arrival } = out;
+    let MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains } = out;
     // Hardware inserts: what the strip sent goes into its send path's sink, where the device plays it.
     for h in &strip.hw {
         h.flush(sinks, frames);
     }
-    let Strip { buf, pre, tap, tap_pre, outbuf, muted, pdc_out, pdc_pos, edges, sink_routes, touch, .. } = strip;
+    let Strip { buf, pre, tap, tap_pre, outbuf, gains: live, chunk, pdc_out, pdc_pos, edges, sink_routes, touch, track, .. } = strip;
     let touch = *touch;
-    let (o, at, muted) = (*pdc_out, *pdc_pos, *muted);
+    let (o, at, track) = (*pdc_out, *pdc_pos, usize::from(*track));
+    // This block's gate as the strip's render left it (ADR 0058, decision 6), read by pre-fader sends.
+    let (n_s, stopped, strip_hand) = (live.n, live.stopped, live.block);
+    let mut spare = None;
+    let chunk = match chunk.first_mut() {
+        Some(c) => c,
+        None => spare.insert(crate::matrix::Chunk::new()),
+    };
     // The delay of an edge into `r`, `None` when it is dropped (a loop's feedback, or nowhere).
     let delay_of = |busses: &BusTable, sinks: &[Sink], edge: usize, r: &Route| match r {
         Route::Main => Some(main_arrival.saturating_sub(o)),
@@ -127,19 +137,32 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         (from != 0 || to != 0).then_some((from, to, done))
     };
     let src_fmt = strip_format(t, buf.len());
-    for (i, snd) in t.mixer.sends.iter().enumerate() {
+    use crate::fader::{MixerLane, mixer_lane};
+    for (i, (snd, &hand)) in t.mixer.sends.iter().zip(live.send_block.iter()).enumerate() {
+        // The send's hand gate as the strip's render started it (it counts every rendered sample).
         let Some(snd) = snd else { continue };
         if !matches!(snd.target, Route::Bus(_) | Route::Hardware(_)) {
             continue;
         }
         let Some(d) = delay_of(busses, sinks, i + 1, &snd.target) else { continue };
         let read = plan(i + 1, d, snd.pre_fader);
-        if snd.mute || muted {
-            continue;
-        }
-        let lvl = send_level(t, &touch, i, snd.level_db, pos);
-        let gain = db_to_gain(lvl);
-        if gain <= 0.0 {
+        // The send's gain per sample (decision 11): its level, its own gate and, pre-fader, the
+        // strip's gate, rounded once; a whole block is skipped only when it is exactly 0 throughout.
+        let level = crate::fader::send::SendLevel::new(t, mixer_lane(t, gains, track, MixerLane::SendLevel(i)), i, snd.level_db, &touch);
+        let param = AutoParam::SendMute(u8::try_from(i).unwrap_or(u8::MAX));
+        let mute = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::SendMute(i)), &param);
+        let strip_gate = if snd.pre_fader {
+            let lane = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::Mute), &AutoParam::Mute);
+            crate::gate::GateRun::new(strip_hand, lane, n_s, pos, frames, stopped)
+        } else {
+            crate::gate::GateRun::fixed(1.0)
+        };
+        let gain = crate::summing::StageGain::Send {
+            level: level.run(pos, frames, stopped),
+            gate: crate::gate::GateRun::new(hand, mute, n_s, pos, frames, stopped),
+            strip: strip_gate,
+        };
+        if gain.is_zero() {
             continue;
         }
         let src: &[Vec<f32>] = match (read, snd.pre_fader) {
@@ -165,11 +188,18 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
             },
             _ => continue,
         };
-        // Mono sends use the send's own pan; stereo sends go straight to L/R.
-        let stereo = if src.len() == 1 { [snd.pan, 0.0] } else { [-1.0, 1.0] };
+        // Mono sends use the send's own pan, its SendPan lane read per row (decision 10); stereo
+        // sends go straight to L/R.
+        use crate::fader::pan::PanTerm;
+        let (pans, rows) = if src.len() == 1 {
+            let param = AutoParam::SendPan(u8::try_from(i).unwrap_or(u8::MAX));
+            ([PanTerm::new(t, mixer_lane(t, gains, track, MixerLane::SendPan(i)), &param, snd.pan, &touch), PanTerm::fixed(0.0)], 1)
+        } else {
+            ([PanTerm::fixed(-1.0), PanTerm::fixed(1.0)], 0)
+        };
         let surround = snd.surround.as_ref().or(if snd.follow_main_pan { t.mixer.surround.as_ref() } else { None });
-        let m = build_matrix(src_fmt, src.len(), dst_fmt, dst_buf.len(), &PanSpec { stereo, surround }, law);
-        apply_matrix(src, frames, dst_buf, &m, gain);
+        let stage = crate::summing::Stage { src, src_fmt, dst: dst_buf, dst_fmt, law, surround, pans, rows };
+        crate::summing::sum_into(stage, gain, pos, frames, stopped, chunk);
     }
     let Some(d) = delay_of(busses, sinks, 0, &t.mixer.output) else { return clamped };
     let src: &[Vec<f32>] = match plan(0, d, false) {
@@ -191,14 +221,17 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         },
         _ => return clamped,
     };
-    let mut start = 0;
-    while start < frames {
-        let (at, end) = pan_segment(t, pos, start, frames);
-        let spec = PanSpec { stereo: [pan_at(t, &touch, 0, at, start), pan_at(t, &touch, 1, at, start)], surround: t.mixer.surround.as_ref() };
-        let m = build_matrix(src_fmt, src.len(), dst_fmt, dst.len(), &spec, law);
-        apply_matrix_span(src, start..end, dst, &m, 1.0);
-        start = end;
-    }
+    // The output matrix: each pan row at its knots per sample (decision 10), gain 1.
+    use crate::fader::pan::PanTerm;
+    let pan = |r: usize| {
+        let base = t.mixer.pan.get(r).copied().unwrap_or(if r == 0 { 0.0 } else { 1.0 });
+        let param = AutoParam::Pan(u8::try_from(r).unwrap_or(u8::MAX));
+        PanTerm::new(t, mixer_lane(t, gains, track, MixerLane::Pan(r)), &param, base, &touch)
+    };
+    // Rows a pan lane drives: those of a mono or stereo source (a wider source pans by its layout).
+    let rows = if src.len() <= 2 { src.len() } else { 0 };
+    let stage = crate::summing::Stage { src, src_fmt, dst, dst_fmt, law, surround: t.mixer.surround.as_ref(), pans: [pan(0), pan(1)], rows };
+    crate::summing::sum_into(stage, crate::summing::StageGain::One, pos, frames, stopped, chunk);
     clamped
 }
 

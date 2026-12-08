@@ -62,7 +62,7 @@ impl TailCtx<'_, '_> {
             }
             crate::input_meter::measure_strip(t, st, live_in, frames, host_frame);
             st.meter.plugin_failures = st.failures;
-            let need = route_into(t, st, pos, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival });
+            let need = route_into(t, st, pos, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains });
             status.note_capacity(need, st);
         }
         // Phase 2: auxes in dependency order (they read busses).
@@ -116,7 +116,7 @@ impl TailCtx<'_, '_> {
             }
             crate::input_meter::measure_strip(t, st, live_in, frames, host_frame);
             st.meter.plugin_failures = st.failures;
-            let need = route_into(t, st, pos, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival });
+            let need = route_into(t, st, pos, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains });
             status.note_capacity(need, st);
         }
     }

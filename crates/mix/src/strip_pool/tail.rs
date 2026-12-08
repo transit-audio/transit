@@ -68,6 +68,7 @@ impl TailWork<'_> {
                 sinks: self.sinks,
                 law: self.law,
                 main_arrival: self.latency.main,
+                gains: b.live.gains,
             },
         );
         self.status.note_capacity(need, st);

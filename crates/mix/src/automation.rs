@@ -258,47 +258,6 @@ pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: 
     }
 }
 
-pub(crate) fn pan_at(t: &Track, ramps: &TouchRamps, idx: usize, pos: Samples, offset: usize) -> f32 {
-    let base = t.mixer.pan.get(idx).copied().unwrap_or(if idx == 0 { 0.0 } else { 1.0 });
-    let param = AutoParam::Pan(u8::try_from(idx).unwrap_or(0));
-    if t.mixer.automation_mode.reads()
-        && let Some(l) = t.lane(&param)
-        && !l.points.is_empty()
-    {
-        return touch::lane_value(t, Some(ramps), &param, l, base, pos, offset);
-    }
-    base
-}
-
-/// Pan automation is read on a grid of [`PAN_STEP`] timeline samples rather than once per block,
-/// so playback (callback-sized blocks) and bounces (1024-frame blocks) pan identically.
-const PAN_STEP: Samples = 64;
-
-/// The position to read the pan at for the frames from `start` of the block at `pos`, and the end
-/// of the frames that share it. Without pan automation the whole block shares one pan.
-pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize) -> (Samples, usize) {
-    let automated = t.mixer.automation_mode.reads() && t.automation.iter().any(|l| matches!(l.param, AutoParam::Pan(_)) && !l.points.is_empty());
-    if !automated {
-        return (pos, frames);
-    }
-    let here = pos.saturating_add(start as i64);
-    let at = here.div_euclid(PAN_STEP).saturating_mul(PAN_STEP);
-    let left = usize::try_from(at.saturating_add(PAN_STEP).saturating_sub(here)).unwrap_or(1).max(1);
-    (at, start.saturating_add(left).min(frames))
-}
-
-/// Send `i`'s level for the block at `pos` (its start value).
-pub(crate) fn send_level(t: &Track, ramps: &TouchRamps, i: usize, base: f32, pos: Samples) -> f32 {
-    let param = AutoParam::SendLevel(u8::try_from(i).unwrap_or(0));
-    if t.mixer.automation_mode.reads()
-        && let Some(l) = t.lane(&param)
-        && !l.points.is_empty()
-    {
-        return touch::lane_value(t, Some(ramps), &param, l, base, pos, 0);
-    }
-    base
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

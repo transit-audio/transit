@@ -52,13 +52,15 @@ fn slot_shape(kind: CellKind, s: &PluginSlot) -> Shape {
     Shape { kind, ch: u16::try_from(s.ch).unwrap_or(u16::MAX), layout: s.layout }
 }
 
-/// Moves a strip's running state into a new strip shell: note chasing, mute, gain
+/// Moves a strip's running state into a new strip shell: note chasing, the gain live state, gain
 /// reduction, the monitoring gate, latency, failures, meter, and its delay lines whole (with their contents and
 /// capacity) where the shell holds placeholders for them. A shell with real (larger) lines keeps
 /// them. Only swaps and copies; what the shell had goes back with the old strip.
 fn move_strip(old: &mut Strip, new: &mut Strip) {
     new.chase = old.chase;
-    new.muted = old.muted;
+    // The hand gates go on: a mute, a solo or a send mute in the same publish ramps from where the
+    // old strip's counters were (ADR 0058, decision 15).
+    new.gains = old.gains;
     new.gr = old.gr;
     new.latency = old.latency;
     new.failures = old.failures;

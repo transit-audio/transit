@@ -150,7 +150,8 @@ pub(crate) fn held(t: &Track, is: impl Fn(&AutoParam) -> bool) -> bool {
 /// A returning term `offset` samples into the block (ADR 0058, decision 8): `base + (lane - base) *
 /// w` in `f64`, `w = 1 - left/len` with `left` the return's samples left at that sample; the lane's
 /// own value, selected, once none are left. `ret` is [`TouchRamps::returning`] at the block's first
-/// sample. The fader stage calls it per sample, [`lane_value`] at its reader's offset.
+/// sample. The gain path calls it per sample (the fader stage, a send's level, a pan row's
+/// coefficients).
 #[inline]
 pub(crate) fn blend(base: f64, lane: f64, ret: Option<(u32, u32)>, offset: usize) -> f64 {
     let Some((left, len)) = ret else { return lane };
@@ -161,30 +162,9 @@ pub(crate) fn blend(base: f64, lane: f64, ret: Option<(u32, u32)>, offset: usize
     base + (lane - base) * (1.0 - f64::from(left) / f64::from(len))
 }
 
-/// What a reader applies for the mixer gain lane `param` of `t` `offset` frames into the block, at
-/// timeline position `at`, rounded once to `f32`: the static `base` while the control is held, the
-/// lane's value by the gain-lane evaluator (ADR 0058, decision 2) otherwise, eased in from `base`
-/// while the parameter returns ([`blend`]). `ramps` is the track's own strip table (`None` reads
-/// without a return ramp: a VCA master read from a member strip). Pan and send level read here once
-/// per pan cell and block (until slice G2); the fader stage evaluates the same terms per sample.
-pub(crate) fn lane_value(
-    t: &Track,
-    ramps: Option<&TouchRamps>,
-    param: &AutoParam,
-    lane: &AutomationLane,
-    base: f32,
-    at: Samples,
-    offset: usize,
-) -> f32 {
-    if held(t, |p| p == param) {
-        return base;
-    }
-    let v = lane.gain_value_at(at, base);
-    blend(f64::from(base), v, ramps.and_then(|r| r.returning(param_key(param))), offset) as f32
-}
-
-/// [`lane_value`] for an insert or instrument parameter (`slot`, `name`), without building an
-/// [`AutoParam`] (that allocates). Also returns the ramp samples left at `offset` (0 when not
+/// What an insert or instrument parameter (`slot`, `name`) applies, without building an
+/// [`AutoParam`] (that allocates): the static `base` while held, today's device-lane value otherwise,
+/// eased in from `base` while it returns. Also returns the ramp samples left at `offset` (0 when not
 /// returning) and whether it is held, so the caller holds back the lane's breakpoints until the
 /// ramp is over.
 pub(crate) fn plugin_value(t: &Track, ramps: &TouchRamps, slot: u8, name: &str, lane: &AutomationLane, base: f32, at: Samples) -> (f32, u32, bool) {

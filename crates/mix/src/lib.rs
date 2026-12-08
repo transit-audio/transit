@@ -96,6 +96,7 @@ mod fingerprint;
 mod fm_loop_wrap_tests;
 #[cfg(test)]
 mod frozen_state_tests;
+mod gate;
 mod graph;
 #[cfg(test)]
 mod grid_end_tests;
@@ -155,6 +156,7 @@ mod sample_tap;
 mod sampler_link;
 #[cfg(test)]
 mod sampler_link_tests;
+mod summing;
 #[cfg(test)]
 mod synth_level_tests;
 pub use sampler_link::{check_sampler_patch, silent_sampler_zones};
@@ -173,7 +175,7 @@ mod touch;
 #[cfg(test)]
 mod touch_tests;
 
-use automation::{apply_params, pan_at, pan_segment, send_level, transport_at};
+use automation::{apply_params, transport_at};
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
 /// for the tests and the clip-path bench (`examples/clip_path_bench.rs`, ADR 0056 decision 8.8, which
 /// builds with the dev-dependency on this crate that turns `testing` on); not an API.
@@ -198,7 +200,7 @@ pub use instance::{
     instance_specs, realtime_instance_specs,
 };
 use key::{KeyBank, KeyEnd, KeyIn, KeySpec};
-use matrix::{PanSpec, apply_matrix, apply_matrix_span, build_matrix, identity_matrix};
+use matrix::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 pub use matrix::{fold_down_stereo, itu_stereo_fold};
 use midi::{ClipEvent, chase_controllers, notes_across, release_edited_clip_notes, schedule_notes, sorted_clip_events};
 #[cfg(test)]
@@ -636,7 +638,12 @@ struct Strip {
     /// An edit was adopted since the instrument's last block: its clip notes are checked against
     /// the new session ([`midi::release_edited_clip_notes`], #556).
     edited: bool,
-    muted: bool,
+    /// The gate's and the sends' live state (ADR 0058 G2: the hand gate counters, kept with the
+    /// strip and moved with it), and this block's strip gate for its routing.
+    gains: gate::StripGains,
+    /// Scratch for the summing stages' per-sample gains and pan rows (one chunk, allocated by the
+    /// compiler and counted in `strip_bytes`; empty in a strip shell). Nothing in it carries over.
+    chunk: Vec<matrix::Chunk>,
     gr: f32,
     /// Per-clip effect chains (Clip Effects) and a scratch buffer to render clips into.
     clip_fx: ClipFxTable,
@@ -924,7 +931,8 @@ impl Strip {
             midi_checked: false,
             chase: true,
             edited: false,
-            muted: false,
+            gains: gate::StripGains::default(),
+            chunk: Vec::new(),
             gr: 0.0,
             clip_fx: ClipFxTable::default(),
             clipbuf: Vec::new(),

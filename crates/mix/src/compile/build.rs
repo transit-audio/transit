@@ -144,6 +144,8 @@ impl PlanCompiler {
             // The fader's per-sample level and gate curves (ADR 0058, decision 16), counted in `strip_bytes`.
             st.level = vec![0.0; block];
             st.gate = vec![0.0; block];
+            // The summing stages' scratch (ADR 0058 G2), counted in `strip_bytes`.
+            st.chunk = vec![crate::matrix::Chunk::new()];
             st.mode_bypass = t.mixer.inserts.iter().map(|ins| ins.as_ref().is_some_and(|ins| desc.bypass.contains(&ins.uid.get()))).collect();
             st.plugins = (0..t.mixer.inserts.len()).map(|_| None).collect();
             // A cell per chain position up to the last hosted MIDI effect stage (ADR 0064, 8.2).

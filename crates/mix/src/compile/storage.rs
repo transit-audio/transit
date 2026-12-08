@@ -23,7 +23,7 @@ pub(crate) fn strip_bytes(ch: usize, block: usize, cap: usize, inserts: usize, c
     let f = size_of::<f32>();
     let bufs = mul(mul(mul(ch, block)?, 4)?, f)?;
     let scratch = mul(block, f)?;
-    let curves = mul(mul(block, 2)?, size_of::<f64>())?;
+    let curves = add(mul(mul(block, 2)?, size_of::<f64>())?, size_of::<crate::matrix::Chunk>())?;
     let delays = if cap == 0 { 0 } else { mul(mul(mul(ch, add(cap, block)?)?, 2)?, f)? };
     let slots = mul(inserts, size_of::<Option<PluginSlot>>() + size_of::<bool>())?;
     let entries = mul(clips, size_of::<(u64, ClipFx)>())?;

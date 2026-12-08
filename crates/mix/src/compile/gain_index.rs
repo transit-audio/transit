@@ -40,7 +40,8 @@ pub(crate) struct LaneIx {
     pub(crate) index: Option<(usize, usize)>,
 }
 
-/// What one track's fader stage reads (ADR 0058, decision 4): the track's Volume lane and trim lane
+/// What one track's gain path reads (ADR 0058, decisions 4, 6, 10 and 11): the track's Volume lane and
+/// trim lane, its Mute lane, its two Pan lanes and each send's SendLevel, SendPan and SendMute lanes
 /// when each has points (the first lane of each, as `Track::lane` finds it), and the index of its VCA
 /// track in the plan's session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -48,6 +49,17 @@ pub(crate) struct TrackGain {
     pub(crate) volume: Option<LaneIx>,
     pub(crate) trim: Option<LaneIx>,
     pub(crate) vca: Option<usize>,
+    pub(crate) mute: Option<LaneIx>,
+    pub(crate) pan: [Option<LaneIx>; 2],
+    pub(crate) sends: [SendLanes; SEND_SLOTS],
+}
+
+/// One send's resolved lanes (ADR 0058, decision 11).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SendLanes {
+    pub(crate) level: Option<LaneIx>,
+    pub(crate) pan: Option<LaneIx>,
+    pub(crate) mute: Option<LaneIx>,
 }
 
 /// Every group index of a plan, in one table (one `u32` per point, offsets within each lane), and
@@ -176,10 +188,19 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             index: entries.get(first_entry..).unwrap_or_default().iter().find(|e| e.owner == IndexOwner::Lane(lane)).map(|e| (e.start, e.len)),
         };
         let vca = t.mixer.vca.and_then(|vid| s.tracks.iter().position(|x| x.id.0 == vid && x.kind == TrackKind::Vca));
+        let of = |param: AutoParam| first_lane(t, |p| *p == param).map(resolve);
+        let mut sends = [SendLanes::default(); SEND_SLOTS];
+        for (i, x) in sends.iter_mut().enumerate() {
+            let i = u8::try_from(i).unwrap_or(u8::MAX);
+            *x = SendLanes { level: of(AutoParam::SendLevel(i)), pan: of(AutoParam::SendPan(i)), mute: of(AutoParam::SendMute(i)) };
+        }
         tracks.push(TrackGain {
-            volume: first_lane(t, |p| *p == AutoParam::Volume).map(resolve),
+            volume: of(AutoParam::Volume),
             trim: first_lane(t, AutoParam::is_trim_lane).map(resolve),
             vca,
+            mute: of(AutoParam::Mute),
+            pan: [of(AutoParam::Pan(0)), of(AutoParam::Pan(1))],
+            sends,
         });
     }
     GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice() }
