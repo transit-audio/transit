@@ -1,7 +1,7 @@
 //! Crash-recovery copies of open sessions, one folder each, written in the background, and the
 //! recovery of the ones left behind with unsaved work.
 
-use crate::io::{Recording, open_session_reason, open_session_retained, sanitize_name};
+use crate::io::{Recording, open_session_holding, open_session_retained, sanitize_name};
 use crate::{Engine, EngineError, Result};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -423,19 +423,28 @@ pub struct Recovery {
 /// The pass is refused and listed under its plan's identity (ADR 0039 amendment 2026-12-08, O.4):
 /// a take the autosave lists for that identity is found by its index in the plan, whatever path its
 /// source has now; a listing of that identity that is not consistent with the plan reads and
-/// places nothing. A plan an older build wrote, without an identity, is given one before anything
-/// is tagged: its folder's `recovered-pass`, else a new one written there (synced) first; when
-/// neither can be had, the pass is refused untagged and found by path, as before.
+/// places nothing, and the snapshot is opened without loading that pass's media, so none of it is
+/// read. A plan an older build wrote, without an identity, is given one before anything is tagged:
+/// its folder's `recovered-pass`, else a new one written there (synced) first; when neither can be
+/// had, the pass is refused untagged and found by path, as before.
 pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     if crate::kept_pass::is_new_format(&left.dir) {
         return Err(EngineError::Io(format!("{}: a kept recording's folder is not recovered as an autosave", left.dir.display())));
     }
-    let (mut s, mut missing) = open_left(&left.dir, left.origin.as_deref(), true)?;
     let mut plan = plan_of(&left.dir);
     if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
         p.pass_id = established_identity(e, &left.dir);
     }
-    if let Some(why) = plan.as_ref().and_then(|p| Some(crate::io::inconsistent_listing(&s, p, p.pass_id?)).flatten()) {
+    // The listing is checked against the plan as the snapshot is parsed, before any media is
+    // loaded: a pass whose listing is not consistent has none of its sources read (O.4.3).
+    let mut inconsistent = None;
+    let (mut s, mut missing) = open_left_holding(&left.dir, left.origin.as_deref(), &mut |s| {
+        let Some((p, id)) = plan.as_ref().and_then(|p| Some((p, p.pass_id?))) else { return Vec::new() };
+        let Some(why) = crate::io::inconsistent_listing(s, p, id) else { return Vec::new() };
+        inconsistent = Some(why);
+        s.unplaced_takes.iter().filter(|u| u.pass() == Some(id)).filter_map(transit_model::UnplacedTake::source).collect()
+    })?;
+    if let Some(why) = inconsistent {
         // Nothing is read, repaired or placed; the entries stay listed (O.4.3).
         home_relative(&mut s, left.origin.as_deref());
         install(e, s, left.origin.clone());
@@ -487,14 +496,31 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
 /// came from, not to the autosave folder it was read from, which goes once it is recovered: a save
 /// resolves relative paths against this (#572). Returns it and the media that could not be loaded.
 pub(crate) fn open_left(dir: &Path, origin: Option<&str>, place_unplaced: bool) -> Result<(Session, Vec<String>)> {
-    let mut r = Engine::default();
+    if place_unplaced {
+        return open_left_holding(dir, origin, &mut |_| Vec::new());
+    }
     let session = session_in(dir);
     let links = origin.map_or(session.as_path(), Path::new);
-    let path = session.to_string_lossy();
-    let missing = if place_unplaced { open_session_reason(&mut r, &path, links)? } else { open_session_retained(&mut r, &path, links)? };
+    let mut r = Engine::default();
+    let missing = open_session_retained(&mut r, &session.to_string_lossy(), links)?;
+    Ok((left_session(&r, origin), missing))
+}
+
+/// [`open_left`] with the takes an older build left unplaced placed on open, leaving unloaded the
+/// sources `held` names for the snapshot as parsed (nothing of them is read).
+fn open_left_holding(dir: &Path, origin: Option<&str>, held: &mut dyn FnMut(&Session) -> Vec<SourceId>) -> Result<(Session, Vec<String>)> {
+    let session = session_in(dir);
+    let links = origin.map_or(session.as_path(), Path::new);
+    let mut r = Engine::default();
+    let missing = open_session_holding(&mut r, &session.to_string_lossy(), links, held)?;
+    Ok((left_session(&r, origin), missing))
+}
+
+/// The session `r` opened from an autosave folder, belonging to the folder of its file `origin`.
+fn left_session(r: &Engine, origin: Option<&str>) -> Session {
     let mut s = r.session().clone();
     s.folder = origin.and_then(|o| Path::new(o).parent()).map(Path::to_path_buf);
-    Ok((s, missing))
+    s
 }
 
 /// The saved sources of a recovered `s` relative to the folder of its session file `origin` again.
@@ -545,13 +571,14 @@ fn established_identity(e: &mut Engine, dir: &Path) -> Option<transit_model::Pas
 }
 
 /// The takes of the recording `plan` (the plan `left` holds) to place, repaired, minus those
-/// already placed in `s`. A take `s` already holds as the source of a recording kept but not
-/// placed is not repaired: it stays in the pass (Stop finished it) and is placed or refused with
-/// the rest ([`crate::io::place_pass`] reuses its source). It is found by the plan's pass identity
-/// and its index in the plan for an entry tagged with that identity, whatever path the source has
-/// now (O.4.3), and by its file's path for an untagged entry (an older build's). A take the plan
-/// names that isn't a take file transit recorded, in a folder it records into, is left untouched
-/// and added to `skipped`.
+/// already placed in `s`. A take `s` already lists as a recording kept but not placed is not
+/// repaired: it stays in the pass (Stop finished it) and is placed or refused with the rest
+/// ([`crate::io::place_pass`] reuses its source, or reads its file again when it was listed
+/// without one, and lists it again when it still cannot be read). It is found by the plan's pass
+/// identity and its index in the plan for an entry tagged with that identity, with a source or
+/// without, whatever path the source has now (O.4.3), and by its file's path for an untagged entry
+/// with a loaded source (an older build's). A take the plan names that isn't a take file transit
+/// recorded, in a folder it records into, is left untouched and added to `skipped`.
 fn unfinished_takes(left: &Leftover, s: &Session, plan: &Recording, skipped: &mut Vec<String>) -> Vec<(transit_model::TrackId, PathBuf)> {
     let sources = |untagged_only: bool| -> Vec<SourceId> {
         s.unplaced_takes.iter().filter(|u| !untagged_only || u.pass().is_none()).filter_map(transit_model::UnplacedTake::source).collect()
@@ -561,18 +588,14 @@ fn unfinished_takes(left: &Leftover, s: &Session, plan: &Recording, skipped: &mu
         s.sources.iter().filter(|src| s.pool.get(src.id).is_some() && of(src.id)).filter_map(|src| std::fs::canonicalize(&src.path).ok()).collect()
     };
     let (placed, unplaced) = (loaded(&|id| !kept.contains(&id)), loaded(&|id| untagged.contains(&id)));
-    let member_kept = |i: usize| {
-        plan.pass_id.is_some_and(|p| {
-            s.unplaced_takes
-                .iter()
-                .filter(|u| u.pass() == Some(p) && u.member().is_some_and(|(m, _)| m == i))
-                .any(|u| u.source().is_some_and(|id| s.pool.get(id).is_some()))
-        })
-    };
+    // Listed for the pass, with its source or without one (it could not be read at Stop): either
+    // way the take takes part again, so a refusal lists it again and never drops it.
+    let member_listed =
+        |i: usize| plan.pass_id.is_some_and(|p| s.unplaced_takes.iter().any(|u| u.pass() == Some(p) && u.member().is_some_and(|(m, _)| m == i)));
     let folders = take_folders(left);
     let mut takes = Vec::new();
     for (i, t) in plan.takes.iter().enumerate() {
-        if member_kept(i) {
+        if member_listed(i) {
             takes.push((t.track, t.path.clone()));
             continue;
         }
@@ -784,8 +807,9 @@ fn own_journal(dir: &Path, plan: &Recording) -> Result<Recording> {
 
 /// Delete a leftover autosave, and the MIDI journal it names if it is one transit wrote that no
 /// other folder under the autosave root names in its plan (ADR 0039 amendment 2026-12-08, O.1.8):
-/// a journal outside the leftover's own folder is kept when another offer names it, or when that
-/// cannot be told (the root or a plan in it cannot be read).
+/// a journal outside the leftover's own folder is kept when another plan names it, at any depth
+/// under the root, or when that cannot be told (a folder or a plan in it cannot be read, a path a
+/// plan names cannot be resolved, or the root is larger or deeper than the search goes).
 pub fn discard(left: &Leftover) {
     if let Some(journal) = &left.midi_journal {
         match trusted_journal(left, journal).and_then(|()| unshared_journal(left, journal)) {
@@ -798,10 +822,18 @@ pub fn discard(left: &Leftover) {
     let _ = std::fs::remove_dir_all(&left.dir);
 }
 
+/// How many folders below the autosave root [`unshared_journal`] searches through, and how many
+/// folders it reads at most: a root beyond either keeps the journal.
+const SEARCH_DEPTH: usize = 16;
+const SEARCH_FOLDERS: usize = 10_000;
+
 /// `journal` (named by `left`'s plan) lies in `left`'s own folder, or no other folder under the
-/// autosave root names it in its plan. A root that cannot be listed, a folder whose plan cannot be
-/// read and a path that cannot be resolved all count as naming it: the check holds when it cannot
-/// be completed.
+/// autosave root names it in its plan. The root is searched through its whole tree, folder by
+/// folder in name order, without following links; `left`'s own folder, removed with it, is left
+/// out. Every way the check can stop short counts as naming it, so the journal is kept: a folder
+/// that cannot be listed, a plan that cannot be read, a path a plan names that cannot be resolved
+/// (a path that does not exist is not this journal), a link to a folder, or a tree larger or
+/// deeper than the search goes.
 fn unshared_journal(left: &Leftover, journal: &Path) -> std::io::Result<()> {
     let shared = |why: String| std::io::Error::other(format!("{}: {why}", journal.display()));
     let own = std::fs::canonicalize(&left.dir)?;
@@ -810,21 +842,52 @@ fn unshared_journal(left: &Leftover, journal: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let root = left.dir.parent().ok_or_else(|| shared("the autosave root is unknown".into()))?;
-    for entry in std::fs::read_dir(root)? {
-        let dir = entry?.path();
-        if std::fs::canonicalize(&dir).ok().as_ref() == Some(&own) {
-            continue;
+    let names = |j: &Path| {
+        j == journal
+            || match std::fs::canonicalize(j) {
+                Ok(other) => other == wanted,
+                Err(err) => err.kind() != std::io::ErrorKind::NotFound,
+            }
+    };
+    let mut pending = vec![(root.to_path_buf(), 0)];
+    let mut read = 0;
+    while let Some((dir, depth)) = pending.pop() {
+        read += 1;
+        if read > SEARCH_FOLDERS {
+            return Err(shared(format!("the autosave root holds more than {SEARCH_FOLDERS} folders to search")));
         }
-        match std::fs::symlink_metadata(dir.join(RECORDING)) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-            Ok(_) => {}
+        if depth > 0 {
+            match std::fs::symlink_metadata(dir.join(RECORDING)) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+                Ok(_) => {
+                    let plan = plan_of(&dir).ok_or_else(|| shared(format!("the plan in {} cannot be read", dir.display())))?;
+                    if plan.midi_journal.as_deref().is_some_and(names) {
+                        return Err(shared(format!("another plan names it, or may ({})", dir.display())));
+                    }
+                }
+            }
         }
-        let plan = plan_of(&dir).ok_or_else(|| shared(format!("the plan in {} cannot be read", dir.display())))?;
-        let names = plan.midi_journal.as_deref().is_some_and(|j| j == journal || std::fs::canonicalize(j).ok().as_ref() == Some(&wanted));
-        if names {
-            return Err(shared(format!("another offer names it ({})", dir.display())));
+        let mut folders = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_symlink() {
+                match std::fs::metadata(&path) {
+                    Ok(m) if m.is_dir() => return Err(shared(format!("{} is a link to a folder", path.display()))),
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+                    _ => {}
+                }
+            } else if kind.is_dir() && path != left.dir && std::fs::canonicalize(&path)? != own {
+                folders.push(path);
+            }
         }
+        if !folders.is_empty() && depth >= SEARCH_DEPTH {
+            return Err(shared(format!("folders lie deeper than {SEARCH_DEPTH} under the autosave root")));
+        }
+        folders.sort();
+        pending.extend(folders.into_iter().rev().map(|f| (f, depth + 1)));
     }
     Ok(())
 }

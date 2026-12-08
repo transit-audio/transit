@@ -495,7 +495,9 @@ fn place_core(
     let (midi, midi_takes) = match midi.map(|m| crate::midi_take::commit(e, m, &numbers)) {
         None => (MidiOutcome::Empty, 0),
         Some(Ok((placed, new))) => {
-            if let (Some(None), Some(j)) = (unlist, &journal) {
+            // An older build's untagged entry for the journal goes by its path, whatever identity
+            // the plan has (O.4.4); tagged entries go by their tag below.
+            if let (Some(_), Some(j)) = (unlist, &journal) {
                 self::unlist_journal(e, j);
             }
             (MidiOutcome::Placed(placed), crate::takes::pass::takes_placed(new))
@@ -574,11 +576,15 @@ fn refuse(e: &mut Engine, staged: StagedAudio, r: Refusal<'_>) -> PassPlaced {
     let Refusal { midi, journal, start, why, pass } = r;
     e.warn(format!("{}.", crate::takes::pass::refused_note(&why)));
     // One listing per pass (O.4.4): what the document lists for it already goes first, inside
-    // the same step; removing an entry deletes no file.
+    // the same step; removing an entry deletes no file. A take listed without a source that this
+    // attempt does not list again (its file gone or empty since) keeps its entry: the pass's
+    // listing never loses a take it held.
     if let Some(id) = pass
         && e.session().unplaced_takes.iter().any(|u| u.pass() == Some(id))
     {
-        e.session_mut().unplaced_takes.retain(|u| u.pass() != Some(id));
+        let relisted: Vec<usize> = staged.takes.iter().filter_map(|t| t.member).chain(staged.unplaced.iter().filter_map(|u| u.member)).collect();
+        let kept = |u: &transit_model::UnplacedTake| u.source().is_none() && u.member().is_some_and(|(m, _)| !relisted.contains(&m));
+        e.session_mut().unplaced_takes.retain(|u| u.pass() != Some(id) || kept(u));
     }
     let (unreadable, sources) = refuse_audio(e, staged, &why, pass);
     let unreadable: Vec<transit_model::UnplacedTake> = unreadable.into_iter().map(|u| u.listed(pass)).collect();
@@ -615,10 +621,14 @@ fn unplaced_path(u: &transit_model::UnplacedTake) -> String {
     }
 }
 
-/// A placed journal is no longer a recording kept but not placed.
+/// A placed journal is no longer a recording kept but not placed: its untagged entries (an older
+/// build's) go by their path. An entry tagged with a pass identity is never matched by path
+/// (O.4.4): its pass's placement removes it by its tag.
 fn unlist_journal(e: &mut Engine, journal: &Path) {
     let shown = journal.display().to_string();
-    let listed = |u: &transit_model::UnplacedTake| matches!(u, transit_model::UnplacedTake::File { path, source: None, .. } if *path == shown);
+    let listed = |u: &transit_model::UnplacedTake| {
+        u.pass().is_none() && matches!(u, transit_model::UnplacedTake::File { path, source: None, .. } if *path == shown)
+    };
     if e.session().unplaced_takes.iter().any(listed) {
         e.session_mut().unplaced_takes.retain(|u| !listed(u));
     }

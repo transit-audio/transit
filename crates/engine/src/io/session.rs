@@ -17,6 +17,15 @@ pub fn save_session_as(e: &mut Engine, path: &str) -> Result<usize> {
     save_from(e, &renamed, path, &super::save_media::open_copy)
 }
 
+/// `a` and `b` name one session file: the same path once made a session file's, or two paths that
+/// resolve to one existing file.
+pub(crate) fn same_session_file(a: &str, b: &str) -> bool {
+    let (a, b) = (session_file(a), session_file(b));
+    // Only paths the read root allows are resolved, as `session_file` probes only what it may.
+    let resolved = |p: &Path| crate::file_access::check_read(p).ok().and_then(|()| std::fs::canonicalize(p).ok());
+    a == b || resolved(&a).is_some_and(|x| resolved(&b) == Some(x))
+}
+
 /// A new session identity: 128 bits from the operating system's random source (O.4.6).
 pub fn new_session_id() -> Result<transit_model::SessionId> {
     let mut bytes = [0u8; 16];
@@ -423,23 +432,35 @@ pub fn open_session(e: &mut Engine, path: &str) -> Result<Vec<String>> {
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
-    open_session_as(e, path, links, true, true)
+    open_session_as(e, path, links, true, true, &mut |_| Vec::new())
 }
 
 /// [`open_session_linked`] for a caller that names what it was doing in its own sentence (crash
 /// recovery): a refusal is the model's reason alone, without "Could not open {file}: " and the
 /// private path of the file, so the caller's sentence does not stack a second opener on it (#719).
-pub(crate) fn open_session_reason(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
-    open_session_as(e, path, links, false, true)
+/// The sources `held` names for the session as parsed are not loaded, before any media is read:
+/// they stay in the document unloaded and are not reported missing. Crash recovery holds those of
+/// a pass whose listing is not consistent, whose media is never read (ADR 0039 amendment
+/// 2026-12-08, O.4.3).
+pub(crate) fn open_session_holding(e: &mut Engine, path: &str, links: &Path, held: &mut dyn FnMut(&Session) -> Vec<SourceId>) -> Result<Vec<String>> {
+    open_session_as(e, path, links, false, true, held)
 }
 
-/// [`open_session_reason`] without placing on open any take an older build left unplaced: a kept
-/// recording's snapshot opens with every recording kept but not placed still pending.
+/// [`open_session_holding`], holding nothing, without placing on open any take an older build
+/// left unplaced: a kept recording's snapshot opens with every recording kept but not placed still
+/// pending.
 pub(crate) fn open_session_retained(e: &mut Engine, path: &str, links: &Path) -> Result<Vec<String>> {
-    open_session_as(e, path, links, false, false)
+    open_session_as(e, path, links, false, false, &mut |_| Vec::new())
 }
 
-fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool, place_unplaced: bool) -> Result<Vec<String>> {
+fn open_session_as(
+    e: &mut Engine,
+    path: &str,
+    links: &Path,
+    name_file: bool,
+    place_unplaced: bool,
+    held: &mut dyn FnMut(&Session) -> Vec<SourceId>,
+) -> Result<Vec<String>> {
     let started = std::time::Instant::now();
     let text = read_text(path)?;
     let (mut s, mut stored) = Session::from_json_as_saved(&text).map_err(|err| {
@@ -447,13 +468,14 @@ fn open_session_as(e: &mut Engine, path: &str, links: &Path, name_file: bool, pl
         EngineError::Io(if name_file { open_refusal(path, &err) } else { err.to_string() })
     })?;
     crate::cmd::fill_substituted_defaults(&mut s, stored.as_ref());
+    let held = held(&s);
     let dir = Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
     missing.extend(super::frozen_recording::load(&mut s, links));
     let sampler_sources = sampler_sources(&s);
     repair_source_rates(&mut s, &sampler_sources);
-    for src in &s.sources {
+    for src in s.sources.iter().filter(|src| !held.contains(&src.id)) {
         let rate = if sampler_sources.contains(&src.id) { src.sample_rate } else { s.sample_rate.hz() };
         let decoded = stored_path(&src.path, links)
             .map_err(|why| format!("{}: {why}", src.path))

@@ -20,9 +20,14 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {
-            let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
+            let given = str_param(p, "path").map(str::to_string);
+            let path = given.clone().or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
             refuse_replacing(e, "session.save", &crate::io::session_file(&path), p)?;
-            let written = crate::io::save_session(e, &path)?;
+            // A path naming another file than the document's own is a save to another file, as
+            // Save As: the file gets a new session identity, so two files never share one
+            // (ADR 0039 amendment 2026-12-08, O.4.6). A document never saved has no other file.
+            let elsewhere = given.is_some() && e.path.as_deref().is_some_and(|own| !crate::io::same_session_file(own, &path));
+            let written = if elsewhere { crate::io::save_session_as(e, &path)? } else { crate::io::save_session(e, &path)? };
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_as", "Save Session As...", ["File"], Some("Cmd+Shift+S"), "{path, replace?: false}", always, |e, p| {
