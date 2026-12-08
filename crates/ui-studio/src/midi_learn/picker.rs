@@ -60,10 +60,13 @@ pub(crate) fn body(
     }
     let enter = te.lost_focus() && crate::modal::reaches(ui) && ui.input(|i| crate::shortcuts::hit(i, crate::shortcuts::Action::PickerPickFirst));
     // Backspace in the empty field lets go of the device the list is narrowed to.
-    if device_only.is_some() && te.has_focus() && query.is_empty() && ui.input(|i| i.key_pressed(egui::Key::Backspace)) {
-        if let Some(d) = app.midi_learn.edit.draft.as_mut() {
-            d.device = None;
-        }
+    if device_only.is_some()
+        && te.has_focus()
+        && query.is_empty()
+        && ui.input(|i| i.key_pressed(egui::Key::Backspace))
+        && let Some(d) = app.midi_learn.edit.draft.as_mut()
+    {
+        d.device = None;
     }
     let searching = !query.trim().is_empty();
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();

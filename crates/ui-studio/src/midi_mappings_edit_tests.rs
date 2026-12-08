@@ -220,7 +220,7 @@ fn a_typed_source_commits_and_a_note_takes_its_name() {
     // Kind: Note.
     let cc = r.text("CC");
     r.click(cc.center());
-    let note = r.texts.iter().filter(|(t, _)| t == "Note").map(|x| x.1).last().unwrap();
+    let note = r.last("Note");
     r.click(note.center());
     // The number field: a note name.
     r.click(mid(r.hit("draft", "number")));
@@ -422,7 +422,7 @@ fn the_scope_cell_moves_a_mapping_to_the_controller_profile() {
     r.map(KB, &format!("track:{}:volume", r.drums.0), 7, Scope::Session);
     r.open();
     r.click(r.text("Session").center());
-    let controller = r.texts.iter().filter(|(t, _)| t == "Controller").map(|x| x.1).last().expect("the list");
+    let controller = r.last("Controller");
     r.click(controller.center());
     assert!(r.app.engine.session().midi_mappings.is_empty());
     let p = r.app.engine.midi_profile();
