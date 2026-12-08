@@ -53,7 +53,9 @@ fn following_starts_only_once_the_ingress_worker_has_the_ports_configuration() {
     player(&r).hold_midi_ingress_scan_for_test(true);
     r.until("the ingress worker held before its scan", |r| player(r).midi_ingress_scan_held_for_test());
     r.app.ui.midi_transport.get_mut("Drum").unwrap().transport_buttons = true;
-    r.steps(6);
+    // The port opens (its buttons are enabled) while the worker is held.
+    r.until("the source's port is open", |r| player(r).midi_status().is_ok_and(|s| s.open_input_ports.contains(&drum)));
+    r.steps(2);
     let v = view(&r);
     assert_eq!((v.state, v.route), ("pending", Some("blocked")), "not following before the ingress worker has the port's configuration");
     player(&r).hold_midi_ingress_scan_for_test(false);
