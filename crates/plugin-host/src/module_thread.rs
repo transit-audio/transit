@@ -18,9 +18,14 @@
 //!   ([`bound_to`]). A thread that receives a creation of a module bound elsewhere hands it on
 //!   instead of running it.
 //! - A bound thread that is wedged (past its budget), given up on or gone no longer holds its
-//!   modules: their creations go to the current thread, which takes the module over. That is the
-//!   recorded Not responding, Retry and Give up behavior (ADR 0018 section 5, issues #82 and
-//!   #205), kept as it was; it is logged.
+//!   modules: their new creations go to the current thread, and so do the creations already
+//!   queued on it (`Host::rehome`, run by every check and by Give up), and the current thread
+//!   takes the module over. That is the recorded Not responding, Retry and Give up behavior (ADR
+//!   0018 section 5, issues #82 and #205), kept as it was; it is logged.
+//! - Two plug-ins of one binary made before a scan listed it are keyed by id only and may bind to
+//!   two threads. Once the scan names the binary, its key is looked up first, so the next creation
+//!   of either binds the binary and both ids to one thread; instances already made stay on the
+//!   thread that made them.
 
 use crate::{Inner, Job, JobCell, Worker, lock};
 use std::sync::Arc;
@@ -35,10 +40,10 @@ pub(crate) fn module_keys(id: &str) -> Box<[Arc<str>]> {
     } else {
         None
     };
-    let mut keys: Vec<Arc<str>> = vec![Arc::from(id)];
-    if let Some(path) = binary {
-        keys.push(Arc::from(format!("binary:{}", path.display())));
-    }
+    // The binary first: its binding wins over a plug-in id's ([`owner`]), so ids of one binary
+    // bound to two threads before a scan named it converge on one thread once it does.
+    let mut keys: Vec<Arc<str>> = binary.map(|path| Arc::from(format!("binary:{}", path.display()))).into_iter().collect();
+    keys.push(Arc::from(id));
     keys.into_boxed_slice()
 }
 
@@ -76,7 +81,7 @@ pub(crate) fn take(inner: &Inner, worker: &Arc<Worker>, cell: &Arc<JobCell>) -> 
         Some(owner) => log::warn!(
             "plug-in host: {} does not respond; new instances of {} are made on {} from now on",
             owner.name,
-            keys.first().map_or("its plug-in", |k| &**k),
+            keys.last().map_or("its plug-in", |k| &**k),
             worker.name
         ),
         None => {}

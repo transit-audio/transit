@@ -909,8 +909,10 @@ impl Host {
     /// (polling a [`Pending`] does too).
     pub fn check(&self) {
         let current = lock(&self.inner.current).clone();
-        // A thread that is no longer current (it wedged once and came back) is only marked: its
-        // state reads and editors answer at once while it is stuck again.
+        // A thread that is no longer current (it wedged once and came back, or a slow creation
+        // handed the creations behind it on) is only marked: its state reads and editors answer at
+        // once while it is stuck. The creations still queued on it (its modules') move on.
+        let mut unresponsive = Vec::new();
         for w in lock(&self.inner.workers).iter() {
             if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, w)) {
                 continue;
@@ -921,6 +923,12 @@ impl Host {
                 w.log_first(budget, true);
             }
             w.relog();
+            if !w.responsive() {
+                unresponsive.push(Arc::clone(w));
+            }
+        }
+        for w in &unresponsive {
+            self.rehome(w);
         }
         let Some(current) = current else { return };
         let budget = current.budget(&self.inner.config);
@@ -971,6 +979,34 @@ impl Host {
         for cell in go {
             lock(&fresh.movable).push(Arc::clone(&cell));
             let _ = fresh.send(cell);
+        }
+    }
+
+    /// Moves the creations `from` had not started to the current thread: `from` is not current
+    /// and is wedged, given up on or closed, so a creation queued there (one of a module bound to
+    /// it) would wait for a thread that may never run it again. ADR 0018 section 5: creations that
+    /// had not started move to the thread that took over; the current thread takes their module
+    /// over (`module_thread::take`). With no current thread they fail, so their slots say so.
+    fn rehome(&self, from: &Worker) {
+        let waiting: Vec<_> = std::mem::take(&mut *lock(&from.movable)).into_iter().filter(|c| !c.claimed()).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let to = lock(&self.inner.current).clone().filter(|c| !std::ptr::eq(&**c, from));
+        log::warn!(
+            "plug-in host: {} does not respond; {} creation(s) queued on it {}",
+            from.name,
+            waiting.len(),
+            to.as_ref().map_or_else(|| "fail: no host thread takes them".to_owned(), |t| format!("move to {}", t.name))
+        );
+        for cell in waiting {
+            let sent = to.as_ref().is_some_and(|t| {
+                lock(&t.movable).push(Arc::clone(&cell));
+                t.send(Arc::clone(&cell)).is_ok()
+            });
+            if !sent {
+                drop(cell.take());
+            }
         }
     }
 

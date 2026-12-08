@@ -429,6 +429,14 @@ pub fn binary_of(id: &str) -> Option<std::path::PathBuf> {
     api::binary_of(id)
 }
 
+/// Lists plug-in `id` as living in the binary `path`, as a remembered scan would, without loading
+/// anything ([`binary_of`] then names it). Only for host tests.
+#[cfg(feature = "test-hooks")]
+#[doc(hidden)]
+pub fn remember_listing(id: &str, path: &Path) {
+    registry::remember_listing(id, path)
+}
+
 /// Like [`plugin_info`], but only from the cache: it never instantiates the plug-in, so it never
 /// blocks. `None` until some instance of the type has been created.
 pub fn cached_info(id: &str) -> Option<&'static PluginInfo> {

@@ -763,6 +763,25 @@ pub fn binary_of(id: &str) -> Option<PathBuf> {
     r.scanned.iter().flatten().chain(&r.remembered).find(|d| d.id == id).map(|d| d.path.clone())
 }
 
+/// Test hook: lists plug-in `id` as living in `path`, as a remembered scan would, without loading
+/// anything.
+#[cfg(feature = "test-hooks")]
+pub fn remember_listing(id: &str, path: &Path) {
+    lock().remembered.push(ClapDescriptor {
+        id: id.to_owned(),
+        plugin_id: parse_id(id).unwrap_or(id).to_owned(),
+        name: id.to_owned(),
+        vendor: String::new(),
+        version: String::new(),
+        description: String::new(),
+        features: Vec::new(),
+        category: paths::category_from_features::<&str>(&[]),
+        is_instrument: false,
+        path: path.to_path_buf(),
+        probe: ProbeOutcome::default(),
+    });
+}
+
 /// The description of `id` if it is already cached, without instantiating anything (never loads
 /// a plug-in binary, so it is safe on the UI thread). `None` for a type not loaded yet.
 pub fn cached_info(id: &str) -> Option<&'static PluginInfo> {
