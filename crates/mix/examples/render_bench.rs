@@ -8,6 +8,15 @@
 //! 256-sample blocks and at 192 kHz in 1,024-sample blocks, serially, in `runs` interleaved pairs
 //! (default 7, the order alternating), and prints the minimum and the median paired difference as a
 //! share of one core against G1's budget (2 % / 8 %).
+//!
+//! The ADR 0058 slice G2 cost benchmarks (decision 17 and its amendment, test 12), the same way:
+//! `... -- pans [tracks] [seconds] [runs]`: `tracks` mono tracks into the stereo main mix, each with a
+//! pan lane holding a breakpoint every 20 ms (moving: alternating -0.8 and +0.6, so it moves in every
+//! block; flat: every point at +0.2), budget 1.5 % / 6 %.
+//! `... -- sends [tracks] [seconds] [runs]`: `tracks` stereo tracks, two post-fader sends each to two
+//! stereo busses (each read by a stereo aux into the main mix), every send level on a lane with a
+//! breakpoint in every block (moving: alternating -6 and -18 dB; flat: -6 dB), and every track's Mute
+//! lane toggling every 50 ms (flat: never muted), budget 3 % / 12 %. Default 31 pairs for both.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -17,9 +26,27 @@ use transit_time::{Range, SampleRate};
 
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
-    if raw.first().map(String::as_str) == Some("gain") {
+    let mode = raw.first().map(String::as_str);
+    if mode == Some("law") {
+        // Diagnostics: the cost of the pan law `build_matrix` calls (ADR 0058's G2 briefing item).
+        let n = 10_000_000u32;
+        let t0 = Instant::now();
+        let mut acc = 0.0f32;
+        for k in 0..n {
+            let (l, r) = transit_dsp::pan::gains(std::hint::black_box((k % 2001) as f32 / 1000.0 - 1.0), transit_dsp::pan::PanLaw::Minus3);
+            acc += l + r;
+        }
+        println!("pan law (-3 dB): {:.2} ns a call ({acc})", t0.elapsed().as_secs_f64() * 1e9 / f64::from(n));
+        return;
+    }
+    if let Some(m @ ("gain" | "pans" | "sends")) = mode {
         let args: Vec<usize> = raw.iter().skip(1).filter_map(|a| a.parse().ok()).collect();
-        return gain_bench(args.first().copied().unwrap_or(100), args.get(1).copied().unwrap_or(30), args.get(2).copied().unwrap_or(7));
+        let (tracks, secs) = (args.first().copied().unwrap_or(100), args.get(1).copied().unwrap_or(30));
+        return match m {
+            "gain" => paired_bench("G1 gain path", [2.0, 8.0], tracks, secs, args.get(2).copied().unwrap_or(7), gain_session),
+            "pans" => paired_bench("G2 pans", [1.5, 6.0], tracks, secs, args.get(2).copied().unwrap_or(31), pan_session),
+            _ => paired_bench("G2 sends and gates", [3.0, 12.0], tracks, secs, args.get(2).copied().unwrap_or(31), send_session),
+        };
     }
     let args: Vec<usize> = raw.iter().filter_map(|a| a.parse().ok()).collect();
     let tracks = args.first().copied().unwrap_or(64);
@@ -83,21 +110,113 @@ fn gain_session(tracks: usize, secs: usize, rate: u32, block: usize, moving: boo
     s
 }
 
+/// G2's pan workload at `rate` Hz (see the module docs); `block` is unused (the lane's breakpoints are
+/// every 20 ms, which moves the lane in every block).
+fn pan_session(tracks: usize, secs: usize, rate: u32, _block: usize, moving: bool) -> Session {
+    let mut s = Session { sample_rate: SampleRate::new(rate).expect("rate"), ..Session::default() };
+    let frames = rate as usize * secs;
+    let buf = AudioBuffer { sample_rate: rate, channels: vec![vec![0.25; frames]] };
+    s.pool.insert(SourceId(1_000_002), Arc::new(SourceAudio::new(buf)));
+    let step = rate as usize / 50;
+    for k in 0..tracks {
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let id = s.new_clip_id();
+        let tr = s.track_mut(t).expect("track");
+        if let Some(p) = tr.playlist_mut() {
+            p.clips.push(Clip::audio(id, "c", SourceId(1_000_002), 0, 0, frames as i64));
+        }
+        tr.mixer.automation_mode = AutomationMode::Read;
+        let mut lane = AutomationLane::new(AutoParam::Pan(0));
+        let shift = (k * 37 % step) as i64;
+        for j in 0..=frames / step {
+            let at = (j * step) as i64 + shift;
+            if at < frames as i64 {
+                lane.set_point(
+                    at,
+                    if !moving {
+                        0.2
+                    } else if j % 2 == 1 {
+                        0.6
+                    } else {
+                        -0.8
+                    },
+                );
+            }
+        }
+        tr.automation.push(lane);
+    }
+    s
+}
+
+/// G2's sends-and-gates workload at `rate` Hz (see the module docs).
+fn send_session(tracks: usize, secs: usize, rate: u32, block: usize, moving: bool) -> Session {
+    let mut s = Session { sample_rate: SampleRate::new(rate).expect("rate"), ..Session::default() };
+    let frames = rate as usize * secs;
+    let buf = AudioBuffer { sample_rate: rate, channels: vec![vec![0.25; frames]; 2] };
+    s.pool.insert(SourceId(1_000_003), Arc::new(SourceAudio::new(buf)));
+    let busses = [s.add_bus("A", ChannelFormat::Stereo), s.add_bus("B", ChannelFormat::Stereo)];
+    for b in busses {
+        let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        s.track_mut(aux).expect("aux").mixer.input = transit_model::Route::Bus(b);
+    }
+    let toggle = rate as usize / 20;
+    // Diagnostics only (not the record's workload): `G2_PART=sends` keeps the mute lanes flat,
+    // `G2_PART=mutes` the send lanes.
+    let part = std::env::var("G2_PART").unwrap_or_default();
+    let (sends_move, mutes_move) = (part != "mutes", part != "sends");
+    for k in 0..tracks {
+        let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        let id = s.new_clip_id();
+        let tr = s.track_mut(t).expect("track");
+        if let Some(p) = tr.playlist_mut() {
+            p.clips.push(Clip::audio(id, "c", SourceId(1_000_003), 0, 0, frames as i64));
+        }
+        tr.mixer.automation_mode = AutomationMode::Read;
+        for (i, b) in busses.into_iter().enumerate() {
+            let mut snd = transit_model::SendSlot::new(transit_model::Route::Bus(b));
+            snd.level_db = -6.0;
+            tr.mixer.sends[i] = Some(snd);
+            let mut lane = AutomationLane::new(AutoParam::SendLevel(i as u8));
+            let shift = ((k * 7 + i * 31) % block) as i64;
+            for j in 0..=frames / block {
+                let at = (j * block) as i64 + shift;
+                if at < frames as i64 {
+                    lane.set_point(at, if moving && sends_move && j % 2 == 1 { -18.0 } else { -6.0 });
+                }
+            }
+            tr.automation.push(lane);
+        }
+        let mut mute = AutomationLane::new(AutoParam::Mute);
+        let shift = (k * 13 % toggle) as i64;
+        for j in 0..=frames / toggle {
+            let at = (j * toggle) as i64 + shift;
+            if at < frames as i64 {
+                mute.set_point(at, if moving && mutes_move && j % 2 == 1 { 1.0 } else { 0.0 });
+            }
+        }
+        tr.automation.push(mute);
+    }
+    s
+}
+
 fn median(mut v: Vec<f64>) -> f64 {
     v.sort_by(f64::total_cmp);
     v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
 }
 
-fn gain_bench(tracks: usize, secs: usize, runs: usize) {
+/// Renders the flat and the moving session `make` builds in `runs` interleaved pairs at 48 kHz in
+/// 256-sample blocks and at 192 kHz in 1,024-sample blocks, serially, and prints the minimum and the
+/// median paired difference as a share of one core against `budgets` (48 kHz, 192 kHz).
+fn paired_bench(name: &str, budgets: [f64; 2], tracks: usize, secs: usize, runs: usize, make: fn(usize, usize, u32, usize, bool) -> Session) {
     // One core: the strips render serially (the offline render otherwise spreads strips over rayon's
     // threads, which `force_serial` does not stop).
     transit_mix::MixEngine::force_serial(true);
     if let Err(e) = rayon::ThreadPoolBuilder::new().num_threads(1).build_global() {
         eprintln!("render_bench: could not limit rayon to one thread: {e}");
     }
-    for (rate, block, budget) in [(48_000u32, 256usize, 2.0f64), (192_000, 1024, 8.0)] {
+    for (rate, block, budget) in [(48_000u32, 256usize, budgets[0]), (192_000, 1024, budgets[1])] {
         let range = Range::new(0, (rate as usize * secs) as i64);
-        let sessions = [gain_session(tracks, secs, rate, block, false), gain_session(tracks, secs, rate, block, true)];
+        let sessions = [make(tracks, secs, rate, block, false), make(tracks, secs, rate, block, true)];
         let (mut flat, mut moving) = (Vec::new(), Vec::new());
         // Paired and interleaved, the order alternating from pair to pair, so a slow moment of a
         // shared machine lands in both halves of one pair and neither half always runs first.
@@ -123,7 +242,7 @@ fn gain_bench(tracks: usize, secs: usize, runs: usize) {
         let share = |d: f64| d / secs as f64 * 100.0;
         let (low, mid) = (share(diffs.iter().copied().fold(f64::INFINITY, f64::min)), share(median(diffs.clone())));
         println!(
-            "G1 gain path: {tracks} stereo tracks, {} kHz, {block}-sample blocks, {secs} s, {runs} pairs: flat median {:.3} s, moving median {:.3} s, paired differences {:?} s; minimum {low:.3} %, median {mid:.3} % of one core (budget {budget} %): {}",
+            "{name}: {tracks} tracks, {} kHz, {block}-sample blocks, {secs} s, {runs} pairs: flat median {:.3} s, moving median {:.3} s, paired differences {:?} s; minimum {low:.3} %, median {mid:.3} % of one core (budget {budget} %): {}",
             rate / 1000,
             median(flat.clone()),
             median(moving.clone()),
