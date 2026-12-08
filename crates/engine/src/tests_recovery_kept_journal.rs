@@ -37,6 +37,12 @@ fn no_lap_outcome(e: &Engine, mark: u64, context: &str) {
     assert_eq!(e.short_laps(), 0, "{context}: no short lap counted");
 }
 
+/// The journal's reason in the status form of a pass kept for its journal (the take files' reason
+/// carries it too, with the guidance).
+fn journal_why(status: &str) -> &str {
+    status.strip_suffix(". Its take files remain in Audio Files").unwrap_or_else(|| panic!("the status form: {status}"))
+}
+
 /// The pass kept whole: every track of `s` as it was, the take file listed with `reason` and kept
 /// as it was, the leftover still offering the pass by its journal with its plan.
 fn kept_whole(r: &Engine, s: &transit_model::Session, root: &Path, audio: &Path, bytes: &[u8], journal: &Path, reason: &str, context: &str) {
@@ -75,7 +81,7 @@ fn recovery_with_an_unavailable_journal_over_existing_clips_places_nothing_and_s
     let tr = r.session().track(a).unwrap();
     assert_eq!((tr.playlists.len(), tr.playlists[0].clips.iter().map(|c| c.id).collect::<Vec<_>>()), (1, vec![old]), "no playlist copy, no overdub");
     assert!(r.session().track(m).unwrap().clips().is_empty());
-    kept_whole(&r, &s, &root, &audio, &bytes, &journal, &reason, "unavailable");
+    kept_whole(&r, &s, &root, &audio, &bytes, &journal, journal_why(&reason), "unavailable");
     no_lap_outcome(&r, 0, "unavailable");
     let refusals = r.messages_since(0).iter().filter(|m| m.starts_with("Recording kept but not placed: ")).count();
     assert_eq!(refusals, 1, "the refusal is said once: {:?}", r.messages_since(0));
@@ -142,7 +148,7 @@ fn recovery_with_an_unavailable_journal_and_a_frozen_destination_keeps_the_pass_
         let reason = rec.refused.clone().unwrap_or_else(|| panic!("{context}: the pass was placed: {rec:?}"));
         assert!(reason.contains("its MIDI journal is missing"), "{context}: {reason}");
         assert!(!reason.contains("is frozen"), "{context}: the journal's reason, not the freeze: {reason}");
-        kept_whole(&r, &s, &root, &audio, &bytes, &journal, &reason, context);
+        kept_whole(&r, &s, &root, &audio, &bytes, &journal, journal_why(&reason), context);
         no_lap_outcome(&r, 0, context);
     }
 }

@@ -398,7 +398,9 @@ pub struct Recovery {
     pub midi: Result<crate::midi_journal::Recovered>,
     /// Why the interrupted pass was kept but not placed (ADR 0039 amendment, A.4): its take files
     /// that recovery could read are listed as unplaced takes; takes rejected during repair are
-    /// reported in `missing`. Its journal and this leftover stay as they are.
+    /// reported in `missing`. Its journal and this leftover stay as they are. For a journal recovery
+    /// cannot use, this is the status line's short form; the warning it logs and the unplaced takes'
+    /// reason carry the guidance on what to do (#25).
     pub refused: Option<String>,
 }
 
@@ -427,13 +429,15 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         Midi::Pass(pass) => Some(pass),
         Midi::Unavailable { why, listed } => {
             // The MIDI the pass recorded can't be had: its audio is never placed without it (#25).
-            let why = format!(
+            // The status line gets the short form; the warning and the unplaced takes say what to do.
+            let status = format!("{why}. Its take files remain in Audio Files");
+            let guidance = format!(
                 "{why}. Take files remain in Audio Files. Restore journal access and retry recovery to place the pass, \
                  or import the audio by hand. Readable takes are listed as unplaced; unreadable takes are reported as missing"
             );
-            let kept = crate::io::keep_pass(e, &plan, takes, why, listed.as_deref());
-            let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused.clone(), ..no_midi() });
-            return Ok(Recovery { missing, midi, refused: kept.refused });
+            let kept = crate::io::keep_pass(e, &plan, takes, guidance, listed.as_deref());
+            let midi = Ok(crate::midi_journal::Recovered { refused: kept.refused, ..no_midi() });
+            return Ok(Recovery { missing, midi, refused: Some(status) });
         }
     };
     let before = e.session_arc();

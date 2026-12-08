@@ -70,19 +70,26 @@ fn clips(e: &Engine, t: TrackId) -> usize {
     e.session().track(t).unwrap().clips().len()
 }
 
+/// What the status line adds after the journal's reason for a pass kept for its journal.
+const STATUS_TAIL: &str = ". Its take files remain in Audio Files";
+
+/// What the warning and each unplaced take's reason add after the journal's reason.
+const GUIDANCE: &str = ". Take files remain in Audio Files. Restore journal access and retry recovery to place the pass, \
+                        or import the audio by hand. Readable takes are listed as unplaced; unreadable takes are reported as missing";
+
 /// Recover `p` into a fresh engine, and check the pass was kept whole and unplaced: neither kind
-/// placed, the take listed as an unplaced take with the reason, the reason naming the journal and
-/// saying `why`, and the leftover still offering the pass by its journal. Returns the reason.
+/// placed, the take listed as an unplaced take with the reason and the guidance, the reason naming
+/// the journal and saying `why`, the status form short, the warning carrying the guidance, and the
+/// leftover still offering the pass by its journal. Returns the reason with the guidance.
 fn kept_unplaced(p: &Pass, why: &str) -> String {
     let mut r = Engine::default();
     let rec = recover(&mut r, &p.left).unwrap();
-    let reason = rec.refused.clone().unwrap_or_else(|| panic!("the pass was placed: {rec:?}"));
-    assert!(reason.contains("MIDI journal") && reason.contains(why), "{reason}");
-    assert!(reason.contains(&p.journal.display().to_string()), "the reason names the journal: {reason}");
-    let guidance = "Take files remain in Audio Files. Restore journal access and retry recovery to place the pass, \
-                    or import the audio by hand. Readable takes are listed as unplaced; unreadable takes are reported as missing";
-    assert!(reason.ends_with(guidance), "{reason}");
-    assert!(r.messages_since(0).iter().any(|m| *m == format!("Recording kept but not placed: {reason}.")));
+    let status = rec.refused.clone().unwrap_or_else(|| panic!("the pass was placed: {rec:?}"));
+    let journal_why = status.strip_suffix(STATUS_TAIL).unwrap_or_else(|| panic!("the status form is short: {status}"));
+    assert!(journal_why.contains("MIDI journal") && journal_why.contains(why), "{status}");
+    assert!(journal_why.contains(&p.journal.display().to_string()), "the reason names the journal: {status}");
+    let reason = format!("{journal_why}{GUIDANCE}");
+    assert!(r.messages_since(0).iter().any(|m| *m == format!("Recording kept but not placed: {reason}.")), "the warning carries the guidance");
     assert_eq!((clips(&r, p.audio), clips(&r, p.midi)), (0, 0), "the audio is not placed without its MIDI");
     let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
     assert!(listed.iter().any(|u| u.contains("Vox_01.wav")), "the take is listed: {listed:?}");
@@ -236,8 +243,9 @@ fn a_kept_pass_lists_readable_takes_and_reports_takes_rejected_during_repair_as_
 
     let mut r = Engine::default();
     let rec = recover(&mut r, &p.left).unwrap();
-    let reason = rec.refused.as_deref().unwrap();
-    assert!(reason.contains("its MIDI journal is missing"));
+    let status = rec.refused.as_deref().unwrap();
+    assert!(status.contains("its MIDI journal is missing") && status.ends_with(STATUS_TAIL), "{status}");
+    let reason = &format!("{}{GUIDANCE}", status.strip_suffix(STATUS_TAIL).unwrap());
     assert!(reason.contains("Readable takes are listed as unplaced; unreadable takes are reported as missing"));
     assert_eq!(rec.missing, vec![format!("{}: not a take transit recorded", damaged.display())]);
     let listed: Vec<String> = r.session().unplaced_takes.iter().map(ToString::to_string).collect();
