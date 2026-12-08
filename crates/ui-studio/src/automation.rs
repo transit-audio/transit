@@ -110,7 +110,7 @@ fn base_choices(app: &mut StudioApp, s: &Session, t: &Track) -> Vec<(String, Str
 }
 
 /// The devices of `t` (the instrument, then the inserts) as (slot, device).
-fn devices_of(t: &Track) -> impl Iterator<Item = (u8, &transit_model::Insert)> {
+pub(crate) fn devices_of(t: &Track) -> impl Iterator<Item = (u8, &transit_model::Insert)> {
     t.instrument
         .iter()
         .map(|i| (AutoParam::INSTRUMENT_SLOT, i))
@@ -137,7 +137,7 @@ pub fn choices(app: &mut StudioApp, s: &Session, t: &Track) -> Vec<(String, Stri
 
 /// One device's parameter model for the picker: from the cached table (built once per table), or,
 /// for a plug-in whose table is not cached yet, the parameters the document holds.
-fn device_model(app: &mut StudioApp, ins: &transit_model::Insert) -> std::sync::Arc<crate::automation_picker::DeviceModel> {
+pub(crate) fn device_model(app: &mut StudioApp, ins: &transit_model::Insert) -> std::sync::Arc<crate::automation_picker::DeviceModel> {
     match device_info(&ins.plugin) {
         Some(info) => app.auto.picker.model(&ins.plugin, info),
         None => {
@@ -184,7 +184,7 @@ fn picker_body(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, current
         }
         for (slot, name, plugin, model) in &devs {
             let recent = app.auto.picker.recent.get(plugin).map_or(&[][..], Vec::as_slice);
-            let v = DeviceView { name, slot: *slot, model, recent };
+            let v = DeviceView { name, slot: *slot, model, recent, mapped: None };
             let found = searching.then(|| model.search(&query));
             if let Some(id) = device(ui, &v, found.as_deref(), current, menu) {
                 picked = picked.take().or(Some(id));

@@ -88,6 +88,8 @@ pub struct State {
     pub window: [f32; 4],
     /// The window's Range fields as last drawn, two a row (low, high), in row order.
     pub range_fields: Vec<[f32; 4]>,
+    /// Adding and editing in the window: the draft row, the editors, the picker (#142).
+    pub edit: edit::Edit,
 }
 
 impl State {
@@ -499,6 +501,11 @@ pub struct Row {
     pub live: bool,
     /// This row is being re-learned.
     pub learning: bool,
+    /// Which stored mapping this row is.
+    pub key: RowKey,
+    /// A plug-in parameter's device is in its slot (false: the mapping does nothing until it is
+    /// given a new target).
+    pub assigned: bool,
 }
 
 /// The control's label. A mixer control keeps its plain name. A plug-in parameter reads
@@ -526,11 +533,9 @@ pub fn rows(app: &StudioApp) -> Vec<Row> {
         for m in set.iter() {
             let resolved = app.midi_learn.all.iter().find(|r| r.scope == scope && r.mapping == *m);
             let track = resolved.and_then(|r| s.track(r.track));
-            let control = control_label(app, track, &m.target.control);
-            let target = match (track, m.target.strip) {
-                (Some(t), _) => format!("{}: {control}", t.name),
-                (None, Strip::Track(id)) => format!("Missing track {}: {control}", id.0),
-                (None, Strip::Position(n)) => format!("Strip {n}: {control}"),
+            let assigned = match (&m.target.control, track) {
+                (Control::Plugin { slot, .. }, Some(t)) => app.plugin_device(t.id, *slot).is_some(),
+                _ => true,
             };
             let source = match m.source.kind {
                 SourceKind::Cc => format!("CC {}", m.source.number),
@@ -542,7 +547,7 @@ pub fn rows(app: &StudioApp) -> Vec<Row> {
                 port: m.source.port.clone(),
                 channel: m.source.channel.map_or_else(|| "any".into(), |c| (c + 1).to_string()),
                 source,
-                target,
+                target: app.mapping_target_text(scope, &m.target),
                 target_id: m.target.to_string(),
                 mode: m.mode,
                 range: [m.min, m.max],
@@ -550,10 +555,12 @@ pub fn rows(app: &StudioApp) -> Vec<Row> {
                 pass_through: m.pass_through,
                 live: track.is_some(),
                 learning: learn.as_ref().is_some_and(|l| l.scope == scope && l.target == m.target),
+                key: RowKey::new(scope, &m.target, &m.source.port),
+                assigned,
             });
         }
     }
-    for profile in app.ui.midi_transport.values() {
+    for (port, profile) in &app.ui.midi_transport {
         for m in &profile.mappings {
             out.push(Row {
                 scope: Scope::Profile,
@@ -569,6 +576,8 @@ pub fn rows(app: &StudioApp) -> Vec<Row> {
                 pass_through: false,
                 live: profile.transport_buttons,
                 learning: learn.as_ref().is_some_and(|l| l.target == m.target),
+                key: RowKey::new(Scope::Profile, &m.target, port),
+                assigned: true,
             });
         }
     }
@@ -940,6 +949,22 @@ impl StudioApp {
     /// when the control (or a row being re-learned) had one.
     fn learned_candidate(&mut self, port: &str, channel: u8, kind: SourceKind, number: u8) {
         let Some(arm) = self.engine.learn() else { return };
+        // A learn the MIDI Mappings window armed: a source already in use waits there for Replace.
+        if self.midi_learn.edit.learning.is_some() {
+            let port = if matches!(arm.target.control, Control::Transport(_)) {
+                self.player
+                    .as_ref()
+                    .and_then(|p| p.midi_status().ok())
+                    .and_then(|s| s.inputs.into_iter().find(|p| p.key.to_string() == port).map(|p| p.key.name))
+                    .unwrap_or_else(|| port.to_string())
+            } else {
+                port.to_string()
+            };
+            let source = transit_model::MidiSource { port, channel: Some(channel), kind, number };
+            if self.window_candidate(&arm, source) {
+                return;
+            }
+        }
         let exact = if matches!(arm.target.control, Control::Transport(_)) {
             self.player
                 .as_ref()
@@ -987,5 +1012,13 @@ impl StudioApp {
     }
 }
 
+mod cells;
+mod edit;
+mod picker;
+mod table;
 mod window;
+pub use edit::{
+    ADD_TIP, Conflict, Draft, EMPTY_TEXT, Edit, Hit, Origin, PickerFor, RowKey, SourceEdit, TARGET_TIP, TRANSPORT_SCOPE_TIP, UNASSIGNED_TIP,
+    port_choices,
+};
 pub use window::*;

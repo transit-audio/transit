@@ -56,10 +56,14 @@ pub enum Icon {
     Lock,
     /// Lucide dices: a fresh random value (the Sampler's round-robin seed reroll, #270).
     Dices,
+    /// Lucide link: a picker row whose target already has a MIDI mapping (#142).
+    Link,
+    /// Lucide unlink: a MIDI mapping whose device is gone from its slot (#142).
+    Unlink,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 30] = [
+    pub const ALL: [Icon; 32] = [
         Icon::Rewind,
         Icon::Stop,
         Icon::Play,
@@ -90,6 +94,8 @@ impl Icon {
         Icon::Zap,
         Icon::Lock,
         Icon::Dices,
+        Icon::Link,
+        Icon::Unlink,
     ];
 
     /// The Lucide name (the file under `assets/icons/`), plus `-filled` for filled variants.
@@ -125,6 +131,8 @@ impl Icon {
             Icon::Zap => "zap",
             Icon::Lock => "lock",
             Icon::Dices => "dices",
+            Icon::Link => "link",
+            Icon::Unlink => "unlink",
         }
     }
 
@@ -159,6 +167,8 @@ impl Icon {
             Icon::Zap => include_bytes!("../assets/icons/zap.svg"),
             Icon::Lock => include_bytes!("../assets/icons/lock.svg"),
             Icon::Dices => include_bytes!("../assets/icons/dices.svg"),
+            Icon::Link => include_bytes!("../assets/icons/link.svg"),
+            Icon::Unlink => include_bytes!("../assets/icons/unlink.svg"),
         }
     }
 

@@ -327,7 +327,8 @@ fn the_mappings_window_lists_edits_relearns_and_deletes_rows() {
     );
     assert_eq!(
         (rows[1].port.as_str(), rows[1].channel.as_str(), rows[1].source.as_str(), rows[1].target.as_str()),
-        ("Pads", "10", "Note C1 (36)", "Gtr: Mute")
+        // A controller-scope mapping follows the strip, so it names the position (#142).
+        ("Pads", "10", "Note C1 (36)", "Strip 1: Mute")
     );
     assert_eq!(rows[1].scope, Scope::Profile);
     // Pass-through and range edits are map commands (one undo step each in the session).

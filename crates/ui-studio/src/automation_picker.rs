@@ -169,14 +169,36 @@ pub(crate) struct DeviceView<'a> {
     pub slot: u8,
     pub model: &'a DeviceModel,
     pub recent: &'a [String],
+    /// The source already mapped to an entry, by its lane id: the MIDI Mappings window marks
+    /// those rows (#142). The automation lane picker passes `None`.
+    pub mapped: Option<&'a dyn Fn(&str) -> Option<String>>,
 }
+
+/// One picker row: the check row, plus the link glyph and its hover ("Mapped to <source>.") when
+/// `mapped` names the source that already drives it. Returns whether it was clicked.
+pub(crate) fn row(ui: &mut Ui, on: bool, label: &str, id: &str, mapped: Option<&str>, menu: &mut Vec<MenuItem>) -> bool {
+    let b = crate::menus::check_button(ui, on, label);
+    let b = match mapped {
+        Some(source) => {
+            let at = egui::pos2(b.rect.max.x - LINK_INSET, b.rect.center().y);
+            crate::icons::paint(ui.painter(), at, crate::icons::Icon::Link, LINK_GLYPH, crate::theme::TOKENS.text_faint);
+            b.on_hover_text(format!("Mapped to {source}."))
+        }
+        None => b,
+    };
+    menu.push(MenuItem::at(ui, label.to_string(), id.to_string(), b.rect));
+    b.clicked()
+}
+
+/// The link glyph of a mapped row: its size, and its center's distance from the row's right edge.
+const LINK_GLYPH: f32 = 11.0;
+const LINK_INSET: f32 = 12.0;
 
 /// Draws one entry; returns its lane id when clicked.
 fn leaf(ui: &mut Ui, v: &DeviceView, i: usize, label: &str, current: &str, menu: &mut Vec<MenuItem>) -> Option<String> {
     let id = Lane::Plugin { slot: v.slot, param: v.model.entries[i].id.clone() }.id();
-    let b = crate::menus::check_button(ui, id == current, label);
-    menu.push(MenuItem::at(ui, label.to_string(), id.clone(), b.rect));
-    b.clicked().then_some(id)
+    let mapped = v.mapped.and_then(|m| m(&id));
+    row(ui, id == current, label, &id, mapped.as_deref(), menu).then_some(id)
 }
 
 fn leaves(ui: &mut Ui, v: &DeviceView, list: &[usize], current: &str, menu: &mut Vec<MenuItem>) -> Option<String> {
