@@ -55,9 +55,14 @@ How it works:
   sample; otherwise it follows the lanes by anchored geometric stepping (decision 17's fallback,
   which G1 landed with: one exact conversion at every breakpoint and every 64th timeline sample, one
   multiply per sample between, within one rounding step of the exact level and identical at every
-  buffer size); pans read it on their 64-sample grid and sends at the block start
-  (until slice G2). Plug-in parameters return in block steps (the block-start value, today's `f32`
-  blend), and the lane's breakpoints go out at their offsets again from the ramp's end.
+  buffer size). A send's level does the same (ADR 0058 slice G2 and its amendment: per sample while
+  its return runs, stepped by the same anchored chain otherwise, a piece whose point values exceed
+  2^20 dB in magnitude evaluated per sample). A pan returns per matrix row, each parameter on its
+  own weight (`Pan(0)`, `Pan(1)` and each `SendPan(i)`): the row blends from the pan law of the held
+  value to the row's knot interpolation, in coefficient space (decisions 8 and 10). Mute and send
+  mute have no return: a held Mute or SendMute lane is not read, and the gate ramps over 5 ms.
+  Plug-in parameters return in block steps (the block-start value, today's `f32` blend), and the
+  lane's breakpoints go out at their offsets again from the ramp's end.
 
 Switching a Touch track to Read or Latch while a control is held counts as a release: the
 parameter ramps back to its lane in the new mode. (Write leaves the Volume lane unread, as always.)
@@ -69,7 +74,7 @@ default to 200 ms; loaded values above the range are clamped. Zero returns immed
 The immutable session snapshot reaches the mix through the existing plan publication path;
 changes take effect at the next plan swap. A release captures its duration, so a return already
 running finishes at its original duration. The duration is rounded to samples at the render
-target's rate; faders, pans, sends and plug-ins keep the read granularity described above.
+target's rate; faders, pans, sends and plug-ins keep the evaluation described above.
 
 Not covered:
 
