@@ -13,6 +13,7 @@
 <meta property="og:image" content="https://raw.githubusercontent.com/transit-audio/transit/main/assets/brand/social-preview-1280x640.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="assets/transit-icon-dark-1024.png">
+<link rel="alternate" type="application/atom+xml" title="transit: latest" href="/latest/atom.xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;600&display=swap">
@@ -162,6 +163,18 @@
   <noscript><p><a href="https://github.com/transit-audio/transit/releases">Releases on GitHub</a></p></noscript>
   <p class="lead">The downloads are not signed yet, so Windows and macOS may warn you the first time. The <a href="https://github.com/transit-audio/transit#downloads">README</a> shows how to open it anyway.</p>
   <p class="lead"><strong>First start:</strong> open Audio Devices, pick your audio interface, and set the buffer size. transit measures its own latency and shows you the number.</p>
+</section>
+
+<section id="latest">
+  <h2>Latest</h2>
+  <p class="lead">What we are doing, as we do it: releases, and the changes that land on the main branch between them.</p>
+  {{- $news := partial "news-entries.html" . }}
+  <ol class="news">
+  {{- range first 3 $news }}
+    {{ partial "news-item.html" (dict "e" . "h" "h3" "limit" 4) }}
+  {{- end }}
+  </ol>
+  <p class="news-all"><a href="/latest/">Everything that is new</a> &middot; <a href="/latest/atom.xml">Atom feed</a></p>
 </section>
 
 <section id="why">

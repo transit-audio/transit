@@ -26,6 +26,7 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
    - Refresh the escapes index (`docs/escapes/README.md`) and the escape count quoted in the README's
      "How we decide" section.
    - Confirm the known-issues table matches the Known issues in the release notes.
+   - Add the release to the news on the website (below), after the release is published.
 
 5. Tag that commit `vX.Y.Z` or `vX.Y.Z-pre` (for example `v0.2.0-alpha.1`) and push the tag:
 
@@ -57,6 +58,29 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
    skips, and a Discord failure never fails the release (`continue-on-error`). To test the webhook
    without a release, run the workflow by hand with `discord_test` set; only the test post runs.
    A minor release (`vX.Y.0`) pings @everyone; a patch release (`vX.Y.Z`, Z above 0) never does, and the test run never does. Discord has no webhook permission for mentions, so `allowed_mentions` in the payload is the only control: patch releases and the test job set `parse: []` explicitly, and a stray "@everyone" in the release notes cannot ping.
+
+## Latest news on the website
+
+The Latest page (https://transit-audio.com/latest/), its Atom feed (`/latest/atom.xml`) and the three newest
+entries on the home page are built from one data file, `site/data/news.toml`. Nothing is pulled from
+anywhere else: the page shows what the file says, newest first, and the same text goes to the Discord dev
+channel, so the two cannot differ.
+
+An entry is one `[[entries]]` table appended at the end of the file (the header of the file explains each field):
+
+- A **landing** is a change that reached the main branch, announced as "New on main". Its `date` is the UTC
+  time it landed, `bullets` are the lines of the announcement exactly as posted, and `url` is the GitHub
+  compare link. Append the entry in a docs-only commit once CI on the landed commit is green, push it
+  (a push that touches only `site/**` skips the Rust gates), and post to the dev channel from the
+  entry's text.
+- A **release** is added after the release is published: `id = "release-vX.Y.Z"`, `kind = "release"`,
+  `date` the published time, `title`, `version` (the tag), `url` (the GitHub release page), and `bullets`
+  the highlights of the release notes, taken as written.
+
+Public text only: no private paths, names of people other than credited contributors, or hardware and
+plug-in product names beyond what the release notes already say. The build fails on a missing field, a
+repeated `id` or an unknown `kind`, so a bad entry never reaches the site. Preview with
+`hugo server --source site` (`site/README.md`).
 
 ## Released
 

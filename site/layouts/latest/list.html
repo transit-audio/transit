@@ -1,0 +1,14 @@
+{{ define "main" }}
+<div class="doc">
+  <article class="news-page">
+    <h1>Latest</h1>
+    <p class="lead">What we are doing, newest first: every release, and the changes that land on the main branch between releases. These are the same words we post in the Discord dev channel. A change on main is not in a release until a release says so. Follow along with the <a href="/latest/atom.xml">Atom feed</a>.</p>
+    <ol class="news">
+    {{- range partial "news-entries.html" . }}
+      {{ partial "news-item.html" (dict "e" . "h" "h2" "limit" 0) }}
+    {{- end }}
+    </ol>
+    <p class="src muted">This page is built from <a href="{{ site.Params.blob }}site/data/news.toml">site/data/news.toml</a> in the repository.</p>
+  </article>
+</div>
+{{ end }}

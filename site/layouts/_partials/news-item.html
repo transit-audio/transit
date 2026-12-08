@@ -1,0 +1,31 @@
+{{- /* One news entry. Context: a dict with "e" (an entry from news-entries) "h" (the heading tag, "h2" or "h3"), and "limit" (0 = all
+  bullets, else the most bullets to show before a "more" link to the Latest page). */ -}}
+{{- $e := .e -}}
+{{- $limit := .limit -}}
+<li class="news-item {{ $e.kind }}" id="{{ $e.id }}">
+  <p class="news-meta"><span class="badge{{ if eq $e.kind "release" }} shipped{{ end }}">{{ if eq $e.kind "release" }}Release{{ else }}On main{{ end }}</span> <time datetime="{{ $e.date.UTC.Format "2006-01-02T15:04:05Z" }}">{{ $e.date.UTC.Format "2006-01-02" }}</time></p>
+  {{ printf "<%s>%s</%s>" .h ($e.heading | transform.HTMLEscape) .h | safeHTML }}
+  {{- with $e.lead }}<p class="muted news-lead">{{ . }}</p>{{ end }}
+  {{- if and $limit (gt (len $e.flat) $limit) }}
+  <ul>
+    {{- range first $limit $e.flat }}<li>{{ . }}</li>{{ end }}
+  </ul>
+  <p class="news-links"><a href="/latest/#{{ $e.id }}">{{ sub (len $e.flat) $limit }} more</a></p>
+  {{- else }}
+    {{- with $e.bullets }}
+  <ul>
+    {{- range . }}<li>{{ . }}</li>{{ end }}
+  </ul>
+    {{- end }}
+    {{- range $e.groups }}
+  <p class="news-group">{{ .heading }}</p>
+  <ul>
+    {{- range .bullets }}<li>{{ . }}</li>{{ end }}
+  </ul>
+    {{- end }}
+  <p class="news-links">
+    {{- if $e.version }}<a href="/releases/{{ $e.version }}/">Release notes</a> &middot; <a href="{{ $e.url }}">GitHub release</a>
+    {{- else }}<a href="{{ $e.url }}">Compare on GitHub</a>{{ end -}}
+  </p>
+  {{- end }}
+</li>

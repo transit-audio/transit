@@ -1,0 +1,172 @@
+# The news behind the Latest page, the Atom feed and the home page block (see "Latest news on the website" in docs/releasing.md).
+# Plain data, appended to and never rewritten: one [[entries]] table per release or landing.
+# Order does not matter (the page sorts newest first); append new entries at the end.
+#
+# id       stable and unique ("release-v0.7.6", "landing-<short hash>"); it becomes the feed id.
+# kind     "release" or "landing".
+# date     UTC, RFC 3339 with the Z (the release's published time; for a landing the time it landed).
+# title    releases only: the release's title.
+# version  releases only: the tag, which links to the release notes page here.
+# lead     landings only, optional: a line the post carried under "New on main".
+# bullets  the lines exactly as published (releases: the highlights of the release notes).
+# groups   landings only, optional: bullets under headings, when the post had them.
+# url      the GitHub release page, or the compare link for a landing.
+
+[[entries]]
+id = "release-v0.7.0"
+kind = "release"
+date = 2026-11-12T17:17:50Z
+title = "transit v0.7.0"
+version = "v0.7.0"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.7.0"
+bullets = [
+  "The Sampler is one kit with three views: Pads, Slices and Instrument.",
+  "Slices: click to hear a slice; Instrument: key and velocity zones with layers and round robin.",
+  "Sampler kit presets.",
+  "Load kit asks before it touches loaded pads: Replace, Fill free pads or Cancel, each with a preview.",
+  "DAWproject open and export.",
+  "Breaking: clip group files and track presets carry transit's name.",
+  "Breaking: the old one-sample Sampler is gone.",
+  "Breaking: transit's own names replace the fork's.",
+  "Opus export.",
+  "Bounce in Place, reworked: to a new or an existing track, the source left, muted or hidden, and selected clips on their own.",
+  "Low Latency mode bypasses the longest effects on armed and monitored tracks while you play, up to a limit you set.",
+  "Vertical track zoom from 16 to 440 points, saved in the session, and View > Grid Over Clips.",
+  "Piano roll: several MIDI clips at once with Focus Mode (contributed by @BlueJayLouche), Fold to scale on F, and a Middle C setting.",
+  "Transport from MIDI devices: MMC and MIDI Start, Stop, Continue and Song Position drive the transport, with Learn for note or CC buttons.",
+  "A new look for devices: the Macro Oscillator, the Compressor and the mixer strip follow the device design language.",
+  "Main bus monitoring: Mono, Dim and Ref on the main bus strip, and an integrated loudness readout (LUFS) under it.",
+  "Count-in pickups: notes you play during the record count-in are kept, and the clip starts at the first one, as in Logic (#327).",
+]
+
+[[entries]]
+id = "landing-9bdc4e0d"
+kind = "landing"
+date = 2026-11-12T23:54:00Z
+lead = "(not a release; v0.7.1 will follow)"
+url = "https://github.com/transit-audio/transit/compare/d1818bde71fc4dc2a380041ed4bf761a26200ade...9bdc4e0d98b90086caab7f80d08295a413b1994d"
+[[entries.groups]]
+heading = "Fixes you will feel"
+bullets = [
+  "The Sampler no longer rebuilds its zones at every bar line during playback.",
+  "Track presets keep their Sampler samples by file. Presets saved before this load with their samples marked missing.",
+  "Typed values apply on Enter or a click elsewhere, and cancel on Escape, in every value field.",
+  "View > Show Grid Lines hides the arrangement grid.",
+  "Faders moved by automation, MIDI Learn and send drags follow the fader's own law and top out at +6 dB.",
+  "Automation on a plug-in parameter you never touched by hand now plays.",
+  "A CLAP plug-in that reports a processing error is silent for that stretch and named in the status line.",
+  "Save as template keeps the audio files a kit points at; saving no longer copies a newer kit's samples into Audio Files.",
+  "The loudness readout no longer counts the metronome click.",
+  "Mono in the monitor section shows unavailable on buses wider than stereo.",
+  "An MP3 whose last frame cannot be decoded imports with a warning; a bounce can start in the tail.",
+  "Moving several clips to the session start stops them together with their spacing kept (first step of the pre-count zone).",
+]
+[[entries.groups]]
+heading = "Groundwork, nothing to see yet"
+bullets = [
+  "The Parametric EQ's core landed; it is not insertable yet.",
+  "A shared math layer for bit-identical bounces across operating systems.",
+]
+
+[[entries]]
+id = "release-v0.7.1"
+kind = "release"
+date = 2026-11-13T05:16:53Z
+title = "transit v0.7.1"
+version = "v0.7.1"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.7.1"
+bullets = [
+  "32-bit float files keep every sample.",
+  "Levels follow one law.",
+  "A re-struck key plays on.",
+  "Resonator chords sound.",
+  "The Wave terrain model no longer crashes the audio thread when a note change pushes its path past the edge of the terrain.",
+  "Automation lanes reach hosted plug-ins on parameters never set by hand.",
+  "Track presets and Save As Template carry a Sampler kit's samples by file, so a track or session started from them plays its kit.",
+  "One rule for typing a value: Enter or a click elsewhere commits, Escape cancels, and shortcuts work again at once.",
+  "A faulty plug-in is safer: a CLAP processing error puts out silence instead of the dry input, and a VST3 shutdown stays clean.",
+]
+
+[[entries]]
+id = "release-v0.7.2"
+kind = "release"
+date = 2026-11-14T12:50:33Z
+title = "transit v0.7.2"
+version = "v0.7.2"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.7.2"
+bullets = [
+  "Cycle recording makes one take per lap, and keeps every lap.",
+  "Presets picked in a hosted plug-in's own editor no longer show as modified.",
+  "Long takes and recovered sessions save safely.",
+  "macOS can load third-party plug-ins again.",
+  "Consolidated stems and MIDI for moving a session to another DAW, contributed by @BlueJayLouche, and --null-audio to run without audio hardware.",
+]
+
+[[entries]]
+id = "release-v0.7.3"
+kind = "release"
+date = 2026-11-16T19:35:30Z
+title = "transit v0.7.3"
+version = "v0.7.3"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.7.3"
+bullets = [
+  "Count-in pickups are kept from the start of the session.",
+  "Move Song Start is retired.",
+]
+
+[[entries]]
+id = "release-v0.7.4"
+kind = "release"
+date = 2026-11-21T03:40:23Z
+title = "transit v0.7.4"
+version = "v0.7.4"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.7.4"
+bullets = [
+  "New instruments start with headroom.",
+  "Input paths follow the input device.",
+  "Audio > Monitor Armed Tracks.",
+  "Linux, JACK: patchbay links survive a reopen.",
+  "Linux, JACK: Show virtual devices.",
+  "Linux, JACK under PipeWire: rate and buffer size are read from the running graph, which should end the device reopening after every start; not yet run on a real PipeWire machine (#760).",
+]
+
+[[entries]]
+id = "landing-b0b050ae"
+kind = "landing"
+date = 2026-11-22T23:21:06Z
+url = "https://github.com/transit-audio/transit/compare/04775880...b0b050ae"
+bullets = [
+  "Context menus: with one open, a right-click somewhere else on the same area now opens the new menu in one click instead of flashing and closing (#769).",
+  "Help > About is wider, so the credits read in fewer lines.",
+]
+
+[[entries]]
+id = "release-v0.7.5"
+kind = "release"
+date = 2026-11-26T21:53:51Z
+title = "transit v0.7.5"
+version = "v0.7.5"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.7.5"
+bullets = [
+  "Split to Mono Tracks.",
+  "Dialogs hold the app.",
+  "Plug-in editors: a Scale menu (Windows).",
+  "Hardware inserts and External Instruments stay aligned at a converted device rate.",
+  "Bounce in Place has a new dialog.",
+  "The armed track's meter shows the input even with Audio > Monitor Armed Tracks off, so you can set levels on an interface that does its own direct monitoring (#730).",
+]
+
+[[entries]]
+id = "release-v0.7.6"
+kind = "release"
+date = 2026-12-01T20:32:48Z
+title = "transit v0.7.6"
+version = "v0.7.6"
+url = "https://github.com/transit-audio/transit/releases/tag/v0.7.6"
+bullets = [
+  "Opening a .dawproject brings in its audio clips.",
+  "A mono track's stem no longer loses 3 dB.",
+  "Notes and the sustain pedal have one owner.",
+  "Switching monitoring fades instead of clicking.",
+  "Plug-in scanning stays out of your way.",
+]

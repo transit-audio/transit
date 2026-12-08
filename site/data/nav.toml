@@ -12,5 +12,8 @@ url = "/shortcuts/"
 name = "Troubleshooting"
 url = "/troubleshooting/"
 [[items]]
+name = "Latest"
+url = "/latest/"
+[[items]]
 name = "Releases"
 url = "/releases/"

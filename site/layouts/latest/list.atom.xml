@@ -1,0 +1,29 @@
+{{- /* Atom feed of data/news.toml (RFC 4287). Plain-text template, so every value is escaped here. */ -}}
+{{- $entries := partial "news-entries.html" . -}}
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en-US">
+  <title>transit: latest</title>
+  <subtitle>Releases and changes on main, newest first.</subtitle>
+  <id>tag:transit-audio.com,2026:news</id>
+  <link rel="self" type="application/atom+xml" href="{{ "latest/atom.xml" | absURL }}"/>
+  <link rel="alternate" type="text/html" href="{{ "latest/" | absURL }}"/>
+  <updated>{{ (index $entries 0).date.UTC.Format "2006-01-02T15:04:05Z" }}</updated>
+  <author><name>transit</name></author>
+  <generator>Hugo</generator>
+{{- range $entries }}
+  <entry>
+    <title>{{ .heading | transform.XMLEscape }}{{ if eq .kind "landing" }}, {{ .date.UTC.Format "2006-01-02" }}{{ end }}</title>
+    <id>tag:transit-audio.com,2026:news:{{ .id | transform.XMLEscape }}</id>
+    <link rel="alternate" type="text/html" href="{{ printf "%s#%s" ("latest/" | absURL) .id | transform.XMLEscape }}"/>
+    <link rel="related" type="text/html" href="{{ .url | transform.XMLEscape }}"/>
+    <published>{{ .date.UTC.Format "2006-01-02T15:04:05Z" }}</published>
+    <updated>{{ .date.UTC.Format "2006-01-02T15:04:05Z" }}</updated>
+    {{- $html := "" -}}
+    {{- with .lead }}{{ $html = printf "%s<p>%s</p>" $html (. | transform.HTMLEscape) }}{{ end -}}
+    {{- with .bullets }}{{ $html = printf "%s<ul>" $html }}{{ range . }}{{ $html = printf "%s<li>%s</li>" $html (. | transform.HTMLEscape) }}{{ end }}{{ $html = printf "%s</ul>" $html }}{{ end -}}
+    {{- range .groups }}{{ $html = printf "%s<p><strong>%s</strong></p><ul>" $html (.heading | transform.HTMLEscape) }}{{ range .bullets }}{{ $html = printf "%s<li>%s</li>" $html (. | transform.HTMLEscape) }}{{ end }}{{ $html = printf "%s</ul>" $html }}{{ end -}}
+    {{- $html = printf "%s<p><a href=\"%s\">%s</a></p>" $html (.url | transform.HTMLEscape) (cond (eq .kind "release") "Release on GitHub" "Compare on GitHub") }}
+    <content type="html">{{ $html | transform.XMLEscape }}</content>
+  </entry>
+{{- end }}
+</feed>

@@ -24,6 +24,13 @@ disableHugoGeneratorInject = true
   baseName = "llms"
   isPlainText = true
   notAlternative = true
+[mediaTypes."application/atom+xml"]
+  suffixes = ["xml"]
+[outputFormats.atom]
+  mediaType = "application/atom+xml"
+  baseName = "atom"
+  isPlainText = true
+  notAlternative = true
 [outputs]
   home = ["html", "llms"]
   section = ["html"]

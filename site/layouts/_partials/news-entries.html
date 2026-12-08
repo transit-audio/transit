@@ -1,0 +1,22 @@
+{{- /* The news entries of data/news.toml as one slice of dicts, newest first. Entries of the same
+  instant keep the file order reversed (the file is appended to, so the later entry shows first).
+  Fails the build on a malformed entry. Each dict has: id, kind, date (a time), title, version,
+  lead, bullets, groups, url, flat (every bullet in one list) and heading. */ -}}
+{{- $out := slice -}}
+{{- $ids := slice -}}
+{{- range $i, $e := hugo.Data.news.entries -}}
+  {{- if not $e.id }}{{ errorf "data/news.toml: entry %d has no id" $i }}{{ end -}}
+  {{- if not (in (slice "release" "landing") $e.kind) }}{{ errorf "data/news.toml: %s has kind %q, want release or landing" $e.id $e.kind }}{{ end -}}
+  {{- if not $e.url }}{{ errorf "data/news.toml: %s has no url" $e.id }}{{ end -}}
+  {{- if not $e.date }}{{ errorf "data/news.toml: %s has no date" $e.id }}{{ end -}}
+  {{- if and (eq $e.kind "release") (not (and $e.title $e.version)) }}{{ errorf "data/news.toml: release %s needs a title and a version" $e.id }}{{ end -}}
+  {{- $flat := slice -}}
+  {{- range $e.bullets }}{{ $flat = $flat | append . }}{{ end -}}
+  {{- range $e.groups }}{{ range .bullets }}{{ $flat = $flat | append . }}{{ end }}{{ end -}}
+  {{- if not $flat }}{{ errorf "data/news.toml: %s has no bullets" $e.id }}{{ end -}}
+  {{- $d := time.AsTime $e.date -}}
+  {{- $ids = $ids | append $e.id -}}
+  {{- $out = $out | append (dict "id" $e.id "kind" $e.kind "date" $d "title" $e.title "version" $e.version "lead" $e.lead "bullets" $e.bullets "groups" $e.groups "url" $e.url "flat" $flat "heading" (cond (eq $e.kind "release") $e.title "New on main") "key" (add (mul $d.Unix 1000) $i)) -}}
+{{- end -}}
+{{- if ne (len $ids) (len (uniq $ids)) }}{{ errorf "data/news.toml: an id is used twice" }}{{ end -}}
+{{- return sort $out "key" "desc" -}}
