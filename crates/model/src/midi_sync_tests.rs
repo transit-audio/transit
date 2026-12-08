@@ -397,6 +397,29 @@ fn a_stored_following_value_is_kept_exactly_and_reads_on_only_for_the_requested_
     assert!(!only.following_on(), "no request: off");
 }
 
+/// Rule 1, "any JSON value kept exactly": an explicit `null` is a stored value, kept apart from the
+/// absent key: read as a value, written back as `null`, inert (off), and removed like any other
+/// value by a transaction that clears following; the absent key stays absent.
+#[test]
+fn an_explicit_null_following_is_kept_apart_from_an_absent_one() {
+    let request = json!([{"port": {"backend": "fake", "name": "A"}, "mode": "transport"}]);
+    let null: SyncPrefs = serde_json::from_value(json!({"inputs": request, "following": null})).unwrap();
+    assert_eq!(null.following, Some(serde_json::Value::Null), "an explicit null is a stored value");
+    let written = serde_json::to_value(&null).unwrap();
+    assert!(written.as_object().unwrap().contains_key("following") && written["following"].is_null(), "written back as null: {written}");
+    assert!(!null.following_on(), "inert");
+    assert!(!null.is_empty());
+    let absent: SyncPrefs = serde_json::from_value(json!({"inputs": request})).unwrap();
+    assert_eq!(absent.following, None, "the absent key is not a value");
+    assert!(serde_json::to_value(&absent).unwrap().get("following").is_none(), "and stays absent");
+    assert_ne!(null, absent);
+    let mut cleared = null;
+    cleared.transact(&[SyncChange::InputMode { port: port("A"), mode: SyncMode::Off }], true).unwrap();
+    assert_eq!(cleared.following, None, "clearing the request removes the null value too (rule 4)");
+    let only_null: SyncPrefs = serde_json::from_value(json!({"following": null})).unwrap();
+    assert!(!only_null.is_empty(), "a stored null alone is written back");
+}
+
 /// Item 3, rule 4 (the only input mode choice installment 1e accepts is Off): an explicit choice
 /// compares the requested-source slot before and after.
 #[test]

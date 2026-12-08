@@ -76,11 +76,18 @@ impl SyncPort {
     /// `self` and `other` name the same port (see the type's identity rule).
     #[must_use]
     pub fn same_port(&self, other: &SyncPort) -> bool {
-        if self.backend != other.backend || self.id.is_empty() != other.id.is_empty() {
-            return false;
-        }
-        if self.id.is_empty() { self.name == other.name && self.ordinal == other.ordinal } else { self.id == other.id }
+        same_identity((&self.backend, &self.name, self.ordinal, &self.id), (&other.backend, &other.name, other.ordinal, &other.id))
     }
+}
+
+/// The identity rule of [`SyncPort::same_port`] over (backend, name, ordinal, id), shared with
+/// [`crate::MidiOutPort::same_port`] so every sync lookup matches ports one way.
+pub(crate) fn same_identity(a: (&str, &str, u32, &str), b: (&str, &str, u32, &str)) -> bool {
+    let ((backend, name, ordinal, id), (other_backend, other_name, other_ordinal, other_id)) = (a, b);
+    if backend != other_backend || id.is_empty() != other_id.is_empty() {
+        return false;
+    }
+    if id.is_empty() { name == other_name && ordinal == other_ordinal } else { id == other_id }
 }
 
 /// An input port's sync mode (Audio/MIDI settings: Off / Transport / Transport and Clock).
@@ -266,9 +273,17 @@ pub struct SyncPrefs {
     /// the stored spelling of input modes. Kept exactly as read, whatever it is (a mode this build
     /// offers or not, an unknown spelling, any other JSON value): reading it never fails, and every
     /// save writes it back unchanged unless a transaction changed following. Inert in this build
-    /// (no input mode can be followed), but cleared with the request it names (rule 4).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// (no input mode can be followed), but cleared with the request it names (rule 4). A stored
+    /// JSON `null` is a value like any other (`Some(Value::Null)`), kept apart from the absent key
+    /// (`None`).
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "present_value")]
     pub following: Option<serde_json::Value>,
+}
+
+/// A field that is present holds its value exactly, `null` included (`Some(Value::Null)`); only an
+/// absent field is `None` (the struct's `#[serde(default)]`).
+fn present_value<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error> {
+    <serde_json::Value as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 impl SyncPrefs {

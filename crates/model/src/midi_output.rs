@@ -17,6 +17,17 @@ pub struct MidiOutPort {
     pub id: String,
 }
 
+impl MidiOutPort {
+    /// `self` and `other` name the same port by the sync preferences' identity rule
+    /// ([`crate::midi_sync::SyncPort::same_port`]): within one backend a nonempty id identifies the
+    /// port, without one name plus ordinal does, and a port with an id and one without are never
+    /// the same. A saved port whose device was renamed is the enumerated port with its id.
+    #[must_use]
+    pub fn same_port(&self, other: &MidiOutPort) -> bool {
+        crate::midi_sync::same_identity((&self.backend, &self.name, self.ordinal, &self.id), (&other.backend, &other.name, other.ordinal, &other.id))
+    }
+}
+
 /// Which channel an external destination sends on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
