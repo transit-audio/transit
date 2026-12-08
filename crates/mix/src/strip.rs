@@ -78,6 +78,9 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
         let phase = if is_aux(t) { Phase::Auxes } else { Phase::StripRender };
         marker.enter(phase, Some(u32::from(strip.track)));
     }
+    // The Touch returns go on from the samples this strip rendered, whether or not the block's
+    // preparation reached it (ADR 0058, decision 8).
+    strip.touch.settle();
     let transport = transport_at(block.s, block.pos, !block.live.monitor_only, block.live.recording);
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);
@@ -426,6 +429,7 @@ pub(crate) fn process_master(
     transport: &Transport,
     live: &LiveInput<'_>,
 ) {
+    strip.touch.settle();
     for (dst, src) in strip.buf.iter_mut().zip(main.iter()) {
         if let (Some(d), Some(sr)) = (dst.get_mut(..frames), src.get(..frames)) {
             d.copy_from_slice(sr);

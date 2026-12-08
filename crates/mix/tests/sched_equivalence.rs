@@ -69,7 +69,7 @@ mod common;
 mod sched;
 
 use sched::*;
-use transit_model::Tap;
+use transit_model::{AutoParam, AutomationLane, AutomationMode, AutomationPoint, Tap};
 use transit_rt::worker_set::OverrunCause;
 use transit_rt::worker_set::schedule::{Schedule, Shape};
 
@@ -275,4 +275,39 @@ fn a_skipped_external_instrument_strip_equals_the_muted_serial_render_on_a_short
     let top = Topology::new(&name, s, vec![]);
     let audio_a = top.rig().mix.strip_index(track(&top.session, "Audio A")).unwrap();
     regression(&top, 2, &Schedule::new(&[(audio_a, 2, 1)]));
+}
+
+/// Found by review (ADR 0058 G1): a strip a worker held late through one block is brought home and
+/// rendered in the next block, whose preparation skipped it (it was away then). Its Touch return
+/// must go on from the samples it rendered, as the muted serial render's does; it read the return's
+/// position at the held block's start again (the advance waited for a preparation that never came),
+/// so the block repeated the held block's ramp. Bass is in Touch with a flat -20 dB Volume lane and
+/// its fader at 0 dB; the hold is released at block 3, so the return (9,600 samples at 48 kHz) runs
+/// through Bass held late in block 6 and recovered in block 7. Compared on the output and the state.
+#[test]
+fn regression_a_strip_recovered_from_a_worker_goes_on_with_its_touch_return() {
+    let _on = graph_on();
+    let mut held = chain_with(false);
+    let bass_id = track(&held, "Bass");
+    let t = held.track_mut(bass_id).unwrap();
+    t.mixer.automation_mode = AutomationMode::Touch;
+    t.mixer.touched = vec![AutoParam::Volume];
+    let mut l = AutomationLane::new(AutoParam::Volume);
+    l.points = vec![AutomationPoint { at: 0, value: -20.0 }];
+    t.automation.push(l);
+    let top = Topology::new("a Touch return through a recovered strip", held, vec![]);
+    let mut released = top.session.clone();
+    released.track_mut(bass_id).unwrap().mixer.touched.clear();
+    let change = Change { at: 3, session: released };
+    let bass = top.rig().mix.strip_index(bass_id).unwrap();
+    let (_, names) = shape(&top, 2);
+    let schedule = Schedule::new(&[(bass, 6, 1)]);
+    let g = graph_run(&top, 2, &schedule, Some(&change), false).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(g.causes[6].iter().find(|c| c.0 == bass).map(|c| c.1), Some(OverrunCause::Late), "Bass is late in block 6");
+    assert!(g.causes[7].iter().all(|c| c.0 != bass), "and rendered in block 7");
+    let m = muted_run(&top, &g.mutes, Some(&change), false);
+    if let Err(e) = compare(&top, &names, &g, &m) {
+        let e = report(&top, 2, &names, &schedule, Some(&change), e);
+        panic!("{e}");
+    }
 }

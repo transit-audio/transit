@@ -13,8 +13,10 @@
 //! value (the control's static value, which the hold left there) to the lane's value, weight 0 at
 //! the first sample and the lane's own value after the configured number of rendered samples.
 //! A return counts the samples its strip rendered ([`TouchRamps::rendered`], called where the strip
-//! renders), so a block whose preparation skipped the strip loses none of them (ADR 0058, decision
-//! 8 and the inventory of decision 16). The blend is in `f64` ([`blend`]); the fader stage applies it
+//! renders), so a block whose preparation skipped the strip loses none of them, and every render
+//! applies them before it reads a return ([`TouchRamps::settle`]), so a render after a skipped
+//! preparation reads where its rendered samples left the return (ADR 0058, decision 8 and the
+//! inventory of decision 16). The blend is in `f64` ([`blend`]); the fader stage applies it
 //! per sample, other readers at their block offsets.
 //! Allocation-free and lock-free: plain `Copy` slots, string compares and a hash of the parameter.
 
@@ -67,16 +69,12 @@ impl TouchRamps {
     /// `len` samples) for each parameter released since, and notes the parameters held now. A
     /// parameter held again while it returns is held at once.
     pub(crate) fn begin(&mut self, t: &Track, len: u32) {
-        let last = std::mem::take(&mut self.rendered);
+        self.settle();
         let touch = t.mixer.automation_mode == AutomationMode::Touch;
         let holds = |key: u64| touch && t.mixer.touched.iter().any(|p| param_key(p) == key);
         for s in self.slots.iter_mut().filter(|s| s.key != 0) {
-            if s.held {
-                if !holds(s.key) {
-                    *s = Slot { key: s.key, held: false, left: len, len };
-                }
-            } else {
-                s.left = s.left.saturating_sub(last);
+            if s.held && !holds(s.key) {
+                *s = Slot { key: s.key, held: false, left: len, len };
             }
             if !s.held && s.left == 0 {
                 *s = Slot::default();
@@ -95,8 +93,29 @@ impl TouchRamps {
         }
     }
 
-    /// Audio thread, where the strip renders: it rendered `frames` samples (counted by the next
-    /// [`Self::begin`]).
+    /// Audio thread, before anything reads the returns: advances the running returns by the samples
+    /// the strip rendered since the last call, freeing the slots of returns that are over. Called by
+    /// [`Self::begin`] and at the start of every render of the strip ([`crate::strip::process_strip`],
+    /// the master's render), so a render reads the position its rendered samples put the return
+    /// at, whether or not the block's preparation reached the strip (one a worker held through the
+    /// preparation and the pool brings home and renders in the same block, ADR 0058 decision 8).
+    /// A second call before the next render does nothing.
+    pub(crate) fn settle(&mut self) {
+        let last = std::mem::take(&mut self.rendered);
+        if last == 0 {
+            return;
+        }
+        for s in self.slots.iter_mut().filter(|s| s.key != 0 && !s.held) {
+            s.left = s.left.saturating_sub(last);
+            if s.left == 0 {
+                *s = Slot::default();
+            }
+        }
+    }
+
+    /// Audio thread, where the strip renders, after every reader of the render: it rendered
+    /// `frames` samples (applied by the next [`Self::settle`]; the readers after the render, the
+    /// sends and the pan, still see the block's own position).
     pub(crate) fn rendered(&mut self, frames: usize) {
         self.rendered = self.rendered.saturating_add(u32::try_from(frames).unwrap_or(u32::MAX));
     }
@@ -204,20 +223,19 @@ impl TouchRamps {
     }
 
     /// Test seam (feature `testing`, #742 section 14): every slot (its key, held flag, ramp left
-    /// and length; a free slot is all zero) in canonical form: the samples the strip rendered since
-    /// the last `begin` are applied to the running returns as the next `begin` applies them. A strip
-    /// a worker held through a block's preparation carries them one `begin` longer than the serial
-    /// render does (ADR 0058, decision 8: returns count rendered samples), with the same outcome.
+    /// and length; a free slot is all zero) as the next [`Self::settle`] leaves it. Every reader of
+    /// a return inside a render reads after that render's settle, and the readers after a render
+    /// (sends, pan) follow that render's own settle (a strip that misses a block is not routed in it),
+    /// so two tables with the same settled slots give
+    /// the same audio from here on: the settled form is the state. The raw count differs where a
+    /// strip that missed a block (skipped, never rendered) was held by a worker through its
+    /// preparation: the serial render's preparation settled the earlier render's samples, the
+    /// pool's did not reach the strip, and its next settle applies them, before anything reads.
     #[cfg(feature = "testing")]
     pub(crate) fn record(&self, w: &mut transit_state_record::Writer<'_>) {
-        let TouchRamps { slots, rendered } = self;
-        for s in slots {
-            let advanced = match s.left.saturating_sub(*rendered) {
-                _ if s.key == 0 || s.held => *s,
-                0 => Slot::default(),
-                left => Slot { left, ..*s },
-            };
-            let Slot { key, held, left, len } = advanced;
+        let mut settled = *self;
+        settled.settle();
+        for Slot { key, held, left, len } in settled.slots {
             w.u64(key);
             w.bool(held);
             w.u32(left);
