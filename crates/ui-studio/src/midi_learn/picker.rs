@@ -58,7 +58,7 @@ pub(crate) fn body(
     if focus {
         te.request_focus();
     }
-    let enter = te.lost_focus() && crate::modal::reaches(ui) && ui.input(|i| crate::shortcuts::hit(i, crate::shortcuts::Action::PickerPickFirst));
+    let enter = te.lost_focus() && crate::modal::reaches(ui) && ui.input(|i| crate::shortcuts::hit(i, crate::shortcuts::Action::MappingApply));
     let searching = !query.trim().is_empty();
     let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
     let matches = |label: &str| words.iter().all(|w| label.to_lowercase().contains(w));
@@ -265,7 +265,7 @@ impl StudioApp {
             self.midi_learn.edit.picker = None;
             // Escape closed the picker: the draft's Target field takes the keyboard back, so a
             // second Escape discards an empty draft.
-            let escape = ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::ReadoutCancel));
+            let escape = ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::MappingCancel));
             if for_ == PickerFor::Draft
                 && escape
                 && let Some(d) = self.midi_learn.edit.draft.as_mut()

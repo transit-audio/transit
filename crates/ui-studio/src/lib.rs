@@ -880,6 +880,8 @@ mod midi_learn_plugin_tests;
 #[cfg(test)]
 mod midi_learn_tests;
 #[cfg(test)]
+mod midi_mappings_edit_more_tests;
+#[cfg(test)]
 mod midi_mappings_edit_tests;
 #[cfg(test)]
 mod midi_mappings_window_tests;

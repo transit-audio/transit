@@ -90,6 +90,9 @@ pub struct State {
     pub range_fields: Vec<[f32; 4]>,
     /// Adding and editing in the window: the draft row, the editors, the picker (#142).
     pub edit: edit::Edit,
+    /// The connected MIDI inputs as (key, name), in place of the Player's (tests).
+    #[cfg(test)]
+    pub test_inputs: Option<Vec<(String, String)>>,
 }
 
 impl State {
@@ -950,30 +953,14 @@ impl StudioApp {
     fn learned_candidate(&mut self, port: &str, channel: u8, kind: SourceKind, number: u8) {
         let Some(arm) = self.engine.learn() else { return };
         // A learn the MIDI Mappings window armed: a source already in use waits there for Replace.
+        // Transport buttons match a port by its name (every port of a name shares its profile).
+        let exact = if matches!(arm.target.control, Control::Transport(_)) { self.transport_port(port) } else { port.to_string() };
         if self.midi_learn.edit.learning.is_some() {
-            let port = if matches!(arm.target.control, Control::Transport(_)) {
-                self.player
-                    .as_ref()
-                    .and_then(|p| p.midi_status().ok())
-                    .and_then(|s| s.inputs.into_iter().find(|p| p.key.to_string() == port).map(|p| p.key.name))
-                    .unwrap_or_else(|| port.to_string())
-            } else {
-                port.to_string()
-            };
-            let source = transit_model::MidiSource { port, channel: Some(channel), kind, number };
-            if self.window_candidate(&arm, source) {
+            let source = transit_model::MidiSource { port: exact.clone(), channel: Some(channel), kind, number };
+            if self.window_candidate(source) {
                 return;
             }
         }
-        let exact = if matches!(arm.target.control, Control::Transport(_)) {
-            self.player
-                .as_ref()
-                .and_then(|p| p.midi_status().ok())
-                .and_then(|s| s.inputs.into_iter().find(|p| p.key.to_string() == port).map(|p| p.key.name))
-                .unwrap_or_else(|| port.to_string())
-        } else {
-            port.to_string()
-        };
         let port = exact.as_str();
         let old = match arm.scope {
             Scope::Session => self.engine.session().midi_mappings.for_target(&arm.target).cloned(),
@@ -1019,6 +1006,6 @@ mod table;
 mod window;
 pub use edit::{
     ADD_TIP, Conflict, Draft, EMPTY_TEXT, Edit, Hit, Origin, PickerFor, RowId, SourceEdit, TARGET_TIP, TRANSPORT_SCOPE_TIP, UNASSIGNED_TIP,
-    port_choices,
+    conflict_text, port_choices,
 };
 pub use window::*;

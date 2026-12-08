@@ -428,10 +428,10 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
                         te.request_focus();
                     }
                 }
-                let enter = te.lost_focus() && ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::ReadoutApply));
+                let enter = te.lost_focus() && ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::MappingApply));
                 // Read from the frame's raw events, as a typed value does: a handler that ran
                 // earlier may have consumed the key after egui took the field's focus for it.
-                let escape = te.lost_focus() && ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::ReadoutCancel));
+                let escape = te.lost_focus() && ui.input(|i| crate::shortcuts::hit_raw(i, crate::shortcuts::Action::MappingCancel));
                 if escape && d.is_empty() {
                     cx.evs.push(Ev::Discard);
                 }

@@ -8,18 +8,18 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2};
 use transit_model::{Control, ControlTarget, Scope, SourceKind, Strip};
 use transit_playback::MapMsg;
 
-const KB: &str = "Keyboard Controller";
-const P1: &str = "USB MIDI Interface Port 1";
+pub(crate) const KB: &str = "Keyboard Controller";
+pub(crate) const P1: &str = "USB MIDI Interface Port 1";
 
-struct Rig {
-    app: StudioApp,
-    ctx: egui::Context,
-    time: f64,
-    screen: (f32, f32),
-    drums: TrackId,
-    bass: TrackId,
+pub(crate) struct Rig {
+    pub(crate) app: StudioApp,
+    pub(crate) ctx: egui::Context,
+    pub(crate) time: f64,
+    pub(crate) screen: (f32, f32),
+    pub(crate) drums: TrackId,
+    pub(crate) bass: TrackId,
     /// The text shapes of the last frame as (text, rect).
-    texts: Vec<(String, Rect)>,
+    pub(crate) texts: Vec<(String, Rect)>,
 }
 
 fn collect_text(shape: &egui::epaint::Shape, f: &mut dyn FnMut(&str, Rect)) {
@@ -30,12 +30,12 @@ fn collect_text(shape: &egui::epaint::Shape, f: &mut dyn FnMut(&str, Rect)) {
     }
 }
 
-fn mid(r: [f32; 4]) -> Pos2 {
+pub(crate) fn mid(r: [f32; 4]) -> Pos2 {
     pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0)
 }
 
 impl Rig {
-    fn new(ppp: f32) -> Self {
+    pub(crate) fn new(ppp: f32) -> Self {
         let mut app = StudioApp::new(transit_engine::Engine::default(), None, Services::default());
         let mut track = |name: &str| {
             TrackId(app.run("track.new", json!({"kind": "audio", "format": "stereo", "name": name})).unwrap()["tracks"][0].as_u64().unwrap())
@@ -49,7 +49,7 @@ impl Rig {
         r
     }
 
-    fn frame(&mut self, events: Vec<Event>) {
+    pub(crate) fn frame(&mut self, events: Vec<Event>) {
         self.time += 1.0 / 60.0;
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(self.screen.0, self.screen.1))),
@@ -71,18 +71,18 @@ impl Rig {
         self.texts = texts;
     }
 
-    fn frames(&mut self, n: usize) {
+    pub(crate) fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.frame(Vec::new());
         }
     }
 
-    fn open(&mut self) {
+    pub(crate) fn open(&mut self) {
         self.app.run("window.midi_mappings", json!({"value": true})).unwrap();
         self.frames(6);
     }
 
-    fn click(&mut self, at: Pos2) {
+    pub(crate) fn click(&mut self, at: Pos2) {
         let b = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
         self.frame(vec![Event::PointerMoved(at)]);
         self.frame(vec![b(true)]);
@@ -90,23 +90,23 @@ impl Rig {
         self.frames(3);
     }
 
-    fn key(&mut self, key: Key) {
+    pub(crate) fn key(&mut self, key: Key) {
         let k = |pressed| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers: Modifiers::NONE };
         self.frame(vec![k(true)]);
         self.frame(vec![k(false)]);
         self.frames(3);
     }
 
-    fn type_text(&mut self, text: &str) {
+    pub(crate) fn type_text(&mut self, text: &str) {
         self.frame(vec![Event::Text(text.into())]);
         self.frames(3);
     }
 
-    fn hit(&self, row: &str, what: &str) -> [f32; 4] {
+    pub(crate) fn hit(&self, row: &str, what: &str) -> [f32; 4] {
         self.app.midi_learn.edit.hit(row, what).unwrap_or_else(|| panic!("{row} {what} in {:?}", self.app.midi_learn.edit.hits))
     }
 
-    fn text(&self, want: &str) -> Rect {
+    pub(crate) fn text(&self, want: &str) -> Rect {
         self.texts
             .iter()
             .find(|(t, _)| t == want)
@@ -115,7 +115,7 @@ impl Rig {
     }
 
     /// The last of the texts `want` drawn (the draft row is under the list, a popup over it).
-    fn last(&self, want: &str) -> Rect {
+    pub(crate) fn last(&self, want: &str) -> Rect {
         self.texts
             .iter()
             .rev()
@@ -124,23 +124,23 @@ impl Rig {
             .unwrap_or_else(|| panic!("{want:?} is drawn in {:?}", self.texts.iter().map(|x| x.0.clone()).collect::<Vec<_>>()))
     }
 
-    fn drawn(&self, want: &str) -> bool {
+    pub(crate) fn drawn(&self, want: &str) -> bool {
         self.texts.iter().any(|(t, _)| t == want)
     }
 
-    fn map(&mut self, port: &str, target: &str, cc: u8, scope: Scope) {
+    pub(crate) fn map(&mut self, port: &str, target: &str, cc: u8, scope: Scope) {
         self.app
             .run("midi.map", json!({"source": {"port": port, "channel": 1, "kind": "cc", "number": cc}, "target": target, "scope": scope}))
             .unwrap();
     }
 
-    fn candidate(&mut self, port: &str, kind: SourceKind, number: u8) {
+    pub(crate) fn candidate(&mut self, port: &str, kind: SourceKind, number: u8) {
         let msgs = vec![MapMsg::Candidate { port: port.into(), channel: 0, kind, number }];
         self.app.midi_learn_apply((0, msgs), 0.0);
         self.frames(3);
     }
 
-    fn picker_item(&self, label: &str) -> [f32; 4] {
+    pub(crate) fn picker_item(&self, label: &str) -> [f32; 4] {
         let m = &self.app.midi_learn.edit.menu;
         m.iter()
             .find(|i| i.label == label)
@@ -149,7 +149,7 @@ impl Rig {
     }
 
     /// Add mapping, then the search text, ready to choose.
-    fn draft_search(&mut self, query: &str) {
+    pub(crate) fn draft_search(&mut self, query: &str) {
         if self.app.midi_learn.edit.draft.is_none() {
             let add = self.hit("add", "row");
             self.click(mid(add));
@@ -158,11 +158,11 @@ impl Rig {
         self.type_text(query);
     }
 
-    fn pushes(&self) -> u64 {
+    pub(crate) fn pushes(&self) -> u64 {
         self.app.engine.undo_pushes()
     }
 
-    fn session_target(&self, t: TrackId, c: Control) -> ControlTarget {
+    pub(crate) fn session_target(&self, t: TrackId, c: Control) -> ControlTarget {
         ControlTarget { strip: Strip::Track(t), control: c }
     }
 }
@@ -241,6 +241,15 @@ fn a_typed_source_commits_and_a_note_takes_its_name() {
     r.click(away);
     assert!(r.app.midi_learn.edit.row_source.is_none(), "a press elsewhere ends them");
     assert_eq!(r.pushes(), before, "no change, no undo step");
+    // The same with Enter in the number field (opened from the Source cell, which focuses it).
+    r.click(r.text("CC 7").center());
+    assert!(r.app.midi_learn.edit.row_source.is_some(), "the Source cell opens the editors");
+    assert!(r.ctx.egui_wants_keyboard_input(), "the number field has the keyboard");
+    r.key(Key::Enter);
+    assert!(r.app.midi_learn.edit.row_source.is_none(), "Enter ends them");
+    assert_eq!(r.pushes(), before, "Enter without a change adds no undo step");
+    let m = r.app.engine.session().midi_mappings.for_target(&vol.parse().unwrap()).cloned().unwrap();
+    assert_eq!((m.source.port.as_str(), m.source.number), (P1, 7));
 }
 
 /// 5a and decision 1: a source another mapping drives waits for Replace or Cancel; nothing is stored

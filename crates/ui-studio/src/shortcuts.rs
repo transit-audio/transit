@@ -45,10 +45,13 @@ pub enum Scope {
     /// The focused Sampler's Instrument view, the key map: the zone selection, the waveform
     /// handles' nudges and Delete (its own scope, as the Slices view's).
     SamplerInstrument,
+    /// Window > MIDI Mappings while a mapping is being added or edited: the target search, a
+    /// typed source.
+    MidiMappings,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 13] = [
+    pub const ALL: [Scope; 14] = [
         Scope::Global,
         Scope::Arrangement,
         Scope::PianoRoll,
@@ -62,6 +65,7 @@ impl Scope {
         Scope::Sampler,
         Scope::SamplerSlices,
         Scope::SamplerInstrument,
+        Scope::MidiMappings,
     ];
 
     pub fn label(self) -> &'static str {
@@ -79,6 +83,7 @@ impl Scope {
             Scope::Sampler => "Sampler",
             Scope::SamplerSlices => "Sampler slices",
             Scope::SamplerInstrument => "Sampler instrument",
+            Scope::MidiMappings => "MIDI Mappings",
         }
     }
 }
@@ -144,6 +149,8 @@ pub enum Action {
     ResetControl,
     ReadoutApply,
     ReadoutCancel,
+    MappingApply,
+    MappingCancel,
     NotesFocus,
     NotesClose,
     NotesSelectAll,
@@ -619,6 +626,23 @@ pub const TABLE: &[Shortcut] = &[
     row(A::DeletePoints, "Delete Selected Points", NONE, Key::Backspace, S::Automation, "Same as Delete."),
     row(A::DeselectPoints, "Deselect Points", NONE, Key::Escape, S::Automation, "Ours; a click on a clip or empty lane does the same."),
     row(A::PickerPickFirst, "Pick First Match", NONE, Key::Enter, S::Automation, "In the lane picker's search field."),
+    // Window > MIDI Mappings (#142): the draft row's target search and the typed sources.
+    row(
+        A::MappingApply,
+        "Pick First Target or Apply Source",
+        NONE,
+        Key::Enter,
+        S::MidiMappings,
+        "In the target search: the first match. In a typed source: stores it (leaving the field does too).",
+    ),
+    row(
+        A::MappingCancel,
+        "Close Picker, Revert Source or Discard Row",
+        NONE,
+        Key::Escape,
+        S::MidiMappings,
+        "Ours. Closes the target picker first, then discards an empty draft row; in a typed source, puts it back.",
+    ),
     // Browser.
     row(
         A::BrowserCancel,

@@ -3,11 +3,12 @@
 //! and moving a mapping to another target or scope.
 //!
 //! The draft row is window state, never a stored mapping: nothing is stored until it has a target
-//! and a source. Every change goes through `midi.map` and `midi.unmap`, so it is one undo step
-//! where the session's mappings are undoable and none in this computer's controller profile, as
-//! a right-click MIDI Learn is. A source that another mapping of the same store drives waits on
-//! the row for Replace or Cancel: this window never replaces a mapping silently (right-click MIDI
-//! Learn on a control keeps its own behavior).
+//! and a source. Every change is one `midi.map` (a move names the mapping it moves with `from`, so
+//! it is all or nothing), one undo step where the session's mappings are undoable and none in
+//! this computer's controller profile, as a right-click MIDI Learn is; a move between the two
+//! stores is one undo step that restores both. A source that another mapping of the same store
+//! drives waits on the row for Replace or Cancel: this window never replaces a mapping silently
+//! (right-click MIDI Learn on a control keeps its own behavior).
 
 use super::*;
 use transit_model::MidiSource;
@@ -22,9 +23,6 @@ pub const UNASSIGNED_TIP: &str = "No plug-in in this slot, so this mapping does 
 pub const TRANSPORT_SCOPE_TIP: &str = "Transport buttons belong to this computer, not the session.";
 /// The window with no mapping.
 pub const EMPTY_TEXT: &str = "No mappings yet. Choose a target below and move a knob, or right-click a control and choose MIDI Learn.";
-
-/// The merge key that makes a move (unmap the old target, map the new one) one undo step.
-const MOVE_KEY: &str = "midi:mapping-move";
 
 /// Which stored mapping a window row shows: its scope and its target as stored, plus the port for
 /// a transport row (each port keeps its own transport profile).
@@ -77,11 +75,28 @@ impl SourceEdit {
     }
 }
 
-/// A source that waits for Replace: what it is, and the hover that says what Replace does.
+/// A source that waits for Replace: what it is, the hover that says what Replace does, and the
+/// target (session form) and scope the row asked for (a stored row's new scope, say).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Conflict {
     pub source: MidiSource,
     pub text: String,
+    pub target: ControlTarget,
+    pub scope: Scope,
+}
+
+/// The hover of a waiting row: the source and every mapping Replace removes, named; past three,
+/// the first three and how many more.
+pub fn conflict_text(source: &str, targets: &[String]) -> String {
+    let n = targets.len();
+    let named = match targets {
+        [] => String::new(),
+        [one] => one.clone(),
+        _ if n <= 3 => format!("{} and {}", targets[..n - 1].join(", "), targets[n - 1]),
+        _ => format!("{} and {} more", targets[..3].join(", "), n - 3),
+    };
+    let removes = if n == 1 { "that mapping".to_string() } else { format!("these {n} mappings") };
+    format!("{source} already drives {named}. Replace moves it to this target and removes {removes}.")
 }
 
 /// The row being filled in at the bottom of the table.
@@ -164,6 +179,9 @@ pub struct Edit {
     pub learning: Option<Origin>,
     /// Targets chosen in this window, newest first (the picker's Recent).
     pub recent: Vec<ControlTarget>,
+    /// The last press was outside the window: a mapping completed now opens the next draft row
+    /// without taking the keyboard.
+    pub away: bool,
     /// What the last frame drew.
     pub hits: Vec<Hit>,
     pub menu: Vec<MenuItem>,
@@ -204,7 +222,7 @@ impl StudioApp {
     pub(crate) fn mapping_at(&self, key: &RowId) -> Option<Mapping> {
         let target: ControlTarget = key.target.parse().ok()?;
         if matches!(target.control, Control::Transport(_)) {
-            return self.ui.midi_transport.get(&key.port)?.mappings.iter().find(|m| m.target == target).cloned();
+            return self.engine.midi_transport().get(&key.port)?.mappings.iter().find(|m| m.target == target).cloned();
         }
         self.store(key.scope).for_target(&target).cloned()
     }
@@ -248,17 +266,24 @@ impl StudioApp {
         })
     }
 
-    /// The mapping of `scope`'s store (a transport target: its port's profile) that `source`
-    /// would displace: an overlapping source driving another target, other than `except`.
-    fn source_taken(&self, stored: &ControlTarget, scope: Scope, source: &MidiSource, except: Option<&RowId>) -> Option<(RowId, Mapping)> {
-        let differs = |m: &Mapping, scope: Scope| {
-            let key = RowId::new(scope, &m.target, &m.source.port);
-            (m.source.overlaps(source) && m.target != *stored && except != Some(&key)).then(|| (key, m.clone()))
+    /// Every mapping of `scope`'s store (a transport target: its port's profile) that `source`
+    /// would displace: each overlapping source driving another target, other than `except`. The
+    /// store drops all of them (`MappingSet::set`, `TransportPrefs::set`).
+    fn sources_taken(&self, stored: &ControlTarget, scope: Scope, source: &MidiSource, except: Option<&RowId>) -> Vec<Mapping> {
+        let differs = |m: &&Mapping, scope: Scope| {
+            m.source.overlaps(source) && m.target != *stored && except != Some(&RowId::new(scope, &m.target, &m.source.port))
         };
         if matches!(stored.control, Control::Transport(_)) {
-            return self.ui.midi_transport.get(&source.port)?.mappings.iter().find_map(|m| differs(m, Scope::Profile));
+            let Some(p) = self.engine.midi_transport().get(&source.port) else { return Vec::new() };
+            return p.mappings.iter().filter(|m| differs(m, Scope::Profile)).cloned().collect();
         }
-        self.store(scope).iter().find_map(|m| differs(m, scope))
+        self.store(scope).iter().filter(|m| differs(m, scope)).cloned().collect()
+    }
+
+    /// A transport source's port as transport buttons match it: the port's name (every port of
+    /// that name shares one transport profile), for a key typed or learned as "Name #2".
+    pub(crate) fn transport_port(&self, port: &str) -> String {
+        self.midi_input_keys().into_iter().find(|(key, _)| key == port).map_or_else(|| port.to_string(), |(_, name)| name)
     }
 
     /// The target as the window's rows name it (`scope` and the target as stored).
@@ -301,10 +326,39 @@ impl StudioApp {
         e.scroll_to = true;
     }
 
-    /// Cancel the learn this window armed, if it still waits.
+    /// The target (session form) and scope of `origin`, when the engine's armed learn is the one
+    /// the window armed for it (not a right-click learn that took over since).
+    fn armed_for(&self, origin: &Origin) -> Option<(ControlTarget, Scope)> {
+        let arm = self.engine.learn()?;
+        self.origin_target(origin).filter(|(t, scope)| {
+            let transport = matches!(t.control, Control::Transport(_));
+            let scope = if transport { Scope::Profile } else { *scope };
+            self.stored_target(t, scope).as_ref() == Some(&arm.target) && (scope == arm.scope || transport)
+        })
+    }
+
+    /// Let go of the window's learn when the engine's is no longer it (it ended, or a learn armed
+    /// elsewhere took over): the row stops showing Listening..., and its Stop cancels nothing.
+    pub(crate) fn check_window_learn(&mut self) {
+        if let Some(origin) = self.midi_learn.edit.learning.clone()
+            && self.armed_for(&origin).is_none()
+        {
+            self.midi_learn.edit.learning = None;
+        }
+    }
+
+    /// Cancel the learn this window armed, if it still waits (never a learn armed elsewhere).
     pub(crate) fn cancel_window_learn(&mut self) {
-        if self.midi_learn.edit.learning.take().is_some() && self.engine.learn().is_some() {
+        let Some(origin) = self.midi_learn.edit.learning.take() else { return };
+        if self.armed_for(&origin).is_some() {
             let _ = self.run("midi.learn_cancel", json!({}));
+        }
+    }
+
+    /// Cancel the learn this window armed for `origin` only: another row's learn keeps waiting.
+    fn cancel_learn_of(&mut self, origin: &Origin) {
+        if self.midi_learn.edit.learning.as_ref() == Some(origin) {
+            self.cancel_window_learn();
         }
     }
 
@@ -332,13 +386,9 @@ impl StudioApp {
 
     /// The learn this window armed caught `source`: store it as the row asks. False when the armed
     /// learn is not the window's (a right-click learn took over), which then maps as it always has.
-    pub(crate) fn window_candidate(&mut self, arm: &transit_engine::LearnArm, source: MidiSource) -> bool {
+    pub(crate) fn window_candidate(&mut self, source: MidiSource) -> bool {
         let Some(origin) = self.midi_learn.edit.learning.clone() else { return false };
-        let ours = self.origin_target(&origin).filter(|(t, scope)| {
-            let scope = if matches!(t.control, Control::Transport(_)) { Scope::Profile } else { *scope };
-            self.stored_target(t, scope).as_ref() == Some(&arm.target) && (scope == arm.scope || matches!(t.control, Control::Transport(_)))
-        });
-        let Some((target, scope)) = ours else {
+        let Some((target, scope)) = self.armed_for(&origin) else {
             self.midi_learn.edit.learning = None;
             return false;
         };
@@ -362,27 +412,36 @@ impl StudioApp {
     ) -> Result<(), String> {
         let transport = matches!(target.control, Control::Transport(_));
         let scope = if transport { Scope::Profile } else { scope };
+        let mut source = source;
+        if transport {
+            source.port = self.transport_port(&source.port);
+        }
         let stored = self.stored_target(target, scope).ok_or("that track is gone")?;
         let (old_key, old) = match origin {
             Origin::Draft => (None, None),
             Origin::Row(k) => (Some(k.clone()), Some(self.mapping_at(k).ok_or("that mapping is gone")?)),
         };
         let new_key = RowId::new(scope, &stored, &source.port);
-        if old.as_ref().is_some_and(|o| o.source == source) && old_key.as_ref() == Some(&new_key) {
-            // The same source again: nothing to store, no undo step.
-            self.cancel_window_learn();
-            self.midi_learn.edit.row_conflict = None;
+        if old_key.as_ref().is_some_and(|k| *k != new_key) && self.mapping_at(&new_key).is_some() {
+            // The move lands on a mapping of the same target (a transport button the new port
+            // already has): one mapping per target, so its row is shown instead.
+            self.mapping_jump(new_key);
             return Ok(());
         }
-        if !replace && let Some((_, other)) = self.source_taken(&stored, scope, &source, old_key.as_ref()) {
-            let other_scope = if matches!(other.target.control, Control::Transport(_)) { Scope::Profile } else { scope };
-            let text = format!(
-                "{} already drives {}. Replace moves it to this target and removes that mapping.",
-                source.describe(),
-                self.mapping_target_text(other_scope, &other.target)
-            );
-            self.cancel_window_learn();
-            let conflict = Conflict { source, text };
+        if old.as_ref().is_some_and(|o| o.source == source) && old_key.as_ref() == Some(&new_key) {
+            // The same source again: nothing to store, no undo step; the editors close.
+            self.cancel_learn_of(origin);
+            let e = &mut self.midi_learn.edit;
+            e.row_conflict = None;
+            e.row_source = None;
+            return Ok(());
+        }
+        let taken = if replace { Vec::new() } else { self.sources_taken(&stored, scope, &source, old_key.as_ref()) };
+        if !taken.is_empty() {
+            let names: Vec<String> = taken.iter().map(|m| self.mapping_target_text(scope, &m.target)).collect();
+            let text = conflict_text(&source.describe(), &names);
+            self.cancel_learn_of(origin);
+            let conflict = Conflict { source, text, target: target.clone(), scope };
             match origin {
                 Origin::Draft => {
                     if let Some(d) = self.midi_learn.edit.draft.as_mut() {
@@ -399,27 +458,27 @@ impl StudioApp {
             "target": stored.to_string(),
             "scope": scope,
         });
-        if let (Some(o), Some(p)) = (&old, params.as_object_mut()) {
-            p.insert("mode".into(), json!(o.mode));
-            p.insert("range".into(), json!([o.min, o.max]));
-            p.insert("toggle".into(), json!(o.toggle));
-            p.insert("pass_through".into(), json!(o.pass_through));
-        }
-        let result = match old_key.as_ref().filter(|k| **k != new_key) {
-            // A new target or scope: forget the old one and map the new one as one undo step.
-            Some(k) => {
-                self.engine.end_merge();
-                let r = self
-                    .execute_ui_merged("midi.unmap", &json!({"target": k.target, "scope": k.scope}), MOVE_KEY)
-                    .and_then(|_| self.execute_ui_merged("midi.map", &params, MOVE_KEY))
-                    .map_err(|e| e.to_string());
-                self.engine.end_merge();
-                r
+        if let Some(p) = params.as_object_mut() {
+            if let Some(o) = &old {
+                p.insert("mode".into(), json!(o.mode));
+                p.insert("range".into(), json!([o.min, o.max]));
+                p.insert("toggle".into(), json!(o.toggle));
+                p.insert("pass_through".into(), json!(o.pass_through));
             }
-            None => self.run("midi.map", params),
-        };
-        result.inspect_err(|e| self.status.set(e.clone()))?;
-        self.midi_learn.edit.learning = None;
+            // A new target, scope or port: one command moves it, all or nothing, one undo step
+            // that restores both stores (a transport row names its own port only).
+            if let Some(k) = old_key.as_ref().filter(|k| **k != new_key) {
+                let mut from = json!({"target": k.target, "scope": k.scope});
+                if !k.port.is_empty() {
+                    from["port"] = json!(k.port);
+                }
+                p.insert("from".into(), from);
+            }
+        }
+        self.run("midi.map", params).inspect_err(|e| self.status.set(e.clone()))?;
+        if self.midi_learn.edit.learning.as_ref() == Some(origin) {
+            self.midi_learn.edit.learning = None;
+        }
         self.status.set(format!("Mapped {} to {}", target.control.label(), source.describe()));
         let e = &mut self.midi_learn.edit;
         e.selected = Some(new_key);
@@ -446,7 +505,8 @@ impl StudioApp {
             (Control::Plugin { slot, .. }, Strip::Track(t)) => Some((t, *slot)),
             _ => None,
         };
-        e.draft = Some(Draft { device, ..Draft::new() });
+        // The next row takes the keyboard only if the window still has the user's attention.
+        e.draft = Some(Draft { device, focus: !e.away, ..Draft::new() });
         e.picker = None;
     }
 
@@ -455,7 +515,7 @@ impl StudioApp {
     pub(crate) fn draft_pick(&mut self, target: ControlTarget) -> Result<(), String> {
         self.midi_learn.edit.picker = None;
         if let Some(k) = self.mapping_taken(&target, None) {
-            self.cancel_window_learn();
+            self.cancel_learn_of(&Origin::Draft);
             self.midi_learn.edit.draft = None;
             self.mapping_jump(k);
             return Ok(());
@@ -491,9 +551,7 @@ impl StudioApp {
 
     /// Discard the draft row (and the learn it armed).
     pub(crate) fn draft_discard(&mut self) {
-        if self.midi_learn.edit.learning == Some(Origin::Draft) {
-            self.cancel_window_learn();
-        }
+        self.cancel_learn_of(&Origin::Draft);
         let e = &mut self.midi_learn.edit;
         e.draft = None;
         e.picker = None;
@@ -529,16 +587,24 @@ impl StudioApp {
         self.mapping_commit(&Origin::Row(key.clone()), &target, scope, old.source, false)
     }
 
-    /// Replace on a waiting row: store its source and let go of the mapping that had it.
+    /// Replace on a waiting row: store its source as the row asked (a stored row's new target or
+    /// scope; the draft's target and scope as they are now) and let go of the mappings that had it.
     pub(crate) fn conflict_replace(&mut self, origin: &Origin) -> Result<(), String> {
         let e = &self.midi_learn.edit;
         let conflict = match origin {
             Origin::Draft => e.draft.as_ref().and_then(|d| d.conflict.clone()),
             Origin::Row(k) => e.row_conflict.as_ref().filter(|(rk, _)| rk == k).map(|(_, c)| c.clone()),
         };
-        let (Some(c), Some((target, scope))) = (conflict, self.origin_target(origin)) else { return Ok(()) };
+        let Some(c) = conflict else { return Ok(()) };
+        let asked = match origin {
+            Origin::Draft => self.origin_target(origin),
+            Origin::Row(_) => Some((c.target.clone(), c.scope)),
+        };
+        let Some((target, scope)) = asked else { return Ok(()) };
         let r = self.mapping_commit(origin, &target, scope, c.source, true);
-        if let Some(d) = self.midi_learn.edit.draft.as_mut() {
+        if *origin == Origin::Draft
+            && let Some(d) = self.midi_learn.edit.draft.as_mut()
+        {
             d.conflict = None;
         }
         r
@@ -560,16 +626,27 @@ impl StudioApp {
     pub(crate) fn typed_source(&mut self, origin: &Origin, edit: &SourceEdit) -> Result<(), String> {
         let Some(source) = edit.parse(self.ui.middle_c) else { return Ok(()) };
         let Some((target, scope)) = self.origin_target(origin) else { return Ok(()) };
-        if self.midi_learn.edit.learning.as_ref() == Some(origin) {
-            self.cancel_window_learn();
-        }
+        self.cancel_learn_of(origin);
         self.mapping_commit(origin, &target, scope, source, false)
+    }
+
+    /// The connected MIDI inputs as (key, name): the key as session mappings store it ("Name #2"
+    /// for the second port of a name) and the port's name.
+    pub(crate) fn midi_input_keys(&self) -> Vec<(String, String)> {
+        #[cfg(test)]
+        if let Some(keys) = &self.midi_learn.test_inputs {
+            return keys.clone();
+        }
+        self.player
+            .as_ref()
+            .and_then(|p| p.midi_status().ok())
+            .map(|s| s.inputs.into_iter().map(|p| (p.key.to_string(), p.key.name)).collect())
+            .unwrap_or_default()
     }
 
     /// The Port list: the connected inputs and the ports saved mappings name.
     pub(crate) fn mapping_ports(&self) -> Vec<(String, String)> {
-        let connected: Vec<String> =
-            self.player.as_ref().and_then(|p| p.midi_status().ok()).map(|s| s.inputs.iter().map(|p| p.key.to_string()).collect()).unwrap_or_default();
+        let connected: Vec<String> = self.midi_input_keys().into_iter().map(|(key, _)| key).collect();
         let s = self.engine.session();
         let saved: Vec<String> = s
             .midi_mappings

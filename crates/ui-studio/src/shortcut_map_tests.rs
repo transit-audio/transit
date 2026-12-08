@@ -150,7 +150,8 @@ fn help_keyboard_shortcuts_opens_groups_by_scope_and_filters() {
             "Device editor",
             "Sampler",
             "Sampler slices",
-            "Sampler instrument"
+            "Sampler instrument",
+            "MIDI Mappings"
         ]
     );
     let all = w["rows"].as_array().unwrap().len();

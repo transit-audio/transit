@@ -175,9 +175,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         close_editing(app);
         return;
     }
-    if app.engine.learn().is_none() {
-        app.midi_learn.edit.learning = None;
-    }
+    app.check_window_learn();
     // The note of a target that already had a mapping goes at the next press or key.
     if app.midi_learn.edit.note.is_some()
         && ctx.input(|i| {
@@ -316,6 +314,14 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     app.midi_learn.range_fields = range_fields;
     app.ui.midi_mappings.open = open;
     app.ui.midi_takeover = takeover;
+    // Where the last press went: outside the window, a mapping completed later leaves the keyboard
+    // where the user took it (the next draft row does not ask for it).
+    let w = app.midi_learn.window;
+    if let Some(p) = ctx.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None })
+        && !egui::Popup::is_any_open(ctx)
+    {
+        app.midi_learn.edit.away = !(w[0] <= p.x && p.x <= w[2] && w[1] <= p.y && p.y <= w[3]);
+    }
     // A press outside the row being typed into ends its editors.
     let outside = app
         .midi_learn
@@ -356,6 +362,10 @@ impl StudioApp {
                 self.window_learn(Origin::Row(row.key.clone()), &target, scope)
             }
             Action::Cancel => self.run("midi.learn_cancel", json!({})),
+            // A transport row is one port's: the other ports' same button stays.
+            Action::Delete if !row.key.port.is_empty() => {
+                self.run("midi.unmap", json!({"target": row.target_id, "scope": scope, "port": row.key.port}))
+            }
             Action::Delete => self.run("midi.unmap", json!({"target": row.target_id, "scope": scope})),
             Action::Range(..) | Action::PassThrough(_) => {
                 let target: ControlTarget = row.target_id.parse()?;
