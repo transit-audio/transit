@@ -169,13 +169,13 @@ impl SyncStatus {
     /// The worker's record of `port`, if it has hosted it.
     #[must_use]
     pub fn record(&self, port: &MidiOutPort) -> Option<&SyncRecord> {
-        self.records.iter().find(|r| r.port == *port)
+        self.records.iter().find(|r| r.port.same_port(port))
     }
 
     /// The hosted status of `port`, if it is hosted.
     #[must_use]
     pub fn hosted(&self, port: &MidiOutPort) -> Option<&SyncPortStatus> {
-        self.ports.iter().find(|p| p.port == *port)
+        self.ports.iter().find(|p| p.port.same_port(port))
     }
 }
 
@@ -245,7 +245,7 @@ impl SyncHost {
         let faults = sender.counts(slot).faults;
         let new = faults.saturating_sub(*folded);
         *folded = faults;
-        let record = match self.records.iter().position(|r| r.port == *port) {
+        let record = match self.records.iter().position(|r| r.port.same_port(port)) {
             Some(at) => &mut self.records[at],
             None => {
                 self.records.push(SyncRecord { port: port.clone(), faults: 0, unresolved: false, last_resync: None, last_sent: None });
@@ -253,6 +253,8 @@ impl SyncHost {
                 &mut self.records[last]
             }
         };
+        // The identity the port is hosted by now (a renamed device keeps its record: same port).
+        record.port.clone_from(port);
         record.faults += new;
         record.unresolved = sender.faulted(slot);
         if let Some(sent) = sender.last_sent(slot) {
@@ -261,7 +263,7 @@ impl SyncHost {
     }
 
     fn record_mut(&mut self, port: &MidiOutPort) -> &mut SyncRecord {
-        match self.records.iter().position(|r| r.port == *port) {
+        match self.records.iter().position(|r| r.port.same_port(port)) {
             Some(at) => &mut self.records[at],
             None => {
                 self.records.push(SyncRecord { port: port.clone(), faults: 0, unresolved: false, last_resync: None, last_sent: None });
@@ -274,7 +276,7 @@ impl SyncHost {
     /// The slot hosting `port`, if it is hosted.
     fn slot_of(&self, port: &MidiOutPort) -> Option<usize> {
         let sender = self.sender.as_ref()?;
-        self.outputs.iter().enumerate().position(|(i, p)| p == port && sender.hosted(i))
+        self.outputs.iter().enumerate().position(|(i, p)| p.same_port(port) && sender.hosted(i))
     }
 
     /// The map of the plan `plan`: the last one read, else the book's. Without it, a default map
@@ -303,7 +305,7 @@ impl Worker {
             if !sender.hosted(i) {
                 continue;
             }
-            let config = outputs.iter().find(|o| o.port == *port).map_or_else(PortConfig::default, |o| o.config);
+            let config = outputs.iter().find(|o| o.port.same_port(port)).map_or_else(PortConfig::default, |o| o.config);
             sender.configure(i, config);
         }
         self.sync.sender = Some(sender);
@@ -324,7 +326,7 @@ impl Worker {
         }
         let Some(mut sender) = self.sync.sender.take() else { return };
         for i in hosted {
-            let served = self.sync.outputs.get(i).is_some_and(|port| self.sync.config.iter().any(|o| o.port == *port && serves(&o.config)));
+            let served = self.sync.outputs.get(i).is_some_and(|port| self.sync.config.iter().any(|o| o.port.same_port(port) && serves(&o.config)));
             if served || !sender.freeable(i) {
                 continue;
             }
@@ -338,7 +340,7 @@ impl Worker {
             .sync
             .config
             .iter()
-            .filter(|o| serves(&o.config) && !self.sync.outputs.iter().enumerate().any(|(i, p)| *p == o.port && sender.hosted(i)))
+            .filter(|o| serves(&o.config) && !self.sync.outputs.iter().enumerate().any(|(i, p)| p.same_port(&o.port) && sender.hosted(i)))
             .cloned()
             .collect();
         let mut opened = false;
@@ -363,7 +365,7 @@ impl Worker {
                 }
             }
             sender.configure(slot, output.config);
-            if let Some(record) = self.sync.records.iter().find(|r| r.port == output.port && r.unresolved) {
+            if let Some(record) = self.sync.records.iter().find(|r| r.port.same_port(&output.port) && r.unresolved) {
                 sender.restore_fault(slot, record.last_sent);
             }
             opened = true;
@@ -495,7 +497,7 @@ impl Worker {
         }
         self.sync_settle();
         let instance = self.shared.instance;
-        let current = self.sync.records.iter().find(|r| r.port == request.port).is_some_and(|r| r.unresolved && r.faults == request.count);
+        let current = self.sync.records.iter().find(|r| r.port.same_port(&request.port)).is_some_and(|r| r.unresolved && r.faults == request.count);
         let result = if request.worker != instance || !current {
             ResyncResult::Stale
         } else {
@@ -674,13 +676,13 @@ impl Out {
     /// one request per port (the newest) and at most [`SYNC_PORTS`] (the most one worker hosts), so
     /// it is bounded whatever control asks for ([`ResyncAdmission::MailboxFull`]).
     pub fn sync_resync(&mut self, port: MidiOutPort, worker: u64, count: u64) -> ResyncAdmission {
-        if !self.sync_last.as_ref().is_some_and(|outputs| outputs.iter().any(|o| o.port == port)) {
+        if !self.sync_last.as_ref().is_some_and(|outputs| outputs.iter().any(|o| o.port.same_port(&port))) {
             return ResyncAdmission::NotServed;
         }
         let mut admission = ResyncAdmission::MailboxFull;
         self.mail(|mail| {
             let request = ResyncRequest { port, worker, count };
-            if let Some(kept) = mail.resync.iter_mut().find(|r| r.port == request.port) {
+            if let Some(kept) = mail.resync.iter_mut().find(|r| r.port.same_port(&request.port)) {
                 *kept = request;
                 admission = ResyncAdmission::Admitted;
             } else if mail.resync.len() < SYNC_PORTS {

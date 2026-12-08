@@ -213,9 +213,7 @@ pub(crate) fn input_route(port: &SyncPort, connected: bool, profiles: &Transport
         return "ignored";
     }
     let Some(guard) = guard else { return "buttons" };
-    if guard.unresolved
-        && guard.affected.iter().any(|k| k.backend.as_str() == port.backend && k.name == port.name && k.ordinal == port.ordinal && k.id == port.id)
-    {
+    if guard.unresolved && guard.affected.iter().any(|k| sync_port!(k).same_port(port)) {
         return "blocked";
     }
     if guard.in_force.iter().any(|out| transit_model::same_midi_device(&port.backend, &port.name, &port.id, out)) {
@@ -510,15 +508,17 @@ impl StudioApp {
 }
 
 /// The served outputs from the stored preferences and the connected ports (see
-/// [`StudioApp::served_sync_outputs`]).
+/// [`StudioApp::served_sync_outputs`]). Each is named by the connected port's identity (the one the
+/// backend enumerates now, so a saved port whose device was renamed is served, looked up, guarded
+/// and resynced under its current name); every lookup matches ports by [`SyncPort::same_port`].
 pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<transit_playback::player::SyncOutput> {
     prefs
         .output_ports()
-        .filter(|o| connected.iter().any(|c| c.same_port(&o.port)))
         .filter_map(|o| {
+            let present = connected.iter().find(|c| c.same_port(&o.port))?;
             let effective = prefs.effective_output(&o.port);
             effective.transport.then(|| transit_playback::player::SyncOutput {
-                port: out_port(&o.port),
+                port: out_port(present),
                 config: transit_playback::player::midi_out::sync::PortConfig {
                     transport: true,
                     song_position: effective.song_position,
@@ -530,6 +530,8 @@ pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<t
         .collect()
 }
 
+#[cfg(test)]
+mod app_sync_tests;
 #[cfg(test)]
 mod command_tests;
 #[cfg(test)]
