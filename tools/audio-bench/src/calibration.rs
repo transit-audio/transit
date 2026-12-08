@@ -143,6 +143,10 @@ pub fn merge_settings(path: &Path, calibration: &LoopbackCalibration) -> Result<
     };
     merged(&mut value, calibration)?;
     let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+    // The app refuses a settings file over its limit, so never write one (before any temp file).
+    if bytes.len() > MAX_SETTINGS_BYTES {
+        return Err("Settings file exceeds the 4 MiB limit".to_owned());
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
@@ -278,6 +282,55 @@ mod tests {
         let fresh = dir.join("new.json");
         merge_settings(&fresh, &cal).unwrap();
         assert!(std::fs::read_to_string(&fresh).unwrap().contains("round_trip_frames"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A settings document of `pad` bytes of an unknown string, compact as another writer might leave it.
+    fn padded(pad: usize) -> Vec<u8> {
+        format!(r#"{{"unknown":"{}"}}"#, "x".repeat(pad)).into_bytes()
+    }
+
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_merge_that_would_push_the_file_over_the_app_limit_fails_and_leaves_it_alone() {
+        let f = Figures { rate: 48_000, round_trip_frames: 480, spread_frames: 3, paired: 8, clicks: 8 };
+        let cal = record(&f, "Speakers", None, MODE_SHARED, 128, "2026-10-21");
+        let dir = transit_test_support::TestDir::new("audio-bench-settings-size");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ui.json");
+
+        // Valid settings of exactly the limit, with no calibration key: the merge adds one.
+        let fixed = padded(0).len();
+        let at_limit = padded(MAX_SETTINGS_BYTES - fixed);
+        assert_eq!(at_limit.len(), MAX_SETTINGS_BYTES);
+        std::fs::write(&path, &at_limit).unwrap();
+        let why = merge_settings(&path, &cal).unwrap_err();
+        assert_eq!(why, "Settings file exceeds the 4 MiB limit");
+        assert!(std::fs::read(&path).unwrap() == at_limit, "the file is byte-identical");
+        assert_eq!(files_in(&dir), ["ui.json"], "no temporary file is left");
+
+        // The output of a small file grows one byte per padding byte: find where it lands on the limit.
+        let probe = dir.join("probe.json");
+        std::fs::write(&probe, padded(0)).unwrap();
+        merge_settings(&probe, &cal).unwrap();
+        let overhead = std::fs::metadata(&probe).unwrap().len() as usize;
+        std::fs::remove_file(&probe).unwrap();
+        let pad = MAX_SETTINGS_BYTES - overhead;
+        std::fs::write(&path, padded(pad)).unwrap();
+        merge_settings(&path, &cal).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len() as usize, MAX_SETTINGS_BYTES, "exactly the limit is accepted");
+        assert_eq!(stored(&path, &cal).as_ref(), Some(&cal));
+        assert_eq!(files_in(&dir), ["ui.json"]);
+
+        // One byte more is over.
+        std::fs::write(&path, padded(pad + 1)).unwrap();
+        assert!(merge_settings(&path, &cal).is_err());
+        assert_eq!(files_in(&dir), ["ui.json"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
