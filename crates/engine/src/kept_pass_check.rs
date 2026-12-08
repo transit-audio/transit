@@ -1,8 +1,9 @@
 //! The non-destructive checks of a kept pass (ADR 0039 amendment, A.4): where a pass stands in
 //! the open document ([`standing`], in memory), whether its audio can be read ([`availability`],
 //! from the disk) and whether its kept folder holds what its manifest says ([`validate`]). Every
-//! check reads; none deletes, repairs, writes or reads a file outside the kept folder, beyond the
-//! audio files the document's own sources play.
+//! check reads; none deletes, repairs or writes. None reads a file outside the kept folder, beyond
+//! the audio files the document's own sources play ([`validate`], [`availability`]) and the audio
+//! files the folder's own snapshot names ([`storage`]).
 
 use super::{KEPT_JSON, KEPT_PASS, KeptIndex, Manifest, Outcome, Readout, direct_child, read_bounded, read_id, read_manifest};
 use crate::io::Recording;
@@ -20,6 +21,7 @@ mod storage_check {
     use crate::io::Recording;
     use crate::kept_pass::record::{Conversion, SnapshotMember};
     use crate::kept_pass::{self as kept, JournalStanding, Manifest, MidiStanding, Outcome, Readout, RefusalRecord};
+    use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use transit_model::{PassId, Session, UnplacedTake};
 
@@ -77,7 +79,12 @@ mod storage_check {
             return damage("the plan does not name the stored journal");
         }
         check_midi(folder, &manifest, record)?;
-        let value = read_json(&folder.join("session.transit"))?;
+        // The snapshot is a session file: read as the session loader reads one (whole, through the
+        // checked file access, no size limit), since it embeds plug-in state and can be large.
+        let value: serde_json::Value = match crate::io::read_file(folder.join("session.transit")) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(json_error)?,
+            Err(err) => return damage(err.to_string()),
+        };
         let conversions: Vec<Conversion> =
             serde_json::from_value(value.get("kept_conversions").cloned().unwrap_or_else(|| serde_json::json!([]))).map_err(json_error)?;
         let bindings: Vec<SnapshotMember> =
@@ -85,6 +92,11 @@ mod storage_check {
         let snapshot: Session = serde_json::from_value(value).map_err(json_error)?;
         if snapshot.sample_rate.hz() != record.session_rate {
             return damage("the snapshot rate differs from the refusal");
+        }
+        let mut ids = BTreeSet::new();
+        if !manifest.members.iter().filter_map(|m| if let Outcome::Source { id, .. } = m.outcome { Some(id) } else { None }).all(|id| ids.insert(id))
+        {
+            return damage("two members share one source");
         }
         for (index, (((stored, promised), take), recorded_take)) in
             manifest.members.iter().zip(&record.members).zip(&plan.takes).zip(&original.takes).enumerate()
@@ -127,7 +139,8 @@ mod storage_check {
                                 && c.source_channels == channels
                                 && c.source_rate == before_rate
                                 && before_rate != record.session_rate
-                                && c.frames == frames =>
+                                && c.frames == frames
+                                && c.frames == converted_frames(before_frames, before_rate, record.session_rate) =>
                             {
                                 record.session_rate
                             }
@@ -158,6 +171,16 @@ mod storage_check {
             return damage("conversion names no source member");
         }
         Ok(manifest)
+    }
+
+    /// The frames converting `frames` from `from` Hz to `to` Hz gives: the count
+    /// `transit_dsp::offline::resample` allots each channel (its ratio, rounded, capped).
+    fn converted_frames(frames: u64, from: u32, to: u32) -> u64 {
+        if from == 0 || to == 0 || from == to {
+            return frames;
+        }
+        let ratio = f64::from(to) / f64::from(from);
+        ((frames as f64 * ratio).round() as usize).min(transit_dsp::offline::MAX_OFFLINE_SAMPLES) as u64
     }
 
     fn read_json(path: &Path) -> Result<serde_json::Value, Damage> {

@@ -65,7 +65,7 @@ pub struct Manifest {
     pub midi_unavailable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub journal_source: Option<PathBuf>,
-    /// When the pass was retained, in milliseconds since the Unix epoch (the caller's clock).
+    /// The time the refusal record carries for the retention, in milliseconds since the Unix epoch (the caller's clock).
     pub kept_at: u64,
     /// The session rate at the refusal.
     pub session_rate: u32,
