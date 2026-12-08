@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "session.save_as", "Save Session As...", ["File"], Some("Cmd+Shift+S"), "{path, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_as", "`path` required"))?.to_string();
             refuse_replacing(e, "session.save_as", &crate::io::session_file(&path), p)?;
-            let written = crate::io::save_session(e, &path)?;
+            let written = crate::io::save_session_as(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false}", always, |e, p| {
@@ -163,6 +163,9 @@ pub fn specs() -> Vec<CommandSpec> {
             let keep = tracks_required(e, "file.export_selected_tracks_as_session", p)?;
             let mut s = e.session().clone();
             s.tracks.retain(|t| keep.contains(&t.id) || t.kind == transit_model::TrackKind::Master);
+            // A new session is another document, with an identity of its own (O.4.6).
+            s.id = None;
+            crate::io::give_identity(&mut s);
             let mut tmp = crate::Engine::new(s);
             crate::io::save_session(&mut tmp, &path)?;
             Ok(json!({"path": path}))

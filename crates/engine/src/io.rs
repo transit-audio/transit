@@ -839,8 +839,8 @@ pub(crate) const FILE_STEM_CHARS: usize = 100;
 
 mod session;
 pub use session::{
-    BUNDLE_EXTENSION, open_session, open_session_bytes, replace_file, replaces, save_copy, save_session, save_session_copy, session_bundle,
-    session_file, session_open_line, template_session, unknown_param_lines, write_file,
+    BUNDLE_EXTENSION, give_identity, new_session_id, open_session, open_session_bytes, replace_file, replaces, save_copy, save_session,
+    save_session_as, save_session_copy, session_bundle, session_file, session_open_line, template_session, unknown_param_lines, write_file,
 };
 pub(crate) use session::{DecodedFiles, decode_file_streamed, file_key, open_session_reason, open_session_retained};
 use session::{replace_with, write_synced};
@@ -853,11 +853,11 @@ pub use disk_reads::{DiskReads, unreadable_line};
 mod recording;
 mod save_media;
 pub use recording::{
-    BEFORE_BAR_ONE_NOTE, KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, add_recording, add_recording_take, before_bar_one_note,
-    frozen_refusal, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording, place_recording_take, plan_takes,
-    plan_takes_with, takes_end,
+    BEFORE_BAR_ONE_NOTE, KeptPass, MidiOutcome, MidiPass, PassPlaced, Recording, Take, UNREADABLE_KEPT, add_recording, add_recording_take,
+    before_bar_one_note, frozen_refusal, inconsistent_listing, input_refusal, live_span, pass_end, place_pass, place_pass_as, place_recording,
+    place_recording_take, plan_takes, plan_takes_with, takes_end,
 };
-pub(crate) use recording::{KeptSource, keep_pass, place_kept_core};
+pub(crate) use recording::{KeptSource, keep_pass, place_kept_core, unreadable_kept};
 
 #[cfg(test)]
 mod one_sample_tests;

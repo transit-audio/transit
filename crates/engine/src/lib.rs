@@ -563,6 +563,9 @@ impl Engine {
         // A hardware insert that cannot work here (a send path in use, a loop through the device)
         // opens disabled, with a warning (K18).
         let mut s = s;
+        // A document created or loaded without an identity gets one (ADR 0039 amendment
+        // 2026-12-08, O.4.6); its next save or autosave writes it.
+        io::give_identity(&mut s);
         let disabled = transit_model::disable_hardware_conflicts(&mut s);
         self.messages.extend(disabled);
         self.doc = Arc::new(s);
@@ -753,6 +756,10 @@ impl Engine {
     /// Undo and Redo never change record-arm or input-monitor, which are runtime state:
     /// tracks keep what they have now, whatever the restored snapshot held.
     fn keep_runtime_state(&mut self, from: &Session) {
+        // The document's identity is not an edit (O.4.6): undo and redo keep the current one.
+        if self.doc.id != from.id {
+            Arc::make_mut(&mut self.doc).id = from.id;
+        }
         let differs = |t: &transit_model::Track| {
             from.track(t.id).is_some_and(|f| {
                 f.mixer.record_arm != t.mixer.record_arm || f.mixer.input_monitor != t.mixer.input_monitor || f.mixer.touched != t.mixer.touched
@@ -1182,6 +1189,8 @@ fn same_document(saved: &Session, doc: &Session) -> bool {
         (t.mixer.record_arm, t.mixer.input_monitor) = (f.mixer.record_arm, f.mixer.input_monitor);
         t.mixer.touched.clone_from(&f.mixer.touched);
     }
+    // The identity is not an edit (O.4.6): one given at load leaves the document unmodified.
+    doc.id = saved.id;
     let (from, to) = (&saved.edit, &mut doc.edit);
     to.selection = from.selection;
     to.timeline_selection = from.timeline_selection;

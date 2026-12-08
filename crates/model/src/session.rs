@@ -357,6 +357,44 @@ impl Default for EditState {
     }
 }
 
+/// The identity of a session document (ADR 0039 amendment 2026-12-08, O.4.6): 128 random bits,
+/// written as 32 lowercase hexadecimal digits. Two documents are the same document only when their
+/// identities are equal; nothing derives a time, a place or an order from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SessionId(u128);
+
+impl SessionId {
+    /// The identity whose 128 bits are `bits` (a random mint's, or a test's).
+    pub const fn from_bits(bits: u128) -> SessionId {
+        SessionId(bits)
+    }
+
+    /// The identity written as `text`: exactly 32 lowercase hexadecimal digits, nothing else.
+    pub fn from_text(text: &str) -> Option<SessionId> {
+        let lower = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+        (text.len() == 32 && text.bytes().all(lower)).then(|| u128::from_str_radix(text, 16).ok().map(SessionId)).flatten()
+    }
+}
+
+impl std::fmt::Display for SessionId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+impl serde::Serialize for SessionId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SessionId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        SessionId::from_text(&text).ok_or_else(|| serde::de::Error::custom("a session identity is 32 lowercase hexadecimal digits"))
+    }
+}
+
 /// The document.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Session {
@@ -399,6 +437,11 @@ pub struct Session {
     /// a pass is placed. Absence of its pending entries alone never marks a pass placed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub placed_passes: Vec<crate::PassId>,
+    /// The document's identity (ADR 0039 amendment 2026-12-08, O.4.6): given when a document is
+    /// created or loaded without one, renewed by Save As and in a Save Session Copy In copy, never
+    /// in a template. It is not an edit: undo and redo keep the current one. Written only when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<SessionId>,
     #[serde(skip)]
     pub pool: SourcePool,
     /// The folder relative source paths point into: where the session was opened or last saved.
@@ -526,6 +569,7 @@ impl Session {
             midi_mappings: Default::default(),
             unplaced_takes: Vec::new(),
             placed_passes: Vec::new(),
+            id: None,
             pool: SourcePool::default(),
             folder: None,
             load_notes: Vec::new(),

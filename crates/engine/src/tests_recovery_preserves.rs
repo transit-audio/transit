@@ -30,9 +30,15 @@ fn engine_with(s: &transit_model::Session) -> Engine {
 }
 
 /// Compare the whole persisted document, including source metadata and every playlist/clip.
-/// Audio pools are runtime caches, not undo document content.
+/// Audio pools are runtime caches, not undo document content. The session identity is left out:
+/// the recovered document and the live one are two documents (ADR 0039 amendment 2026-12-08, O.4.6).
 fn same_document(a: &Engine, b: &Engine, context: &str) {
-    assert_eq!(serde_json::to_value(a.session()).unwrap(), serde_json::to_value(b.session()).unwrap(), "{context}");
+    let doc = |e: &Engine| {
+        let mut v = serde_json::to_value(e.session()).unwrap();
+        v.as_object_mut().unwrap().remove("id");
+        v
+    };
+    assert_eq!(doc(a), doc(b), "{context}");
 }
 
 /// Every playlist of `t` with its clips, and which one plays.
@@ -94,7 +100,12 @@ fn crash_recovery_over_existing_audio_keeps_the_previous_take_as_stop_does() {
         same_document(&r, &live, &format!("{name}: after redo"));
         assert!(live.undo());
         assert!(live.undo(), "the earlier edit remains undoable");
-        assert_eq!(live.session(), &transit_model::Session::default());
+        // Undo keeps the document's identity, which the loaded session brought (ADR 0039 amendment
+        // 2026-12-08, O.4.6); everything else is the session before the earlier edit.
+        let mut back = live.session().clone();
+        assert_eq!(back.id, loaded.id, "the identity is kept");
+        back.id = None;
+        assert_eq!(&back, &transit_model::Session::default());
     }
 }
 

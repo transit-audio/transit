@@ -757,6 +757,7 @@ mod tests {
             cycle: None,
             end: None,
             count_in: None,
+            pass_id: None,
         }
     }
     fn two_notes(t: TrackId) -> Vec<RecEvent> {

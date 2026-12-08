@@ -199,6 +199,7 @@ fn a_take_still_recording_at_a_crash_is_placed_on_recovery() {
         cycle: None,
         end: None,
         count_in: None,
+        pass_id: None,
     };
     let clips = |e: &Engine| e.session().track(track).unwrap().clips().iter().map(|c| (c.start, c.length)).collect::<Vec<_>>();
     let w = Autosaver::new(root.clone());
@@ -256,6 +257,7 @@ fn recovery_never_writes_a_file_that_isnt_a_take_in_a_take_folder() {
         cycle: None,
         end: None,
         count_in: None,
+        pass_id: None,
     };
     let w = Autosaver::new(root.clone());
     w.write(e.session_arc(), None, Some(plan));
@@ -283,6 +285,7 @@ fn left_with_journal(root: &Path, journal: &Path, placed: bool, e: &Engine) -> L
         cycle: None,
         end: None,
         count_in: None,
+        pass_id: None,
     };
     let w = Autosaver::new(root.to_path_buf());
     w.write(e.session_arc(), None, Some(plan));
@@ -311,6 +314,7 @@ fn journal_with_a_note(path: &Path, track: transit_model::TrackId) {
         cycle: None,
         end: None,
         count_in: None,
+        pass_id: None,
     };
     let latch = Latch { output_frame: 0, position: 0, device_rate: 48_000, session_rate: 48_000 };
     let mut w = Writer::new(path.to_path_buf());

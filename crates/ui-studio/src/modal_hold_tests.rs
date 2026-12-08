@@ -198,6 +198,7 @@ fn escape_is_later_in_recover_unsaved_work() {
         recording: false,
         midi_journal: None,
         midi_placed: false,
+        pass_id: None,
     }];
     t.frames(3);
     assert!(!t.app.leftovers.is_empty());
@@ -361,6 +362,7 @@ fn every_dialog_flag_is_in_the_mask() {
                 recording: false,
                 midi_journal: None,
                 midi_placed: false,
+                pass_id: None,
             }];
         }),
         ("kit file question", |a| {

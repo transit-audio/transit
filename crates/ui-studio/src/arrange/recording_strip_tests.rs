@@ -65,6 +65,7 @@ impl Rig {
             cycle: app.take_cycle,
             end: None,
             count_in: None,
+            pass_id: None,
         });
         crate::host::testing::set_guard_recording(app, true);
         app.start_play(at, None, Some(LOOP));

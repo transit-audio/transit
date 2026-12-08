@@ -300,6 +300,12 @@ pub struct StudioApp {
     pub(crate) reopen_with: Option<Box<dyn Fn(std::sync::Arc<transit_model::Session>, &transit_playback::AudioConfig) -> Player>>,
     lost_shown: u64,
     take_plan: Option<transit_engine::io::Recording>,
+    /// The identity of the pass being recorded (ADR 0039 amendment 2026-12-08, O.4.1): minted when
+    /// the pass begins, before capture, and carried by every plan of it.
+    pass_id: Option<transit_model::PassId>,
+    /// Identities (or minting failures) the next passes get before any random one, in order.
+    #[cfg(test)]
+    pub(crate) test_pass_ids: std::collections::VecDeque<Result<transit_model::PassId, String>>,
     pub ui: UiState,
     /// The status line (ADR 0062 section 12): the message and the transport's derived state.
     pub status: host::lifecycle::StatusLine,
@@ -502,6 +508,9 @@ impl StudioApp {
             reopen_with: None,
             lost_shown: 0,
             take_plan: None,
+            pass_id: None,
+            #[cfg(test)]
+            test_pass_ids: std::collections::VecDeque::new(),
             ui: UiState::default(),
             status: host::lifecycle::StatusLine::default(),
             pass_report: None,

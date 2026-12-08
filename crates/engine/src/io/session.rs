@@ -6,9 +6,45 @@ pub fn save_session(e: &mut Engine, path: &str) -> Result<usize> {
     save_session_following(e, path, &super::save_media::open_copy)
 }
 
+/// File > Save Session As: [`save_session`] of the session under a new identity (ADR 0039
+/// amendment 2026-12-08, O.4.6), which the open document takes only once the file is written; a
+/// Save As that fails leaves the open document's identity as it was. When no identity can be made,
+/// the file is written without one and the open document keeps none either (its next load gives
+/// one), so the two never share the old one.
+pub fn save_session_as(e: &mut Engine, path: &str) -> Result<usize> {
+    let mut renamed = e.session().clone();
+    renamed.id = new_session_id().map_err(|err| log::warn!("Save As: {err}; the file is written without a session identity")).ok();
+    save_from(e, &renamed, path, &super::save_media::open_copy)
+}
+
+/// A new session identity: 128 bits from the operating system's random source (O.4.6).
+pub fn new_session_id() -> Result<transit_model::SessionId> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|err| EngineError::Io(format!("no random bytes for a session identity: {err}")))?;
+    Ok(transit_model::SessionId::from_bits(u128::from_le_bytes(bytes)))
+}
+
+/// Give `s` an identity when it has none (a document created, or loaded or recovered without one,
+/// O.4.6). One that cannot be made is logged and left out: the next load tries again.
+pub fn give_identity(s: &mut Session) {
+    if s.id.is_none() {
+        match new_session_id() {
+            Ok(id) => s.id = Some(id),
+            Err(err) => log::warn!("{err}; the session has no identity yet"),
+        }
+    }
+}
+
 /// [`save_session`], moving each long take onto the file the saved session names through `follow`.
 pub(super) fn save_session_following(e: &mut Engine, path: &str, follow: super::save_media::Follow) -> Result<usize> {
-    let (fresh, written, p) = write_session(e.session(), path, false)?;
+    let session = e.session().clone();
+    save_from(e, &session, path, follow)
+}
+
+/// Save `session` (the open document, or a copy of it under a new identity) to `path` and make
+/// what was written the open document.
+fn save_from(e: &mut Engine, session: &Session, path: &str, follow: super::save_media::Follow) -> Result<usize> {
+    let (fresh, written, p) = write_session(session, path, false)?;
     e.follow_unplaced_history(&fresh);
     // Keep the in-memory document in sync (paths, unsaved flags) without an undo step.
     *e.session_mut() = fresh;
@@ -47,6 +83,8 @@ pub fn template_session(e: &Engine) -> Result<Session> {
     let mut s = e.session().clone();
     s.unplaced_takes.clear();
     s.placed_passes.clear();
+    // A template is no document: each session made from it gets an identity of its own (O.4.6).
+    s.id = None;
     let folder = s.folder.clone().or_else(|| e.path.as_deref().and_then(|x| Path::new(x).parent().map(Path::to_path_buf)));
     let named: std::collections::HashSet<SourceId> = s
         .tracks
@@ -81,9 +119,12 @@ pub fn save_copy(e: &Engine, path: &str) -> Result<usize> {
 }
 
 /// File › Save Session Copy In: a normal session folder that does not rename, retarget or
-/// clean the session that stays open.
+/// clean the session that stays open. The copy is another document, under a new identity; the
+/// open document keeps its own (O.4.6).
 pub fn save_session_copy(e: &Engine, path: &str) -> Result<usize> {
-    write_session(e.session(), path, false).map(|(_, n, ..)| n)
+    let mut copy = e.session().clone();
+    copy.id = new_session_id().map_err(|err| log::warn!("Save Session Copy In: {err}; the copy is written without a session identity")).ok();
+    write_session(&copy, path, false).map(|(_, n, ..)| n)
 }
 
 /// Write `session` to `path`; returns the session with updated media paths, the number of audio

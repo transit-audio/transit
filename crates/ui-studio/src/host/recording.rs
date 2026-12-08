@@ -99,6 +99,18 @@ impl StudioApp {
             self.status.set(&text);
             return Err((RecordPrep::Cannot, text));
         }
+        // The pass's identity, before anything is armed (ADR 0039 amendment 2026-12-08, O.4.1): a
+        // pass whose identity cannot be minted does not start. A pass resumed after a locate is a
+        // pass of its own, with an identity of its own.
+        match self.mint_pass_id() {
+            Ok(id) => self.pass_id = Some(id),
+            Err(err) => {
+                let text = format!("Recording could not start: {err}");
+                log::warn!("recording: {text}");
+                self.status.set(&text);
+                return Err((RecordPrep::Cannot, text));
+            }
+        }
         if self.audio_armed() {
             self.ensure_input();
         }
@@ -113,6 +125,16 @@ impl StudioApp {
         self.lost_shown = 0;
         self.engine.transport.recording = self.player.is_none();
         Ok(takes)
+    }
+
+    /// The host's one mint point of a pass identity (O.4.1): the engine's mint, or in tests the
+    /// identity (or failure) injected next.
+    fn mint_pass_id(&mut self) -> Result<transit_model::PassId, String> {
+        #[cfg(test)]
+        if let Some(next) = self.test_pass_ids.pop_front() {
+            return next;
+        }
+        self.engine.new_pass_id().map_err(|err| err.to_string())
     }
 
     /// Where the pass starts and what it plays: on the fly at the playhead when already playing,
@@ -194,7 +216,9 @@ impl StudioApp {
             punch: self.punch,
             rate,
             takes,
-            midi_journal: self.midi_journal.as_ref().map(|j| j.path().to_path_buf()),
+            // Named once the journal's header is written at the latch, or its writer failed
+            // (O.5.3): a crash during the count-in leaves a plan that names no journal.
+            midi_journal: None,
             midi_placed: false,
             // Audio takes are cut into laps by it as MIDI is (#567), and recovery reads it here.
             cycle: self.take_cycle,
@@ -202,6 +226,7 @@ impl StudioApp {
             // The count-in reaches the take builder, so a pickup opens the clip to its start
             // (ADR 0052 decision 8); a pass without one carries `Some(0)`.
             count_in: Some(count_in.filter(|_| play.is_some()).map_or(0, |c| c.frames)),
+            pass_id: self.pass_id,
         });
     }
 
@@ -322,6 +347,15 @@ impl StudioApp {
         if let Err(e) = written {
             log::warn!("MIDI journal: {e}");
             self.status.set(format!("MIDI take journal failed ({e}); the pass is still recording"));
+        }
+        // From the latch on (its header written) or once its writer failed, the plan names the
+        // journal, and the plan autosaved from then on says so (O.5.3).
+        let named = self.midi_journal.as_ref().filter(|j| j.started() || j.failed()).map(|j| j.path().to_path_buf());
+        if let (Some(path), Some(plan)) = (named, self.take_plan.as_mut().filter(|p| p.midi_journal.is_none())) {
+            plan.midi_journal = Some(path);
+            if let Some(root) = self.autosave_dir.clone() {
+                self.queue_autosave(root);
+            }
         }
     }
 
@@ -472,6 +506,7 @@ impl StudioApp {
     /// the plan fallback. Callers: `finish_recording`, the Player port.
     pub(super) fn place_pass(&mut self, count_in: Option<CountIn>) {
         let plan = self.take_plan.take();
+        let pass_id = self.pass_id.take();
         // What the engine says while this pass is placed; the lap notes among it end the status line.
         let said = self.lap_mark();
         let finished = self.recorder.as_mut().filter(|r| r.has_pending_take()).map(transit_playback::record::Recorder::finish);
@@ -507,6 +542,7 @@ impl StudioApp {
             cycle: self.take_cycle,
             end: None,
             count_in: Some(count_in.or(self.sim_count_in_plan).map_or(0, |c| c.frames)),
+            pass_id,
         });
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
@@ -539,6 +575,10 @@ impl StudioApp {
             self.midi_journal = journal.take();
             self.journal_midi(midi, &plan, true);
             journal = self.midi_journal.take();
+            // The last append may be the one that wrote the header (O.5.3).
+            if let Some(j) = journal.as_ref().filter(|j| plan.midi_journal.is_none() && (j.started() || j.failed())) {
+                plan.midi_journal = Some(j.path().to_path_buf());
+            }
         }
         let events: Vec<_> =
             midi.as_ref().map(|m| m.timed(rate).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect()).unwrap_or_default();

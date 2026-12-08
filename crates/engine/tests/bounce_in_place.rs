@@ -27,6 +27,7 @@ fn fixture() -> (Engine, TrackId) {
         cycle: None,
         end: None,
         count_in: None,
+        pass_id: None,
     };
     let clips = io::place_recording_take(&mut e, &plan, vec![(t, path.to_path_buf())], true);
     std::fs::remove_file(path).unwrap();
@@ -245,6 +246,7 @@ fn a_plain_bounce_of_a_take_stack_prints_the_active_take_bit_for_bit_from_frame_
         cycle: None,
         end: None,
         count_in: None,
+        pass_id: None,
     };
     io::place_recording_take(&mut e, &plan, vec![(t, path.to_path_buf())], true);
     std::fs::remove_file(path).unwrap();

@@ -146,6 +146,16 @@ impl Writer {
         &self.path
     }
 
+    /// The journal's file exists with its header handed to the operating system: the pass latched.
+    pub fn started(&self) -> bool {
+        self.file.is_some()
+    }
+
+    /// A write failed (its header, an append, a mark or a flush): the writer writes nothing more.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
     /// How many of the pass's captured events (oldest first) the journal has taken: the rest are
     /// for [`Writer::append`].
     pub fn consumed(&self) -> usize {
@@ -247,37 +257,133 @@ pub struct Journal {
     pub records: Vec<Record>,
     /// The overrun marks, in file order.
     pub overruns: Vec<Overrun>,
-    /// The last record was cut off (a crash mid-write); it and anything after it is ignored.
+    /// The journal did not read whole to its end ([`read`] only; [`read_journal`] says which way).
     pub truncated: bool,
 }
 
-/// Read the journal at `path`. An unreadable header is an error; a damaged record ends the list.
-pub fn read(path: &Path) -> Result<Journal> {
-    let io = |e: std::io::Error| EngineError::Io(format!("{}: {e}", path.display()));
-    let mut lines = BufReader::new(std::fs::File::open(path).map_err(io)?).split(b'\n');
-    let first = lines.next().transpose().map_err(io)?.unwrap_or_default();
-    let header: Header = serde_json::from_slice(&first).map_err(|e| EngineError::Io(format!("{}: not a MIDI journal: {e}", path.display())))?;
-    if header.version != VERSION {
-        return Err(EngineError::Io(format!("{}: unknown MIDI journal version {}", path.display(), header.version)));
+/// How a journal reads to its end (ADR 0039 amendment 2026-12-08, O.5.1). A journal is complete
+/// only when every line of it is whole; the other three are told apart, never taken for one another.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reading {
+    /// A valid header, every line a whole record or overrun mark, the last ending with its line
+    /// break, and no read error.
+    Complete(Journal),
+    /// Every line but the last is whole, and the last has no line break: a crash during a write.
+    /// The journal holds the records before that line (`truncated` set).
+    CutOff(Journal),
+    /// A line ending with its line break that is not a record or a mark, or a header that is not
+    /// one: why, naming the file.
+    Malformed(String),
+    /// The operating system's error while opening or reading the file, naming the file.
+    ReadError(String),
+}
+
+/// How a scan of a journal ended ([`scan`]).
+enum End {
+    Complete,
+    CutOff,
+    Malformed(String),
+    ReadError(String),
+}
+
+/// A journal scanned line by line: its header when it has one, the whole lines read before the scan
+/// ended, and how it ended.
+struct Scan {
+    header: Option<Header>,
+    records: Vec<Record>,
+    overruns: Vec<Overrun>,
+    end: End,
+}
+
+/// Scan the journal `path` names from `reader`, line by line, to its end or to the first line that
+/// is not whole (O.5.1). The header must be a whole line; a header without its line break is cut
+/// off only when it parses (it then has no records).
+fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
+    let shown = path.display();
+    let mut out = Scan { header: None, records: Vec::new(), overruns: Vec::new(), end: End::Complete };
+    let mut line = Vec::new();
+    if let Err(e) = reader.read_until(b'\n', &mut line) {
+        out.end = End::ReadError(format!("{shown}: {e}"));
+        return out;
     }
-    let mut records = Vec::new();
-    let mut overruns = Vec::new();
-    let mut truncated = false;
-    for l in lines {
-        let Ok(l) = l else {
-            truncated = true;
-            break;
+    let whole = line.last() == Some(&b'\n');
+    let header: Header = match serde_json::from_slice(line.strip_suffix(b"\n").unwrap_or(&line)) {
+        Ok(h) => h,
+        Err(e) => {
+            out.end = End::Malformed(format!("{shown}: not a MIDI journal: {e}"));
+            return out;
+        }
+    };
+    if header.version != VERSION {
+        out.end = End::Malformed(format!("{shown}: unknown MIDI journal version {}", header.version));
+        return out;
+    }
+    out.header = Some(header);
+    if !whole {
+        out.end = End::CutOff;
+        return out;
+    }
+    for n in 2.. {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Err(e) => {
+                out.end = End::ReadError(format!("{shown}: {e}"));
+                return out;
+            }
+            Ok(0) => return out,
+            Ok(_) => {}
+        }
+        let Some(body) = line.strip_suffix(b"\n") else {
+            out.end = End::CutOff;
+            return out;
         };
-        if let Ok(r) = serde_json::from_slice::<Record>(&l) {
-            records.push(r);
-        } else if let Ok(m) = serde_json::from_slice::<OverrunLine>(&l) {
-            overruns.push(m.overrun);
+        if let Ok(r) = serde_json::from_slice::<Record>(body) {
+            out.records.push(r);
+        } else if let Ok(m) = serde_json::from_slice::<OverrunLine>(body) {
+            out.overruns.push(m.overrun);
         } else {
-            truncated = true;
-            break;
+            out.end = End::Malformed(format!("{shown}: line {n} is not a MIDI journal record"));
+            return out;
         }
     }
-    Ok(Journal { header, records, overruns, truncated })
+    out
+}
+
+/// Read the journal at `path` to its end and say how it reads (O.5.1): complete, cut off (with the
+/// records before the cut-off line), malformed or a read error. Every reader of a journal's
+/// contents decides by this.
+pub fn read_journal(path: &Path) -> Reading {
+    match std::fs::File::open(path) {
+        Ok(f) => reading(scan(BufReader::new(f), path)),
+        Err(e) => Reading::ReadError(format!("{}: {e}", path.display())),
+    }
+}
+
+/// What a finished [`scan`] reads as.
+fn reading(scan: Scan) -> Reading {
+    let Scan { header, records, overruns, end } = scan;
+    let journal = |truncated| header.map(|header| Journal { header, records, overruns, truncated });
+    match end {
+        End::Complete => journal(false).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::Complete),
+        End::CutOff => journal(true).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::CutOff),
+        End::Malformed(why) => Reading::Malformed(why),
+        End::ReadError(why) => Reading::ReadError(why),
+    }
+}
+
+/// Read the journal at `path` as the kept folder's checks read it until they move to
+/// [`read_journal`] (ADR 0039 amendment 2026-12-08, O2): a header that is missing, malformed or
+/// cannot be read is an error; anything after it that is not whole (cut off, malformed or a read
+/// error) ends the records and sets `truncated`, everything before it kept.
+pub fn read(path: &Path) -> Result<Journal> {
+    let io = |e: std::io::Error| EngineError::Io(format!("{}: {e}", path.display()));
+    let scan = scan(BufReader::new(std::fs::File::open(path).map_err(io)?), path);
+    let truncated = !matches!(scan.end, End::Complete);
+    match (scan.header, scan.end) {
+        (Some(header), _) => Ok(Journal { header, records: scan.records, overruns: scan.overruns, truncated }),
+        (None, End::Malformed(why) | End::ReadError(why)) => Err(EngineError::Io(why)),
+        (None, End::Complete | End::CutOff) => Err(EngineError::Io(format!("{}: not a MIDI journal", path.display()))),
+    }
 }
 
 impl Journal {
@@ -317,6 +423,19 @@ pub struct Recovered {
     pub before_count_in: usize,
     /// Why the pass was kept but not placed (ADR 0039 amendment, A.4), when it was refused.
     pub refused: Option<String>,
+    /// The journal was cut off by the crash and its complete records were placed: how many
+    /// (O.5.2, said by [`cut_off_note`]).
+    pub cut_off: Option<usize>,
+}
+
+/// What crash recovery says of a journal cut off by the crash whose `n` complete records it read
+/// (ADR 0039 amendment 2026-12-08, O.5.2).
+pub fn cut_off_note(n: usize) -> String {
+    if n == 1 {
+        "Its MIDI journal was cut off by the crash; 1 MIDI event was recovered.".into()
+    } else {
+        format!("Its MIDI journal was cut off by the crash; {n} MIDI events were recovered.")
+    }
 }
 
 /// A journal read back as a pass to place: the plan it was recorded with (its header's, naming
@@ -326,6 +445,9 @@ pub struct JournalPass {
     pub events: Vec<RecEvent>,
     pub stop: Samples,
     pub loop_range: Option<Range>,
+    /// The journal was cut off by a crash (O.5.2): how many complete records were read before the
+    /// cut-off line. `None` for a complete journal.
+    pub cut_off: Option<usize>,
 }
 
 impl JournalPass {
@@ -337,9 +459,17 @@ impl JournalPass {
 
 /// Read the journal at `path` as a pass to place, for a pass that also recorded the audio `takes`
 /// (the recording plan's), so its laps are cut through the same end as its audio recovery cuts
-/// them. An unreadable header is an error.
+/// them. A complete journal and a cut-off one (its complete records) are a pass; a malformed one
+/// and one that gives a read error are an error (O.5.1, O.5.2).
 pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass> {
-    let journal = read(path)?;
+    let (journal, cut_off) = match read_journal(path) {
+        Reading::Complete(j) => (j, None),
+        Reading::CutOff(j) => {
+            let n = j.records.len();
+            (j, Some(n))
+        }
+        Reading::Malformed(why) | Reading::ReadError(why) => return Err(EngineError::Io(why)),
+    };
     let events = journal.events();
     let h = &journal.header;
     // Held notes end a little after the last event (the journal doesn't record when Stop came).
@@ -356,8 +486,9 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         cycle: h.loop_range,
         end: None,
         count_in: h.count_in,
+        pass_id: None,
     };
-    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range })
+    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off })
 }
 
 /// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips
@@ -386,7 +517,7 @@ pub fn recovered(e: &mut Engine, before: &transit_model::Session, pass: &Journal
             clip.name = name;
         }
     }
-    Recovered { clips: ids, before_count_in, refused: None }
+    Recovered { clips: ids, before_count_in, refused: None, cut_off: pass.cut_off }
 }
 
 /// [`recover`] for a pass that also recorded the audio `takes` (the recording plan's), so its laps
@@ -399,7 +530,7 @@ pub fn recover_with_takes(e: &mut Engine, path: &Path, takes: Vec<crate::io::Tak
     Ok(match placed.midi {
         crate::io::MidiOutcome::Placed(ids) => recovered(e, &before, &pass, ids),
         crate::io::MidiOutcome::Empty => recovered(e, &before, &pass, Vec::new()),
-        crate::io::MidiOutcome::Refused => Recovered { clips: Vec::new(), before_count_in: 0, refused: placed.refused },
+        crate::io::MidiOutcome::Refused => Recovered { clips: Vec::new(), before_count_in: 0, refused: placed.refused, cut_off: None },
     })
 }
 
@@ -426,6 +557,7 @@ mod tests {
             cycle: None,
             end: None,
             count_in: None,
+            pass_id: None,
         };
         let latch = Latch { output_frame: 10_000, position: 48_000, device_rate: 48_000, session_rate: 48_000 };
         Header::new(latch, &plan, None, tracks)
@@ -493,6 +625,67 @@ mod tests {
         std::fs::write(&path, &text[..text.len() - 9]).unwrap();
         let j = read(&path).unwrap();
         assert_eq!((j.records.len(), j.truncated), (3, true));
+    }
+
+    /// A reader that hands out `bytes` and then fails, as a disk that cannot be read further does.
+    struct FailsAfter(std::io::Cursor<Vec<u8>>);
+
+    impl std::io::Read for FailsAfter {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            match std::io::Read::read(&mut self.0, buf)? {
+                0 => Err(std::io::Error::other("injected read error")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    /// ADR 0039 amendment 2026-12-08, O.5.1: a journal reads as complete, cut off (its last line
+    /// without its line break, the records before it kept), malformed (a broken line ending with
+    /// its break, at the end or before it) or a read error, never one for another.
+    #[test]
+    fn the_journal_reader_tells_cut_off_from_malformed_from_a_read_error() {
+        let d = dir("four-results");
+        let path = d.join("s.midijournal");
+        let mut w = Writer::new(path.clone());
+        w.append(&header(vec![TrackId(1)]), &two_notes(), 4).unwrap();
+        w.flush().unwrap();
+        drop(w);
+        let whole = std::fs::read(&path).unwrap();
+        let lines: Vec<&[u8]> = whole.split_inclusive(|b| *b == b'\n').collect();
+        assert_eq!(lines.len(), 5, "a header and four records");
+        let at = |bytes: Vec<u8>| {
+            std::fs::write(&path, bytes).unwrap();
+            read_journal(&path)
+        };
+        let Reading::Complete(j) = at(whole.clone()) else { panic!("the whole journal is complete") };
+        assert_eq!(j.records, two_notes());
+        // The last line without its break: cut off, the three records before it.
+        let Reading::CutOff(j) = at(whole[..whole.len() - 9].to_vec()) else { panic!("a last line without its break is cut off") };
+        assert_eq!(j.records, two_notes()[..3].to_vec());
+        // Even a last line that would parse is cut off without its break.
+        let Reading::CutOff(j) = at(whole[..whole.len() - 1].to_vec()) else { panic!("a whole record without its break is cut off") };
+        assert_eq!(j.records.len(), 3);
+        // A broken last line that ends with its break: malformed, not cut off.
+        let mut broken_last: Vec<u8> = lines[..4].concat();
+        broken_last.extend_from_slice(b"{\"frame\":1\n");
+        let Reading::Malformed(why) = at(broken_last) else { panic!("a broken line with its break is malformed") };
+        assert!(why.contains("line 5 is not a MIDI journal record"), "{why}");
+        // A broken line before the last: malformed, whatever follows it.
+        let mut broken_inside: Vec<u8> = lines[..2].concat();
+        broken_inside.extend_from_slice(b"not a record\n");
+        broken_inside.extend_from_slice(&lines[2..].concat());
+        let Reading::Malformed(why) = at(broken_inside) else { panic!("a broken line before the last is malformed") };
+        assert!(why.contains("line 3"), "{why}");
+        // A header that is not one, and a zero-byte file: malformed.
+        assert!(matches!(at(b"{}\n".to_vec()), Reading::Malformed(why) if why.contains("not a MIDI journal")));
+        assert!(matches!(at(Vec::new()), Reading::Malformed(_)), "zero bytes");
+        // The operating system's error while reading, after the header and a record.
+        let failing = FailsAfter(std::io::Cursor::new(lines[..2].concat()));
+        assert!(matches!(reading(scan(BufReader::new(failing), &path)), Reading::ReadError(why) if why.contains("injected read error")));
+        let failing = FailsAfter(std::io::Cursor::new(Vec::new()));
+        assert!(matches!(reading(scan(BufReader::new(failing), &path)), Reading::ReadError(_)), "before the header");
+        // A file that cannot be opened is a read error too.
+        assert!(matches!(read_journal(&d.join("gone.midijournal")), Reading::ReadError(_)));
     }
 
     #[test]
@@ -584,6 +777,7 @@ mod tests {
             cycle: None,
             end: None,
             count_in: None,
+            pass_id: None,
         };
         let latch = Latch { output_frame: 10_000, position: 96_000, device_rate: 48_000, session_rate: 48_000 };
         let header = Header::new(latch, &plan, loop_range, vec![t]);

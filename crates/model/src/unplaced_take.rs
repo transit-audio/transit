@@ -1,6 +1,6 @@
 //! Recorded files that have no clip. Legacy text entries remain readable without guessing paths.
 
-use crate::SourceId;
+use crate::{SourceId, TrackId};
 use serde::{Deserialize, Serialize};
 
 /// The identity of a recording pass kept but not placed (ADR 0039 amendment, A.4): 128 random
@@ -65,6 +65,16 @@ pub enum UnplacedTake {
         /// A tagged entry is never placed automatically on open, whatever `retry_on_open` says.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pass: Option<PassId>,
+        /// For an audio take of that pass: the index of its take in the pass's recording plan as
+        /// planned (the plan's original `takes`, never a list filtered to the takes that could be
+        /// read), so placement and recovery find it by identity, not by path (ADR 0039 amendment
+        /// 2026-12-08, O.4.3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member: Option<usize>,
+        /// For an audio take of that pass: the track it was recorded on, which must be the planned
+        /// take's track for the listing to be consistent (O.4.3).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<TrackId>,
     },
     /// Older files stored `<path> (<reason>)`; only the compatibility reader parses this.
     Legacy(String),
@@ -73,7 +83,7 @@ pub enum UnplacedTake {
 impl UnplacedTake {
     /// An entry whose file identity does not depend on its explanation.
     pub fn new(path: String, reason: String, source: Option<SourceId>, retry_on_open: bool) -> Self {
-        Self::File { path, reason, source, retry_on_open, pass: None }
+        Self::File { path, reason, source, retry_on_open, pass: None, member: None, track: None }
     }
 
     /// This entry as a member of the kept pass `id`: tagged, and never retried on open. A legacy
@@ -81,8 +91,38 @@ impl UnplacedTake {
     #[must_use]
     pub fn tagged(self, id: PassId) -> Self {
         match self {
-            Self::File { path, reason, source, .. } => Self::File { path, reason, source, retry_on_open: false, pass: Some(id) },
+            Self::File { path, reason, source, member, track, .. } => {
+                Self::File { path, reason, source, retry_on_open: false, pass: Some(id), member, track }
+            }
             legacy @ Self::Legacy(_) => legacy,
+        }
+    }
+
+    /// This entry as the audio take `member` (its index in the pass's plan as planned) of the kept
+    /// pass `id`, recorded on `track`: tagged as [`UnplacedTake::tagged`] tags it.
+    #[must_use]
+    pub fn member_of(self, id: PassId, member: usize, track: TrackId) -> Self {
+        match self.tagged(id) {
+            Self::File { path, reason, source, retry_on_open, pass, .. } => {
+                Self::File { path, reason, source, retry_on_open, pass, member: Some(member), track: Some(track) }
+            }
+            legacy @ Self::Legacy(_) => legacy,
+        }
+    }
+
+    /// The take of its kept pass this entry is, as (index in the plan as planned, track).
+    pub fn member(&self) -> Option<(usize, Option<TrackId>)> {
+        match self {
+            Self::File { member: Some(m), track, .. } => Some((*m, *track)),
+            _ => None,
+        }
+    }
+
+    /// The source this entry belongs to, when its audio could be loaded.
+    pub fn source(&self) -> Option<SourceId> {
+        match self {
+            Self::File { source, .. } => *source,
+            Self::Legacy(_) => None,
         }
     }
 

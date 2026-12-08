@@ -165,7 +165,10 @@ fn a_hosted_stages_state_goes_on_its_slot_and_a_built_in_keeps_none() {
 }
 
 fn save(e: &mut Engine, path: &str) -> String {
-    e.execute("session.save_as", &json!({"path": path, "replace": true})).unwrap();
+    // Saved as the same document each time: Save As would give the file a new session identity
+    // (ADR 0039 amendment 2026-12-08, O.4.6), and a document made here has none until it is given one.
+    crate::io::give_identity(e.session_mut());
+    e.execute("session.save", &json!({"path": path, "replace": true})).unwrap();
     std::fs::read_to_string(crate::io::session_file(path)).unwrap()
 }
 

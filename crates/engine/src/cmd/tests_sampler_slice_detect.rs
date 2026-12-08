@@ -681,7 +681,8 @@ fn detect_and_discard_are_not_undo_steps_and_the_candidate_is_never_saved() {
     let cid = detect(&mut e, t, json!({"source": "grid", "grid_bpm": 120}));
     assert_eq!(cand(&mut e, t)["state"], "ready");
     same(&e, &doc);
-    e.execute("session.save_as", &json!({"path": file})).unwrap();
+    // Saved again as the same document (a second Save As would give the file a new session identity).
+    e.execute("session.save", &json!({"path": file})).unwrap();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), saved, "the saved session holds no candidate");
     // Discarding another id leaves the candidate; discarding its own drops it.
     let doc = mark(&e);

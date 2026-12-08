@@ -245,6 +245,7 @@ fn interrupted_retention_never_enters_destructive_legacy_cleanup() {
         recording: true,
         midi_journal: Some(with.join("Song_1.midijournal")),
         midi_placed: false,
+        pass_id: None,
     };
     assert!(autosave::recover(&mut Engine::default(), &left).is_err(), "never recovered as an autosave");
     assert_eq!(tree(&root), before, "its journal untouched");
@@ -364,8 +365,15 @@ fn open_retained_neither_repairs_nor_places_recordings() {
     // An ordinary open places a retried entry, but never one tagged as a member of a pass.
     for tag in [Some(P), None] {
         let mut s = Session::default();
-        let entry =
-            UnplacedTake::File { path: untagged.display().to_string(), reason: "refused".into(), source: None, retry_on_open: true, pass: tag };
+        let entry = UnplacedTake::File {
+            path: untagged.display().to_string(),
+            reason: "refused".into(),
+            source: None,
+            retry_on_open: true,
+            pass: tag,
+            member: None,
+            track: None,
+        };
         assert!(entry.retry_on_open());
         s.unplaced_takes.push(entry);
         let file = dir.join(format!("Open {}/Song.transit", tag.is_some()));

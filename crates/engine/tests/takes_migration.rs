@@ -73,7 +73,12 @@ fn the_old_file_migrates_in_one_step_undo_restores_it_exactly_and_redo_restores_
     assert_migrated(&e);
     let after = e.session().to_json().unwrap();
     assert!(e.undo());
-    assert_eq!(e.session().to_json().unwrap(), Session::from_json(OLD).unwrap().to_json().unwrap());
+    // The file as it was, with the identity the open gave the document (it had none; ADR 0039
+    // amendment 2026-12-08, O.4.6): an undo keeps the document's identity.
+    let mut old = Session::from_json(OLD).unwrap();
+    old.id = e.session().id;
+    assert!(old.id.is_some(), "the open gave the document an identity");
+    assert_eq!(e.session().to_json().unwrap(), old.to_json().unwrap());
     assert!(!e.is_dirty());
     assert!(!e.can_undo(), "all tracks were one step");
     assert!(e.redo());
@@ -139,6 +144,8 @@ fn a_single_clip_without_a_stack_or_with_only_a_copy_is_untouched() {
         }
         t.playlists[0].clips = vec![c];
         t.playlists[1].clips.clear();
+        // A file that has an identity keeps it (ADR 0039 amendment 2026-12-08, O.4.6).
+        s.id = Some(transit_model::SessionId::from_bits(9));
         let text = s.to_json().unwrap();
         let e = from_bytes(&text);
         assert!(!e.is_dirty() && !e.can_undo());
@@ -151,9 +158,16 @@ fn current_takes_and_an_ordinary_session_load_and_save_byte_identically() {
     let dir = Dir::new();
     let mut plain = Session::default();
     plain.add_track(transit_model::TrackKind::Midi, transit_model::ChannelFormat::Mono, Some("Plain"));
+    plain.id = Some(transit_model::SessionId::from_bits(7));
     // Git can check out the corpus with CRLF; session files are written with LF on every OS.
     // Normalize the input fixture only, then compare the saved file's bytes without changes.
-    for text in [CURRENT.replace("\r\n", "\n"), plain.to_json().unwrap()] {
+    let corpus = CURRENT.replace("\r\n", "\n");
+    // The corpus file has no session identity, which a load gives (ADR 0039 amendment 2026-12-08,
+    // O.4.6): it is checked in its canonical form, the form a file with one keeps byte for byte.
+    let mut current = Session::from_json(&corpus).unwrap();
+    assert_eq!(current.to_json().unwrap(), corpus, "the corpus file is in its canonical form");
+    current.id = Some(transit_model::SessionId::from_bits(8));
+    for text in [current.to_json().unwrap(), plain.to_json().unwrap()] {
         let path = dir.session(&text);
         let mut e = open(&path);
         assert!(!e.is_dirty() && !e.can_undo());

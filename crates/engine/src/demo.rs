@@ -328,8 +328,11 @@ pub fn cached_demo_session() -> Session {
     DEMO.get_or_init(demo_session).clone()
 }
 
+/// The demo as a new document, with an identity of its own (ADR 0039 amendment 2026-12-08, O.4.6).
 pub fn demo_engine() -> Engine {
-    Engine::new(cached_demo_session())
+    let mut s = cached_demo_session();
+    crate::io::give_identity(&mut s);
+    Engine::new(s)
 }
 
 #[cfg(test)]

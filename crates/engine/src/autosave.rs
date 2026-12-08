@@ -338,6 +338,9 @@ pub struct Leftover {
     pub midi_journal: Option<PathBuf>,
     /// Stop had already placed that recording's MIDI clips in the autosaved session.
     pub midi_placed: bool,
+    /// The identity of that recording's pass, when its plan carries one (ADR 0039 amendment
+    /// 2026-12-08, O.4.5).
+    pub pass_id: Option<transit_model::PassId>,
 }
 
 /// Leftover autosaves under `root`, newest first: folders no open session holds, written after the
@@ -367,8 +370,9 @@ pub fn leftovers(root: &Path) -> Vec<Leftover> {
                 let name = named.unwrap_or_else(|| dir.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 let plan = recording.then(|| plan_of(&dir)).flatten();
                 let midi_placed = plan.as_ref().is_some_and(|p| p.midi_placed);
+                let pass_id = plan.as_ref().and_then(|p| p.pass_id);
                 let midi_journal = plan.and_then(|p| p.midi_journal);
-                out.push(Leftover { dir, name, origin, saved, recording, midi_journal, midi_placed });
+                out.push(Leftover { dir, name, origin, saved, recording, midi_journal, midi_placed, pass_id });
             }
             _ => {
                 let _ = std::fs::remove_dir_all(&dir);
@@ -415,12 +419,33 @@ pub struct Recovery {
 ///
 /// This is the single autosave recovery coordinator: it places the audio and the MIDI of the pass
 /// together, so nothing places either of them a second time.
+///
+/// The pass is refused and listed under its plan's identity (ADR 0039 amendment 2026-12-08, O.4):
+/// a take the autosave lists for that identity is found by its index in the plan, whatever path its
+/// source has now; a listing of that identity that is not consistent with the plan reads and
+/// places nothing. A plan an older build wrote, without an identity, is given one before anything
+/// is tagged: its folder's `recovered-pass`, else a new one written there (synced) first; when
+/// neither can be had, the pass is refused untagged and found by path, as before.
 pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     if crate::kept_pass::is_new_format(&left.dir) {
         return Err(EngineError::Io(format!("{}: a kept recording's folder is not recovered as an autosave", left.dir.display())));
     }
     let (mut s, mut missing) = open_left(&left.dir, left.origin.as_deref(), true)?;
-    let unfinished = unfinished_takes(left, &s, &mut missing);
+    let mut plan = plan_of(&left.dir);
+    if let Some(p) = plan.as_mut().filter(|p| p.pass_id.is_none()) {
+        p.pass_id = established_identity(e, &left.dir);
+    }
+    if let Some(why) = plan.as_ref().and_then(|p| Some(crate::io::inconsistent_listing(&s, p, p.pass_id?)).flatten()) {
+        // Nothing is read, repaired or placed; the entries stay listed (O.4.3).
+        home_relative(&mut s, left.origin.as_deref());
+        install(e, s, left.origin.clone());
+        let refused = crate::io::unreadable_kept(e, &why, crate::io::MidiOutcome::Refused).refused;
+        return Ok(Recovery { missing, midi: Ok(crate::midi_journal::Recovered { refused: refused.clone(), ..no_midi() }), refused });
+    }
+    let unfinished = plan.map(|plan| {
+        let takes = unfinished_takes(left, &s, &plan, &mut missing);
+        (plan, takes)
+    });
     home_relative(&mut s, left.origin.as_deref());
     install(e, s, left.origin.clone());
     let (plan, takes) = unfinished.unwrap_or_else(|| (Recording::new(0), Vec::new()));
@@ -443,6 +468,10 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
     let before = e.session_arc();
     // Placed as Stop places it: material under the take stays as the previous take (#25).
     let placed = crate::io::place_pass(e, &plan, takes, true, pass.as_ref().map(crate::midi_journal::JournalPass::midi));
+    // A journal cut off by the crash: its complete records were placed, and it is said (O.5.2).
+    if let (Some(n), None) = (pass.as_ref().and_then(|p| p.cut_off), &placed.refused) {
+        e.warn(crate::midi_journal::cut_off_note(n));
+    }
     let midi = Ok(match (pass, placed.midi) {
         (None, _) => no_midi(),
         (Some(pass), crate::io::MidiOutcome::Placed(ids)) => crate::midi_journal::recovered(e, &before, &pass, ids),
@@ -492,36 +521,61 @@ pub(crate) fn origin_of(dir: &Path) -> Option<String> {
 }
 
 fn no_midi() -> crate::midi_journal::Recovered {
-    crate::midi_journal::Recovered { clips: Vec::new(), before_count_in: 0, refused: None }
+    crate::midi_journal::Recovered { clips: Vec::new(), before_count_in: 0, refused: None, cut_off: None }
 }
 
-/// The takes of the recording `left` holds the plan of, repaired, minus those already placed in
-/// `s`. A take file `s` already holds as the source of a recording kept but not placed (an
-/// unplaced take names that source) is not placed: it stays in the pass, unrepaired (Stop finished
-/// it), and is placed or refused with the rest ([`crate::io::place_pass`] reuses its source). A take
-/// the plan names that isn't a take file transit recorded, in a folder it records into, is left
-/// untouched and added to `skipped`.
-fn unfinished_takes(left: &Leftover, s: &Session, skipped: &mut Vec<String>) -> Option<(Recording, Vec<(transit_model::TrackId, PathBuf)>)> {
-    let plan: Recording = serde_json::from_str(&std::fs::read_to_string(left.dir.join(RECORDING)).ok()?).ok()?;
-    let kept: Vec<SourceId> = s
-        .unplaced_takes
-        .iter()
-        .filter_map(|u| match u {
-            transit_model::UnplacedTake::File { source: Some(id), .. } => Some(*id),
-            _ => None,
-        })
-        .collect();
-    let loaded = |unplaced: bool| -> Vec<PathBuf> {
-        s.sources
-            .iter()
-            .filter(|src| s.pool.get(src.id).is_some() && kept.contains(&src.id) == unplaced)
-            .filter_map(|src| std::fs::canonicalize(&src.path).ok())
-            .collect()
+/// The identity of the pass whose plan, written by an older build, has none (O.4.2): the crash
+/// folder `dir`'s `recovered-pass` when it has one, else a new identity written there as its
+/// `recovered-pass`, synced, before anything is tagged with it, so a later recovery of the folder
+/// reuses it. `None` when neither can be had (the marker damaged, no identity, or the write
+/// failed): the pass then keeps the path behavior, untagged.
+fn established_identity(e: &mut Engine, dir: &Path) -> Option<transit_model::PassId> {
+    use crate::kept_pass::{Readout, recovered_pass, write_recovered_pass};
+    match recovered_pass(dir) {
+        Readout::Found(id) => Some(id),
+        Readout::Damaged => {
+            log::warn!("recovery: {}: its recovered-pass cannot be read; the pass is found by path", dir.display());
+            None
+        }
+        Readout::Missing => {
+            let established = e.new_pass_id().and_then(|id| write_recovered_pass(dir, id).map(|()| id));
+            established.map_err(|err| log::warn!("recovery: no identity for the pass in {}: {err}; it is found by path", dir.display())).ok()
+        }
+    }
+}
+
+/// The takes of the recording `plan` (the plan `left` holds) to place, repaired, minus those
+/// already placed in `s`. A take `s` already holds as the source of a recording kept but not
+/// placed is not repaired: it stays in the pass (Stop finished it) and is placed or refused with
+/// the rest ([`crate::io::place_pass`] reuses its source). It is found by the plan's pass identity
+/// and its index in the plan for an entry tagged with that identity, whatever path the source has
+/// now (O.4.3), and by its file's path for an untagged entry (an older build's). A take the plan
+/// names that isn't a take file transit recorded, in a folder it records into, is left untouched
+/// and added to `skipped`.
+fn unfinished_takes(left: &Leftover, s: &Session, plan: &Recording, skipped: &mut Vec<String>) -> Vec<(transit_model::TrackId, PathBuf)> {
+    let sources = |untagged_only: bool| -> Vec<SourceId> {
+        s.unplaced_takes.iter().filter(|u| !untagged_only || u.pass().is_none()).filter_map(transit_model::UnplacedTake::source).collect()
     };
-    let (placed, unplaced) = (loaded(false), loaded(true));
+    let (kept, untagged) = (sources(false), sources(true));
+    let loaded = |of: &dyn Fn(SourceId) -> bool| -> Vec<PathBuf> {
+        s.sources.iter().filter(|src| s.pool.get(src.id).is_some() && of(src.id)).filter_map(|src| std::fs::canonicalize(&src.path).ok()).collect()
+    };
+    let (placed, unplaced) = (loaded(&|id| !kept.contains(&id)), loaded(&|id| untagged.contains(&id)));
+    let member_kept = |i: usize| {
+        plan.pass_id.is_some_and(|p| {
+            s.unplaced_takes
+                .iter()
+                .filter(|u| u.pass() == Some(p) && u.member().is_some_and(|(m, _)| m == i))
+                .any(|u| u.source().is_some_and(|id| s.pool.get(id).is_some()))
+        })
+    };
     let folders = take_folders(left);
     let mut takes = Vec::new();
-    for t in &plan.takes {
+    for (i, t) in plan.takes.iter().enumerate() {
+        if member_kept(i) {
+            takes.push((t.track, t.path.clone()));
+            continue;
+        }
         let file = std::fs::canonicalize(&t.path).ok();
         if file.as_ref().is_some_and(|p| unplaced.contains(p)) {
             takes.push((t.track, t.path.clone()));
@@ -540,7 +594,7 @@ fn unfinished_takes(left: &Leftover, s: &Session, skipped: &mut Vec<String>) -> 
             }
         }
     }
-    Some((plan, takes))
+    takes
 }
 
 /// The folders a recording in `left`'s session writes its takes into: the `Audio Files` next to
@@ -728,10 +782,13 @@ fn own_journal(dir: &Path, plan: &Recording) -> Result<Recording> {
     Ok(Recording { midi_journal: Some(copy), ..plan.clone() })
 }
 
-/// Delete a leftover autosave, and the MIDI journal it names if it is one transit wrote.
+/// Delete a leftover autosave, and the MIDI journal it names if it is one transit wrote that no
+/// other folder under the autosave root names in its plan (ADR 0039 amendment 2026-12-08, O.1.8):
+/// a journal outside the leftover's own folder is kept when another offer names it, or when that
+/// cannot be told (the root or a plan in it cannot be read).
 pub fn discard(left: &Leftover) {
     if let Some(journal) = &left.midi_journal {
-        match trusted_journal(left, journal) {
+        match trusted_journal(left, journal).and_then(|()| unshared_journal(left, journal)) {
             Ok(()) => {
                 let _ = std::fs::remove_file(journal);
             }
@@ -739,6 +796,37 @@ pub fn discard(left: &Leftover) {
         }
     }
     let _ = std::fs::remove_dir_all(&left.dir);
+}
+
+/// `journal` (named by `left`'s plan) lies in `left`'s own folder, or no other folder under the
+/// autosave root names it in its plan. A root that cannot be listed, a folder whose plan cannot be
+/// read and a path that cannot be resolved all count as naming it: the check holds when it cannot
+/// be completed.
+fn unshared_journal(left: &Leftover, journal: &Path) -> std::io::Result<()> {
+    let shared = |why: String| std::io::Error::other(format!("{}: {why}", journal.display()));
+    let own = std::fs::canonicalize(&left.dir)?;
+    let wanted = std::fs::canonicalize(journal)?;
+    if wanted.parent() == Some(own.as_path()) {
+        return Ok(());
+    }
+    let root = left.dir.parent().ok_or_else(|| shared("the autosave root is unknown".into()))?;
+    for entry in std::fs::read_dir(root)? {
+        let dir = entry?.path();
+        if std::fs::canonicalize(&dir).ok().as_ref() == Some(&own) {
+            continue;
+        }
+        match std::fs::symlink_metadata(dir.join(RECORDING)) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+            Ok(_) => {}
+        }
+        let plan = plan_of(&dir).ok_or_else(|| shared(format!("the plan in {} cannot be read", dir.display())))?;
+        let names = plan.midi_journal.as_deref().is_some_and(|j| j == journal || std::fs::canonicalize(j).ok().as_ref() == Some(&wanted));
+        if names {
+            return Err(shared(format!("another offer names it ({})", dir.display())));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {

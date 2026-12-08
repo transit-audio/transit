@@ -76,8 +76,9 @@ impl StudioApp {
         journal: Option<transit_engine::midi_journal::Writer>,
         plan: &transit_engine::io::Recording,
     ) -> Result<std::path::PathBuf, NotRetained> {
-        let plan =
-            transit_engine::io::Recording { midi_journal: journal.as_ref().map(|j| j.path().to_path_buf()), midi_placed: false, ..plan.clone() };
+        // A journal whose header was never written (no latch) is no MIDI recorded (O.5.3).
+        let named = journal.as_ref().filter(|j| j.started() || j.failed()).map(|j| j.path().to_path_buf());
+        let plan = transit_engine::io::Recording { midi_journal: named, midi_placed: false, ..plan.clone() };
         // The writer only closes the file: a refused pass's journal stays on disk, complete, for
         // `retain` to copy.
         drop(journal);
@@ -215,6 +216,10 @@ impl StudioApp {
                         // Notes played before the count-in started are not in the take: said, as a normal Stop says it.
                         if done.before_count_in > 0 {
                             report = format!("{}; {}.", report.trim_end_matches('.'), super::recording::before_count_in_note(done.before_count_in));
+                        }
+                        // A journal cut off by the crash: how many events came back (O.5.2).
+                        if let Some(n) = done.cut_off {
+                            report = format!("{report} {}", transit_engine::midi_journal::cut_off_note(n));
                         }
                     }
                     Err(e) => report = format!("{report} The MIDI take couldn't be recovered: {e}"),

@@ -33,7 +33,19 @@ fn audio_track(e: &mut Engine) -> TrackId {
 }
 
 fn plan(start: Samples, pass: Option<Samples>, cycle: Option<Range>) -> Recording {
-    Recording { start, pass, punch: None, rate: 48_000, takes: Vec::new(), midi_journal: None, midi_placed: false, cycle, end: None, count_in: None }
+    Recording {
+        start,
+        pass,
+        punch: None,
+        rate: 48_000,
+        takes: Vec::new(),
+        midi_journal: None,
+        midi_placed: false,
+        cycle,
+        end: None,
+        count_in: None,
+        pass_id: None,
+    }
 }
 
 /// Every clip of the track on every playlist as (source offset, start, length), by source offset.
