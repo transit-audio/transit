@@ -898,6 +898,8 @@ mod modulator_panel_tests;
 #[cfg(test)]
 mod param_capture_tests;
 #[cfg(test)]
+mod pass_identity_tests;
+#[cfg(test)]
 mod pass_number_tests;
 #[cfg(test)]
 mod pre_count_ui_tests;

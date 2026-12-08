@@ -1245,3 +1245,7 @@ mod open_line_tests {
         assert!(line.contains(&format!("needs=[{prefix}one]")), "{line}");
     }
 }
+
+#[cfg(test)]
+#[path = "session_identity_tests.rs"]
+mod session_identity_tests;

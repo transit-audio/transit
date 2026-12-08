@@ -32,6 +32,9 @@ mod boundary;
 #[path = "tests_recovery_kept_journal.rs"]
 mod kept_journal;
 
+#[path = "tests_pass_identity.rs"]
+mod identity;
+
 fn track(e: &mut Engine, name: &str, kind: &str) -> TrackId {
     let id = e.execute("track.new", &json!({"name": name, "kind": kind})).unwrap()["tracks"][0].as_u64().unwrap();
     TrackId(id)
