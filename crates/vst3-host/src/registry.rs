@@ -819,6 +819,13 @@ pub fn instantiate_plugin(id: &str) -> Result<Vst3Plugin, Vst3Error> {
     Ok(p)
 }
 
+/// The binary plug-in `id` lives in, as the scan or the remembered scans list it, without
+/// scanning or loading anything (safe on any thread). `None` for an id no scan has listed.
+pub fn binary_of(id: &str) -> Option<PathBuf> {
+    let r = lock();
+    r.scanned.iter().flatten().chain(&r.remembered).find(|d| d.id == id).map(|d| d.path.clone())
+}
+
 /// The description of `id` if it is already cached, without instantiating anything (never loads
 /// a plug-in binary, so it is safe on the UI thread). `None` for a type not loaded yet.
 pub fn cached_info(id: &str) -> Option<&'static PluginInfo> {

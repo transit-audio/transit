@@ -423,6 +423,12 @@ pub fn plugin_info(id: &str) -> Option<&'static PluginInfo> {
     api::plugin_info(id)
 }
 
+/// The binary plug-in `id` lives in, as the scan or the remembered scans list it, without
+/// scanning or loading anything. The plug-in host keys a module's thread on it.
+pub fn binary_of(id: &str) -> Option<std::path::PathBuf> {
+    api::binary_of(id)
+}
+
 /// Like [`plugin_info`], but only from the cache: it never instantiates the plug-in, so it never
 /// blocks. `None` until some instance of the type has been created.
 pub fn cached_info(id: &str) -> Option<&'static PluginInfo> {
