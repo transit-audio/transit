@@ -3,7 +3,7 @@
 //! #778. Each instrument says what they show ([`PadSpec`], [`PickerSpec`]).
 //!
 //! - **Pad:** a 212 px display well; x is the first parameter, y the second. Drag sets both (the
-//!   point follows the pointer), Shift drags fine (a tenth of the pointer's travel), double-click
+//!   point follows the pointer, retaining the grab offset on the dot), Shift drags fine (a tenth of the pointer's travel), double-click
 //!   resets both, one undo step per gesture. A press anywhere on the pad or on the point's dot takes
 //!   the drag: at an edge the dot sits half outside the pad, and its outer half grabs it too. The
 //!   point is a 7 px `signal` dot with a 2 px `text` rim over a 16 px halo; a route to either draws its reach as a dashed `mod` trail. The values print
@@ -140,6 +140,69 @@ pub fn pad_drag(prev: [f32; 2], at: [f32; 2], delta: [f32; 2], fine: bool) -> [f
     if fine { [(prev[0] + delta[0] / 10.0).clamp(0.0, 1.0), (prev[1] + delta[1] / 10.0).clamp(0.0, 1.0)] } else { at }
 }
 
+#[derive(Clone, Copy)]
+enum PadGrab {
+    Rejected,
+    Absolute,
+    Dot(egui::Vec2),
+}
+
+/// Classify the press, not the current pointer: the bounding rectangle is only for egui.
+fn pad_grab(rect: Rect, center: Pos2, press: Pos2) -> PadGrab {
+    let offset = press - center;
+    if offset.length_sq() <= GRAB * GRAB {
+        PadGrab::Dot(offset)
+    } else if rect.contains(press) {
+        PadGrab::Absolute
+    } else {
+        PadGrab::Rejected
+    }
+}
+
+/// Pure mapping shared by normal and fine gestures. Subtract the grab offset before clamping,
+/// so an outer-half press starts moving the center as soon as the pointer moves inward.
+fn pad_grab_drag(norm: [f32; 2], plot: Rect, at: Pos2, travel: egui::Vec2, fine: bool, grab: PadGrab) -> Option<[f32; 2]> {
+    let at = match grab {
+        PadGrab::Rejected => return None,
+        PadGrab::Absolute => at,
+        PadGrab::Dot(offset) => at - offset,
+    };
+    Some(pad_drag(norm, display_well::to_norm(plot, at), [travel.x / plot.width(), -travel.y / plot.height()], fine))
+}
+
+fn pad_input(ui: &mut Ui, rect: Rect, id: egui::Id, norm: [f32; 2]) -> (egui::Response, Option<[f32; 2]>, bool) {
+    let plot = rect.shrink(1.0);
+    let center = display_well::to_screen(plot, norm);
+    let grab_rect = Rect::from_center_size(center, egui::Vec2::splat(2.0 * GRAB));
+    let resp = ui.interact(rect.union(grab_rect), id, Sense::click_and_drag());
+    let state_id = id.with("pad_grab");
+    // Retain the press classification even before the drag threshold and after leaving the dot.
+    if ui.input(|i| i.pointer.any_pressed()) {
+        let grab = ui.input(|i| i.pointer.press_origin()).map_or(PadGrab::Rejected, |press| pad_grab(rect, center, press));
+        ui.data_mut(|d| d.insert_temp(state_id, grab));
+    }
+    let grab = ui.data(|d| d.get_temp::<PadGrab>(state_id)).unwrap_or(PadGrab::Rejected);
+    let mut new = None;
+    if (resp.dragged() || resp.drag_started())
+        && let Some(at) = resp.interact_pointer_pos()
+    {
+        let (fine, travel) = ui.input(|i| {
+            let travel = if resp.drag_started() { i.pointer.press_origin().map_or(egui::Vec2::ZERO, |press| at - press) } else { i.pointer.delta() };
+            (i.modifiers.shift, travel)
+        });
+        new = pad_grab_drag(norm, plot, at, travel, fine, grab);
+    }
+    let accepted = !matches!(grab, PadGrab::Rejected);
+    if !ui.input(|i| i.pointer.any_down()) {
+        ui.data_mut(|d| d.remove::<PadGrab>(state_id));
+    }
+    (resp, new, accepted)
+}
+
+#[cfg(test)]
+#[path = "hero_pad_tests.rs"]
+mod pad_tests;
+
 /// The pad and its readouts.
 pub(crate) fn pad(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, spec: PadSpec, out: &mut InstrumentLayout) {
     let t = &TOKENS;
@@ -155,21 +218,9 @@ pub(crate) fn pad(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, spec: 
         p.line_segment([pos2(x, plot.min.y), pos2(x, plot.max.y)], Stroke::new(1.0, t.grid));
         p.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], Stroke::new(1.0, t.grid));
     }
-    // The point's dot takes a press as the pad does: at an edge (a parameter at its end) half of it
-    // lies outside the pad, and a press there used to miss.
-    let grab = Rect::from_center_size(display_well::to_screen(plot, norm), egui::Vec2::splat(2.0 * GRAB));
-    let resp = ui.interact(rect.union(grab), egui::Id::new((spec.salt, dev.uid())), Sense::click_and_drag());
+    let (resp, mut new, accepted) = pad_input(ui, rect, egui::Id::new((spec.salt, dev.uid())), norm);
     crate::help::hover(ui, &resp, spec.help);
-    let mut new = None;
-    if resp.dragged() || resp.drag_started() {
-        let fine = ui.input(|i| i.modifiers.shift);
-        let d = ui.input(|i| i.pointer.delta());
-        if let Some(at) = resp.interact_pointer_pos() {
-            let n = display_well::to_norm(plot, at);
-            new = Some(pad_drag(norm, n, [d.x / plot.width(), -d.y / plot.height()], fine));
-        }
-    }
-    if crate::widgets::reset_click(&resp) {
+    if accepted && crate::widgets::reset_click(&resp) {
         new = Some([tp.to_normalized(tp.default), mp.to_normalized(mp.default)]);
     }
     if let Some([x, y]) = new {

@@ -164,19 +164,69 @@ fn the_dot_at_the_top_edge_takes_a_press_on_its_upper_half() {
     let dot = t.panel(tr).hero.pad_point;
     let press = egui::pos2(dot[0], dot[1] - 6.0);
     assert!(press.y < pad[1], "the press is on the dot, above the pad's rect ({} over {})", press.y, pad[1]);
+    let before = t.undo_len();
+    let brightness = t.param(tr, "brightness");
     assert!(press_and_move_down(&mut t, tr, press, 40), "the pad holds the drag");
-    // The dot follows the pointer: 40 points down from 6 above the plot's top.
-    let (top, h) = (pad[1] + 1.0, pad[3] - pad[1] - 2.0);
-    let want = 100.0 * (1.0 - (press.y + 40.0 - top) / h);
+    // The dot retains the six-point grab offset: all 40 points lower Damping.
+    let h = pad[3] - pad[1] - 2.0;
+    let want = 100.0 * (1.0 - 40.0 / h);
     let d = t.param(tr, "damping");
-    assert!((d - want).abs() < 0.5, "damping {d}, the pointer's {want}");
-    assert!((t.panel(tr).hero.pad_point[1] - (press.y + 40.0)).abs() < 0.5, "the dot is where the pointer let go");
+    assert!((d - want).abs() < 0.001, "damping {d}, the travel's {want}");
+    assert_eq!(t.param(tr, "brightness"), brightness, "the other axis does not jump");
+    assert!((t.panel(tr).hero.pad_point[1] - (dot[1] + 40.0)).abs() < 0.001, "the dot retains the grab offset");
+    assert_eq!(t.undo_len(), before + 1, "one undo step for the outer-half grab");
+    t.app.run("edit.undo", serde_json::json!({})).unwrap();
+    t.frames(1);
+    assert_eq!(t.param(tr, "damping"), 100.0);
+    assert_eq!(t.param(tr, "brightness"), brightness);
     // Negative control: a press above the pad away from the dot (past its rim) grabs nothing.
     t.set(tr, "damping", 100.0);
     let dot = t.panel(tr).hero.pad_point;
     let off = egui::pos2(dot[0], dot[1] - crate::instrument_editor::hero::GRAB - 2.0);
     assert!(!press_and_move_down(&mut t, tr, off, 40), "outside the pad and the dot: no drag");
     assert_eq!(t.param(tr, "damping"), 100.0);
+}
+
+#[test]
+fn edge_and_corner_grabs_each_make_one_undo_step_at_every_scale() {
+    use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+    for scale in [1.0, 1.5, 2.0] {
+        let (mut t, tr) = T::open();
+        t.ctx.set_pixels_per_point(scale);
+        t.frames(3);
+        assert_eq!(t.ctx.pixels_per_point(), scale);
+        for (values, outward) in [
+            ([100.0, 50.0], vec2(1.0, 0.0)),
+            ([50.0, 100.0], vec2(0.0, -1.0)),
+            ([0.0, 50.0], vec2(-1.0, 0.0)),
+            ([50.0, 0.0], vec2(0.0, 1.0)),
+            ([100.0, 100.0], vec2(0.6, -0.8)),
+        ] {
+            t.set(tr, "brightness", values[0]);
+            t.set(tr, "damping", values[1]);
+            let pad = t.in_view(tr, |p| p.hero.pad);
+            let dot = t.panel(tr).hero.pad_point;
+            let press = pos2(dot[0], dot[1]) + outward * 6.0;
+            let before = t.undo_len();
+            t.frame_with(vec![Event::PointerMoved(press)]);
+            t.frame_with(vec![Event::PointerButton { pos: press, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+            // Several recognized frames must merge into the same undo entry.
+            for step in [10.0, 15.0, 20.0] {
+                t.frame_with(vec![Event::PointerMoved(press - outward * step)]);
+            }
+            let end = press - outward * 20.0;
+            t.frame_with(vec![Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+            t.frames(1);
+            let want = [values[0] - outward.x * 2000.0 / (pad[2] - pad[0] - 2.0), values[1] + outward.y * 2000.0 / (pad[3] - pad[1] - 2.0)];
+            for (id, expected) in [("brightness", want[0]), ("damping", want[1])] {
+                assert!((t.param(tr, id) - expected).abs() < 0.001, "{id}: {} != {expected}", t.param(tr, id));
+            }
+            assert_eq!(t.undo_len(), before + 1);
+            t.app.run("edit.undo", serde_json::json!({})).unwrap();
+            t.frames(1);
+            assert_eq!([t.param(tr, "brightness"), t.param(tr, "damping")], values);
+        }
+    }
 }
 
 #[test]
