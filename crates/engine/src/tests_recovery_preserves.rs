@@ -30,15 +30,11 @@ fn engine_with(s: &transit_model::Session) -> Engine {
 }
 
 /// Compare the whole persisted document, including source metadata and every playlist/clip.
-/// Audio pools are runtime caches, not undo document content. The session identity is left out:
-/// the recovered document and the live one are two documents (ADR 0039 amendment 2026-12-08, O.4.6).
+/// Audio pools are runtime caches, not undo document content. The session identity is compared
+/// too: an autosave of a document with an identity is that document, and its recovery keeps the
+/// identity (ADR 0039 amendment 2026-12-08, O.4.6).
 fn same_document(a: &Engine, b: &Engine, context: &str) {
-    let doc = |e: &Engine| {
-        let mut v = serde_json::to_value(e.session()).unwrap();
-        v.as_object_mut().unwrap().remove("id");
-        v
-    };
-    assert_eq!(doc(a), doc(b), "{context}");
+    assert_eq!(serde_json::to_value(a.session()).unwrap(), serde_json::to_value(b.session()).unwrap(), "{context}");
 }
 
 /// Every playlist of `t` with its clips, and which one plays.
@@ -66,7 +62,10 @@ fn crash_recovery_over_existing_audio_keeps_the_previous_take_as_stop_does() {
         let mut e = Engine::default();
         let a = track(&mut e, "A", "audio");
         let old = stack(&mut e, a, &[None], false)[0];
+        // A document with its identity, as every document created or loaded has one.
+        crate::io::give_identity(e.session_mut());
         let s = e.session().clone();
+        assert!(s.id.is_some());
         let root = transit_test_support::TestDir::new(&format!("recovery-preserves-{n}"));
         let (left, p) = crashed_over(&root, &s, a, &p, frames);
         let mut r = Engine::default();

@@ -81,6 +81,27 @@ fn a_session_gets_an_identity_once_and_save_as_and_save_copy_give_new_ones() {
     assert_eq!(e.session().id, Some(renewed), "the open document keeps its own");
 }
 
+/// Save Session with a path that names another file than the document's own is a save to another
+/// file, as Save As: the new file gets a new identity, which the document takes, and the old file
+/// keeps its own. A save to the document's own file, spelled out or not, keeps the identity.
+#[test]
+fn saving_to_another_file_never_shares_the_identity() {
+    let d = fresh("session-identity-save-elsewhere");
+    let mut e = Engine::default();
+    e.execute("session.new", &json!({"name": "Song"})).unwrap();
+    let created = e.session().id.expect("a new session has an identity");
+    let song = d.join("Song.transit");
+    save(&mut e, "session.save", &song);
+    e.execute("session.save", &json!({})).unwrap();
+    save(&mut e, "session.save", &song);
+    assert_eq!((file_id(&song), e.session().id), (Some(created), Some(created)), "its own file: kept");
+    let elsewhere = d.join("Elsewhere.transit");
+    save(&mut e, "session.save", &elsewhere);
+    let moved = e.session().id.expect("an identity after the save elsewhere");
+    assert_ne!(moved, created, "two files never share one");
+    assert_eq!((file_id(&elsewhere), file_id(&song)), (Some(moved), Some(created)));
+}
+
 /// A Save As whose write fails (a folder stands at the session file's path, so the written file
 /// cannot replace it) leaves the open document's identity as it was.
 #[test]

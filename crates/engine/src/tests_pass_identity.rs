@@ -280,7 +280,8 @@ fn member_indices_are_the_original_take_indices_when_a_take_is_unreadable() {
 
 /// A document listing pass P with two entries for one take, a take past its plan's takes, or a
 /// take on another track than the plan's: placement and recovery read nothing and place nothing
-/// for P, the entries stay as they are, and the pass shows that it could not be read.
+/// for P, the entries stay as they are, and the pass shows that it could not be read. Recovery runs
+/// with reads confined to the autosave root, so an attempt to read the pass's media is seen.
 #[test]
 fn duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing() {
     let root = fresh("identity-inconsistent");
@@ -293,6 +294,8 @@ fn duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing() {
     let buf = || transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800]] };
     let entry = |s: &mut Session, index: usize, t: TrackId| {
         let src = crate::io::add_source(s, "A_01", buf(), Some(&audio.display().to_string()), transit_audio_io::FileFormat::Wav);
+        // The take file is the source's file, as for a take Stop kept: a snapshot names it, not a copy.
+        s.sources.last_mut().unwrap().unsaved = false;
         s.unplaced_takes.push(UnplacedTake::new(audio.display().to_string(), "refused".into(), Some(src), false).member_of(P, index, t));
     };
     let cases: [(&str, &dyn Fn(&mut Session)); 3] = [
@@ -303,6 +306,14 @@ fn duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing() {
         ("take 3 of a plan of one", &|s| entry(s, 3, a)),
         ("take 0 on another track", &|s| entry(s, 0, b)),
     ];
+    // Reads are confined to the autosave root (`file_access`): a read of the pass's take file is
+    // refused, and recovery reports it as missing media. A consistent listing shows the seam sees it.
+    let confined = |dir: &Path| crate::file_access::AutomationRoots::new(Some(dir), None).unwrap();
+    let mut consistent = Engine::new(base.session().clone());
+    entry(consistent.session_mut(), 0, a);
+    let left = crash(&root.join("Autosave consistent"), consistent.session(), None, &p);
+    let rec = crate::file_access::confine(confined(&root.join("Autosave consistent")).as_ref(), || recover(&mut Engine::default(), &left)).unwrap();
+    assert!(rec.missing.iter().any(|m| m.contains("A_01.wav")), "a read of the take file is seen: {:?}", rec.missing);
     for (n, (what, listed)) in cases.into_iter().enumerate() {
         let mut e = Engine::new(base.session().clone());
         listed(e.session_mut());
@@ -316,10 +327,12 @@ fn duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing() {
         stale[..transit_audio_io::wav_float_header(1, 48_000, 0).unwrap().len()]
             .copy_from_slice(&transit_audio_io::wav_float_header(1, 48_000, 10).unwrap());
         std::fs::write(&audio, &stale).unwrap();
-        let left = crash(&root.join(format!("Autosave {n}")), &before, None, &p);
+        let autosaves = root.join(format!("Autosave {n}"));
+        let left = crash(&autosaves, &before, None, &p);
         let mut r = Engine::default();
-        let rec = recover(&mut r, &left).unwrap();
+        let rec = crate::file_access::confine(confined(&autosaves).as_ref(), || recover(&mut r, &left)).unwrap();
         assert_eq!(rec.refused.as_deref(), Some(UNREADABLE_KEPT.trim_end_matches('.')), "{what}: recovery");
+        assert!(!rec.missing.iter().any(|m| m.contains("A_01.wav")), "{what}: no read of the pass's media: {:?}", rec.missing);
         assert_eq!(std::fs::read(&audio).unwrap(), stale, "{what}: the take file is not repaired");
         assert_eq!(of_pass(&r, P).len(), of_pass(&e, P).len(), "{what}: the entries stay listed");
         assert!(r.session().tracks.iter().all(|t| t.clips().is_empty()), "{what}: nothing placed");
@@ -477,4 +490,121 @@ fn recovering_a_cut_off_journal_says_how_many_events_it_kept() {
     assert_eq!(midi.cut_off, Some(3), "three of the four records are whole");
     assert!(r.messages_since(mark).iter().any(|m| m == &crate::midi_journal::cut_off_note(3)), "{:?}", r.messages_since(mark));
     assert!(!midi.clips.is_empty(), "the complete records are placed");
+}
+
+/// Pass P records on A, B and C; B's take cannot be decoded and the frozen C refuses the pass, so
+/// Stop lists B as take 1 without a source. That listing, autosaved and recovered while B is still
+/// unreadable, keeps B listed as take 1 beside A and C: B takes part again as a listed take (read
+/// again, not repaired as an unfinished one) and is listed again. Saved and recovered again, it is
+/// still there; and recovered once B's file is gone, its entry stays (removing an entry is never
+/// what a refusal of the pass does to a take it held).
+#[test]
+fn recovering_a_listing_keeps_a_take_listed_without_a_source() {
+    let root = fresh("identity-unresolved");
+    let mut e = Engine::default();
+    let (a, b, c) = (track(&mut e, "A", "audio"), track(&mut e, "B", "audio"), track(&mut e, "C", "audio"));
+    freeze(&mut e, c);
+    let takes = root.join("Untitled/Audio Files");
+    let (fa, fb, fc) = (takes.join("A_01.wav"), takes.join("B_01.wav"), takes.join("C_01.wav"));
+    write_take(&fa, L);
+    std::fs::write(&fb, b"not a take at all").unwrap();
+    write_take(&fc, L);
+    let p = plan_of(Some(P), &[(a, &fa), (b, &fb), (c, &fc)]);
+    assert!(place_pass(&mut e, &p, vec![(a, fa.clone()), (b, fb.clone()), (c, fc.clone())], true, None).refused.is_some());
+    let unresolved = |l: &Listed| l.0 == Some(P) && l.2 == Some((1, Some(b))) && !l.3 && l.1.ends_with("B_01.wav");
+    assert_eq!(of_pass(&e, P).iter().filter(|l| unresolved(l)).count(), 1, "Stop lists B without a source: {:?}", listing(&e));
+    let left = crash(&root, e.session(), None, &p);
+    let mut r = Engine::default();
+    let rec = recover(&mut r, &left).unwrap();
+    assert!(rec.refused.is_some());
+    assert!(!rec.missing.iter().any(|m| m.contains("B_01.wav")), "a listed take is not repaired as an unfinished one: {:?}", rec.missing);
+    let listed = of_pass(&r, P);
+    assert_eq!(listed.iter().filter(|l| unresolved(l)).count(), 1, "B stays listed as take 1: {listed:?}");
+    let mut members: Vec<usize> = listed.iter().filter_map(|l| l.2.map(|(i, _)| i)).collect();
+    members.sort_unstable();
+    assert_eq!(members, vec![0, 1, 2], "each take once: {listed:?}");
+    let file = root.join("Saved/Song.transit");
+    crate::io::save_session(&mut r, &file.display().to_string()).unwrap();
+    let left = crash(&root.join("Autosave"), r.session(), Some(&file), &p);
+    let mut again = Engine::default();
+    assert!(recover(&mut again, &left).unwrap().refused.is_some());
+    let listed = of_pass(&again, P);
+    assert_eq!(listed.iter().filter(|l| unresolved(l)).count(), 1, "saved and recovered again: {listed:?}");
+    std::fs::remove_file(&fb).unwrap();
+    let left = crash(&root.join("Autosave 2"), again.session(), Some(&file), &p);
+    let mut gone = Engine::default();
+    assert!(recover(&mut gone, &left).unwrap().refused.is_some());
+    let listed = of_pass(&gone, P);
+    assert_eq!(listed.iter().filter(|l| unresolved(l)).count(), 1, "B's file gone: its entry stays: {listed:?}");
+    assert_eq!(listed.len(), 3, "{listed:?}");
+}
+
+/// Two offers name one journal outside both folders, the second in a folder nested deeper under
+/// the autosave root, or naming the journal by another spelling of its path; or another plan under
+/// the root names a journal whose path cannot be resolved, or cannot be read, or lies deeper than
+/// the search goes: discarding the first keeps the journal each time, since the check could not
+/// rule out that another offer needs it.
+#[test]
+fn discard_keeps_a_journal_a_nested_or_unresolvable_plan_may_name() {
+    let mut e = Engine::default();
+    let m = track(&mut e, "M", "midi");
+    let other_plan = |dir: &Path, journal: &Path| {
+        std::fs::create_dir_all(dir).unwrap();
+        let p = Recording { midi_journal: Some(journal.to_path_buf()), ..plan_of(Some(Q), &[]) };
+        std::fs::write(dir.join("recording.json"), serde_json::to_string(&p).unwrap()).unwrap();
+    };
+    let deep = |root: &Path| (0..20).fold(root.to_path_buf(), |d, k| d.join(format!("d{k}")));
+    let cases: [(&str, &dyn Fn(&Path, &Path)); 5] = [
+        ("a nested folder", &|root, journal| other_plan(&root.join("archive/Older"), journal)),
+        ("another spelling", &|root, journal| {
+            let parent = journal.parent().unwrap();
+            other_plan(&root.join("Other"), &parent.join("..").join(parent.file_name().unwrap()).join(".").join(journal.file_name().unwrap()))
+        }),
+        ("an unresolvable path", &|root, journal| other_plan(&root.join("Odd"), &journal.with_file_name("Untitled\0_1.midijournal"))),
+        ("an unreadable nested plan", &|root, _| {
+            std::fs::create_dir_all(root.join("archive/Broken")).unwrap();
+            std::fs::write(root.join("archive/Broken/recording.json"), b"{ not a plan").unwrap();
+        }),
+        ("a plan deeper than the search", &|root, journal| other_plan(&deep(root), journal)),
+    ];
+    let mut lost = Vec::new();
+    for (n, (what, other)) in cases.into_iter().enumerate() {
+        let root = fresh(&format!("identity-discard-walk-{n}"));
+        let journal = root.join("Untitled/Audio Files/Untitled_1.midijournal");
+        let p = Recording { midi_journal: Some(journal.clone()), ..plan_of(Some(P), &[]) };
+        write_journal(&journal, m, &p, 2);
+        let first = crash(&root, e.session(), None, &p);
+        other(&root, &journal);
+        discard(&first);
+        assert!(!first.dir.exists(), "{what}: the offer is discarded");
+        if !journal.is_file() {
+            lost.push(what);
+        }
+    }
+    assert!(lost.is_empty(), "the journal is kept in every case; deleted with: {lost:?}");
+}
+
+/// A placed pass unlists a journal entry by its path only when the entry is untagged (an older
+/// build's), whatever identity the plan has; an entry tagged with another pass naming the same
+/// journal stays.
+#[test]
+fn a_placed_pass_unlists_an_untagged_journal_entry_by_path_and_never_a_tagged_one() {
+    for (n, pass) in [Some(P), None].into_iter().enumerate() {
+        let root = fresh(&format!("identity-unlist-untagged-{n}"));
+        let mut e = Engine::default();
+        let (a, m) = (track(&mut e, "A", "audio"), track(&mut e, "M", "midi"));
+        let takes = root.join("Untitled/Audio Files");
+        let audio = takes.join("A_01.wav");
+        write_take(&audio, L);
+        let journal = takes.join("Untitled_1.midijournal");
+        let p = Recording { midi_journal: Some(journal.clone()), ..plan_of(pass, &[(a, &audio)]) };
+        write_journal(&journal, m, &p, 2);
+        let untagged = UnplacedTake::new(journal.display().to_string(), "refused".into(), None, false);
+        let other = untagged.clone().tagged(Q);
+        e.session_mut().unplaced_takes.extend([untagged, other.clone()]);
+        let events = notes(m, &[0], 1_000);
+        let placed = place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+        assert!(placed.refused.is_none(), "{pass:?}: {placed:?}");
+        assert_eq!(e.session().unplaced_takes, vec![other], "{pass:?}: the untagged entry goes by its path, the tagged one stays");
+    }
 }
