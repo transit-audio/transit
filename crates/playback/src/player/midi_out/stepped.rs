@@ -72,7 +72,9 @@ impl MidiClock {
 
     /// Waits for a whole pass of the output thread's loop that started after this call, with the
     /// time unchanged: it has taken the control queue and both rings as they were at the call and
-    /// sent what is due.
+    /// sent what is due. A pass that does not finish within the stall bound is a hung output
+    /// thread: the test fails there (compiled only for tests and the `test-hooks` feature).
+    #[allow(clippy::panic)]
     pub(in crate::player) fn settle(&self) {
         let (lock, done) = &*self.0;
         let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
