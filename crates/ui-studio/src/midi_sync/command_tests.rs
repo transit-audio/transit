@@ -12,12 +12,20 @@ fn p(name: &str) -> Value {
     json!({"backend": "fake", "name": name})
 }
 
-/// Run `id` and assert it is refused with exactly `text`, leaving the stored preferences (and so
-/// the saved file) byte-identical.
+/// Run `id` and assert it is refused with exactly `text`, leaving the stored preferences and the
+/// saved FILE byte-identical: the app gets a settings folder for the call, whose `ui.json` holds
+/// the state saved by the app's own immediate sync writer, and its bytes are compared.
 fn refused(app: &mut StudioApp, id: &str, params: Value, text: &str) {
+    let dir = transit_test_support::TestDir::created("sync-refused");
+    let kept = app.autosave_dir.replace(dir.join("Autosave"));
+    let path = dir.join("ui.json");
+    crate::prefs_file::merge_known(&path, &app.ui, "midi_sync", "midi_sync").unwrap();
+    let file = std::fs::read(&path).unwrap();
     let before = serde_json::to_vec(&app.ui).unwrap();
     assert_eq!(app.run(id, params.clone()).unwrap_err(), text, "{id} {params}");
     assert_eq!(serde_json::to_vec(&app.ui).unwrap(), before, "{id} {params}: nothing changed");
+    assert_eq!(std::fs::read(&path).unwrap(), file, "{id} {params}: ui.json byte-identical");
+    app.autosave_dir = kept;
 }
 
 /// The simulated transport playing: not `exclusive_ok`.

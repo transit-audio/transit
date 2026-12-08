@@ -46,6 +46,10 @@ pub(crate) const SONG_POSITION_NEEDS_TRANSPORT: &str = "Turn on Transport to sen
 /// The not-exclusive reason's last case (installment 1b; ADR 0043 section 1).
 pub(crate) use transit_model::midi_sync::REFUSED_NOT_EXCLUSIVE;
 
+/// A successful sync change that could not be saved (item 4: a successful change saves `ui.json`):
+/// the command's error, followed by the file error; the change is rolled back.
+pub(crate) const SAVE_FAILED: &str = "Sync settings could not be saved, so nothing was changed";
+
 /// Resync refusals (item 4), in the checks' order; `{}` is the port's display name.
 pub(crate) const RESYNC_TRANSPORT_OFF: &str = "Transport is off for {}: there is nothing to resync.";
 pub(crate) const RESYNC_DISCONNECTED: &str = "{} is not connected. Resync after it returns.";
@@ -534,5 +538,7 @@ pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<t
 mod app_sync_tests;
 #[cfg(test)]
 mod command_tests;
+#[cfg(test)]
+mod save_tests;
 #[cfg(test)]
 mod tests;

@@ -168,3 +168,36 @@ pub fn write_unreadable_back(raw: &mut serde_json::Value, current: &serde_json::
     }
     Ok(())
 }
+
+/// Merges the known key `key` of `ui` into the settings file `raw` (as read from disk) by the same
+/// rules a whole save uses ([`merge_ui`], then [`write_unreadable_back`]), touching no other key: the
+/// file's unknown fields inside `key` and its entries stay, a known value back at its default is
+/// removed (and an omitted-when-default container left empty goes), and every other key stays as
+/// it is on disk. For an immediate writer of one preference between the app's checkpoints, so the
+/// checkpoint that follows finds the key already saved and changes nothing there. Returns whether
+/// `raw` changed.
+pub fn merge_key(raw: &mut serde_json::Value, ui: &crate::UiState, key: &str) -> Result<bool, String> {
+    let mut saved = ui.clone();
+    saved.plugin_windows.clear();
+    let only = |value: serde_json::Value| -> serde_json::Value {
+        let mut picked = serde_json::Map::new();
+        if let Some(v) = value.get(key) {
+            picked.insert(key.to_owned(), v.clone());
+        }
+        serde_json::Value::Object(picked)
+    };
+    let previous = only(serde_json::to_value(decode_ui(raw.clone())?).map_err(|error| error.to_string())?);
+    let current = only(serde_json::to_value(saved).map_err(|error| error.to_string())?);
+    let original = raw.clone();
+    merge_ui(raw, &previous, &current);
+    let loaded = only(serde_json::to_value(decode_ui(raw.clone())?).map_err(|error| error.to_string())?);
+    if loaded.get(key) != current.get(key) {
+        // The stored value could not be read: written from the state alone (see write_unreadable_back).
+        let fields = raw.as_object_mut().ok_or("Settings must be a JSON object")?;
+        match current.get(key) {
+            Some(value) => fields.insert(key.to_owned(), value.clone()),
+            None => fields.remove(key),
+        };
+    }
+    Ok(*raw != original)
+}

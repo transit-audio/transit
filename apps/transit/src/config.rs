@@ -706,6 +706,56 @@ mod sync_preference_tests {
         assert_eq!(ui.midi_sync.following, None);
     }
 
+    /// Rule 1 for an explicit `null`: read as a stored value (not as the absent key), written back
+    /// by an unrelated save, and removed by the clearing transaction (the review's counterexample:
+    /// with null read as absent, the raw-file merge kept the null after the clear).
+    #[test]
+    fn an_explicit_null_following_survives_an_unrelated_save_and_goes_with_its_request() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        save_ui(&path, &transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() }).unwrap();
+        let mut raw = read_ui(&path).unwrap().unwrap();
+        raw["midi_sync"]["following"] = serde_json::Value::Null;
+        std::fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let mut ui = load_ui(&path).unwrap().unwrap();
+        assert_eq!(ui.midi_sync.following, Some(serde_json::Value::Null), "read as a stored value");
+        ui.midi_sync.transact(&[SyncChange::OutputDelay { port: output(), ms: 4.0 }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert!(saved["midi_sync"].as_object().unwrap().contains_key("following") && saved["midi_sync"]["following"].is_null(), "{saved}");
+        ui.midi_sync.transact(&[SyncChange::InputMode { port: input(), mode: SyncMode::Off }], true).unwrap();
+        save_ui(&path, &ui).unwrap();
+        assert!(read_ui(&path).unwrap().unwrap()["midi_sync"].get("following").is_none(), "cleared with its request");
+    }
+
+    /// The studio's immediate sync save and the checkpoint share one set of merge rules: after the
+    /// immediate save of a change (unknown fields kept), the checkpoint saving the same state leaves
+    /// the file byte-identical, and a checkpoint of an unrelated change keeps the saved sync key.
+    #[test]
+    fn the_checkpoint_after_an_immediate_sync_save_changes_nothing_there() {
+        let dir = TemporaryAutosave::new().unwrap();
+        let path = dir.path().join("ui.json");
+        let mut ui = transit_ui_studio::UiState { midi_sync: configured(), ..Default::default() };
+        save_ui(&path, &ui).unwrap();
+        let mut raw = read_ui(&path).unwrap().unwrap();
+        raw["midi_sync"]["future_setting"] = 7.into();
+        raw["midi_sync"]["outputs"][0]["future"] = 8.into();
+        std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+        ui = load_ui(&path).unwrap().unwrap();
+        ui.midi_sync.transact(&[SyncChange::OutputDelay { port: output(), ms: 9.0 }], true).unwrap();
+        let mut file = read_ui(&path).unwrap().unwrap();
+        assert!(transit_ui_studio::prefs_merge::merge_key(&mut file, &ui, "midi_sync").unwrap());
+        std::fs::write(&path, serde_json::to_vec_pretty(&file).unwrap()).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        save_ui(&path, &ui).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "the checkpoint finds the sync key saved");
+        ui.recent_files.push(transit_ui_studio::recent::RecentFile { path: "a.transit".into(), opened_at: 1 });
+        save_ui(&path, &ui).unwrap();
+        let saved = read_ui(&path).unwrap().unwrap();
+        assert_eq!((saved["midi_sync"]["future_setting"].clone(), saved["midi_sync"]["outputs"][0]["future"].clone()), (7.into(), 8.into()));
+        assert_eq!(saved["midi_sync"]["outputs"][0]["output_delay_ms"], 9.0);
+    }
+
     /// Editing a port's preferences keeps the unknown fields a newer version wrote on that port's
     /// entry and inside its port (negative control: with the sync lists replaced as a whole, the
     /// entry's unknown field was lost here).

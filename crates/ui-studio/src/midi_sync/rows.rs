@@ -68,6 +68,14 @@ fn fault_card(ui: &mut egui::Ui, line: Option<&str>, resync_enabled: bool, disab
     (card, button)
 }
 
+/// A row's change: `midi.sync_output` with `params`; a refusal (or a failed save) shows in the
+/// section's error line in the command's words (item 5, Availability).
+pub(crate) fn run_output_change(app: &mut StudioApp, params: Value) {
+    if let Err(why) = app.run("midi.sync_output", params) {
+        app.midi_sync.error = Some(why);
+    }
+}
+
 /// The output group, from its heading on: what it drew, for the window's layout report.
 pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
     let mut drawn = Drawn::new();
@@ -175,10 +183,8 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
             }
         });
     }
-    if let Some(params) = run
-        && let Err(why) = app.run("midi.sync_output", params)
-    {
-        app.midi_sync.error = Some(why);
+    if let Some(params) = run {
+        run_output_change(app, params);
     }
     if let Some(port) = resync
         && let Err(why) = app.run("midi.sync_resync", json!({"port": port_json(&port)}))

@@ -20,7 +20,30 @@ pub(crate) fn merge_with(
     tag: &str,
     change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
 ) -> Result<(), String> {
+    merge_raw(path, ui, tag, |value| {
+        change(value.as_object_mut().ok_or("Settings must be an object")?);
+        Ok(true)
+    })
+}
+
+/// Writes the known key `key` of `ui` into the settings file at `path` now, by the merge rules the
+/// app's preference checkpoint uses ([`crate::prefs_merge::merge_key`]): unknown fields inside it
+/// are kept, a value back at its default is removed, every other key stays as it is on disk. An
+/// unchanged file is not rewritten.
+pub(crate) fn merge_known(path: &std::path::Path, ui: &crate::UiState, tag: &str, key: &str) -> Result<(), String> {
+    merge_raw(path, ui, tag, |value| crate::prefs_merge::merge_key(value, ui, key))
+}
+
+/// [`merge_with`] on the whole file value; `change` says whether it changed anything (an existing
+/// file it did not change is not rewritten; with no file yet, `ui` is written).
+fn merge_raw(
+    path: &std::path::Path,
+    ui: &crate::UiState,
+    tag: &str,
+    change: impl FnOnce(&mut serde_json::Value) -> Result<bool, String>,
+) -> Result<(), String> {
     use std::io::{Read, Write};
+    let mut created = false;
     let mut value = match std::fs::File::open(path) {
         Ok(f) => {
             let mut bytes = Vec::new();
@@ -31,14 +54,16 @@ pub(crate) fn merge_with(
             serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())?
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            created = true;
             let mut saved = ui.clone();
             saved.plugin_windows.clear();
             serde_json::to_value(saved).map_err(|e| e.to_string())?
         }
         Err(e) => return Err(e.to_string()),
     };
-    let obj = value.as_object_mut().ok_or("Settings must be an object")?;
-    change(obj);
+    if !change(&mut value)? && !created {
+        return Ok(());
+    }
     let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;

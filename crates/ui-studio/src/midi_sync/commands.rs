@@ -1,7 +1,8 @@
 //! The `midi.sync` command family (ADR 0043 amendment 2026-12-07 (2), item 4): machine-preference
 //! commands the app runs (the engine's catalog alone refuses them). Not undoable, never in the
-//! session or its journal; a successful change is saved to `ui.json` with the preferences (the
-//! app's checkpoint, which keeps unknown fields). The Audio Devices rows run these same commands.
+//! session or its journal; a successful change is saved to `ui.json` at once, by the preference
+//! checkpoint's merge rules (unknown fields kept); a change that cannot be saved is rolled back and
+//! is the command's error. The Audio Devices rows run these same commands.
 
 use super::*;
 use transit_model::midi_sync::{SyncChange, SyncRefusal, SyncSwitch};
@@ -87,12 +88,30 @@ impl StudioApp {
         let mut prefs = self.ui.midi_sync.clone();
         match prefs.transact_admissible(changes, exclusive_ok) {
             Ok(()) => {
-                self.ui.midi_sync = prefs;
+                let before = std::mem::replace(&mut self.ui.midi_sync, prefs);
+                if let Err(error) = self.save_sync_prefs() {
+                    // Not saved, so not done: memory goes back to what the file says, before the
+                    // output worker or a checkpoint can act on the change.
+                    self.ui.midi_sync = before;
+                    return Err(format!("{SAVE_FAILED}: {error}"));
+                }
                 self.midi_sync.error = None;
                 Ok(self.sync_reply())
             }
             Err(refusal) => Err(self.sync_refusal_text(refusal)),
         }
+    }
+
+    /// Writes `midi_sync` into `ui.json` now (item 4: a successful change saves `ui.json`), by the
+    /// preference checkpoint's merge rules: unknown fields inside it stay, a cleared value goes,
+    /// every other key stays as it is on disk. Without a settings folder (a host without one, or
+    /// one running without preferences) there is no file to keep and nothing is written.
+    fn save_sync_prefs(&self) -> Result<(), String> {
+        if std::env::var_os("TRANSIT_NO_PREFS").is_some() {
+            return Ok(());
+        }
+        let Some(dir) = self.autosave_dir.as_deref().and_then(std::path::Path::parent) else { return Ok(()) };
+        crate::prefs_file::merge_known(&dir.join("ui.json"), &self.ui, "midi_sync", "midi_sync")
     }
 
     fn sync_output_command(&mut self, p: &Value) -> Result<Value, String> {
