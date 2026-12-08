@@ -502,7 +502,10 @@ pub(crate) fn fader_key(track: TrackId) -> String {
 fn edit_field(app: &mut StudioApp, ui: &mut Ui, draw: Rect, id: egui::Id, font: FontId) {
     use crate::widgets::value_typing::Typing;
     let Some(mut e) = app.mixer.edit.take() else { return };
-    let rect = Rect::from_center_size(draw.center(), vec2(draw.width().max(46.0), draw.height().max(16.0)));
+    // One field line, centered where the readout's text was, never the cell's whole height (a pan
+    // cell is as tall as its knob) or wider than the cell: a longer text scrolls inside the field.
+    let line = crate::tokens::layout::DENSE_CONTROL_HEIGHT.min(draw.height().max(16.0));
+    let rect = Rect::from_center_size(draw.center(), vec2(draw.width(), line));
     app.mixer.edit_rect = r4(rect);
     let opened = e.fresh;
     if e.fresh {
@@ -520,6 +523,7 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, draw: Rect, id: egui::Id, font: 
         .font(font)
         .margin(vec2(3.0, 1.0))
         .horizontal_align(egui::Align::Center)
+        .vertical_align(egui::Align::Center)
         .desired_width(rect.width());
     let resp = crate::chrome::field(ui, |ui| ui.put(rect, field));
     match crate::widgets::value_typing::typing(ui, &resp, opened) {

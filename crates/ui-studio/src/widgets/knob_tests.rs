@@ -315,3 +315,37 @@ fn a_long_exact_text_scrolls_inside_the_value_box_at_the_reference_scale() {
         assert_eq!(size_of(l.rect).0, knob::cell(size).x, "{size:?}: the knob does not widen");
     }
 }
+
+#[test]
+fn the_open_value_field_is_the_value_rows_box_with_its_text_on_the_printed_texts_line() {
+    // The typed-value editor sizes itself like the other readouts' (`value_field_layout_tests`):
+    // the value row's box, centered, and the text where the printed text was.
+    let y_of = |shapes: &[egui::epaint::ClippedShape], text: &str| {
+        let ys: Vec<f32> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == text => Some(t.galley.rect.translate(t.pos.to_vec2()).center().y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys.len(), 1, "{text:?} painted once: {ys:?}");
+        ys[0]
+    };
+    for ppp in [1.0f32, 1.5, 2.0] {
+        for size in [Size::S, Size::M, Size::L] {
+            let k = Knob { size, ..Knob::new("Cutoff", "1.20 kHz", 0.5) };
+            let mut rig = Rig::new();
+            rig.ctx.set_pixels_per_point(ppp);
+            rig.idle(|ui| draw(ui, &k));
+            let (closed, shapes) = rig.shapes(|ui| draw(ui, &k));
+            let closed_y = y_of(&shapes, "1.20 kHz");
+            open(&mut rig, &k);
+            let (out, shapes) = rig.shapes(|ui| draw(ui, &k));
+            let (field, _) = out.layout.field.expect("the open field is recorded");
+            let v = closed.layout.value;
+            assert!((field[3] - field[1] - (v[3] - v[1])).abs() < 0.01, "{size:?} at {ppp}: the field is the value row's height: {field:?} vs {v:?}");
+            let open_y = y_of(&shapes, "1.20 kHz");
+            assert!((open_y - closed_y).abs() <= 1.0, "{size:?} at {ppp}: the text stays on its line: {open_y} vs {closed_y}");
+        }
+    }
+}

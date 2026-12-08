@@ -256,7 +256,11 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
     }
     let mut field = None;
     if let Some(text) = editing.as_mut() {
-        let edit = egui::TextEdit::singleline(text).font(tokens::VALUE.font_id(ui.ctx())).horizontal_align(egui::Align::Center);
+        let edit = egui::TextEdit::singleline(text)
+            .font(tokens::VALUE.font_id(ui.ctx()))
+            .margin(egui::vec2(4.0, 1.0))
+            .horizontal_align(egui::Align::Center)
+            .vertical_align(egui::Align::Center);
         // `Ui::put`, keeping the field's output: a text wider than the value row scrolls inside it.
         let shown_edit = ui
             .scope_builder(egui::UiBuilder::new().max_rect(value_r).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)), |ui| {

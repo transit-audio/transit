@@ -990,6 +990,8 @@ mod tests;
 mod track_actions_tests;
 #[cfg(test)]
 mod unresponsive_tests;
+#[cfg(test)]
+mod value_field_layout_tests;
 
 #[cfg(test)]
 mod tempo_tests;

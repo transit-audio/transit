@@ -325,6 +325,7 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, r: Rect) {
         .font(crate::theme::mono(ui.ctx(), 13.0))
         .margin(vec2(3.0, 1.0))
         .horizontal_align(egui::Align::Center)
+        .vertical_align(egui::Align::Center)
         .desired_width(r.width());
     let resp = crate::chrome::field(ui, |ui| ui.put(r, field));
     if esc {
