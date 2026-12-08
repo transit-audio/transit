@@ -43,7 +43,12 @@
 mod delivery;
 mod echoes;
 mod editor;
+mod live;
 mod note_out;
+use live::live;
+pub(crate) use live::service_requests;
+#[cfg(feature = "test-hooks")]
+pub(crate) use live::while_held;
 #[cfg(feature = "test-hooks")]
 pub(crate) use note_out::queued_edits;
 mod parameter_queue;
@@ -223,37 +228,6 @@ fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 /// For callers that own the plugin (`&mut ClapPlugin`): nobody else can be holding it then.
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Every instance alive, for [`crate::service_requests`]. Weak: the list never keeps a plugin.
-fn live() -> &'static Mutex<Vec<Weak<Shared>>> {
-    static LIVE: OnceLock<Mutex<Vec<Weak<Shared>>>> = OnceLock::new();
-    LIVE.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// Test seam (#78): runs `f` while this thread holds every live instance, as the main thread holds
-/// one while it services it, so a `process` in `f` meets the contended lock and skips its block.
-#[cfg(feature = "test-hooks")]
-pub(crate) fn while_held<R>(f: impl FnOnce() -> R) -> R {
-    let all: Vec<Arc<Shared>> = lock(live()).iter().filter_map(Weak::upgrade).collect();
-    let _held: Vec<MutexGuard<'_, Core>> = all.iter().map(|s| lock(&s.core)).collect();
-    f()
-}
-
-/// Services the requests of every live instance created on this thread (see the module docs).
-pub(crate) fn service_requests() -> Serviced {
-    let mut out = Serviced::default();
-    let all: Vec<Arc<Shared>> = {
-        let mut l = lock(live());
-        l.retain(|w| w.strong_count() > 0);
-        l.iter().filter_map(Weak::upgrade).collect()
-    };
-    // The list lock is released before calling into plug-ins. An instance whose owner dropped it
-    // meanwhile goes here, on the main thread, where CLAP wants `destroy`.
-    for s in all {
-        s.service(&mut out);
-    }
-    out
 }
 
 impl Shared {
