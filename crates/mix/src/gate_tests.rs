@@ -254,9 +254,8 @@ fn a_send_hand_gate_starts_at_its_target_when_the_send_changes_destination() {
     // (decision 15: a send's hand gate is kept only while its slot and its target are unchanged).
     let (mut s, t) = send_scene(48_000, false, false, Vec::new());
     let b = s.add_bus("Other", ChannelFormat::Stereo);
-    let a = match s.track(t).unwrap().mixer.sends[0].as_ref().unwrap().target {
-        Route::Bus(b) => b,
-        _ => unreachable!(),
+    let Route::Bus(a) = s.track(t).unwrap().mixer.sends[0].as_ref().unwrap().target else {
+        panic!("the scene's send feeds a bus");
     };
     let edit = |s: &Session, mute: bool, to: BusId| {
         let mut x = s.clone();
