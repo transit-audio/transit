@@ -207,7 +207,12 @@ fn write_session(session: &Session, path: &str, overwrite: bool) -> Result<(Sess
             // written: the saved session never names a file that folder holds, and a copy that
             // fails fails the save. A file that is not there stays named as it was, as missing
             // media does. An autosave copy (`overwrite`) references it where it is.
-            if src.unsaved && !overwrite {
+            // A recording kept but not placed whose audio recovery held is the session's material
+            // as it is when loaded (then a save writes it into `Audio Files`): its file, where the
+            // take was recorded (an unsaved session's take folder, or another session folder this
+            // one was saved from), is brought in the same way; one already in `Audio Files` stays.
+            let kept = s.unplaced_takes.iter().any(|u| u.source() == Some(src.id));
+            if (src.unsaved || kept) && !overwrite {
                 let named = from.as_deref().unwrap_or(&dir).join(&src.path);
                 if crate::file_access::check_read(&named).is_ok() && named.is_file() {
                     make_dir(&audio_dir)?;

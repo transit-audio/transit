@@ -193,6 +193,9 @@ struct Autosave {
     dir: PathBuf,
     lock: Option<std::fs::File>,
     copies: BTreeMap<SourceId, (Weak<SourceAudio>, String)>,
+    /// Files of unsaved sources whose audio is not loaded, copied into this folder byte for byte:
+    /// by source, the file copied and the copy's name.
+    adopted: BTreeMap<SourceId, (PathBuf, String)>,
     next: u64,
     /// A recording's plan is in the folder.
     recording: bool,
@@ -217,20 +220,56 @@ impl Autosave {
         };
         let lock = std::fs::File::create(dir.join(LOCK)).map_err(|err| io_error(&dir, err))?;
         lock.try_lock().map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))?;
-        Ok(Autosave { dir, lock: Some(lock), copies: BTreeMap::new(), next: 1, recording: false })
+        Ok(Autosave { dir, lock: Some(lock), copies: BTreeMap::new(), adopted: BTreeMap::new(), next: 1, recording: false })
     }
 
     /// Write `session`, opened from the session file `origin`, and the plan of the `recording`
     /// running in it. Audio saved with it is referenced where it is; audio that exists only in
     /// memory is copied, once per recording or render.
+    ///
+    /// An unsaved source whose audio is not loaded is a recovered copy: one recovery holds unread
+    /// for a pass whose listing is not consistent (ADR 0039 amendment 2026-12-08, O.4.3), or one it
+    /// could not decode. Its file lies in the crash folder it was recovered from, which a Discard,
+    /// or the release after a recovery, removes; so its bytes are copied into this folder, nothing
+    /// decoded, once per source, and the autosave names that copy. A copy that fails fails the
+    /// write before anything is published: the folder keeps the autosave it had (which never
+    /// depends on another folder), and the failure is reported as any autosave failure is.
     fn write(&mut self, session: &Session, origin: Option<&str>, recording: Option<&Recording>) -> Result<()> {
         let base = origin.and_then(|p| Path::new(p).parent()).and_then(|p| std::path::absolute(p).ok());
         let audio_dir = self.dir.join("Audio Files");
         let mut s = session.clone();
         let mut copies = BTreeMap::new();
+        let mut adopted = BTreeMap::new();
         for src in &mut s.sources {
             let file = if Path::new(&src.path).is_absolute() { Some(PathBuf::from(&src.path)) } else { base.as_ref().map(|b| b.join(&src.path)) };
             let audio = s.pool.get(src.id);
+            // The copy made by an earlier write, kept while the source names the same file, even
+            // once that file is gone (its crash folder released after a recovery).
+            let earlier = self
+                .adopted
+                .get(&src.id)
+                .filter(|(from, name)| file.as_ref() == Some(from) && audio_dir.join(name).is_file())
+                .map(|(_, name)| name.clone());
+            if let Some(f) =
+                file.as_ref().filter(|f| audio.is_none() && src.unsaved && (earlier.is_some() || f.is_file()) && !f.starts_with(&self.dir))
+            {
+                let name = match earlier {
+                    Some(name) => {
+                        self.adopted.remove(&src.id);
+                        name
+                    }
+                    None => {
+                        let extension = f.extension().and_then(|x| x.to_str()).filter(|x| !x.is_empty()).unwrap_or("wav");
+                        let name = format!("{} {}.{extension}", sanitize_name(&src.name), self.next);
+                        self.next += 1;
+                        copy_bytes(f, &audio_dir, &name)?;
+                        name
+                    }
+                };
+                src.path = audio_dir.join(&name).to_string_lossy().into_owned();
+                adopted.insert(src.id, (f.clone(), name));
+                continue;
+            }
             if let Some(f) = &file
                 && (audio.is_none() || !src.unsaved && f.is_file())
             {
@@ -285,6 +324,9 @@ impl Autosave {
         write_atomically(&self.dir.join(ORIGIN), origin.unwrap_or_default().as_bytes())?;
         write_atomically(&self.dir.join(SESSION), text.as_bytes())?;
         for (_, name) in std::mem::replace(&mut self.copies, copies).into_values() {
+            let _ = std::fs::remove_file(audio_dir.join(name));
+        }
+        for (_, name) in std::mem::replace(&mut self.adopted, adopted).into_values() {
             let _ = std::fs::remove_file(audio_dir.join(name));
         }
         if let Some(r) = recording {
@@ -924,6 +966,29 @@ fn unshared_journal(left: &Leftover, journal: &Path) -> std::io::Result<()> {
         pending.extend(folders.into_iter().rev().map(|f| (f, depth + 1)));
     }
     Ok(())
+}
+
+/// Copy the file `from` into the folder `dir` as `name`, byte for byte and synced, through a
+/// temporary name beside it, so the copy is there whole or not at all. Nothing is decoded.
+fn copy_bytes(from: &Path, dir: &Path, name: &str) -> Result<()> {
+    let tmp = dir.join(format!("{name}.copying"));
+    let copied = (|| -> std::io::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let mut src = std::fs::File::open(from)?;
+        let len = src.metadata()?.len();
+        let mut dst = std::fs::File::create(&tmp)?;
+        let n = std::io::copy(&mut src, &mut dst)?;
+        dst.sync_all()?;
+        drop(dst);
+        if n != len {
+            return Err(std::io::Error::other(format!("{n} of {len} bytes were copied")));
+        }
+        std::fs::rename(&tmp, dir.join(name))
+    })();
+    copied.map_err(|err| {
+        let _ = std::fs::remove_file(&tmp);
+        EngineError::Io(format!("{} could not be copied into {}: {err}", from.display(), dir.display()))
+    })
 }
 
 pub(crate) fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
