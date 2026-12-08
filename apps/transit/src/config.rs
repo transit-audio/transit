@@ -120,7 +120,7 @@ fn plugin_cache_dir_with(platform: Platform, env: impl Fn(&str) -> Option<OsStri
     dir_with(platform, "TRANSIT_CONFIG_DIR", ("transit", "transit"), env)
 }
 
-const MAX_UI_BYTES: u64 = 4 * 1024 * 1024;
+use transit_ui_studio::prefs_merge::MAX_UI_BYTES;
 
 /// Read bounded settings; `Ok(None)` when there are none yet.
 pub fn load_ui(path: &Path) -> Result<Option<transit_ui_studio::UiState>, String> {

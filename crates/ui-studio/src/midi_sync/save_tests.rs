@@ -147,3 +147,46 @@ fn a_failed_save_is_the_commands_error_and_changes_nothing() {
     crate::midi_sync::rows::run_output_change(&mut app, json!({"port": drum(), "transport": false}));
     assert_eq!(app.midi_sync.error.as_deref(), Some(error.as_str()), "the row's error line, in the command's words");
 }
+
+/// Settings padded by a preserved unknown string so that a delay change to 500 ms writes
+/// `after_len` bytes (the entry's `1.0` grows to `500.0`; the padding does not change what the
+/// change adds). Returns the app, its folder and the file's length before the change.
+fn padded_to(after_len: usize) -> (StudioApp, transit_test_support::TestDir, usize) {
+    let body = |pad: usize| json!({"pad": "x".repeat(pad), "midi_sync": {"outputs": [{"port": drum(), "transport": true, "output_delay_ms": 1.0}]}});
+    let change = json!({"port": drum(), "delay_ms": 500.0});
+    let (mut probe, dir) = restored(&body(0));
+    let before = std::fs::metadata(dir.join("ui.json")).unwrap().len() as usize;
+    probe.run("midi.sync_output", change).unwrap();
+    let growth = std::fs::metadata(dir.join("ui.json")).unwrap().len() as usize - before;
+    assert!(growth >= 1, "the change must lengthen the file");
+    let (app, dir) = restored(&body(after_len - before - growth));
+    let len = std::fs::metadata(dir.join("ui.json")).unwrap().len() as usize;
+    (app, dir, len)
+}
+
+/// Review r2, must-fix: a save whose output the app would refuse to read (over the reader's 4 MiB
+/// limit) is the command's error, like any failed save: the file stays byte for byte as it was
+/// (still loadable), memory is unchanged, and no temporary file is left.
+#[test]
+fn a_save_that_crosses_the_size_limit_fails_and_leaves_the_file_alone() {
+    let limit = crate::prefs_merge::MAX_UI_BYTES as usize;
+    let (mut app, dir, len) = padded_to(limit + 1);
+    assert!(len <= limit, "the stored file is loadable: {len}");
+    let bytes = std::fs::read(dir.join("ui.json")).unwrap();
+    let stored = app.ui.midi_sync.clone();
+    let error = app.run("midi.sync_output", json!({"port": drum(), "delay_ms": 500.0})).unwrap_err();
+    assert_eq!(error, format!("{SAVE_FAILED}: Settings file exceeds the 4 MiB limit"));
+    assert_eq!(std::fs::read(dir.join("ui.json")).unwrap(), bytes, "the file is byte for byte as it was");
+    assert_eq!(app.ui.midi_sync, stored, "memory is unchanged");
+    let names: Vec<_> = std::fs::read_dir(&*dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(names.iter().all(|n| !n.to_string_lossy().ends_with(".tmp")), "no temporary file is left: {names:?}");
+}
+
+/// The limit is inclusive, as the reader's is: a save writing exactly 4 MiB succeeds.
+#[test]
+fn a_save_that_writes_exactly_the_limit_succeeds() {
+    let limit = crate::prefs_merge::MAX_UI_BYTES as usize;
+    let (mut app, dir, _) = padded_to(limit);
+    app.run("midi.sync_output", json!({"port": drum(), "delay_ms": 500.0})).unwrap();
+    assert_eq!(std::fs::metadata(dir.join("ui.json")).unwrap().len() as usize, limit);
+}

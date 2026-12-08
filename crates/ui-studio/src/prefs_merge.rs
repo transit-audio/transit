@@ -2,6 +2,9 @@
 //! immediate writers share them): reading a settings file into the state, keeping unknown fields
 //! and unchanged raw values on save, and the omitted-when-default subtrees (`midi_sync`).
 
+/// The most bytes of `ui.json` the app reads, so the most any writer of it may write.
+pub const MAX_UI_BYTES: u64 = 4 * 1024 * 1024;
+
 /// Recover independent preferences even if a newer version wrote an unsupported field value.
 pub fn decode_ui(value: serde_json::Value) -> Result<crate::UiState, String> {
     let fields = value.as_object().ok_or("Settings must be a JSON object")?;

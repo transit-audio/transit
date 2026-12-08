@@ -47,8 +47,8 @@ fn merge_raw(
     let mut value = match std::fs::File::open(path) {
         Ok(f) => {
             let mut bytes = Vec::new();
-            f.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            if bytes.len() > 4 * 1024 * 1024 {
+            f.take(crate::prefs_merge::MAX_UI_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if bytes.len() as u64 > crate::prefs_merge::MAX_UI_BYTES {
                 return Err("Settings file exceeds the 4 MiB limit".into());
             }
             serde_json::from_slice::<serde_json::Value>(&bytes).map_err(|e| e.to_string())?
@@ -65,6 +65,10 @@ fn merge_raw(
         return Ok(());
     }
     let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > crate::prefs_merge::MAX_UI_BYTES {
+        // The app refuses to read a larger file: never replace a loadable one with it.
+        return Err("Settings file exceeds the 4 MiB limit".into());
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
