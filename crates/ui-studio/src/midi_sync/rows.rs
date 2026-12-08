@@ -110,15 +110,22 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
                     let b = crate::chrome::checkbox_enabled(ui, view.exclusive_ok, &mut transport, "Transport").on_disabled_hover_text(&reason);
                     crate::help::hover(ui, &b, crate::help::Id::SyncOutTransport);
                     drawn.push((name.clone(), "sync_transport", b.rect));
+                    if !view.exclusive_ok {
+                        // The layout report carries each disabled control's hover text.
+                        drawn.push((reason.clone(), "sync_transport_hover", b.rect));
+                    }
                     if b.changed() {
                         run = Some(json!({"port": port_json(&o.port), "transport": transport}));
                     }
                     let mut song = o.entry.song_position;
                     let enabled = view.exclusive_ok && o.entry.transport;
                     let why = if view.exclusive_ok { SONG_POSITION_NEEDS_TRANSPORT.to_owned() } else { reason.clone() };
-                    let b = crate::chrome::checkbox_enabled(ui, enabled, &mut song, "Song Position on locate").on_disabled_hover_text(why);
+                    let b = crate::chrome::checkbox_enabled(ui, enabled, &mut song, "Song Position on locate").on_disabled_hover_text(&why);
                     crate::help::hover(ui, &b, crate::help::Id::SyncOutSongPosition);
                     drawn.push((name.clone(), "sync_song_position", b.rect));
+                    if !enabled {
+                        drawn.push((why, "sync_song_position_hover", b.rect));
+                    }
                     if b.changed() {
                         run = Some(json!({"port": port_json(&o.port), "song_position": song}));
                     }
@@ -145,6 +152,9 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
                         .on_disabled_hover_text(&reason);
                     crate::help::hover(ui, &response, crate::help::Id::SyncOutDelay);
                     drawn.push((name.clone(), "sync_delay", response.rect));
+                    if !view.exclusive_ok {
+                        drawn.push((reason.clone(), "sync_delay_hover", response.rect));
+                    }
                     if response.changed() {
                         ui.data_mut(|d| d.insert_temp(id, value));
                     }

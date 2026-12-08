@@ -37,7 +37,14 @@ pub(super) fn status(ports: Vec<SyncPortStatus>, records: Vec<SyncRecord>) -> Re
 }
 
 pub(super) fn world(outputs: &[&str], read: Read) -> World {
-    World { backend: Some("fake".into()), outputs: Some(outputs.iter().map(|n| port(n)).collect()), inputs: Vec::new(), read, guard: None }
+    World {
+        backend: Some("fake".into()),
+        outputs: Some(outputs.iter().map(|n| port(n)).collect()),
+        inputs: Vec::new(),
+        read,
+        guard: None,
+        worker: None,
+    }
 }
 
 pub(super) fn sending(names: &[&str]) -> Value {
@@ -64,7 +71,12 @@ fn every_output_caption_row_shows_in_its_order() {
         ("no player", world(&["Out"], Read::NoPlayer), t(CAPTION_NOT_RUNNING)),
         ("no MIDI output worker", world(&["Out"], Read::NoMidi), t(CAPTION_NOT_RUNNING)),
         ("busy: merely no status", world(&["Out"], Read::Busy), t(CAPTION_WAITING)),
-        ("not hosted (waiting for a slot, or a retired worker's status)", world(&["Out"], status(vec![], vec![])), t(CAPTION_WAITING)),
+        ("not hosted (waiting for a slot)", world(&["Out"], status(vec![], vec![])), t(CAPTION_WAITING)),
+        (
+            "a retired worker's status, however much it lists",
+            World { worker: Some(8), ..world(&["Out"], status(vec![hosted("Out", Status::Fault, Some(SyncOpenState::Open))], faulted())) },
+            t(CAPTION_WAITING),
+        ),
         (
             "open failed, before GuardPending and a fault",
             world(&["Out"], status(vec![hosted("Out", Status::GuardPending, Some(SyncOpenState::Failed))], faulted())),
@@ -147,11 +159,53 @@ fn a_kept_fault_shows_only_while_served_and_is_announced_once_per_identity() {
     let view = view_of(&app);
     app.announce_sync_faults(&view);
     assert_eq!(app.status.shown(), "something else", "the same identity is not announced again");
-    // A new fault identity is.
+    // A new fault identity is, once the device's throttle second has passed.
+    app.host_now = std::time::Duration::from_secs(1);
     app.midi_sync.world = Some(world(&["Out"], status(vec![hosted("Out", Status::Fault, Some(SyncOpenState::Open))], vec![record("Out", 4, true)])));
     let view = view_of(&app);
     app.announce_sync_faults(&view);
     assert_eq!(app.status.shown(), "Out: MIDI sync fault: resync required");
+}
+
+/// The fault line goes through the message channel's per-device throttle (item 5; ADR 0043's
+/// status rules: the first eligible line, then nothing for that device until an arrival at least
+/// 1 s after its last emitted line; suppressed lines are never delayed): repeated new faults of
+/// one device within a second replace no status message, another device's new fault is its own
+/// first line, and after the second a new identity shows again.
+#[test]
+fn fault_lines_take_the_per_device_throttle() {
+    let faults = |out: u64, pads: u64| {
+        let mut records = vec![record("Out", out, true)];
+        let mut ports = vec![hosted("Out", Status::Fault, Some(SyncOpenState::Open))];
+        if pads > 0 {
+            records.push(record("Pads", pads, true));
+            ports.push(hosted("Pads", Status::Fault, Some(SyncOpenState::Open)));
+        }
+        world(&["Out", "Pads"], status(ports, records))
+    };
+    let mut app = with(sending(&["Out", "Pads"]), faults(1, 0));
+    let at = |app: &mut StudioApp, ms: u64, w: World| {
+        app.host_now = std::time::Duration::from_millis(ms);
+        app.midi_sync.world = Some(w);
+        let view = view_of(app);
+        app.announce_sync_faults(&view);
+    };
+    at(&mut app, 5_000, faults(1, 0));
+    assert_eq!(app.status.shown(), "Out: MIDI sync fault: resync required");
+    app.status.set("Playing");
+    at(&mut app, 5_400, faults(2, 0));
+    assert_eq!(app.status.shown(), "Playing", "a new fault of the same device within the second: suppressed");
+    at(&mut app, 5_999, faults(3, 0));
+    assert_eq!(app.status.shown(), "Playing", "still within the second of the last EMITTED line");
+    at(&mut app, 6_000, faults(3, 1));
+    assert_eq!(
+        app.status.shown(),
+        "Pads: MIDI sync fault: resync required",
+        "another device's first line; Out's suppressed identity never comes back"
+    );
+    app.status.set("Playing");
+    at(&mut app, 6_000, faults(4, 1));
+    assert_eq!(app.status.shown(), "Out: MIDI sync fault: resync required", "a second after Out's last line, a new identity shows");
 }
 
 /// A restored file with seventeen configured sending outputs keeps the first sixteen in stored
@@ -191,6 +245,11 @@ fn resync_readiness_follows_checks_three_to_nine_in_order() {
     assert_eq!(
         ready(&with(sending(&["Out"]), world(&["Out"], status(vec![], vec![])))).as_deref(),
         Some("Resync is not ready yet: waiting for MIDI output status.")
+    );
+    assert_eq!(
+        ready(&with(sending(&["Out"]), World { worker: Some(8), ..world(&["Out"], faulted()) })).as_deref(),
+        Some("Resync is not ready yet: waiting for MIDI output status."),
+        "a retired worker's status listing the faulted port counts as none"
     );
     let failed = status(vec![hosted("Out", Status::GuardPending, Some(SyncOpenState::Failed))], vec![]);
     assert_eq!(ready(&with(sending(&["Out"]), world(&["Out"], failed))).as_deref(), Some("Out could not be opened: there is nothing to resync yet."));

@@ -30,6 +30,7 @@ fn world(outputs: &[&str], ports: Vec<SyncPortStatus>, records: Vec<SyncRecord>)
         inputs: Vec::new(),
         read: Read::Status(SyncStatus { instance: 3, ports, records, ..SyncStatus::default() }),
         guard: None,
+        worker: None,
     }
 }
 
@@ -257,5 +258,52 @@ fn the_sync_rows_lay_out_cleanly_at_each_scale() {
             rows("sync_caption").into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
             [crate::midi_sync::CAPTION_PATTERN, crate::midi_sync::CAPTION_WAITING]
         );
+    }
+}
+
+/// Each disabled control's hover (item 5, Availability) is the not-exclusive reason by its cause, in
+/// its precedence (Rendering, then the host's fault, then the stop sentence), on every output
+/// checkbox and delay field; Song Position on locate's own reason shows only while the host is
+/// exclusive and Transport is off. The rows are drawn directly (no frame logic runs, so the host
+/// state each cause sets stays as set).
+#[test]
+fn disabled_rows_hover_the_not_exclusive_reason_by_cause() {
+    let stored = json!({"outputs": [
+        {"port": {"backend": "fake", "name": "Out"}, "transport": true},
+        {"port": {"backend": "fake", "name": "Quiet"}, "transport": false},
+    ]});
+    let prepare = |app: &mut StudioApp| {
+        app.ui.midi_sync = serde_json::from_value(stored.clone()).unwrap();
+        app.midi_sync.world = Some(world(&["Out", "Quiet"], vec![hosted("Out", Status::Stopped)], vec![]));
+    };
+    let hovers = |app: &mut StudioApp, key: &str| -> Vec<String> {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), ..Default::default() };
+        let mut drawn = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| drawn = crate::midi_sync::rows::outputs(app, ui));
+        out.textures_delta.clear();
+        drawn.into_iter().filter(|(_, k, _)| *k == key).map(|(text, _, _)| text).collect()
+    };
+    let keys = ["sync_transport_hover", "sync_song_position_hover", "sync_delay_hover"];
+    let mut sim = StudioApp::new(transit_engine::Engine::default(), None, Services::default());
+    prepare(&mut sim);
+    assert!(hovers(&mut sim, keys[0]).is_empty() && hovers(&mut sim, keys[2]).is_empty(), "exclusive: enabled");
+    assert_eq!(hovers(&mut sim, keys[1]), [crate::midi_sync::SONG_POSITION_NEEDS_TRANSPORT], "only under Transport off");
+    sim.engine.transport.playing = true;
+    let stop = "Stop the transport and finish pending work before changing sync settings.";
+    for key in keys {
+        assert_eq!(hovers(&mut sim, key), [stop, stop], "{key}: the stop sentence on both rows");
+    }
+    let mut rig = crate::host::testing::device_free_app();
+    prepare(&mut rig.app);
+    rig.app.lifecycle.faulted = true;
+    let faulted = "audio runtime is faulted; reopen it before submitting work";
+    for key in keys {
+        assert_eq!(hovers(&mut rig.app, key), [faulted, faulted], "{key}: the host's fault refusal");
+    }
+    rig.app.lifecycle.phase = crate::host::lifecycle::TransportPhase::Rendering { job: crate::host::lifecycle::RenderJob::Live };
+    let rendering = "Rendering in real time: cancel the render first";
+    for key in keys {
+        assert_eq!(hovers(&mut rig.app, key), [rendering, rendering], "{key}: Rendering before the fault");
     }
 }

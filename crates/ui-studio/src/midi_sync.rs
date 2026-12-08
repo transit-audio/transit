@@ -79,6 +79,9 @@ pub(crate) struct World {
     pub inputs: Vec<SyncPort>,
     pub read: Read,
     pub guard: Option<MidiGuardView>,
+    /// The current output worker's instance (`None`: not known, every status read counts): a status
+    /// another worker published counts as none (item 5, row 5; Resync check 6).
+    pub worker: Option<u64>,
 }
 
 /// The hosted transport sender's state as the interface reads it.
@@ -111,8 +114,12 @@ impl Read {
 /// The interface's sync state between frames.
 #[derive(Default)]
 pub(crate) struct State {
-    /// Fault identities (worker instance, port, count) already shown in the status line.
+    /// Fault identities (worker instance, port, count) already met: each begins a status line at
+    /// most once, whether its line was shown or throttled.
     announced: Vec<(u64, MidiOutPort, u64)>,
+    /// The message channel's per-device throttle for fault lines: each device's last emitted
+    /// line's arrival stamp (the host's monotonic time when the fault was first seen), in ns.
+    fault_lines: std::collections::BTreeMap<String, u64>,
     /// A sync row's refused command, shown at the top of the sync rows until the next accepted
     /// sync change or until the window closes (item 5, Availability).
     pub(crate) error: Option<String>,
@@ -255,7 +262,7 @@ impl StudioApp {
             transit_playback::player::SyncRead::Busy => Read::Busy,
             transit_playback::player::SyncRead::Status(s) => Read::Status(s),
         };
-        World { backend, outputs, inputs, read, guard: player.midi_guard_view() }
+        World { backend, outputs, inputs, read, guard: player.midi_guard_view(), worker: player.midi_sync_instance() }
     }
 
     /// The not-exclusive reason (item 4), `None` while `exclusive_ok`: Rendering, then the host's
@@ -288,7 +295,8 @@ impl StudioApp {
             }
         }
         let names = display_names(&ports);
-        let status = world.read.status();
+        // Only the current worker's status counts (a retired worker's is none).
+        let status = world.read.status().filter(|s| world.worker.is_none_or(|w| w == s.instance));
         let outputs = ports
             .iter()
             .zip(names)
@@ -490,11 +498,16 @@ impl StudioApp {
         Some(served_outputs(&self.ui.midi_sync, connected))
     }
 
-    /// The status line, once per fault identity (item 5): `<port>: MIDI sync fault: resync
-    /// required` when a served port's unresolved fault is new; a kept fault shown again (the same
-    /// identity) is not announced again.
+    /// The status line when a fault begins (item 5): `<port>: MIDI sync fault: resync required`
+    /// for a served port's unresolved fault with a new identity, through the message channel and
+    /// its per-device throttle (ADR 0043, the 2026-12-05 status rules): stamped with its arrival
+    /// (the host's monotonic time of the frame that first sees it), emitted when it is that
+    /// device's first line or its stamp is at least 1 s after the device's last emitted line,
+    /// otherwise suppressed (never delayed). A kept fault shown again (the same identity) begins no
+    /// line, nor does a suppressed one later.
     pub(crate) fn announce_sync_faults(&mut self, view: &SyncView) {
         let instance = view.instance;
+        let stamp = u64::try_from(self.host_now.as_nanos()).unwrap_or(u64::MAX);
         for o in &view.outputs {
             let Some((worker, count)) = o.fault else { continue };
             let key = (worker, out_port(&o.port), count);
@@ -502,6 +515,10 @@ impl StudioApp {
                 continue;
             }
             self.midi_sync.announced.push(key);
+            if self.midi_sync.fault_lines.get(&o.display).is_some_and(|last| stamp.saturating_sub(*last) < 1_000_000_000) {
+                continue;
+            }
+            self.midi_sync.fault_lines.insert(o.display.clone(), stamp);
             self.status.set(format!("{}: {SYNC_FAULT}", o.display));
         }
         // Identities of a retired worker can never come back.
