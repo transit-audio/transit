@@ -383,3 +383,78 @@ fn the_storage_check_allows_only_the_named_differences() {
         }
     }
 }
+
+#[test]
+fn the_storage_check_refuses_a_folder_kept_with_less_than_the_record_promises() {
+    for kept in [Outcome::Absent, Outcome::Unresolved] {
+        let mut c = case();
+        let promised = c.record.clone();
+        c.record.members[0].outcome = kept;
+        c.record.source_rates[0] = 0;
+        republish(&mut c);
+        assert!(stored(&c).is_ok(), "{kept:?} is a faithful keeping of its own record");
+        c.record = promised;
+        assert_eq!(stored(&c).unwrap_err().0, "source material was not preserved", "{kept:?}");
+    }
+    let mut c = case();
+    c.record.journal = JournalStanding::Unavailable { path: None, reason: "lost".into() };
+    republish(&mut c);
+    assert!(stored(&c).is_ok());
+    // The same folder with its standing read back as none: only the standing differs.
+    let mut m = manifest(&c);
+    m.midi_standing = MidiStanding::None;
+    write_manifest(&c, &m);
+    assert_eq!(stored(&c).unwrap_err().0, "the MIDI standing differs from the refusal");
+}
+
+#[test]
+fn the_storage_check_reads_a_snapshot_as_large_as_a_session_can_be() {
+    let c = case();
+    edit_json(&c, "session.transit", |v| v["padding"] = json!("x".repeat(17 << 20)));
+    assert!(std::fs::metadata(c.k.folder.join("session.transit")).unwrap().len() > 16 << 20);
+    stored(&c).unwrap_or_else(|err| panic!("{}", err.0));
+}
+
+#[test]
+fn the_storage_check_bounds_a_conversion_to_what_the_converter_gives() {
+    let mut c = case();
+    converted(&mut c);
+    assert!(stored(&c).is_ok(), "4410 frames at 44.1 kHz become 4800 at 48 kHz");
+    let mut m = manifest(&c);
+    let Outcome::Source { id, frames, .. } = &mut m.members[0].outcome else { panic!("source") };
+    *frames = 4799;
+    let id = *id;
+    write_manifest(&c, &m);
+    edit_json(&c, "session.transit", |v| {
+        v["kept_conversions"][0]["frames"] = json!(4799);
+        let mut s: Session = serde_json::from_value(v.clone()).unwrap();
+        s.sources.iter_mut().find(|s| s.id == id).unwrap().frames = 4799;
+        let bindings = v["kept_members"].clone();
+        let conversions = v["kept_conversions"].clone();
+        *v = serde_json::to_value(s).unwrap();
+        v["kept_members"] = bindings;
+        v["kept_conversions"] = conversions;
+    });
+    wav(&audio_path(&c), 1, 48_000, 4799, 4799);
+    assert_eq!(stored(&c).unwrap_err().0, "the source extent changed without a recorded conversion");
+}
+
+#[test]
+fn the_storage_check_refuses_two_members_sharing_one_source() {
+    let mut c = case();
+    let mut m = manifest(&c);
+    let (first, Outcome::Source { id: second, .. }) = (m.members[0].outcome, m.members[1].outcome) else { panic!("sources") };
+    let Outcome::Source { id: first_id, .. } = first else { panic!("source") };
+    m.members[1].outcome = first;
+    write_manifest(&c, &m);
+    c.record.members[1].outcome = first;
+    c.record.source_rates[1] = c.record.source_rates[0];
+    edit_json(&c, "session.transit", |v| {
+        for entry in v["unplaced_takes"].as_array_mut().unwrap() {
+            if entry["source"] == json!(second) {
+                entry["source"] = json!(first_id);
+            }
+        }
+    });
+    assert_eq!(stored(&c).unwrap_err().0, "two members share one source");
+}
