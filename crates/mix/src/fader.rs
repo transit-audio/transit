@@ -11,13 +11,15 @@
 //!   timeline multiple of 64. Over the interval from an anchor `a` to the next, where every term is
 //!   one straight piece of its lane (a group at `a` whose first and last values differ breaks that),
 //!   and every sample's `D` provably lies in (-144 dB, cap] (decided from each term's per-sample
-//!   values at the interval's first and last samples, see [`Level::chain`]), the level is `y(a) = exp2(D(a) · C)`
+//!   values at the interval's first and last samples, see [`Level::chain`]), and each ruling lane's
+//!   piece endpoints are at most 2^20 dB in magnitude, the level is `y(a) = exp2(D(a) · C)`
 //!   at the anchor (the per-sample value itself) and `y(n) = y(n - 1) · r` after it, `r = exp2(s · C)`
 //!   with `s` the interval's slope in dB per sample. A block that starts inside an interval replays
 //!   the chain from its anchor (at most 63 multiplies), so the level is a function of the snapshot and
 //!   `n` alone at every block size. Any other interval, a sample with a Touch return running and a
-//!   stopped transport are evaluated per sample. The result is within one `f32` step of the exact
-//!   level, not promised bit-equal to the per-sample rule (decision 17).
+//!   stopped transport are evaluated per sample. Under that endpoint bound the stepped result is
+//!   within one `f32` step of the exact level computed from decision 2's `f64` lane values, not
+//!   promised bit-equal to the per-sample rule (decision 17).
 //! - **Constant or moving** (decision 5). A stage is constant over a block when every term is: a
 //!   static value, a held control, or a lane whose points bounding the segments the block touches
 //!   (the last before it, the first and last of each group inside it, the first after it; a group's
@@ -63,6 +65,9 @@ std::thread_local! {
 
 /// The anchor grid of the stepping (decision 17): every timeline multiple of 64.
 const ANCHOR_GRID: Samples = 64;
+
+/// Largest lane piece endpoint magnitude eligible for stepping (ADR 0058 amendment, condition (e)).
+const STEPPING_BOUND_DB: f64 = 1_048_576.0; // B = 2^20 dB.
 
 /// The stepping over one interval between anchors (decision 17): the level `y` at the current sample
 /// and the ratio `r` per sample, up to the next anchor `end`; `stepped` false when the interval is
@@ -132,8 +137,8 @@ impl Term<'_> {
                 // (the outgoing value of the group there), the first and last point of each group
                 // inside it, and the first point after it (the incoming value there). A group's
                 // inner points are never read by the evaluator, so they are skipped: the work is
-                // one point per group bound, at most the block's length plus two, whatever a
-                // group's size. Before the first or after the last group that is one point.
+                // at most 2G + 2 value reads for G groups inside the block, whatever a group's
+                // size. Before the first or after the last group that is one point.
                 let first_in = points.partition_point(|p| p.at < p0);
                 let after = points.partition_point(|p| p.at <= p1);
                 let read = |i: usize| {
@@ -373,11 +378,20 @@ impl<'a> Level<'a> {
         // rule computes them (its extremes over the interval, by the monotonicity). The second is
         // exact and decides the interval (tight when the terms move the same way); the first only
         // accepts what the second would, as its bounds hold the second's.
+        // Condition (e): every ruling lane's `from` and `to` must have magnitude <= B = 2^20 dB.
+        // With epsilon = 2^-53, the three-term sum's dB error is at most (68B + 288)epsilon,
+        // about 7.9e-9 dB, or 9.12e-10 relative gain error, below 2^-30. Chain arithmetic adds
+        // below 2^-45 relative, still inside the 2^-26 bracketing budget: rounded once to f32,
+        // within one step of the exact gain from decision 2's f64 values (amendment section 8).
+        // Static volume/VCA values are sanitized to [-144, 12] dB; static trim is zero, so they
+        // need no check. This adds at most two magnitude comparisons per lane per anchor interval
+        // (at most six total); a breakpoint can make an interval shorter than the 64-sample grid.
         let clear = |b: &[(f64, f64); 3]| {
             let [(l0, h0), (l1, h1), (l2, h2)] = *b;
             (l0 + l1) + l2 > f64::from(MIN_DB) && (h0 + h1) + h2 <= FADER_CAP_DB
         };
         let mut straight = true;
+        let mut bounded = true;
         let mut d = [0.0f64; 3];
         let mut s = [0.0f64; 3];
         let mut bounds = [(0.0f64, 0.0f64); 3];
@@ -386,13 +400,14 @@ impl<'a> Level<'a> {
                 (Term::Static(v), _) => (*d, *b) = (v, (v, v)),
                 (Term::Lane { .. }, Some(q)) => {
                     straight &= q.value.to_bits() == q.outgoing.to_bits();
+                    bounded &= q.from.abs() <= STEPPING_BOUND_DB && q.to.abs() <= STEPPING_BOUND_DB;
                     let z = q.from + (q.to - q.from);
                     (*d, *s, *b) = (q.value, q.slope, (q.from.min(z), q.from.max(z)));
                 }
                 (Term::Lane { base, .. }, None) => (*d, *b) = (base, (base, base)),
             }
         }
-        if !straight {
+        if !straight || !bounded {
             return Chain { end, y: 0.0, r: 1.0, stepped: false };
         }
         if !clear(&bounds) {
