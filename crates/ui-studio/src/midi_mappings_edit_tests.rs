@@ -341,6 +341,22 @@ fn the_empty_window_has_its_line_and_a_ready_draft() {
     assert!(r.drawn("Add mapping"));
 }
 
+/// 4a: Escape closes the picker first, then a second Escape discards the empty draft row.
+#[test]
+fn escape_closes_the_picker_then_discards_the_empty_draft() {
+    let mut r = Rig::new(1.5);
+    r.map(P1, &format!("track:{}:pan", r.drums.0), 1, Scope::Session);
+    r.open();
+    r.draft_search("vol");
+    assert!(!r.app.midi_learn.edit.menu.is_empty(), "the picker is open");
+    r.key(Key::Escape);
+    assert!(r.app.midi_learn.edit.picker.is_none() && r.app.midi_learn.edit.menu.is_empty(), "the first Escape closes the picker");
+    assert!(r.app.midi_learn.edit.draft.is_some(), "and keeps the draft");
+    r.key(Key::Escape);
+    assert!(r.app.midi_learn.edit.draft.is_none(), "the second discards it");
+    assert!(r.drawn("Add mapping"));
+}
+
 /// 4b and decision 8: after a device parameter, the next draft stays on that device until its chip
 /// is let go.
 #[test]

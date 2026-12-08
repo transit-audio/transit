@@ -269,6 +269,15 @@ impl StudioApp {
         let picked = popup.show(|ui| body(self, ui, offer, current.as_ref(), device_only)).and_then(|r| r.inner);
         if !egui::Popup::is_id_open(ui.ctx(), popup_id) && self.midi_learn.edit.picker.as_ref() == Some(&for_) && picked.is_none() && !open_now {
             self.midi_learn.edit.picker = None;
+            // Escape closed the picker: the draft's Target field takes the keyboard back, so a
+            // second Escape discards an empty draft.
+            let escape = ui.input(|i| i.raw.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Escape, pressed: true, .. })));
+            if for_ == PickerFor::Draft
+                && escape
+                && let Some(d) = self.midi_learn.edit.draft.as_mut()
+            {
+                d.focus = true;
+            }
         }
         let Some(target) = picked else { return };
         egui::Popup::close_id(ui.ctx(), popup_id);
