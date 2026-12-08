@@ -8,7 +8,7 @@ deploy time. Nothing generated is committed.
   the top-level `README.md`, `/guide/`, `/shortcuts/` and `/troubleshooting/` from the files of the
   same names in `docs/`, and `/releases/` from `docs/releases/vX.Y.Z.md` (a file whose first heading
   says "(in progress)" is shown as not released yet).
-- `data/news.toml` is the news behind `/latest/`, its Atom feed `/latest/atom.xml` and the home page's
+- `docs/news.toml` (mounted as `data/news.toml`) is the news behind `/latest/`, its Atom feed `/latest/atom.xml` and the home page's
   newest-three block (`layouts/latest/`, `layouts/_partials/news-*.html`); how to add an entry is in
   `docs/releasing.md`.
 - `data/coming.toml` is the reviewed list of planned items shown as "Coming" on the features page;

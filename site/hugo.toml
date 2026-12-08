@@ -82,6 +82,12 @@ disableHugoGeneratorInject = true
   [[module.mounts]]
     source = "data"
     target = "data"
+  # The news behind /latest/ lives under docs/ so that appending an entry is a docs-only push
+  # (CI skips docs/**; it does not skip site/**).
+  [[module.mounts]]
+    source = "../docs"
+    target = "data"
+    files = ["news.toml"]
 
 # Front matter for the mounted files, which carry none of their own.
 [[cascade]]

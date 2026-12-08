@@ -62,7 +62,7 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
 ## Latest news on the website
 
 The Latest page (https://transit-audio.com/latest/), its Atom feed (`/latest/atom.xml`) and the three newest
-entries on the home page are built from one data file, `site/data/news.toml`. Nothing is pulled from
+entries on the home page are built from one data file, `docs/news.toml`. Nothing is pulled from
 anywhere else: the page shows what the file says, newest first, and the same text goes to the Discord dev
 channel, so the two cannot differ.
 
@@ -71,7 +71,7 @@ An entry is one `[[entries]]` table appended at the end of the file (the header 
 - A **landing** is a change that reached the main branch, announced as "New on main". Its `date` is the UTC
   time it landed, `bullets` are the lines of the announcement exactly as posted, and `url` is the GitHub
   compare link. Append the entry in a docs-only commit once CI on the landed commit is green, push it
-  (a push that touches only `site/**` skips the Rust gates), and post to the dev channel from the
+  (a push that touches only `docs/**` skips the Rust gates and CI), and post to the dev channel from the
   entry's text.
 - A **release** is added after the release is published: `id = "release-vX.Y.Z"`, `kind = "release"`,
   `date` the published time, `title`, `version` (the tag), `url` (the GitHub release page), and `bullets`

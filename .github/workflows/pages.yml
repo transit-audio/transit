@@ -12,6 +12,7 @@ on:
       - 'docs/shortcuts.md'
       - 'docs/troubleshooting.md'
       - 'docs/releases/**'
+      - 'docs/news.toml'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
 permissions:
