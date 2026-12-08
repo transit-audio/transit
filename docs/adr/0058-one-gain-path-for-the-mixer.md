@@ -5,7 +5,7 @@ title: One gain path for the mixer: every gain the mixer applies (faders, trim, 
 
 - **Status:** accepted 2026-11-12 (proposed 2026-11-12; settled after six judging rounds with edits, the revisions listed under Judging rounds 1 to 5; the product choices decided by the maintainer on 2026-11-12: the recommendations of the eleven open questions, Decided by the maintainer, with the clip fade law the closed law as ADR 0056 decides it; after acceptance, the same day, a convention audit checked every decided item against what Ableton Live and Logic Pro document, and the maintainer scheduled the automation latency follow-up for v0.8.0 and had the convention statements corrected (After acceptance: the convention audit, below))
 - **Date:** 2026-11-12
-- **Implementation:** not started. Slices in the Slices section. Fixes #501 (P1), #526 and #517; adds rows to #495.
+- **Implementation:** G1a landed (#608). G1 (#609) landed with decision 17's fallback, anchored geometric stepping, after the per-sample conversion missed its cost budget (Measured figures, below). Slices in the Slices section. Fixes #501 (P1), #526 and #517; adds rows to #495.
 - **Reopen when:** a cost benchmark of decision 17 exceeds its budget on the reference machine and the fallback also fails it (for G3, the uncached measurement misses, the qualified promise of decided item 9 applies, and the maintainer sets its uncached budget); a measurement on small hardware (ADR 0037's Pi 5 run) puts the gain path over a budget the maintainer sets for it; the maintainer wants mute automation to step exactly (decided item 1), different ramp times (decided item 2) or a different phase-invert behavior (decided item 3); Ableton Live or Logic Pro is found to document fader smoothing, mute fades or mute automation timing that disagrees with this record; built-in device parameters or rack macros are made sample-accurate, or sample-accurate device-parameter automation is taken up (they would join the block-size claim, and device lanes might then move to decision 2's evaluator); automation is moved to the latency-compensated position (Out of scope); ADR 0056's fade law changes (decision 13 follows it).
 
 ## Context
@@ -524,6 +524,17 @@ The fifth judging round confirmed round 4's changes (the device-lane fixture sta
 
 - **Test 10** said every tested partition delivers 1 at sample 64 for both fixtures. Built-in devices receive no interior timed events, so with one 128-sample block the built-in holds 0.5 at sample 64. The sentence and the numerical examples after it are now scoped to the sample-accurate fake plug-in; both fixtures are still compared against the base commit per partition.
 - Wording applied: the fallback's benchmark is named as the workload with both fades resident in an admitted cache (decision 17), and G3 names cut beside copy and paste clip gain (`edit.cut_clip_gain` calls the copy command).
+
+## Measured figures
+
+**G1 (2026-12-08), test 12.** `cargo run --release -p transit-mix --example render_bench -- gain 100 2 31`: 100 stereo tracks of constant input, no inserts, every fader on a Volume lane that moves in every block, against the same lanes flat; the strips rendered serially on one rayon thread; 31 interleaved pairs per run, the order alternating, two runs per evaluator. The machine was shared with other builds throughout, so single pairs are noisy (some paired differences are negative) and the median paired difference is the figure:
+
+| Evaluator | 48 kHz, 256-sample blocks (budget 2 %) | 192 kHz, 1,024-sample blocks (budget 8 %) |
+|---|---|---|
+| Per sample, exact conversion (decisions 3 and 4) | 7.39 % and 7.36 % (minimum 5.37 %) | 28.78 % and 28.58 % (minimum 21.46 %) |
+| Anchored geometric stepping (decision 17) | 1.37 % and 1.57 % (minimum -6.11 % and 0.40 %: noise) | 5.64 % and 6.58 % (minimum -2.17 % and -6.39 %: noise) |
+
+So G1 landed with the fallback. The stepping's output was identical to the per-sample rule at every sample of three seeded scenes of random Volume, trim and VCA lanes (21,000 samples each); identity is observed, not promised: the promise is block invariance and one `f32` step of the exact level.
 
 ## Related
 

@@ -51,7 +51,11 @@ How it works:
   the next block's update advances by that, so a block whose preparation skipped the strip loses
   none). The table moves with the strip into new plan tables (`move_strip`). No allocation, no lock.
 - The track and master faders, the trim lane and a VCA's fader blend the return per sample in `f64`
-  (ADR 0058 slice G1, decision 8); pans read it on their 64-sample grid and sends at the block start
+  (ADR 0058 slice G1, decision 8): while a return runs the level is converted exactly at every
+  sample; otherwise it follows the lanes by anchored geometric stepping (decision 17's fallback,
+  which G1 landed with: one exact conversion at every breakpoint and every 64th timeline sample, one
+  multiply per sample between, within one rounding step of the exact level and identical at every
+  buffer size); pans read it on their 64-sample grid and sends at the block start
   (until slice G2). Plug-in parameters return in block steps (the block-start value, today's `f32`
   blend), and the lane's breakpoints go out at their offsets again from the ramp's end.
 
