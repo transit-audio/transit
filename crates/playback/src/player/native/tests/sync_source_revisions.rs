@@ -211,3 +211,102 @@ fn output_requests_and_source_changes_share_one_rising_revision_sequence() {
     assert_eq!((view.settled, view.source.clone()), (view.revision, None));
     f.finish();
 }
+
+/// Two whole ingress passes with no control-side service between them: the worker is stopped
+/// before its transport scan twice, so everything delivered before the first stop has been
+/// scanned (and, where enabled, published) by the second.
+fn scanned(f: &Fixture) {
+    for _ in 0..2 {
+        f.native.worker.hold_scan(true);
+        until(|| f.native.worker.scan_held());
+        f.native.worker.hold_scan(false);
+    }
+}
+
+/// The opening of `key` and the cutoff control holds for it.
+fn opening(f: &Fixture, key: &PortKey) -> (u64, u64) {
+    let input = f.native.inputs.iter().find(|i| i.key == *key).unwrap();
+    let (id, _) = input.attached.as_ref().unwrap();
+    (*id, f.native.buttons.cutoffs.get(id).copied().unwrap_or(0))
+}
+
+/// The explicit `blocked` filter of the take (item 3, rule 2): a guard service whose update is
+/// refused still takes the affected inputs' cutoffs, and an affected input can offer a Start at or
+/// after that cutoff before control takes its messages, with no service between that would take
+/// the cutoff again. The take discards it: the former source stays `blocked` on both paths until
+/// the latest revision is acknowledged.
+#[test]
+fn an_affected_input_offering_after_a_refused_services_cutoff_is_discarded_by_the_take() {
+    let fake = Fake::default();
+    let (a, b, _c, mut f) = opened(&fake);
+    f.native.configure_sync_source(source(&a, 1));
+    // Followed: in force, and the ingress worker forwards A's transport messages.
+    until(|| {
+        f.tick();
+        let view = f.native.guard_view();
+        !view.unresolved && view.source_opening.is_some()
+    });
+    assert_eq!(route(&f.native.guard_view(), &a), "follow");
+    // A to B with the update refused: one failed service, which takes the cutoffs.
+    f.native.worker.refuse_buttons(true);
+    f.native.configure_sync_source(source(&b, 2));
+    f.tick();
+    let view = f.native.guard_view();
+    assert!(view.unresolved && view.affected.contains(&a), "{view:?}");
+    let (_, cutoff) = opening(&f, &a);
+    // The Start A offers now carries the next sequence: at the cutoff, not before it.
+    let offered = fake.input_port(&a).unwrap();
+    assert!(offered.deliver(0, &[0xfa]));
+    scanned(&f);
+    let (lost, got) = f.native.take_buttons();
+    assert!(!lost);
+    assert!(got.iter().all(|e| e.device != a.name), "the former source is blocked, even at or past the cutoff {cutoff}: {got:?}");
+    f.native.worker.refuse_buttons(false);
+    f.finish();
+}
+
+/// Readiness means the ingress worker has the configuration (item 3, rules 2 and 6): with the
+/// source's Transport buttons switched on while the worker holds a pass that took its updates but
+/// has not scanned yet, the queued configuration is not applied to that scan, so the source is not
+/// followed (no opening for ingress validation) until the worker has applied it; then a single
+/// fresh Start reaches control.
+#[test]
+fn the_source_is_followed_only_once_the_ingress_worker_has_its_enabling_configuration() {
+    let fake = Fake::default();
+    let (a, _b, _c, mut f) = opened(&fake);
+    let mut off = transit_model::TransportProfiles::default();
+    off.entry(a.name.clone()).or_default().transport_buttons = false;
+    f.native.configure_buttons(off);
+    f.native.configure_sync_source(source(&a, 1));
+    until(|| {
+        f.tick();
+        let view = f.native.guard_view();
+        !view.unresolved && view.source_opening.is_some()
+    });
+    f.native.worker.hold_scan(true);
+    until(|| f.native.worker.scan_held());
+    // Buttons on: control queues the enabling configuration; the held pass does not see it.
+    f.native.configure_buttons(Default::default());
+    f.native.sync_buttons();
+    f.tick();
+    let view = f.native.guard_view();
+    assert_eq!(view.source, source(&a, 1));
+    assert_eq!(view.source_opening, None, "not followed before the worker has the configuration: {view:?}");
+    f.native.worker.hold_scan(false);
+    until(|| {
+        f.tick();
+        f.native.guard_view().source_opening.is_some()
+    });
+    let (id, cutoff) = f.native.guard_view().source_opening.unwrap();
+    assert!(fake.input_port(&a).unwrap().deliver(0, &[0xfa]));
+    let mut got = Vec::new();
+    until(|| {
+        f.tick();
+        got.extend(f.native.take_buttons().1);
+        !got.is_empty()
+    });
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0].generation, got[0].raw.message()), (id, &[0xfa][..]));
+    assert!(got[0].raw.seq >= cutoff);
+    f.finish();
+}

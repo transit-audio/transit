@@ -110,6 +110,12 @@ struct Shared {
     /// Tests: [`Worker::set_buttons`] refuses every configuration, as an unavailable queue would.
     #[cfg(any(test, feature = "test-hooks"))]
     refuse_buttons: AtomicBool,
+    /// The number of the latest button configuration the worker has applied
+    /// ([`Worker::buttons_applied`]): what it scans after this store uses it.
+    buttons_applied: AtomicU64,
+    /// Tests: the worker's pass stops before its transport scan ([`Worker::hold_scan`]).
+    #[cfg(any(test, feature = "test-hooks"))]
+    hold_scan: std::sync::atomic::AtomicU8,
     /// The latest audio device handover Main started (#760): while it is above the last one the
     /// worker resumed, nothing is matched, learned or captured.
     suspend: AtomicU64,
@@ -313,7 +319,8 @@ impl Drop for Input {
 }
 
 pub(super) enum Update {
-    Buttons(Vec<(u64, bool, Vec<transit_model::MidiSource>)>),
+    /// A button configuration and its number ([`Worker::set_buttons`]).
+    Buttons(u64, Vec<(u64, bool, Vec<transit_model::MidiSource>)>),
     Input(Box<Input>),
     Echo(super::midi_out::Producer),
     Monitor(Tap),
@@ -348,6 +355,8 @@ pub struct Worker {
     tap: RefCell<rtrb::Consumer<Stamped>>,
     /// MIDI Learn events for Main (ADR 0028).
     maps: RefCell<rtrb::Consumer<MapEvent>>,
+    /// The number of the latest button configuration queued ([`Self::set_buttons`]).
+    buttons_queued: std::cell::Cell<u64>,
 }
 impl Worker {
     pub fn start(lane: action_lane::Control<Packet, ActionResult>) -> std::io::Result<Self> {
@@ -419,6 +428,7 @@ impl Worker {
             thread,
             tap: RefCell::new(tap_receive),
             maps: RefCell::new(map_receive),
+            buttons_queued: std::cell::Cell::new(0),
         })
     }
 
@@ -462,8 +472,18 @@ impl Worker {
     /// `muted` when the port's feedback storm detector trips (#99); while it is set the port
     /// admits no route, and Main clears it when the user re-enables the port. What the port
     /// offered before `floor` is skipped for MIDI Learn, mapped controls and transport capture (an
-    /// open that completed while no runtime was open, #760); 0 skips nothing.
-    pub(super) fn attach_input(&mut self, consumer: InputConsumer, muted: Arc<AtomicBool>, floor: u64) -> Result<u64, &'static str> {
+    /// open that completed while no runtime was open, #760); 0 skips nothing. `buttons_enabled`:
+    /// whether the port's transport buttons are enabled now, so the worker judges its first
+    /// messages by that rather than by a default until the next button configuration arrives (a
+    /// device's Start in the first moments after its port opens is forwarded; control still
+    /// admits only what its own configuration and cutoffs allow).
+    pub(super) fn attach_input(
+        &mut self,
+        consumer: InputConsumer,
+        muted: Arc<AtomicBool>,
+        floor: u64,
+        buttons_enabled: bool,
+    ) -> Result<u64, &'static str> {
         if self.shared.finished.load(Ordering::Acquire) {
             return Err("MIDI worker unavailable");
         }
@@ -482,7 +502,7 @@ impl Worker {
                 guard: storm::Guard::new(muted),
                 live: false,
                 buttons: Vec::new(),
-                buttons_enabled: false,
+                buttons_enabled,
             })))
             .map_err(|_| "MIDI attachment queue unavailable")?;
         self.thread.thread().unpark();
@@ -553,15 +573,44 @@ impl Worker {
     }
 
     /// Queues the button configuration. `Ok` means the worker's queue accepted it, not that the
-    /// worker has applied it yet.
+    /// worker has applied it yet: it is numbered ([`Self::buttons_queued`]), and the worker
+    /// publishes the number of each configuration it applies ([`Self::buttons_applied`]).
     pub(super) fn set_buttons(&self, buttons: Vec<(u64, bool, Vec<transit_model::MidiSource>)>) -> Result<(), &'static str> {
         #[cfg(any(test, feature = "test-hooks"))]
         if self.shared.refuse_buttons.load(Ordering::Acquire) {
             return Err("MIDI transport configuration queue unavailable");
         }
-        self.attach.try_send(Update::Buttons(buttons)).map_err(|_| "MIDI transport configuration queue unavailable")?;
+        let number = self.buttons_queued.get() + 1;
+        self.attach.try_send(Update::Buttons(number, buttons)).map_err(|_| "MIDI transport configuration queue unavailable")?;
+        self.buttons_queued.set(number);
         self.thread.thread().unpark();
         Ok(())
+    }
+
+    /// The number of the latest button configuration the queue accepted (0: none yet).
+    pub(super) fn buttons_queued(&self) -> u64 {
+        self.buttons_queued.get()
+    }
+
+    /// The number of the latest button configuration the worker has applied (0: none yet). Every
+    /// message the worker scans after it read this configuration is judged by it; a message it
+    /// scanned before was judged by the previous one.
+    pub(super) fn buttons_applied(&self) -> u64 {
+        self.shared.buttons_applied.load(Ordering::Acquire)
+    }
+
+    /// Tests: when `hold`, the worker's next pass stops after it took its queued updates and
+    /// before its transport scan, until released ([`Self::scan_held`] says when it is there).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn hold_scan(&self, hold: bool) {
+        self.shared.hold_scan.store(if hold { pump::HOLD_ARMED } else { pump::HOLD_OFF }, Ordering::Release);
+        self.thread.thread().unpark();
+    }
+
+    /// Tests: the worker is stopped before its transport scan ([`Self::hold_scan`]).
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub(super) fn scan_held(&self) -> bool {
+        self.shared.hold_scan.load(Ordering::Acquire) == pump::HOLD_HELD
     }
 
     /// Arms or disarms MIDI Learn: while armed, the worker forwards the next CC or note-on once.

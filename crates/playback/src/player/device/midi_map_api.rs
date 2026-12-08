@@ -192,6 +192,13 @@ impl Player {
         }
     }
 
+    /// The input port of the opening `generation` a [`crate::ButtonEvent`] names: its identity
+    /// (backend, name, ordinal, id), so a caller tells apart ports that share a name. `None` when
+    /// that opening is closed or lost (its offers are refused anyway), without MIDI, or while busy.
+    pub fn midi_input_port(&self, generation: u64) -> Option<transit_midi_io::PortKey> {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().and_then(|m| m.input_port(generation)))
+    }
+
     /// Loss requires safe Stop/finalization; queued starts have already been invalidated.
     pub fn take_midi_buttons(&self) -> (bool, Vec<crate::player::native::ButtonEvent>) {
         self.midi.try_borrow_mut().ok().and_then(|mut m| m.as_mut().map(|m| m.take_buttons())).unwrap_or_default()

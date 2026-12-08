@@ -15,7 +15,27 @@ impl Pump {
         }
     }
 }
+/// Tests: the states of `Shared::hold_scan` ([`Worker::hold_scan`]).
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) const HOLD_OFF: u8 = 0;
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) const HOLD_ARMED: u8 = 1;
+#[cfg(any(test, feature = "test-hooks"))]
+pub(super) const HOLD_HELD: u8 = 2;
+
 impl Pump {
+    /// Tests: an armed hold stops this pass here, after the queued updates were taken and before
+    /// the transport scan, until it is released (or the worker is stopped).
+    #[cfg(any(test, feature = "test-hooks"))]
+    fn hold_before_scan(&self) {
+        if self.shared.hold_scan.compare_exchange(HOLD_ARMED, HOLD_HELD, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        while self.shared.hold_scan.load(Ordering::Acquire) == HOLD_HELD && !self.shared.stop.load(Ordering::Acquire) {
+            std::thread::park_timeout(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// One pass; true when it popped at least one event.
     pub(super) fn step(&mut self) -> bool {
         let mut worked = false;
@@ -33,12 +53,16 @@ impl Pump {
         });
         for _ in 0..sources::PORTS {
             match self.receive.try_recv() {
-                Ok(Update::Buttons(buttons)) => {
+                Ok(Update::Buttons(number, buttons)) => {
                     for input in &mut self.inputs {
                         let config = buttons.iter().find(|(id, _, _)| *id == input.id);
                         input.buttons_enabled = config.is_some_and(|(_, enabled, _)| *enabled);
                         input.buttons = config.map(|(_, _, sources)| sources.clone()).unwrap_or_default();
                     }
+                    // Published after the configuration is in place: control reads it as "every
+                    // message scanned from now on is judged by this configuration" (ADR 0043
+                    // amendment 2026-12-07 (2), item 3: a source is followed only from then).
+                    self.shared.buttons_applied.store(number, Ordering::Release);
                 }
                 Ok(Update::Input(input)) => {
                     if self.inputs.len() < sources::PORTS && input.healthy() {
@@ -210,6 +234,8 @@ impl Pump {
         // always can. Learn candidates come from the transport scan above (#160).
         // An audio device handover (#760) suspends matching, learning and capture until its
         // boundary; what the worker published before it took the suspension up is in the ring now.
+        #[cfg(any(test, feature = "test-hooks"))]
+        self.hold_before_scan();
         let suspend = self.shared.suspend.load(Ordering::Acquire);
         let suspended = suspend > self.resumed;
         if suspended {
@@ -459,7 +485,7 @@ impl Drop for Pump {
                 Ok(Update::Echo(echo)) => drop(echo),
                 Ok(Update::Monitor(tap)) => drop(tap),
                 Ok(Update::Maps(maps)) => drop(maps),
-                Ok(Update::Buttons(buttons)) => drop(buttons),
+                Ok(Update::Buttons(_, buttons)) => drop(buttons),
                 Ok(Update::Lane(lane)) => drop(lane),
                 Ok(Update::Resume { .. }) => {}
                 Ok(Update::Routes { routes, .. }) => {

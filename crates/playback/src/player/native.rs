@@ -363,6 +363,17 @@ impl Native {
         self.worker.refuse_buttons(refuse);
     }
 
+    /// Tests: the ingress worker's next pass stops before its transport scan (`true`) until
+    /// released (`false`); whether it is stopped there now.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn hold_ingress_scan_for_test(&self, hold: bool) {
+        self.worker.hold_scan(hold);
+    }
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn ingress_scan_held_for_test(&self) -> bool {
+        self.worker.scan_held()
+    }
+
     /// The current output worker's instance.
     pub(super) fn sync_instance(&self) -> u64 {
         self.out.sync_instance()
@@ -637,7 +648,7 @@ impl Native {
                         // nothing it received before now acts (#760). The routes this service
                         // makes take a cutoff drawn later still.
                         let floor = if input.carried { boundary.cutoff() } else { 0 };
-                        match self.worker.attach_input(consumer, Arc::clone(&input.storm), floor) {
+                        match self.worker.attach_input(consumer, Arc::clone(&input.storm), floor, self.buttons.enabled(&input.key)) {
                             Ok(id) => {
                                 if std::mem::take(&mut input.carried) {
                                     self.buttons.cutoffs.insert(id, floor);

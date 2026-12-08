@@ -19,6 +19,11 @@ pub(super) struct Buttons {
     pub(super) sent: Vec<(u64, bool, Vec<transit_model::MidiSource>)>,
     /// Acknowledged guard updates so far ([`Native::update_guard`]).
     guard_revision: u64,
+    /// Per attached input (its opening), the number of the button configuration that last changed
+    /// whether its buttons are enabled: until the ingress worker has applied that configuration
+    /// it may still scan the port's messages under the previous one, consuming a transport message
+    /// it does not forward ([`Native::buttons_ready`]).
+    ready_from: BTreeMap<u64, u64>,
 }
 
 /// The outcome of the acknowledged guard-and-cutoff update (ADR 0043 section 5, installment 1c).
@@ -114,7 +119,11 @@ pub struct GuardView {
     /// The effective source of the configuration in force.
     pub source: Option<GuardSource>,
     /// The in-force source port's current opening and its ingress cutoff, (opening, offered
-    /// sequence), while that port is attached.
+    /// sequence), while that port is attached and the ingress worker has applied the button
+    /// configuration it holds for that opening (before that, a transport message the worker scans
+    /// is judged by the previous configuration and may be consumed without being forwarded, so
+    /// the port is not followed yet: ADR 0043 amendment 2026-12-07 (2), item 3, rule 2's
+    /// `pending`).
     pub source_opening: Option<(u64, u64)>,
     /// The latest guard revision and the revision in force (control's rising sequence).
     pub revision: u64,
@@ -311,7 +320,7 @@ impl Native {
         let source_opening = source.as_ref().and_then(|s| {
             self.inputs.iter().filter(|i| !i.closed && !i.lost && s.is(&i.key)).find_map(|i| {
                 let (id, _) = i.attached.as_ref()?;
-                Some((*id, self.buttons.cutoffs.get(id).copied().unwrap_or(0)))
+                self.buttons_ready(*id).then(|| (*id, self.buttons.cutoffs.get(id).copied().unwrap_or(0)))
             })
         });
         GuardView {
@@ -323,6 +332,18 @@ impl Native {
             revision: self.guard_view.revision,
             settled: self.guard_view.settled,
         }
+    }
+
+    /// The ingress worker has applied the button configuration that last changed whether the
+    /// opening `id`'s buttons are enabled, so every message of that port it scans from now on is
+    /// judged by the configuration control holds (none for an opening no configuration named yet).
+    pub(super) fn buttons_ready(&self, id: u64) -> bool {
+        self.buttons.ready_from.get(&id).is_some_and(|number| self.worker.buttons_applied() >= *number)
+    }
+
+    /// The input port of the attached opening `id` (`None`: closed, lost or unknown).
+    pub(crate) fn input_port(&self, id: u64) -> Option<PortKey> {
+        self.inputs.iter().find(|i| !i.closed && !i.lost && i.attached.as_ref().is_some_and(|(open, _)| *open == id)).map(|i| i.key.clone())
     }
 
     pub(crate) fn sync_buttons(&mut self) {
@@ -399,7 +420,17 @@ impl Native {
     }
 
     /// The worker took `wanted`: the boundaries follow it, and a port it held before is cut off.
+    /// An opening whose enabled flag this configuration changes (or first names) is ready only once
+    /// the worker has applied it ([`Native::buttons_ready`]).
     fn buttons_sent(&mut self, wanted: Vec<(u64, bool, Vec<transit_model::MidiSource>)>) {
+        let number = self.worker.buttons_queued();
+        for (id, enabled, _) in &wanted {
+            let was = self.buttons.sent.iter().find(|(port, _, _)| port == id).map(|(_, on, _)| *on);
+            if was != Some(*enabled) {
+                self.buttons.ready_from.insert(*id, number);
+            }
+        }
+        self.buttons.ready_from.retain(|id, _| wanted.iter().any(|(port, _, _)| port == id));
         for input in &self.inputs {
             if let Some((id, boundary)) = &input.attached {
                 let sources: Vec<_> = wanted

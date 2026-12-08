@@ -84,6 +84,27 @@ impl Player {
         }
     }
 
+    /// Stop (`true`) the MIDI ingress worker's next pass after it took its queued configuration
+    /// updates and before it scans its inputs' transport messages, until released (`false`): a
+    /// configuration queued meanwhile is not applied to what that scan sees.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn hold_midi_ingress_scan_for_test(&self, hold: bool) {
+        if let Ok(midi) = self.midi.try_borrow()
+            && let Some(native) = midi.as_ref()
+        {
+            native.hold_ingress_scan_for_test(hold);
+        }
+    }
+
+    /// The MIDI ingress worker is stopped before its transport scan
+    /// ([`Self::hold_midi_ingress_scan_for_test`]).
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn midi_ingress_scan_held_for_test(&self) -> bool {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::ingress_scan_held_for_test)).unwrap_or(false)
+    }
+
     /// Consume one complete stereo block for device-free caller integration tests.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
