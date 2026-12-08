@@ -85,6 +85,12 @@ impl Player {
         }
     }
 
+    /// The current MIDI output worker's instance (the one whose status [`Self::midi_sync_read`]
+    /// reads), `None` without MIDI or while the MIDI side is busy.
+    pub fn midi_sync_instance(&self) -> Option<u64> {
+        self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::sync_instance))
+    }
+
     /// The host's newest stopped position (ADR 0043 section 5) for the hosted transport sender's
     /// stopped SPP. Retained for the worker; without MIDI, or busy, it does nothing (no stopped SPP:
     /// the next ordered start carries the position).

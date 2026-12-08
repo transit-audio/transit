@@ -20,6 +20,7 @@ const T0: u64 = 1_000_000_000;
 /// One device-free block's frames.
 const BLOCK: u64 = 512;
 const START: u8 = 0xfa;
+const CONTINUE: u8 = 0xfb;
 const STOP: u8 = 0xfc;
 
 pub(super) struct Rig {
@@ -163,4 +164,193 @@ fn a_renamed_identified_port_sends_shows_its_fault_and_is_resynced() {
     assert_eq!((row.fault, row.caption), (None, None), "resolved: the card goes");
     r.steps(4);
     assert_eq!(r.bytes(&back), [vec![STOP]], "while stopped nothing more is sent: no Start or Continue");
+}
+
+/// Song Position `n` as its bytes.
+fn spp(n: u16) -> Vec<u8> {
+    vec![0xf2, (n & 0x7f) as u8, (n >> 7) as u8]
+}
+
+impl Rig {
+    /// The guard in force holds `key` (the acknowledged guard-and-cutoff update covering it).
+    fn in_force(&self, key: &PortKey) -> bool {
+        self.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|v| v.in_force.iter().any(|o| o.same_port(&out_port(&sync_port!(key)))))
+    }
+
+    /// One step, asserting the safety rule on its way: while the acknowledged guard does not hold
+    /// the port, nothing has been sent to it.
+    fn guarded_step(&mut self, key: &PortKey) {
+        let held = self.in_force(key);
+        self.step();
+        if !held && !self.in_force(key) {
+            assert!(self.bytes(key).is_empty(), "a sync byte before the acknowledged guard held the port: {:?}", self.bytes(key));
+        }
+    }
+
+    /// A Drum device (output and input of one device) whose input is open through an armed track's
+    /// route, so every guard change is a change of the ingress worker's configuration.
+    fn drum(name: &str) -> (Self, PortKey) {
+        let fake = Fake::default();
+        let out = fake.add_output("Drum");
+        fake.add_input("Drum");
+        let mut r = Rig::new(fake, name);
+        let t = r.run("track.new", json!({"kind": "instrument"})).unwrap()["tracks"][0].as_u64().unwrap();
+        r.run("mix.record_arm", json!({"tracks": [t], "value": true})).unwrap();
+        r.until("the device's input is open and routed and its output listed", |r| {
+            r.app.player.as_ref().unwrap().midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1)
+                && r.view().outputs.iter().any(|o| o.connected)
+        });
+        (r, out)
+    }
+
+    /// Transport on for `key` through the command, then steps until the port is acknowledged.
+    fn enable(&mut self, key: &PortKey) {
+        self.run("midi.sync_output", json!({"port": port_json_of(key), "transport": true})).unwrap();
+        self.until("the port is hosted and its guard acknowledged", |r| {
+            r.in_force(key) && worker_port(r).is_some_and(|p| p.status == transit_playback::player::midi_out::sync::Status::Stopped)
+        });
+    }
+}
+
+/// The app, a real Player and the fake device (item 8, 1e integration; review r1, must-fix 3):
+/// Transport switched on through the settings command while the guard-and-cutoff update is held
+/// (the ingress refusing it): the row says it is being prepared, and playing and stopping send
+/// nothing; the acknowledgment lets it act. Then the bytes and their order: a locate to bar 1 while
+/// stopped (Song Position 0), play from bar 1 (Start), Stop, a locate to bar 2 while stopped (Song
+/// Position 16), continue from there (Song Position 16, Continue), Stop. The step helper asserts on
+/// every step that nothing reaches the device before the acknowledged guard holds the port.
+#[test]
+fn nothing_is_sent_before_the_acknowledged_guard_then_start_stop_and_continue_in_order() {
+    let (mut r, out) = Rig::drum("sync-app-guard");
+    r.app.player.as_ref().unwrap().refuse_midi_guard_for_test(true);
+    r.run("midi.sync_output", json!({"port": port_json_of(&out), "transport": true})).unwrap();
+    r.until("the worker requests the guard holding the port", |r| {
+        worker_port(r).is_some_and(|p| p.status == transit_playback::player::midi_out::sync::Status::GuardPending)
+            && r.app.player.as_ref().unwrap().midi_guard_view().is_some_and(|v| v.unresolved)
+    });
+    assert_eq!(Rig::output(&r.view(), &out).caption, Some(Caption::Text(CAPTION_PREPARING)));
+    assert_eq!(r.view().inputs[0].route, "blocked", "the device's input is blocked while the change is unacknowledged");
+    r.run("transport.play", json!({})).unwrap();
+    for _ in 0..30 {
+        r.guarded_step(&out);
+    }
+    assert!(r.app.is_playing());
+    r.run("transport.stop", json!({})).unwrap();
+    for _ in 0..10 {
+        r.guarded_step(&out);
+    }
+    assert!(r.bytes(&out).is_empty(), "nothing while the guard is unacknowledged: {:?}", r.bytes(&out));
+    r.app.player.as_ref().unwrap().refuse_midi_guard_for_test(false);
+    r.until("acknowledged", |r| r.in_force(&out));
+    r.until("active", |r| worker_port(r).is_some_and(|p| p.status == transit_playback::player::midi_out::sync::Status::Stopped));
+    assert_eq!(r.view().inputs[0].route, "suspended", "the device's buttons are suspended while transit sends to it");
+    assert_eq!(Rig::output(&r.view(), &out).caption, None);
+    r.run("transport.locate", json!({"at": 0})).unwrap();
+    r.steps(4);
+    r.run("transport.play", json!({})).unwrap();
+    r.steps(30);
+    r.run("transport.stop", json!({})).unwrap();
+    r.steps(6);
+    r.run("transport.locate", json!({"at": 96_000})).unwrap();
+    r.steps(4);
+    r.run("transport.play", json!({})).unwrap();
+    r.steps(30);
+    r.run("transport.stop", json!({})).unwrap();
+    r.steps(6);
+    assert_eq!(r.bytes(&out), [spp(0), vec![START], vec![STOP], spp(16), spp(16), vec![CONTINUE], vec![STOP]]);
+    // Each message at its stepped instant, in order; none before the acknowledgment.
+    let sent = r.clock.sent();
+    assert!(sent.windows(2).all(|w| w[0].0 <= w[1].0), "{sent:?}");
+}
+
+/// A port switched off while the transport plays gets its owed Stop and nothing after it. The
+/// settings command is refused while playing (the stop sentence, nothing changed, nothing sent), so
+/// the stored switch is changed directly, as a change reaching the output worker while the device
+/// runs: the app serves the port no more, the worker sends the owed Stop, frees the slot, and nothing
+/// follows, also when transit stops and plays again.
+#[test]
+fn a_port_switched_off_while_playing_gets_its_owed_stop_and_nothing_after() {
+    let (mut r, out) = Rig::drum("sync-app-off");
+    r.enable(&out);
+    r.run("transport.play", json!({})).unwrap();
+    r.until("the device started", |r| r.bytes(&out) == [vec![START]]);
+    assert_eq!(
+        r.run("midi.sync_output", json!({"port": port_json_of(&out), "transport": false})).unwrap_err(),
+        "Stop the transport and finish pending work before changing sync settings."
+    );
+    r.steps(4);
+    assert_eq!(r.bytes(&out), [vec![START]], "the refused command changed nothing");
+    r.app.ui.midi_sync.outputs.clear();
+    r.until("the owed Stop went out and the slot is free", |r| r.bytes(&out) == [vec![START], vec![STOP]] && worker_port(r).is_none());
+    r.steps(20);
+    r.run("transport.stop", json!({})).unwrap();
+    r.steps(6);
+    r.run("transport.play", json!({})).unwrap();
+    r.steps(20);
+    assert_eq!(r.bytes(&out), [vec![START], vec![STOP]], "nothing after the owed Stop");
+}
+
+/// Session replacement while the device runs: the replacement stops it once (the transport's Stop),
+/// nothing jumps afterwards, the stored sync settings stay and the port stays served; the new
+/// session's play starts it again from bar 1.
+#[test]
+fn a_session_replacement_stops_the_device_once_and_keeps_the_settings() {
+    let (mut r, out) = Rig::drum("sync-app-session");
+    r.enable(&out);
+    r.run("transport.play", json!({})).unwrap();
+    r.until("the device started", |r| r.bytes(&out) == [vec![START]]);
+    r.steps(10);
+    r.run("transport.stop", json!({})).unwrap();
+    r.until("stopped", |r| !r.app.is_playing());
+    r.run("session.new", json!({})).unwrap();
+    r.steps(20);
+    assert_eq!(r.bytes(&out)[..2], [vec![START], vec![STOP]]);
+    assert!(r.bytes(&out)[2..].iter().all(|m| m[0] == 0xf2), "after the Stop only a stopped Song Position may follow: {:?}", r.bytes(&out));
+    assert!(r.app.ui.midi_sync.output(&sync_port!(&out)).is_some_and(|o| o.transport), "machine preferences are kept");
+    assert!(Rig::output(&r.view(), &out).served);
+    let before = r.bytes(&out).len();
+    r.run("transport.play", json!({"from": 0})).unwrap();
+    r.until("the new session starts the device", |r| r.bytes(&out).len() > before);
+    r.steps(4);
+    assert_eq!(r.bytes(&out)[before..], [vec![START]], "from bar 1");
+}
+
+/// A real-time render (faked writer, real transport): the render's Play starts the device (from
+/// its lead-in before bar 1: held stopped, then Song Position and Continue at the first qualifying
+/// sixteenth) and its capture-complete Stop stops it; while it runs and until it settles, sync changes and Resync are
+/// refused with the render's text and change nothing; once settled nothing more is sent and sync
+/// changes are accepted again.
+#[test]
+fn a_realtime_render_starts_and_stops_the_device_and_fences_sync_until_it_settles() {
+    let (mut r, out) = Rig::drum("sync-app-render");
+    r.enable(&out);
+    // Something that needs real time: an external instrument (its MIDI port is not connected here)
+    // with a clip, as the render tests use.
+    r.app.engine.set_io_map(transit_model::IoMap::for_device("ASIO", "Focusrite USB ASIO", 2, 2));
+    let track = r.run("track.new", json!({"kind": "instrument", "name": "Model D"})).unwrap()["tracks"][0].as_u64().unwrap();
+    r.run("instrument.external", json!({"track": track, "port": {"backend": "winmm", "name": "MODEL D"}, "return": "In 1", "manual_ms": 20.0}))
+        .unwrap();
+    r.run("midi.new_clip", json!({"tracks": [track], "start": 0, "end": 192_000})).unwrap();
+    r.steps(3);
+    r.app.finish.realtime.fake = Some(crate::finish::FakeRender::default());
+    let path = r._dir.join("mix.wav").to_string_lossy().into_owned();
+    r.run("file.bounce_mix", json!({"path": path, "mode": "realtime"})).unwrap();
+    // The render starts before bar 1 (its lead-in): the device is held stopped until transit
+    // re-enters bar 1, then starts at the first qualifying sixteenth with Song Position, Continue.
+    r.until("the render's Play started the device", |r| r.bytes(&out).len() >= 2);
+    let started = r.bytes(&out);
+    assert!(started.len() == 2 && started[0][0] == 0xf2 && started[1] == [CONTINUE], "{started:?}");
+    let rendering = crate::finish::REALTIME_REFUSED_TRANSPORT;
+    assert_eq!(r.run("midi.sync_output", json!({"port": port_json_of(&out), "delay_ms": 5.0})).unwrap_err(), rendering);
+    assert_eq!(r.run("midi.sync_resync", json!({"port": port_json_of(&out)})).unwrap_err(), rendering);
+    r.app.finish.realtime.fake.as_mut().unwrap().captured = true;
+    r.until("the render's Stop stopped the device", |r| r.bytes(&out).len() > 2);
+    assert_eq!(r.bytes(&out)[2..], [vec![STOP]]);
+    assert_eq!(r.run("midi.sync_output", json!({"port": port_json_of(&out), "delay_ms": 5.0})).unwrap_err(), rendering, "until it settles");
+    r.app.finish.realtime.fake.as_mut().unwrap().result =
+        Some(Ok(transit_playback::realtime_render::Rendered { frames: 48_000, latency: 0, peak: 0.5 }));
+    r.until("settled", |r| r.app.lifecycle.phase == crate::host::lifecycle::TransportPhase::Stopped);
+    r.steps(10);
+    assert_eq!(r.bytes(&out)[2..], [vec![STOP]], "nothing after the settlement");
+    r.run("midi.sync_output", json!({"port": port_json_of(&out), "delay_ms": 5.0})).unwrap();
 }

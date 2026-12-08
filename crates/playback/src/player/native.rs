@@ -358,9 +358,14 @@ impl Native {
     }
 
     /// Tests: the ingress worker refuses (or accepts again) every guard-and-cutoff update.
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(feature = "test-hooks")]
     pub(super) fn refuse_guard_for_test(&self, refuse: bool) {
         self.worker.refuse_buttons(refuse);
+    }
+
+    /// The current output worker's instance.
+    pub(super) fn sync_instance(&self) -> u64 {
+        self.out.sync_instance()
     }
 
     /// The output worker runs.

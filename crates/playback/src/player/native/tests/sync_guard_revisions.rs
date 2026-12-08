@@ -152,3 +152,69 @@ fn on_and_off_before_the_first_acknowledgment_stays_blocked_until_the_latest_rev
     assert!(got.iter().filter(|e| e.device == "Keys").all(|e| e.raw.message() == [0xfb]), "nothing offered before the cutoff: {got:?}");
     f.finish();
 }
+
+/// Worker replacement between a guard request and its acknowledgment (item 8, "Worker replacement,
+/// deterministic"; review r1, must-fix 3): the guard worker's request holding an output of an
+/// input's device is unacknowledged (the fake ingress refusing every guard-and-cutoff update) when
+/// an audio reopen replaces the output worker (#760 adoption). The affected input stays `blocked`
+/// across the replacement; the retired worker's acknowledgment, delivered late with the very
+/// revision number the new worker's request has (each worker numbers from the start), settles
+/// nothing and activates no port; only the acknowledgment of the request the new worker made ends
+/// the transition and activates the port.
+#[test]
+fn a_worker_replaced_between_its_guard_request_and_the_acknowledgment_needs_its_own_acknowledgment() {
+    let fake = Fake::default();
+    let (keys, _pads, port, mut old) = opened(&fake);
+    let key = PortKey { backend: transit_midi_io::BackendId::Fake, name: port.name.clone(), ordinal: port.ordinal, id: port.id.clone() };
+    old.tick();
+    old.native.worker.refuse_buttons(true);
+    old.native.configure_sync(transport(&port, true));
+    until(|| {
+        old.tick();
+        old.native.out.sync_status().guard.is_some_and(|(_, sending)| sending.len() == 1)
+    });
+    old.tick();
+    let old_instance = old.native.out.sync_instance();
+    let (old_revision, _) = old.native.out.sync_status().guard.unwrap();
+    let view = old.native.guard_view();
+    assert!(view.unresolved && route(&view, &keys) == "blocked", "unacknowledged before the replacement: {view:?}");
+    // The audio reopen: the replacement Player adopts the MIDI side with a fresh output worker.
+    let carried = old.hand_over();
+    let mut new = Fixture::on(Session::default(), fake.io(), ingress::IDLE, EngineEpoch(EPOCH.0 + 1), |fresh| Native::adopt(fresh, carried));
+    new.native.configure_sync(transport(&port, true));
+    until(|| {
+        new.tick();
+        new.native.out.sync_status().guard.is_some_and(|(_, sending)| sending.len() == 1)
+    });
+    new.tick();
+    let new_instance = new.native.out.sync_instance();
+    let (new_revision, _) = new.native.out.sync_status().guard.unwrap();
+    assert_ne!(new_instance, old_instance, "a fresh worker");
+    assert_eq!(new_revision, old_revision, "the new worker numbers its request as the retired one did");
+    let view = new.native.guard_view();
+    assert!(view.unresolved && route(&view, &keys) == "blocked", "the affected input survives the replacement: {view:?}");
+    assert_eq!(new.native.sync_status().ports[0].status, Status::GuardPending);
+    // The retired worker's acknowledgment, delivered late: refused, settles nothing.
+    assert!(!new.native.out.sync_guard(old_instance, old_revision, GuardUpdate::Acknowledged { revision: 9, cutoffs: Vec::new() }));
+    for _ in 0..3 {
+        new.tick();
+    }
+    let status = new.native.sync_status();
+    assert_eq!(status.ports[0].status, Status::GuardPending, "no port activated by another worker's acknowledgment");
+    let view = new.native.guard_view();
+    assert!(view.unresolved && route(&view, &keys) == "blocked", "no route moved: {view:?}");
+    assert!(fake.sent(&key).is_empty(), "nothing sent before the new worker's own acknowledgment");
+    // The new worker's own acknowledgment ends it.
+    new.native.worker.refuse_buttons(false);
+    until(|| {
+        new.tick();
+        !new.native.guard_view().unresolved
+    });
+    assert_eq!(new.native.sync_guard, Some((new_instance, new_revision)), "acknowledged for the new worker");
+    assert_eq!(route(&new.native.guard_view(), &keys), "suspended");
+    until(|| {
+        new.tick();
+        new.native.sync_status().ports.first().is_some_and(|p| p.status == Status::Stopped)
+    });
+    new.finish();
+}
