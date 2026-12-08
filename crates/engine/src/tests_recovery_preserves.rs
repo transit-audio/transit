@@ -23,8 +23,16 @@ fn crashed_over(root: &Path, s: &transit_model::Session, a: TrackId, plan: &Reco
 /// An engine holding `s`, as Stop would find it.
 fn engine_with(s: &transit_model::Session) -> Engine {
     let mut e = Engine::default();
+    let before = e.checkpoint();
     *e.session_mut() = s.clone();
+    e.one_step_since(before, "Earlier edit");
     e
+}
+
+/// Compare the whole persisted document, including source metadata and every playlist/clip.
+/// Audio pools are runtime caches, not undo document content.
+fn same_document(a: &Engine, b: &Engine, context: &str) {
+    assert_eq!(serde_json::to_value(a.session()).unwrap(), serde_json::to_value(b.session()).unwrap(), "{context}");
 }
 
 /// Every playlist of `t` with its clips, and which one plays.
@@ -56,17 +64,37 @@ fn crash_recovery_over_existing_audio_keeps_the_previous_take_as_stop_does() {
         let root = transit_test_support::TestDir::new(&format!("recovery-preserves-{n}"));
         let (left, p) = crashed_over(&root, &s, a, &p, frames);
         let mut r = Engine::default();
+        track(&mut r, "Previously open", "audio");
+        assert!(!r.undo_history().is_empty());
+        // Recovery installs a document and clears the previously open document's history.
+        // Give Stop that same loaded document, but with an earlier edit in its history.
+        let (mut loaded, missing) = crate::autosave::open_left(&left.dir, left.origin.as_deref(), true).unwrap();
+        assert!(missing.is_empty());
+        crate::autosave::home_relative(&mut loaded, left.origin.as_deref());
         let rec = crate::autosave::recover(&mut r, &left).unwrap();
         assert_eq!(rec.refused, None, "{name}");
         let kept = r.session().track(a).unwrap().playlists.iter().flat_map(|pl| pl.clips.iter()).any(|c| c.id == old);
         assert!(kept, "{name}: the clip recorded over stays as the previous take: {:?}", playlists(&r, a));
-        let mut live = engine_with(&s);
+        let mut live = engine_with(&loaded);
+        let earlier = live.undo_history();
+        assert_eq!(earlier, ["Earlier edit"]);
         let takes: Vec<(TrackId, PathBuf)> = p.takes.iter().map(|t| (t.track, t.path.clone())).collect();
         let stop = Recording { end: Some(frames), ..p.clone() };
         let placed = place_pass(&mut live, &stop, takes, true, None);
         assert_eq!(placed.refused, None, "{name}");
         assert_eq!(playlists(&r, a), playlists(&live, a), "{name}: recovery places as Stop does");
-        assert_eq!(r.undo_history(), live.undo_history(), "{name}: one Record step, as Stop's");
+        assert_eq!(r.undo_history(), ["Record"]);
+        assert_eq!(live.undo_history(), ["Earlier edit", "Record"]);
+        same_document(&r, &live, name);
+        assert!(r.undo() && live.undo());
+        same_document(&r, &live, &format!("{name}: after undo"));
+        assert_eq!(serde_json::to_value(live.session()).unwrap(), serde_json::to_value(&loaded).unwrap());
+        assert_eq!(live.undo_history(), earlier);
+        assert!(r.redo() && live.redo());
+        same_document(&r, &live, &format!("{name}: after redo"));
+        assert!(live.undo());
+        assert!(live.undo(), "the earlier edit remains undoable");
+        assert_eq!(live.session(), &transit_model::Session::default());
     }
 }
 
