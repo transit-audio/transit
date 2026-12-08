@@ -326,3 +326,38 @@ fn recovering_an_unreadable_autosave_says_the_reason_once_without_the_folder() {
     assert!(!said.contains(&folder_name) && !said.contains("session.transit"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A recovery that succeeds although a copy in the crash folder cannot be read (its audio existed
+/// only in memory, and the copy is damaged): the host writes the recovered document's autosave and
+/// then releases the crash folder. The new autosave holds the copy's bytes in its own folder, so
+/// releasing the old one deletes nothing it names.
+#[test]
+fn an_unreadable_copy_outlives_the_release_of_its_crash_folder() {
+    let dir = folder("recovery-unreadable-copy");
+    let root = dir.join("Autosave");
+    let mut first = launch(&root);
+    let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 480]] };
+    transit_engine::io::add_source(first.engine.session_mut(), "Keys", buf, None, transit_audio_io::FileFormat::Wav);
+    first.run("track.new", json!({"name": "Vocal"})).unwrap();
+    first.close_autosave();
+    drop(first);
+
+    let mut next = launch(&root);
+    let left = next.leftovers[0].clone();
+    let copies: Vec<_> = std::fs::read_dir(left.dir.join("Audio Files")).unwrap().flatten().map(|f| f.path()).collect();
+    assert_eq!(copies.len(), 1, "the autosave copied the audio held only in memory");
+    let damaged = b"RIFF but not a wave file anyone can decode".to_vec();
+    std::fs::write(&copies[0], &damaged).unwrap();
+    next.recover(&left);
+    assert!(next.status.contains("1 audio file is missing or unreadable"), "{}", next.status);
+    assert!(!left.dir.exists(), "the crash folder was released after the new autosave");
+    next.close_autosave();
+    let after = leftovers(&root);
+    assert_eq!(after.len(), 1, "the recovered document's autosave");
+    let text = std::fs::read_to_string(after[0].dir.join("session.transit")).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let named = v["sources"][0]["path"].as_str().unwrap_or_default().to_string();
+    assert_eq!(std::fs::read(&named).ok(), Some(damaged), "the autosave names a copy of the bytes: {named}");
+    assert!(Path::new(&named).starts_with(&after[0].dir), "in its own folder: {named}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

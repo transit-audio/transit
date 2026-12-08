@@ -1016,3 +1016,7 @@ mod tests;
 #[cfg(test)]
 #[path = "tests_autosave_journal.rs"]
 mod tests_journal;
+
+#[cfg(test)]
+#[path = "tests_autosave_held.rs"]
+mod tests_held;
