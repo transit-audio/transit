@@ -549,6 +549,7 @@ mod move_tests {
     #![allow(clippy::unwrap_used)]
     use crate::demo::demo_engine;
     use serde_json::{Value, json};
+    use transit_model::Mapping;
 
     fn src(port: &str, cc: u8) -> Value {
         json!({"port": port, "channel": 1, "kind": "cc", "number": cc})
@@ -582,33 +583,39 @@ mod move_tests {
         let mut e = demo_engine();
         let t = e.session().tracks[0].id.0;
         let vol = format!("track:{t}:volume");
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "scope": "profile", "range": [0.1, 0.9]})).unwrap();
+        // Every field away from its default, so a move that dropped one would show.
+        let knobs = json!({"mode": "scaled", "range": [0.1, 0.9], "toggle": false, "pass_through": true});
+        let mut with = json!({"source": src("K", 7), "target": vol, "scope": "profile"});
+        with.as_object_mut().unwrap().extend(knobs.as_object().unwrap().clone());
+        e.execute("midi.map", &with).unwrap();
+        let profile_mapping = e.midi_profile().iter().next().cloned().unwrap();
+        assert!(profile_mapping.pass_through && !profile_mapping.toggle && profile_mapping.max == 0.9, "the fields are set");
+        let session_mapping = Mapping { target: vol.parse().unwrap(), ..profile_mapping.clone() };
         let pushes = e.undo_pushes();
         // Profile to session.
-        e.execute(
-            "midi.map",
-            &json!({"source": src("K", 7), "target": vol, "range": [0.1, 0.9], "from": {"target": "strip:1:volume", "scope": "profile"}}),
-        )
-        .unwrap();
+        let mut go = json!({"source": src("K", 7), "target": vol, "from": {"target": "strip:1:volume", "scope": "profile"}});
+        go.as_object_mut().unwrap().extend(knobs.as_object().unwrap().clone());
+        e.execute("midi.map", &go).unwrap();
+        assert_eq!(e.session().midi_mappings.iter().next(), Some(&session_mapping), "the move keeps every field");
         assert_eq!(e.undo_pushes(), pushes + 1);
         assert!(e.midi_profile().is_empty());
         assert_eq!(e.session().midi_mappings.len(), 1);
         let rev = e.midi_profile_revision();
         assert!(e.undo());
         assert!(e.session().midi_mappings.is_empty());
-        let p: Vec<_> = e.midi_profile().iter().map(|m| (m.target.to_string(), m.min)).collect();
-        assert_eq!(p, [("strip:1:volume".to_string(), 0.1)], "undo puts the profile mapping back whole");
+        assert_eq!(e.midi_profile().iter().collect::<Vec<_>>(), [&profile_mapping], "undo puts the profile mapping back whole");
         assert_ne!(e.midi_profile_revision(), rev, "the host is told");
         assert!(e.redo());
         assert!(e.midi_profile().is_empty());
-        assert_eq!(e.session().midi_mappings.len(), 1);
+        assert_eq!(e.session().midi_mappings.iter().collect::<Vec<_>>(), [&session_mapping], "redo moves it whole");
         // Session to profile, then undo: one mapping, not two.
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "scope": "profile", "from": {"target": vol, "scope": "session"}}))
-            .unwrap();
+        let mut back = json!({"source": src("K", 7), "target": vol, "scope": "profile", "from": {"target": vol, "scope": "session"}});
+        back.as_object_mut().unwrap().extend(knobs.as_object().unwrap().clone());
+        e.execute("midi.map", &back).unwrap();
         assert!(e.session().midi_mappings.is_empty());
-        assert_eq!(e.midi_profile().len(), 1);
+        assert_eq!(e.midi_profile().iter().collect::<Vec<_>>(), [&profile_mapping], "the move keeps every field");
         assert!(e.undo());
-        assert_eq!(e.session().midi_mappings.len(), 1);
+        assert_eq!(e.session().midi_mappings.iter().collect::<Vec<_>>(), [&session_mapping], "undo puts it back whole");
         assert!(e.midi_profile().is_empty());
         // A profile-only change still makes no undo step.
         let pushes = e.undo_pushes();
@@ -620,6 +627,56 @@ mod move_tests {
         .unwrap();
         assert_eq!(e.undo_pushes(), pushes);
         assert_eq!(e.midi_profile().iter().map(|m| m.target.to_string()).collect::<Vec<_>>(), ["strip:2:volume"]);
+    }
+
+    fn profile_view(e: &crate::Engine) -> Vec<(String, u8, f32, f32)> {
+        e.midi_profile().iter().map(|m| (m.target.to_string(), m.source.number, m.min, m.max)).collect()
+    }
+
+    /// Known edge, pinned as it behaves: undoing a Controller-to-Session move puts its profile
+    /// mapping back with `MappingSet::set`, which replaces a profile mapping made since on the
+    /// same source (or target); redo takes the moved mapping out again and the replaced one stays gone.
+    #[test]
+    fn undoing_a_move_to_the_session_replaces_a_profile_mapping_made_since() {
+        let mut e = demo_engine();
+        let t = e.session().tracks[0].id.0;
+        let vol = format!("track:{t}:volume");
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:1:volume", "scope": "profile", "range": [0.1, 0.9]})).unwrap();
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "range": [0.1, 0.9], "from": {"target": "strip:1:volume", "scope": "profile"}}))
+            .unwrap();
+        assert!(e.midi_profile().is_empty());
+        // A profile mapping made since, on the same source (no undo step of its own).
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:2:volume", "scope": "profile"})).unwrap();
+        assert_eq!(profile_view(&e), [("strip:2:volume".to_string(), 7, 0.0, 1.0)]);
+        assert!(e.undo());
+        assert!(e.session().midi_mappings.is_empty());
+        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.1, 0.9)], "the moved mapping is back and the newer one is gone");
+        assert!(e.redo());
+        assert_eq!(e.session().midi_mappings.len(), 1);
+        assert!(e.midi_profile().is_empty(), "redo does not bring the replaced mapping back");
+    }
+
+    /// Known edge, pinned as it behaves: undo of a Session-to-Controller move removes the profile
+    /// mapping by target, so a range change made on the moved row since goes with it; redo stores
+    /// the mapping as the move made it.
+    #[test]
+    fn undoing_a_move_to_the_profile_takes_a_range_change_made_since_with_it() {
+        let mut e = demo_engine();
+        let t = e.session().tracks[0].id.0;
+        let vol = format!("track:{t}:volume");
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol})).unwrap();
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "scope": "profile", "from": {"target": vol, "scope": "session"}}))
+            .unwrap();
+        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.0, 1.0)]);
+        // A range change since, on the moved row (no undo step of its own).
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:1:volume", "scope": "profile", "range": [0.3, 0.6]})).unwrap();
+        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.3, 0.6)]);
+        assert!(e.undo());
+        assert_eq!(e.session().midi_mappings.len(), 1);
+        assert!(e.midi_profile().is_empty(), "the moved row and its newer range are gone");
+        assert!(e.redo());
+        assert!(e.session().midi_mappings.is_empty());
+        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.0, 1.0)], "redo stores the mapping as moved, not as edited");
     }
 
     #[test]
