@@ -81,6 +81,7 @@ pub mod panel_matrix;
 pub mod plugin_header;
 pub mod plugin_scan;
 mod prefs_file;
+pub mod prefs_merge;
 pub mod presets;
 pub mod rack_panel;
 pub mod random_sequencer_panel;

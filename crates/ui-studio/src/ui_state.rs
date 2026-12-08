@@ -33,7 +33,7 @@ pub struct UiState {
     /// The folder a session was last saved to or opened from here (#385): where Save As, Open and
     /// Bounce start for a session that has no file yet. Per machine; `null` until the first save
     /// or open, and older files without it load as `None`. Written even when `None`: the app's
-    /// loader keeps only fields the default state names (`config::decode_ui`).
+    /// loader keeps only fields the default state names (`prefs_merge::decode_ui`).
     pub last_session_dir: Option<std::path::PathBuf>,
     /// The user's own VST3 and CLAP folders.
     pub plugin_dirs: plugin_scan::PluginDirs,
