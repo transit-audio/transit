@@ -99,3 +99,117 @@ fn midi_merged_or_placed_on_a_frozen_track_refuses_the_whole_pass() {
         refused(&mut e, &before, m, &placed, &why, &[&fa.1, &journal]);
     }
 }
+
+/// A member with no readable frames still belongs to the pass. Valid audio and MIDI cannot
+/// escape the frozen check with it; without the freeze, the existing partial-file behavior stays.
+#[test]
+fn stop_checks_destinations_of_unreadable_and_empty_takes() {
+    for empty in [false, true] {
+        for frozen in [false, true] {
+            let dir = transit_test_support::TestDir::new("frozen-missing-stop");
+            let mut e = Engine::default();
+            let (a, b, m) = (track(&mut e, "A", "audio"), track(&mut e, "B", "audio"), track(&mut e, "M", "midi"));
+            stack(&mut e, a, &[Some(1)], false);
+            let fa = take(&dir.join("Readable"), a, 1, L);
+            let fb = take(&dir, b, 1, if empty { 0 } else { L });
+            let journal = dir.join("Audio Files/Song.midijournal");
+            std::fs::write(&journal, b"retained journal").unwrap();
+            let p = Recording {
+                takes: vec![
+                    crate::io::Take { track: a, path: fa.1.clone(), channels: 1 },
+                    crate::io::Take { track: b, path: fb.1.clone(), channels: 1 },
+                ],
+                midi_journal: Some(journal.clone()),
+                ..plan(0, None, L)
+            };
+            // The plan and files already exist: B becomes frozen during the pass.
+            if frozen {
+                freeze(&mut e, b);
+            }
+            // Refuse reads of B deterministically, while its nonempty recording stays intact.
+            let roots = if empty { None } else { crate::file_access::AutomationRoots::new(fa.1.parent(), None).unwrap() };
+            let before = e.session().clone();
+            let events = notes(m, &[0], 1_000);
+            let placed = crate::file_access::confine(roots.as_ref(), || {
+                place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }))
+            });
+            if frozen {
+                assert_eq!(e.session().tracks, before.tracks, "all playlists, clips and take numbers stay unchanged");
+                assert_eq!(placed.midi, MidiOutcome::Refused);
+                let why = frozen_why(&e, b);
+                let mut listed = vec![fa.1.as_path(), journal.as_path()];
+                if !empty {
+                    listed.push(fb.1.as_path());
+                }
+                refused(&mut e, &before, b, &placed, &why, &listed);
+            } else {
+                assert_eq!(placed.refused, None);
+                assert!(!placed.audio.is_empty());
+                assert!(matches!(placed.midi, MidiOutcome::Placed(_)));
+                if !empty {
+                    assert!(e.session().unplaced_takes.iter().any(|u| u.to_string().starts_with(&fb.1.display().to_string())));
+                }
+            }
+            assert_eq!(read(&journal), b"retained journal");
+            assert!(fa.1.exists() && fb.1.exists());
+        }
+    }
+}
+
+/// Repair failure and zero-frame repair cannot exclude a frozen destination from recovery.
+#[test]
+fn recovery_checks_destinations_of_failed_and_empty_repairs() {
+    for empty in [false, true] {
+        for frozen in [false, true] {
+            let root = transit_test_support::TestDir::new("frozen-missing-recovery");
+            let mut e = Engine::default();
+            let (a, b) = (track(&mut e, "A", "audio"), track(&mut e, "B", "audio"));
+            stack(&mut e, a, &[Some(1)], false);
+            let folder = root.join(crate::io::sanitize_name(&e.session().name));
+            let fa = take(&folder, a, 1, L);
+            let fb = take(&folder, b, 1, if empty { 0 } else { L });
+            let p = Recording {
+                takes: vec![
+                    crate::io::Take { track: a, path: fa.1.clone(), channels: 1 },
+                    crate::io::Take { track: b, path: fb.1.clone(), channels: 1 },
+                ],
+                end: None,
+                ..plan(0, None, L)
+            };
+            if frozen {
+                freeze(&mut e, b);
+            }
+            if !empty {
+                std::fs::write(&fb.1, b"not a take transit recorded").unwrap();
+            }
+            let before = e.session().clone();
+            let w = crate::autosave::Autosaver::new(root.to_path_buf());
+            w.write(e.session_arc(), None, Some(p.clone()));
+            drop(w);
+            let left = crate::autosave::leftovers(&root);
+            assert_eq!(left.len(), 1);
+            let mut r = Engine::default();
+            let rec = crate::autosave::recover(&mut r, &left[0]).unwrap();
+            if frozen {
+                assert_eq!(rec.refused, Some(frozen_why(&r, b)));
+                assert_eq!(r.session().tracks, before.tracks, "all playlists, clips and take numbers stay unchanged");
+                assert!(r.session().unplaced_takes.iter().any(|u| u.to_string().starts_with(&fa.1.display().to_string())));
+                assert_eq!(r.undo_history().last().map(String::as_str), Some("Record"));
+                assert!(r.undo());
+                assert_eq!(r.session().tracks, before.tracks);
+            } else {
+                assert_eq!(rec.refused, None);
+                assert!(r.session().track(a).unwrap().playlists.len() > before.track(a).unwrap().playlists.len());
+            }
+            if !empty {
+                assert!(rec.missing.iter().any(|m| m.contains(&fb.1.display().to_string()) && m.contains("not a take transit recorded")));
+            }
+            assert!(fa.1.exists() && fb.1.exists());
+            let retained = crate::autosave::leftovers(&root);
+            assert_eq!(retained.len(), 1, "the recording plan remains recoverable");
+            assert_eq!(retained[0].dir, left[0].dir);
+            let retained_plan: Recording = serde_json::from_slice(&read(&retained[0].dir.join("recording.json"))).unwrap();
+            assert_eq!(retained_plan, p, "both destinations stay in the recovery plan");
+        }
+    }
+}

@@ -407,7 +407,7 @@ fn place_core(
     // its history back as they were here (not every engine field: see `Checkpoint`).
     let point = e.checkpoint();
     // What the placement says of its laps waits for the pass to be placed (#25): a refused pass
-    // says only why it was refused.
+    // emits no lap notices; file diagnostics may already have been said during preparation.
     let midi_said = midi.as_ref().map(|m| m.said().to_vec()).unwrap_or_default();
     let (ids, laps, said) = match place_audio(e, &staged, &numbers) {
         Ok(placed) => placed,
@@ -570,6 +570,8 @@ struct Cut {
 
 /// The audio side of a pass, prepared.
 struct PreparedAudio {
+    /// Every planned or supplied destination, even when its file cannot yield audio.
+    destinations: Vec<TrackId>,
     takes: Vec<AudioTake>,
     /// Files that could not be read at all: no source, kept as references (#192).
     unplaced: Vec<transit_model::UnplacedTake>,
@@ -586,6 +588,7 @@ struct StagedTake {
 
 /// The audio side of a pass with its sources in the session ([`stage_audio`]).
 struct StagedAudio {
+    destinations: Vec<TrackId>,
     takes: Vec<StagedTake>,
     unplaced: Vec<transit_model::UnplacedTake>,
 }
@@ -610,7 +613,8 @@ impl StagedAudio {
 
     /// Can every take of the pass be placed in `s` (ADR 0039 amendment, A.4)? Checked before
     /// anything of the pass is committed, as the MIDI side is
-    /// ([`crate::midi_take::PreparedMidi::validate`]): each take's track is still there, and each
+    /// ([`crate::midi_take::PreparedMidi::validate`]): every planned or supplied destination is
+    /// still there and unfrozen, even if its file yielded no audio, and each
     /// playlist a take must copy to keep the material under it as the previous take can be copied
     /// (a frozen track's cannot), and no take goes on a frozen track at all (#25: a pass never
     /// changes what a frozen track renders, and nothing is unfrozen for it). A take that cannot be
@@ -633,6 +637,18 @@ impl StagedAudio {
                 why.get_or_insert(pass);
             }
         }
+        // Reading, empty-file filtering and recovery repair must not remove a destination
+        // from the whole-pass checks. Keep the per-take reasons above for readable members.
+        for id in &self.destinations {
+            let refused = match s.track(*id) {
+                None => Some(AUDIO_TRACK_GONE.to_string()),
+                Some(track) if track.freeze.is_some() => Some(crate::midi_take::frozen_refused(&track.name)),
+                Some(_) => None,
+            };
+            if let Some(pass) = refused {
+                why.get_or_insert(pass);
+            }
+        }
         why.map_or(Ok(()), Err)
     }
 }
@@ -645,7 +661,13 @@ impl StagedAudio {
 fn prepare_audio(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, TakeInput)>, new_take: bool) -> PreparedAudio {
     let (start, pass, punch, cycle) = (plan.start, plan.pass, plan.punch, plan.cycle);
     let end = pass_end(e, plan);
-    let mut out = PreparedAudio { takes: Vec::new(), unplaced: Vec::new() };
+    let mut destinations: Vec<TrackId> = plan.takes.iter().map(|t| t.track).collect();
+    for (track, _) in &takes {
+        if !destinations.contains(track) {
+            destinations.push(*track);
+        }
+    }
+    let mut out = PreparedAudio { destinations, takes: Vec::new(), unplaced: Vec::new() };
     for (tid, input) in takes {
         let (path, name, mut got) = match input {
             TakeInput::Kept(KeptSource { src, frames, path, name }) => (path, name, Got::Kept(src, frames)),
@@ -734,7 +756,7 @@ fn stage_audio(e: &mut Engine, prepared: PreparedAudio) -> StagedAudio {
         let src = add_take_source(e.session_mut(), &path, got, resampled);
         takes.push(StagedTake { track, path, name, src, cut });
     }
-    StagedAudio { takes, unplaced: prepared.unplaced }
+    StagedAudio { destinations: prepared.destinations, takes, unplaced: prepared.unplaced }
 }
 
 /// The unplaced takes listed for `src`, which this pass places or lists again.
