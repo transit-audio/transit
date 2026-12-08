@@ -515,3 +515,7 @@ impl Engine {
 #[cfg(test)]
 #[path = "tests_kept_pass.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests_kept_ownership.rs"]
+mod ownership_tests;
