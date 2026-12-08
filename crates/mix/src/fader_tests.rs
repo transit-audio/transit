@@ -676,3 +676,93 @@ fn a_constant_block_on_a_group_of_100_000_equal_points_reads_a_bounded_number_of
     let stopped = crate::fader::CONSTANT_READS.with(std::cell::Cell::get);
     assert!(stopped <= 3 * 8, "three stopped blocks on the group: {stopped}");
 }
+
+/// Decision 2's operation order, independently evaluated for a two-point fixture's interior.
+fn bound_fixture_db(points: &[(Samples, f32); 2], n: Samples) -> f64 {
+    let [(p, u), (q, w)] = *points;
+    assert!(p < n && n < q);
+    let (u, w) = (f64::from(u), f64::from(w));
+    u + (w - u) * ((n - p) as f64 / (q - p) as f64)
+}
+
+/// The existing monitored-input rig can render a distant interval without a source that long.
+/// Read the strip immediately after its fader, avoiding another stage's rounding.
+fn bound_fixture_output(s: &Session, anchor: Samples, per_sample: bool) -> (Vec<u32>, usize) {
+    crate::fader::PER_SAMPLE.with(|p| p.set(per_sample));
+    crate::fader::STEPPED.with(|c| c.set(0));
+    let out = fader_output(s, &[1.0; 64], anchor);
+    let count = crate::fader::STEPPED.with(std::cell::Cell::get);
+    crate::fader::PER_SAMPLE.with(|p| p.set(false));
+    (out, count)
+}
+
+fn check_unbounded_fixture(s: &Session, anchor: Samples, db: impl Fn(Samples) -> f64) {
+    let (out, count) = bound_fixture_output(s, anchor, false);
+    let (reference, _) = bound_fixture_output(s, anchor, true);
+    assert_eq!(count, 0, "condition (e): the entire interval is evaluated per sample");
+    assert_eq!(out, reference, "every sample is bit-equal to the per-sample seam");
+    for (k, &g) in out.iter().enumerate() {
+        let n = anchor + k as i64;
+        let d = db(n);
+        assert!(d > -144.0 && d <= 12.0, "the fixture stays inside the floor and cap at {n}");
+        let want = 10f64.powf(d / 20.0) as f32;
+        assert_eq!(g, want.to_bits(), "sample {n}: independently computed f64 oracle, rounded once");
+    }
+}
+
+#[test]
+fn a_volume_piece_outside_the_numerical_bound_is_evaluated_per_sample() {
+    let vol = [(0, -109_106_274_304.0f32), (692_067_905_911, 105_980_485_632.0f32)];
+    let s = lanes_scene(48_000, &vol, &[], Err(0.0));
+    check_unbounded_fixture(&s, 351_062_756_224, |n| bound_fixture_db(&vol, n));
+}
+
+#[test]
+fn opposing_volume_and_trim_pieces_outside_the_numerical_bound_are_evaluated_per_sample() {
+    let magnitude = (1u64 << 36) as f32;
+    let vol = [(0, -magnitude), (549_755_826_233, magnitude)];
+    let trim = [(0, magnitude), (549_755_826_234, -magnitude)];
+    let s = lanes_scene(48_000, &vol, &trim, Err(-6.0));
+    check_unbounded_fixture(&s, 527_913_745_408, |n| (bound_fixture_db(&vol, n) + bound_fixture_db(&trim, n)) + -6.0);
+}
+
+#[test]
+fn piece_endpoints_at_the_numerical_bound_still_step_in_both_directions() {
+    let magnitude = (1u64 << 20) as f32;
+    let anchor = 1i64 << 39;
+    for (from, to) in [(-magnitude, magnitude), (magnitude, -magnitude)] {
+        let vol = [(0, from), ((1i64 << 40) - 1, to)];
+        let s = lanes_scene(48_000, &vol, &[], Err(0.0));
+        let (out, count) = bound_fixture_output(&s, anchor, false);
+        let (reference, _) = bound_fixture_output(&s, anchor, true);
+        assert!(count > 0, "endpoints exactly at the bound remain eligible: {from} to {to}");
+        for (k, (&g, &r)) in out.iter().zip(&reference).enumerate() {
+            let n = anchor + k as i64;
+            let exact = 10f64.powf(bound_fixture_db(&vol, n) / 20.0);
+            let rounded = exact as f32;
+            assert!(faithful(f32::from_bits(g), exact), "{from} to {to}, sample {n}: brackets the oracle");
+            assert!(g.abs_diff(rounded.to_bits()) <= 1, "sample {n}: within one step of the rounded oracle");
+            assert!(g.abs_diff(r) <= 1, "sample {n}: within one step of the per-sample seam");
+            if k == 0 {
+                assert_eq!(g, r, "the anchor is exact");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_group_with_equal_ends_and_different_inner_values_keeps_the_block_constant() {
+    let vol = [(0, -6.0), (300, -6.0), (300, 9.0), (300, -144.0), (300, -6.0), (600, -6.0)];
+    let s = lanes_scene(48_000, &vol, &[], Err(0.0));
+    crate::fader::STEPPED.with(|c| c.set(0));
+    crate::fader::CONSTANT_READS.with(|c| c.set(0));
+    let out = render_parts(&s, 256, &[(200, 256)], &[256]);
+    let count = crate::fader::STEPPED.with(std::cell::Cell::get);
+    let reads = crate::fader::CONSTANT_READS.with(std::cell::Cell::get);
+    assert_eq!(count, 0, "the constant block bypasses stepping, including across the group");
+    assert_eq!(reads, 4, "only the preceding, following, first and last values are read");
+    let want = 10f64.powf(-6.0 / 20.0) as f32;
+    for c in &out {
+        assert!(c.iter().all(|x| x.to_bits() == want.to_bits()), "inner group values never affect the output");
+    }
+}
