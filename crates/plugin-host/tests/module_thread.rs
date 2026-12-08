@@ -138,7 +138,10 @@ fn held(host: &Host, id: &str, seen: &Arc<Mutex<Option<ThreadId>>>) -> (mpsc::Se
 fn handed_over(host: &Host, id: &str) -> ThreadId {
     let other = seen();
     let pending = host.submit_for(id, creation(&other, None));
-    assert!(matches!(poll_until(&pending, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())), "the unrelated plug-in loads");
+    assert!(
+        matches!(poll_until(&pending, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())),
+        "the unrelated plug-in loads"
+    );
     thread(&other).unwrap()
 }
 
@@ -165,7 +168,10 @@ fn a_creation_queued_behind_its_modules_hung_first_moves_when_that_thread_wedges
     assert!(matches!(first_status, Status::Stuck), "the hung creation reads not responding");
     assert_eq!(host.wedged(), 1);
     drop(release_first);
-    assert!(matches!(poll_until(&first, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())), "a late creation is adopted");
+    assert!(
+        matches!(poll_until(&first, Duration::from_secs(10), |s| matches!(s, Status::Ready(_))), Status::Ready(())),
+        "a late creation is adopted"
+    );
     assert!(host.shutdown(Duration::from_secs(5)));
 }
 
