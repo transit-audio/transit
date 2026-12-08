@@ -509,6 +509,7 @@ fn unfinished_takes(left: &Leftover, s: &Session, skipped: &mut Vec<String>) -> 
             takes.push((t.track, t.path.clone()));
             continue;
         }
+        // A converted-rate autosave can change the source path, so this can miss an already placed take.
         if file.is_some_and(|p| placed.contains(&p)) {
             continue;
         }
