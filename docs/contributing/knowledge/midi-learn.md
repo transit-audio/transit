@@ -121,12 +121,19 @@ sessions)*; mapped shows *Mapped: KeyStep ch 1 CC 74*, *MIDI Learn* (re-learn in
 MIDI Mapping*; the control being learned offers *Cancel MIDI Learn (Esc)*. A learning control gets a pulsing
 accent outline; a mapped one a small dot at its top right (dimmed when overridden). Escape cancels first
 (the mixer's `ReadoutCancel` row, consumed only while armed and no readout is being typed). Window > MIDI Mappings (`window.midi_mappings`) lists every
-stored mapping: port, channel, source, target, mode (editable), range (editable), scope, Learn and Delete.
+stored mapping: port, channel, source, target, range, pass through, scope, Learn and Delete. Since #142
+mappings are also added and edited there (`midi_learn/edit.rs`, `table.rs`, `cells.rs`, `picker.rs`): the
+draft row is window state (`Edit::draft`) until it has a target and a source; target, port, channel, source
+and scope are editable cells. Every change is `midi.map` (a new target or scope: `midi.unmap` and `midi.map`
+merged into one undo step). A learn the window arms (`Edit::learning`) does not replace silently: a source
+another mapping of the same store drives waits on the row for Replace or Cancel; right-click learn keeps
+replacing. One mapping per target stays: choosing a mapped target jumps to its row (`mapping_taken`, either
+scope). A Controller-scope row to a track names the strip position ("Strip 2: Volume").
 
 ## Tests
 
 `model/src/midi_map.rs` (stores, conflict, serde), `engine/src/cmd/midi_map.rs` (commands, undo),
 `playback/src/player/midi_map.rs` and `ingress/map_tests.rs` (matching through the fake backend and the real
 pump, plug-in targets included), `device/midi_map_tests.rs` (through the Player), `ui-studio/src/midi_learn_tests.rs` (menu, marker,
-sweep undo, profile in the preferences, the window), `ui-studio/src/midi_learn_plugin_tests.rs` (normalized range, learn from the built-in
+sweep undo, profile in the preferences, the window), `ui-studio/src/midi_mappings_edit_tests.rs` (adding and editing in the window), `ui-studio/src/midi_learn_plugin_tests.rs` (normalized range, learn from the built-in
 editor, learn next touched, refusal, automation modes).

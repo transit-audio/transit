@@ -6,7 +6,7 @@ link = "user-guide.md"
 [[entry]]
 id = "midi_mappings.window"
 name = "MIDI Mappings"
-text = "Every control a controller message is mapped to, for this session and for this computer's controller profile. Right-click a mixer control and choose MIDI Learn to add a row; here you change its range, relearn it or delete it."
+text = "Every control a controller message is mapped to, for this session and for this computer's controller profile. Add mapping at the bottom adds a row: choose a target, then move a knob or type the source. Click a row's Target, Port, Ch, Source or Scope to change it; Learn relearns it."
 
 [[entry]]
 id = "midi_mappings.pass_through"

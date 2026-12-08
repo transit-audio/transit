@@ -140,6 +140,39 @@ four bars from the bar holding the playhead, in one undo step with the switch. C
 the region. To move the region to the current selection, use Transport > Set Cycle to Selection
 (Ctrl+L, Cmd+L on macOS), which does not toggle Cycle.
 
+## MIDI Mappings
+
+Window > MIDI Mappings lists every controller mapping: the session's, and this computer's
+controller profile (shown as Controller in the Scope column). Right-click a control and choose
+**MIDI Learn** for the quick way when the control is on screen; the window adds and edits mappings
+in the table itself.
+
+- **Add mapping**, the row pinned under the list, opens a new row with its Target field ready.
+  Click it or start typing to open the target picker: **Recent**, **Mixer** (each track's
+  volume, pan, mute, solo, record arm and sends), **Devices** (each device's parameters, grouped
+  as in the automation lane picker) and **Transport**. Typing searches all of them; Enter takes
+  the first match. Choosing a target listens at once: move a knob or press a key and the mapping
+  is stored, one undo step as with right-click learn, and the next new row is ready. After a
+  device parameter, the next row's picker stays on that device (the chip in the field; its x lets
+  go).
+- No controller connected? Click **Port**, **Ch** or **Source** on the new row and type the
+  source: the Port list holds the connected inputs and the ports saved mappings name, marked
+  "(not connected)"; a note may be typed by name (C3, read with the Middle C setting) or number.
+  A typed source is stored on Enter or when you leave the field with a changed value.
+- **Editing a row:** click its Target to choose another target (the source and range stay),
+  click Port, Ch or Source to retype the source, and choose Session or Controller in Scope to
+  move it. Escape puts a field back; Escape on an empty new row discards it.
+- **A source already in use:** the row waits, with a warning glyph, and offers **Replace**
+  (which moves the source here and removes the other mapping) or **Cancel**. Nothing is stored
+  until Replace. Right-click MIDI Learn keeps replacing as it always has.
+- **A target that already has a mapping:** the picker marks it with a link glyph (hover: its
+  source); choosing it selects that row instead of adding a second one. A target has one mapping.
+- A transport target belongs to this computer, so its Scope is Controller and cannot change. A
+  Controller mapping to a track follows the strip, so it reads "Strip 2: Volume"; a Session
+  mapping names the track.
+- A plug-in mapping whose device is gone from its slot is dimmed with an unlink glyph and does
+  nothing; click its Target to give it a new one.
+
 ## Transport from MIDI devices
 
 Connected MIDI inputs honor MMC Play, Stop, Record, Pause, Fast Forward, Rewind and Locate,
