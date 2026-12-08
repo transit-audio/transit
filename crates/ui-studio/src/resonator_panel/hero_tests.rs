@@ -136,6 +136,49 @@ fn dragging_the_pad_sets_brightness_and_damping_in_one_undo_step() {
     assert_eq!((t.param(tr, "brightness"), t.param(tr, "damping")), (def("brightness"), def("damping")));
 }
 
+/// Presses at `at`, moves down `steps` points one point a frame (synthetic frames, no clock) and
+/// releases; whether the pad held the drag on the last move.
+fn press_and_move_down(t: &mut T, tr: TrackId, at: egui::Pos2, steps: usize) -> bool {
+    use egui::{Event, Modifiers, PointerButton};
+    let pad = egui::Id::new(("resonator_pad", t.window(tr).uid));
+    t.frame_with(vec![Event::PointerMoved(at)]);
+    t.frame_with(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    let mut end = at;
+    for k in 1..=steps {
+        end = egui::pos2(at.x, at.y + k as f32);
+        t.frame_with(vec![Event::PointerMoved(end)]);
+    }
+    let held = t.ctx.dragged_id() == Some(pad);
+    t.frame_with(vec![Event::PointerButton { pos: end, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    t.frames(1);
+    held
+}
+
+#[test]
+fn the_dot_at_the_top_edge_takes_a_press_on_its_upper_half() {
+    // Damping at its top puts the dot on the pad's top edge, half of it above the pad: a press on
+    // that half missed the pad, so the dot would not move at a high Damping and moved once lowered.
+    let (mut t, tr) = T::open();
+    t.set(tr, "damping", 100.0);
+    let pad = t.in_view(tr, |p| p.hero.pad);
+    let dot = t.panel(tr).hero.pad_point;
+    let press = egui::pos2(dot[0], dot[1] - 6.0);
+    assert!(press.y < pad[1], "the press is on the dot, above the pad's rect ({} over {})", press.y, pad[1]);
+    assert!(press_and_move_down(&mut t, tr, press, 40), "the pad holds the drag");
+    // The dot follows the pointer: 40 points down from 6 above the plot's top.
+    let (top, h) = (pad[1] + 1.0, pad[3] - pad[1] - 2.0);
+    let want = 100.0 * (1.0 - (press.y + 40.0 - top) / h);
+    let d = t.param(tr, "damping");
+    assert!((d - want).abs() < 0.5, "damping {d}, the pointer's {want}");
+    assert!((t.panel(tr).hero.pad_point[1] - (press.y + 40.0)).abs() < 0.5, "the dot is where the pointer let go");
+    // Negative control: a press above the pad away from the dot (past its rim) grabs nothing.
+    t.set(tr, "damping", 100.0);
+    let dot = t.panel(tr).hero.pad_point;
+    let off = egui::pos2(dot[0], dot[1] - crate::instrument_editor::hero::GRAB - 2.0);
+    assert!(!press_and_move_down(&mut t, tr, off, 40), "outside the pad and the dot: no drag");
+    assert_eq!(t.param(tr, "damping"), 100.0);
+}
+
 #[test]
 fn a_route_to_brightness_draws_its_trail_on_the_pad() {
     let (mut t, tr) = T::open();

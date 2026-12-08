@@ -4,8 +4,9 @@
 //!
 //! - **Pad:** a 212 px display well; x is the first parameter, y the second. Drag sets both (the
 //!   point follows the pointer), Shift drags fine (a tenth of the pointer's travel), double-click
-//!   resets both, one undo step per gesture. The point is a 7 px `signal` dot with a 2 px `text` rim
-//!   over a 16 px halo; a route to either draws its reach as a dashed `mod` trail. The values print
+//!   resets both, one undo step per gesture. A press anywhere on the pad or on the point's dot takes
+//!   the drag: at an edge the dot sits half outside the pad, and its outer half grabs it too. The
+//!   point is a 7 px `signal` dot with a 2 px `text` rim over a 16 px halo; a route to either draws its reach as a dashed `mod` trail. The values print
 //!   below in `value` after their letters in `text.faint`.
 //! - **Model picker:** the models numbered in the firmware's order, as many columns as models up
 //!   to eight ([`columns`]); a picker with more than one group labels them in a 92 px column on the
@@ -36,6 +37,8 @@ pub const MAX_COLUMNS: usize = 8;
 /// The pad point's dot, rim and halo radii.
 const DOT: f32 = 7.0;
 const HALO: f32 = 16.0;
+/// How far from the point a press grabs it: the dot and its rim.
+pub(crate) const GRAB: f32 = DOT + 2.0;
 /// A picker button's inner padding left of its number and right of its short name (the clip
 /// is 2 px in), and the gap between the number and the name.
 pub const BUTTON_PAD: [f32; 2] = [5.0, 3.0];
@@ -152,7 +155,10 @@ pub(crate) fn pad(app: &mut StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, spec: 
         p.line_segment([pos2(x, plot.min.y), pos2(x, plot.max.y)], Stroke::new(1.0, t.grid));
         p.line_segment([pos2(plot.min.x, y), pos2(plot.max.x, y)], Stroke::new(1.0, t.grid));
     }
-    let resp = ui.interact(rect, egui::Id::new((spec.salt, dev.uid())), Sense::click_and_drag());
+    // The point's dot takes a press as the pad does: at an edge (a parameter at its end) half of it
+    // lies outside the pad, and a press there used to miss.
+    let grab = Rect::from_center_size(display_well::to_screen(plot, norm), egui::Vec2::splat(2.0 * GRAB));
+    let resp = ui.interact(rect.union(grab), egui::Id::new((spec.salt, dev.uid())), Sense::click_and_drag());
     crate::help::hover(ui, &resp, spec.help);
     let mut new = None;
     if resp.dragged() || resp.drag_started() {
