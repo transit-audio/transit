@@ -290,7 +290,7 @@ fn a_port_switched_off_while_playing_gets_its_owed_stop_and_nothing_after() {
     assert_eq!(r.bytes(&out), [vec![START], vec![STOP]], "nothing after the owed Stop");
 }
 
-/// Session replacement while the device runs: the replacement stops it once (the transport's Stop),
+/// Session replacement while the device runs (hardware check 10): the replacement stops it once,
 /// nothing jumps afterwards, the stored sync settings stay and the port stays served; the new
 /// session's play starts it again from bar 1.
 #[test]
@@ -300,10 +300,10 @@ fn a_session_replacement_stops_the_device_once_and_keeps_the_settings() {
     r.run("transport.play", json!({})).unwrap();
     r.until("the device started", |r| r.bytes(&out) == [vec![START]]);
     r.steps(10);
-    r.run("transport.stop", json!({})).unwrap();
-    r.until("stopped", |r| !r.app.is_playing());
     r.run("session.new", json!({})).unwrap();
+    r.until("the replacement stopped the device", |r| r.bytes(&out).len() > 1);
     r.steps(20);
+    assert!(!r.app.is_playing());
     assert_eq!(r.bytes(&out)[..2], [vec![START], vec![STOP]]);
     assert!(r.bytes(&out)[2..].iter().all(|m| m[0] == 0xf2), "after the Stop only a stopped Song Position may follow: {:?}", r.bytes(&out));
     assert!(r.app.ui.midi_sync.output(&sync_port!(&out)).is_some_and(|o| o.transport), "machine preferences are kept");
