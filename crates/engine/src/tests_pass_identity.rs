@@ -298,13 +298,19 @@ fn duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing() {
         s.sources.last_mut().unwrap().unsaved = false;
         s.unplaced_takes.push(UnplacedTake::new(audio.display().to_string(), "refused".into(), Some(src), false).member_of(P, index, t));
     };
-    let cases: [(&str, &dyn Fn(&mut Session)); 3] = [
+    let cases: [(&str, &dyn Fn(&mut Session)); 4] = [
         ("two entries for take 0", &|s| {
             entry(s, 0, a);
             entry(s, 0, a);
         }),
         ("take 3 of a plan of one", &|s| entry(s, 3, a)),
         ("take 0 on another track", &|s| entry(s, 0, b)),
+        // Another source, which nothing plays, names the take file: the file is the pass's media.
+        ("another source naming the take file", &|s| {
+            entry(s, 3, a);
+            crate::io::add_source(s, "A_01 again", buf(), Some(&audio.display().to_string()), transit_audio_io::FileFormat::Wav);
+            s.sources.last_mut().unwrap().unsaved = false;
+        }),
     ];
     // Reads are confined to the autosave root (`file_access`): a read of the pass's take file is
     // refused, and recovery reports it as missing media. A consistent listing shows the seam sees it.
@@ -338,6 +344,57 @@ fn duplicate_or_inconsistent_member_indices_place_nothing_and_read_nothing() {
         assert!(r.session().tracks.iter().all(|t| t.clips().is_empty()), "{what}: nothing placed");
         write_take(&audio, L);
     }
+}
+
+/// A converted take of pass P (its audio only in memory, as Stop keeps it) whose listing is not
+/// consistent: recovery reads nothing of it, so its audio stays in the crash folder's copy. Saving
+/// the recovered document, then discarding the offer, leaves the saved session whole: it names a
+/// copy of its own and reopens with the take's audio and its entry. A clip on the timeline that
+/// plays the same source is placed material, not the pass: recovery loads it and it plays.
+#[test]
+fn a_held_take_survives_a_save_and_the_discard_of_its_crash_folder() {
+    // Every case reports: the failures are collected.
+    let mut failed = Vec::new();
+    for shared in [false, true] {
+        let mut check = |ok: bool, what: String| {
+            if !ok {
+                failed.push(format!("shared {shared}: {what}"));
+            }
+        };
+        let root = fresh(if shared { "identity-held-shared" } else { "identity-held" });
+        let mut e = Engine::default();
+        let (a, b) = (track(&mut e, "A", "audio"), track(&mut e, "B", "audio"));
+        let take = root.join("Untitled/Audio Files/A_01.wav");
+        write_take_at(&take, 44_100, 44_100);
+        let p = Recording { rate: 44_100, ..plan_of(Some(P), &[(a, &take)]) };
+        let buf = transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800]] };
+        let s = e.session_mut();
+        let src = crate::io::add_source(s, "A_01", buf, None, transit_audio_io::FileFormat::Wav);
+        assert!(s.sources[0].unsaved, "converted: only in memory");
+        // Take 3 of a plan of one: the listing is not consistent.
+        s.unplaced_takes.push(UnplacedTake::new(take.display().to_string(), "refused".into(), Some(src), false).member_of(P, 3, a));
+        if shared {
+            let id = s.new_clip_id();
+            s.track_mut(b).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "A_01", src, 0, 0, 4_800));
+        }
+        let left = crash(&root.join("Autosave"), e.session(), None, &p);
+        let mut r = Engine::default();
+        let rec = recover(&mut r, &left).unwrap();
+        assert_eq!(rec.refused.as_deref(), Some(UNREADABLE_KEPT.trim_end_matches('.')), "shared {shared}");
+        let loaded = r.session().pool.get(src).is_some();
+        check(loaded == shared, format!("loaded only for the clip that plays it (loaded: {loaded})"));
+        let song = root.join("Saved/Song.transit");
+        crate::io::save_session(&mut r, &song.display().to_string()).unwrap();
+        discard(&left);
+        assert!(!left.dir.exists(), "the offer is discarded");
+        let mut back = Engine::default();
+        let missing = crate::io::open_session(&mut back, &song.display().to_string()).unwrap();
+        check(missing.is_empty(), format!("nothing of the saved session was in the discarded folder: {missing:?}"));
+        let audio = back.session().pool.get(src).map(|x| x.buffer.channels.clone());
+        check(audio == Some(vec![vec![0.25; 4_800]]), "the take's audio, whole".into());
+        check(of_pass(&back, P).len() == 1, "still listed".into());
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// A pass refused live, retained with its own copy of the journal, then refused again by the

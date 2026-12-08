@@ -102,6 +102,28 @@ fn saving_to_another_file_never_shares_the_identity() {
     assert_eq!((file_id(&elsewhere), file_id(&song)), (Some(moved), Some(created)));
 }
 
+/// Save Session to a file link that leads to the document's own file: the save renames its file
+/// over the link, never through it, so the link's place becomes a file of its own, apart from the
+/// document's file. It is a save to another file: it gets a new identity and the old file keeps its
+/// own. (Unix only: making a file link on Windows needs a privilege tests do not have.)
+#[cfg(unix)]
+#[test]
+fn saving_through_a_link_to_the_own_file_never_shares_the_identity() {
+    let d = fresh("session-identity-save-link");
+    let mut e = Engine::default();
+    e.execute("session.new", &json!({"name": "Song"})).unwrap();
+    let created = e.session().id.expect("a new session has an identity");
+    let song = d.join("Song.transit");
+    save(&mut e, "session.save", &song);
+    let link = d.join("Link.transit");
+    std::os::unix::fs::symlink(&song, &link).unwrap();
+    save(&mut e, "session.save", &link);
+    assert!(!std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the save replaced the link with a file");
+    let moved = e.session().id.expect("an identity after the save");
+    assert_ne!(moved, created, "two files never share one");
+    assert_eq!((file_id(&link), file_id(&song)), (Some(moved), Some(created)));
+}
+
 /// A Save As whose write fails (a folder stands at the session file's path, so the written file
 /// cannot replace it) leaves the open document's identity as it was.
 #[test]
