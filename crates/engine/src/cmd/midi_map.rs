@@ -1,7 +1,9 @@
 //! MIDI Learn commands (ADR 0028): arm a learn, map and unmap controls, list mappings.
 //!
 //! `midi.map` and `midi.unmap` change the session's mappings (one undo step) or, with
-//! `scope: "profile"`, this machine's controller profile (no undo step, like the I/O map).
+//! `scope: "profile"`, this machine's controller profile (no undo step, like the I/O map). A
+//! `midi.map` with `from` moves a mapping: one command, so a move between the session and the
+//! profile is one undo step that restores both stores (`crate::midi_undo`).
 
 use super::*;
 use crate::cmd;
@@ -30,7 +32,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Map MIDI Control",
             [],
             None,
-            "{source: {port, channel?: 1..16|any, kind: cc|note, number: 0..127}, target, mode?: pickup|jump|scaled, range?: [min, max] (0..1), toggle?: bool, pass_through?: bool (also reach the track's routes; default false), scope?: session|profile}",
+            "{source: {port, channel?: 1..16|any, kind: cc|note, number: 0..127}, target, mode?: pickup|jump|scaled, range?: [min, max] (0..1), toggle?: bool, pass_through?: bool (also reach the track's routes; default false), scope?: session|profile, from?: {target, scope?, port? (a transport target's port)} (move: that mapping goes in the same step)}",
             always,
             map
         ),
@@ -39,7 +41,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Forget MIDI Mapping",
             [],
             None,
-            "{target, scope?: session|profile} — without scope the session's mapping goes first, then the profile's",
+            "{target, scope?: session|profile, port?} — without scope the session's mapping goes first, then the profile's; a transport target goes from every port's profile, or with `port` from that port's only",
             always,
             unmap
         ),
@@ -166,6 +168,59 @@ fn map(e: &mut Engine, p: &Value) -> Result<Value> {
         m.pass_through = t.as_bool().ok_or_else(|| bad(id, "`pass_through` must be a boolean"))?;
     }
     m.validate().map_err(|why| bad(id, why))?;
+    // A move: the mapping it moves must be there; it goes once the new one is stored.
+    let from = match p.get("from") {
+        None | Some(Value::Null) => None,
+        Some(f) => Some(moved(e, id, f)?),
+    };
+    let Some(from) = from else { return store_mapping(e, id, scope, &target, m) };
+    let port = m.source.port.clone();
+    let before = e.midi_profile.clone();
+    let r = store_mapping(e, id, scope, &target, m)?;
+    let same = from.scope == scope && from.target == target && from.port.as_ref().is_none_or(|p| *p == port);
+    if !same {
+        remove(e, &from.target, from.scope, from.port.as_deref());
+    }
+    e.note_profile_edit(&before);
+    Ok(r)
+}
+
+/// The mapping a move takes away: its target as its scope stores it, the scope, and a transport
+/// target's port.
+struct Moved {
+    target: ControlTarget,
+    scope: Scope,
+    port: Option<String>,
+}
+
+fn moved(e: &Engine, id: &str, f: &Value) -> Result<Moved> {
+    let scope = scope_of(f, id)?.unwrap_or(Scope::Session);
+    let target = normalize(e, id, target_param(f, id).map_err(|_| bad(id, "`from` needs a `target`"))?, scope)?;
+    let port = str_param(f, "port").map(str::to_string);
+    let transport = matches!(target.control, Control::Transport(_));
+    if transport != port.is_some() {
+        return Err(bad(id, "`from.port` names a transport target's port, and only that"));
+    }
+    let there = match (&port, scope) {
+        (Some(p), _) => e.midi_transport.get(p).is_some_and(|x| x.mappings.iter().any(|m| m.target == target)),
+        (None, Scope::Session) if matches!(target.control, Control::Macro(_)) => macro_source(e, &target).is_some(),
+        (None, Scope::Session) => e.session().midi_mappings.for_target(&target).is_some(),
+        (None, Scope::Profile) => e.midi_profile.for_target(&target).is_some(),
+    };
+    if !there {
+        return Err(bad(id, "the mapping to move is gone"));
+    }
+    Ok(Moved { target, scope, port })
+}
+
+/// A rack macro's stored source.
+fn macro_source<'a>(e: &'a Engine, t: &ControlTarget) -> Option<&'a MidiSource> {
+    let (Strip::Track(rack), Control::Macro(n)) = (t.strip, &t.control) else { return None };
+    e.session().track(rack)?.rack.as_ref()?.macros.get(usize::from(*n))?.midi.as_ref()
+}
+
+/// Store a validated mapping of `target` (as `scope` stores it).
+fn store_mapping(e: &mut Engine, id: &str, scope: Scope, target: &ControlTarget, m: Mapping) -> Result<Value> {
     if matches!(target.control, Control::Transport(_)) {
         let replaced = e.midi_transport.entry(m.source.port.clone()).or_default().set(m).map_err(|why| bad(id, why))?;
         e.learn = None;
@@ -173,7 +228,7 @@ fn map(e: &mut Engine, p: &Value) -> Result<Value> {
         return Ok(json!({"target": target.to_string(), "scope": scope, "replaced": replaced}));
     }
     if let Control::Macro(n) = target.control {
-        return map_macro(e, id, scope, &target, usize::from(n), m.source);
+        return map_macro(e, id, scope, target, usize::from(n), m.source);
     }
     let replaced = match scope {
         Scope::Session => store(&mut e.session_mut().midi_mappings, m.clone()),
@@ -183,7 +238,7 @@ fn map(e: &mut Engine, p: &Value) -> Result<Value> {
             was
         }
     };
-    if e.learn.as_ref().is_some_and(|l| l.target == target && l.scope == scope) {
+    if e.learn.as_ref().is_some_and(|l| l.target == *target && l.scope == scope) {
         e.learn = None;
         e.midi_profile_revision = e.midi_profile_revision.wrapping_add(1);
     }
@@ -230,9 +285,51 @@ fn store(set: &mut MappingSet, m: Mapping) -> usize {
     before + 1 - set.len()
 }
 
+/// Remove the mapping of `t` (as `scope` stores it); a transport target from `port`'s profile,
+/// or from every port's without one. Whether one went.
+fn remove(e: &mut Engine, t: &ControlTarget, scope: Scope, port: Option<&str>) -> bool {
+    if matches!(t.control, Control::Transport(_)) {
+        let mut removed = false;
+        for (name, profile) in e.midi_transport.iter_mut() {
+            if port.is_some_and(|p| p != name) {
+                continue;
+            }
+            let before = profile.mappings.len();
+            profile.mappings.retain(|m| m.target != *t);
+            removed |= before != profile.mappings.len();
+        }
+        e.midi_profile_revision = e.midi_profile_revision.wrapping_add(1);
+        return removed;
+    }
+    match scope {
+        Scope::Session if matches!(t.control, Control::Macro(_)) => {
+            if macro_source(e, t).is_none() {
+                return false;
+            }
+            let (Strip::Track(rack), Control::Macro(n)) = (t.strip, &t.control) else { return false };
+            if let Some(m) = e.session_mut().track_mut(rack).and_then(|r| r.rack.as_mut()).and_then(|r| r.macros.get_mut(usize::from(*n))) {
+                m.midi = None;
+            }
+            true
+        }
+        Scope::Session => e.session().midi_mappings.for_target(t).is_some() && e.session_mut().midi_mappings.remove(t),
+        Scope::Profile => {
+            let removed = e.midi_profile.remove(t);
+            if removed {
+                e.midi_profile_revision = e.midi_profile_revision.wrapping_add(1);
+            }
+            removed
+        }
+    }
+}
+
 fn unmap(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "midi.unmap";
     let target = target_param(p, id)?;
+    let port = str_param(p, "port");
+    if port.is_some() && !matches!(target.control, Control::Transport(_)) {
+        return Err(bad(id, "`port` names a transport target's port"));
+    }
     let scopes: Vec<Scope> = match scope_of(p, id)? {
         Some(s) => vec![s],
         None => vec![Scope::Session, Scope::Profile],
@@ -240,44 +337,10 @@ fn unmap(e: &mut Engine, p: &Value) -> Result<Value> {
     for scope in scopes {
         let t = normalize(e, id, target.clone(), scope)?;
         if matches!(t.control, Control::Transport(_)) {
-            let mut removed = false;
-            for profile in e.midi_transport.values_mut() {
-                let before = profile.mappings.len();
-                profile.mappings.retain(|m| m.target != t);
-                removed |= before != profile.mappings.len();
-            }
-            e.midi_profile_revision = e.midi_profile_revision.wrapping_add(1);
+            let removed = remove(e, &t, scope, port);
             return Ok(json!({"removed": removed}));
         }
-        let removed = match scope {
-            Scope::Session if matches!(t.control, Control::Macro(_)) => {
-                let (Strip::Track(rack), Control::Macro(n)) = (t.strip, &t.control) else { continue };
-                let m = e.session().track(rack).and_then(|r| r.rack.as_ref()).and_then(|r| r.macros.get(usize::from(*n)));
-                if m.is_some_and(|m| m.midi.is_some()) {
-                    if let Some(m) = e.session_mut().track_mut(rack).and_then(|r| r.rack.as_mut()).and_then(|r| r.macros.get_mut(usize::from(*n))) {
-                        m.midi = None;
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
-            Scope::Session => {
-                if e.session().midi_mappings.for_target(&t).is_none() {
-                    false
-                } else {
-                    e.session_mut().midi_mappings.remove(&t)
-                }
-            }
-            Scope::Profile => {
-                let removed = e.midi_profile.remove(&t);
-                if removed {
-                    e.midi_profile_revision = e.midi_profile_revision.wrapping_add(1);
-                }
-                removed
-            }
-        };
-        if removed {
+        if remove(e, &t, scope, None) {
             return Ok(json!({"target": t.to_string(), "scope": scope}));
         }
     }
@@ -478,5 +541,119 @@ mod replace_tests {
         e.execute("midi.map", &json!({"source": src, "target": format!("track:{t}:volume"), "pass_through": true})).unwrap();
         assert!(e.session().midi_mappings.iter().next().unwrap().pass_through);
         assert!(e.execute("midi.map", &json!({"source": src, "target": format!("track:{t}:volume"), "pass_through": 3})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::demo::demo_engine;
+    use serde_json::{Value, json};
+
+    fn src(port: &str, cc: u8) -> Value {
+        json!({"port": port, "channel": 1, "kind": "cc", "number": cc})
+    }
+
+    fn ports_with(e: &crate::Engine, target: &str) -> Vec<String> {
+        e.midi_transport().iter().filter(|(_, p)| p.mappings.iter().any(|m| m.target.to_string() == target)).map(|(n, _)| n.clone()).collect()
+    }
+
+    #[test]
+    fn unmap_with_a_port_removes_that_ports_transport_target_only() {
+        let mut e = demo_engine();
+        for port in ["Port A", "Port B"] {
+            e.execute("midi.map", &json!({"source": src(port, 20), "target": "transport:play", "scope": "profile"})).unwrap();
+        }
+        let r = e.execute("midi.unmap", &json!({"target": "transport:play", "scope": "profile", "port": "Port A"})).unwrap();
+        assert_eq!(r["removed"], true);
+        assert_eq!(ports_with(&e, "transport:play"), ["Port B"]);
+        let r = e.execute("midi.unmap", &json!({"target": "transport:play", "scope": "profile", "port": "Port A"})).unwrap();
+        assert_eq!(r["removed"], false, "nothing left on that port");
+        // Without a port, as before: every port's.
+        e.execute("midi.map", &json!({"source": src("Port A", 20), "target": "transport:play", "scope": "profile"})).unwrap();
+        e.execute("midi.unmap", &json!({"target": "transport:play", "scope": "profile"})).unwrap();
+        assert!(ports_with(&e, "transport:play").is_empty());
+        let t = e.session().tracks[0].id.0;
+        assert!(e.execute("midi.unmap", &json!({"target": format!("track:{t}:volume"), "port": "Port A"})).is_err(), "a port names a transport port");
+    }
+
+    #[test]
+    fn a_move_between_the_session_and_the_profile_is_one_undo_step_for_both_stores() {
+        let mut e = demo_engine();
+        let t = e.session().tracks[0].id.0;
+        let vol = format!("track:{t}:volume");
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "scope": "profile", "range": [0.1, 0.9]})).unwrap();
+        let pushes = e.undo_pushes();
+        // Profile to session.
+        e.execute(
+            "midi.map",
+            &json!({"source": src("K", 7), "target": vol, "range": [0.1, 0.9], "from": {"target": "strip:1:volume", "scope": "profile"}}),
+        )
+        .unwrap();
+        assert_eq!(e.undo_pushes(), pushes + 1);
+        assert!(e.midi_profile().is_empty());
+        assert_eq!(e.session().midi_mappings.len(), 1);
+        let rev = e.midi_profile_revision();
+        assert!(e.undo());
+        assert!(e.session().midi_mappings.is_empty());
+        let p: Vec<_> = e.midi_profile().iter().map(|m| (m.target.to_string(), m.min)).collect();
+        assert_eq!(p, [("strip:1:volume".to_string(), 0.1)], "undo puts the profile mapping back whole");
+        assert_ne!(e.midi_profile_revision(), rev, "the host is told");
+        assert!(e.redo());
+        assert!(e.midi_profile().is_empty());
+        assert_eq!(e.session().midi_mappings.len(), 1);
+        // Session to profile, then undo: one mapping, not two.
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "scope": "profile", "from": {"target": vol, "scope": "session"}}))
+            .unwrap();
+        assert!(e.session().midi_mappings.is_empty());
+        assert_eq!(e.midi_profile().len(), 1);
+        assert!(e.undo());
+        assert_eq!(e.session().midi_mappings.len(), 1);
+        assert!(e.midi_profile().is_empty());
+        // A profile-only change still makes no undo step.
+        let pushes = e.undo_pushes();
+        e.execute("midi.map", &json!({"source": src("K", 9), "target": "strip:2:pan", "scope": "profile"})).unwrap();
+        e.execute(
+            "midi.map",
+            &json!({"source": src("K", 9), "target": "strip:2:volume", "scope": "profile", "from": {"target": "strip:2:pan", "scope": "profile"}}),
+        )
+        .unwrap();
+        assert_eq!(e.undo_pushes(), pushes);
+        assert_eq!(e.midi_profile().iter().map(|m| m.target.to_string()).collect::<Vec<_>>(), ["strip:2:volume"]);
+    }
+
+    #[test]
+    fn a_refused_move_changes_nothing() {
+        let mut e = demo_engine();
+        e.execute("midi.map", &json!({"source": src("K", 74), "target": "strip:1:plugin:j:mid_gain", "scope": "profile"})).unwrap();
+        let t = e.session().tracks[0].id.0;
+        let pushes = e.undo_pushes();
+        let moved = json!({"source": src("K", 74), "target": format!("track:{t}:plugin:j:mid_gain"), "from": {"target": "strip:1:plugin:j:mid_gain", "scope": "profile"}});
+        let err = e.execute("midi.map", &moved).unwrap_err().to_string();
+        assert!(err.contains("no plug-in"), "{err}");
+        assert_eq!(e.midi_profile().len(), 1, "the profile keeps it");
+        assert!(e.session().midi_mappings.is_empty());
+        assert_eq!(e.undo_pushes(), pushes);
+        // A move whose mapping is gone is refused too.
+        let gone = json!({"source": src("K", 75), "target": format!("track:{t}:pan"), "from": {"target": "strip:3:pan", "scope": "profile"}});
+        assert!(e.execute("midi.map", &gone).is_err());
+        assert!(e.session().midi_mappings.is_empty());
+    }
+
+    #[test]
+    fn a_transport_move_between_ports_leaves_other_ports_alone() {
+        let mut e = demo_engine();
+        for port in ["Port A", "Port C"] {
+            e.execute("midi.map", &json!({"source": src(port, 20), "target": "transport:play", "scope": "profile"})).unwrap();
+        }
+        e.execute("midi.map", &json!({"source": src("Port B", 20), "target": "transport:play", "scope": "profile", "from": {"target": "transport:play", "scope": "profile", "port": "Port A"}}))
+            .unwrap();
+        assert_eq!(ports_with(&e, "transport:play"), ["Port B", "Port C"]);
+        e.execute("midi.map", &json!({"source": src("Port B", 20), "target": "transport:stop", "scope": "profile", "from": {"target": "transport:play", "scope": "profile", "port": "Port B"}}))
+            .unwrap();
+        assert_eq!(ports_with(&e, "transport:play"), ["Port C"]);
+        assert_eq!(ports_with(&e, "transport:stop"), ["Port B"]);
+        let bad = json!({"source": src("Port B", 21), "target": "transport:cycle", "scope": "profile", "from": {"target": "transport:play", "scope": "profile"}});
+        assert!(e.execute("midi.map", &bad).is_err(), "a transport move names its port");
     }
 }

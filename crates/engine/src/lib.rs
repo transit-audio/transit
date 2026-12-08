@@ -24,6 +24,7 @@ pub mod kept;
 pub mod kept_pass;
 pub mod midi_journal;
 pub mod midi_take;
+mod midi_undo;
 pub mod path_latency;
 pub mod presets;
 pub mod retime;
@@ -186,6 +187,9 @@ struct HistoryEntry {
     /// Hosted plug-in slots whose stored state this step loaded (issue #68): undoing or redoing
     /// it asks the UI to load the stored state into the live instance.
     states: Vec<(TrackId, usize)>,
+    /// This machine's controller profile as the step changed it (a mapping moved between the
+    /// session and the profile): undoing or redoing the step changes the profile back or again.
+    profile: Vec<midi_undo::ProfileEdit>,
 }
 
 /// An armed MIDI Learn: the next controller message becomes a mapping of `target` in `scope`.
@@ -274,6 +278,9 @@ pub struct Engine {
     /// Slots the command running now loaded a state into ([`Engine::mark_state_load`]); its undo
     /// step takes them.
     state_marks: Vec<(TrackId, usize)>,
+    /// The profile changes the command running now made that its undo step takes
+    /// ([`Engine::note_profile_edit`]).
+    profile_marks: Vec<midi_undo::ProfileEdit>,
     /// The machine's Middle C setting for text a command writes for a person (ADR 0051 decision
     /// 5): the app sets it from `ui.json` at startup and on every `options.middle_c`. Only
     /// `note_name` calls that build message text read it; no parser does, and no result field
@@ -354,6 +361,7 @@ impl Engine {
             slice_candidates: slice_detect::Candidates::default(),
             state_restores: Vec::new(),
             state_marks: Vec::new(),
+            profile_marks: Vec::new(),
             message_middle_c: transit_midi::MiddleC::C3,
             pass_ids: std::collections::VecDeque::new(),
         }
@@ -674,7 +682,8 @@ impl Engine {
         self.keep_edit_mode(&cur);
         self.keep_runtime_state(&cur);
         self.note_state_restores(&h.states);
-        self.redo.push(HistoryEntry { label: h.label, doc: cur, states: h.states });
+        self.apply_profile_edits(&h.profile, false);
+        self.redo.push(HistoryEntry { label: h.label, doc: cur, states: h.states, profile: h.profile });
         self.slice_candidates.observe(&self.doc);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
@@ -687,7 +696,8 @@ impl Engine {
         self.keep_edit_mode(&cur);
         self.keep_runtime_state(&cur);
         self.note_state_restores(&h.states);
-        self.undo.push(HistoryEntry { label: h.label, doc: cur, states: h.states });
+        self.apply_profile_edits(&h.profile, true);
+        self.undo.push(HistoryEntry { label: h.label, doc: cur, states: h.states, profile: h.profile });
         self.slice_candidates.observe(&self.doc);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
@@ -812,7 +822,8 @@ impl Engine {
             return;
         }
         let states = std::mem::take(&mut self.state_marks);
-        self.undo.push(HistoryEntry { label: label.to_string(), doc: before, states });
+        let profile = std::mem::take(&mut self.profile_marks);
+        self.undo.push(HistoryEntry { label: label.to_string(), doc: before, states, profile });
         self.undo_pushes += 1;
         self.redo.clear();
         if self.undo.len() > self.history_limit {
@@ -873,11 +884,14 @@ impl Engine {
             return Err(bad(format!("n is {n} but the history holds {}", transit_model::counted(self.undo.len(), "step"))));
         }
         let keep = self.undo.len() - n;
-        let states: Vec<(TrackId, usize)> = self.undo.drain(keep + 1..).flat_map(|h| h.states).collect();
-        for s in states {
-            if !self.undo[keep].states.contains(&s) {
-                self.undo[keep].states.push(s);
+        let folded: Vec<HistoryEntry> = self.undo.drain(keep + 1..).collect();
+        for h in folded {
+            for s in h.states {
+                if !self.undo[keep].states.contains(&s) {
+                    self.undo[keep].states.push(s);
+                }
             }
+            self.undo[keep].profile.extend(h.profile);
         }
         self.undo[keep].label = label.to_string();
         self.redo.clear();
@@ -915,6 +929,7 @@ impl Engine {
         let rev = self.revision;
         let dirty = self.dirty;
         self.state_marks.clear();
+        self.profile_marks.clear();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let scoped = mode.filter(|m| *m != before.edit.edit_mode).map(|m| {
                 Arc::make_mut(&mut self.doc).edit.edit_mode = m;
@@ -962,6 +977,7 @@ impl Engine {
                     self.push_undo(spec.label, before);
                 }
                 self.state_marks.clear();
+                self.profile_marks.clear();
                 if spec.journal {
                     self.journal.push((id.to_string(), params.clone()));
                 }
