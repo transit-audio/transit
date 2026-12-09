@@ -68,12 +68,13 @@ fn grid() -> StartAlign {
 }
 
 /// Applied at output frame 64 (the next consumed), a Play from 5000 on the grid starts at frame 1500:
-/// the first grid crossing at least the lead (1000 frames) after frame 64. Until then the transport
-/// renders stopped and the readout shows it playing at 5000; its Start record names frame 1500 and
-/// the Play's action; waiting, starting and publishing allocate nothing.
+/// the first grid crossing at least the lead (1000 frames) after frame 64. Its Start record is
+/// published when it is applied, naming frame 1500 and the Play's action, so a sender has the whole
+/// lead; until that frame the transport renders stopped and the readout shows it playing at 5000;
+/// at the frame it starts with no second record. Waiting, starting and publishing allocate nothing.
 #[test]
 fn a_play_on_the_grid_waits_parked_for_its_frame_and_shows_itself_playing() {
-    let (mut control, mut audio, shared, mut consumer, _map) = stopped(1e9 / 48_000.0);
+    let (mut control, mut audio, shared, mut consumer, map) = stopped(1e9 / 48_000.0);
     drained(&mut consumer);
     let play = control.send_action(Command::PlayAligned { from: 5_000, end: None, looped: None, align: grid() }, true).unwrap();
     let mut out = [0.0f32; 128];
@@ -86,23 +87,27 @@ fn a_play_on_the_grid_waits_parked_for_its_frame_and_shows_itself_playing() {
     assert!(!audio.transport.playing, "parked until its frame");
     assert!(shared.playing.load(Ordering::Relaxed), "the readout shows it playing");
     assert_eq!(shared.position.load(Ordering::Relaxed), 5_000, "at its own position");
-    assert!(drained(&mut consumer).iter().all(|e| e.kind == AppliedKind::Span && !e.playing), "no Start before its frame");
+    let records = drained(&mut consumer);
+    assert_eq!(records.iter().map(|e| (e.kind, e.playing)).collect::<Vec<_>>(), [(AppliedKind::Start, true)], "{records:?}");
+    let start = records[0];
+    assert_eq!((start.output_frame, start.position.sample, start.action), (1_500, 5_000, Some(play)));
+    assert_eq!(start.host_ns, map.frame_to_host(map.key, 1_500, H0).ok(), "the frame's presentation");
     let ((), heap) = transit_rt::testing::measure(|| {
         for _ in 0..4 {
             super::super::tests::fill(&mut audio, &mut out);
         }
     });
     assert!(heap.is_zero(), "{heap:?}");
-    let records = drained(&mut consumer);
-    let start = records.iter().find(|e| e.kind == AppliedKind::Start).unwrap();
-    assert_eq!((start.output_frame, start.position.sample, start.action), (1_500, 5_000, Some(play)));
+    assert!(drained(&mut consumer).is_empty(), "no second Start at its frame");
+    assert_eq!(audio.transport.epoch, start.epoch, "the epoch its record named");
     assert!(audio.transport.playing);
     assert_eq!(shared.position.load(Ordering::Relaxed), 5_000 + 1_728 - 1_500, "playing from its frame");
     control.retire(audio.plans, audio.actions);
 }
 
-/// A Stop while the Play waits cancels it: no Start is ever published, the readout stops. A Locate
-/// while it waits starts it at once (off the grid), then locates.
+/// A Stop while the Play waits cancels it: after its Start record the Stop's, the readout stops,
+/// nothing starts. A Locate while it waits starts it at once (off the grid, a Start record of its own
+/// under a later epoch), then locates.
 #[test]
 fn a_stop_cancels_a_waiting_play_and_a_locate_starts_it_at_once() {
     let (mut control, mut audio, shared, mut consumer, _map) = stopped(1e9 / 48_000.0);
@@ -115,8 +120,11 @@ fn a_stop_cancels_a_waiting_play_and_a_locate_starts_it_at_once() {
     for _ in 0..40 {
         fill(&mut audio, 64);
     }
-    let kinds: Vec<AppliedKind> = drained(&mut consumer).iter().filter(|e| e.kind != AppliedKind::Span).map(|e| e.kind).collect();
-    assert_eq!(kinds, [AppliedKind::Start, AppliedKind::Locate, AppliedKind::Stop], "the Locate started it at once");
+    let records: Vec<AppliedEvent> = drained(&mut consumer).into_iter().filter(|e| e.kind != AppliedKind::Span).collect();
+    let kinds: Vec<AppliedKind> = records.iter().map(|e| e.kind).collect();
+    assert_eq!(kinds, [AppliedKind::Start, AppliedKind::Start, AppliedKind::Locate, AppliedKind::Stop], "the Locate started it at once");
+    assert_eq!(records[0].output_frame, 1_500, "the published start");
+    assert!(records[1].epoch > records[0].epoch && records[1].output_frame < 1_500, "the start at once supersedes it: {records:?}");
 
     let (mut control, mut audio, shared2, mut consumer, _map) = stopped(1e9 / 48_000.0);
     drained(&mut consumer);
@@ -127,8 +135,9 @@ fn a_stop_cancels_a_waiting_play_and_a_locate_starts_it_at_once() {
     for _ in 0..40 {
         fill(&mut audio, 64);
     }
-    let kinds: Vec<AppliedKind> = drained(&mut consumer).iter().filter(|e| e.kind != AppliedKind::Span).map(|e| e.kind).collect();
-    assert_eq!(kinds, [AppliedKind::Stop], "no Start: the Stop canceled it");
+    let records: Vec<AppliedEvent> = drained(&mut consumer).into_iter().filter(|e| e.kind != AppliedKind::Span).collect();
+    assert_eq!(records.iter().map(|e| e.kind).collect::<Vec<_>>(), [AppliedKind::Start, AppliedKind::Stop], "the Stop canceled it");
+    assert!(records[1].epoch > records[0].epoch, "the Stop's epoch follows the published start's");
     assert!(!shared2.playing.load(Ordering::Relaxed) && !audio.transport.playing);
     drop(shared);
     control.retire(audio.plans, audio.actions);
@@ -167,19 +176,20 @@ fn idle_clock_runs_into_playback_on_one_grid_end_to_end() {
     sender.bind(consumer.runtime(), consumer.watch());
     let tempo = Arc::new(TempoMap::default());
     let host = |frame: u64| map.frame_to_host(map.key, frame, H0).unwrap();
-    let mut wires: Vec<Wire> = Vec::new();
+    let mut wires: Vec<(u64, Wire)> = Vec::new();
     let mut now = H0;
     // The worker observes each record right after the callback published it, and dispatches what is
     // due up to the presentation of the callback's next consumed frame.
-    let pass = |sender: &mut Sender, audio: &Audio, consumer: &mut Consumer, wires: &mut Vec<Wire>, now: &mut u64| {
+    let pass = |sender: &mut Sender, audio: &Audio, consumer: &mut Consumer, wires: &mut Vec<(u64, Wire)>, now: &mut u64| {
         for e in drained(consumer) {
             sender.observe(&e, &tempo, e.plan, *now);
         }
         let until = host(audio.transport.timeline.next_output());
         while let Some(due) = sender.next_deadline().filter(|&d| d <= until) {
             *now = (*now).max(due);
-            sender.dispatch(*now, &mut |w| {
-                wires.push(*w);
+            let at = *now;
+            sender.dispatch(at, &mut |w| {
+                wires.push((at, *w));
                 Outcome::Sent
             });
         }
@@ -197,6 +207,8 @@ fn idle_clock_runs_into_playback_on_one_grid_end_to_end() {
         fill(&mut audio, 64);
         pass(&mut sender, &audio, &mut consumer, &mut wires, &mut now);
     }
+    assert!(wires.iter().all(|(sent, w)| !w.late && *sent == w.deadline_ns), "every message sent on its deadline: {wires:?}");
+    let wires: Vec<Wire> = wires.into_iter().map(|(_, w)| w).collect();
     let ticks: Vec<u64> = wires.iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
     assert!(ticks.len() > 30, "{} ticks", ticks.len());
     let period = 1000.0 * ns_per_frame;

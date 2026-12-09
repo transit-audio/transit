@@ -186,7 +186,8 @@ struct Deferred {
     looped: Option<Range>,
     /// The output frame presenting `from`.
     at: u64,
-    cause: Option<action_lane::Sequence>,
+    /// The transport epoch its published Start record names.
+    epoch: u64,
 }
 
 /// See [`Transport::hold`].
