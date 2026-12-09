@@ -4,8 +4,8 @@
 use super::*;
 use crate::editor_window::{EditorWindow, HeaderCell, TEST_GLOBALS};
 use std::sync::{MutexGuard, PoisonError};
-use windows_sys::Win32::Foundation::RECT;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GW_OWNER, GetClientRect, GetWindow, GetWindowRect, SendMessageW, WM_CLOSE};
+use windows_sys::Win32::Foundation::{LRESULT, RECT, WPARAM};
+use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GetClientRect, GetWindow, GetWindowRect, SendMessageW, WM_CLOSE};
 
 /// Holds the process-wide follow state for one test and puts it back (off, not parked) after.
 struct Globals {
@@ -46,17 +46,180 @@ fn ex_style(hwnd: *mut std::ffi::c_void) -> u32 {
     unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 }
 }
 
-/// Whether `upper` is above `lower` in the z-order.
+/// The desktop's top-level windows, top of the z-order first, as one snapshot. `EnumWindows` lists
+/// them all before it calls back, so other applications' windows that come, go or move meanwhile
+/// cannot end the list early or loop it, as a walk with `GetWindow` can.
+fn z_order() -> Vec<usize> {
+    unsafe extern "system" fn push(hwnd: HWND, found: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: `found` is the `Vec` passed to `EnumWindows` below, alive and not otherwise
+        // borrowed for the whole enumeration, which calls this on the calling thread.
+        let found = unsafe { &mut *(found as *mut Vec<usize>) };
+        found.push(hwnd as usize);
+        1
+    }
+    let mut found: Vec<usize> = Vec::new();
+    // SAFETY: a callback of the documented signature and an `LPARAM` pointing to `found`, which
+    // outlives the call; the enumeration sends no message.
+    unsafe { EnumWindows(Some(push), (&raw mut found) as LPARAM) };
+    found
+}
+
+/// Whether `upper` is above `lower` in the z-order (both live top-level windows).
 fn above(upper: *mut std::ffi::c_void, lower: *mut std::ffi::c_void) -> bool {
-    let mut w = upper;
-    while !w.is_null() {
-        // SAFETY: a query on a window handle (any value is accepted).
-        w = unsafe { GetWindow(w, GW_HWNDNEXT) };
-        if w == lower {
-            return true;
+    let z = z_order();
+    let at = |w: *mut std::ffi::c_void| z.iter().position(|&x| x == w as usize);
+    matches!((at(upper), at(lower)), (Some(u), Some(l)) if u < l)
+}
+
+thread_local! {
+    /// The window procedure a [`ZOrderMoves`] subclass forwards to (0: none installed).
+    static NEXT_PROC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// For every z-order change of the watched frame, whether it was topmost after the change.
+    static Z_MOVES: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records the z-order changes of an editor frame of this thread, and for each whether it left the
+/// frame in the topmost band, by subclassing it for the test; takes the subclass out again on drop
+/// (before the frame is closed). Windows replaces the special places a caller asks for
+/// (`HWND_TOP`, `HWND_TOPMOST`, ...) with the window to go behind before it reports a move, so
+/// where the frame ended up is what can be watched.
+struct ZOrderMoves {
+    hwnd: HWND,
+}
+
+impl ZOrderMoves {
+    fn watch(hwnd: HWND) -> ZOrderMoves {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GWLP_WNDPROC;
+        let watcher: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT = Self::watcher;
+        // SAFETY: a live window of this thread; the new procedure has the window procedure's
+        // signature and forwards every message to the one it replaces, saved before any message
+        // can reach it (the swap sends none).
+        let next = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (watcher as usize).cast_signed()) };
+        assert_ne!(next, 0);
+        NEXT_PROC.with(|p| p.set(next));
+        Z_MOVES.with(|z| z.borrow_mut().clear());
+        ZOrderMoves { hwnd }
+    }
+
+    /// The z-order changes since the last call, oldest first: whether each left the frame topmost.
+    fn take() -> Vec<bool> {
+        Z_MOVES.with(|z| std::mem::take(&mut *z.borrow_mut()))
+    }
+
+    unsafe extern "system" fn watcher(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcW, WINDOWPOS, WM_WINDOWPOSCHANGED, WNDPROC, WS_EX_TOPMOST};
+        if msg == WM_WINDOWPOSCHANGED {
+            // SAFETY: for this message `lparam` points to a `WINDOWPOS`, valid for the call.
+            let pos = unsafe { &*(lparam as *const WINDOWPOS) };
+            if pos.flags & SWP_NOZORDER == 0 {
+                Z_MOVES.with(|z| z.borrow_mut().push(ex_style(hwnd) & WS_EX_TOPMOST != 0));
+            }
+        }
+        // SAFETY: the frame's own procedure as `SetWindowLongPtrW` returned it (non-zero, checked
+        // when it was saved): a function pointer, or a handle `CallWindowProcW` accepts in its place.
+        let next = unsafe { std::mem::transmute::<isize, WNDPROC>(NEXT_PROC.with(std::cell::Cell::get)) };
+        // SAFETY: this message, unchanged, for the procedure that handled it before the subclass.
+        unsafe { CallWindowProcW(next, hwnd, msg, wparam, lparam) }
+    }
+}
+
+impl Drop for ZOrderMoves {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GWLP_WNDPROC;
+        // SAFETY: the live window of this thread `watch` subclassed, given its own procedure back.
+        unsafe { SetWindowLongPtrW(self.hwnd, GWLP_WNDPROC, NEXT_PROC.with(std::cell::Cell::get)) };
+    }
+}
+
+/// The test's stand-in for the UI thread (issue #265): a thread of its own with a main window and a
+/// window of another application, both off-screen tool windows (no taskbar button, not in Alt-Tab)
+/// that nothing outside the test can reach or move. It brings one of them to the top of the windows
+/// that are not topmost, where activation puts a window, only when the test asks, and answers once
+/// it has; between requests it waits on the channel and owns nothing the editor thread waits for.
+struct UiThread {
+    ask: std::sync::mpsc::Sender<Option<usize>>,
+    done: std::sync::mpsc::Receiver<()>,
+    main: usize,
+    other: usize,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl UiThread {
+    fn start() -> UiThread {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_POPUP};
+        let (ask, asked) = std::sync::mpsc::channel::<Option<usize>>();
+        let (answer, done) = std::sync::mpsc::channel::<()>();
+        let (made, made_rx) = std::sync::mpsc::channel::<(usize, usize)>();
+        let thread = std::thread::spawn(move || {
+            let class = super::super::wide("STATIC");
+            let window = || {
+                // SAFETY: a system class by its null-terminated name; a top-level popup of this
+                // thread, off-screen, with no parent, menu, module or creation data.
+                let w = unsafe {
+                    CreateWindowExW(
+                        TOOL | WS_EX_NOACTIVATE,
+                        class.as_ptr(),
+                        std::ptr::null(),
+                        WS_POPUP,
+                        -6000,
+                        -6000,
+                        120,
+                        80,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                        std::ptr::null(),
+                    )
+                };
+                assert!(!w.is_null());
+                // SAFETY: a live window of this thread, shown without activation.
+                unsafe { ShowWindow(w, SW_SHOWNA) };
+                w
+            };
+            let (main, other) = (window(), window());
+            made.send((main as usize, other as usize)).unwrap();
+            while let Ok(Some(w)) = asked.recv() {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                // SAFETY: one of this thread's two live windows: only its z-order changes, and it
+                // ends where it started, not topmost.
+                unsafe {
+                    SetWindowPos(w as HWND, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                    SetWindowPos(w as HWND, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+                answer.send(()).unwrap();
+            }
+            // SAFETY: this thread's two live windows, destroyed by the thread that made them.
+            unsafe {
+                DestroyWindow(main);
+                DestroyWindow(other);
+            }
+        });
+        let (main, other) = made_rx.recv().unwrap();
+        UiThread { ask, done, main, other, thread: Some(thread) }
+    }
+
+    /// Brings `w` (one of the thread's windows) to the front, as activating it does.
+    fn front(&self, w: usize) {
+        self.ask.send(Some(w)).unwrap();
+        self.done.recv().unwrap();
+    }
+
+    fn main(&self) -> *mut std::ffi::c_void {
+        self.main as *mut std::ffi::c_void
+    }
+
+    fn other(&self) -> *mut std::ffi::c_void {
+        self.other as *mut std::ffi::c_void
+    }
+}
+
+impl Drop for UiThread {
+    fn drop(&mut self) {
+        let _ = self.ask.send(None);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
-    false
 }
 
 fn close_by_user(w: &EditorWindow) {
@@ -199,23 +362,25 @@ fn a_late_request_follows_what_the_ui_did_since_and_records_nothing() {
 }
 
 /// Issue #265: the editors' thread is never the foreground thread (the main window, on the UI
-/// thread, was just activated), and Windows keeps a window that such a thread brings to the top
-/// below the foreground window. Front, the restore's front and a raise must still put the editor
-/// above it, unactivated and not left topmost. The foreground window of another thread or process
-/// (whatever the desktop has in front) stands in for the main window; the editor is off-screen.
+/// thread, was just activated), and a window such a thread brings to `HWND_TOP` can stay below the
+/// foreground window. Front, the restore's front and a raise must still put the editor above the
+/// main window, unactivated and not left topmost.
+///
+/// Every window whose order is asserted is the test's own, off-screen and out of the user's reach:
+/// the editor on this thread and the main window on a thread of the test's ([`UiThread`]), which
+/// brings it to the top of the windows that are not topmost before each request, where activation
+/// puts the real one. Whatever the desktop does meanwhile (another application activated, a window
+/// opened or closed) cannot change their order. Whether a plain `HWND_TOP` stops below the
+/// foreground window depends on which window that is and on the process that owns it, which a test
+/// cannot choose without taking the foreground from the user; so the editor's moves are also watched
+/// ([`ZOrderMoves`]): into the topmost band and out of it, which ends above every window that is not
+/// topmost, the foreground window included.
 #[test]
-fn front_and_raise_bring_an_editor_above_the_foreground_window_of_another_thread() {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, HWND_BOTTOM, WS_EX_TOPMOST};
+fn front_and_raise_bring_an_editor_above_the_main_window_of_another_thread() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, HWND_BOTTOM, WS_EX_TOPMOST};
     let _g = Globals::follow(true);
-    // SAFETY: no arguments.
-    let main = unsafe { GetForegroundWindow() };
-    // SAFETY: accepts any handle; a null process id pointer is allowed.
-    let main_thread = unsafe { GetWindowThreadProcessId(main, std::ptr::null_mut()) };
-    // SAFETY: no arguments.
-    if main.is_null() || main_thread == unsafe { GetCurrentThreadId() } || ex_style(main) & WS_EX_TOPMOST != 0 {
-        eprintln!("no foreground window of another thread that is not topmost: nothing to stand in for the main window");
-        return;
-    }
+    let ui = UiThread::start();
+    let main = ui.main();
     let a = EditorWindow::new("A", 120.0, 80.0, None).unwrap();
     let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
     // SAFETY: a live window of this thread: moved off-screen and shown without activation.
@@ -223,24 +388,42 @@ fn front_and_raise_bring_an_editor_above_the_foreground_window_of_another_thread
         SetWindowPos(a.raw(), std::ptr::null_mut(), -6000, -6000, 0, 0, flags);
         ShowWindow(a.raw(), SW_SHOWNA);
     }
-    let not_topmost = |a: &EditorWindow| ex_style(a.raw()) & WS_EX_TOPMOST == 0;
+    let moves = ZOrderMoves::watch(a.raw());
+    let through_the_topmost_band = vec![true, false];
+    let not_topmost = |w: *mut std::ffi::c_void| ex_style(w) & WS_EX_TOPMOST == 0;
+    ui.front(ui.main);
+    assert!(above(main, a.raw()), "the main window is in front of the editor");
     assert_eq!(group(Group::Front), 1);
+    assert_eq!(ZOrderMoves::take(), through_the_topmost_band, "front: into the topmost band and out of it, not HWND_TOP");
+    // Another application's window coming to the front afterwards (what the desktop-dependent form
+    // of this test tripped over) leaves the editor and the main window as they are.
+    ui.front(ui.other);
+    assert!(!above(a.raw(), ui.other()), "the other application's window is in front now");
     assert!(above(a.raw(), main), "front: the editor comes above the main window");
-    assert!(not_topmost(&a), "and is not left topmost");
+    assert!(not_topmost(a.raw()) && not_topmost(main), "and is not left topmost");
     // SAFETY: no arguments.
     assert_ne!(unsafe { GetForegroundWindow() }, a.raw(), "unactivated");
-    // Minimize and restore: the restore posts unpark, then front.
+    // Minimize and restore: the restored main window is activated, and the restore posts unpark,
+    // then front.
     assert_eq!(group(Group::Park), 1);
     assert_eq!(group(Group::Unpark), 1);
+    ui.front(ui.main);
+    assert!(above(main, a.raw()), "the main window is in front of the editor again");
+    let _ = ZOrderMoves::take();
     assert_eq!(group(Group::Front), 1);
+    assert_eq!(ZOrderMoves::take(), through_the_topmost_band, "the restore's front too");
     assert!(above(a.raw(), main), "restore: the editor comes back above the main window");
-    // Selecting its plug-in raises it from wherever it is.
+    // Selecting its plug-in in the main window raises it from wherever it is.
     // SAFETY: a live window of this thread, sent to the bottom without activation.
     unsafe { SetWindowPos(a.raw(), HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
-    assert!(!above(a.raw(), main));
+    ui.front(ui.main);
+    assert!(above(main, a.raw()));
+    let _ = ZOrderMoves::take();
     assert!(raise_window(a.raw() as usize));
+    assert_eq!(ZOrderMoves::take(), through_the_topmost_band, "a raise too");
     assert!(above(a.raw(), main), "raise: above the main window");
-    assert!(not_topmost(&a));
+    assert!(not_topmost(a.raw()));
+    drop(moves);
     a.close();
 }
 
