@@ -256,8 +256,9 @@ locate, loop or start puts it back in place. Many edits in a burst, such as drag
 drop a few pulses, which also leaves the device out of step until then.
 
 Tempo is fixed while a take records (from Record through the count-in to Stop) and while a
-real-time render runs: a tempo edit, an undo or redo of one, or a MIDI file imported with its tempo
-map is refused and the status line says why, once per drag or wheel scroll.
+real-time render runs: a tempo edit, an undo or redo of one, or a MIDI file imported with a tempo
+map that differs from the session's is refused and the status line says why, once per drag or
+wheel scroll.
 
 ## Following a MIDI device's transport
 
