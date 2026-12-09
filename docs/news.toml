@@ -228,3 +228,14 @@ bullets = [
   "Tempo field: its tooltip names the right modifier key for tenths on each platform (Cmd on macOS, Ctrl elsewhere).",
   "User guide: what happens to a recording when crash recovery cannot use its MIDI journal.",
 ]
+
+[[entries]]
+id = "landing-f0ce829f"
+kind = "landing"
+date = 2026-12-09T12:39:27Z
+url = "https://github.com/transit-audio/transit/compare/292bc072...f0ce829f"
+bullets = [
+  "MIDI clock out: in Audio Devices > MIDI, under \"Send sync to MIDI devices\", each output can now send Clock. Hardware follows transit's tempo, including tempo changes while playing, and keeps receiving clock while transit is stopped (#733).",
+  "The per-output Delay moves the clock as well as Start and Stop. A negative Delay larger than the output latency is not reached in full yet; the user guide says what to expect.",
+  "Design record: ADR 0043 gains the clock-send policies (accepted by delegation, the maintainer may overturn the listed choices).",
+]
