@@ -249,3 +249,13 @@ bullets = [
   "Track groups: when a group's only armable tracks sit more than 64 folders deep, R and I now say that the folder depth limit was reached (#779).",
   "macOS: the app icon now ships with light and dark variants in the system's layered format, and the running app leaves the Dock icon to the bundle (#727). Not yet confirmed on a Mac.",
 ]
+
+[[entries]]
+id = "landing-d10a964f"
+kind = "landing"
+date = 2026-12-09T17:38:38Z
+url = "https://github.com/transit-audio/transit/compare/85c4796c...d10a964f"
+bullets = [
+  "MIDI sync: a tempo edit that lands just after a loop wrap, a jump or Play no longer leaves hardware one clock pulse behind for the lap, or starts a song-position device a sixteenth late (#733).",
+  "Design record: sync output gets modes after Logic's documented MIDI clock modes, with Pattern as the default: start, stop and tempo only, and nothing sent at a loop wrap (ADR 0043, accepted by the maintainer). Not built yet.",
+]
