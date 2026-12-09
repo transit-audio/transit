@@ -179,7 +179,8 @@ fn a_playing_locate_with_a_negative_delay_catches_up_by_the_same_bound() {
 }
 
 /// Ruling 2 at a Stop: a run that kept a constant lateness (Delay -500 ms) hands over to idle clock
-/// from its last tick as sent: the first idle tick one period after it, then the idle grid on time;
+/// from its last tick as sent (ADR 0043 section 5: "the next idle tick follows one idle period
+/// after it"): the first idle tick one period after it, then the idle grid on time;
 /// no two ticks closer than half a period by send stamp, no compressed train after the Stop, and no
 /// fault.
 #[test]
@@ -206,7 +207,10 @@ fn a_stop_after_a_constant_lateness_hands_over_to_idle_clock_from_the_last_tick_
     let idle = ticks(&stamped, stop);
     assert!(idle.len() >= 40, "idle clock goes on: {} ticks", idle.len());
     let last = running.last().unwrap().0;
-    assert!(((idle[0].0 - last) as f64) >= P120 - 1.0, "the first idle tick a period after the last running one: {last} then {}", idle[0].0);
+    // One idle period after the last running tick as it was sent (its run's constant lateness
+    // included), within the nanosecond rounding of each deadline.
+    let gap = (idle[0].0 - last) as f64;
+    assert!((P120 - 1.0..=P120 + 1.0).contains(&gap), "the first idle tick a period after the last running one: {last} then {}", idle[0].0);
     assert!(idle.iter().all(|&(sent, deadline)| sent == deadline), "idle ticks on their grid");
     let all = ticks(&stamped, start);
     for pair in all.windows(2) {
