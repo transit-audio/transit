@@ -23,9 +23,10 @@ pub(crate) mod source_input;
 
 use crate::StudioApp;
 use serde_json::{Value, json};
-use transit_model::midi_sync::{EffectiveOutput, OutputSync, SyncMode, SyncPort, SyncPrefs};
+use transit_model::midi_sync::{EffectiveOutput, OutputSync, SyncMode, SyncPort};
 use transit_model::{MidiOutPort, TransportProfiles};
 use transit_playback::player::midi_out::sync::Status;
+pub(crate) use transit_playback::player::midi_out::sync_host::served_outputs;
 use transit_playback::player::{LastResync, MidiGuardView, ResyncResult, SyncOpenState, SyncStatus};
 
 /// Output captions (item 5), in the table's order.
@@ -149,7 +150,7 @@ pub(crate) struct State {
 
 /// A port as the Player names an output.
 pub(crate) fn out_port(port: &SyncPort) -> MidiOutPort {
-    MidiOutPort { backend: port.backend.clone(), name: port.name.clone(), ordinal: port.ordinal, id: port.id.clone() }
+    port.out_port()
 }
 
 /// A port the MIDI side enumerates, as sync preferences name it.
@@ -504,10 +505,11 @@ impl StudioApp {
     }
 
     /// The configured sending outputs whose device is not connected (handed to the sender with the
-    /// served ones, [`absent_outputs`]); `None` when the connected ports are not known this time.
+    /// served ones, [`transit_model::midi_sync::SyncPrefs::absent_outputs`]); `None` when the
+    /// connected ports are not known this time.
     pub(crate) fn absent_sync_outputs(&self, world: &World) -> Option<Vec<MidiOutPort>> {
         let connected = world.outputs.as_ref()?;
-        Some(absent_outputs(&self.ui.midi_sync, connected))
+        Some(self.ui.midi_sync.absent_outputs(connected))
     }
 
     /// The status line when a fault begins (item 5): `<port>: MIDI sync fault: resync required`
@@ -538,51 +540,6 @@ impl StudioApp {
             self.midi_sync.announced.retain(|(worker, _, _)| *worker == instance);
         }
     }
-}
-
-/// The served outputs from the stored preferences and the connected ports (see
-/// [`StudioApp::served_sync_outputs`]). Each is named by the connected port's identity (the one the
-/// backend enumerates now, so a saved port whose device was renamed is served, looked up, guarded
-/// and resynced under its current name); every lookup matches ports by [`SyncPort::same_port`]. An
-/// output of the effective source's device is never served (12-06 ruling 6): following that
-/// device suspends sending to it.
-pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<transit_playback::player::SyncOutput> {
-    let source = prefs.effective_source().map(|i| &i.port);
-    prefs
-        .output_ports()
-        .filter_map(|o| {
-            let present = connected.iter().find(|c| c.same_port(&o.port))?;
-            if same_device_as(source, present) || same_device_as(source, &o.port) {
-                return None;
-            }
-            let effective = prefs.effective_output(&o.port);
-            (effective.transport || effective.clock).then(|| transit_playback::player::SyncOutput {
-                port: out_port(present),
-                config: transit_playback::player::midi_out::sync::PortConfig {
-                    transport: effective.transport,
-                    song_position: effective.song_position,
-                    clock: effective.clock,
-                    idle_clock: effective.idle_clock,
-                    output_delay_ms: f64::from(o.output_delay_ms()),
-                },
-            })
-        })
-        .collect()
-}
-
-/// The outputs configured sending (effective Transport or Clock) whose device the connected ports do
-/// not list: the hosted sender keeps an output reconnect's hold only for these (ADR 0043 section 6),
-/// so a port turned off while its device was gone is an initial open when it is turned on again.
-pub(crate) fn absent_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<MidiOutPort> {
-    prefs
-        .output_ports()
-        .filter(|o| !connected.iter().any(|c| c.same_port(&o.port)))
-        .filter(|o| {
-            let effective = prefs.effective_output(&o.port);
-            effective.transport || effective.clock
-        })
-        .map(|o| out_port(&o.port))
-        .collect()
 }
 
 #[cfg(test)]

@@ -86,6 +86,12 @@ impl SyncPort {
     pub fn same_port(&self, other: &SyncPort) -> bool {
         same_identity((&self.backend, &self.name, self.ordinal, &self.id), (&other.backend, &other.name, other.ordinal, &other.id))
     }
+
+    /// The MIDI output port this names (the same identity fields).
+    #[must_use]
+    pub fn out_port(&self) -> crate::MidiOutPort {
+        crate::MidiOutPort { backend: self.backend.clone(), name: self.name.clone(), ordinal: self.ordinal, id: self.id.clone() }
+    }
 }
 
 /// The identity rule of [`SyncPort::same_port`] over (backend, name, ordinal, id), shared with
@@ -510,6 +516,22 @@ impl SyncPrefs {
     #[must_use]
     pub fn effective_output(&self, port: &SyncPort) -> EffectiveOutput {
         self.sending_switches(port)
+    }
+
+    /// The outputs configured sending (effective Transport or Clock) whose device the `connected`
+    /// ports do not list, by their first stored entries: the hosted sender keeps an output
+    /// reconnect's hold only for these (ADR 0043 section 6; amendment 2026-12-09, item 8), so a port
+    /// turned off while its device was gone is an initial open when it is turned on again.
+    #[must_use]
+    pub fn absent_outputs(&self, connected: &[SyncPort]) -> Vec<crate::MidiOutPort> {
+        self.output_ports()
+            .filter(|o| !connected.iter().any(|c| c.same_port(&o.port)))
+            .filter(|o| {
+                let effective = self.effective_output(&o.port);
+                effective.transport || effective.clock
+            })
+            .map(|o| o.port.out_port())
+            .collect()
     }
 
     /// Whether the app wants applied transport evidence from playback (ADR 0043 section 5,

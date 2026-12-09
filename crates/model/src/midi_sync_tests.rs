@@ -576,3 +576,26 @@ fn restored_sending_outputs_beyond_the_limit_keep_their_switches_and_send_nothin
     assert_eq!(clocked.sending_switches(&port("C")), EffectiveOutput { clock: true, transport: false, song_position: false, idle_clock: true });
     assert_eq!(clocked.configured_sending().count(), 1);
 }
+
+/// ADR 0043 amendment 2026-12-09, item 8: the configured sending outputs (effective Transport or
+/// Clock) whose device is not connected, by their identity, in stored order; a connected one, and
+/// one with both switches off, are not listed.
+#[test]
+fn the_absent_outputs_are_the_configured_sending_ones_not_connected() {
+    let mut p = SyncPrefs::default();
+    p.transact(
+        &[
+            SyncChange::OutputSwitch { port: port("Gone clock"), switch: SyncSwitch::Clock, on: true },
+            SyncChange::OutputSwitch { port: port("Here"), switch: SyncSwitch::Transport, on: true },
+            SyncChange::OutputSwitch { port: port("Gone transport"), switch: SyncSwitch::Transport, on: true },
+            SyncChange::OutputDelay { port: port("Gone quiet"), ms: 5.0 },
+        ],
+        true,
+    )
+    .unwrap();
+    let absent = p.absent_outputs(&[port("Here")]);
+    let names: Vec<&str> = absent.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(names, ["Gone clock", "Gone transport"]);
+    assert_eq!(absent[0], port("Gone clock").out_port());
+    assert!(p.absent_outputs(&[port("Here"), port("Gone clock"), port("Gone transport")]).is_empty());
+}

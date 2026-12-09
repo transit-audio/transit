@@ -46,6 +46,7 @@ use crate::plan_bridge::MapBook;
 use crate::player::MidiGuardUpdate;
 use crate::player::applied::{self, AppliedEvent};
 use transit_mix::PlanGeneration;
+use transit_model::midi_sync::{SyncPort, SyncPrefs};
 use transit_time::TempoMap;
 
 /// Sync output ports one worker can host.
@@ -64,6 +65,39 @@ const SYNC_QUEUE: usize = 256;
 pub struct SyncOutput {
     pub port: MidiOutPort,
     pub config: PortConfig,
+}
+
+/// The outputs the sender serves, from the stored sync preferences and the `connected` ports
+/// (ADR 0043 amendment 2026-12-07 (2), item 2 rule 6): configured sending, connected, each from its
+/// first stored entry with its effective switches and delay, named by the connected port's identity
+/// (the one the backend enumerates now, so a saved port whose device was renamed is served under its
+/// current name). An output of the effective source's device is never served: following that device
+/// suspends sending to it. Any front end hands these (and [`SyncPrefs::absent_outputs`]) to the
+/// worker as data.
+#[must_use]
+pub fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<SyncOutput> {
+    let source = prefs.effective_source().map(|i| &i.port);
+    let same_device = |out: &SyncPort| source.is_some_and(|s| transit_model::same_midi_device(&s.backend, &s.name, &s.id, &out.out_port()));
+    prefs
+        .output_ports()
+        .filter_map(|o| {
+            let present = connected.iter().find(|c| c.same_port(&o.port))?;
+            if same_device(present) || same_device(&o.port) {
+                return None;
+            }
+            let effective = prefs.effective_output(&o.port);
+            (effective.transport || effective.clock).then(|| SyncOutput {
+                port: present.out_port(),
+                config: PortConfig {
+                    transport: effective.transport,
+                    song_position: effective.song_position,
+                    clock: effective.clock,
+                    idle_clock: effective.idle_clock,
+                    output_delay_ms: f64::from(o.output_delay_ms()),
+                },
+            })
+        })
+        .collect()
 }
 
 /// Whether the worker holds a hosted port open.
