@@ -392,6 +392,11 @@ impl Native {
         self.out.sync_stopped(locate);
     }
 
+    /// The host's idle tempo, for idle clock.
+    pub(super) fn sync_idle_tempo(&mut self, bpm: f64) {
+        self.out.sync_idle_tempo(bpm);
+    }
+
     pub(super) fn sync_stopped_taken(&self, reset_generation: u64, revision: u64) -> bool {
         self.out.sync_stopped_taken(reset_generation, revision)
     }

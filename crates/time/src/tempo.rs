@@ -233,7 +233,9 @@ impl TempoMap {
         to_samples(self.tick_to_samples_f(tick, sr))
     }
 
-    fn tick_to_samples_f(&self, tick: i64, sr: SampleRate) -> f64 {
+    /// Ticks → samples, unrounded (the exact fractional sample of `tick` for constant-tempo
+    /// segments, up to floating-point precision).
+    pub fn tick_to_samples_f(&self, tick: i64, sr: SampleRate) -> f64 {
         let mut acc = 0.0;
         let mut seg_tick = 0i64;
         let mut bpm = self.tempos.first().map_or(120.0, |e| e.bpm);

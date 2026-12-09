@@ -51,7 +51,7 @@ pub(super) fn looped(mut e: AppliedEvent, range: Range) -> AppliedEvent {
 /// One active port, the sender bound to runtime 1.
 pub(super) struct Rig {
     pub sender: Sender,
-    pub map: TempoMap,
+    pub map: Arc<TempoMap>,
     pub watch: LossWatch,
 }
 
@@ -70,11 +70,29 @@ impl Rig {
         sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
         let watch = LossWatch::detached(1);
         sender.bind(1, watch.clone());
-        Self { sender, map: TempoMap::default(), watch }
+        Self { sender, map: Arc::new(TempoMap::default()), watch }
     }
 
     pub fn feed(&mut self, event: AppliedEvent, now: u64) {
         self.sender.observe(&event, &self.map, PlanGeneration::EMPTY, now);
+    }
+
+    /// Dispatch at every scheduled deadline up to `until` (clock ticks included, any number), all
+    /// sends succeeding.
+    pub fn run_all(&mut self, from: u64, until: u64) -> Vec<Wire> {
+        let mut out = Vec::new();
+        let mut now = from;
+        let mut passes = 0u32;
+        while let Some(due) = self.sender.next_deadline().filter(|&d| d <= until) {
+            now = now.max(due);
+            self.sender.dispatch(now, &mut |w| {
+                out.push(*w);
+                Outcome::Sent
+            });
+            passes += 1;
+            assert!(passes < 2_000_000, "dispatch did not settle: {:?}", out.last());
+        }
+        out
     }
 
     /// Dispatch at every scheduled deadline up to `until`, all sends succeeding.
@@ -260,25 +278,31 @@ fn pattern_mode_starts_and_restarts_without_song_position() {
     assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::Start, host(48_000) - LEAD)], "Pattern starts in the zone");
 }
 
-/// Clock off changes nothing in slice 1: the same transport bytes at the same deadlines, and no
-/// Clock (F8) either way.
+/// Clock adds Timing Clock (F8) ticks and changes no transport byte (ADR 0043 section 5, slice 2):
+/// with Clock on, the same transport messages go at the same deadlines as with it off; with it off,
+/// no F8 at all.
 #[test]
-fn clock_on_or_off_sends_the_same_transport_and_never_a_clock() {
+fn clock_adds_ticks_and_changes_no_transport_byte() {
     let script = |clock: bool| {
         let mut rig = Rig::new(PortConfig { clock, ..song() });
         let mut out = Vec::new();
         rig.feed(record(0, AppliedKind::Start, SIXTEENTH + 1, true, 48_000), H0);
-        out.extend(rig.run(H0, 2 * H0 + H0 / 2));
+        out.extend(rig.run_all(H0, 2 * H0 + H0 / 2));
         rig.feed(record(1, AppliedKind::Locate, 10 * SIXTEENTH, true, 96_000), 2 * H0 + H0 / 2);
-        out.extend(rig.run(2 * H0 + H0 / 2, 4 * H0));
+        out.extend(rig.run_all(2 * H0 + H0 / 2, 4 * H0));
         rig.feed(record(2, AppliedKind::Stop, 12 * SIXTEENTH, false, 144_000), 4 * H0);
-        out.extend(rig.run(4 * H0, 6 * H0));
+        out.extend(rig.run_all(4 * H0, 6 * H0));
         out
     };
     let (on, off) = (script(true), script(false));
-    assert_eq!(on, off);
+    let transport = |wires: &[Wire]| wires.iter().filter(|w| w.message != Message::Clock).copied().collect::<Vec<_>>();
+    assert_eq!(transport(&on), off);
     assert_eq!(off.len(), 6, "{off:?}");
     assert!(off.iter().all(|w| w.message.bytes().0[0] != 0xf8));
+    // Crossings 12 to 54 before the locate (sixteenth 2 to the jump), 66 to 108 after it (sixteenth
+    // 11 to the Stop, whose record is observed at its own boundary, after the tick there was due).
+    assert_eq!(on.iter().filter(|w| w.message == Message::Clock).count(), 43 + 43, "running ticks with Clock on");
+    assert_eq!(Message::Clock.bytes(), ([0xf8, 0, 0], 1));
 }
 
 /// Output delay (clamped to -500..500 ms, non-finite as zero) and Main's compensation A move every
@@ -364,6 +388,8 @@ fn observing_and_dispatching_allocate_nothing() {
     assert_eq!(sender.status(0, 4 * H0), Status::Fault);
 }
 
+mod clock;
+mod clock_idle;
 mod faults;
 mod recovery;
 mod slots;

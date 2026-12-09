@@ -1,16 +1,17 @@
 //! How the transport sender reacts to one applied record and schedules a start sequence (ADR 0043
 //! section 5): the per-port reaction ([`Sender::react`]) and the start sequence ([`Sender::start`]),
-//! moved here from `sync.rs` unchanged.
+//! with the clock run each start sequence begins (slice 2, [`super::clock`]).
 
-use super::timing::{MAX_SPP, Progression};
+use super::timing::{CLOCK_TICKS, MAX_SPP, Progression};
 use super::{Message, Plan, Sender};
 use crate::player::applied::{AppliedEvent, AppliedKind};
+use std::sync::Arc;
 use transit_time::TempoMap;
 
 impl Sender {
-    pub(super) fn react(&mut self, i: usize, previous: Option<&AppliedEvent>, event: &AppliedEvent, map: &TempoMap, now_ns: u64) {
+    pub(super) fn react(&mut self, i: usize, previous: Option<&AppliedEvent>, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
         let Some(p) = self.ports.get(i) else { return };
-        if !p.active || !p.config.transport {
+        if !p.active || !p.sends() {
             return;
         }
         if let Plan::Fault { after } = p.plan {
@@ -25,6 +26,9 @@ impl Sender {
             self.fault_port(i);
             return;
         }
+        // The clock run ends at this record's frame; what follows it is planned below.
+        self.clock_record(i, event);
+        let Some(p) = self.ports.get(i) else { return };
         let running = p.running;
         let delay = p.config.delay_ns();
         // An unsettled record's compensation describes no plan it can be heard under: its boundary
@@ -90,6 +94,9 @@ impl Sender {
                         // as a recovery; unsettled, it is held from itself.
                         _ => self.start(i, event, map, earliest, now_ns, false),
                     }
+                } else {
+                    // A running clock continues under this record's anchor.
+                    self.clock_continue(i, event, map);
                 }
             }
             AppliedKind::Stop | AppliedKind::End | AppliedKind::CountIn => {}
@@ -104,21 +111,41 @@ impl Sender {
 
     /// Schedule the start sequence for `event`'s position: no message before `earliest`; `initial`
     /// (a fresh applied start with the receiver stopped) may send late at the position itself.
-    pub(super) fn start(&mut self, i: usize, event: &AppliedEvent, map: &TempoMap, earliest: i64, now_ns: u64, initial: bool) {
+    pub(super) fn start(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, earliest: i64, now_ns: u64, initial: bool) {
         let Some(p) = self.ports.get(i) else { return };
         if !event.settled {
             // No deadline may be derived from an unmeasured compensation: hold the start until a
             // settled record (installment 1d, review finding 4).
             return self.set_plan(i, Plan::Unsettled { initial, from: *event });
         }
-        let (song, delay) = (p.config.song_position, p.config.delay_ns());
+        let (song, delay, transport, clock) = (p.config.song_position, p.config.delay_ns(), p.config.transport, p.config.clock);
         let Some(prog) = Progression::new(event, map, delay) else { return self.set_plan(i, Plan::NoPresentation) };
         let Some(boundary) = prog.boundary() else { return self.set_plan(i, Plan::NoPresentation) };
+        if !transport {
+            // Clock only: no transport byte, the clock from a crossing that keeps the spacing bound.
+            return self.clock_only_start(i, event, map, earliest, false);
+        }
         if !song {
-            // Pattern: Start, ahead by the lead on an initial play, after the Stop otherwise.
-            let at = if initial { boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())) } else { boundary.max(earliest) };
+            // Pattern: Start, ahead by the lead on an initial play, after the Stop otherwise. With
+            // Clock on, the first Clock is the first crossing at or after the position, a preparation
+            // lead after the Start (on a restart: the earliest crossing whose lead fits after the
+            // Stop).
+            let first = prog.first_crossing_at_or_after(prog.origin());
+            let (at, k) = if !clock {
+                let at = if initial { boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())) } else { boundary.max(earliest) };
+                (at, first)
+            } else if initial {
+                (boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())), first)
+            } else {
+                let fits = (first..).take(64).find_map(|k| {
+                    let at = prog.deadline_f(prog.crossing(k))? - prog.lead_at_tick(k.saturating_mul(CLOCK_TICKS));
+                    (at >= earliest).then_some((at, k))
+                });
+                fits.unwrap_or((boundary.max(earliest), first))
+            };
             if self.enqueue(i, Message::Start, at, now_ns) {
                 self.set_plan(i, Plan::Queued);
+                self.clock_begin(i, event, map, k, at);
             }
             return;
         }
@@ -131,6 +158,8 @@ impl Sender {
             };
             if queued {
                 self.set_plan(i, Plan::Queued);
+                // The first Clock at the position's own crossing (six per sixteenth).
+                self.clock_begin(i, event, map, n * 6, at);
             }
             return;
         }
@@ -161,6 +190,7 @@ impl Sender {
             if at >= earliest {
                 let queued = self.enqueue(i, Message::SongPosition(n as u16), at, now_ns) && self.enqueue(i, Message::Continue, at, now_ns);
                 if queued {
+                    self.clock_begin(i, event, map, n * 6, at);
                     self.set_plan(i, Plan::Waiting { reentry });
                     if n > natural
                         && let Some(p) = self.ports.get_mut(i)

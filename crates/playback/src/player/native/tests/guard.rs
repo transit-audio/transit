@@ -161,7 +161,7 @@ fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_
         compensation: 0,
         settled: true,
     };
-    sender.observe(&start, &transit_time::TempoMap::default(), transit_mix::PlanGeneration::EMPTY, 1_000_000_000);
+    sender.observe(&start, &std::sync::Arc::new(transit_time::TempoMap::default()), transit_mix::PlanGeneration::EMPTY, 1_000_000_000);
     let mut sends = 0;
     sender.dispatch(3_000_000_000, &mut |_| {
         sends += 1;

@@ -302,6 +302,8 @@ pub struct Out {
     sync_last: Option<Vec<sync_host::SyncOutput>>,
     /// The newest stopped position handed to the worker: (reset generation, revision).
     sync_stopped_last: Option<(u64, u64)>,
+    /// The idle tempo last handed to the worker.
+    sync_idle_last: Option<f64>,
     error: Option<String>,
     monitor: Option<Tap>,
 }
@@ -339,6 +341,7 @@ impl Out {
                 last: None,
                 sync_last: None,
                 sync_stopped_last: None,
+                sync_idle_last: None,
                 error: None,
                 monitor: None,
             },

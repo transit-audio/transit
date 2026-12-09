@@ -22,7 +22,10 @@
 //! * a Stop, natural end or count-in park sends **Stop** at its boundary when the receiver runs;
 //! * with Song Position off (Pattern) an initial play sends **Start** and a locate or wrap **Stop,
 //!   Start**, labeled **Restarts the device's pattern; does not send song position.**;
-//! * with Clock off nothing changes: slice 1 sends no Clock (F8) at all and never waits for one.
+//! * with Clock on, MIDI clock (F8) goes with these sequences ([`clock`], slice 2): the first Clock
+//!   after Start or Continue is the start position's own crossing, none falls between Stop and
+//!   Continue (or Stop and Start), and idle clock runs while stopped; with Clock off no F8 at all,
+//!   and the transport bytes are the same either way.
 //!
 //! Deadlines are host nanoseconds of the audible Main reference plus the port's output delay
 //! ([`timing`]). A message is counted late when its deadline had passed when it was scheduled or
@@ -67,9 +70,9 @@
 //! 2026-12-07 (2), item 2, rule 6); its open joins the guard set as a new revision. Deactivation never abandons an owed Stop:
 //! a port switched off while its receiver may run keeps sending and keeps its place in the guard
 //! request until that Stop was sent (a queued boundary Stop at its deadline, otherwise at once) or
-//! its send failed; only then is it relinquished and the guard revision advanced. Clock-only ports
-//! send nothing in slice 1 (no F8 is generated); their fault and recovery belong to slice 2's clock
-//! sender.
+//! its send failed; only then is it relinquished and the guard revision advanced. A Clock-only port
+//! is outside the guard set (it suppresses no buttons) but is activated the same way: by the
+//! acknowledgment of a guard revision issued once it was open with Clock on.
 //!
 //! The output worker hosts it ([`super::sync_host`], installment 1d) and feeds it the sender lane of
 //! the runtime's applied evidence; it never runs on the audio callback. Until the record's
@@ -78,6 +81,7 @@
 //! preallocated (the control-side [`Sender::guard_request`] and the [`Sender::scheduled`] snapshot
 //! do).
 
+mod clock;
 mod schedule;
 mod timing;
 
@@ -107,14 +111,17 @@ pub struct PortConfig {
     pub transport: bool,
     /// Song Position on locate (default on); off is Pattern mode.
     pub song_position: bool,
+    /// MIDI clock (F8, 24 per quarter) while transit plays.
     pub clock: bool,
+    /// With Clock on, tempo-only clock while transit is stopped (default on).
+    pub idle_clock: bool,
     /// Positive sends later; clamped to -500..500 ms, non-finite as zero.
     pub output_delay_ms: f64,
 }
 
 impl Default for PortConfig {
     fn default() -> Self {
-        Self { transport: false, song_position: true, clock: false, output_delay_ms: 0.0 }
+        Self { transport: false, song_position: true, clock: false, idle_clock: true, output_delay_ms: 0.0 }
     }
 }
 
@@ -125,7 +132,7 @@ impl PortConfig {
     }
 }
 
-/// A transport message.
+/// A sync message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Message {
     Start,
@@ -133,6 +140,8 @@ pub enum Message {
     Stop,
     /// Song Position Pointer, in sixteenths (0..=16383).
     SongPosition(u16),
+    /// Timing Clock (F8): one of 24 per quarter note.
+    Clock,
 }
 
 impl Message {
@@ -144,6 +153,7 @@ impl Message {
             Self::Continue => ([0xfb, 0, 0], 1),
             Self::Stop => ([0xfc, 0, 0], 1),
             Self::SongPosition(n) => ([0xf2, (n & 0x7f) as u8, ((n >> 7) & 0x7f) as u8], 3),
+            Self::Clock => ([0xf8, 0, 0], 1),
         }
     }
 }
@@ -182,6 +192,14 @@ pub struct StoppedLocate {
 #[must_use]
 pub fn stopped_song_position(map: &TempoMap, rate: transit_time::SampleRate, position: transit_time::Samples) -> Option<u16> {
     timing::aligned_sixteenth(map, rate, position).filter(|n| (0..=MAX_SPP).contains(n)).and_then(|n| u16::try_from(n).ok())
+}
+
+/// The idle clock's tempo for a stopped position `position` (session samples at `rate`) under the
+/// session tempo map `map`: the tempo in effect there (ADR 0043 section 5: Internal and
+/// Transport-only modes use the saved map's tempo at the stopped playhead).
+#[must_use]
+pub fn idle_tempo(map: &TempoMap, rate: transit_time::SampleRate, position: transit_time::Samples) -> f64 {
+    map.tempo_at_tick(map.samples_to_ticks_f(position, rate).floor() as i64)
 }
 
 /// What the caller's send reports.
@@ -224,6 +242,12 @@ pub struct Counts {
     /// Starts placed later than the first sixteenth they could have used.
     pub gaps: u64,
     pub faults: u64,
+    /// Clock ticks (F8) sent successfully; not in `sent`.
+    pub ticks: u64,
+    /// Of those, sent after their deadline had passed.
+    pub ticks_late: u64,
+    /// Clock ticks a whole period or more late when their port faulted on it.
+    pub missed: u64,
 }
 
 /// The guard update the caller is to request for the current configuration.
@@ -294,7 +318,9 @@ struct Port {
     plan: Plan,
     sticky_stop: bool,
     counts: Counts,
+    /// The last transport message sent (never a Clock).
     last_sent: Option<Message>,
+    clock: clock::PortClock,
 }
 
 impl Port {
@@ -311,6 +337,7 @@ impl Port {
             sticky_stop: false,
             counts: Counts::default(),
             last_sent: None,
+            clock: clock::PortClock::default(),
         }
     }
 
@@ -323,6 +350,23 @@ impl Port {
     /// whose handle went away stays guarded until it stops being served).
     fn in_guard(&self) -> bool {
         self.hosted && (self.draining || (self.config.transport && (self.open || self.active)))
+    }
+
+    /// Sends something: Transport (or an owed Stop) or Clock.
+    fn sends(&self) -> bool {
+        self.sending_enabled() || self.config.clock
+    }
+
+    /// A Clock-only port that is open: outside the guard set (Clock-only output suppresses no
+    /// buttons), activated by the acknowledgment of a guard revision issued once it was ready.
+    fn clock_ready(&self) -> bool {
+        self.hosted && self.config.clock && !self.config.transport && !self.draining && self.open
+    }
+
+    /// The acknowledged guard activates it: Transport on and in the guard set, or Clock-only and
+    /// open.
+    fn activatable(&self) -> bool {
+        self.hosted && ((self.config.transport && self.in_guard()) || self.clock_ready())
     }
 }
 
@@ -361,6 +405,8 @@ pub struct Sender {
     /// The host's reset fence ([`Self::fenced`]): the newest session reset generation the host
     /// has admitted, written by the host before it applies that reset.
     fence: Arc<AtomicU64>,
+    /// The idle clock's shared grid.
+    grid: clock::Grid,
 }
 
 impl Sender {
@@ -382,6 +428,7 @@ impl Sender {
             untrusted: 0,
             stopped: None,
             fence: Arc::new(AtomicU64::new(0)),
+            grid: clock::Grid::default(),
         }
     }
 
@@ -426,7 +473,7 @@ impl Sender {
     /// keeps its slot while it drains).
     #[must_use]
     pub fn freeable(&self, port: usize) -> bool {
-        self.ports.get(port).is_some_and(|p| p.hosted && !p.config.transport && !p.draining)
+        self.ports.get(port).is_some_and(|p| p.hosted && !p.config.transport && !p.config.clock && !p.draining)
     }
 
     /// Free the slot `port` (see [`Self::freeable`]): its scheduled messages are canceled and it
@@ -453,9 +500,21 @@ impl Sender {
         if p.open == open {
             return;
         }
-        let was = p.in_guard();
+        let was = (p.in_guard(), p.clock_ready());
         p.open = open;
-        if p.in_guard() != was {
+        if open {
+            // A reopened port is a reconnection: its idle clock stays silent until a fresh start
+            // or a Resync (ADR 0043 section 6); a first open may start idle ticks.
+            p.clock.hold |= p.clock.opened;
+            p.clock.opened = true;
+        } else {
+            // Closing the port stops its clock and cancels its unsent ticks.
+            p.clock.cancel();
+            if !p.config.transport && !p.draining {
+                p.active = false;
+            }
+        }
+        if (p.in_guard(), p.clock_ready()) != was {
             self.revision += 1;
         }
     }
@@ -470,6 +529,15 @@ impl Sender {
             p.plan = Plan::Fault { after };
             p.last_sent = last_sent;
             p.sticky_stop = last_sent != Some(Message::Stop);
+        }
+    }
+
+    /// The slot `port` holds a port that comes back after its device was gone (ADR 0043 section 6,
+    /// an output reconnect): its idle clock stays silent until a fresh start or a Resync.
+    pub fn hold_idle(&mut self, port: usize) {
+        if let Some(p) = self.ports.get_mut(port) {
+            p.clock.hold = true;
+            p.clock.opened = true;
         }
     }
 
@@ -500,9 +568,23 @@ impl Sender {
     /// once. Switching it back on while draining resumes the port under the guard it never left.
     pub fn configure(&mut self, port: usize, config: PortConfig) {
         let Some(p) = self.ports.get_mut(port) else { return };
+        let was_clock = p.config.clock;
         let was = p.config.transport;
         p.config = config;
+        if was_clock && !config.clock {
+            // Clock off cancels every unsent tick at once (no tick is owed).
+            p.clock.cancel();
+        }
         if was == config.transport {
+            if !config.transport && !p.draining && was_clock != config.clock {
+                // A Clock-only port is a configuration of its own: pending until the acknowledgment
+                // of the guard revision issued for it (switched off: inactive at once).
+                p.active = false;
+                if !matches!(p.plan, Plan::Fault { .. }) {
+                    p.plan = Plan::Idle;
+                }
+                self.revision += 1;
+            }
             return;
         }
         if config.transport && p.draining {
@@ -569,10 +651,10 @@ impl Sender {
         self.ports.get(port).is_some_and(Port::in_guard)
     }
 
-    /// Whether port `port` is to send: Transport on, or still discharging an owed Stop.
+    /// Whether port `port` is to send: Transport or Clock on, or still discharging an owed Stop.
     #[must_use]
     pub fn wants(&self, port: usize) -> bool {
-        self.ports.get(port).is_some_and(|p| p.hosted && p.sending_enabled())
+        self.ports.get(port).is_some_and(|p| p.hosted && p.sends())
     }
 
     /// Whether port `port` has Transport on.
@@ -611,7 +693,7 @@ impl Sender {
             return;
         }
         for p in &mut self.ports {
-            if p.hosted && p.config.transport && p.in_guard() {
+            if p.activatable() {
                 p.active = true;
             }
         }
@@ -652,7 +734,7 @@ impl Sender {
 
     /// Take one applied record of the bound runtime, with the tempo map of plan `plan`; `now_ns` is
     /// the host time now.
-    pub fn observe(&mut self, event: &AppliedEvent, map: &TempoMap, plan: PlanGeneration, now_ns: u64) {
+    pub fn observe(&mut self, event: &AppliedEvent, map: &Arc<TempoMap>, plan: PlanGeneration, now_ns: u64) {
         self.check_loss();
         if self.runtime != Some(event.runtime) || self.last_publication.is_some_and(|last| event.publication <= last) {
             self.stale += 1;
@@ -692,6 +774,7 @@ impl Sender {
         }
         for i in 0..self.ports.len() {
             self.react(i, previous.as_ref(), event, map, now_ns);
+            self.prepare_clock(i, now_ns);
         }
     }
 
@@ -715,13 +798,13 @@ impl Sender {
     /// record plays, the ordered start sequence at its earliest qualifying sixteenth; while it is
     /// stopped, nothing more (no Start or Continue while transit is stopped). A port that is not
     /// faulted, active and with Transport on is [`ResyncOutcome::Inactive`] and unchanged.
-    pub fn resync(&mut self, port: usize, faults: u64, map: &TempoMap, plan: PlanGeneration, now_ns: u64) -> ResyncOutcome {
+    pub fn resync(&mut self, port: usize, faults: u64, map: &Arc<TempoMap>, plan: PlanGeneration, now_ns: u64) -> ResyncOutcome {
         self.check_loss();
         let Some(p) = self.ports.get(port).filter(|p| p.hosted) else { return ResyncOutcome::Inactive };
         if !matches!(p.plan, Plan::Fault { .. }) || p.counts.faults != faults {
             return ResyncOutcome::Stale;
         }
-        if !p.active || !p.config.transport {
+        if !p.active || !p.sends() {
             return ResyncOutcome::Inactive;
         }
         // A runtime starts stopped and publishes every start: bound, with nothing published and no
@@ -734,9 +817,18 @@ impl Sender {
         let Some(p) = self.ports.get_mut(port) else { return ResyncOutcome::Inactive };
         p.generation += 1;
         p.plan = Plan::Idle;
-        if let Some(anchor) = anchor.filter(|a| a.playing) {
-            self.start(port, &anchor, map, now_ns as i64, now_ns, false);
+        let transport = p.config.transport;
+        match anchor.filter(|a| a.playing) {
+            // A Clock-only port resumes at a newly prepared crossing, with no transport byte.
+            // (Held like any start while its compensation is unmeasured.)
+            Some(anchor) if !transport && !anchor.settled => self.set_plan(port, Plan::Unsettled { initial: false, from: anchor }),
+            Some(anchor) if !transport => self.clock_only_start(port, &anchor, map, now_ns as i64, true),
+            Some(anchor) => self.start(port, &anchor, map, now_ns as i64, now_ns, false),
+            // Stopped: tempo-only idle ticks at a newly prepared crossing of the shared grid, after
+            // the sticky Stop.
+            None => self.clock_prepare_idle(port),
         }
+        self.prepare_clock(port, now_ns);
         ResyncOutcome::Recovered
     }
 
@@ -775,10 +867,14 @@ impl Sender {
     }
 
     /// Send what is due at `now_ns` through `send`, in order: sticky Stops first, then due messages
-    /// by deadline and scheduling order. The publication loss is checked before every message.
-    /// Returns the number of send attempts.
+    /// and clock ticks by deadline (a tick first at an equal deadline) and scheduling order. The
+    /// publication loss is checked before every message. Returns the number of send attempts, not
+    /// counting clock ticks sent successfully (a tick that faults its port counts).
     pub fn dispatch(&mut self, now_ns: u64, send: &mut dyn FnMut(&Wire) -> Outcome) -> usize {
         let mut attempts = 0;
+        for i in 0..self.ports.len() {
+            self.prepare_clock(i, now_ns);
+        }
         loop {
             self.check_loss();
             for i in 0..self.ports.len() {
@@ -809,6 +905,16 @@ impl Sender {
                 .enumerate()
                 .filter(|(_, e)| e.wire.deadline_ns <= now_ns && !owing(e.wire.port))
                 .min_by_key(|(_, e)| (e.wire.deadline_ns, e.order));
+            // A clock tick precedes a transport message of an equal deadline: a run's last tick
+            // goes before the jump's Stop; a start sequence's first tick is always a preparation
+            // lead after its Start or Continue, and an idle tick never at or before a queued Stop.
+            let tick = self.due_tick(now_ns).filter(|(_, t)| due.is_none_or(|(_, e)| t.deadline <= e.wire.deadline_ns));
+            if let Some((port, tick)) = tick {
+                if self.send_tick(port, tick, now_ns, send) {
+                    attempts += 1;
+                }
+                continue;
+            }
             let Some((index, _)) = due else { break };
             let entry = self.queue.remove(index);
             let wire = entry.wire;
@@ -839,22 +945,22 @@ impl Sender {
         attempts
     }
 
-    /// The earliest deadline scheduled (0 when a sticky Stop is owed or a loss is not yet acted
-    /// on), for the worker's wait.
+    /// The earliest deadline scheduled, clock ticks included (0 when a sticky Stop is owed, a loss
+    /// is not yet acted on or a port is to join the idle grid), for the worker's wait.
     #[must_use]
     pub fn next_deadline(&self) -> Option<u64> {
         let unseen_loss = self.watch.as_ref().is_some_and(|w| w.lost() && w.dropped() != self.loss_seen);
         if unseen_loss || self.ports.iter().any(|p| p.sticky_stop && p.active && p.sending_enabled()) {
             return Some(0);
         }
-        self.queue.iter().map(|e| e.wire.deadline_ns).min()
+        [self.queue.iter().map(|e| e.wire.deadline_ns).min(), self.next_tick_deadline()].into_iter().flatten().min()
     }
 
     /// A port's state at `now_ns`.
     #[must_use]
     pub fn status(&self, port: usize, now_ns: u64) -> Status {
         let Some(p) = self.ports.get(port).filter(|p| p.hosted) else { return Status::Off };
-        if !p.config.transport {
+        if !p.config.transport && !p.config.clock {
             return if matches!(p.plan, Plan::Fault { .. }) { Status::Fault } else { Status::Off };
         }
         if !p.active {
@@ -875,7 +981,7 @@ impl Sender {
     /// The text a port shows at `now_ns`, if any.
     #[must_use]
     pub fn label(&self, port: usize, now_ns: u64) -> Option<&'static str> {
-        let pattern = self.ports.get(port).is_some_and(|p| !p.config.song_position);
+        let pattern = self.ports.get(port).is_some_and(|p| p.config.transport && !p.config.song_position);
         match self.status(port, now_ns) {
             Status::Fault => Some(SYNC_FAULT),
             Status::OutsideSppRange => Some(OUTSIDE_SPP_RANGE),
@@ -929,7 +1035,7 @@ impl Sender {
                 }
             }
             Message::Stop => p.running = false,
-            Message::SongPosition(_) => {}
+            Message::SongPosition(_) | Message::Clock => {}
         }
     }
 
@@ -950,7 +1056,7 @@ impl Sender {
 
     fn fault_all(&mut self) {
         for i in 0..self.ports.len() {
-            if self.ports.get(i).is_some_and(|p| p.active && p.sending_enabled()) {
+            if self.ports.get(i).is_some_and(|p| p.active && p.sends()) {
                 self.fault_port(i);
             }
         }
@@ -974,6 +1080,7 @@ impl Sender {
         if let Some(p) = self.ports.get_mut(port) {
             p.counts.canceled += canceled;
             p.generation += 1;
+            p.clock.cancel();
         }
     }
 
@@ -997,9 +1104,10 @@ impl Sender {
         self.queue.iter().filter(|e| e.wire.port == port && e.wire.message == Message::Stop).map(|e| e.wire.deadline_ns).min()
     }
 
-    /// Whether a port is sending: its receiver runs, or something is scheduled or owed.
+    /// Whether a port is sending: its receiver runs, its clock runs, or something is scheduled or
+    /// owed.
     fn sending(&self, port: usize) -> bool {
-        self.ports.get(port).is_some_and(|p| p.running || p.sticky_stop) || self.queue.iter().any(|e| e.wire.port == port)
+        self.ports.get(port).is_some_and(|p| p.running || p.sticky_stop || p.clock.running()) || self.queue.iter().any(|e| e.wire.port == port)
     }
 
     fn enqueue(&mut self, port: usize, message: Message, deadline: i64, now_ns: u64) -> bool {

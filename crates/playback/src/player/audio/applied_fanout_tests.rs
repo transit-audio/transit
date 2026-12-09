@@ -48,7 +48,7 @@ fn observe(sender: &mut Sender, lane: &mut Consumer, now: u64) -> usize {
     let mut out = Vec::new();
     lane.drain(&mut out);
     for event in &out {
-        sender.observe(event, &TempoMap::default(), PlanGeneration::EMPTY, now);
+        sender.observe(event, &std::sync::Arc::new(TempoMap::default()), PlanGeneration::EMPTY, now);
     }
     out.len()
 }
@@ -100,13 +100,13 @@ fn each_lane_counts_its_own_overflows_and_the_sender_recovers_after_each_gap() {
         assert_eq!(sender.untrusted() - untrusted, CAPACITY as u64, "records that may predate the drop are not trusted");
         assert_eq!(sender.status(0, 4 * H0), Status::Fault);
         assert_eq!(run(&mut sender, 5 * H0), [Message::Stop], "the dropped Stop still reaches the wire once");
-        sender.resync(0, sender.counts(0).faults, &TempoMap::default(), PlanGeneration::EMPTY, 5 * H0);
+        sender.resync(0, sender.counts(0).faults, &std::sync::Arc::new(TempoMap::default()), PlanGeneration::EMPTY, 5 * H0);
         assert!(run(&mut sender, 6 * H0).is_empty(), "no Resync from pre-drop evidence");
 
         // The next record follows the gap: trusted. Stopped, so Resync restarts nothing.
         publisher.publish(draft(AppliedKind::Locate, false, 700_000));
         observe(&mut sender, &mut lanes.sender, 6 * H0);
-        sender.resync(0, sender.counts(0).faults, &TempoMap::default(), PlanGeneration::EMPTY, 6 * H0);
+        sender.resync(0, sender.counts(0).faults, &std::sync::Arc::new(TempoMap::default()), PlanGeneration::EMPTY, 6 * H0);
         assert!(run(&mut sender, 7 * H0).is_empty(), "no Start or Continue while transit is stopped");
         assert_eq!(sender.status(0, 7 * H0), Status::Stopped, "recovered from the record after the gap");
 
@@ -140,7 +140,7 @@ fn a_runtime_fault_reaches_both_lanes_and_only_a_replacement_runtime_is_trusted(
     observe(&mut sender, &mut lanes.sender, 3 * H0);
     assert_eq!(sender.untrusted(), 1, "the playing record published before the fault");
     assert_eq!(run(&mut sender, 4 * H0), [Message::Stop]);
-    sender.resync(0, sender.counts(0).faults, &TempoMap::default(), PlanGeneration::EMPTY, 4 * H0);
+    sender.resync(0, sender.counts(0).faults, &std::sync::Arc::new(TempoMap::default()), PlanGeneration::EMPTY, 4 * H0);
     assert!(run(&mut sender, 9 * H0).is_empty());
 
     // Runtime replacement: a new runtime with its own lanes.

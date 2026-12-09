@@ -31,7 +31,7 @@ fn sender_for(consumer: &Consumer) -> Sender {
 /// Observe `events` with `map` at `now`, then dispatch everything due by `until`.
 fn feed(sender: &mut Sender, map: &TempoMap, events: &[AppliedEvent], now: u64, until: u64) -> Vec<Wire> {
     for e in events {
-        sender.observe(e, map, e.plan, now);
+        sender.observe(e, &std::sync::Arc::new(map.clone()), e.plan, now);
     }
     let mut sent = Vec::new();
     sender.dispatch(until, &mut |w| {

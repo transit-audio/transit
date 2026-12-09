@@ -34,7 +34,7 @@ fn observe(sender: &mut Sender, events: &[AppliedEvent], now: u64, until: u64) -
     let map = TempoMap::default();
     let mut sent = Vec::new();
     for e in events {
-        sender.observe(e, &map, e.plan, now);
+        sender.observe(e, &std::sync::Arc::new(map.clone()), e.plan, now);
         sender.dispatch(until, &mut |w| {
             sent.push(*w);
             Outcome::Sent

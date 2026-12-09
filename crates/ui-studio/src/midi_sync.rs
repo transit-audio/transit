@@ -551,6 +551,7 @@ pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<t
                     transport: true,
                     song_position: effective.song_position,
                     clock: effective.clock,
+                    idle_clock: effective.idle_clock,
                     output_delay_ms: f64::from(o.output_delay_ms()),
                 },
             })

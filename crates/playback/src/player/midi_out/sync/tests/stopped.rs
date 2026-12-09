@@ -58,7 +58,7 @@ fn a_stopped_locate_sends_spp_only_to_a_confirmed_stopped_receiver() {
     let port = sender.add_port().unwrap();
     sender.set_open(port, true);
     sender.bind(1, LossWatch::detached(1));
-    sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &TempoMap::default(), PlanGeneration::EMPTY, H0);
+    sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &std::sync::Arc::new(TempoMap::default()), PlanGeneration::EMPTY, H0);
     sender.configure(port, song());
     let request = sender.guard_request();
     sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });

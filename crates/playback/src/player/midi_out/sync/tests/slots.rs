@@ -62,7 +62,7 @@ fn a_freed_slot_is_reused_and_a_draining_port_keeps_its_slot_until_its_stop_was_
     sender.configure(1, PortConfig::default());
     sender.free_port(1);
     // Port 0 runs.
-    sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &TempoMap::default(), PlanGeneration::EMPTY, H0);
+    sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &std::sync::Arc::new(TempoMap::default()), PlanGeneration::EMPTY, H0);
     sender.dispatch(host(48_000), &mut |_| Outcome::Sent);
     assert_eq!(sender.last_sent(0), Some(Message::Start));
     // Port 0 switched off while its receiver runs: it drains and keeps the slot.
@@ -71,7 +71,7 @@ fn a_freed_slot_is_reused_and_a_draining_port_keeps_its_slot_until_its_stop_was_
     assert!(sender.guard_request().sending.contains(&0));
     let mut failed = sender_with(&[true]);
     acknowledge(&mut failed);
-    failed.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &TempoMap::default(), PlanGeneration::EMPTY, H0);
+    failed.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &std::sync::Arc::new(TempoMap::default()), PlanGeneration::EMPTY, H0);
     failed.dispatch(host(48_000), &mut |_| Outcome::Sent);
     failed.configure(0, PortConfig::default());
     sender.dispatch(host(96_000), &mut |_| Outcome::Sent);
@@ -103,12 +103,20 @@ fn resync_answers_stale_inactive_uncertain_or_recovered() {
     let map = TempoMap::default();
     // Not faulted: stale (there is no fault to resync); faulted but not active: inactive.
     let mut sender = sender_with(&[true]);
-    assert_eq!(sender.resync(0, sender.counts(0).faults, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Stale, "not faulted");
+    assert_eq!(
+        sender.resync(0, sender.counts(0).faults, &std::sync::Arc::new(map.clone()), PlanGeneration::EMPTY, H0),
+        ResyncOutcome::Stale,
+        "not faulted"
+    );
     sender.restore_fault(0, Some(Message::Stop));
-    assert_eq!(sender.resync(0, sender.counts(0).faults, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Inactive, "awaiting its guard");
+    assert_eq!(
+        sender.resync(0, sender.counts(0).faults, &std::sync::Arc::new(map.clone()), PlanGeneration::EMPTY, H0),
+        ResyncOutcome::Inactive,
+        "awaiting its guard"
+    );
     // Faulted and active, bound with nothing published and no loss: stopped, recovered.
     acknowledge(&mut sender);
-    assert_eq!(sender.resync(0, sender.counts(0).faults, &map, PlanGeneration::EMPTY, H0), ResyncOutcome::Recovered);
+    assert_eq!(sender.resync(0, sender.counts(0).faults, &std::sync::Arc::new(map.clone()), PlanGeneration::EMPTY, H0), ResyncOutcome::Recovered);
     assert_eq!(sender.status(0, H0), Status::Stopped);
     // Faulted after a loss, with no evidence since: uncertain, still faulted.
     let mut rig = Rig::new(song());

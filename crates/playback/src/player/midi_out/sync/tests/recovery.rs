@@ -93,7 +93,7 @@ fn a_basis_record_before_the_locate_stop_replans_the_recovery_under_the_new_map(
     // 1500 frames after the locate: sample 61500, sixteenth 5.125 under M2.
     let mut basis = record(2, AppliedKind::Basis, 10 * SIXTEENTH + 1_500, true, 97_500);
     basis.plan = p2;
-    rig.sender.observe(&basis, &m2, p2, now + 1);
+    rig.sender.observe(&basis, &std::sync::Arc::new(m2.clone()), p2, now + 1);
     // Sixteenth 6 (sample 72000) is 10500 frames on, at host(108_000); M2's tick period is
     // 41 666 666.7 ns, so its lead is 41 666 667 ns.
     let at = host(108_000) - 41_666_667;

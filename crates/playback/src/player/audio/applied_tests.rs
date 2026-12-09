@@ -418,7 +418,7 @@ fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
     let map = transit_time::TempoMap::default();
     let start_host = events[1].host_ns.expect("the latch's presentation host time");
     for e in &events {
-        sender.observe(e, &map, e.plan, start_host - 100_000_000);
+        sender.observe(e, &std::sync::Arc::new(map.clone()), e.plan, start_host - 100_000_000);
     }
     let mut out = Vec::new();
     sender.dispatch(start_host + 1_000_000_000, &mut |w| {
@@ -465,7 +465,7 @@ fn a_latent_plan_adoption_publishes_one_coherent_basis() {
     let mut observe = |events: &[AppliedEvent], sender: &mut Sender| {
         for e in events {
             let now = e.host_ns.unwrap_or(0);
-            sender.observe(e, &map, e.plan, now);
+            sender.observe(e, &std::sync::Arc::new(map.clone()), e.plan, now);
             // Dispatch between successive publications.
             sender.dispatch(now + 2_000_000_000, &mut |w| {
                 sent.push(w.message);

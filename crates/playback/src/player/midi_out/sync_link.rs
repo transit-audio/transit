@@ -2,7 +2,7 @@
 //! section 5; installment 1d part 2, the part 1 review's findings 5 and 6).
 //!
 //! **Retained control** ([`Mail`]): the runtime's sender lane with its plans' map book, the guard
-//! outcome and explicit Resyncs reach the worker through a mailbox in the shared state rather than
+//! outcome, explicit Resyncs, the stopped position and the idle tempo reach the worker through a mailbox in the shared state rather than
 //! the bounded control queue. Control writes it under a short lock and it cannot refuse; the worker
 //! takes everything at its next pass. The guard outcome and the binding are newest-wins, Resyncs
 //! accumulate (one per port). Nothing is lost to backpressure; a worker that never runs again
@@ -12,8 +12,8 @@
 //! during a device reopen two workers can (the old one retiring, possibly stalled in a driver past
 //! its drop timeout, and its replacement). A worker sends transport bytes on a port only while it
 //! holds the port's lease, and holds the lease's lock across the send, so a send and a hand-over
-//! never interleave. The lease records whether the receiver may run (a Start or Continue was the
-//! last transport message sent under it). A worker claims a lease before its sender may activate
+//! never interleave (Clock ticks included). The lease records whether the receiver may run (a Start
+//! or Continue was the last transport message sent under it; a Clock changes nothing). A worker claims a lease before its sender may activate
 //! the port: free, already its own, or held by a retired worker (its control handle dropped); a
 //! claim never waits for a worker that is inside a send (it tries again next pass) and inherits the
 //! receiver state, so a receiver left running is owed a Stop by the new holder, ahead of anything
@@ -54,6 +54,8 @@ pub(super) struct Mail {
     pub(super) canceled: Vec<super::sync_host::ResyncRequest>,
     /// The host's newest stopped position (newest wins).
     pub(super) stopped: Option<super::sync::StoppedLocate>,
+    /// The host's idle tempo: the session tempo at the stopped position (newest wins).
+    pub(super) idle_tempo: Option<f64>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -161,7 +163,7 @@ impl Lease {
             match message {
                 Message::Start | Message::Continue => state.running = true,
                 Message::Stop => state.running = false,
-                Message::SongPosition(_) => {}
+                Message::SongPosition(_) | Message::Clock => {}
             }
         }
         Some(sent)

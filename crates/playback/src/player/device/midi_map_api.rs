@@ -115,6 +115,18 @@ impl Player {
         }
     }
 
+    /// The idle tempo for the hosted sender's idle clock (ADR 0043 section 5, "Idle grid"): the
+    /// session tempo map's tempo at the stopped position ([`crate::player::midi_out::sync::idle_tempo`]),
+    /// handed to the output worker when it changed; the worker latches it at the next idle tick.
+    /// Without MIDI, or busy, it does nothing (the next frame hands it over again).
+    pub fn idle_tempo_midi_sync(&self, bpm: f64) {
+        if let Ok(mut midi) = self.midi.try_borrow_mut()
+            && let Some(m) = midi.as_mut()
+        {
+            m.sync_idle_tempo(bpm);
+        }
+    }
+
     /// Whether the hosted transport sender already has this stopped position (or a newer one), so
     /// [`Self::stopped_midi_sync`] would do nothing with it: the caller skips converting it. Also
     /// true without MIDI or while busy (the hand-over would do nothing either).

@@ -51,10 +51,10 @@ use transit_time::TempoMap;
 /// Sync output ports one worker can host.
 pub const SYNC_PORTS: usize = 16;
 
-/// A configured port is served (hosted, or waiting for a slot) while it sends something: in slice 1
-/// Transport (slice 2 adds Clock).
+/// A configured port is served (hosted, or waiting for a slot) while it sends something: Transport
+/// or Clock (slice 2).
 fn serves(config: &PortConfig) -> bool {
-    config.transport
+    config.transport || config.clock
 }
 /// Transport messages scheduled at once across the sync ports.
 const SYNC_QUEUE: usize = 256;
@@ -201,7 +201,10 @@ pub(super) struct SyncHost {
     /// The map last read from the book, with its plan: the latest record's plan's map stays here
     /// whatever the book evicts.
     last: Option<(PlanGeneration, Arc<TempoMap>)>,
-    fallback: TempoMap,
+    fallback: Arc<TempoMap>,
+    /// Ports freed while their device was gone: hosted again, their idle clock stays silent until
+    /// a fresh start or a Resync (ADR 0043 section 6, an output reconnect).
+    lost: Vec<MidiOutPort>,
     evidence: Vec<AppliedEvent>,
     /// The guard request last published (revision), so status is republished when it moves.
     published: Option<u64>,
@@ -224,7 +227,8 @@ impl SyncHost {
             runtime: None,
             book: None,
             last: None,
-            fallback: TempoMap::default(),
+            fallback: Arc::new(TempoMap::default()),
+            lost: Vec::with_capacity(SYNC_PORTS),
             evidence: Vec::with_capacity(applied::CAPACITY),
             published: None,
             guard: None,
@@ -281,7 +285,7 @@ impl SyncHost {
 
     /// The map of the plan `plan`: the last one read, else the book's. Without it, a default map
     /// under a plan the record cannot carry, so the sender faults rather than guess.
-    fn map_for(&mut self, plan: PlanGeneration) -> (&TempoMap, PlanGeneration) {
+    fn map_for(&mut self, plan: PlanGeneration) -> (&Arc<TempoMap>, PlanGeneration) {
         if self.last.as_ref().is_none_or(|(generation, _)| *generation != plan)
             && let Some(map) = self.book.as_ref().and_then(|book| book.get(plan))
         {
@@ -330,6 +334,12 @@ impl Worker {
             if served || !sender.freeable(i) {
                 continue;
             }
+            let gone = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p)).is_some_and(|p| matches!(p.state, DestinationState::Missing));
+            if gone && let Some(port) = self.sync.outputs.get(i) {
+                if !self.sync.lost.iter().any(|l| l.same_port(port)) {
+                    self.sync.lost.push(port.clone());
+                }
+            }
             sender.free_port(i);
             if let Some(lease) = self.sync.leases.get_mut(i).and_then(Option::take) {
                 lease.release(self.shared.instance);
@@ -368,6 +378,10 @@ impl Worker {
             if let Some(record) = self.sync.records.iter().find(|r| r.port.same_port(&output.port) && r.unresolved) {
                 sender.restore_fault(slot, record.last_sent);
             }
+            if let Some(at) = self.sync.lost.iter().position(|l| l.same_port(&output.port)) {
+                self.sync.lost.swap_remove(at);
+                sender.hold_idle(slot);
+            }
             opened = true;
             self.dirty = true;
         }
@@ -402,6 +416,13 @@ impl Worker {
         }
         if let Some(locate) = mail.stopped {
             self.sync_stopped(locate);
+        }
+        if let Some(bpm) = mail.idle_tempo {
+            let now = self.now();
+            if let Some(sender) = &mut self.sync.sender {
+                sender.set_idle_tempo(bpm, now);
+            }
+            self.dirty = true;
         }
     }
 
@@ -577,6 +598,8 @@ impl Worker {
         });
         self.sync.worker_ports = ports;
         self.sync.leases = leases;
+        // An ordinary Clock tick changes no status: it is not an attempt here, so it publishes
+        // nothing (no allocation or status lock per tick).
         if attempts > 0 || self.sync.published != Some(sender.guard_revision()) {
             self.dirty = true;
         }
@@ -735,6 +758,17 @@ impl Out {
         self.mail(|mail| mail.stopped = Some(locate));
     }
 
+    /// The host's idle tempo (ADR 0043 section 5, "Idle grid"): the session tempo map's tempo at
+    /// the stopped position, retained for the worker (newest wins) and handed over only when it
+    /// changed. The worker latches it at the next idle tick.
+    pub fn sync_idle_tempo(&mut self, bpm: f64) {
+        if self.sync_idle_last == Some(bpm) || !(bpm.is_finite() && bpm > 0.0) {
+            return;
+        }
+        self.sync_idle_last = Some(bpm);
+        self.mail(|mail| mail.idle_tempo = Some(bpm));
+    }
+
     /// A stopped position with this reset generation and revision, or a newer one, was handed over
     /// already ([`Self::sync_stopped`] does nothing with it).
     #[must_use]
@@ -777,3 +811,7 @@ mod tests;
 #[cfg(test)]
 #[path = "sync_host_slot_tests.rs"]
 mod slot_tests;
+
+#[cfg(test)]
+#[path = "sync_host_clock_tests.rs"]
+mod clock_tests;

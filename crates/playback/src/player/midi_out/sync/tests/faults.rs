@@ -179,7 +179,7 @@ fn a_pending_guard_update_prevents_the_first_send() {
     let watch = LossWatch::detached(1);
     sender.bind(1, watch);
     let map = TempoMap::default();
-    sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &map, PlanGeneration::EMPTY, H0);
+    sender.observe(&record(0, AppliedKind::Start, 0, true, 48_000), &std::sync::Arc::new(map.clone()), PlanGeneration::EMPTY, H0);
     let mut sends = 0;
     sender.dispatch(3 * H0, &mut |_| {
         sends += 1;
@@ -194,7 +194,7 @@ fn a_pending_guard_update_prevents_the_first_send() {
     let current = sender.guard_request();
     sender.guard_settled(current.revision, &MidiGuardUpdate::Acknowledged { revision: 2, cutoffs: Vec::new() });
     assert_eq!(sender.status(port, 0), Status::Stopped);
-    sender.observe(&record(1, AppliedKind::Start, 0, true, 288_000), &map, PlanGeneration::EMPTY, 6 * H0);
+    sender.observe(&record(1, AppliedKind::Start, 0, true, 288_000), &std::sync::Arc::new(map.clone()), PlanGeneration::EMPTY, 6 * H0);
     let mut out = Vec::new();
     sender.dispatch(7 * H0, &mut |w| {
         out.push(w.message);
@@ -203,7 +203,7 @@ fn a_pending_guard_update_prevents_the_first_send() {
     assert_eq!(out, [Message::Start]);
     // Switching Transport off cancels what the port scheduled except the Stop owed to its running
     // receiver; it keeps its place in the guard request until that Stop was sent.
-    sender.observe(&record(2, AppliedKind::Locate, 0, true, 336_000), &map, PlanGeneration::EMPTY, 7 * H0);
+    sender.observe(&record(2, AppliedKind::Locate, 0, true, 336_000), &std::sync::Arc::new(map.clone()), PlanGeneration::EMPTY, 7 * H0);
     assert!(sender.scheduled().len() > 1);
     sender.configure(port, PortConfig { transport: false, ..song() });
     assert_eq!(sender.scheduled().iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Stop]);

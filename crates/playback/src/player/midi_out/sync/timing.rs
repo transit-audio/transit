@@ -137,9 +137,87 @@ impl<'a> Progression<'a> {
     /// The preparation lead before sixteenth `n`: `max(one tick period, 5 ms)` at that point's tempo
     /// and the record's speed, rounded up.
     pub(super) fn lead_ns(&self, n: i64) -> i64 {
-        let bpm = self.map.tempo_at_tick(n.saturating_mul(SIXTEENTH));
-        let period = 60e9 / (24.0 * bpm) * 1000.0 / f64::from(self.event.speed);
+        self.lead_at_tick(n.saturating_mul(SIXTEENTH))
+    }
+
+    /// The preparation lead before model tick `tick`: `max(one tick period, 5 ms)`, rounded up.
+    pub(super) fn lead_at_tick(&self, tick: i64) -> i64 {
+        let period = self.period_at_tick(tick);
         let period = if period.is_finite() && period > 0.0 { period.ceil() as i64 } else { 0 };
         period.max(MIN_LEAD_NS)
     }
+
+    /// One MIDI clock period (a 24th of a quarter) at model tick `tick`'s tempo and the record's
+    /// speed, in nanoseconds, unrounded.
+    pub(super) fn period_at_tick(&self, tick: i64) -> f64 {
+        let bpm = self.map.tempo_at_tick(tick);
+        60e9 / (24.0 * bpm) * 1000.0 / f64::from(self.event.speed)
+    }
+
+    /// The session position (fractional) of MIDI clock crossing `k`: quarter `k / 24`, model tick
+    /// `40 k` from bar 1, through the record's tempo map, unrounded (ADR 0043 section 5).
+    pub(super) fn crossing(&self, k: i64) -> f64 {
+        self.map.tick_to_samples_f(k.saturating_mul(CLOCK_TICKS), self.rate)
+    }
+
+    /// The first clock crossing at or after the session position `p`.
+    pub(super) fn first_crossing_at_or_after(&self, p: f64) -> i64 {
+        let ticks = self.map.samples_to_ticks_f(p.floor() as Samples, self.rate);
+        let mut k = (ticks / CLOCK_TICKS as f64).floor() as i64;
+        while self.crossing(k) < p {
+            k = k.saturating_add(1);
+        }
+        while k > i64::MIN && self.crossing(k - 1) >= p {
+            k -= 1;
+        }
+        k
+    }
+
+    /// The sync deadline of the fractional session position `s` (at or after the anchor in this
+    /// lap): the first device frame at or after its exact fractional frame (the one rounding; a
+    /// value within a millionth of a frame of a whole frame counts as that frame, so floating-point
+    /// noise never adds a frame), then the presentation mapping, compensation and output delay as
+    /// [`Self::deadline`]. `None` without a valid presentation mapping.
+    pub(super) fn deadline_f(&self, s: f64) -> Option<i64> {
+        let host = i128::from(self.event.host_ns?);
+        let frames = (s - self.origin()) * f64::from(self.event.device_rate) * 1000.0 / self.rate_milli() as f64;
+        let frames = if frames.is_finite() && frames > 0.0 {
+            let whole = frames.round();
+            (if (frames - whole).abs() < 1e-6 { whole } else { frames.ceil() }) as i128
+        } else {
+            0
+        };
+        let dr = i128::from(self.event.device_rate);
+        let presented = host + (frames * NS + dr - 1) / dr;
+        i64::try_from(presented + self.compensation_ns() + i128::from(self.delay_ns)).ok()
+    }
+
+    /// The exact (unrounded) compensated presentation instant of the fractional session position
+    /// `s`, without the output delay, in units of [`FX`] per nanosecond: the shared idle grid's
+    /// origin at a running-to-idle handoff (ADR 0043 section 5).
+    pub(super) fn instant_fx(&self, s: f64) -> Option<i128> {
+        let host = i128::from(self.event.host_ns?);
+        let delta = (s - self.origin()).max(0.0);
+        if !delta.is_finite() {
+            return None;
+        }
+        // Whole samples in exact integer arithmetic (rounded down), the fraction in floating point.
+        let whole = delta.floor();
+        let unit = NS * 1000 * FX;
+        let rate = self.rate_milli();
+        let samples = whole as i128 * unit / rate + ((delta - whole) * unit as f64 / rate as f64) as i128;
+        Some(host * FX + samples + i128::from(self.event.compensation) * unit / rate)
+    }
+
+    /// The session position this progression presents at output frame `frame` (fractional; a
+    /// frame before the anchor gives the anchor's position).
+    pub(super) fn position_at_frame(&self, frame: u64) -> f64 {
+        let frames = frame.saturating_sub(self.event.output_frame) as f64;
+        self.origin() + frames * self.rate_milli() as f64 / (f64::from(self.event.device_rate) * 1000.0)
+    }
 }
+
+/// Model ticks per MIDI clock (24 per quarter).
+pub(super) const CLOCK_TICKS: i64 = TICKS_PER_QUARTER / 24;
+/// Fixed-point units per nanosecond of the idle grid's exact instants.
+pub(super) const FX: i128 = 1_000_000_000;
