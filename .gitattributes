@@ -4,6 +4,9 @@ crates/macro-osc-oracle/vendor/** -text
 crates/opus/vendor/** -text
 # Golden offline bounces are raw float bytes: never convert line endings.
 crates/mix/tests/golden/offline/*.f32 -text
+# The generated macOS icon source stays LF on every checkout, so its reproducibility check
+# (packaging/macos/app-icon.py --check) compares exact bytes.
+assets/app-icon/transit.icon/** -text
 # Vendored firmware sources: excluded from the language statistics (they are not transit code).
 crates/macro-osc-oracle/vendor/** linguist-vendored
 crates/opus/vendor/** linguist-vendored

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Regenerate every app icon from assets/app-icon/transit.svg.
 #
-# Needs: resvg (brew install resvg / cargo install resvg). On macOS, iconutil also writes the
-# .icns. The outputs are committed, so builds and packaging never need these tools.
+# Needs: resvg (brew install resvg / cargo install resvg) and python3. On macOS, iconutil also
+# writes the .icns. The outputs are committed, so builds and packaging never need these tools.
 #
 #   packaging/icons.sh
 set -euo pipefail
@@ -56,4 +56,7 @@ if command -v iconutil >/dev/null; then
 else
   echo "warning: iconutil not found (macOS only); transit.icns not regenerated" >&2
 fi
+
+# macOS 26 icon source (transit.icon: icon.json and the t layer; text only, any OS).
+python3 "$ROOT/packaging/macos/app-icon.py"
 echo "icons written to $DIR"

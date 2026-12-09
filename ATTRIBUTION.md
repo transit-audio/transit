@@ -119,6 +119,7 @@ and, at runtime, the operating system's own UI fonts when available (never redis
 | `assets/app-icon/transit-macos-512.png` | @derekmwright | original, derived from `transit-1024.png` (Apple-grid margin) | MIT OR Apache-2.0 |
 | `assets/app-icon/transit.icns` | @derekmwright | original, derived from `transit-1024.png` | MIT OR Apache-2.0 |
 | `assets/app-icon/transit.ico` | @derekmwright | original, export of `transit.svg` | MIT OR Apache-2.0 |
+| `assets/app-icon/transit.icon/` | @derekmwright | original, generated from `transit.svg` by `packaging/macos/app-icon.py` (macOS 26 icon source) | MIT OR Apache-2.0 |
 | `assets/app-icon/hicolor/` | @derekmwright | original, exports of `transit.svg` (16 to 512 px PNGs and the scalable SVG) | MIT OR Apache-2.0 |
 | `assets/brand/transit-icon-dark.svg`, `assets/brand/transit-icon-dark-1024.png` | @derekmwright | original (pale t on charcoal; dark-surface icon variant) | MIT OR Apache-2.0 |
 | `packaging/macos/dmg/` (all files) | @XusBadia | original (macOS DMG window background and layout, from the app icon; see `packaging/macos/dmg/README.md`) | MIT OR Apache-2.0 |
