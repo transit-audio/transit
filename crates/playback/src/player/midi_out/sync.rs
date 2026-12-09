@@ -86,6 +86,7 @@
 //! do).
 
 mod clock;
+mod grid;
 mod schedule;
 mod timing;
 
@@ -423,7 +424,7 @@ pub struct Sender {
     /// has admitted, written by the host before it applies that reset.
     fence: Arc<AtomicU64>,
     /// The idle clock's shared grid.
-    grid: clock::Grid,
+    grid: grid::Grid,
 }
 
 impl Sender {
@@ -445,7 +446,7 @@ impl Sender {
             untrusted: 0,
             stopped: None,
             fence: Arc::new(AtomicU64::new(0)),
-            grid: clock::Grid::default(),
+            grid: grid::Grid::default(),
         }
     }
 
