@@ -11,16 +11,18 @@ use transit_playback::{Player, PlayerError};
 use transit_time::{Range, Samples};
 
 /// A Play-family start: the disk-backed clips under the playhead are read before the transport
-/// moves (ADR 0035), then Play. Callers: `start_play`.
+/// moves (ADR 0035), then Play; `local` (the transport's own Play, Play selection) lets the Player
+/// prepare it on the MIDI idle clock's grid ([`Player::play_local`]). Callers: `start_play`.
 pub(crate) fn play(
     p: &Player,
     session: &transit_model::Session,
     from: Samples,
     end: Option<Samples>,
     looped: Option<Range>,
+    local: bool,
 ) -> Result<Sequence, PlayerError> {
     prime_disk(session, from);
-    p.play(from, end, looped)
+    if local { p.play_local(from, end, looped) } else { p.play(from, end, looped) }
 }
 
 /// A Stop: normal speed is stored before the Stop is sent (half speed must not outlive it).

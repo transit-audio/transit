@@ -2,11 +2,16 @@
 use super::*;
 
 impl Player {
-    /// Play from `from`. While a MIDI output sends idle clock on a grid in this runtime's device
-    /// frames, the start is prepared on that grid (ADR 0043 section 5, installment 2b): the callback
-    /// presents `from` so that its first clock crossing falls on a grid crossing a preparation lead
-    /// ahead, at most that lead plus one clock period later than it would otherwise start.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) -> Result<action_lane::Sequence, PlayerError> {
+        self.owner()?.send_action(Command::Play { from, end, looped }, true)
+    }
+
+    /// A local start (the transport's own Play, not one following a MIDI device or a command): while
+    /// a MIDI output sends idle clock on a grid in this runtime's device frames, the start is prepared
+    /// on that grid (ADR 0043 section 5, installment 2b): the callback presents `from` so that its
+    /// first clock crossing falls on a grid crossing a preparation lead ahead, at most that lead plus
+    /// one clock period later than it would otherwise start. Otherwise as [`Self::play`].
+    pub fn play_local(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) -> Result<action_lane::Sequence, PlayerError> {
         let command = match self.grid_start(from) {
             Some(align) => Command::PlayAligned { from, end, looped, align },
             None => Command::Play { from, end, looped },
