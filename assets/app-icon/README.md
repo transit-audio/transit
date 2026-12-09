@@ -42,7 +42,7 @@ onto the full 1024 layer square (the system applies the icon shape and margin).
 `transit`, beside `CFBundleIconFile` for the `.icns`). On macOS 11 to 15 the bundle is expected to show Xcode's
 rendering of the same `.icon`. The `macos-icon` workflow compiles it on every change to these files.
 The release image has Xcode 26 installed but not as its default, so the release and that workflow
-hand the newest installed one to this step only (`packaging/macos/newest-xcode.sh`,
+hand the newest installed Xcode 26 to this step only (`packaging/macos/newest-xcode.sh`,
 `TRANSIT_ICON_XCODE`); the binary keeps the default toolchain and SDK.
 
 License: part of the project under MIT OR Apache-2.0. The artwork is by its owner, @derekmwright.
