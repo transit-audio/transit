@@ -16,7 +16,9 @@ them. Lanes, points and modes live in `crates/model/src/automation.rs`; the mix 
 | Write | Not the Volume lane | Volume, and any moved control, while playing |
 
 The mode menu offers Off, Read, Touch, Latch and Write (Logic's terms). The model also has
-TouchLatch and Trim, which the menu leaves out.
+TouchLatch and Trim, which the menu leaves out. The mode is the track's, for every lane, so it is
+shown and set on the track header, left of A (#516, `crates/ui-studio/src/arrange/mode_chip.rs`;
+also A's right-click menu and the track menu's Automation Mode submenu), never on a lane header.
 
 ## Touch suspends the lane while a control is held (#188)
 

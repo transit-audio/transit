@@ -41,6 +41,23 @@ stays when no pane is shown, so a pane is one click away. With both open in a sh
 Mixer pane gives up height first so the arrangement keeps two track rows, down to the Mixer's
 smallest height.
 
+## Arrangement: track headers
+
+Drag the edge between the track headers and the timeline to make the headers wider, from 236
+points (the default and the narrowest) up to 480; the headers reflow as you drag, and the extra
+width goes to the names. Double-click the edge to go back to 236. The width is kept on this
+computer with the other view settings, not in the session. A name too long for its header ends in
+an ellipsis; hover it to read it in full.
+
+The track's automation mode sits on its header, just left of **A**: Off, Read, Touch, Latch or
+Write, for every lane of the track. Click it to pick another mode (one undo step); right-clicking
+**A**, or **Automation Mode** in the track's right-click menu, offers the same list. Touch, Latch
+and Write always show, filled red like a record-armed button, whether the lanes are open or not,
+so a track left writing is never hidden; Off and Read show only while the lanes are open (A on).
+On a header with little room for the name (deep inside groups) a writing mode shows as its first
+letter (T, L, W) or, narrower still, as a red dot on **A**. A short header (under 46 points) shows
+the letter left of its buttons. A group's mode is its own bus's, not its members'.
+
 ## Arrangement: track height
 
 Drag the bottom edge of a track header to resize its main row from 16 to 440 points.
