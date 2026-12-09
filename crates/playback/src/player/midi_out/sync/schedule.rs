@@ -82,8 +82,8 @@ impl Sender {
                         _ => None,
                     };
                     let held = match p.plan {
-                        Plan::Unsettled { initial, from } => Some((initial, from)),
-                        _ => planned.filter(|(_, from)| from.host_ns.is_some()),
+                        Plan::Unsettled { initial, recovery, from } => Some((initial, recovery, from)),
+                        _ => planned.filter(|(_, _, from)| from.host_ns.is_some()),
                     };
                     let stop = self.queued_stop(i);
                     self.cancel_recovery(i);
@@ -92,16 +92,18 @@ impl Sender {
                         // The settlement of a held start: the record it was held from (not merely the
                         // record before this one: round 2 review), with the plan and the compensation
                         // now measured under it (the anchor is unchanged; only its compensation was
-                        // unknown).
-                        Some((initial, from))
+                        // unknown). It is planned as the same kind of start it was held or planned as
+                        // (review R1): a Wrap or Locate restart is no recovery, so its first crossing
+                        // is never skipped, only caught up.
+                        Some((initial, recovery, from))
                             if event.kind == AppliedKind::Basis && event.settled && from.host_ns.is_some() && event.host_ns.is_some() =>
                         {
                             let settled = AppliedEvent { plan: event.plan, compensation: event.compensation, settled: true, ..from };
-                            self.start(i, &settled, map, earliest, now_ns, initial, !initial);
+                            self.start(i, &settled, map, earliest, now_ns, initial, recovery);
                         }
                         // An unsettled Basis keeps holding from the same record.
-                        Some((initial, from)) if event.kind == AppliedKind::Basis && !event.settled => {
-                            self.set_plan(i, Plan::Unsettled { initial, from });
+                        Some((initial, recovery, from)) if event.kind == AppliedKind::Basis && !event.settled => {
+                            self.set_plan(i, Plan::Unsettled { initial, recovery, from });
                         }
                         // A Rate or Loop (or a settled Basis with no presentation) replans from itself
                         // as a recovery; unsettled, it is held from itself.
@@ -131,11 +133,11 @@ impl Sender {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, earliest: i64, now_ns: u64, initial: bool, recovery: bool) {
         let Some(p) = self.ports.get_mut(i) else { return };
-        p.start_from = Some((initial, *event));
+        p.start_from = Some((initial, recovery, *event));
         if !event.settled {
             // No deadline may be derived from an unmeasured compensation: hold the start until a
             // settled record (installment 1d, review finding 4).
-            return self.set_plan(i, Plan::Unsettled { initial, from: *event });
+            return self.set_plan(i, Plan::Unsettled { initial, recovery, from: *event });
         }
         let (song, delay, transport) = (p.config.song_position, p.config.delay_ns(), p.config.transport);
         let Some(prog) = Progression::new(event, map, delay) else { return self.set_plan(i, Plan::NoPresentation) };

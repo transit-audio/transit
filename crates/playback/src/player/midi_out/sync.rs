@@ -303,12 +303,14 @@ enum Plan {
     NoPresentation,
     /// A start (or a recovery) is owed, but the latest record's compensation was not measured under
     /// its plan: nothing but Stops is scheduled until a settled record arrives. `initial`: the held
-    /// start is a fresh applied start with the receiver stopped. `from`: the record the start is
-    /// held from, its anchor, kept across later records that do not move the progression (an
+    /// start is a fresh applied start with the receiver stopped. `recovery`: it is a recovery (a
+    /// Resync, or a Rate or Loop replan), never a Start, Locate or Wrap. `from`: the record the start
+    /// is held from, its anchor, kept across later records that do not move the progression (an
     /// unsettled Basis, such as a second adoption); a Start, Locate or Wrap supersedes it, and an
     /// unsettled Rate or Loop becomes the anchor as a non-initial recovery.
     Unsettled {
         initial: bool,
+        recovery: bool,
         from: AppliedEvent,
     },
     /// Faulted after the publication (`None`: any record of the current runtime is later).
@@ -336,10 +338,12 @@ struct Port {
     /// The last transport message sent (never a Clock).
     last_sent: Option<Message>,
     clock: clock::PortClock,
-    /// The record the latest start sequence was planned from, and whether it was an initial start:
-    /// while that start is unsent, a Basis record (the same progression under a new plan, tempo
-    /// map or presentation fit) replans it from this record, not from its own later position.
-    start_from: Option<(bool, AppliedEvent)>,
+    /// The record the latest start sequence was planned from, whether it was an initial start and
+    /// whether it was a recovery: while that start is unsent, a Basis record (the same progression
+    /// under a new plan, tempo map or presentation fit) replans it from this record, not from its
+    /// own later position, and as the same kind of start (a Wrap or Locate restart stays one, never
+    /// a recovery that could skip its first crossing).
+    start_from: Option<(bool, bool, AppliedEvent)>,
 }
 
 impl Port {
@@ -876,7 +880,7 @@ impl Sender {
         match anchor.filter(|a| a.playing) {
             // A Clock-only port resumes at a newly prepared crossing, with no transport byte.
             // (Held like any start while its compensation is unmeasured.)
-            Some(anchor) if !transport && !anchor.settled => self.set_plan(port, Plan::Unsettled { initial: false, from: anchor }),
+            Some(anchor) if !transport && !anchor.settled => self.set_plan(port, Plan::Unsettled { initial: false, recovery: true, from: anchor }),
             Some(anchor) if !transport => self.clock_only_start(port, &anchor, map, now_ns as i64, true, false),
             Some(anchor) => self.start(port, &anchor, map, now_ns as i64, now_ns, false, true),
             // Stopped: tempo-only idle ticks at a newly prepared crossing of the shared grid, after

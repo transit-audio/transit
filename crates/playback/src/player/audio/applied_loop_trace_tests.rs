@@ -169,7 +169,13 @@ pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, 
         let engine = audio.plans.engine();
         maps.entry(engine.active().generation).or_insert_with(|| std::sync::Arc::new(engine.session().tempo.clone()));
         for e in drained(&mut consumer) {
-            let map = std::sync::Arc::clone(maps.get(&e.plan).expect("the plan's map"));
+            // A stopped clock observation describes no transport change and the sender reads no map
+            // for it (it may name the plan before the first adoption): any map serves.
+            let map = match maps.get(&e.plan) {
+                Some(map) => std::sync::Arc::clone(map),
+                None if e.kind == AppliedKind::Span && !e.playing => std::sync::Arc::new(session.tempo.clone()),
+                None => panic!("the plan's map: {:?}", e.plan),
+            };
             if e.kind != AppliedKind::Span
                 && let Some(host) = e.host_ns
             {
@@ -406,6 +412,11 @@ const TEMPO_DELAY_MS: f64 = -2.0;
 /// A four-bar cycle from bar 1 at 60 BPM on a Pattern port (Clock, Idle clock, Delay -2 ms), with
 /// `edits` (output frame, BPM) made while playing, each keeping the cycle on its bars.
 fn tempo_trace(edits: &[(u64, f64)], frames: u64) -> Trace {
+    tempo_trace_delayed(TEMPO_DELAY_MS, edits, frames)
+}
+
+/// [`tempo_trace`] with the port's Delay `delay_ms`.
+fn tempo_trace_delayed(delay_ms: f64, edits: &[(u64, f64)], frames: u64) -> Trace {
     let mut session = Session::default();
     session.tempo.set_tempo(0, 60.0).unwrap();
     let cycle = Range { start: 0, end: session.tempo.tick_to_samples(16 * transit_time::TICKS_PER_QUARTER, session.sample_rate) };
@@ -413,21 +424,27 @@ fn tempo_trace(edits: &[(u64, f64)], frames: u64) -> Trace {
     for &(frame, bpm) in edits {
         script.push((frame, Action::Tempo { bpm, cycle_bars: Some((0, 4)) }));
     }
-    let config = PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: TEMPO_DELAY_MS };
+    let config = PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: delay_ms };
     run_session(session, config, &script, frames)
 }
 
 /// For each quarter a pattern receiver plays (counting pulses from its last Start): when its Clock
 /// went out, its pulse, transit's pulse within the four-bar lap at that Clock's presentation, and
-/// how far the receiver is out of step (pulses, folded into the lap).
+/// how far the receiver is out of step (pulses, folded into the lap), on a port with Delay
+/// [`TEMPO_DELAY_MS`].
 fn out_of_step(trace: &Trace) -> Vec<(u64, i64, f64, f64)> {
+    out_of_step_delayed(trace, TEMPO_DELAY_MS)
+}
+
+/// [`out_of_step`] on a port with Delay `delay_ms`.
+fn out_of_step_delayed(trace: &Trace, delay_ms: f64) -> Vec<(u64, i64, f64, f64)> {
     let lap = 16.0 * 24.0;
     let (mut pulse, mut running, mut out) = (0i64, false, Vec::new());
     for s in &trace.sent {
         match s.message {
             Message::Clock if running => {
                 if pulse % 24 == 0 {
-                    let presented = (s.deadline as i64 - (TEMPO_DELAY_MS * 1e6) as i64) as u64;
+                    let presented = (s.deadline as i64 - (delay_ms * 1e6) as i64) as u64;
                     let transit = transit_pulse(trace, presented).map_or(f64::NAN, |p| p.rem_euclid(lap));
                     let d = (pulse as f64).rem_euclid(lap) - transit;
                     out.push((s.at, pulse, transit, d - lap * (d / lap).round()));
@@ -482,6 +499,34 @@ fn a_plan_change_right_after_a_wrap_keeps_the_pattern_restart_on_the_laps_first_
     let kinds: Vec<AppliedKind> = trace.records.iter().map(|r| r.3).filter(|k| *k != AppliedKind::Span).collect();
     assert!(kinds.windows(2).any(|w| w == [AppliedKind::Wrap, AppliedKind::Basis]), "the plan change follows the wrap: {kinds:?}");
     let steps = out_of_step(&trace);
+    assert!(steps.len() > 20, "{steps:?}");
+    for (at, pulse, transit, off) in steps {
+        assert!(off.abs() < 0.01, "receiver pulse {pulse} at {at}: transit at {transit}, out of step by {off} pulses");
+    }
+}
+
+/// The same plan change right after a wrap, with crossing 0 of the new lap less than the minimum
+/// preparation lead (5 ms) away when the Basis records reach the sender (Delay -4 ms: the lap's first
+/// crossing is about 3.3 ms out when the first Basis is observed). The replanned restart is still a
+/// Wrap restart, not a recovery: its first Clock is crossing 0, caught up if it is late, never
+/// skipped, so the pattern receiver stays in step for the whole next lap (review R1: a replan that
+/// took the restart for a recovery started the pattern at crossing 1, a clock behind).
+#[test]
+fn a_plan_change_under_the_preparation_lead_before_a_wraps_first_crossing_keeps_the_restart_on_it() {
+    const DELAY_MS: f64 = -4.0;
+    let trace = tempo_trace_delayed(DELAY_MS, &[(384_000, 120.0)], 15 * 48_000);
+    let kinds: Vec<AppliedKind> = trace.records.iter().map(|r| r.3).filter(|k| *k != AppliedKind::Span).collect();
+    let wrap = kinds.windows(2).position(|w| w == [AppliedKind::Wrap, AppliedKind::Basis]);
+    assert!(wrap.is_some(), "the plan change follows the wrap: {kinds:?}");
+    // The lap's first crossing is the wrap record's presentation; the first Basis is observed one
+    // output latency before its own presentation, and crossing 0 (its deadline the presentation plus
+    // the Delay) is then under 5 ms away.
+    let records: Vec<_> = trace.records.iter().filter(|r| r.3 != AppliedKind::Span).collect();
+    let wrap = wrap.unwrap();
+    let (crossing0, basis) = (records[wrap].0 as i64 + (DELAY_MS * 1e6) as i64, records[wrap + 1].0 as i64 - LATENCY as i64);
+    let ahead = crossing0 - basis;
+    assert!((0..5_000_000).contains(&ahead), "crossing 0 is {ahead} ns ahead of the Basis");
+    let steps = out_of_step_delayed(&trace, DELAY_MS);
     assert!(steps.len() > 20, "{steps:?}");
     for (at, pulse, transit, off) in steps {
         assert!(off.abs() < 0.01, "receiver pulse {pulse} at {at}: transit at {transit}, out of step by {off} pulses");
