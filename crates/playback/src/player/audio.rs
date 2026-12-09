@@ -430,7 +430,9 @@ impl Audio {
 
     /// The plan generation and delay compensation the next applied records carry (only with a
     /// publisher); while playing, a basis that changed since the last record (plan, compensation,
-    /// its settlement or presentation validity) is published as a Basis record (ADR 0043 section 5).
+    /// its settlement or presentation validity) is published as a Basis record (ADR 0043 section 5),
+    /// and otherwise, with a valid presentation mapping, a running span once its interval went by
+    /// since the last record (slice 2: a comparison per call, one Copy push per span).
     fn applied_basis(&mut self) {
         self.applied_plan();
         if self.transport.applied.is_none() || !self.transport.playing {
@@ -438,8 +440,12 @@ impl Audio {
         }
         let next = self.transport.timeline.next_output();
         let presented = self.transport.presents(next);
-        if self.transport.applied.as_ref().is_some_and(|publisher| publisher.basis_changed(presented)) {
+        let span_frames = self.transport.device_rate / applied::SPANS_PER_SECOND;
+        let Some(publisher) = self.transport.applied.as_ref() else { return };
+        if publisher.basis_changed(presented) {
             self.transport.publish(applied::AppliedKind::Basis, None, None, next);
+        } else if presented && publisher.span_due(next, span_frames) {
+            self.transport.publish(applied::AppliedKind::Span, None, None, next);
         }
     }
 

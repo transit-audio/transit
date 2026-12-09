@@ -133,8 +133,9 @@ fn a_playing_locate_sends_no_clock_between_stop_and_continue() {
 }
 
 /// A Basis record of the same map continues the ticks with nothing doubled or skipped; one whose map
-/// moves the next crossing too close to the last tick faults the port (Stop, no more ticks), and one
-/// that keeps the spacing bound continues without a fault.
+/// moves the next crossing too close to the last tick (without moving the record's own musical
+/// position: a tempo step within the clock interval ahead) faults the port at that tick (Stop, no
+/// more ticks), and one that keeps the spacing bound continues without a fault.
 #[test]
 fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     let start = |rig: &mut Rig| {
@@ -147,15 +148,19 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     let expected: Vec<u64> = (59..=70).map(|t| at(1000 * t)).collect();
     assert_eq!(clocks(&rig.run_all(at(58_000) + 1, at(70_000))), expected, "the same map: every crossing once");
 
-    // 129.41 BPM: crossing 11 at sample 10200, 200 frames after crossing 10 (half a period is 483).
+    // 960 BPM from tick 405 (sample 10125, after the record's position) to tick 439, then 120 BPM:
+    // crossing 11 (tick 440) at sample 10125 + 106.25 + 25 = 10256.25, presented at frame 58257,
+    // 257 frames after crossing 10 (half a period is 500 frames on both sides).
     let mut close = Rig::new(clocked());
     start(&mut close);
     let mut map = TempoMap::default();
-    map.set_tempo(0, 120_000.0 * 11.0 / 10_200.0).unwrap();
+    map.set_tempo(405, 960.0).unwrap();
+    map.set_tempo(439, 120.0).unwrap();
     close.map = Arc::new(map);
     close.feed(record(1, AppliedKind::Basis, 10_101, true, 58_101), at(58_000) + 1);
+    assert_eq!(close.sender.status(0, at(58_000) + 1), Status::Running, "the record's own position did not move");
     let wires = close.run_all(at(58_000) + 1, at(70_000));
-    assert_eq!(sent(&wires), [(Message::Stop, at(58_200))], "faulted at the too-close tick: its sticky Stop, nothing else");
+    assert_eq!(sent(&wires), [(Message::Stop, at(58_257))], "faulted at the too-close tick: its sticky Stop, nothing else");
     assert_eq!(close.sender.status(0, at(70_000)), Status::Fault);
     // The same too-close deadline dispatched 600 frames after the last tick (its send time far
     // enough apart): the deadline spacing alone faults it.
@@ -182,10 +187,11 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     assert_eq!(kept.sender.status(0, at(60_000)), Status::Running);
 }
 
-/// A tick a whole period late faults the port (missed ticks counted); so do two ticks sent closer
-/// than half a period apart by their send times, although their deadlines are ordered.
+/// A tick a whole period late faults the port (missed ticks counted); a tick due less than half a
+/// period after the last one's late send is held until half a period after it (ADR 0043 section 5:
+/// minor lateness must not bunch otherwise ordered deadlines), never sent closer, and nothing faults.
 #[test]
-fn a_tick_a_period_late_or_bunched_by_its_send_time_faults_the_port() {
+fn a_tick_a_period_late_faults_the_port_and_one_bunched_by_its_send_time_is_held() {
     let period = 20_833_334;
     let mut late = Rig::new(clocked());
     late.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
@@ -203,14 +209,21 @@ fn a_tick_a_period_late_or_bunched_by_its_send_time_faults_the_port() {
     bunched.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
     bunched.run_all(H0, at(48_000));
     let mut out = Vec::new();
-    let mut send = |w: &Wire| {
-        out.push(*w);
-        Outcome::Sent
+    let mut dispatch = |sender: &mut Sender, now: u64| {
+        sender.dispatch(now, &mut |w| {
+            out.push((w.message, w.deadline_ns));
+            Outcome::Sent
+        });
+        out.clone()
     };
-    bunched.sender.dispatch(at(49_000) + period * 6 / 10, &mut send);
-    bunched.sender.dispatch(at(50_000), &mut send);
-    assert_eq!(out.iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Clock, Message::Stop], "the late tick went; the next faulted");
-    assert_eq!(bunched.sender.status(0, at(50_000)), Status::Fault);
+    let late = at(49_000) + period * 6 / 10;
+    dispatch(&mut bunched.sender, late);
+    let wires = dispatch(&mut bunched.sender, at(50_000));
+    assert_eq!(wires, [(Message::Clock, at(49_000))], "the late tick went; the next is held");
+    assert_eq!(bunched.sender.next_deadline(), Some(late + period / 2), "held until half a period after the late send");
+    let wires = dispatch(&mut bunched.sender, late + period / 2);
+    assert_eq!(wires, [(Message::Clock, at(49_000)), (Message::Clock, at(50_000))]);
+    assert_eq!(bunched.sender.status(0, at(51_000)), Status::Running);
 }
 
 /// A change of Main's compensation while the clock runs faults the port: its ticks stop, its Stop

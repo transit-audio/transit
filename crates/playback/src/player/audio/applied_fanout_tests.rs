@@ -24,6 +24,8 @@ fn draft(kind: AppliedKind, playing: bool, frame: u64) -> Draft {
         playing,
         output_frame: frame,
         host_ns: Some(host(frame)),
+        frame_fs: 0,
+        span_frames: 0,
         sample_rate: 48_000,
         device_rate: 48_000,
         speed: 1000,

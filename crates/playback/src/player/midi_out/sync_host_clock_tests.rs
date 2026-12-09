@@ -143,3 +143,128 @@ fn the_worker_sends_idle_and_running_clock_after_the_guard_in_wire_order() {
         assert!(rig.fake.sends(&rig.keys[port]).iter().all(|s| s.thread != std::thread::current().id()));
     }
 }
+
+fn until(what: &str, mut ready: impl FnMut() -> bool) {
+    // timing: stall-bound ten seconds catches a stuck output thread; success always requires the named state
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !ready() {
+        assert!(Instant::now() < deadline, "MIDI output thread did not reach: {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// An output thread on `fake` reading `clock`, following runtime `runtime`'s sender lane with the
+/// default map, serving `outputs`, with an idle tempo of 120 BPM.
+fn worker(fake: &Fake, clock: &MidiClock, runtime: u64, outputs: Vec<sync_host::SyncOutput>) -> (Out, Publisher) {
+    let (mut out, _playback, _echo) = Out::new();
+    {
+        let _stepped = install(clock);
+        out.start(fake.io(), HostOrigin::default()).unwrap();
+    }
+    let (publisher, Lanes { sender, .. }) = fan_out(runtime);
+    let book = Arc::new(crate::plan_bridge::MapBook::default());
+    book.issue(transit_mix::PlanGeneration::EMPTY, Arc::new(transit_time::TempoMap::default()), transit_mix::PlanGeneration::EMPTY);
+    out.sync_bind(sender, book);
+    out.sync_outputs(outputs);
+    out.sync_idle_tempo(120.0);
+    clock.settle();
+    (out, publisher)
+}
+
+/// Acknowledge the guard request `out`'s worker published, whatever it holds.
+fn acknowledge_any(out: &mut Out, clock: &MidiClock) {
+    clock.settle();
+    let (revision, _) = out.sync_status().guard.unwrap();
+    assert!(out.sync_guard(out.sync_instance(), revision, MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() }));
+    clock.settle();
+}
+
+/// Step `clock` through every pending deadline up to `until`.
+fn step_through(clock: &MidiClock, until: u64) {
+    while let Some(due) = clock.next_due().filter(|&d| d <= until) {
+        clock.step_to(due.max(clock.now_ns()));
+    }
+    clock.step_to(until.max(clock.now_ns()));
+}
+
+/// Review item 6: a Clock-only port is activated only once its worker holds the port's lease, like
+/// a guarded port. While another worker holds the endpoint's lease (a device reopen's old worker),
+/// the acknowledged Clock-only port stays pending and sends nothing, never faulting for want of a
+/// lease; once the lease is released it is claimed and idle clock goes out.
+#[test]
+fn a_clock_only_port_waits_for_its_lease_and_never_faults_for_want_of_it() {
+    let fake = Fake::default();
+    let key = fake.add_output("Sync OUT");
+    let first_clock = MidiClock::new(T0);
+    let transport = sync::PortConfig { transport: true, ..sync::PortConfig::default() };
+    let (mut first, _first_publisher) = worker(&fake, &first_clock, 1, vec![sync_host::SyncOutput { port: port_of(&key), config: transport }]);
+    acknowledge_any(&mut first, &first_clock);
+    assert_eq!(first.sync_status().ports[0].status, Status::Stopped, "the first worker holds the lease");
+
+    let second_clock = MidiClock::new(T0);
+    let clock_only = sync::PortConfig { clock: true, ..sync::PortConfig::default() };
+    let (mut second, _second_publisher) = worker(&fake, &second_clock, 2, vec![sync_host::SyncOutput { port: port_of(&key), config: clock_only }]);
+    acknowledge_any(&mut second, &second_clock);
+    step_through(&second_clock, grid(10));
+    let status = second.sync_status();
+    assert_eq!(status.ports[0].status, Status::GuardPending, "no lease: pending");
+    assert_eq!(status.ports[0].counts.faults, 0, "never a fault for want of a lease");
+    assert!(fake.sent(&key).is_empty());
+
+    drop(first);
+    second_clock.settle();
+    step_through(&second_clock, grid(20));
+    let status = second.sync_status();
+    assert_eq!(status.ports[0].status, Status::Stopped);
+    assert_eq!(status.ports[0].counts.faults, 0);
+    assert!(!fake.sent(&key).is_empty() && fake.sent(&key).iter().all(|m| m[0] == CLOCK), "idle clock once the lease is held");
+}
+
+/// A Clock-only output with idle clock whose device is unplugged while it is served (control drops
+/// it from the served outputs and lists it absent), then, if `turned_off`, turned off while its
+/// device is gone (no longer listed absent), plugged back in and served again: whether idle clock
+/// goes out after it is served again.
+fn idle_after_return(turned_off: bool) -> bool {
+    let fake = Fake::default();
+    let key = fake.add_output_with_id("Clock OUT", "usb-clock");
+    let clock = MidiClock::new(T0);
+    let clock_only = sync::PortConfig { clock: true, ..sync::PortConfig::default() };
+    let served = || vec![sync_host::SyncOutput { port: port_of(&key), config: clock_only }];
+    let (mut out, _publisher) = worker(&fake, &clock, 1, served());
+    acknowledge_any(&mut out, &clock);
+    step_through(&clock, grid(5));
+    assert!(!fake.sent(&key).is_empty(), "idle clock while served");
+
+    fake.remove_output(&key);
+    until("the worker sees the device gone", || {
+        clock.step_to(clock.now_ns() + 1_000_000);
+        !out.status().ports.iter().any(|p| p.key.name == key.name)
+    });
+    out.sync_outputs_absent(Vec::new(), vec![port_of(&key)]);
+    clock.settle();
+    if turned_off {
+        out.sync_outputs_absent(Vec::new(), Vec::new());
+        clock.settle();
+    }
+    let back = fake.add_output_with_id("Clock OUT", "usb-clock");
+    until("the worker sees the device back", || {
+        clock.step_to(clock.now_ns() + 1_000_000);
+        out.status().ports.iter().any(|p| p.key.name == back.name)
+    });
+    out.sync_outputs_absent(served(), Vec::new());
+    acknowledge_any(&mut out, &clock);
+    let now = clock.now_ns();
+    step_through(&clock, now + 200_000_000);
+    assert_eq!(out.sync_status().ports[0].counts.faults, 0);
+    !fake.sent(&back).is_empty()
+}
+
+/// Review item 8: a port whose device went missing while it was served and that was then turned
+/// off is not a reconnection when it is turned on after its device came back: its idle clock starts
+/// at once (an initial open of an enabled port). A port served again on its device's return keeps
+/// the reconnection hold (ADR 0043 section 6: silent until a fresh start).
+#[test]
+fn a_port_turned_off_while_missing_is_not_held_when_turned_on_after_its_return() {
+    assert!(idle_after_return(true), "turned off while missing, on after its return: idle clock at once");
+    assert!(!idle_after_return(false), "a reconnection: held until a fresh start");
+}

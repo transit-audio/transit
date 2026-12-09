@@ -33,6 +33,8 @@ pub(super) fn record(publication: u64, kind: AppliedKind, position: i64, playing
         playing,
         output_frame: frame,
         host_ns: Some(host(frame)),
+        frame_fs: 0,
+        span_frames: 0,
         sample_rate: 48_000,
         device_rate: 48_000,
         speed: 1000,
@@ -389,7 +391,9 @@ fn observing_and_dispatching_allocate_nothing() {
 }
 
 mod clock;
+mod clock_device;
 mod clock_idle;
+mod clock_review;
 mod faults;
 mod recovery;
 mod slots;

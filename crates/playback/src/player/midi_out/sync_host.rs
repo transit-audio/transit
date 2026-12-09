@@ -203,8 +203,13 @@ pub(super) struct SyncHost {
     last: Option<(PlanGeneration, Arc<TempoMap>)>,
     fallback: Arc<TempoMap>,
     /// Ports freed while their device was gone: hosted again, their idle clock stays silent until
-    /// a fresh start or a Resync (ADR 0043 section 6, an output reconnect).
+    /// a fresh start or a Resync (ADR 0043 section 6, an output reconnect). An entry lasts while
+    /// control lists the port as configured sending and absent: a port turned off while its device
+    /// was gone is not a reconnection when it is turned on again (review item 8). At most
+    /// [`SYNC_PORTS`] entries (the oldest goes), moved in from the freed slot: no allocation.
     lost: Vec<MidiOutPort>,
+    /// The configured sending outputs whose device is not connected, as control last listed them.
+    absent: Vec<MidiOutPort>,
     evidence: Vec<AppliedEvent>,
     /// The guard request last published (revision), so status is republished when it moves.
     published: Option<u64>,
@@ -229,6 +234,7 @@ impl SyncHost {
             last: None,
             fallback: Arc::new(TempoMap::default()),
             lost: Vec::with_capacity(SYNC_PORTS),
+            absent: Vec::new(),
             evidence: Vec::with_capacity(applied::CAPACITY),
             published: None,
             guard: None,
@@ -302,8 +308,9 @@ impl Worker {
     /// The served configuration (ADR 0043 amendment 2026-12-07 (2), item 2, rule 6): each hosted
     /// port takes its switches, a hosted port no longer listed is switched off (its owed Stop still
     /// goes out first, holding its slot), and the listed ports without a slot are hosted in order
-    /// as slots free ([`Self::sync_settle`]); none is skipped.
-    pub(super) fn sync_outputs(&mut self, outputs: Vec<SyncOutput>) {
+    /// as slots free ([`Self::sync_settle`]); none is skipped. `absent`: the configured sending
+    /// outputs whose device is not connected; a reconnection hold is kept only for those.
+    pub(super) fn sync_outputs(&mut self, outputs: Vec<SyncOutput>, absent: Vec<MidiOutPort>) {
         let Some(mut sender) = self.sync.sender.take() else { return };
         for (i, port) in self.sync.outputs.iter().enumerate() {
             if !sender.hosted(i) {
@@ -314,7 +321,11 @@ impl Worker {
         }
         self.sync.sender = Some(sender);
         self.sync.config = outputs;
+        self.sync.absent = absent;
         self.sync_settle();
+        // A port neither served nor absent was turned off: its return is no reconnection.
+        let absent = &self.sync.absent;
+        self.sync.lost.retain(|l| absent.iter().any(|a| a.same_port(l)));
         self.open_missing(true);
         self.dirty = true;
     }
@@ -335,11 +346,17 @@ impl Worker {
                 continue;
             }
             let gone = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p)).is_some_and(|p| matches!(p.state, DestinationState::Missing));
-            if gone
-                && let Some(port) = self.sync.outputs.get(i)
+            let absent = self.sync.outputs.get(i).is_some_and(|port| self.sync.absent.iter().any(|a| a.same_port(port)));
+            if (gone || absent)
+                && let Some(port) = self.sync.outputs.get_mut(i)
                 && !self.sync.lost.iter().any(|l| l.same_port(port))
             {
-                self.sync.lost.push(port.clone());
+                if self.sync.lost.len() == self.sync.lost.capacity() {
+                    self.sync.lost.remove(0);
+                }
+                // The freed slot's identity moves into the entry (the slot keeps an empty port until
+                // reused): nothing is cloned.
+                self.sync.lost.push(std::mem::take(port));
             }
             sender.free_port(i);
             if let Some(lease) = self.sync.leases.get_mut(i).and_then(Option::take) {
@@ -498,8 +515,11 @@ impl Worker {
                 self.dirty = true;
             }
         }
-        // Only the guard set waits: a configured port that is not open holds back no acknowledgment.
-        let leased = (0..self.sync.leases.len()).all(|i| !sender.guarded(i) || self.sync.leases.get(i).is_some_and(Option::is_some));
+        // The guard set and the open Clock-only ports wait (an acknowledgment activates both): a
+        // configured port that is not open holds back no acknowledgment, and a port activated without
+        // its lease would fail its first send, a false fault (review item 6).
+        let leased = (0..self.sync.leases.len())
+            .all(|i| !(sender.guarded(i) || sender.clock_ready(i)) || self.sync.leases.get(i).is_some_and(Option::is_some));
         if leased && let Some((revision, update)) = self.sync.guard.take() {
             sender.guard_settled(revision, &update);
             self.dirty = true;
@@ -569,14 +589,21 @@ impl Worker {
         let now = self.now();
         let Some(mut sender) = self.sync.sender.take() else { return };
         let records = std::mem::take(&mut self.sync.evidence);
+        let faults = sender.fault_total();
         for record in &records {
             let (map, plan) = self.sync.map_for(record.plan);
             sender.observe(record, map, plan, now);
         }
+        // Running spans (ten a second while playing) change no port's status or slot unless they
+        // fault one (a publication gap): a drain of spans alone that faulted nothing settles and
+        // publishes nothing (no allocation or status lock per span).
+        let spans_only = records.iter().all(|r| r.kind == applied::AppliedKind::Span) && sender.fault_total() == faults;
         self.sync.evidence = records;
         self.sync.sender = Some(sender);
-        self.sync_settle();
-        self.dirty = true;
+        if !spans_only {
+            self.sync_settle();
+            self.dirty = true;
+        }
     }
 
     /// Send what the sender has due, through the worker's ports, each under its port's lease.
@@ -682,11 +709,19 @@ impl Out {
     /// changed; a full control queue leaves it for the caller's next call. A port left out is
     /// switched off.
     pub fn sync_outputs(&mut self, outputs: Vec<SyncOutput>) {
-        if self.sync_last.as_ref() == Some(&outputs) {
+        self.sync_outputs_absent(outputs, Vec::new());
+    }
+
+    /// [`Self::sync_outputs`] with `absent`: the configured sending outputs whose device is not
+    /// connected (control drops them from the served outputs). An output reconnect's hold (ADR 0043
+    /// section 6) is kept only while its port is listed here; one turned off while its device was
+    /// gone is an initial open when it is turned on again.
+    pub fn sync_outputs_absent(&mut self, outputs: Vec<SyncOutput>, absent: Vec<MidiOutPort>) {
+        if self.sync_last.as_ref().is_some_and(|(o, a)| *o == outputs && *a == absent) {
             return;
         }
-        if self.control.try_send(Control::SyncOutputs(outputs.clone())).is_ok() {
-            self.sync_last = Some(outputs);
+        if self.control.try_send(Control::SyncOutputs(outputs.clone(), absent.clone())).is_ok() {
+            self.sync_last = Some((outputs, absent));
             self.wake();
         }
     }
@@ -713,7 +748,7 @@ impl Out {
     /// one request per port (the newest) and at most [`SYNC_PORTS`] (the most one worker hosts), so
     /// it is bounded whatever control asks for ([`ResyncAdmission::MailboxFull`]).
     pub fn sync_resync(&mut self, port: MidiOutPort, worker: u64, count: u64) -> ResyncAdmission {
-        if !self.sync_last.as_ref().is_some_and(|outputs| outputs.iter().any(|o| o.port.same_port(&port))) {
+        if !self.sync_last.as_ref().is_some_and(|(outputs, _)| outputs.iter().any(|o| o.port.same_port(&port))) {
             return ResyncAdmission::NotServed;
         }
         let mut admission = ResyncAdmission::MailboxFull;

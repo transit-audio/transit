@@ -248,7 +248,8 @@ enum Control {
     ReleaseTrack(TrackId),
     /// The hosted transport sender's outputs ([`sync_host`]; the rest of its control is retained in
     /// [`Shared::mail`], never refused).
-    SyncOutputs(Vec<sync_host::SyncOutput>),
+    /// The served sync outputs, and the configured sending outputs whose device is not connected.
+    SyncOutputs(Vec<sync_host::SyncOutput>, Vec<MidiOutPort>),
 }
 
 #[derive(Default)]
@@ -299,7 +300,8 @@ pub struct Out {
     thread: Option<std::thread::JoinHandle<()>>,
     last: Option<Vec<Destination>>,
     /// The sync outputs last sent ([`Out::sync_outputs`]).
-    sync_last: Option<Vec<sync_host::SyncOutput>>,
+    /// The served sync outputs and the absent ones last handed to the worker.
+    sync_last: Option<(Vec<sync_host::SyncOutput>, Vec<MidiOutPort>)>,
     /// The newest stopped position handed to the worker: (reset generation, revision).
     sync_stopped_last: Option<(u64, u64)>,
     /// The idle tempo last handed to the worker.

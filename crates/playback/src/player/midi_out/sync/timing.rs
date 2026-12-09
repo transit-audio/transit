@@ -103,11 +103,29 @@ impl<'a> Progression<'a> {
         i128::from(self.event.sample_rate) * i128::from(self.event.speed)
     }
 
-    /// Main's compensation A as time at the record's speed, rounded up.
+    /// Main's compensation A as time at the record's speed, rounded up: A session samples are
+    /// `A * device_rate * 1000 / rate_milli` output frames, timed like any frames
+    /// ([`Self::frames_ns`]).
     fn compensation_ns(&self) -> i128 {
-        let num = i128::from(self.event.compensation) * NS * 1000;
-        let den = self.rate_milli();
+        let a = i128::from(self.event.compensation);
+        let (num, den) = match self.event.frame_fs {
+            0 => (a * NS * 1000, self.rate_milli()),
+            fs => (a * i128::from(self.event.device_rate) * 1000 * i128::from(fs), self.rate_milli() * 1_000_000),
+        };
         (num + den - 1) / den
+    }
+
+    /// The host time of `frames` (at least 0) output frames after the anchor's, in nanoseconds,
+    /// rounded up: through the fitted device clock map's time per frame when the record carries it
+    /// (ADR 0043 section 1), otherwise at the nominal device rate.
+    fn frames_ns(&self, frames: i128) -> i128 {
+        match self.event.frame_fs {
+            0 => {
+                let dr = i128::from(self.event.device_rate);
+                (frames * NS + dr - 1) / dr
+            }
+            fs => (frames * i128::from(fs) + 999_999) / 1_000_000,
+        }
     }
 
     /// The sync deadline of position `s` (at or after the anchor in this lap), or `None` without a
@@ -116,8 +134,7 @@ impl<'a> Progression<'a> {
         let host = i128::from(self.event.host_ns?);
         let frames = (s as f64 - self.origin()) * f64::from(self.event.device_rate) * 1000.0 / self.rate_milli() as f64;
         let frames = if frames.is_finite() && frames > 0.0 { frames.ceil() as i128 } else { 0 };
-        let dr = i128::from(self.event.device_rate);
-        let presented = host + (frames * NS + dr - 1) / dr;
+        let presented = host + self.frames_ns(frames);
         i64::try_from(presented + self.compensation_ns() + i128::from(self.delay_ns)).ok()
     }
 
@@ -180,16 +197,26 @@ impl<'a> Progression<'a> {
     /// [`Self::deadline`]. `None` without a valid presentation mapping.
     pub(super) fn deadline_f(&self, s: f64) -> Option<i64> {
         let host = i128::from(self.event.host_ns?);
+        let presented = host + self.frames_ns(self.frames_to(s));
+        i64::try_from(presented + self.compensation_ns() + i128::from(self.delay_ns)).ok()
+    }
+
+    /// The output frames from the anchor's to the first device frame at or after the fractional
+    /// session position `s` (0 at or before the anchor): the one rounding of [`Self::deadline_f`].
+    fn frames_to(&self, s: f64) -> i128 {
         let frames = (s - self.origin()) * f64::from(self.event.device_rate) * 1000.0 / self.rate_milli() as f64;
-        let frames = if frames.is_finite() && frames > 0.0 {
+        if frames.is_finite() && frames > 0.0 {
             let whole = frames.round();
             (if (frames - whole).abs() < 1e-6 { whole } else { frames.ceil() }) as i128
         } else {
             0
-        };
-        let dr = i128::from(self.event.device_rate);
-        let presented = host + (frames * NS + dr - 1) / dr;
-        i64::try_from(presented + self.compensation_ns() + i128::from(self.delay_ns)).ok()
+        }
+    }
+
+    /// The device frame presenting the fractional session position `s` (rounded up, as
+    /// [`Self::deadline_f`] rounds it).
+    pub(super) fn frame_f(&self, s: f64) -> u64 {
+        self.event.output_frame.saturating_add(u64::try_from(self.frames_to(s)).unwrap_or(u64::MAX))
     }
 
     /// The exact (unrounded) compensated presentation instant of the fractional session position
@@ -202,9 +229,14 @@ impl<'a> Progression<'a> {
             return None;
         }
         // Whole samples in exact integer arithmetic (rounded down), the fraction in floating point.
+        // One session sample is `unit / rate` FX: at the nominal device rate, or `device_rate * 1000
+        // / rate` frames of the fitted map's `frame_fs` femtoseconds (one femtosecond is 1000 FX).
         let whole = delta.floor();
-        let unit = NS * 1000 * FX;
         let rate = self.rate_milli();
+        let unit = match self.event.frame_fs {
+            0 => NS * 1000 * FX,
+            fs => i128::from(self.event.device_rate) * 1000 * i128::from(fs) * 1000,
+        };
         let samples = whole as i128 * unit / rate + ((delta - whole) * unit as f64 / rate as f64) as i128;
         Some(host * FX + samples + i128::from(self.event.compensation) * unit / rate)
     }

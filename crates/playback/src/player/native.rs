@@ -344,9 +344,16 @@ impl Native {
         self.out.sync_bind(lane, book);
     }
 
-    /// The sync outputs and their switches.
+    /// The sync outputs and their switches (none absent: [`Self::configure_sync_absent`]).
+    #[cfg(test)]
     pub(super) fn configure_sync(&mut self, outputs: Vec<midi_out::sync_host::SyncOutput>) {
-        self.out.sync_outputs(outputs);
+        self.configure_sync_absent(outputs, Vec::new());
+    }
+
+    /// The sync outputs and their switches, and the configured sending outputs whose device is not
+    /// connected.
+    pub(super) fn configure_sync_absent(&mut self, outputs: Vec<midi_out::sync_host::SyncOutput>, absent: Vec<MidiOutPort>) {
+        self.out.sync_outputs_absent(outputs, absent);
     }
 
     /// An explicit Resync of a sync output for the fault identity (`worker`, `count`); `None`

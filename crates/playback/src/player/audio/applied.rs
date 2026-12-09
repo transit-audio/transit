@@ -18,6 +18,19 @@
 //! valid or invalid) is published as a [`AppliedKind::Basis`] record, so a sender never keeps
 //! scheduling against a stale basis.
 //!
+//! Running spans (ADR 0043 section 5, slice 2: "applied transport spans to output worker"): the
+//! presentation mapping is the fitted device clock map, whose host time per output frame differs
+//! from the nominal `1 / device_rate` by the device's rate error, and whose fit moves over time.
+//! Each record carries the map's host time per frame at its anchor ([`AppliedEvent::frame_fs`]),
+//! and while playing with a valid mapping the callback republishes the progression as a
+//! [`AppliedKind::Span`] record whenever [`AppliedEvent::span_frames`] output frames have gone by
+//! since its last record (checked at every block boundary, so consecutive records are at most that
+//! plus one block apart). A sender maps every crossing through the newest span of its progression,
+//! so a clock deadline follows the device clock, not host time, over any length of playback. Spans
+//! go to the sender lanes only ([`fan_out`]): the ledger has no use for them, and a host that
+//! drains its lane slowly must not lose evidence to them. Their publication ids come from the same
+//! counter, so the ledger sees those ids skipped (it orders records and never reads a gap as loss).
+//!
 //! Settlement (installment 1d, review finding 4): A is measured by rendering, so from a plan's
 //! adoption until a block rendered under it (and before a runtime's first render) the value at hand
 //! describes an earlier plan or nothing. Records published in that window name the adopted plan
@@ -62,6 +75,11 @@ use transit_time::Range;
 /// Records one runtime's ring holds (ADR 0043 section 5).
 pub const CAPACITY: usize = 2048;
 
+/// Running spans per second of output frames: a span is due once `device_rate / SPANS_PER_SECOND`
+/// output frames went by since the last record (100 ms; at most ten records a second, so a sender
+/// lane fills only after more than three minutes without a drain).
+pub const SPANS_PER_SECOND: u32 = 10;
+
 /// What the callback applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppliedKind {
@@ -84,6 +102,10 @@ pub enum AppliedKind {
     /// While playing, the scheduling basis changed with no transport change: the plan generation,
     /// Main's delay compensation A, or whether the presentation mapping is valid.
     Basis,
+    /// While playing with a valid presentation mapping, the same progression republished with the
+    /// device clock map as it is fitted now (nothing else changed): see the module documentation.
+    /// Sender lanes only.
+    Span,
 }
 
 /// One applied transport change.
@@ -105,6 +127,14 @@ pub struct AppliedEvent {
     pub output_frame: u64,
     /// The host time of `output_frame` when the device clock was valid.
     pub host_ns: Option<u64>,
+    /// The fitted device clock map's host time per output frame at `output_frame`, in femtoseconds
+    /// (10^-15 s), with `host_ns`; 0 when unknown (no presentation mapping, or a publisher that does
+    /// not report it), when a sender takes the nominal `1 / device_rate`.
+    pub frame_fs: u64,
+    /// The publisher republishes the progression as a [`AppliedKind::Span`] at least every this
+    /// many output frames (plus one block) while playing with a valid mapping; 0: it publishes no
+    /// spans.
+    pub span_frames: u32,
     pub sample_rate: u32,
     pub device_rate: u32,
     /// Thousandths.
@@ -132,6 +162,8 @@ pub(super) struct Draft {
     pub playing: bool,
     pub output_frame: u64,
     pub host_ns: Option<u64>,
+    pub frame_fs: u64,
+    pub span_frames: u32,
     pub sample_rate: u32,
     pub device_rate: u32,
     pub speed: u32,
@@ -159,6 +191,8 @@ impl Loss {
 struct Lane {
     queue: rtrb::Producer<AppliedEvent>,
     loss: Arc<Loss>,
+    /// It takes running spans (a sender's lane).
+    spans: bool,
 }
 
 /// The callback's end. Every operation is bounded and allocation free.
@@ -179,6 +213,8 @@ pub struct Publisher {
     /// delay compensation is measured by rendering, so a newly adopted plan's A is known only once
     /// a block rendered under it.
     rendered: Option<PlanGeneration>,
+    /// The output frame of the last record published (`None` before the first).
+    last_frame: Option<u64>,
 }
 
 /// Main's end.
@@ -188,10 +224,10 @@ pub struct Consumer {
     runtime: u64,
 }
 
-fn lane(runtime: u64) -> (Lane, Consumer) {
+fn lane(runtime: u64, spans: bool) -> (Lane, Consumer) {
     let (queue, receive) = rtrb::RingBuffer::new(CAPACITY);
     let loss = Arc::new(Loss::default());
-    (Lane { queue, loss: Arc::clone(&loss) }, Consumer { queue: receive, loss, runtime })
+    (Lane { queue, loss: Arc::clone(&loss), spans }, Consumer { queue: receive, loss, runtime })
 }
 
 fn publisher(runtime: u64, lanes: Vec<Lane>) -> Publisher {
@@ -205,13 +241,14 @@ fn publisher(runtime: u64, lanes: Vec<Lane>) -> Publisher {
         published: None,
         fault_marked: false,
         rendered: None,
+        last_frame: None,
     }
 }
 
-/// A preallocated ring for the runtime `runtime`, on Main.
+/// A preallocated ring for the runtime `runtime`, on Main (it takes running spans).
 #[must_use]
 pub fn channel(runtime: u64) -> (Publisher, Consumer) {
-    let (only, consumer) = lane(runtime);
+    let (only, consumer) = lane(runtime, true);
     (publisher(runtime, vec![only]), consumer)
 }
 
@@ -224,11 +261,12 @@ pub struct Lanes {
 }
 
 /// A publisher for the runtime `runtime` feeding two independent preallocated rings, on Main: every
-/// record goes to both, and each ring keeps its own sticky loss and dropped count.
+/// record goes to both (a running span to the sender's only), and each ring keeps its own sticky
+/// loss and dropped count.
 #[must_use]
 pub fn fan_out(runtime: u64) -> (Publisher, Lanes) {
-    let (ledger_lane, ledger) = lane(runtime);
-    let (sender_lane, sender) = lane(runtime);
+    let (ledger_lane, ledger) = lane(runtime, false);
+    let (sender_lane, sender) = lane(runtime, true);
     (publisher(runtime, vec![ledger_lane, sender_lane]), Lanes { ledger, sender })
 }
 
@@ -300,6 +338,12 @@ impl Publisher {
         self.published != Some((self.plan, self.compensation, self.settled, presented))
     }
 
+    /// A running span is due at output frame `next`: `span_frames` (nonzero) output frames went by
+    /// since the last record published.
+    pub(super) fn span_due(&self, next: u64, span_frames: u32) -> bool {
+        span_frames > 0 && self.last_frame.is_some_and(|last| next >= last.saturating_add(u64::from(span_frames)))
+    }
+
     /// The runtime faulted: convert it into the sticky loss, once.
     pub(super) fn runtime_fault(&mut self) {
         if !self.fault_marked {
@@ -308,7 +352,8 @@ impl Publisher {
         }
     }
 
-    /// Publish one record into every lane; a full lane drops it and sets that lane's sticky loss.
+    /// Publish one record into every lane (a running span into the sender lanes only); a full lane
+    /// drops it and sets that lane's sticky loss.
     pub(super) fn publish(&mut self, draft: Draft) {
         let publication = self.next;
         self.next = self.next.wrapping_add(1);
@@ -322,6 +367,8 @@ impl Publisher {
             playing: draft.playing,
             output_frame: draft.output_frame,
             host_ns: draft.host_ns,
+            frame_fs: draft.frame_fs,
+            span_frames: draft.span_frames,
             sample_rate: draft.sample_rate,
             device_rate: draft.device_rate,
             speed: draft.speed,
@@ -331,7 +378,9 @@ impl Publisher {
             settled: self.settled,
         };
         self.published = Some((self.plan, self.compensation, self.settled, draft.host_ns.is_some()));
-        for lane in &mut self.lanes {
+        self.last_frame = Some(draft.output_frame);
+        let span = draft.kind == AppliedKind::Span;
+        for lane in self.lanes.iter_mut().filter(|lane| lane.spans || !span) {
             if lane.queue.push(event).is_err() {
                 lane.loss.lose();
             }
@@ -362,6 +411,8 @@ impl Publisher {
             playing,
             output_frame: frame,
             host_ns: Some(host_ns),
+            frame_fs: 0,
+            span_frames: 0,
             sample_rate: 48_000,
             device_rate: 48_000,
             speed: 1000,
@@ -448,3 +499,7 @@ mod hold_tests;
 #[cfg(test)]
 #[path = "applied_render_tests.rs"]
 mod render_tests;
+
+#[cfg(test)]
+#[path = "applied_span_tests.rs"]
+mod span_tests;

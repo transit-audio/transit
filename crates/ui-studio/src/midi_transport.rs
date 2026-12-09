@@ -195,6 +195,7 @@ impl StudioApp {
         let world = self.sync_world();
         self.push_sync_source(&world);
         let served = self.served_sync_outputs(&world);
+        let absent = self.absent_sync_outputs(&world).unwrap_or_default();
         let view = self.sync_view(&world);
         self.announce_sync_faults(&view);
         let Some(player) = &self.player else { return };
@@ -210,7 +211,7 @@ impl StudioApp {
         // 5). Unknown connected ports (the MIDI side busy) leave the last configuration as it is.
         player.configure_midi_buttons(self.ui.midi_transport.clone());
         if let Some(served) = served {
-            player.configure_midi_sync(served);
+            player.configure_midi_sync(served, absent);
         }
         // A replacement Player's sender starts with the current fence too.
         player.fence_midi_sync(self.admission.reset_generation);

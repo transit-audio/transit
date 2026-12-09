@@ -153,6 +153,8 @@ fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_
         playing: true,
         output_frame: 48_000,
         host_ns: Some(2_000_000_000),
+        frame_fs: 0,
+        span_frames: 0,
         sample_rate: 48_000,
         device_rate: 48_000,
         speed: 1000,

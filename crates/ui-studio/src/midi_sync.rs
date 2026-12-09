@@ -503,6 +503,13 @@ impl StudioApp {
         Some(served_outputs(&self.ui.midi_sync, connected))
     }
 
+    /// The configured sending outputs whose device is not connected (handed to the sender with the
+    /// served ones, [`absent_outputs`]); `None` when the connected ports are not known this time.
+    pub(crate) fn absent_sync_outputs(&self, world: &World) -> Option<Vec<MidiOutPort>> {
+        let connected = world.outputs.as_ref()?;
+        Some(absent_outputs(&self.ui.midi_sync, connected))
+    }
+
     /// The status line when a fault begins (item 5): `<port>: MIDI sync fault: resync required`
     /// for a served port's unresolved fault with a new identity, through the message channel and
     /// its per-device throttle (ADR 0043, the 2026-12-05 status rules): stamped with its arrival
@@ -560,6 +567,21 @@ pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<t
                 },
             })
         })
+        .collect()
+}
+
+/// The outputs configured sending (effective Transport or Clock) whose device the connected ports do
+/// not list: the hosted sender keeps an output reconnect's hold only for these (ADR 0043 section 6),
+/// so a port turned off while its device was gone is an initial open when it is turned on again.
+pub(crate) fn absent_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<MidiOutPort> {
+    prefs
+        .output_ports()
+        .filter(|o| !connected.iter().any(|c| c.same_port(&o.port)))
+        .filter(|o| {
+            let effective = prefs.effective_output(&o.port);
+            effective.transport || effective.clock
+        })
+        .map(|o| out_port(&o.port))
         .collect()
 }
 

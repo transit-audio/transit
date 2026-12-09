@@ -20,6 +20,8 @@ fn draft(epoch: u64) -> Draft {
         playing: false,
         output_frame: 0,
         host_ns: None,
+        frame_fs: 0,
+        span_frames: 0,
         sample_rate: 48_000,
         device_rate: 48_000,
         speed: 1000,

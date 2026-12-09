@@ -229,6 +229,21 @@ impl ClockMap {
     /// every host time and for every frame a test reaches (the frame-derived presentation of a
     /// device-free Player, `Player::present_device_free_by_frame`).
     pub(crate) fn linear_for_test(key: ClockKey, host_origin: u64, rate: u32) -> Self {
+        let mut map = Self::line(key, host_origin);
+        map.ns_per_frame = 1e9 / f64::from(rate.max(1));
+        map
+    }
+
+    /// Tests: [`Self::linear_for_test`] with `ns_per_frame` host nanoseconds per frame (a device
+    /// clock that runs fast or slow against host time).
+    #[cfg(test)]
+    pub(crate) fn linear_ns_for_test(key: ClockKey, host_origin: u64, ns_per_frame: f64) -> Self {
+        let mut map = Self::line(key, host_origin);
+        map.ns_per_frame = ns_per_frame;
+        map
+    }
+
+    fn line(key: ClockKey, host_origin: u64) -> Self {
         Self {
             key,
             revision: 1,
@@ -238,7 +253,7 @@ impl ClockMap {
             frame_origin: 0,
             host_origin,
             offset: 0.0,
-            ns_per_frame: 1e9 / f64::from(rate.max(1)),
+            ns_per_frame: 1.0,
             first_frame: 0,
             last_frame: 1 << 34,
             observed_at: 0,
@@ -311,6 +326,12 @@ impl ClockMap {
     }
     pub fn estimated_rate(&self) -> f64 {
         1e9 / self.ns_per_frame
+    }
+    /// The fitted host time per frame, in femtoseconds (10^-15 s), rounded; 0 when it is not a
+    /// finite positive number. A few float operations: callback safe.
+    pub fn femtoseconds_per_frame(&self) -> u64 {
+        let fs = self.ns_per_frame * 1e6;
+        if fs.is_finite() && fs >= 1.0 && fs < u64::MAX as f64 { fs.round() as u64 } else { 0 }
     }
 }
 

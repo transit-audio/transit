@@ -23,9 +23,13 @@
 //! * with Song Position off (Pattern) an initial play sends **Start** and a locate or wrap **Stop,
 //!   Start**, labeled **Restarts the device's pattern; does not send song position.**;
 //! * with Clock on, MIDI clock (F8) goes with these sequences ([`clock`], slice 2): the first Clock
-//!   after Start or Continue is the start position's own crossing, none falls between Stop and
-//!   Continue (or Stop and Start), and idle clock runs while stopped; with Clock off no F8 at all,
-//!   and the transport bytes are the same either way.
+//!   after Start or Continue is the start position's own crossing, none falls before them or
+//!   between Stop and Continue (or Stop and Start), and idle clock runs while stopped; with Clock off
+//!   no F8 at all. The transport bytes are the same either way, except that with Clock on an initial
+//!   start whose own first crossing has already passed when its record is observed (a negative
+//!   output delay beyond the output latency, a late worker) takes the recovery start at a later
+//!   sixteenth (Song Position, Continue) or crossing (Pattern), so the receiver's first counted Clock
+//!   is the right one.
 //!
 //! Deadlines are host nanoseconds of the audible Main reference plus the port's output delay
 //! ([`timing`]). A message is counted late when its deadline had passed when it was scheduled or
@@ -570,7 +574,12 @@ impl Sender {
         let Some(p) = self.ports.get_mut(port) else { return };
         let was_clock = p.config.clock;
         let was = p.config.transport;
+        let was_delay = p.config.delay_ns();
         p.config = config;
+        if was_delay != config.delay_ns() {
+            // Idle clock rejoins the shared grid under the new delay (review must-fix 3).
+            p.clock.rejoin();
+        }
         if was_clock && !config.clock {
             // Clock off cancels every unsent tick at once (no tick is owed).
             p.clock.cancel();
@@ -649,6 +658,13 @@ impl Sender {
     #[must_use]
     pub fn guarded(&self, port: usize) -> bool {
         self.ports.get(port).is_some_and(Port::in_guard)
+    }
+
+    /// Whether port `port` is a Clock-only port that is open: activated, like a guarded port, by an
+    /// acknowledged guard revision once its worker holds its lease.
+    #[must_use]
+    pub fn clock_ready(&self, port: usize) -> bool {
+        self.ports.get(port).is_some_and(Port::clock_ready)
     }
 
     /// Whether port `port` is to send: Transport or Clock on, or still discharging an owed Stop.
@@ -822,7 +838,7 @@ impl Sender {
             // A Clock-only port resumes at a newly prepared crossing, with no transport byte.
             // (Held like any start while its compensation is unmeasured.)
             Some(anchor) if !transport && !anchor.settled => self.set_plan(port, Plan::Unsettled { initial: false, from: anchor }),
-            Some(anchor) if !transport => self.clock_only_start(port, &anchor, map, now_ns as i64, true),
+            Some(anchor) if !transport => self.clock_only_start(port, &anchor, map, now_ns as i64, true, false),
             Some(anchor) => self.start(port, &anchor, map, now_ns as i64, now_ns, false),
             // Stopped: tempo-only idle ticks at a newly prepared crossing of the shared grid, after
             // the sticky Stop.
@@ -997,6 +1013,12 @@ impl Sender {
         self.ports.get(port).map(|p| p.counts).unwrap_or_default()
     }
 
+    /// Faults so far over every slot (a cheap change check: no allocation).
+    #[must_use]
+    pub fn fault_total(&self) -> u64 {
+        self.ports.iter().map(|p| p.counts.faults).sum()
+    }
+
     /// The last message a port sent successfully.
     #[must_use]
     pub fn last_sent(&self, port: usize) -> Option<Message> {
@@ -1033,6 +1055,8 @@ impl Sender {
                 if !matches!(p.plan, Plan::Fault { .. }) {
                     p.plan = Plan::Running;
                 }
+                // The run this start begins may tick now, never before.
+                p.clock.start_sent();
             }
             Message::Stop => p.running = false,
             Message::SongPosition(_) | Message::Clock => {}

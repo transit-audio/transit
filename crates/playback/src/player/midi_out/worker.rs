@@ -135,7 +135,7 @@ impl Worker {
                 Ok(Control::Panic) => self.panic_now(),
                 Ok(Control::ReleaseEcho { track, generation }) => self.release_echo(track.0, generation),
                 Ok(Control::ReleaseTrack(track)) => self.release_track_now(track.0),
-                Ok(Control::SyncOutputs(outputs)) => self.sync_outputs(outputs),
+                Ok(Control::SyncOutputs(outputs, absent)) => self.sync_outputs(outputs, absent),
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.shared.stop.store(true, Ordering::Release);

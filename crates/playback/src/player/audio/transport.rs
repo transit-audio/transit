@@ -42,6 +42,10 @@ impl Transport {
             None => self.timeline.position(),
         };
         let host_ns = self.presented(output_frame);
+        // The fitted map's host time per frame goes with its host time (ADR 0043 section 1: the
+        // sender maps crossings through the fitted clock map, not the nominal device rate).
+        let frame_fs = if host_ns.is_some() { self.clock_map.map_or(0, |map| map.femtoseconds_per_frame()) } else { 0 };
+        let span_frames = self.device_rate / applied::SPANS_PER_SECOND;
         let Some(publisher) = &mut self.applied else { return };
         let Ok(position) = position else { return publisher.lost() };
         publisher.publish(applied::Draft {
@@ -52,6 +56,8 @@ impl Transport {
             playing: self.playing,
             output_frame,
             host_ns,
+            frame_fs,
+            span_frames,
             sample_rate: self.sample_rate,
             device_rate: self.device_rate,
             speed: self.speed,

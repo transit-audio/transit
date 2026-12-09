@@ -26,8 +26,13 @@ impl Sender {
             self.fault_port(i);
             return;
         }
+        if event.kind == AppliedKind::Span {
+            // The same progression with the device clock map as fitted now: it ends no run and
+            // plans nothing; the clock is timed from it.
+            return self.clock_span(i, event);
+        }
         // The clock run ends at this record's frame; what follows it is planned below.
-        self.clock_record(i, event);
+        self.clock_record(i, event, map);
         let Some(p) = self.ports.get(i) else { return };
         let running = p.running;
         let delay = p.config.delay_ns();
@@ -99,7 +104,7 @@ impl Sender {
                     self.clock_continue(i, event, map);
                 }
             }
-            AppliedKind::Stop | AppliedKind::End | AppliedKind::CountIn => {}
+            AppliedKind::Stop | AppliedKind::End | AppliedKind::CountIn | AppliedKind::Span => {}
         }
     }
 
@@ -123,18 +128,23 @@ impl Sender {
         let Some(boundary) = prog.boundary() else { return self.set_plan(i, Plan::NoPresentation) };
         if !transport {
             // Clock only: no transport byte, the clock from a crossing that keeps the spacing bound.
-            return self.clock_only_start(i, event, map, earliest, false);
+            return self.clock_only_start(i, event, map, earliest, false, initial);
         }
+        // With Clock on, an initial start's own first crossing must still be ahead: its first Clock
+        // follows the start messages, and once that crossing has passed the receiver's q=0 would be
+        // the wrong one. Then the start takes the recovery path instead: a later crossing with
+        // `earliest = now` (review must-fix 2).
+        let reachable = |k: i64| !clock || prog.deadline_f(prog.crossing(k)).is_some_and(|d| d >= now_ns as i64);
         if !song {
             // Pattern: Start, ahead by the lead on an initial play, after the Stop otherwise. With
             // Clock on, the first Clock is the first crossing at or after the position, a preparation
-            // lead after the Start (on a restart: the earliest crossing whose lead fits after the
-            // Stop).
+            // lead after the Start (on a restart, or a late initial play: the earliest crossing whose
+            // lead fits after the Stop and now).
             let first = prog.first_crossing_at_or_after(prog.origin());
             let (at, k) = if !clock {
                 let at = if initial { boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())) } else { boundary.max(earliest) };
                 (at, first)
-            } else if initial {
+            } else if initial && reachable(first) {
                 (boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())), first)
             } else {
                 let fits = (first..).take(64).find_map(|k| {
@@ -145,11 +155,14 @@ impl Sender {
             };
             if self.enqueue(i, Message::Start, at, now_ns) {
                 self.set_plan(i, Plan::Queued);
-                self.clock_begin(i, event, map, k, at);
+                self.clock_begin(i, event, map, k, at, true, initial);
             }
             return;
         }
-        if initial && let Some(n) = prog.aligned().filter(|n| (0..=MAX_SPP).contains(n)) {
+        if initial
+            && let Some(n) = prog.aligned().filter(|n| (0..=MAX_SPP).contains(n))
+            && reachable(n * 6)
+        {
             let at = prog.deadline(prog.sample(n)).unwrap_or(boundary) - prog.lead_ns(n);
             let queued = if n == 0 {
                 self.enqueue(i, Message::Start, at, now_ns)
@@ -159,7 +172,7 @@ impl Sender {
             if queued {
                 self.set_plan(i, Plan::Queued);
                 // The first Clock at the position's own crossing (six per sixteenth).
-                self.clock_begin(i, event, map, n * 6, at);
+                self.clock_begin(i, event, map, n * 6, at, true, true);
             }
             return;
         }
@@ -190,7 +203,7 @@ impl Sender {
             if at >= earliest {
                 let queued = self.enqueue(i, Message::SongPosition(n as u16), at, now_ns) && self.enqueue(i, Message::Continue, at, now_ns);
                 if queued {
-                    self.clock_begin(i, event, map, n * 6, at);
+                    self.clock_begin(i, event, map, n * 6, at, true, initial);
                     self.set_plan(i, Plan::Waiting { reentry });
                     if n > natural
                         && let Some(p) = self.ports.get_mut(i)

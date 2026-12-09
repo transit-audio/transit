@@ -37,13 +37,15 @@ impl Player {
         }
     }
 
-    /// The sync outputs and their switches for the hosted transport sender (ADR 0043 section 5).
-    /// Sent to the output worker when it changed; without MIDI it does nothing.
-    pub fn configure_midi_sync(&self, outputs: Vec<crate::player::SyncOutput>) {
+    /// The sync outputs and their switches for the hosted transport sender (ADR 0043 section 5),
+    /// and `absent`: the configured sending outputs whose device is not connected (an output
+    /// reconnect's hold lasts only while its port is listed there, ADR 0043 section 6). Sent to the
+    /// output worker when it changed; without MIDI it does nothing.
+    pub fn configure_midi_sync(&self, outputs: Vec<crate::player::SyncOutput>, absent: Vec<transit_model::MidiOutPort>) {
         if let Ok(mut midi) = self.midi.try_borrow_mut()
             && let Some(m) = midi.as_mut()
         {
-            m.configure_sync(outputs);
+            m.configure_sync_absent(outputs, absent);
         }
     }
 

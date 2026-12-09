@@ -143,7 +143,9 @@ fn a_start_under_a_nonconstant_tempo_map_uses_that_maps_sixteenth_and_lead() {
 /// its Stop at the jump and prepares the next sixteenth whose lead fits after it. Its deadline is
 /// the record's presentation plus the session span converted to device frames and rounded up once
 /// to a whole frame (6000 session samples are 5512.5 device frames: 5513), never a sum of rounded
-/// steps; the record's position may carry the converter's fraction, which shifts that span.
+/// steps, timed through the fitted device clock map's host time per frame that the record carries
+/// (ADR 0043 section 1; the fixture's fit is a few parts per billion off the nominal rate); the
+/// record's position may carry the converter's fraction, which shifts that span.
 #[test]
 fn a_playing_locate_at_a_converted_rate_rounds_once_to_the_device_frame() {
     let (mut control, mut audio, mut consumer) = player_on(44_100, Session::default());
@@ -161,17 +163,19 @@ fn a_playing_locate_at_a_converted_rate_rounds_once_to_the_device_frame() {
     let located = until_kind(&mut audio, &mut consumer, AppliedKind::Locate, 4);
     let locate = *located.iter().find(|e| e.kind == AppliedKind::Locate).unwrap();
     let host = locate.host_ns.unwrap();
+    let fs = locate.frame_fs;
+    assert!(fs.abs_diff(22_675_736_961) < 100_000, "the fitted map's time per frame at 44.1 kHz: {fs} fs");
     feed(&mut sender, &map, &located, start_host, start_host);
     let origin = locate.position.sample as f64
         + if locate.position.denominator == 0 { 0.0 } else { locate.position.fraction as f64 / locate.position.denominator as f64 };
     // The first sixteenth at or after the Locate whose lead fits after the Stop at `host`.
     let n = (9u16..20).find(|&n| {
         let frames = ((f64::from(n) * 6_000.0 - origin) * 44_100.0 / 48_000.0).ceil() as u64;
-        host + (frames * 1_000_000_000).div_ceil(44_100) - LEAD >= host
+        host + (frames * fs).div_ceil(1_000_000) - LEAD >= host
     });
     let n = n.unwrap();
     let frames = ((f64::from(n) * 6_000.0 - origin) * 44_100.0 / 48_000.0).ceil() as u64;
-    let at = host + (frames * 1_000_000_000).div_ceil(44_100) - LEAD;
+    let at = host + (frames * fs).div_ceil(1_000_000) - LEAD;
     let scheduled: Vec<_> = sender.scheduled().iter().map(|w| (w.message, w.deadline_ns)).collect();
     assert_eq!(scheduled, [(Message::Stop, host), (Message::SongPosition(n), at), (Message::Continue, at)], "origin {origin}");
     control.retire(audio.plans, audio.actions);
