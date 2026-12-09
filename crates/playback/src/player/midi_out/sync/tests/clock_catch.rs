@@ -177,3 +177,42 @@ fn a_playing_locate_with_a_negative_delay_catches_up_by_the_same_bound() {
         assert_eq!(on.sender.status(0, until), Status::Running, "{what}");
     }
 }
+
+/// Ruling 2 at a Stop: a run that kept a constant lateness (Delay -500 ms) hands over to idle clock
+/// from its last tick as sent: the first idle tick one period after it, then the idle grid on time;
+/// no two ticks closer than half a period by send stamp, no compressed train after the Stop, and no
+/// fault.
+#[test]
+fn a_stop_after_a_constant_lateness_hands_over_to_idle_clock_from_the_last_tick_sent() {
+    let config = PortConfig { output_delay_ms: -500.0, ..clocked() };
+    let records = [rec(0, 0, AppliedKind::Start, 0, 48_000, 0), AppliedEvent { epoch: 1, ..record(1, AppliedKind::Stop, 96_000, false, 144_000) }];
+    let until = host(144_000) + 1_000_000_000;
+    let mut rig = Rig::new(config);
+    rig.sender.set_idle_tempo(120.0, H0);
+    let mut stamped = Vec::new();
+    let mut now = H0;
+    for e in records.map(|e| AppliedEvent { span_frames: 0, ..e }) {
+        let at = host(e.output_frame) - LATENCY;
+        stamped.extend(run_stamped(&mut rig.sender, now, at));
+        now = now.max(at);
+        rig.feed(e, now);
+    }
+    stamped.extend(run_stamped(&mut rig.sender, now, until));
+    assert_eq!(rig.sender.counts(0).faults, 0);
+    assert_eq!(rig.sender.status(0, until), Status::Stopped);
+    let stop = stamped.iter().position(|(_, w)| w.message == Message::Stop).unwrap();
+    let start = stamped.iter().position(|(_, w)| w.message == Message::Start).unwrap();
+    let running = ticks(&stamped[..stop], start);
+    let idle = ticks(&stamped, stop);
+    assert!(idle.len() >= 40, "idle clock goes on: {} ticks", idle.len());
+    let last = running.last().unwrap().0;
+    assert!(((idle[0].0 - last) as f64) >= P120 - 1.0, "the first idle tick a period after the last running one: {last} then {}", idle[0].0);
+    assert!(idle.iter().all(|&(sent, deadline)| sent == deadline), "idle ticks on their grid");
+    let all = ticks(&stamped, start);
+    for pair in all.windows(2) {
+        assert!(((pair[1].0 - pair[0].0) as f64) >= P120 / 2.0, "sent at {} then {}", pair[0].0, pair[1].0);
+    }
+    // A perfect map: every tick but a compressed one goes at least a period after the one before.
+    let short = all.windows(2).filter(|pair| ((pair[1].0 - pair[0].0) as f64) < P120 - 1.0).count();
+    assert!(short <= 6, "{short} compressed ticks");
+}
