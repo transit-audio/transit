@@ -372,7 +372,7 @@ fn snap_off_returns_the_input_unchanged_and_the_loop_strip_uses_the_grid() {
 #[test]
 fn the_last_add_track_row_is_inside_the_scrollable_content_at_the_minimum_header_width() {
     let mut app = StudioApp::new(transit_engine::demo::demo_engine(), None, Services::default());
-    app.ui.header_width = 160.0;
+    app.ui.header_width = 236.0;
     app.ui.show_mixer = false;
     app.ui.show_devices = false;
     let ctx = egui::Context::default();

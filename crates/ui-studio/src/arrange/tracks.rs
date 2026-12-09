@@ -35,15 +35,13 @@ pub(super) fn track_header(
     p.rect_filled(Rect::from_min_size(pos2(r.min.x + indent, r.min.y), vec2(5.0, r.height())), 0.0, row.color_bar);
     p.line_segment([pos2(r.min.x, r.max.y), pos2(r.max.x, r.max.y)], Stroke::new(1.0, TOKENS.line));
     // The ancestor groups' bars are painted once every row is down (`group_brackets`).
-    let name_rect = Rect::from_min_max(pos2(tx + 12.0, r.min.y + 4.0), pos2(r.max.x - 114.0, r.min.y + 20.0));
+    // A, right of M S R I; the automation mode chip sits left of it and the name ends before both
+    // (#516).
+    let a = Rect::from_min_size(pos2(r.max.x - 114.0, r.min.y + 5.0), vec2(19.0, 16.0));
+    let place = super::mode_chip::place(app, t, r, a, tx + 12.0);
+    let name_rect = Rect::from_min_max(pos2(tx + 12.0, r.min.y + 4.0), pos2(place.name_end.max(tx + 12.0), r.min.y + 20.0));
     row.name_rect = r4(Rect::from_min_max(pos2(name_rect.min.x - 4.0, name_rect.min.y - 2.0), pos2(name_rect.max.x, name_rect.max.y + 2.0)));
-    p.with_clip_rect(name_rect.intersect(list)).text(
-        name_rect.left_center(),
-        Align2::LEFT_CENTER,
-        &t.name,
-        FontId::proportional(13.0),
-        if t.inactive { TOKENS.text_dim } else { TOKENS.text },
-    );
+    row.name_elided = paint_name(&p, &t.name, name_rect, list, if t.inactive { TOKENS.text_dim } else { TOKENS.text });
     let kind = match t.kind {
         TrackKind::Instrument => t.instrument.as_ref().map_or("Instrument".to_string(), |i| short_plugin(&app.plugin_name(&i.plugin, true))),
         TrackKind::Audio => format!("Audio · {}", t.format.label()),
@@ -164,6 +162,7 @@ pub(super) fn track_header(
     // Slice 7: A shows the track's automation lanes (Ableton's automation toggle). View state.
     let shown = app.ui.auto_shown.contains(&t.id);
     let b = Rect::from_min_size(pos2(x - 20.0, r.min.y + 5.0), vec2(19.0, 16.0));
+    debug_assert_eq!(b, a, "A where the name and the mode chip expect it");
     let resp = ui.interact(b.intersect(list), ui.id().with(("auto_toggle", t.id.0)), Sense::click());
     crate::help::hover(ui, &resp, crate::help::Id::ArrangeHeaderAutomation);
     let fill = if shown {
@@ -175,9 +174,14 @@ pub(super) fn track_header(
     };
     p.rect_filled(b, crate::theme::RADIUS_SM, fill);
     p.text(b.center(), Align2::CENTER_CENTER, "A", FontId::proportional(11.0), if shown { theme::text_on(TOKENS.accent) } else { TOKENS.text });
-    if resp.on_hover_text(if shown { "Hide automation" } else { "Show automation" }).clicked() {
+    let mode = t.mixer.automation_mode;
+    let resp = resp.on_hover_text(super::mode_chip::a_tooltip(shown, place.form, mode));
+    if resp.clicked() {
         app.toggle_automation(t.id);
     }
+    // A's right-click menu is the mode menu: the way to it where the chip is a letter or a dot.
+    let picked = crate::chrome::context_menu(&resp, true).show(|ui| super::mode_chip::menu_rows(app, ui, mode)).and_then(|r| r.inner);
+    super::mode_chip::apply(app, t.id, mode, picked);
     row.automation = r4(b);
     row.automation_shown = shown;
     let stacked = t.playlists.len() > 1 && !app.takes_of(t).stacks.is_empty();
@@ -267,6 +271,8 @@ pub(super) fn track_header(
     let name_area = Rect::from_min_max(r.min, pos2(r.max.x - 114.0, r.max.y));
     let resp = ui.interact(name_area.intersect(list), ui.id().with(("hdr", t.id.0)), Sense::click_and_drag());
     crate::help::hover(ui, &resp, crate::help::Id::ArrangeHeaderName);
+    // A name cut with an ellipsis shows in full in the tooltip (#516).
+    let resp = if row.name_elided { resp.on_hover_text(&t.name) } else { resp };
     // The inactive tag lies over the name area, so it is interacted after it: a click is Make Active
     // for this track alone (#333).
     let tag_resp = t.inactive.then(|| {
@@ -285,6 +291,8 @@ pub(super) fn track_header(
         let takes_button = if stacked { 24.0 } else { 0.0 };
         midi_output_chip(app, ui, &p, t, view, subtitle, vol.min.x - frozen_button - takes_button, list)
     });
+    // The mode chip lies over the name area's top right, so it is interacted after it (#516).
+    super::mode_chip::show(app, ui, &p, t, place, a, list, row);
     if resp.clicked() {
         let m = ui.input(|i| i.modifiers);
         app.click_header(t.id, m.shift, m.command || m.ctrl);
@@ -312,6 +320,18 @@ pub(super) fn track_header(
         // Its own popup id: the chip's response id already keys the destination picker.
         crate::chrome::context_menu(&chip, false).id(chip.id.with("track-menu")).show(|ui| track_menu(app, ui, id, kind, has_instrument));
     }
+}
+
+/// Paints a track's name in `rect`, ending in an ellipsis where it does not fit (never cut
+/// mid-letter, #516). Returns whether it was cut.
+pub(super) fn paint_name(p: &egui::Painter, name: &str, rect: Rect, list: Rect, color: Color32) -> bool {
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(13.0), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
+    let galley = p.layout_job(job);
+    let elided = galley.elided;
+    let at = pos2(rect.min.x, rect.center().y - galley.size().y / 2.0);
+    p.with_clip_rect(rect.intersect(list)).galley(at, galley, color);
+    elided
 }
 
 /// An external MIDI destination on the second header line (#69): a state dot, always, and the
@@ -544,6 +564,8 @@ pub(super) fn track_menu(app: &mut StudioApp, ui: &mut Ui, id: TrackId, kind: Tr
         crate::groups::menu_items(app, ui, Some(id));
         ui.separator();
     }
+    // Automation Mode ▸: the mode chip's list (#516), for every header form and the keyboard.
+    super::mode_chip::submenu(app, ui, id);
     crate::chrome::submenu(ui, "Color", false, |ui| {
         for (i, c) in PALETTE.iter().enumerate() {
             let (r, resp) = ui.allocate_exact_size(vec2(120.0, 16.0), Sense::click());

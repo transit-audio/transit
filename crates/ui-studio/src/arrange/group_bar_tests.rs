@@ -549,37 +549,40 @@ fn the_drop_feedback_of_a_header_drag_is_whole_over_group_bars() {
 }
 
 #[test]
-fn the_automation_readout_never_overlaps_the_mode_control_at_the_narrowest_header() {
+fn every_lane_header_looks_the_same_and_shows_its_readout_at_the_narrowest_header() {
     let rect = |r: [f32; 4]| Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]));
     for zoom in crate::layout_gate::SCALES {
         let (mut r, outer, inner, d, e) = nested3(zoom);
-        r.app.ui.header_width = 160.0;
+        r.app.ui.header_width = 236.0;
         for t in [outer, inner, d, e] {
             r.app.toggle_automation(t);
+            r.app.add_lane(t, "volume");
         }
         r.frames(3);
-        assert_eq!(r.app.arrange.layout.track_list[2] - r.app.arrange.layout.track_list[0], 160.0, "the narrowest header");
+        assert_eq!(r.app.arrange.layout.track_list[2] - r.app.arrange.layout.track_list[0], 236.0, "the narrowest header");
         let shapes = flat(&r.shapes);
-        let mut shown = Vec::new();
         for (depth, t) in [outer, inner, d, e].into_iter().enumerate() {
-            let lane = r.app.auto.layout.lanes.iter().find(|l| l.track == t.0 && l.mode != [0.0; 4]).expect("the track's first lane");
-            let (mode, readout) = (rect(lane.mode), rect(lane.readout_rect));
-            assert!(!lane.readout.is_empty(), "depth {depth}: a readout to place");
-            if readout.is_positive() {
-                assert!(!readout.intersects(mode), "{zoom}x depth {depth}: readout {readout:?} over the mode control {mode:?}");
-                shown.push(depth);
-            }
-            // No text but the mode's own label is painted on the mode control (its click target).
-            for (clip, s) in &shapes {
-                if let Shape::Text(text) = s {
-                    let painted = s.visual_bounding_rect().intersect(*clip);
-                    if painted.is_positive() && painted.intersects(mode) {
-                        assert_eq!(text.galley.text(), lane.mode_text, "{zoom}x depth {depth}: text painted on the mode control {mode:?}");
+            let lanes: Vec<_> = r.app.auto.layout.lanes.iter().filter(|l| l.track == t.0).cloned().collect();
+            assert_eq!(lanes.len(), 2, "depth {depth}: two lanes");
+            // The same parts at the same places relative to their header, on every lane (#516).
+            let rel = |x: [f32; 4], h: [f32; 4]| [x[0] - h[0], x[1] - h[1], x[2] - h[2], x[3] - h[1]];
+            for lane in &lanes {
+                let (h, h0) = (lane.header, lanes[0].header);
+                assert_eq!(rel(lane.close, h), rel(lanes[0].close, h0), "{zoom}x depth {depth}: x");
+                assert_eq!(rel(lane.add, h), rel(lanes[0].add, h0), "{zoom}x depth {depth}: +");
+                assert_eq!(rel(lane.picker, h), rel(lanes[0].picker, h0), "{zoom}x depth {depth}: the picker");
+                assert!(rect(lane.readout_rect).is_positive(), "{zoom}x depth {depth}: the readout shows ({})", lane.readout);
+                // No mode word on any lane header.
+                for (clip, s) in &shapes {
+                    if let Shape::Text(text) = s {
+                        let painted = s.visual_bounding_rect().intersect(*clip);
+                        if painted.is_positive() && painted.intersects(rect(h)) {
+                            let word = text.galley.text();
+                            assert!(!["Off", "Read", "Touch", "Latch", "Write"].contains(&word), "{zoom}x depth {depth}: {word} on a lane header");
+                        }
                     }
                 }
             }
         }
-        // Depths 0 and 1 have room for the volume readout at 160 points; deeper lanes hide it.
-        assert_eq!(shown, [0, 1], "{zoom}x: the depths that show their readout at the narrowest header");
     }
 }

@@ -3,8 +3,9 @@
 //! The "A" toggle on a track header (Ableton's automation toggle; the A key does the same for the
 //! focused track) shows the track's lanes under its row, opening Volume the first time. Each lane
 //! has a header in the track list (its parameter, picked from Volume, Pan, Mute, each send's
-//! level, pan and mute, and every device parameter; "+" adds a lane, "x" closes it; the first lane
-//! also has the track's mode: Off, Read, Touch, Latch, Write) and draws its points on the
+//! level, pan and mute, and every device parameter; "+" adds a lane, "x" closes it; every lane
+//! header looks the same: the track's mode, Off, Read, Touch, Latch or Write, is on the track's
+//! header, left of A, #516) and draws its points on the
 //! arrangement's time axis at the arrangement's zoom. Double-click adds a point (snapped to the
 //! visible grid), dragging a point moves it (vertical: value, horizontal: time; Shift: ten times
 //! finer and no snap), a drag on empty lane rubber-band selects, Delete removes the selected
@@ -283,15 +284,12 @@ pub struct LaneRow {
     pub picker: R4,
     pub add: R4,
     pub close: R4,
-    /// The mode dropdown (the track's first lane only; zero otherwise) and what it shows.
-    pub mode: R4,
-    pub mode_text: String,
     /// The bottom edge of the header: drag to change the lane's height.
     pub height_handle: R4,
     pub height: f32,
     /// The value at the playhead (or cursor) in the parameter's unit, and as a number.
     pub readout: String,
-    /// Where the readout was painted (zero: hidden, too narrow beside the mode control).
+    /// Where the readout was painted (zero: hidden, no room for it).
     pub readout_rect: R4,
     pub value: f32,
     /// The marker on the curve at the playhead (or cursor).
@@ -704,7 +702,7 @@ pub(crate) fn lanes(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl:
             row.highlighted = app.auto.highlight.as_ref().is_some_and(|(ht, hl)| *ht == t.id && *hl == v.lane);
             if area.max.y >= tl.min.y && area.min.y <= tl.max.y {
                 lane_area(app, ui, s, t, &lane, map, tl, area, pos, &mut row);
-                lane_header(app, ui, t, &lane, k == 0, list, header, &mut row, &mut layout.menu);
+                lane_header(app, ui, t, &lane, list, header, &mut row, &mut layout.menu);
             }
             layout.lanes.push(row);
             y += h;
@@ -964,20 +962,10 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, t: &Track, lane: &L
     }
 }
 
-/// The lane's header in the track list: picker, "+", "x", the mode (first lane), the readout,
-/// and the bottom edge that sets the height.
+/// The lane's header in the track list: picker, "+", "x", the readout, and the bottom edge that
+/// sets the height. Every lane's header is the same; the track's mode is on its header (#516).
 #[allow(clippy::too_many_arguments)]
-fn lane_header(
-    app: &mut StudioApp,
-    ui: &mut Ui,
-    t: &Track,
-    lane: &Lane,
-    first: bool,
-    list: Rect,
-    r: Rect,
-    row: &mut LaneRow,
-    menu: &mut Vec<MenuItem>,
-) {
+fn lane_header(app: &mut StudioApp, ui: &mut Ui, t: &Track, lane: &Lane, list: Rect, r: Rect, row: &mut LaneRow, menu: &mut Vec<MenuItem>) {
     let p = ui.painter().with_clip_rect(list);
     p.rect_filled(r, 0.0, TOKENS.panel);
     p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, TOKENS.line));
@@ -1028,49 +1016,10 @@ fn lane_header(
     if let Some(to) = picked {
         app.pick_lane(t.id, &lid, &to);
     }
-    // Second line: the mode (first lane only) and the readout.
+    // Second line: the readout, right-aligned; where the room is narrower than it (a deeply
+    // indented lane), it is not drawn.
     let line2 = Rect::from_min_max(pos2(r.min.x + 6.0, r.min.y + 22.0), pos2(r.max.x - 4.0, r.min.y + 37.0));
-    if first {
-        let mode = t.mixer.automation_mode;
-        let mr = Rect::from_min_size(line2.min, vec2(66.0, line2.height()));
-        row.mode = r4(mr);
-        row.mode_text = mode_label(mode).into();
-        let resp = ui.interact(mr.intersect(list), ui.id().with(("lane_mode", t.id.0)), Sense::click());
-        let writing = matches!(mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch);
-        let fill = if writing {
-            TOKENS.record
-        } else if resp.hovered() {
-            TOKENS.button_hover
-        } else {
-            TOKENS.button
-        };
-        p.rect_filled(mr, crate::theme::RADIUS_SM, fill);
-        let ink = if writing { theme::text_on(TOKENS.record) } else { TOKENS.text };
-        p.text(pos2(mr.min.x + 6.0, mr.center().y), Align2::LEFT_CENTER, mode_label(mode), FontId::proportional(10.5), ink);
-        crate::icons::paint(&p, pos2(mr.max.x - 8.0, mr.center().y), crate::icons::Icon::ChevronDown, 10.0, ink);
-        let resp = resp.on_hover_text(
-            "Automation mode: Read plays the lanes; Touch, Latch and Write record while playing. Touch holds the control's value while you hold it and returns to the lane when you let go",
-        );
-        let mut picked = None;
-        crate::chrome_pick::dropdown(&resp).width(120.0).show(|ui| {
-            for m in MODES {
-                let b = crate::menus::check_button(ui, m == mode, mode_label(m));
-                menu.push(MenuItem::at(ui, mode_label(m).into(), m.label().into(), b.rect));
-                if b.clicked() {
-                    picked = Some(m);
-                    ui.close();
-                }
-            }
-        });
-        if let Some(m) = picked
-            && m != mode
-        {
-            let _ = app.set_automation_mode(t.id, m);
-        }
-    }
-    // The readout sits right-aligned after the mode control and never over it: where the room left
-    // is narrower than the readout (a narrow header, a deeply indented lane), it is not drawn.
-    let left = if first { line2.min.x + 66.0 + 4.0 } else { line2.min.x };
+    let left = line2.min.x;
     let galley = p.layout_no_wrap(row.readout.clone(), crate::theme::mono(ui.ctx(), 10.5), TOKENS.text);
     let at = Rect::from_min_size(pos2(line2.max.x - galley.size().x, line2.center().y - galley.size().y / 2.0), galley.size());
     if at.min.x >= left {

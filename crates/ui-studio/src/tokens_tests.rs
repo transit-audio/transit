@@ -790,3 +790,46 @@ fn the_device_chain_matches_tokens_json_both_ways() {
     let body = dc::CARD_HEIGHT - dc::HEADER_HEIGHT - dc::BODY_PADDING[0] - dc::BODY_PADDING[2];
     assert!(16.0 + (dc::MAX_ROWS - 1.0) * dc::ROW_PITCH + 22.0 <= body, "five rows fit the body ({body})");
 }
+
+/// The track header column (#516): `arrangement/headerWidth`, `modeChip` and `resizeEdge`, every
+/// number and string both ways; the colors they name are tokens; the writing chip's ink is the
+/// one `theme::text_on` picks on the Record fill in each set.
+#[test]
+fn the_track_header_column_matches_tokens_json_both_ways() {
+    use tokens::track_header as th;
+    let v = json();
+    let mut leaves = Vec::new();
+    number_leaves(at(&v, "arrangement/headerWidth"), "arrangement/headerWidth", &mut leaves);
+    number_leaves(at(&v, "modeChip"), "modeChip", &mut leaves);
+    number_leaves(at(&v, "resizeEdge"), "resizeEdge", &mut leaves);
+    let in_json: BTreeSet<&str> = leaves.iter().map(|(p, _)| p.as_str()).collect();
+    let in_rust: BTreeSet<&str> = th::METRICS.iter().map(|(p, _)| *p).collect();
+    assert_eq!(in_json, in_rust, "track header paths differ between tokens.json and Rust");
+    for (path, x) in th::METRICS {
+        assert_eq!(num(&v, path), *x, "{path}");
+    }
+    let mut strings = Vec::new();
+    string_leaves(at(&v, "modeChip"), "modeChip", &mut strings);
+    string_leaves(at(&v, "resizeEdge"), "resizeEdge", &mut strings);
+    let in_json: BTreeSet<(&str, &str)> = strings.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    let in_rust: BTreeSet<(&str, &str)> = th::STRINGS.iter().copied().collect();
+    assert_eq!(in_json, in_rust, "track header strings differ between tokens.json and Rust");
+    let known: BTreeSet<String> = ["color", "arrangement"].iter().flat_map(|k| color_names(&v, k)).collect();
+    for (path, name) in th::STRINGS {
+        let is_color = path.ends_with("fill")
+            || path.ends_with("ink")
+            || path.ends_with("inkLight")
+            || path.ends_with("hover")
+            || path.ends_with("open")
+            || path.ends_with("color");
+        if is_color {
+            assert!(known.contains(*name), "{path}: {name} is not a token");
+        }
+    }
+    assert_eq!(th::WIDTH_DEFAULT, crate::UiState::default().header_width, "the view state's default is the token");
+    assert!(th::WIDTH_MIN <= th::WIDTH_DEFAULT && th::WIDTH_DEFAULT <= th::WIDTH_MAX);
+    crate::theme::set_current(egui::Theme::Light);
+    let light = crate::theme::text_on(LIGHT.record);
+    crate::theme::set_current(egui::Theme::Dark);
+    assert_eq!((crate::theme::text_on(DARK.record), light), (DARK.ink_dark, LIGHT.ink_light), "the writing chip's ink in each set");
+}

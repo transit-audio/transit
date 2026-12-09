@@ -211,6 +211,20 @@ The **switch** (below) is reserved for enabling an entire section; everything el
 
 **Momentary toggle** (#778, the Texture Synth's Seed): an option toggle that is on only while the pointer that pressed it is held. The press writes its parameter on and the release, wherever the pointer is then, writes it off (it senses drags, so the press survives the pointer leaving it). It is lit while the parameter is on, also when automation or MIDI holds it there, and then writes nothing. In code: `texture_synth_panel::sections` (`toggle::paint` with its own press).
 
+### Automation mode chip
+The track's automation mode (Off, Read, Touch, Latch, Write; Logic's words) on the arrangement's track header (#516). It governs every lane of the track, so it lives on the track's header, never on a lane header; every lane header is the same (parameter picker, +, x, the value).
+
+- **Place:** on the header's first line, 3 left of A (the toggles' gap), top at 5, level with the toggles, so A M S R I keep their columns on every track whether a chip is there or not. The name ends 6 before it, with an ellipsis (Long names below).
+- **Size:** 44 × 16 for every mode (the name's room does not change with the mode), radius 2 like the header toggles, the word centered in Sans 500 10.5.
+- **Looks:** the writing modes (Touch, Latch, Write) take the Record arm fill: `record` (`meter.hot`) with the ink `theme::text_on` picks on it (`ink.dark`; `ink.light` in the light set), the R toggle's on look. One look for all three; the word tells them apart. A writing mode is an arm state (red is clip, record and error). Off and Read take the off look of the header toggles: `surface.raised`, ink `text.faint` (Off) or `text.muted` (Read). **Never a red edge:** a `meter.hot` edge is the error look (Warnings and errors).
+- **When it shows:** Touch, Latch and Write always, lanes open or closed, so a track that will write is never hidden. Off and Read only while the track's lanes are shown (A on).
+- **States:** hover lifts Off and Read to `button.hover`; a writing chip keeps its fill. While its menu is open Off and Read take `surface.selected`. It takes keyboard focus (the 1.5 `focus.ring` 2 outside, as every button); Enter opens its menu and Escape closes it. Tooltip: "Automation mode: <mode>. Click to change".
+- **Menu:** a dropdown popup 4 under the chip, left edges aligned, 196 wide: check rows for the five modes, the current one checked, then after a separator a `menu_note` in `text.faint`: "For every lane on this track". A pick runs `mix.automation_mode` for the track: one undo step; the current mode again changes nothing. A's right-click menu is the same list, and the track's context menu carries it as **Automation Mode ▸**.
+- **Narrow forms** (where the word would leave the name under 40, deep group nesting: two levels deep at 236): a writing mode shrinks to a 19 × 16 letter chip (T, L, W) in the same look and place; narrower still (four levels deep at 236), to a 7 `record` dot centered on A's top-right corner with a 1.5 ring in the header's color, and A's tooltip names the mode. Off and Read have no narrow form. The letter is a button like the word; the dot is reached through A's right-click menu and the track menu.
+- **Compact header** (under 46, no A): Touch, Latch and Write as the letter chip left of the leftmost toggle (the chip is a button with the same menu); Off and Read show nothing; the name's hover text adds "Automation: <mode>".
+- **Groups and frozen tracks:** a group's chip is the group bus's own mode, never its members'; a frozen track's chip behaves as on any track. The mixer strip shows no mode.
+- In code: `arrange/mode_chip.rs` (`form`, `place`, `look`, `menu_rows`); `modeChip` in `tokens.json`, mirrored in `tokens::track_header`.
+
 ### Pad
 Drum-machine style trigger, for Drum Synth, Sampler pads and any pad grid. Choke groups follow ADR 0041: Off or groups 1–16, labelled by number, colour supplementary, groups cross banks; a muted pad, or a non-solo pad while any pad is solo, neither sounds nor chokes.
 
@@ -449,6 +463,20 @@ The take being recorded grows on each armed lane where it will be placed, as a c
 - **Look:** the body is `record` at 45 percent with the clip radius; the name strip on top is solid `record` (top corners rounded, `CLIP_NAME_H` high) reading "Recording" in Sans 11 in `text_on(record)`. An audio take draws its live waveform in the body, a MIDI take its notes played so far, both in `text_on(record)`. The strip is at least 2 points wide, so a take that has just started still shows.
 - **Laps** (#634): in a cycle recording the strip is only the lap under way, lying where that lap's take will: the first lap from where recording latched to the loop end, then after each wrap from the loop start to the playhead. It never draws past the loop end, and the waveform or notes under it are that lap's. Earlier laps are takes once Stop places them; until then nothing of them is drawn. Audio and MIDI follow the same laps.
 - **In code:** `arrange.rs` (`overlays`, `midi_recording`), `arrange/recording_preview.rs` (`span`, on the pass's unwrapped clock), the lap from `take_laps::live` in the engine, cut as `take_laps::laps` cuts the takes; each strip is a `RecordingLane` in the layout.
+
+### Column resize edge
+A boundary the user drags to resize a column: the track headers against the timeline (#516).
+
+- **Hit band:** 6 wide, centered on the edge, over the column's full height, the ruler corner included (`resizeEdge.hit`).
+- **At rest:** no mark; the two grounds show the edge.
+- **Hover and drag:** a 2 `signal` line along the whole edge and the horizontal-resize cursor: the look of a lane's height handle (its 2 `signal` line and the vertical-resize cursor). Tooltip after 500 ms: "Drag to resize the track headers; double-click to reset".
+- **Drag:** the column reflows live: what is anchored to its far edge (the toggles, the mode chip, the volume readout) rides it, and the extra width goes to the stretchable text (names, lane pickers). Kept within the column's range: the track headers 236 to 480, default 236 (`arrangement.headerWidth`). The narrowest is the default: at 160 the header was not legible.
+- **Double-click:** resets to the default.
+- **Persistence:** a per-machine view setting (`header_width` in `ui.json`, saved with the other view settings), never in the session or its undo history. A stored width outside the range loads clamped into it.
+- In code: `arrange/header_edge.rs`; `resizeEdge` and `arrangement.headerWidth` in `tokens.json`, mirrored in `tokens::track_header`.
+
+### Long names: ellipsis and tooltip
+A name that does not fit its room (a track name on its header, full or compact) ends in an ellipsis ("…") at its room's right edge, never cut mid-letter. Hovering a cut name shows it in full in the chrome tooltip after 500 ms. Its room ends 6 before the next control on its line. Widening the column shows more of the name. The compact header's hover text gives the full name as well. In code: `arrange::tracks::paint_name` (egui's truncating text layout), `TrackRow::name_elided`.
 
 ### Hatch
 A pattern for a region that cannot take input right now: hatch means "can't take input"; dim means "off, still editable"; never both.

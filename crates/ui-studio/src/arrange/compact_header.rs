@@ -66,8 +66,13 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
                 let _ = app.run(command, json!({"tracks": [t.id.0], "value": lit.press()}));
             }
         }
+        // A writing automation mode: the letter chip left of the leftmost toggle (#516; no A here).
+        right = super::mode_chip::compact(app, ui, &p, t, right, content.center().y, clip, row);
     }
     let mut status = Vec::new();
+    if super::mode_chip::writing(t.mixer.automation_mode) {
+        status.push(format!("Automation: {}", crate::automation::mode_label(t.mixer.automation_mode)));
+    }
     if t.mixer.record_arm {
         status.push("Armed for recording".to_string());
     }
@@ -79,7 +84,9 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         let name = app.plugin_name(&plugin, false);
         status.push(app.hang_tip(hang, &name));
     }
-    if !status.is_empty() {
+    // The status dot is for arm, monitor and a hang; the automation mode has its chip.
+    let dotted = t.mixer.record_arm || t.mixer.input_monitor || !row.unresponsive.is_empty();
+    if dotted {
         let dot = Rect::from_center_size(pos2(right - 4.0, content.center().y), vec2(6.0, 6.0));
         p.circle_filled(dot.center(), 3.0, if t.mixer.record_arm { TOKENS.record } else { TOKENS.solo });
         ui.interact(dot.intersect(clip), ui.id().with(("track_status", t.id.0)), Sense::hover()).on_hover_text(status.join("\n"));
@@ -91,7 +98,7 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
     let left = x + if t.is_folder() { 24.0 } else { 12.0 };
     let name = Rect::from_min_max(pos2(left, content.min.y), pos2(right.max(left), content.max.y));
     row.name_rect = r4(name);
-    p.with_clip_rect(name.intersect(clip)).text(name.left_center(), Align2::LEFT_CENTER, &t.name, FontId::proportional(13.0), TOKENS.text);
+    row.name_elided = super::tracks::paint_name(&p, &t.name, name, clip, TOKENS.text);
     let response = ui.interact(name.intersect(clip), ui.id().with(("hdr", t.id.0)), Sense::click_and_drag());
     crate::help::hover(ui, &response, crate::help::Id::ArrangeHeaderName);
     let response =

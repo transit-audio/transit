@@ -36,7 +36,7 @@ fn write_records_the_fader_while_playing_as_one_undo_step() {
     let mut t = T::new();
     t.app.ui.thin_after_write = false;
     let a = t.with_lane();
-    t.click(mid(t.lane(a, "volume").mode));
+    t.click(mid(t.row(a).mode_chip));
     t.menu("Write");
     t.app.ui.show_mixer = true;
     t.frames(3);
@@ -73,7 +73,7 @@ fn touch_writes_only_while_the_control_is_held_and_read_writes_nothing() {
     t.frames(20);
     t.key("Space");
     assert!(t.points(a, &AutoParam::Volume).is_empty(), "Read never writes");
-    t.click(mid(t.lane(a, "volume").mode));
+    t.click(mid(t.row(a).mode_chip));
     t.menu("Touch");
     t.key("Space");
     t.frames(20);
@@ -89,7 +89,7 @@ fn touch_writes_only_while_the_control_is_held_and_read_writes_nothing() {
 
 fn write_mode(t: &mut T) -> TrackId {
     let a = t.with_lane();
-    t.click(mid(t.lane(a, "volume").mode));
+    t.click(mid(t.row(a).mode_chip));
     t.menu("Write");
     a
 }

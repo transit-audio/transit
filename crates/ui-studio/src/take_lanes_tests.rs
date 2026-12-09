@@ -41,10 +41,10 @@ fn take_lane_geometry_at_fractional_scale() {
 fn take_lane_menu_fits_the_narrowest_track_header() {
     let dir = Dir::new("lanes-narrow-header");
     let mut t = T::new();
-    t.app.ui.header_width = 0.0; // Arrange clamps this to its minimum, 160 points.
+    t.app.ui.header_width = 0.0; // Arrange clamps this to its minimum, 236 points.
     let a = t.cycled(&dir);
     let list = t.app.arrange.layout.track_list;
-    assert_eq!(list[2] - list[0], 160.0);
+    assert_eq!(list[2] - list[0], 236.0);
     assert_lane_geometry(&t, a);
 }
 

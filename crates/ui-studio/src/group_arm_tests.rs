@@ -232,7 +232,7 @@ fn the_groups_mixer_strip_shows_and_drives_the_same_state() {
 }
 
 #[test]
-fn group_header_controls_stay_apart_at_160_except_the_existing_deep_a_disclosure_overlap() {
+fn group_header_controls_stay_apart_at_the_narrowest_header() {
     for zoom in [1.0, 1.5] {
         let mut b = band(zoom);
         // A third level: Gtr becomes a group holding Amp.
@@ -244,7 +244,7 @@ fn group_header_controls_stay_apart_at_160_except_the_existing_deep_a_disclosure
         let moved = s.tracks.remove(s.track_index(amp).unwrap());
         s.tracks.insert(at, moved);
         b.r.app.engine.replace_session(s);
-        b.r.app.ui.header_width = 160.0;
+        b.r.app.ui.header_width = 236.0;
         b.r.frames(3);
         let apart = |a: R4, c: R4| a[2] <= c[0] || c[2] <= a[0] || a[3] <= c[1] || c[3] <= a[1];
         for g in [b.band, b.guitars, b.gtr] {
@@ -254,11 +254,8 @@ fn group_header_controls_stay_apart_at_160_except_the_existing_deep_a_disclosure
             for (i, (an, a)) in controls.iter().enumerate() {
                 assert!(a[2] > a[0], "{zoom}x depth {}: {an} is drawn", row.depth);
                 for (cn, c) in &controls[i + 1..] {
-                    // Not this change's controls: from depth 2 at the narrowest header the
-                    // disclosure chevron reaches under A (reported with #779, left as it was).
-                    if (*an, *cn) == ("A", "disclosure") && row.depth >= 2 {
-                        continue;
-                    }
+                    // At 160 points the chevron reached under A from depth 2 (#779); the narrowest
+                    // header is 236 now (#516), and A sits clear of it down to depth 7.
                     assert!(apart(*a, *c), "{zoom}x depth {}: {an} {a:?} overlaps {cn} {c:?}", row.depth);
                 }
                 assert!(a[2] <= row.header[2] + 0.01, "{zoom}x depth {}: {an} inside the header", row.depth);

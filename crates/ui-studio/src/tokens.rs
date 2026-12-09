@@ -1149,3 +1149,7 @@ pub mod sampler;
 /// heights, the card anatomy, the folded strip, the MIDI FX spine and the "+" slot. Checked both
 /// ways by the drift test.
 pub mod device_chain;
+
+/// The arrangement's track header column (#516): the width range, the automation mode chip and
+/// the column resize edge. Checked both ways by the drift test.
+pub mod track_header;

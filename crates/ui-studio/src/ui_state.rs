@@ -65,7 +65,9 @@ pub struct UiState {
     /// written into `ui.json` as soon as it is picked; per machine, never in the session. Plug-ins
     /// at the default (Auto, automatic mode) have no entry.
     pub editor_scale: std::collections::BTreeMap<String, crate::editor_scale::SavedScale>,
-    /// Width of the track list.
+    /// Width of the track header column (#516): 236 to 480 points, set by dragging the edge
+    /// between the headers and the timeline. A width stored below the minimum loads as it.
+    #[serde(deserialize_with = "crate::arrange::deserialize_header_width")]
     pub header_width: f32,
     /// The main window's size (logical points) and maximized state.
     pub window_size: [f32; 2],
@@ -204,7 +206,7 @@ impl Default for UiState {
             editor_follow: Vec::new(),
             plugin_load_ms: std::collections::BTreeMap::new(),
             editor_scale: std::collections::BTreeMap::new(),
-            header_width: 236.0,
+            header_width: crate::tokens::track_header::WIDTH_DEFAULT,
             window_size: [1600.0, 1000.0],
             window_maximized: false,
             show_mixer: false,

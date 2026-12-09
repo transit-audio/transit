@@ -128,9 +128,10 @@ impl T {
         self.app.engine.session().track(t).unwrap().lane(p).map(|l| l.points.iter().map(|p| (p.at, p.value)).collect()).unwrap_or_default()
     }
 
+    /// A row of an open menu: the lane picker's, or the mode menu's on the track header.
     fn menu(&mut self, label: &str) {
-        let r =
-            self.app.auto.layout.menu.iter().find(|m| m.label == label).unwrap_or_else(|| panic!("no {label}: {:?}", self.app.auto.layout.menu)).rect;
+        let items = self.app.auto.layout.menu.iter().chain(&self.app.arrange.menu);
+        let r = items.clone().find(|m| m.label == label).unwrap_or_else(|| panic!("no {label}: {:?}", items.collect::<Vec<_>>())).rect;
         self.click(mid(r));
     }
 
@@ -167,7 +168,7 @@ fn the_a_toggle_opens_a_volume_lane_and_lanes_are_view_state() {
     assert_eq!(lanes.len(), 1);
     assert_eq!(lanes[0].lane, "volume");
     assert_eq!(lanes[0].label, "Volume");
-    assert_eq!(lanes[0].mode_text, "Read");
+    assert_eq!(t.row(a).mode_text, "Read", "the track's mode, on its header");
     assert_eq!(lanes[0].readout, "+0.0 dB", "the readout is in dB");
     // The row grew by the lane; the lane sits under the track's own lane.
     let r = t.row(a);
@@ -419,16 +420,13 @@ fn the_mode_menu_sets_the_track_mode_as_one_step() {
     let mut t = T::new();
     let a = t.with_lane();
     let before = t.undo_len();
-    t.click(mid(t.lane(a, "volume").mode));
-    let modes: Vec<String> = t.app.auto.layout.menu.iter().map(|m| m.label.clone()).collect();
-    assert_eq!(modes, ["Off", "Read", "Touch", "Latch", "Write"]);
+    t.click(mid(t.row(a).mode_chip));
+    let modes: Vec<String> = t.app.arrange.menu.iter().map(|m| m.label.clone()).collect();
+    assert_eq!(modes, ["Off", "Read", "Touch", "Latch", "Write", "For every lane on this track"]);
     t.menu("Write");
     assert_eq!(t.app.engine.session().track(a).unwrap().mixer.automation_mode, AutomationMode::Write);
     assert_eq!(t.undo_len(), before + 1);
-    assert_eq!(t.lane(a, "volume").mode_text, "Write");
-    // Only the first lane has the mode.
-    t.click(mid(t.lane(a, "volume").add));
-    assert_eq!(t.lane(a, "pan").mode, [0.0; 4]);
+    assert_eq!(t.row(a).mode_text, "Write");
 }
 
 // ---- Mixer link and playback ----
@@ -437,7 +435,9 @@ fn the_mode_menu_sets_the_track_mode_as_one_step() {
 fn clicking_a_fader_highlights_its_open_lane_and_the_readout_follows_playback() {
     let mut t = T::new();
     let a = t.with_lane();
-    t.double(t.at(a, "volume", 0.0, 0.2));
+    // 6 points into the lane: its first 3 are the header column's resize edge (#516).
+    let start = t.at(a, "volume", 0.0, 0.2);
+    t.double((start.0 + 6.0, start.1));
     t.double(t.at(a, "volume", 0.5, 0.9));
     t.app.ui.show_mixer = true;
     t.frames(3);

@@ -716,7 +716,7 @@ fn a_collapsed_group_draws_no_member_bars_and_ungrouped_tracks_draw_none() {
 
 #[test]
 fn quick_add_buttons_form_an_aligned_grid_at_every_header_width() {
-    for hw in [160.0_f32, 240.0, 400.0] {
+    for hw in [236.0_f32, 358.0, 480.0] {
         let mut t = T::new();
         t.app.ui.show_mixer = false;
         t.app.ui.show_devices = false;
@@ -772,7 +772,7 @@ fn narrow_quick_add_labels_use_the_empty_slot_but_audio_keeps_its_chevron_clear(
     let mut t = T::new();
     t.app.ui.show_mixer = false;
     t.app.ui.show_devices = false;
-    t.app.ui.header_width = 160.0;
+    t.app.ui.header_width = 236.0;
     t.frames(4);
     let l = t.app.arrange.layout.clone();
     let [full, vis] = l.add_label_w[1];

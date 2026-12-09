@@ -42,8 +42,18 @@ text = "Silences the track without changing its fader. On an inactive track the 
 [[entry]]
 id = "arrange_header.automation"
 name = "Show automation (A)"
-text = "Shows or hides the track's automation lanes under it. It only changes the view."
+text = "Shows or hides the track's automation lanes under it. It only changes the view. Right-click it for the track's automation mode."
 key = "A"
+
+[[entry]]
+id = "arrange_header.mode"
+name = "Automation mode"
+text = "The track's automation mode, for every lane of the track: Off ignores the lanes, Read plays them, Touch writes a control while you hold it, Latch writes from the first move until Stop, Write writes Volume and any moved control while playing. Touch, Latch and Write always show, filled, so a track that will write is never hidden; Off and Read show while the lanes are open. Click to change; on a narrow header the mode is a letter or a dot on A, and the menu is on A's right-click and in the track menu."
+
+[[entry]]
+id = "arrange_header.width"
+name = "Track header width"
+text = "Drag the edge between the track headers and the timeline to make the headers wider, from 236 to 480 points; double-click it to reset. The width is kept on this computer, not in the session."
 
 [[entry]]
 id = "arrange_header.volume"

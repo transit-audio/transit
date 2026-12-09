@@ -8,11 +8,15 @@ mod copy_drag;
 mod drag_ghosts;
 mod geometry;
 mod grid_overlay;
+mod header_edge;
 pub use geometry::TAKE_H;
 use geometry::shown;
 pub(crate) use geometry::{Map, RowGeo};
+pub(crate) use header_edge::deserialize_width as deserialize_header_width;
 mod compact_header;
 pub(crate) mod marquee;
+mod mode_chip;
+pub use mode_chip::ChipForm;
 mod recording_preview;
 mod take_lanes;
 pub(crate) mod track_height;
@@ -204,6 +208,15 @@ pub struct TrackRow {
     /// The unresponsive-plug-in marker beside the subtitle (empty: none, #213), and its rect.
     pub unresponsive: String,
     pub unresponsive_rect: R4,
+    /// The track's automation mode on the header (#516): the chip's form, its rect (the dot's for
+    /// the dot form; zero when not shown), the mode's word, and the chip's widget id.
+    pub mode_form: ChipForm,
+    pub mode_chip: R4,
+    pub mode_text: String,
+    #[serde(skip)]
+    pub mode_chip_id: Option<egui::Id>,
+    /// The name was cut with an ellipsis (its tooltip gives it in full).
+    pub name_elided: bool,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -274,6 +287,10 @@ pub struct Layout {
     pub drag_ghosts: Vec<drag_ghosts::DragGhost>,
     /// Every fade and crossfade as painted: area, curve, dimming, hover dot (#182).
     pub fades: Vec<crate::fades::Paint>,
+    /// The edge between the track headers and the timeline: its hit band, and its line while it
+    /// is hovered or dragged (#516).
+    pub header_edge: R4,
+    pub header_edge_line: Option<R4>,
 }
 
 #[derive(Debug, Default)]
@@ -307,6 +324,8 @@ pub struct ArrangeState {
     pub fade_menu: Option<crate::fades::Menu>,
     /// The clip (and fade side under the pointer) a right click picked, for the clip context menu.
     pub menu_target: Option<(ClipId, Option<crate::fades::Side>)>,
+    /// The header column's width when a drag on its edge started (#516).
+    pub edge_drag: Option<f32>,
 }
 
 pub fn show(app: &mut StudioApp, ui: &mut Ui) {
@@ -315,7 +334,7 @@ pub fn show(app: &mut StudioApp, ui: &mut Ui) {
 
 fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     let full = ui.max_rect();
-    let hw = app.ui.header_width.clamp(160.0, 480.0);
+    let hw = header_edge::clamp(app.ui.header_width);
     let list = Rect::from_min_max(pos2(full.min.x, full.min.y + RULER_H), pos2(full.min.x + hw, full.max.y));
     let ruler = Rect::from_min_max(pos2(full.min.x + hw, full.min.y), pos2(full.max.x, full.min.y + RULER_H));
     let tl = Rect::from_min_max(pos2(full.min.x + hw, full.min.y + RULER_H), full.max);
@@ -524,6 +543,8 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     overlays(app, ui, &s, map, ruler, tl, &rows, &geo, &mut layout);
     scroll_and_zoom(app, ui, map, full, tl, content_h);
     follow_playhead(app, map, tl);
+    // Last, so the edge's band wins over the header, ruler and lane beside it and its line is on top.
+    header_edge::show(app, ui, full, hw, &mut layout);
     layout.loop_view = std::mem::take(&mut app.arrange.layout.loop_view);
     app.arrange.layout = layout;
 }
