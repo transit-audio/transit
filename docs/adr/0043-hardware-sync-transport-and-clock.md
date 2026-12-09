@@ -3,7 +3,7 @@ title: Hardware sync: one selected MIDI input follows transport and optionally 2
 -->
 # ADR 0043: Hardware sync: transit follows and sends MIDI transport and clock
 
-- **Status:** accepted 2026-11-03 (maintainer decision; proposed 2026-11-03, two judging rounds plus one amendment round for the idle clock); amendment 2026-12-05 accepted by delegation after three judging rounds: the final transport lifecycle (ADR 0062) and the pre-count zone (ADR 0052); amendment 2026-12-06 accepted by delegation after two judging rounds: slice 1 rulings on silent points; the maintainer may overturn the three delegated decisions listed in the 2026-12-05 amendment and the four listed in the 2026-12-06 amendment; amendment 2026-12-07 (2) accepted by delegation after four judging rounds, the maintainer may overturn its listed delegated decisions: the sync settings surface, the EXT toggle and activation order; amendment 2026-12-09 accepted by delegation after two judging rounds of the text and four review rounds of the code, the maintainer may overturn its listed delegated decisions: slice 2 clock-send policies and installment 2b; see the amendments at the end
+- **Status:** accepted 2026-11-03 (maintainer decision; proposed 2026-11-03, two judging rounds plus one amendment round for the idle clock); amendment 2026-12-05 accepted by delegation after three judging rounds: the final transport lifecycle (ADR 0062) and the pre-count zone (ADR 0052); amendment 2026-12-06 accepted by delegation after two judging rounds: slice 1 rulings on silent points; the maintainer may overturn the three delegated decisions listed in the 2026-12-05 amendment and the four listed in the 2026-12-06 amendment; amendment 2026-12-07 (2) accepted by delegation after four judging rounds, the maintainer may overturn its listed delegated decisions: the sync settings surface, the EXT toggle and activation order; amendment 2026-12-09 accepted by delegation after two judging rounds of the text and four review rounds of the code, the maintainer may overturn its listed delegated decisions: slice 2 clock-send policies and installment 2b; amendment 2026-12-09 (2) proposed, for a judging round: sync output modes after Logic's documented MIDI clock modes, Pattern by default; see the amendments at the end
 - **Date:** 2026-11-03
 - **Scope:** maintainer decision, issues [#93](https://github.com/transit-audio/transit/issues/93), [#183](https://github.com/transit-audio/transit/issues/183) and #320; transport buttons, transport follow, clock follow and clock/transport send.
 - **Reopen when:** the reference rig cannot meet the measured jitter budget; the filter cannot follow the admitted tempo ramps without audible corrections; recorded material cannot retain its musical placement under the runtime map; or a second synchronization protocol needs to arbitrate the source.
@@ -1904,3 +1904,204 @@ No point is open.
 ### Open points
 
 None: the Pattern restart question is item 10.
+
+## Amendment 2026-12-09 (2): sync output modes after Logic's documented MIDI clock modes
+
+- **Status:** proposed, for a judging round. The surface in item 6 is a design change and waits for the maintainer's approval before any code.
+- **Decision basis.** The maintainer decided on 2026-12-09: where Logic Pro documents how its MIDI clock output behaves, transit adopts that behavior for sync output. The standing rule is that workflow behavior follows what Ableton Live and Logic agree on. Both document a song style (Song Position and Continue for a start away from the top, Start at the top) and a pattern style (Start only, quantized: Live to the following bar, Logic to the pattern length), and both recommend the pattern style for drum machines and step sequencers. Live's manual says nothing about cycle (loop) wraps, so Logic's documented modes decide there. Where Logic's documentation leaves a case open, this amendment says so, chooses, and lists the choice as delegated.
+- **The default (maintainer direction, 2026-12-09, not delegated).** A new output's mode is **Pattern**. The maintainer expects most users' hardware, especially when playing live, to be pattern devices; some devices have a song or arranger mode, and following position there "could get interesting". The song modes stay a per-output choice for those devices. A live player who never opens the mode menu gets correct pattern behavior.
+
+### 1. Sources
+
+What Logic documents (read 2026-12-09; quoted sparingly):
+
+- Logic Pro for Mac, Project Settings > Synchronization > MIDI, the MIDI clock **Mode** pop-up menu ([Logic Pro 10.2.1 help, MIDI synchronization settings](https://help.apple.com/logicpro/mac/10.2.1/en.lproj/lgcp72142361.html); [Apple support article 102005, "Sync multiple MIDI devices to Logic Pro for Mac"](https://support.apple.com/en-us/102005)):
+  - **Pattern - Quantized clock start based on pattern length**: "Sends a Start command to begin sequencer playback from the beginning of the pattern." The support article names a pattern length field ("with a pattern length of ... Bar(s)") under the menu.
+  - **Song - SPP at Start only** (the support article spells it "Song - SPP at Play Start only"): "Sends a Song Position Pointer command only when you begin initial playback."
+  - **Song - SPP at Play Start and Cycle Jump**: "Sends a Song Position Pointer command when you start playback and every time Cycle mode repeats."
+  - **Song - SPP at Play Start and Stop/SPP/Continue at Cycle Jump**: "Sends a Start command if you begin playback at the start of your song. Otherwise, a Song Position Pointer and then a Continue command are sent to begin sequencer playback." The cycle-jump bytes are given by the name only.
+  - A "Clock Start: at position" field ("the musical position at which the MIDI Clock output should start") and a "Delay transmission by" field (negative values transmit earlier).
+- Logic Pro for iPad, Project Settings > Synchronization > MIDI Clock ([MIDI Clock Synchronization project settings](https://support.apple.com/guide/logicpro-ipad/lpip35aa9d6a/ipados)):
+  - **Send Song Position Pointer**: clock "is sent with a Song Position Pointer and a Continue command to begin sequencer playback".
+  - **Restart Clock at Pattern Start**: clock "is sent without a Song Position Pointer command, which is ideal for step sequencers" and drum machines in pattern mode; **Pattern Length (Bar)**, shown only in that mode. "When repositioning the playhead, MIDI clock restarts at the beginning of the next pattern."
+  - "Every time you start playback, a Song Position Pointer (SPP) message is also sent. Because not all devices can process SPP, the MIDI system real-time Continue message is also sent. The exception is when you start at position 1 1 1 1. In this situation, the real-time Start message is sent."
+- Live (for the agreement only): MIDI Clock Type Song sends Song Position and Continue "each time the play position changes"; Pattern "will only use Start messages, sent out at the start of the following bar" ([Live 12 manual, Routing and I/O](https://www.ableton.com/en/manual/routing-and-i-o/)).
+
+**Not verifiable in Logic's documentation** (each is a case this amendment decides by delegation; see the list at its end): the exact bytes, order and timing of "Stop/SPP/Continue at Cycle Jump"; whether "SPP at Play Start and Cycle Jump" sends Song Position alone while the receiver runs, and where it falls relative to the clock; what Pattern mode sends at a cycle jump on the Mac; what any Mac mode sends at a playing locate that is not a cycle jump; whether a Pattern restart sends Stop first and whether clock runs while it waits for the next pattern; whether Stop is followed by anything; whether a stopped locate sends Song Position; whether "the start of your song" means bar 1, the project start or the Clock Start position; what the pattern grid is anchored to; which crossing the first Clock after Song Position and Continue stands for; and any spacing between Song Position and Continue. Two pages disagree on one menu label ("SPP at Start only" against "SPP at Play Start only"); the meaning is the same.
+
+What the research found for devices with a song or arranger mode: such devices typically honor Song Position only while stopped and ignore it while running (documented by one vendor for its song mode, reported by users for others). For them **Song: position at start** is the mode that helps: every start lands where transit starts. A cycle jump or playing locate is the case where no mode can help them, because a running device ignores the position and a Stop, Song Position, Continue sequence makes a device that ignores Song Position resume where it paused. Pattern-style devices that ignore Song Position are re-phased only by Start.
+
+Hardware findings (the maintainer's test, 2026-12-09, a pattern-style hardware sequencer on one output with Transport and Clock on):
+
+1. Song Position on locate on, start from stopped away from the top (Song Position then Continue): the receiver emitted a whole bar of its pattern's step events at once, held the last note for most of a bar, then ran its pattern exactly one sixteenth late.
+2. Song Position on locate off, the same start (a plain Start): the receiver was in time.
+3. Song Position on locate on, a cycle created while playing: the sounding note froze for about a quarter note at the wrap.
+
+Observed: those three results. Inferred (hypothesis, not verified): finding 1's burst is the receiver chasing its pattern to the named position, and finding 3 is the receiver holding its note through the stopped preparation gap. Whether any part of findings 1 and 3 is transit's own defect (the one-sixteenth offset above all) is being hunted separately; this amendment sets the intended behavior that fix and later work must meet. All three agree with the research: a pattern-style device should not get Song Position, which is why Pattern is the default.
+
+### 2. Terms
+
+- **Top**: bar 1, session position zero (q = 0). Logic's "start of your song" and "position 1 1 1 1" map to it. Logic's Clock Start position field is not adopted (delegated choice 5).
+- **Crossing**: a 24-ppqn clock crossing `q_k = k/24` of section 5; sixteenth `n` is crossing `6n` (q = n/4).
+- **Representable sixteenth**: a sixteenth `n` in `0..16383` (section 5).
+- **Lead**: section 5's preparation lead, `max(one tick period, 5 ms)`.
+- **Old run's last crossing**: at a wrap or a playing locate, the last crossing of the run being left that lies before the jump boundary (its F8 when Clock is on; its deadline alone when Clock is off).
+- **Pattern length `L`**: whole bars, default 1 (item 4).
+- **Pattern grid**: the positions where a Pattern receiver may be started. While a cycle is engaged and the position lies in it, the grid is the cycle start plus whole multiples of `L` bars inside the lap; otherwise it is bar 1 plus whole multiples of `L` bars (negative multiples included, so the grid continues before bar 1). Bars are counted with the session's meter; from a grid anchor that is not a bar line, `L` bars is `L` times the bar length in quarters of the meter in force at the anchor.
+- **Pattern clocks `P`**: `24 *` the quarters in `L` bars from the receiver's last Start.
+- **In phase at a wrap**: the number of crossings the port scheduled since the receiver's last Start (its F8 when Clock is on), up to but not including the new lap's first crossing, is a positive multiple of `P`, and the cycle start is a crossing.
+
+### 3. The output modes
+
+Each output with Transport on has one **mode**. The four modes map one to one onto Logic's four Mac modes:
+
+| transit mode (stored value) | Logic for Mac | Logic for iPad |
+|---|---|---|
+| **Pattern** (`pattern`) | Pattern - Quantized clock start based on pattern length | Restart Clock at Pattern Start |
+| **Song: position at start** (`song_at_start`) | Song - SPP at Start only | Send Song Position Pointer (start behavior) |
+| **Song: position at start and at cycle jumps** (`song_at_cycle`) | Song - SPP at Play Start and Cycle Jump | none |
+| **Song: Stop, position, Continue at cycle jumps** (`song_stop_at_cycle`) | Song - SPP at Play Start and Stop/SPP/Continue at Cycle Jump | none |
+
+The messages, for a port with Transport on. FA is Start, FB Continue, FC Stop, F2 n Song Position naming sixteenth n, F8 Clock. "First F8" is the first running Clock of the new run, sent only when Clock is on; with Clock off every rule keeps its transport bytes and deadlines (section 5). A playing locate includes Park and Resume targets applied while playing. "Start from elsewhere" includes a start after a stopped locate and a Continue (resume) at the retained position.
+
+| Case | Pattern | Song: position at start | Song: position at start and at cycle jumps | Song: Stop, position, Continue at cycle jumps |
+|---|---|---|---|---|
+| Start from the top | FA one lead before crossing 0; first F8 at crossing 0. [Logic: documented] | FA one lead before crossing 0; first F8 at crossing 0. [Logic: documented] | As song at start. | As song at start. |
+| Start from elsewhere | FA one lead before the first pattern-grid crossing at or after the position; first F8 there. The receiver stays stopped until then. [Logic: Start quantized to the pattern, documented; the wait, delegated] | F2 n then FB, both one lead before crossing 6n; first F8 at 6n. n is item 5's sixteenth. [Logic: documented] | As song at start. | As song at start. |
+| Stop | FC at the stop boundary; nothing after it. [delegated] | As Pattern. | As Pattern. | As Pattern. |
+| Continue without a locate | As start from elsewhere: FA on the pattern grid. Pattern never sends FB. [delegated] | As start from elsewhere: F2 n, FB (a Song Position at every start away from the top). [Logic for iPad: documented] | As song at start. | As song at start. |
+| Cycle wrap | In phase: nothing; F8 runs on through the wrap. Out of phase: FC and FA at the wrap boundary; first F8 at the first crossing at or after the cycle start, at least 5 ms after FA's send. [delegated] | Nothing; F8 runs on. The receiver's position runs past the cycle end. [Logic: "only when you begin initial playback", documented] | F2 n alone (no FC, no FB), sent right after the old run's last crossing; first F8 at 6n. [Logic: documented by mode text; placement delegated] | FC right after the old run's last crossing; F2 n and FB one lead before 6n; first F8 at 6n. [Logic: documented by mode name; placement delegated] |
+| Playing locate | FC at the jump boundary; FA one lead before the first pattern-grid crossing at or after the new position (at the boundary, with FC, when the new position is on the grid); first F8 there. [Logic for iPad: restart at the next pattern, documented; the FC, delegated] | Nothing; F8 runs on from the new position. [delegated] | As its cycle wrap, at the new position. [delegated] | As its cycle wrap, at the new position. [delegated] |
+
+F8 across each case, with Clock on:
+
+- **While transit plays, F8 runs on transit's crossings**, through every case above, with only these exceptions: none between FA and the first F8 of the run it starts (section 5); none between FC and FB in the Stop, position, Continue mode, and none between F2 and the first F8 in the position-at-cycle mode (the skipped crossings are a counted preparation gap, item 5). A Pattern receiver waiting for its quantized FA gets transit's running F8 meanwhile; a stopped receiver counts no song position from them, and Start resets it on the next Clock (section 5's receiver contract).
+- **While transit is stopped**, Idle clock alone decides (section 5): idle F8 after FC when it is on, none when it is off. The mode does not change idle behavior.
+- **At a discontinuity with no transport byte** (Pattern in phase, Song: position at start): the first new crossing is held at least half a period after the previous F8 by send time (2026-12-09 item 2), and its deadline spacing to that F8 is not checked. A Pattern wrap in phase lands on a crossing, so its clock is continuous; a song-at-start receiver's count is wrong after a jump in any case, which is the mode's documented limit.
+- 2026-12-09 items 3 and 10 keep their F8 rules for every start sequence above: every crossing of the old run before its FC is sent first, the first F8 goes at least 5 ms after its FA or FB's actual send, a late first F8 takes the bounded catch-up.
+
+Before bar 1 and beyond Song Position's range the 2026-12-05 output rules take precedence for the three song modes: the receiver is held stopped, and on forward re-entry it is started by the song start sequence (F2 n, FB) at the earliest prepared sixteenth, whatever the song mode, because the receiver is stopped. Pattern keeps 2026-12-05 item 7: it may start a receiver before bar 1, on the pattern grid.
+
+Clock-only ports send no transport byte, so the mode does not apply to them (section 5 and 2026-12-09 item 3).
+
+### 4. Pattern mode at a cycle wrap and at a playing locate
+
+Logic documents a Start "from the beginning of the pattern", a quantized clock start "based on pattern length" (Mac), and on the iPad a restart "at the beginning of the next pattern" when the playhead is repositioned, with a pattern length in bars. It does not document a cycle jump in Pattern mode.
+
+transit:
+
+1. **Start and playing locate.** The receiver is started on the pattern grid only: the FA goes one lead before the first grid crossing at or after the position, so the receiver's step 1 always falls on a grid point. With `L` = 1 this is Live's documented "start of the following bar". A playing locate stops the receiver at the jump boundary and starts it on the grid (delegated: the alternative is to let it run on until the grid point and send FC and FA there).
+2. **Cycle wrap.** A cycle start is a grid point while the cycle is engaged (item 2). At a wrap, a receiver in phase gets nothing: its pattern is back at step 1 exactly at the wrap, and its sounding note is not cut. A receiver out of phase (a cycle length that is not a whole number of patterns, a cycle start that is not a crossing, or a receiver started off the cycle's grid) is restarted at the wrap with 2026-12-09 item 10's Pattern bytes (FC and FA at the boundary, the first F8 at least 5 ms after FA). Delegated: Logic leaves the wrap open, and this rule sends nothing exactly where nothing is needed and Start exactly where only Start can re-phase.
+3. **Pattern length.** The rules above use `L`. This amendment fixes `L` at 1 bar for its first installments (Live's documented behavior, and Logic's with a length of 1); the per-output **Pattern length** field (Logic's documented field) is a named later installment, M5 (item 8), so it is part of the plan but not of the first activation.
+
+### 5. The start rule and the song start sequence
+
+1. **Start at the top, otherwise Song Position then Continue.** In every song mode a start from stopped at the top sends FA; any other start from stopped, including a resume at the retained position, sends F2 n then FB. This adopts Logic's documented "every time you start playback" rule and replaces section 5's resume without Song Position.
+2. **Which sixteenth.** `n` is the earliest representable sixteenth at or after the start position whose full lead fits before its crossing's deadline (section 5's waiting rule; a position on a sixteenth uses that sixteenth when its lead fits). The receiver stays stopped until then.
+3. **What the bytes stand for.** F2 n names the musical position q = n/4 quarters from bar 1, the position at crossing 6n. The first F8 after FB stands for crossing 6n itself: it is the Clock on which a receiver that honors the position plays what lies at q = n/4. A receiver that ignores Song Position and merely resumes (or restarts) on FB resumes on that same Clock, which falls on a sixteenth of transit's grid, so it is in time with the grid even though its pattern phase is its own. Six F8 later the receiver is at sixteenth n + 1.
+4. **Spacing.** The MIDI specification expects Song Position only while the receiver is stopped. At a start from stopped it is; F2 and FB go in that order with the same deadline (FB no earlier than F2's actual send), one lead before crossing 6n, and the first F8 at 6n at least 5 ms after FB's actual send (2026-12-09 item 3). No extra time is reserved between F2 and FB (delegated; a per-output locate time is a later step only if a capture or a device shows the need).
+5. **Stopped locates send nothing.** Logic ties Song Position to a play start and to a cycle jump; a stopped locate sends no F2 in any mode, and the next start carries the position (delegated). This replaces section 5's stopped Song Position; the 2026-12-07 reset fence (item 3) then guards no message and stays as written for its remaining queued work, if any.
+6. **Song position at cycle jumps.** At a wrap or playing locate, the position-at-cycle mode sends F2 n right after the old run's last crossing (or at once when that has passed when the jump is observed), with `n` the earliest representable sixteenth at or after the new position whose crossing's deadline is at least 5 ms after F2's actual send; F8 crossings before 6n are not sent (a counted gap, at most a sixteenth plus the 5 ms when the record is observed in time). The Stop, position, Continue mode sends FC right after the old run's last crossing (or at once), then F2 n and FB one lead before 6n, `n` the earliest representable sixteenth at or after the new position whose lead fits after FC. When the cycle start or locate target is a sixteenth and the jump is observed before the old run's last crossing, the triplet fits between two consecutive crossings and the receiver loses no sixteenth and no clock, so a receiver that ignores Song Position and pauses on FC also stays in phase.
+
+The FC placement right after the old run's last crossing (instead of at the jump boundary) truncates nothing a receiver plays, because a receiver advances only on Clock; it can end a sounding note up to one tick period early on a receiver that releases notes on Stop (delegated).
+
+### 6. The settings surface (proposal for the maintainer's approval)
+
+The checkbox **Song Position on locate** is replaced by a **Mode** menu per output. Text mockup of an output block (slice 2 ordering; while Clock and Idle clock are hidden, they are simply absent):
+
+```text
+Send sync to MIDI devices
+
+  Output A
+  [x] Clock   [x] Transport   Mode [ Pattern                                v ]   [x] Idle clock   Delay [   0.0 ms ]
+                              Pattern length [ 1 ] bars      (Pattern only, from installment M5)
+
+  Output B
+  [ ] Clock   [x] Transport   Mode [ Song: position at start                v ]   [ ] Idle clock   Delay [   0.0 ms ]
+```
+
+The menu, opened:
+
+```text
+  Pattern
+  Song: position at start
+  Song: position at start and at cycle jumps
+  Song: Stop, position, Continue at cycle jumps
+```
+
+- **Default for a new output: Pattern** (the maintainer's direction, above). A player who switches on Transport and never touches Mode gets Start-only, grid-quantized pattern behavior.
+- **Disabled** while Transport is off, showing its stored value, hover **Turn on Transport to choose how the device follows transit.** (replaces **Turn on Transport to send Song Position.**).
+- **Help entry** `transport.sync_out_mode`, name **Mode**, text: **How the device follows transit. Pattern starts the device's pattern on a bar line and suits drum machines, grooveboxes, step sequencers and live playing. Pick a Song mode only for a device with a song or arranger mode that should start where transit starts.** (replaces `transport.sync_out_song_position`).
+- **Menu item hovers**: Pattern, **Start only, on the next bar line. No song position.**; Song: position at start, **Song position each time transit starts. Nothing at cycle jumps or locates while playing.**; Song: position at start and at cycle jumps, **Song position each time transit starts and at every cycle jump or locate, without stopping the device.**; Song: Stop, position, Continue at cycle jumps, **Song position each time transit starts; at every cycle jump or locate the device is stopped, moved and continued.** From M5 the Pattern hover reads **Start only, on the pattern grid. No song position.**
+- **Pattern length** (M5): an integer field, 1 to 64 bars, shown only in Pattern mode (as Logic for iPad shows it only in its pattern mode), help **The device's pattern length in bars. transit starts the device only on multiples of it, and restarts it at a cycle jump only when the cycle is not a whole number of patterns.**
+- **Captions**: caption row 12 (**Restarts the device's pattern; does not send song position.**) is removed; the menu shows the mode. Rows 1 to 11 stand. No caption is added for the song modes.
+- **Commands**: `midi.sync_output {port, transport?, mode?: "pattern"|"song_at_start"|"song_at_cycle"|"song_stop_at_cycle", clock?, idle_clock?, delay_ms?}` (from M5 also `pattern_bars?`, an integer 1 to 64); `song_position` is no longer a parameter and a call naming it is refused with the existing `bad parameters for ...` text. The reply's output entry carries `mode` (and from M5 `pattern_bars`) in place of `song_position`, and `effective.mode` (null when Transport is not effective) in place of `effective.song_position`.
+
+The recommended default is Pattern because the research says pattern-style devices ignore or mishandle Song Position and need Start to re-phase, today's hardware test shows a pattern-style device in time only without Song Position, and the maintainer expects pattern devices to be the common case, live above all.
+
+### 7. What this amendment replaces
+
+1. **Delegated ruling 2 on #733** (after a locate or cycle wrap during play, Stop goes out at the boundary and the receiver rejoins at the earliest sixteenth that leaves room for preparation) is replaced by the per-mode rows of item 3: it survives only in the Stop, position, Continue mode and in the song modes' start sequence after a hold (zone re-entry, recovery), with its Stop moved to right after the old run's last crossing (item 5, rule 6).
+2. **2026-12-09 item 10** (a playing locate or loop wrap with Clock on): its Song Position bullet is replaced by item 5, rule 6, for the Stop, position, Continue mode; its Pattern bullet (FC and FA at the jump boundary) is kept for a Pattern restart at a wrap out of phase and for a playing locate onto a grid point, and replaced by item 4 otherwise (no transport byte at a wrap in phase; FC at the jump boundary and FA on the grid for a playing locate off the grid). Its F8 rules stand.
+3. **Section 5**, each replaced as stated, everything else of section 5 kept:
+   - "and **Song Position on locate**, default on when Transport is enabled (inactive otherwise)" reads "and a **Mode** (Pattern, Song: position at start, Song: position at start and at cycle jumps, Song: Stop, position, Continue at cycle jumps), default Pattern, effective only when Transport is on (2026-12-09 (2) amendment)".
+   - "with Song Position either on (Song) or off (Pattern)" reads "in every mode".
+   - Recovery: "with Transport and Song Position enabled send Stop (unless already successfully sent), SPP, Continue, then Clock ... With Song Position disabled use Stop/Start and show Pattern restart." reads: in a song mode send Stop (unless already sent), then the song start sequence of item 5; in Pattern send Stop (unless already sent), then Start on the pattern grid (item 4). No caption is shown for Pattern.
+   - "Resume without a locate sends **Continue, then Clock**" reads: Pattern sends Start on the pattern grid; the song modes send the song start sequence (item 5, rule 1). "At a normal Continue with no locate, retained sub-sixteenth state needs no SPP." is replaced by item 5, rule 2.
+   - "A representable stopped locate sends **SPP** if enabled" is replaced by item 5, rule 5 (no stopped Song Position); "nonzero initial play sends **SPP, Continue, Clock**" stands for the song modes.
+   - "A playing locate or cycle jump sends **Stop, SPP, Continue, Clock** at the new position ... Stop is due at the jump boundary, never early enough to truncate the old lap." is replaced by item 3's rows: the Stop, position, Continue mode sends that sequence with its Stop right after the old run's last crossing (item 5, rule 6); the other modes as their rows say. The rest of that bullet (old-generation ticks invalidated, idle output suppressed during an ordered resync) stands.
+   - "SPP while the receiver is running is forbidden by this sender's MIDI compatibility contract." reads: except in the mode Song: position at start and at cycle jumps, which sends Song Position while the receiver runs because Logic documents that mode; every other mode keeps the prohibition.
+   - The 2026-12-05 sentence "With Song Position disabled, the existing Pattern policy applies there too: an initial play restarts the pattern, and a playing locate or cycle wrap uses Stop/Start." reads "In Pattern mode, item 4 of the 2026-12-09 (2) amendment applies there too, on a grid that continues before bar 1." Its "With Transport and Song Position enabled" reads "In a song mode".
+   - The bullet "With Song Position disabled, Start restarts a device's pattern on an initial play or loop restart; a playing locate uses Stop/Start, no SPP. The UI labels this **Pattern restart; song position not followed**." is replaced by item 4.
+   - Section 2's cycle table column "Transport output with Song Position enabled" reads "Transport output in a song mode".
+4. **Section 6**: "per-output Clock, Transport, Song Position and `idle_clock` switches" reads "per-output Clock, Transport and `idle_clock` switches, the output `mode` and, from M5, `pattern_bars`"; "Song Position does not change idle behavior." reads "The mode does not change idle behavior."
+5. **Amendment 2026-12-07 (2)**: in item 2's 1e row, item 5's output block and its hover, and item 8, "Song Position on locate" reads "Mode"; item 4's `song_position` parameter and reply fields are replaced as item 6 above says; caption row 12 is removed; the help entry `transport.sync_out_song_position` is replaced by `transport.sync_out_mode`; hardware check 1e.6 reads "While stopped, set Mode to Pattern; then Play and click another bar while playing: the device stops and restarts its pattern on the next bar line." and check 1e.5 is done in a song mode.
+
+Everything else stands, including the 2026-12-05, 2026-12-06 and 2026-12-07 amendments and the 2026-12-09 clock-send items other than item 10's two bullets.
+
+### 8. Stored settings
+
+The output entry gains `mode` (the four stored values of item 3; absent, or any other value, reads `pattern`) and, from M5, `pattern_bars` (absent or out of range reads 1). The old `song_position` boolean is no longer read. Alpha takes no migration shim: an output that had Song Position on locate on (the old default) comes up in Pattern, and a user whose device has a song mode chooses a song mode once. Under installment 1b ruling 7 the old key is then an unknown field, kept inert through saves; nothing removes or interprets it. An entry is at its defaults (ruling 5) when its `mode` is Pattern and its other known fields are at their defaults. The release notes carry this under "Before you upgrade" (a warning, since it needs action from a song-mode user).
+
+### 9. Installments
+
+Each is small, device-free and testable, with one recorded negative control per new test; receiver models are test fakes that consume the sender's byte stream.
+
+- **M1, Pattern behavior (sender only, behind today's switch: Song Position on locate off selects it).** Start and resume on the pattern grid with `L` = 1; the wrap phase rule; a playing locate's FC and grid FA; running F8 while the receiver waits. Tests: `pattern_start_off_grid_waits_for_the_next_bar`, `pattern_resume_sends_start_never_continue`, `pattern_wrap_in_phase_sends_nothing_and_clock_is_continuous` (a one-bar pattern, a four-bar cycle: the pattern-style receiver model is at step 1 at every wrap), `pattern_wrap_out_of_phase_restarts_at_the_wrap` (a one-bar pattern, a three-and-a-half-bar cycle; and a cycle start off a crossing), `pattern_playing_locate_stops_and_starts_on_the_grid`, `pattern_note_sounding_across_a_wrap_is_not_cut_in_phase` (the receiver model gets no FC; out of phase it gets FC at the boundary), the zone with a grid before bar 1.
+- **M2, the song start sequence and the Stop, position, Continue mode (behind today's switch on).** Item 5, rules 1 to 6 for that mode: Song Position at every start away from the top, no stopped Song Position, the FC right after the old run's last crossing. Tests: `song_resume_sends_position_and_continue`, `song_first_clock_stands_for_the_named_sixteenth` (the song-position receiver model, honoring Song Position only while stopped, plays what lies at q = n/4 on the first F8), `song_resuming_receiver_lands_on_the_grid` (a receiver model that ignores Song Position), `stop_position_continue_on_an_aligned_wrap_loses_no_sixteenth` (no counted gap, the ignoring receiver stays in phase), `stop_position_continue_on_an_unaligned_wrap_waits_for_the_next_sixteenth`, `song_note_sounding_across_a_wrap_ends_at_the_stop`, `stopped_locate_sends_no_song_position`, the zone and 16383 boundaries per mode.
+- **M3, the other two song modes (sender only, reachable from tests until M4).** Tests: `song_at_start_sends_nothing_at_a_wrap_or_locate` (F8 continuous, the song receiver model's position runs on), `song_at_cycle_sends_position_alone_while_running` (F2 between two crossings, no FC or FB, the skipped crossings counted), with a cycle start on and off a sixteenth.
+- **M4, activation: the Mode menu.** Stored `mode`, the commands and reply, the menu, hovers, help, the removed caption, the default Pattern, the old `song_position` ignored, the hardware checks of item 7, entry 5, and one per song mode. One activation commit with its surface (2026-12-07 (2), item 2, rule 1). Tests: every stored value and an unknown one, an old file with `song_position: true` reading Pattern with the key kept, the refused `song_position` parameter, the menu at 1.0, 1.5 and 2.0 pixels per point.
+- **M5, Pattern length.** `pattern_bars`, the field, its command parameter, the grid and phase rule with `L` above 1. Tests: `pattern_length_divides_the_cycle` (two bars into an eight-bar cycle: nothing at the wrap) and `pattern_length_does_not_divide_the_cycle` (three bars into a four-bar cycle: restart every wrap), a grid anchored at a cycle start that is not a bar line, a meter change inside a pattern.
+
+M1 and M2 change behavior behind today's switch toward the final rules (no interim surface: the switch's two values become Pattern and the Stop, position, Continue mode until M4). The fix on the separate bug-hunt branch for the start-from-stopped path lands on its own and must meet item 5.
+
+### Decided by delegation; the maintainer may overturn
+
+1. Pattern start away from a grid point waits for the next grid point (the receiver stays stopped until then), with transit's running F8 sent meanwhile.
+2. Pattern resume sends Start on the grid, never Continue.
+3. Pattern at a playing locate sends FC at the jump boundary, then FA on the grid (the alternative: let the receiver run on and send FC and FA at the grid point).
+4. Pattern at a cycle wrap: nothing when in phase, FC and FA at the wrap otherwise; the cycle start is a grid point while the cycle is engaged.
+5. `L` fixed at 1 bar until M5; the field 1 to 64 bars; the grid anchored at bar 1 or, inside an engaged cycle, at the cycle start (Logic's Clock Start position field is not adopted).
+6. Stop sends FC and nothing after it, in every mode.
+7. Song: position at start sends nothing at a wrap or a playing locate.
+8. Song: position at start and at cycle jumps sends F2 alone right after the old run's last crossing, at least 5 ms before the first new F8, and treats a playing locate like a wrap; crossings before the named sixteenth are a counted gap.
+9. Song: Stop, position, Continue at cycle jumps sends FC right after the old run's last crossing instead of at the jump boundary, and treats a playing locate like a wrap.
+10. No stopped Song Position in any mode.
+11. No reserved time between F2 and FB.
+12. The surface: one Mode menu replacing the checkbox, its labels, hovers and help, the removed caption row 12, the refused `song_position` parameter.
+13. The old stored `song_position` is not read, and every output comes up in Pattern after the upgrade.
+
+Not delegated: Pattern as the default for a new output (the maintainer's direction).
+
+### Open questions only a capture from Logic would settle
+
+1. The bytes and their timing at a cycle jump in each mode, relative to the last Clock of the lap and the first of the next: does Stop/SPP/Continue fall between two Clocks, does the clock pause, and does the bare SPP mode send anything else?
+2. Pattern mode at a cycle jump on the Mac: nothing, or a Start?
+3. Any mode at a playing locate that is not a cycle jump: what goes out, and does Pattern mode stop the device before its quantized Start, with or without clock meanwhile?
+4. Pattern mode starting away from a pattern boundary: does Start wait for the next boundary, and is clock sent before it?
+5. A start from the top: is Song Position 0 sent before Start (one third-party capture reports it)?
+6. Which crossing the first Clock after Song Position n and Continue stands for, and whether Logic's value for a position off a sixteenth is floored or rounded up; this would also check the one-sixteenth offset in today's hardware finding.
+7. Whether Stop is followed by a Song Position, and whether a stopped locate sends one.
+8. Whether a resume (Continue without a locate) sends Song Position on the Mac, as the iPad text says for every start.
+9. Any spacing between Song Position and Continue.
+10. What the pattern grid is anchored to (the Clock Start position, bar 1, or the cycle start), and the pattern length's range.
