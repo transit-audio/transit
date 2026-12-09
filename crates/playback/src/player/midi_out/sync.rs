@@ -333,6 +333,10 @@ struct Port {
     /// The last transport message sent (never a Clock).
     last_sent: Option<Message>,
     clock: clock::PortClock,
+    /// The record the latest start sequence was planned from, and whether it was an initial start:
+    /// while that start is unsent, a Basis record (the same progression under a new plan, tempo
+    /// map or presentation fit) replans it from this record, not from its own later position.
+    start_from: Option<(bool, AppliedEvent)>,
 }
 
 impl Port {
@@ -350,6 +354,7 @@ impl Port {
             counts: Counts::default(),
             last_sent: None,
             clock: clock::PortClock::default(),
+            start_from: None,
         }
     }
 

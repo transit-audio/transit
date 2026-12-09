@@ -73,9 +73,17 @@ impl Sender {
                 // the kept Stop. Without a presentation mapping only the Stop stays.
                 let replan = matches!(p.plan, Plan::Queued | Plan::Waiting { .. } | Plan::Outside | Plan::NoPresentation | Plan::Unsettled { .. });
                 if replan {
+                    // A Basis moves no progression: an unsent start planned from an earlier record
+                    // (a start, locate or wrap) is replanned from that record under this basis, so
+                    // its position (a Pattern restart's q=0, a Song Position start's sixteenth) is
+                    // the jump's own, not this record's later one.
+                    let planned = match p.plan {
+                        Plan::Queued | Plan::Waiting { .. } if event.kind == AppliedKind::Basis && event.host_ns.is_some() => p.start_from,
+                        _ => None,
+                    };
                     let held = match p.plan {
                         Plan::Unsettled { initial, from } => Some((initial, from)),
-                        _ => None,
+                        _ => planned.filter(|(_, from)| from.host_ns.is_some()),
                     };
                     let stop = self.queued_stop(i);
                     self.cancel_recovery(i);
@@ -117,7 +125,8 @@ impl Sender {
     /// Schedule the start sequence for `event`'s position: no message before `earliest`; `initial`
     /// (a fresh applied start with the receiver stopped) may send late at the position itself.
     pub(super) fn start(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, earliest: i64, now_ns: u64, initial: bool) {
-        let Some(p) = self.ports.get(i) else { return };
+        let Some(p) = self.ports.get_mut(i) else { return };
+        p.start_from = Some((initial, *event));
         if !event.settled {
             // No deadline may be derived from an unmeasured compensation: hold the start until a
             // settled record (installment 1d, review finding 4).
