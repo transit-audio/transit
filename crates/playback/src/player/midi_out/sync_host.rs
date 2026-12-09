@@ -335,10 +335,11 @@ impl Worker {
                 continue;
             }
             let gone = self.sync.worker_ports.get(i).and_then(|&p| self.ports.get(p)).is_some_and(|p| matches!(p.state, DestinationState::Missing));
-            if gone && let Some(port) = self.sync.outputs.get(i) {
-                if !self.sync.lost.iter().any(|l| l.same_port(port)) {
-                    self.sync.lost.push(port.clone());
-                }
+            if gone
+                && let Some(port) = self.sync.outputs.get(i)
+                && !self.sync.lost.iter().any(|l| l.same_port(port))
+            {
+                self.sync.lost.push(port.clone());
             }
             sender.free_port(i);
             if let Some(lease) = self.sync.leases.get_mut(i).and_then(Option::take) {

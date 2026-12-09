@@ -324,7 +324,7 @@ fn output_delay_and_compensation_move_every_tick() {
         rig.feed(e, 0);
         clocks(&rig.run_all(0, at(50_000) + 600_000_000))
     };
-    let base = vec![at(48_000), at(49_000), at(50_000)];
+    let base = [at(48_000), at(49_000), at(50_000)];
     assert_eq!(ticks(0.0, 0)[..3], base[..]);
     assert_eq!(ticks(10.0, 0)[..3], base.iter().map(|t| t + 10_000_000).collect::<Vec<_>>()[..]);
     assert_eq!(ticks(-10.0, 0)[..3], base.iter().map(|t| t - 10_000_000).collect::<Vec<_>>()[..]);
