@@ -155,10 +155,10 @@ pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, 
                 Action::SetLoop(looped) => drop(control.send_action(Command::SetLoop(looped), false).unwrap()),
                 Action::Tempo { bpm, cycle_bars } => {
                     session.tempo.set_tempo(0, bpm).unwrap();
-                    drop(control.request(std::sync::Arc::new(session.clone()), None).unwrap());
+                    let _ = control.request(std::sync::Arc::new(session.clone()), None).unwrap();
                     if let Some((first, last)) = cycle_bars {
                         let at = |bar: i64| session.tempo.tick_to_samples(bar * 4 * transit_time::TICKS_PER_QUARTER, session.sample_rate);
-                        drop(control.send_action(Command::SetLoop(Some(Range { start: at(first), end: at(last) })), false).unwrap());
+                        let _ = control.send_action(Command::SetLoop(Some(Range { start: at(first), end: at(last) })), false).unwrap();
                     }
                 }
             }
