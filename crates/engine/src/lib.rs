@@ -17,6 +17,7 @@ pub mod edit;
 pub mod emergency;
 pub mod file_access;
 pub mod file_tags;
+mod gesture;
 pub mod import;
 pub mod inspect;
 pub mod io;
@@ -1062,103 +1063,6 @@ impl Engine {
             Arc::make_mut(&mut self.doc).edit.zoom = zoom;
         }
         result
-    }
-
-    /// Execute as part of a continuous gesture (fader drag, knob turn, slider): consecutive calls
-    /// with the same `key` collapse into a single undo step.
-    pub fn execute_merged(&mut self, id: &str, params: &Value, key: &str) -> Result<Value> {
-        let key = self.merge_hold.clone().unwrap_or_else(|| key.to_string());
-        let continuing = self.merge_key.as_ref() == Some(&key);
-        let before_len = self.undo.len();
-        let pushes = self.undo_pushes;
-        // A continuing command pushes a step only to have it popped below, so keep room for it:
-        // at `history_limit` the push would otherwise drop the oldest step for nothing.
-        let limit = self.history_limit;
-        if continuing {
-            self.history_limit = limit.saturating_add(1);
-        }
-        // A tempo step converts from the gesture's start while nothing else has moved the material
-        // since the last step, so dragging never trims audio for good and rounding never compounds.
-        let gesture = self
-            .tempo_gesture
-            .take()
-            .filter(|g| continuing && g.key == key && (Arc::ptr_eq(&g.result, &self.doc) || retime::same_material(&g.result, &self.doc)));
-        let before = Arc::clone(&self.doc);
-        self.retime_base = gesture.as_ref().map(|g| Arc::clone(&g.source));
-        self.retimed = false;
-        let r = self.execute(id, params);
-        self.retime_base = None;
-        self.history_limit = limit;
-        let r = match r {
-            Ok(r) => r,
-            Err(e) => {
-                self.tempo_gesture = gesture;
-                return Err(self.tempo_refusal_once(e, &key));
-            }
-        };
-        self.tempo_refused = None;
-        if std::mem::take(&mut self.retimed) {
-            let journal_len = self.journal.len();
-            // The journal keeps one step per gesture, which replays from the gesture's start.
-            if let Some(g) = &gesture
-                && journal_len == g.journal_len + 1
-                && g.journal_len > 0
-                && self.journal.get(g.journal_len - 1).is_some_and(|j| j.0 == id)
-            {
-                self.journal.remove(g.journal_len - 1);
-            }
-            let source = gesture.map_or(before, |g| g.source);
-            self.tempo_gesture = Some(TempoGesture { key: key.clone(), source, result: Arc::clone(&self.doc), journal_len: self.journal.len() });
-        } else if let Some(g) = gesture.filter(|g| retime::same_material(&g.result, &self.doc)) {
-            // A step that left the musical material alone (an automation write on a
-            // samples-timebase track during a pass, say) keeps the tempo gesture going.
-            self.tempo_gesture = Some(TempoGesture { result: Arc::clone(&self.doc), ..g });
-        }
-        // Whether a step was pushed comes from the push counter, which still moves at the cap
-        // where the stack length stays put.
-        if continuing && self.undo_pushes == pushes + 1 && before_len > 0 {
-            // Drop the step just pushed; the earlier one still holds the pre-gesture document.
-            self.undo.pop();
-        }
-        if self.undo.len() > limit {
-            let excess = self.undo.len() - limit;
-            self.undo.drain(..excess);
-        }
-        // The gesture starts with its first step: a first command that changed nothing pushed none,
-        // and continuing from it would fold the next one into the step before the gesture.
-        self.merge_key = (continuing || self.undo_pushes != pushes).then_some(key);
-        Ok(r)
-    }
-
-    /// While `key` is held, every `execute_merged` gesture takes it instead of its own, so they
-    /// all join one undo step (an automation pass and whatever is dragged during it).
-    pub fn hold_merge(&mut self, key: Option<&str>) {
-        if self.merge_hold.as_deref() != key {
-            self.merge_hold = key.map(str::to_string);
-        }
-    }
-
-    /// End a gesture started with `execute_merged`.
-    pub fn end_merge(&mut self) {
-        self.merge_key = None;
-        self.tempo_gesture = None;
-        self.tempo_refused = None;
-    }
-
-    /// For commands that changed the tempo map from `old`: keep musical material on its bars
-    /// (see [`retime`]). Within a merged gesture it converts from the gesture's start.
-    pub(crate) fn retime_after_tempo(&mut self, id: &str, old: &transit_time::TempoMap) -> Result<()> {
-        self.retimed = true;
-        let base = self.retime_base.clone();
-        let s = self.session_mut();
-        let r = match &base {
-            Some(b) => {
-                retime::restore_material(s, b);
-                retime::retime_to_tempo(s, &b.tempo)
-            }
-            None => retime::retime_to_tempo(s, old),
-        };
-        r.map_err(|m| EngineError::BadParams(id.to_string(), m))
     }
 
     /// Convenience: execute with `{}` params.
