@@ -1,12 +1,14 @@
-//! Idle-to-Start continuity (ADR 0043 section 5, wire ordering: "From idle, choose a future crossing
-//! on the existing grid with this preparation lead, send FA, then the next emitted F8 at that
-//! crossing as q=0 ... Preserve already-sent idle ticks and cancel only superseded queued entries,
-//! with one producer owning each boundary tick. No idle F8 may slip between FA and the designated
-//! first running F8"; installment 2b), and the amendment's follow-up for a Pattern recovery while
-//! playing. The start records are placed on the idle grid as the callback places a prepared local
-//! start; the receivers are the record's song-position and pattern-style models. Every record, time
-//! and outcome is injected (48 kHz, 120 BPM: a period of 1000 frames; the stopped span at frame 0
-//! presents it at `H0`, so grid crossing `j` is device frame `1000 j`).
+//! The switch from idle clock to a start (ADR 0043 amendment 2026-12-09, item 9; amendment
+//! 2026-12-09 (3), item 4): transit places no start on the idle grid, so every fresh start ends idle
+//! before its preparation boundary and the receiver sees one interval longer than a period, at most
+//! one preparation lead plus one period (for a Clock-only port a running period plus an idle period),
+//! never shorter than a period; the first running Clock is the start's own crossing (q=0, or the
+//! sixteenth's crossing). A start that lands exactly on an idle grid crossing behaves the same as one
+//! off the grid (no recognition by arithmetic: amendment 2026-12-09 (3), ruling F). Also the
+//! amendment's follow-up for a Pattern recovery while playing. The receivers are the record's
+//! song-position and pattern-style models. Every record, time and outcome is injected (48 kHz,
+//! 120 BPM: a period of 1000 frames; the stopped span at frame 0 presents it at `H0`, so grid crossing
+//! `j` is device frame `1000 j`).
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::clock::{at, clock_only, clock_only_rig, clocked};
 use super::clock_late::receive_pattern;
@@ -52,28 +54,55 @@ fn stamped(rig: &mut Rig, from: u64, until: u64) -> Vec<(u64, Wire)> {
     super::clock_review::run_stamped(&mut rig.sender, from, until)
 }
 
-/// After N idle ticks (N in 0, 1, 37, 192) a start from song zero prepared on the grid at crossing
-/// N+1: the idle Clock at crossing N, then Start right after it (at the origin for N = 0), then the
-/// first running Clock at crossing N+1 exactly 1000 frames later and the next one 1000 frames after
-/// that: the full preparation lead, q=0 for that Clock whatever N (both receiver models), q=1/24 at
-/// the next, no idle Clock after Start, one Clock per crossing (every interval exactly one period).
+/// One clock period at 120 BPM, ns.
+const PERIOD: f64 = 1e9 / 48.0;
+
+/// The Clock deadlines of `wires` keep one period (within 2 ns) except for exactly one interval, the
+/// one around the start sequence: longer than a period and at most `longest` (ns, within 2 ns), with
+/// every start message inside it and the first running Clock at least the minimum preparation lead
+/// (5 ms) after them. `period` is the clock period in ns.
+fn assert_one_longer_interval(wires: &[Wire], period: f64, longest: f64, what: &str) {
+    let ticks: Vec<u64> = wires.iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
+    let starts: Vec<u64> = wires.iter().filter(|w| matches!(w.message, Message::Start | Message::Continue)).map(|w| w.deadline_ns).collect();
+    let longer: Vec<usize> = (1..ticks.len()).filter(|&i| (ticks[i] - ticks[i - 1]) as f64 > period + 2.0).collect();
+    assert_eq!(longer.len(), 1, "{what}: one longer interval: {ticks:?}");
+    for i in 1..ticks.len() {
+        let d = (ticks[i] - ticks[i - 1]) as f64;
+        assert!(d >= period - 2.0, "{what}: no interval shorter than a period: {ticks:?}");
+        if i == longer[0] {
+            assert!(d <= longest + 2.0, "{what}: the longer interval {d} ns is at most {longest} ns");
+        }
+    }
+    let (before, first) = (ticks[longer[0] - 1], ticks[longer[0]]);
+    for start in starts {
+        assert!(before <= start && start < first, "{what}: the start sequence inside the longer interval");
+        assert!(first - start >= 5_000_000, "{what}: the first running Clock at least 5 ms after the start");
+    }
+}
+
+/// After N idle ticks (N in 1, 37, 192) a start from song zero whose first crossing lands exactly on
+/// grid crossing N+1: the idle Clocks up to crossing N-1, then Start one lead before crossing N+1
+/// (where idle crossing N would have gone), then the first running Clock at crossing N+1 and one per
+/// crossing after it: q=0 for that Clock whatever N (both receiver models), q=1/24 at the next, no
+/// idle Clock after Start, one interval of two periods (the lead plus a period) at the switch.
 #[test]
-fn a_start_from_idle_takes_the_next_grid_crossing_as_q0_with_the_lead_after_the_last_idle_tick() {
-    for n in [0u64, 1, 37, 192] {
+fn a_start_from_idle_on_a_grid_crossing_gives_one_longer_interval_and_q0_on_its_crossing() {
+    for n in [1u64, 37, 192] {
         for song in [true, false] {
             let what = format!("after {n} idle ticks, song {song}");
             let mut rig = idle_rig(PortConfig { song_position: song, ..clocked() }, true);
-            // Observed just before the idle tick at crossing N is due (before the origin for N = 0).
-            let observed = if n == 0 { H0 - 1 } else { at(1000 * n) - 1 };
-            let mut wires = if n == 0 { Vec::new() } else { rig.run_all(H0, observed) };
+            // Observed just before the idle tick at crossing N is due.
+            let observed = at(1000 * n) - 1;
+            let mut wires = rig.run_all(H0, observed);
             rig.feed(rec(1, AppliedKind::Start, 0, true, 1000 * (n + 1)), observed);
             wires.extend(rig.run_all(observed, at(1000 * (n + 3)) + 2));
-            let mut expected: Vec<(Message, u64)> = (1..=n).map(|j| (Message::Clock, at(1000 * j))).collect();
-            expected.push((Message::Start, at(1000 * n)));
+            let mut expected: Vec<(Message, u64)> = (1..n).map(|j| (Message::Clock, at(1000 * j))).collect();
+            expected.push((Message::Start, at(1000 * (n + 1)) - LEAD));
             expected.extend((n + 1..=n + 3).map(|j| (Message::Clock, at(1000 * j))));
             assert_close(&sent(&wires), &expected, &what);
-            let start_at = wires.iter().position(|w| w.message == Message::Start).unwrap();
-            assert!(wires[start_at + 1].deadline_ns - wires[start_at].deadline_ns >= LEAD - 2, "{what}: the full preparation lead");
+            if n > 1 {
+                assert_one_longer_interval(&wires, PERIOD, 2.0 * PERIOD, &what);
+            }
             for counted in [receive(&wires), receive_pattern(&wires)] {
                 assert_eq!(counted.first().map(|c| c.0), Some(0), "{what}: q=0 is the first running Clock");
                 assert!(counted[0].1.abs_diff(at(1000 * (n + 1))) <= 1, "{what}: q=0 at crossing N+1");
@@ -85,73 +114,82 @@ fn a_start_from_idle_takes_the_next_grid_crossing_as_q0_with_the_lead_after_the_
     }
 }
 
-/// Continue likewise: a start at sixteenth 5 prepared on the grid sends Song Position 5 and Continue
-/// right after the idle Clock a lead before it; the receiver counts that crossing as sixteenth 5's.
+/// Continue likewise: a start at sixteenth 5 whose crossing lands on a grid crossing sends Song
+/// Position 5 and Continue one lead before it, after the idle Clock before that; the receiver
+/// counts that crossing as sixteenth 5's; one longer interval at the switch.
 #[test]
-fn a_continue_from_idle_takes_the_next_grid_crossing_with_its_song_position() {
+fn a_continue_from_idle_on_a_grid_crossing_gives_one_longer_interval_and_its_song_position() {
     let mut rig = idle_rig(clocked(), true);
     let observed = at(9_000) - 1;
     let mut wires = rig.run_all(H0, observed);
     rig.feed(rec(1, AppliedKind::Start, 5 * SIXTEENTH, true, 10_000), observed);
     wires.extend(rig.run_all(observed, at(12_000) + 2));
-    let mut expected: Vec<(Message, u64)> = (1..=9).map(|j| (Message::Clock, at(1000 * j))).collect();
-    expected.extend([(Message::SongPosition(5), at(9_000)), (Message::Continue, at(9_000))]);
+    let mut expected: Vec<(Message, u64)> = (1..=8).map(|j| (Message::Clock, at(1000 * j))).collect();
+    expected.extend([(Message::SongPosition(5), at(10_000) - LEAD), (Message::Continue, at(10_000) - LEAD)]);
     expected.extend([10_000, 11_000, 12_000].map(|f| (Message::Clock, at(f))));
     assert_close(&sent(&wires), &expected, "Continue");
+    assert_one_longer_interval(&wires, PERIOD, 2.0 * PERIOD, "Continue");
     let first = receive(&wires)[0];
     assert!(first.0 == 30 && first.1.abs_diff(at(10_000)) <= 1, "sixteenth 5 is clock 30: {first:?}");
 }
 
-/// A Clock-only port: the first running tick is the grid crossing after the last idle one, with no
-/// gap at all; ports with output delays of -5 and +5 ms each send their Start right after their own
-/// idle tick, and every port keeps one Clock per crossing through the start.
+/// A Clock-only port: idle ends one running period before the first running tick, so the switch has
+/// one interval of a running period plus an idle period; ports with output delays of -5 and +5 ms
+/// each send their Start one lead before their first running Clock, after their own idle Clock
+/// before that, with one longer interval each.
 #[test]
-fn clock_only_and_delayed_ports_continue_the_grid_through_a_start() {
+fn clock_only_and_delayed_ports_have_one_longer_interval_through_a_start() {
     let mut rig = idle_rig(clock_only(), false);
     let observed = at(4_000) - 1;
     let mut wires = rig.run_all(H0, observed);
     rig.feed(rec(1, AppliedKind::Start, 0, true, 5_000), observed);
     wires.extend(rig.run_all(observed, at(8_000) + 2));
-    assert_close(&sent(&wires), &(1..=8).map(|j| (Message::Clock, at(1000 * j))).collect::<Vec<_>>(), "Clock-only: no gap");
+    let expected: Vec<(Message, u64)> = [1, 2, 3, 5, 6, 7, 8].map(|j| (Message::Clock, at(1000 * j))).to_vec();
+    assert_close(&sent(&wires), &expected, "Clock-only");
+    assert_one_longer_interval(&wires, PERIOD, 2.0 * PERIOD, "Clock-only");
 
     for delay in [-5.0, 5.0] {
         let d = (delay * 1e6) as i64;
+        let what = format!("delay {delay} ms");
         let mut rig = idle_rig(PortConfig { output_delay_ms: delay, ..clocked() }, true);
         let observed = at(4_000).saturating_add_signed(d) - 1;
         let mut wires = rig.run_all(H0, observed);
         rig.feed(rec(1, AppliedKind::Start, 0, true, 5_000), observed);
         wires.extend(rig.run_all(observed, at(8_000) + 10_000_000));
-        let mut expected: Vec<(Message, u64)> = (1..=4).map(|j| (Message::Clock, at(1000 * j).saturating_add_signed(d))).collect();
-        expected.push((Message::Start, at(4_000).saturating_add_signed(d)));
+        let mut expected: Vec<(Message, u64)> = (1..=3).map(|j| (Message::Clock, at(1000 * j).saturating_add_signed(d))).collect();
+        expected.push((Message::Start, (at(5_000) - LEAD).saturating_add_signed(d)));
         expected.extend((5..=8).map(|j| (Message::Clock, at(1000 * j).saturating_add_signed(d))));
-        assert_close(&sent(&wires), &expected, &format!("delay {delay} ms"));
+        assert_close(&sent(&wires), &expected, &what);
+        assert_one_longer_interval(&wires, PERIOD, 2.0 * PERIOD, &what);
     }
 }
 
-/// At 1000 BPM (a period of 2.5 ms, 120 frames) the 5 ms preparation lead takes two periods: the idle
-/// slot between Start and the first running Clock is suppressed (one counted preparation gap), Start
-/// goes right after the idle tick two crossings before, and every later Clock is on the same grid:
-/// no phase reset, no burst.
+/// At 1000 BPM (a period of 2.5 ms, 120 frames) the 5 ms preparation lead takes two periods: Start
+/// goes 5 ms before the start's crossing (grid crossing 7), idle ends before it, and the switch has
+/// one interval of the lead plus a period (7.5 ms); no preparation gap is counted and every later
+/// Clock is on the start's crossings: no burst.
 #[test]
-fn at_1000_bpm_the_preparation_gap_suppresses_one_slot_and_keeps_the_grid() {
+fn at_1000_bpm_the_switch_has_one_interval_of_the_lead_plus_a_period() {
     let mut rig = Rig::new(clocked());
     rig.map = Arc::new(TempoMap::new(1000.0, 4, 4).unwrap());
     rig.feed(anchor(), H0);
     rig.sender.set_idle_tempo(1000.0, H0);
     let observed = at(600) - 1;
     let mut wires = rig.run_all(H0, observed);
-    // The start at grid crossing 7 (frame 840).
+    // The start on grid crossing 7 (frame 840).
     rig.feed(rec(1, AppliedKind::Start, 0, true, 840), observed);
     wires.extend(rig.run_all(observed, at(1_320) + 2));
-    let mut expected: Vec<(Message, u64)> = (1..=5).map(|j| (Message::Clock, at(120 * j))).collect();
-    expected.push((Message::Start, at(600)));
+    let mut expected: Vec<(Message, u64)> = (1..=4).map(|j| (Message::Clock, at(120 * j))).collect();
+    expected.push((Message::Start, at(840) - 5_000_000));
     expected.extend((7..=11).map(|j| (Message::Clock, at(120 * j))));
     assert_close(&sent(&wires), &expected, "1000 BPM");
-    assert_eq!(rig.sender.counts(0).gaps, 1, "the suppressed slot is a counted preparation gap");
+    assert_one_longer_interval(&wires, 2_500_000.0, 7_500_000.0, "1000 BPM");
+    assert_eq!(rig.sender.counts(0).gaps, 0, "no preparation gap");
 }
 
-/// A start the callback did not place on the grid (here half a period off it) keeps the behavior
-/// without continuity: idle ends before Start, the first running Clock is the start's own crossing.
+/// A start off the grid (here half a period off it) follows the same rule: idle ends before Start,
+/// the first running Clock is the start's own crossing, one longer interval (at most the lead plus a
+/// period) at the switch.
 #[test]
 fn a_start_off_the_grid_keeps_the_start_boundary_rule() {
     let mut rig = idle_rig(clocked(), true);
@@ -163,12 +201,14 @@ fn a_start_off_the_grid_keeps_the_start_boundary_rule() {
     expected.push((Message::Start, at(5_502) - LEAD));
     expected.extend([5_502, 6_502, 7_502].map(|f| (Message::Clock, at(f))));
     assert_close(&sent(&wires), &expected, "off the grid");
+    assert_one_longer_interval(&wires, PERIOD, 2.0 * PERIOD, "off the grid");
 }
 
-/// A Stop after a start on the grid hands back to idle on the same grid: one Clock per crossing from
-/// before the start to after the Stop.
+/// A Stop after a start on a grid crossing hands back to idle on the same grid: one Clock per
+/// crossing from before the start to after the Stop, but for the idle crossing the switch leaves out
+/// (the one longer interval).
 #[test]
-fn stop_after_a_start_on_the_grid_returns_to_the_same_grid() {
+fn stop_after_a_start_on_a_grid_crossing_returns_to_the_same_grid() {
     let mut rig = idle_rig(clocked(), true);
     let observed = at(2_000) - 1;
     let mut wires = rig.run_all(H0, observed);
@@ -177,7 +217,8 @@ fn stop_after_a_start_on_the_grid_returns_to_the_same_grid() {
     rig.feed(rec(2, AppliedKind::Stop, 4_500, false, 7_500), at(7_000) - 1);
     wires.extend(rig.run_all(at(7_000) - 1, at(10_000) + 2));
     let ticks: Vec<(Message, u64)> = wires.iter().filter(|w| w.message == Message::Clock).map(|w| (w.message, w.deadline_ns)).collect();
-    assert_close(&ticks, &(1..=10).map(|j| (Message::Clock, at(1000 * j))).collect::<Vec<_>>(), "Stop to idle");
+    let expected: Vec<(Message, u64)> = [1, 3, 4, 5, 6, 7, 8, 9, 10].map(|j| (Message::Clock, at(1000 * j))).to_vec();
+    assert_close(&ticks, &expected, "Stop to idle");
     assert_eq!(wires.iter().filter(|w| w.message != Message::Clock).map(|w| w.message).collect::<Vec<_>>(), [Message::Start, Message::Stop]);
 }
 

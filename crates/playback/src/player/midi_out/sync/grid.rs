@@ -79,7 +79,7 @@ impl Observation {
 
 /// The unit of the grid's instants and periods.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(super) enum Domain {
+enum Domain {
     /// Host nanoseconds (FX units each).
     #[default]
     Host,
@@ -94,7 +94,7 @@ pub(super) struct Grid {
     /// The segment before the latest tempo change, for a port still behind it.
     pub(super) prev: Option<Segment>,
     pub(super) bpm: Option<f64>,
-    pub(super) domain: Domain,
+    domain: Domain,
     /// The newest device clock observation of the domain's runtime.
     pub(super) obs: Option<Observation>,
 }
@@ -154,7 +154,7 @@ impl Grid {
     }
 
     /// The host instant `host_fx` (FX units of a nanosecond) in the domain's units.
-    pub(super) fn domain_fx(&self, host_fx: i128) -> Option<i128> {
+    fn domain_fx(&self, host_fx: i128) -> Option<i128> {
         match self.domain {
             Domain::Host => Some(host_fx),
             Domain::Device { .. } => self.device().map(|o| i128::from(o.frame) * FX + o.frames_of(host_fx)),
@@ -200,7 +200,7 @@ impl Grid {
     }
 
     /// The first index of the current segment whose instant is after the domain instant `target`.
-    pub(super) fn first_after(&self, target: i128) -> Option<i64> {
+    fn first_after(&self, target: i128) -> Option<i64> {
         let s = self.seg?;
         let n = if target < s.fx { 0 } else { (target - s.fx) / s.period + 1 };
         Some(s.j + i64::try_from(n).unwrap_or(i64::MAX - s.j))

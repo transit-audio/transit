@@ -24,9 +24,7 @@
 //!   Start**, labeled **Restarts the device's pattern; does not send song position.**;
 //! * with Clock on, MIDI clock (F8) goes with these sequences ([`clock`], slice 2): the first Clock
 //!   after Start or Continue is the start position's own crossing, none falls before them or
-//!   between Stop and Continue (or Stop and Start), and idle clock runs while stopped (a fresh start
-//!   whose first crossing presents on an idle grid crossing sends its Start or Continue right after
-//!   the idle tick a lead before it, so that crossing is the next grid crossing: installment 2b); with Clock off
+//!   between Stop and Continue (or Stop and Start), and idle clock runs while stopped; with Clock off
 //!   no F8 at all. The transport bytes are the same either way, except that with Clock on an initial
 //!   start whose own first crossing has already passed when its record is observed (a negative
 //!   output delay beyond the output latency, a late worker) takes the recovery start at a later

@@ -175,24 +175,15 @@ impl Sender {
             } else {
                 natural
             };
-            let lead = prog.lead_ns(prog.first_at_or_after(prog.origin()));
-            // A fresh start from idle whose first crossing presents on the idle grid: Start right
-            // after the idle tick a lead before that crossing (ADR 0043 section 5).
-            let grid = if initial { self.grid_start(i, event, map, k, lead) } else { None };
-            let at = match grid {
-                Some((at, _)) => at,
-                None if initial => boundary - lead,
-                None => boundary.max(earliest),
-            };
+            let at = if initial { boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())) } else { boundary.max(earliest) };
             if self.enqueue(i, Message::Start, at, now_ns) {
                 self.set_plan(i, Plan::Queued);
-                self.clock_begin(i, event, map, k, at, true, initial, grid.map(|g| g.1));
+                self.clock_begin(i, event, map, k, at, true, initial);
             }
             return;
         }
         if initial && let Some(n) = prog.aligned().filter(|n| (0..=MAX_SPP).contains(n)) {
-            let grid = self.grid_start(i, event, map, n * 6, prog.lead_ns(n));
-            let at = grid.map_or_else(|| prog.deadline(prog.sample(n)).unwrap_or(boundary) - prog.lead_ns(n), |g| g.0);
+            let at = prog.deadline(prog.sample(n)).unwrap_or(boundary) - prog.lead_ns(n);
             let queued = if n == 0 {
                 self.enqueue(i, Message::Start, at, now_ns)
             } else {
@@ -201,7 +192,7 @@ impl Sender {
             if queued {
                 self.set_plan(i, Plan::Queued);
                 // The first Clock at the position's own crossing (six per sixteenth).
-                self.clock_begin(i, event, map, n * 6, at, true, true, grid.map(|g| g.1));
+                self.clock_begin(i, event, map, n * 6, at, true, true);
             }
             return;
         }
@@ -230,13 +221,9 @@ impl Sender {
             }
             let at = prog.deadline(sample).unwrap_or(boundary) - prog.lead_ns(n);
             if at >= earliest {
-                // A fresh start from idle on the grid: the Continue goes right after the idle
-                // tick a lead before the sixteenth's crossing (ADR 0043 section 5).
-                let grid = if initial { self.grid_start(i, event, map, n * 6, prog.lead_ns(n)) } else { None };
-                let at = grid.map_or(at, |g| g.0);
                 let queued = self.enqueue(i, Message::SongPosition(n as u16), at, now_ns) && self.enqueue(i, Message::Continue, at, now_ns);
                 if queued {
-                    self.clock_begin(i, event, map, n * 6, at, true, initial, grid.map(|g| g.1));
+                    self.clock_begin(i, event, map, n * 6, at, true, initial);
                     self.set_plan(i, Plan::Waiting { reentry });
                     if n > natural
                         && let Some(p) = self.ports.get_mut(i)

@@ -54,13 +54,11 @@
 //! instant, so the next idle tick follows one idle period after it. An output worker's end hands the
 //! grid's next crossing, in host time, to its successor with each port's lease ([`IdleCarry`]): an
 //! audio device reopen keeps the grid. Only a fresh start from a stopped receiver lets idle ticks go
-//! on during its preparation: a start whose first crossing presents on a grid crossing
-//! ([`Sender::grid_start`]: transit does not place starts there, a start lands there only by its own
-//! timing) leaves idle the crossings before its own, its Start or Continue right after the last of
-//! them; any other
-//! start ends idle before its preparation boundary (the Start or Continue's deadline; for a
-//! Clock-only port one running period before its first tick), so no idle tick falls between Start
-//! and the first running tick; a run that follows a running receiver (a locate, a wrap, a Resync
+//! on before its preparation boundary (the Start or Continue's deadline; for a Clock-only port one
+//! running period before its first tick), so no idle tick falls between Start and the first running
+//! tick, and the switch from idle to running has one interval longer than a period (ADR 0043
+//! amendment 2026-12-09, item 9: transit does not place starts on the idle grid, amendment 2026-12-09
+//! (3), item 4); a run that follows a running receiver (a locate, a wrap, a Resync
 //! while playing) has no such boundary, so no idle tick falls inside its ordered sequence. While
 //! transit plays, a port whose receiver is held stopped sends nothing. An idle tick in device frames
 //! past the reach of the newest observation (the observations lapsed: the stream paused or stalled,
@@ -314,28 +312,6 @@ impl Runs {
     }
 }
 
-/// Which idle crossings may still go while a fresh start from a stopped receiver is scheduled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum IdleLimit {
-    /// Those due before this deadline (the start's preparation boundary: its Start or Continue's
-    /// deadline, or for a Clock-only port one running period before its first tick).
-    Before(u64),
-    /// Those up to this grid ordinal: the start's first crossing presents on a grid crossing (ADR
-    /// 0043 section 5, "From idle, choose a future crossing on the existing grid"), so idle owns the
-    /// crossings before its first running one and its start messages go right after the last of
-    /// them.
-    Through(i64),
-}
-
-impl IdleLimit {
-    fn admits(self, j: i64, deadline: u64) -> bool {
-        match self {
-            Self::Before(until) => deadline < until,
-            Self::Through(last) => j <= last,
-        }
-    }
-}
-
 /// What an output worker hands its successor with a port's lease at its end (ADR 0043 section 5,
 /// "Audio-device handover"): the idle grid's crossing the port sends next (or, after a running
 /// tick, that tick as the grid's origin), in host time, with the port's spacing history and its
@@ -357,9 +333,8 @@ pub(super) struct PortClock {
     runs: Runs,
     /// The next idle grid index this port sends, once it joined the grid.
     idle: Option<i64>,
-    /// While a fresh start from a stopped receiver is scheduled, the idle crossings that may still
-    /// go ([`IdleLimit`]).
-    idle_until: Option<IdleLimit>,
+    /// Idle ticks only before this deadline: a scheduled start's preparation boundary.
+    idle_until: Option<u64>,
     /// The next idle join is a newly prepared crossing (a preparation lead ahead: after a Resync).
     prepare: bool,
     /// Idle stays silent until a fresh start or a Resync (ADR 0043 section 6: a reconnected output).
@@ -668,7 +643,7 @@ impl Sender {
         });
         let idle = p.clock.idle.filter(|_| self.idle_eligible(i)).and_then(|j| {
             let deadline = self.grid.deadline(j, delay)?;
-            p.clock.idle_until.is_none_or(|limit| limit.admits(j, deadline)).then(|| Tick {
+            p.clock.idle_until.is_none_or(|until| deadline < until).then(|| Tick {
                 deadline,
                 due: deadline,
                 period: self.grid.period_ns(j),
@@ -868,17 +843,7 @@ impl Sender {
     /// stopped; only such a start, with no running clock and no Stop owed, lets idle ticks go on
     /// before the boundary.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn clock_begin(
-        &mut self,
-        i: usize,
-        event: &AppliedEvent,
-        map: &Arc<TempoMap>,
-        k: i64,
-        boundary: i64,
-        awaits: bool,
-        initial: bool,
-        idle_last: Option<i64>,
-    ) {
+    pub(super) fn clock_begin(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, k: i64, boundary: i64, awaits: bool, initial: bool) {
         let stop_owed = self.queued_stop(i).is_some();
         let Some(p) = self.ports.get_mut(i) else { return };
         if !p.config.clock {
@@ -895,10 +860,7 @@ impl Sender {
         if p.clock.queue(run) {
             p.counts.gaps += 1;
         }
-        p.clock.idle_until = from_stopped.then(|| match idle_last {
-            Some(last) => IdleLimit::Through(last),
-            None => IdleLimit::Before(u64::try_from(boundary).unwrap_or(0)),
-        });
+        p.clock.idle_until = from_stopped.then(|| u64::try_from(boundary).unwrap_or(0));
     }
 
     /// A Basis, speed or loop record while port `i`'s clock runs: the clock continues under the
@@ -966,63 +928,9 @@ impl Sender {
                 {
                     p.counts.gaps += 1;
                 }
-                // A fresh start whose first running crossing presents on the idle grid: idle owns
-                // the crossings before it (no gap at all).
-                let last = if initial { self.on_grid(i, event, map, k).map(|j| j - 1) } else { None };
-                return self.clock_begin(i, event, map, k, deadline - period.ceil() as i64, false, initial, last);
+                return self.clock_begin(i, event, map, k, deadline - period.ceil() as i64, false, initial);
             }
         }
-    }
-
-    /// The grid crossing a fresh start from idle begins on (ADR 0043 section 5, "From idle, choose a
-    /// future crossing on the existing grid ... send FA, then the next emitted F8 at that crossing as
-    /// q=0"): when port `i` is on the idle grid (joined, idle clock on, its receiver stopped) and
-    /// crossing `k` of `event` (the start's first running crossing) presents at a grid crossing,
-    /// within the start's own rounding (one device frame, plus a session sample's frames at a
-    /// converted rate), that crossing's ordinal. `None` otherwise (no grid, a start off the grid, or
-    /// a port that sent no idle clock). transit does not place starts on the grid (Play starts at
-    /// once); a start lands on a crossing only by its own timing.
-    pub(super) fn on_grid(&self, i: usize, event: &AppliedEvent, map: &TempoMap, k: i64) -> Option<i64> {
-        let p = self.ports.get(i)?;
-        if !(p.config.clock && p.config.idle_clock && p.clock.idle.is_some() && !p.clock.hold && !p.running && !p.clock.running()) {
-            return None;
-        }
-        let prog = Progression::new(event, map, 0)?;
-        let host = prog.instant_fx(prog.crossing(k))?;
-        let x = self.grid.domain_fx(host)?;
-        let seg = self.grid.seg?;
-        let j = self.grid.first_after(x - seg.period / 2)?;
-        let diff = (x - self.grid.instant(j)?).abs();
-        // The start's rounding: one device frame, plus the device frames of one session sample (a
-        // converted rate's start lands on the first output frame at or after its target), in the
-        // grid's unit.
-        let frames = 2 + i128::from(event.device_rate) * 1000 / (i128::from(event.sample_rate) * i128::from(event.speed)).max(1);
-        let tolerance = match self.grid.domain {
-            super::grid::Domain::Host => frames * 1_000_000_000 * FX / i128::from(event.device_rate.max(1)),
-            super::grid::Domain::Device { .. } => frames * FX,
-        };
-        (diff <= tolerance).then_some(j)
-    }
-
-    /// A fresh start from idle that presents on the grid at crossing `k` of `event`, with the preparation
-    /// lead `lead_ns`: its start messages go at the deadline of grid crossing `j - m`, right after
-    /// that idle tick, where `j` is the start's crossing and `m` the fewest periods covering the lead
-    /// (1 unless the 5 ms minimum exceeds a period: the slots between are suppressed, a counted
-    /// preparation gap, and the grid keeps its phase). Returns that deadline and `j - m`, the last
-    /// crossing idle owns; `None` when the start is not on the grid.
-    pub(super) fn grid_start(&mut self, i: usize, event: &AppliedEvent, map: &TempoMap, k: i64, lead_ns: i64) -> Option<(i64, i64)> {
-        let j = self.on_grid(i, event, map, k)?;
-        let delay = self.ports.get(i)?.config.delay_ns();
-        let period = self.grid.period_ns(j - 1);
-        if !(period.is_finite() && period > 0.0) {
-            return None;
-        }
-        let m = (((lead_ns as f64 - 1.0) / period).ceil() as i64).max(1);
-        let at = i64::try_from(self.grid.deadline(j - m, delay)?).ok()?;
-        if let Some(p) = self.ports.get_mut(i) {
-            p.counts.gaps += u64::try_from(m - 1).unwrap_or(0);
-        }
-        Some((at, j - m))
     }
 
     /// What port `i` hands the next output worker at this worker's end, at `now_ns`
