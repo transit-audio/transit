@@ -697,3 +697,18 @@ fn an_audio_track_deleted_while_recording_refuses_the_whole_live_pass() {
     let (left, plan) = offer(&root, &journal);
     assert_eq!((plan.takes.len(), plan.midi_placed, left.midi_placed), (2, false, false));
 }
+
+/// A pass whose only take is shorter than one lap is still one take: "Recorded 1 take", never
+/// "Loop-recorded 0 takes" and never a plural.
+#[test]
+fn a_pass_whose_only_take_is_short_reports_one_take() {
+    let dir = folder("short-only");
+    let mut app = StudioApp::new(Engine::default(), None, Services::default());
+    let track = audio_track(&mut app, "A");
+    let lap = 2 * BEAT;
+    let file = dir.join("A_01.wav");
+    write_take(&file, usize::try_from(lap / 16).unwrap());
+    let ids = app.place_takes(&loop_plan(lap), vec![(track, file)], lap / 16, 1);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(app.status.to_string(), "Recorded 1 take");
+}
