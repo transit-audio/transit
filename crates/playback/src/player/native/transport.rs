@@ -444,10 +444,22 @@ impl Native {
             .collect()
     }
 
-    /// The worker took `wanted`: the boundaries follow it, and a port it held before is cut off.
+    /// The worker took `wanted`: the boundaries follow it, and an opening whose own entry changed is
+    /// cut off (#733). An opening's entry is its (opening, buttons switch, learned transport
+    /// sources) line; it changed when the configuration the worker held before (the last one it
+    /// took) has a line for that opening and `wanted` has a different one. Its boundary switches to
+    /// the new entry here, so the cutoff drawn at the same moment separates exactly the offers the
+    /// old entry judged from those the new one judges. An opening whose line is unchanged keeps
+    /// what it offered: nothing judges it differently, so another input attaching or detaching, or
+    /// a refused configuration accepted later, cancels none of its buttons. An opening new to the
+    /// worker takes no cutoff here: its attach took its own (`carried`, `cut_on_attach`). Guard and
+    /// profile changes cut every input before they get here ([`Native::perform_guard`],
+    /// [`Native::configure_buttons`]).
     fn buttons_sent(&mut self, wanted: Vec<(u64, bool, Vec<transit_model::MidiSource>)>) {
         for input in &self.inputs {
             if let Some((id, boundary)) = &input.attached {
+                let before = self.buttons.sent.iter().find(|(port, _, _)| port == id);
+                let changed = before.is_some_and(|before| wanted.iter().find(|(port, _, _)| port == id) != Some(before));
                 let sources: Vec<_> = wanted
                     .iter()
                     .find(|(port, _, _)| port == id)
@@ -461,8 +473,8 @@ impl Native {
                     .collect();
                 boundary.set_transport_enabled(self.buttons.enabled(&input.key));
                 boundary.set_transport_sources(&sources);
-                if self.buttons.sent.iter().any(|(port, _, _)| port == id) {
-                    self.buttons.cutoffs.insert(*id, boundary.cutoff());
+                if changed {
+                    self.buttons.raise(*id, boundary.cutoff());
                 }
             }
         }
