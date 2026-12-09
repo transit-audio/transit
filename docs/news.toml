@@ -217,3 +217,14 @@ bullets = [
   "Send levels follow their automation inside the buffer; send mute and send pan automation now work; pan automation is smooth instead of stepping every 64 samples. Sessions with these automations render slightly differently from earlier builds.",
   "Plug-ins: a plug-in instance is now always shut down on its own host thread (#781).",
 ]
+
+[[entries]]
+id = "landing-51dac69d"
+kind = "landing"
+date = 2026-12-09T04:58:35Z
+url = "https://github.com/transit-audio/transit/compare/b3163386...51dac69d"
+bullets = [
+  "Track groups: the R and I buttons on a group header now say they act on every eligible member of the group, and the command list no longer claims Shift+R and Shift+I, which nothing binds (#779).",
+  "Tempo field: its tooltip names the right modifier key for tenths on each platform (Cmd on macOS, Ctrl elsewhere).",
+  "User guide: what happens to a recording when crash recovery cannot use its MIDI journal.",
+]
