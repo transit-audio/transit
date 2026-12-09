@@ -106,7 +106,7 @@ fn a_removal_whose_capture_is_refused_changes_nothing_and_says_why() {
 
 /// A free-running silent device: every block is due as soon as the last one ends (1 ms apart), so
 /// the audio side applies a new document within a few milliseconds of real time.
-struct FreeClock(AtomicU64);
+pub(super) struct FreeClock(pub(super) AtomicU64);
 
 impl PaceClock for FreeClock {
     fn now(&self) -> Duration {

@@ -13,9 +13,10 @@
 //!   (no edit, no undo or redo, no plug-in notice), or it is saved and unmodified.
 //! - **Noisy** plug-in: one whose state bytes changed on two timed reads in a row while the session
 //!   was clean in that sense, so with no notice and no parameter edit (the bytes carry a timestamp,
-//!   an id, a window position). The timed read skips it for the rest of the session, which bounds
-//!   the false "modified" it causes to one per plug-in. It is still read before saves, Quit, New,
-//!   Open and every drop (the full capture).
+//!   an id, a window position). The engine marks its state unstable (its bytes no longer make the
+//!   session modified) and the timed read skips it for the rest of the session. It is still read
+//!   before saves, Quit, New, Open and every drop (the full capture); the save question also finds
+//!   such a plug-in on its own, by reading a changed one twice.
 
 use super::plugin_state::STILL_UPDATING;
 use super::*;
@@ -97,11 +98,12 @@ impl StudioApp {
                     .chain(t.instrument.as_ref().map(|ins| (transit_mix::INSTRUMENT_SLOT, ins)))
                     .map(move |(slot, ins)| (t.id, slot, ins.uid.get()))
             })
-            .filter(|(_, _, uid)| g.noisy.contains(uid))
+            .filter(|(_, _, uid)| self.engine.state_unstable(*uid))
             .map(|(t, slot, _)| (t, slot))
             .collect();
         let Some(p) = &self.player else { return Ok(()) };
         let read = p.capture_states_timed(&session, self.state_guard.timed_budget, &skip).map(|(states, _all)| states);
+        let mut noisy = Vec::new();
         if let Ok(states) = &read {
             for (t, slot, data) in states {
                 let Some(ins) = device_at(&session, *t, *slot) else { continue };
@@ -111,9 +113,12 @@ impl StudioApp {
                 *streak = if clean && changed { streak.saturating_add(1) } else { 0 };
                 if *streak >= NOISY_AFTER {
                     log::info!("{}: its state changes on every read; the timed read skips it from now on", ins.plugin);
-                    self.state_guard.noisy.insert(uid);
+                    noisy.push(uid);
                 }
             }
+        }
+        for uid in noisy {
+            self.engine.mark_state_unstable(uid);
         }
         self.store_plugin_states(read)?;
         self.state_guard.read_rev = Some(self.engine.revision);

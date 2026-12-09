@@ -7,7 +7,9 @@
 //!   (or Redo) makes the instance again with it. A capture that cannot run now refuses the change
 //!   with its reason, as a device copy does: the state is never dropped silently.
 //! - Before the unsaved-changes question (Quit, New, Open, closing the window), the live states
-//!   are captured too, so a change that no plug-in reported still counts as unsaved work.
+//!   are captured too, so a change that no plug-in reported still counts as unsaved work. A
+//!   plug-in whose state bytes change on every read is marked unstable in the engine and does not
+//!   make the question ask (`transit_engine` `dirty.rs`).
 
 use super::plugin_state::STILL_UPDATING;
 use super::*;
@@ -151,9 +153,9 @@ pub(crate) struct Guard {
     /// "clean").
     pub(crate) read_rev: Option<u64>,
     pub(crate) notices_seen: u64,
-    /// Per insert uid: changes in a row on a clean session; the noisy uids the timed read skips.
+    /// Per insert uid: changes in a row on a clean session (a noisy one is marked unstable in the
+    /// engine, and the timed read skips it).
     pub(crate) streak: HashMap<u64, u8>,
-    pub(crate) noisy: HashSet<u64>,
 }
 
 impl Default for Guard {
@@ -171,7 +173,6 @@ impl Default for Guard {
             read_rev: None,
             notices_seen: 0,
             streak: HashMap::new(),
-            noisy: HashSet::new(),
         }
     }
 }
@@ -258,7 +259,7 @@ impl StudioApp {
     /// The bounded wait of [`Self::capture_live_states`]: returns once the player plays the
     /// current document, or when waiting cannot help or the time is up. No lock is held; the audio
     /// side never waits on this thread.
-    fn wait_for_plan(&mut self) {
+    pub(crate) fn wait_for_plan(&mut self) {
         // While Play, Locate or Record is pending the frame loop publishes nothing, and the capture
         // refuses for that: the wait must not publish or poll around it (round 3, F1).
         if !self.sync_allowed() {
@@ -288,11 +289,12 @@ impl StudioApp {
 
     /// Whether the session has unsaved work, for the save question (Quit, New, Open, closing the
     /// window). The hosted plug-ins' live states are read into the session first, so a change none
-    /// of them reported still counts; when they cannot be read now, the session's own answer
-    /// stands (its edits and the changes plug-ins reported).
+    /// of them reported still counts; a plug-in whose bytes differ on two reads in a row is
+    /// unstable and does not ask ([`Self::capture_states_checked`]). When they cannot be read now,
+    /// the session's own answer stands (its edits and the changes plug-ins reported).
     pub fn unsaved_changes(&mut self) -> bool {
         if self.hosts_live_plugins() {
-            let _ = self.capture_plugin_states();
+            let _ = self.capture_states_checked(true);
         }
         self.engine.is_dirty()
     }

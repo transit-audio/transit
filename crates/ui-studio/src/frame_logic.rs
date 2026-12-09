@@ -131,7 +131,12 @@ impl StudioApp {
             || id == "file.export_dawproject"
             || matches!(id, "track.bounce" | "clip.bounce" | "track.commit" | "track.freeze" | "track.flatten")
         {
-            // Third-party plugins keep state the session can't see: store it first.
+            // Third-party plugins keep state the session can't see: store it first. A save right
+            // after an edit (the audio side has not applied it yet) waits for it, boundedly, as
+            // a capture before a drop does, instead of refusing at once (ADR 0025, decision 1).
+            if id.starts_with("session.save") {
+                self.wait_for_plan();
+            }
             self.capture_plugin_states()?;
         }
         if self.drops_live_state(id, &params) {

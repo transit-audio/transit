@@ -86,6 +86,15 @@ impl StudioApp {
     /// Reads every live third-party plugin's state and stores it on its insert
     /// (`mix.insert_state`), so saves, bounces and autosaves include it.
     pub fn capture_plugin_states(&mut self) -> Result<(), String> {
+        self.capture_states_checked(false)
+    }
+
+    /// [`Self::capture_plugin_states`]; with `recheck` (the save question), a plug-in whose bytes
+    /// differ from the stored ones is read once more at once. Two reads with nothing done in
+    /// between that disagree are no change the user made: the engine marks that device's state
+    /// unstable, so its bytes do not make the session modified (they are still stored). Two reads
+    /// that agree are a change the plug-in did not report, which still counts (issue #574).
+    pub(crate) fn capture_states_checked(&mut self, recheck: bool) -> Result<(), String> {
         // Saving must not supersede the prerequisite of an admitted Play/Locate.
         let action_pending = !self.sync_allowed();
         let changed = self.player.as_ref().is_some_and(|p| !p.has_requested_session(&self.engine.session_arc()));
@@ -122,11 +131,51 @@ impl StudioApp {
             self.note_unrefreshed(skipped);
             return Ok(());
         };
-        let states = p.capture_states(&self.engine.session_arc());
-        let busy = p.take_unrefreshed_states();
+        let session = self.engine.session_arc();
+        let states = p.capture_states(&session);
+        let mut busy = p.take_unrefreshed_states();
+        let mut unstable = Vec::new();
+        if recheck && let Ok(first) = &states {
+            let changed: Vec<_> = first
+                .iter()
+                .filter_map(|(t, slot, data)| {
+                    self.held_state(*t, *slot).filter(|(_, held)| held.as_deref() != Some(&data[..])).map(|(uid, _)| (*t, *slot, uid, data))
+                })
+                .collect();
+            if !changed.is_empty()
+                && let Ok(second) = p.capture_states(&session)
+            {
+                for name in p.take_unrefreshed_states() {
+                    if !busy.contains(&name) {
+                        busy.push(name);
+                    }
+                }
+                for (t, slot, uid, data) in changed {
+                    if second.iter().any(|(t2, s2, again)| (*t2, *s2) == (t, slot) && again != data) {
+                        unstable.push(uid);
+                    }
+                }
+            }
+        }
+        for uid in unstable {
+            self.engine.mark_state_unstable(uid);
+        }
         self.store_plugin_states(states)?;
         self.note_unrefreshed(busy);
         Ok(())
+    }
+
+    /// The uid and stored state of the hosted device at `slot` of track `t` (an insert, the
+    /// instrument or a hosted MIDI effect stage); None when there is none.
+    fn held_state(&self, t: TrackId, slot: usize) -> Option<(u64, Option<Vec<u8>>)> {
+        let tr = self.engine.session().track(t)?;
+        match transit_mix::midi_fx_of_slot(slot) {
+            // A hosted MIDI effect stage keeps its state on its slot (ADR 0064, 8.1).
+            Some(i) => tr.midi_effects.get(i).filter(|fx| fx.is_hosted()).map(|fx| (fx.uid.get(), fx.state_bytes())),
+            None => (if slot == transit_mix::INSTRUMENT_SLOT { tr.instrument.as_ref() } else { tr.mixer.inserts.get(slot)?.as_ref() })
+                .filter(|ins| transit_mix::is_third_party(&ins.plugin))
+                .map(|ins| (ins.uid.get(), ins.state_bytes())),
+        }
     }
 
     /// Plug-ins a capture left out (stuck, or held by a modal dialog): their stored state goes
@@ -168,14 +217,7 @@ impl StudioApp {
             // document stays the one the player has confirmed, so a capture right after another
             // one (a removal after the save question, issue #574) is not refused as still updating.
             let midi = transit_mix::midi_fx_of_slot(slot);
-            let held = self.engine.session().track(t).and_then(|tr| match midi {
-                // A hosted MIDI effect stage keeps its state on its slot (ADR 0064, 8.1).
-                Some(i) => tr.midi_effects.get(i).filter(|fx| fx.is_hosted()).map(transit_model::MidiEffectSlot::state_bytes),
-                None => (if slot == transit_mix::INSTRUMENT_SLOT { tr.instrument.as_ref() } else { tr.mixer.inserts.get(slot)?.as_ref() })
-                    .filter(|ins| transit_mix::is_third_party(&ins.plugin))
-                    .map(transit_model::Insert::state_bytes),
-            });
-            if held.flatten().as_deref() == Some(&data[..]) {
+            if self.held_state(t, slot).and_then(|(_, held)| held).as_deref() == Some(&data[..]) {
                 continue;
             }
             let slot = match midi {

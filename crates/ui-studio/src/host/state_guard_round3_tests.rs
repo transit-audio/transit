@@ -97,6 +97,7 @@ fn a_noisy_plugin_is_skipped_by_later_timed_reads() {
     assert_eq!(r.stored(false).as_deref(), Some(&b"n2"[..]), "skipped once noisy");
     r.app.capture_plugin_states().unwrap();
     assert_eq!(r.stored(false).as_deref(), Some(&b"n3"[..]), "the full capture still reads it");
+    assert!(!r.app.engine.is_dirty(), "a noisy plug-in's bytes do not make the session modified");
     r.app.release_autosave(false);
 }
 

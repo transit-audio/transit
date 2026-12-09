@@ -13,6 +13,7 @@ pub mod clip_group_file;
 pub mod cmd;
 pub mod demo;
 pub mod device_pages;
+mod dirty;
 pub mod edit;
 pub mod emergency;
 pub mod file_access;
@@ -237,6 +238,8 @@ pub struct Engine {
     /// How many plug-in state-change notices arrived (issue #574: the timed read tells a plug-in
     /// that changed on its own from one that said so).
     plugin_notices: u64,
+    /// Hosted devices whose state bytes change on every read: not a modification (`dirty.rs`).
+    unstable_states: std::collections::HashSet<u64>,
     /// Gesture key for undo coalescing (see `execute_merged`).
     merge_key: Option<String>,
     /// The key every merged gesture takes while held (see `hold_merge`).
@@ -348,6 +351,7 @@ impl Engine {
             dirty_at: Cell::new((0, false)),
             plugin_state_changed: false,
             plugin_notices: 0,
+            unstable_states: std::collections::HashSet::new(),
             merge_key: None,
             merge_hold: None,
             tempo_gesture: None,
@@ -602,10 +606,11 @@ impl Engine {
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
         self.plugin_state_changed = false;
+        self.unstable_states.clear();
     }
 
-    /// Whether the document changed since it was opened or saved. Selecting, locating and zooming
-    /// don't count, and undoing back to the saved state makes it clean again. A hosted plug-in
+    /// Whether the document changed since it was opened or saved (what counts: `dirty.rs`).
+    /// Selecting, locating and zooming don't count, and undoing back to the saved state makes it clean again. A hosted plug-in
     /// whose own state changed ([`Engine::mark_plugin_state_changed`]) keeps it modified until the
     /// next save, whatever is undone: its state is not in the undo history.
     pub fn is_dirty(&self) -> bool {
@@ -619,7 +624,7 @@ impl Engine {
         if rev == self.revision {
             return dirty;
         }
-        let dirty = !same_document(&self.saved, &self.doc);
+        let dirty = !dirty::same_document(&self.saved, &self.doc, &self.unstable_states);
         self.dirty_at.set((self.revision, dirty));
         dirty
     }
@@ -1124,25 +1129,6 @@ impl Engine {
             s.tracks.iter().filter(|t| s.edit.selected_tracks.contains(&t.id)).map(|t| t.id).collect()
         }
     }
-}
-
-/// Equal apart from what changes without editing: the selection, the playhead and the zoom.
-fn same_document(saved: &Session, doc: &Session) -> bool {
-    let mut doc = doc.clone();
-    for (t, f) in doc.tracks.iter_mut().zip(&saved.tracks) {
-        (t.mixer.record_arm, t.mixer.input_monitor) = (f.mixer.record_arm, f.mixer.input_monitor);
-        t.mixer.touched.clone_from(&f.mixer.touched);
-    }
-    // The identity is not an edit (O.4.6): one given at load leaves the document unmodified.
-    doc.id = saved.id;
-    let (from, to) = (&saved.edit, &mut doc.edit);
-    to.selection = from.selection;
-    to.timeline_selection = from.timeline_selection;
-    to.selected_tracks.clone_from(&from.selected_tracks);
-    to.selected_clips.clone_from(&from.selected_clips);
-    to.playhead = from.playhead;
-    to.zoom = from.zoom;
-    *saved == doc
 }
 
 static AUDIO_THREAD_PANICS: AtomicU64 = AtomicU64::new(0);

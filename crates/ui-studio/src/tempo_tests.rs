@@ -282,6 +282,21 @@ fn opening_the_field_and_committing_the_same_value_leaves_the_document_alone() {
     assert_eq!(t.undo_len(), before);
 }
 
+/// Closing the window while the tempo field is open, after a save: the save question does not
+/// ask, and neither does it after the field commits its unchanged text on a click elsewhere.
+#[test]
+fn an_open_tempo_field_at_close_after_a_save_does_not_ask() {
+    let mut t = T::new();
+    t.app.engine.mark_clean();
+    let at = t.rect("tempo");
+    t.double(at);
+    assert!(t.app.tempo_ui.edit.is_some(), "the field is open");
+    assert!(!t.app.unsaved_changes(), "an open field is no edit");
+    t.click((5.0, 790.0));
+    assert!(t.app.tempo_ui.edit.is_none(), "the field closed");
+    assert!(!t.app.unsaved_changes(), "its unchanged text committed is no edit");
+}
+
 #[test]
 fn the_meter_popup_sets_three_four_in_one_undo_step_by_typing_or_buttons() {
     let mut t = T::new();

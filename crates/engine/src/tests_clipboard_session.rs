@@ -45,7 +45,7 @@ fn assert_paste_refused(e: &mut Engine) {
     assert_eq!(err, empty_answer());
     assert_eq!(clip_count(e), clips);
     assert_eq!(e.undo_pushes(), pushes);
-    assert!(crate::same_document(&rev, e.session()), "the session is unchanged");
+    assert!(crate::dirty::same_document(&rev, e.session(), &std::collections::HashSet::new()), "the session is unchanged");
 }
 
 fn other_session() -> Session {

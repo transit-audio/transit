@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::{Dialog, Services};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use transit_dsp::{Plugin, PluginEditor, PluginStateReader};
@@ -25,6 +25,10 @@ struct Live {
     busy: AtomicBool,
     /// It has no editor handle (a CLAP plug-in without a GUI): it reports through its state handle.
     headless: AtomicBool,
+    /// Its state bytes differ on every read with nothing done to it (they carry a read counter, as
+    /// a timestamp or an id would), and how many reads it answered.
+    drifting: AtomicBool,
+    reads: AtomicU64,
 }
 
 impl Live {
@@ -99,7 +103,12 @@ struct Reader {
 
 impl PluginStateReader for Reader {
     fn save_state(&mut self) -> Option<Vec<u8>> {
-        Some(self.live.state.lock().unwrap().clone())
+        let mut bytes = self.live.state.lock().unwrap().clone();
+        let n = self.live.reads.fetch_add(1, Ordering::Relaxed) + 1;
+        if self.live.drifting.load(Ordering::Relaxed) {
+            bytes.extend_from_slice(format!(" read {n}").as_bytes());
+        }
+        Some(bytes)
     }
     fn save_state_within(&mut self, _busy: Duration) -> Result<Option<Vec<u8>>, transit_dsp::StateBusy> {
         if self.live.busy.load(Ordering::Relaxed) {
@@ -474,3 +483,6 @@ mod midi;
 
 #[path = "state_guard_preset_tests.rs"]
 mod preset;
+
+#[path = "state_guard_saved_tests.rs"]
+mod saved;
