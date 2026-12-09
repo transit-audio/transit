@@ -304,7 +304,13 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
     }
     let tip = if g.tick > 0 { format!("Tempo at bar {}", g.bar) } else { "Tempo".to_string() };
     crate::help::hover(ui, &resp, crate::help::Id::TransportTempo);
-    resp.on_hover_text(format!("{tip}. Drag to change, Ctrl for tenths, Shift for hundredths, double-click to type, wheel nudges"));
+    resp.on_hover_text(tempo_tip(&tip, cfg!(target_os = "macos")));
+}
+
+/// The field's tooltip: the tenths modifier is named for the platform (Cmd on macOS, Ctrl elsewhere).
+pub(crate) fn tempo_tip(tip: &str, mac: bool) -> String {
+    let key = if mac { "Cmd" } else { "Ctrl" };
+    format!("{tip}. Drag to change, {key} for tenths, Shift for hundredths, double-click to type, wheel nudges")
 }
 
 /// The in-place field: Enter or a click elsewhere applies, Escape cancels (the one value-field

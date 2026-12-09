@@ -584,3 +584,30 @@ fn a_tempo_with_three_decimals_opens_exactly_and_a_typed_tempo_commits_once() {
     t.key("Enter");
     assert_eq!((t.bpm(), t.undo_len()), (100.0, before + 1), "a typed tempo commits once");
 }
+
+#[test]
+fn ctrl_drag_steps_the_tempo_by_a_tenth_of_a_bpm() {
+    use egui::{Event, Modifiers, PointerButton, pos2};
+    let mut t = T::new();
+    let at = t.rect("tempo");
+    let (a, b) = (pos2(at.0, at.1), pos2(at.0, at.1 - 15.0));
+    let m = Modifiers::CTRL;
+    t.app.synthetic.push(Event::PointerMoved(a));
+    t.app.synthetic.push(Event::PointerButton { pos: a, button: PointerButton::Primary, pressed: true, modifiers: m });
+    t.frames(3);
+    t.app.synthetic.push(Event::PointerMoved(b));
+    t.frames(3);
+    t.app.synthetic.push(Event::PointerButton { pos: b, button: PointerButton::Primary, pressed: false, modifiers: m });
+    t.frames(5);
+    // A third of a point per step of 0.1 BPM: 15 points up is 0.5 BPM (a plain drag gives 5).
+    assert_eq!(t.bpm(), 120.5, "a Ctrl drag of 15 points up moves half a BPM");
+    assert_eq!(t.undo_len(), 1, "one undo step");
+}
+
+#[test]
+fn the_tooltip_names_the_tenths_modifier_for_the_platform() {
+    let win = crate::tempo_edit::tempo_tip("Tempo", false);
+    let mac = crate::tempo_edit::tempo_tip("Tempo", true);
+    assert!(win.contains("Ctrl for tenths") && !win.contains("Cmd"), "{win}");
+    assert!(mac.contains("Cmd for tenths") && !mac.contains("Ctrl"), "{mac}");
+}
