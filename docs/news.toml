@@ -259,3 +259,13 @@ bullets = [
   "MIDI sync: a tempo edit that lands just after a loop wrap, a jump or Play no longer leaves hardware one clock pulse behind for the lap, or starts a song-position device a sixteenth late (#733).",
   "Design record: sync output gets modes after Logic's documented MIDI clock modes, with Pattern as the default: start, stop and tempo only, and nothing sent at a loop wrap (ADR 0043, accepted by the maintainer). Not built yet.",
 ]
+
+[[entries]]
+id = "landing-9d473143"
+kind = "landing"
+date = 2026-12-09T21:46:30Z
+url = "https://github.com/transit-audio/transit/compare/164dabca...9d473143"
+bullets = [
+  "MIDI controllers: a Start, Stop or Continue pressed on one controller is no longer lost when another MIDI device is plugged in, unplugged or replugged at that moment (#733).",
+  "MIDI clock: while transit is stopped, the clock it sends now follows the audio interface's clock, keeps its beat when the audio device is changed or reconnected, and no longer faults if the audio stream pauses (#733).",
+]
