@@ -3,7 +3,8 @@
 
 use crate::{Session, Track, TrackId, TrackKind};
 
-/// How deep a folder chain is followed before it is taken for a cycle in a hostile file.
+/// The most folders the walk follows up from one track. A chain longer than this is not followed
+/// further, which also ends a chain that loops back on itself (a hostile file).
 const MAX_DEPTH: usize = 64;
 
 impl Track {
@@ -34,15 +35,16 @@ impl Session {
     /// 64 folder levels deep (`g` at most the 64th folder above the track), in session order: the
     /// walk goes on through the plain groups inside it, which are not members themselves. A rack
     /// inside it is one member: its instruments are its chains, played from the rack's own input,
-    /// so the walk does not enter it. A track nested deeper than 64 levels, or whose folder chain
-    /// loops (a hostile file), is not reached. Empty when `g` is not a plain group.
+    /// so the walk does not enter it. A track nested more than 64 levels down is not reached, and
+    /// neither is a track whose folder chain loops back on itself (a hostile file) without passing
+    /// through `g`. Empty when `g` is not a plain group.
     #[must_use]
     pub fn group_members_deep(&self, g: TrackId) -> Vec<TrackId> {
         self.group_members_counted(g, &mut || {})
     }
 
-    /// [`Self::group_members_deep`], calling `step` once for every folder link the walk follows
-    /// (a test bounds the walk through it).
+    /// [`Self::group_members_deep`], calling `step` once each time a walk from a track moves up one
+    /// folder, so a test can count the moves.
     fn group_members_counted(&self, g: TrackId, step: &mut impl FnMut()) -> Vec<TrackId> {
         if !self.track(g).is_some_and(|t| t.is_folder() && !t.is_rack()) {
             return Vec::new();
@@ -120,8 +122,9 @@ mod tests {
         assert!(!s.group_members_deep(outer).contains(&outside));
     }
 
-    /// The walk over `s` for group `g`, failing the test instead of hanging once it has followed
-    /// more folder links than the depth guard allows for every track together.
+    /// The walk over `s` for group `g`, counting each move up one folder. The test fails if the count
+    /// passes the number of tracks times the 64-folder limit, which a walk that stops at the limit
+    /// cannot reach.
     fn bounded_members(s: &Session, g: TrackId) -> (Vec<TrackId>, usize) {
         let bound = s.tracks.len() * super::MAX_DEPTH;
         let mut steps = 0usize;
