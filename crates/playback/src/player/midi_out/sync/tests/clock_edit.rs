@@ -145,3 +145,46 @@ fn records_closer_than_the_record_lead_each_keep_their_crossings() {
     }
     assert_eq!(rig.sender.counts(0).faults, 0);
 }
+
+/// Queuing continuations (a tempo edit, a record without a mapping, then one with it), each behind
+/// the current run, and dispatching the ticks they time allocate nothing: the runs live in the
+/// port's preallocated queue.
+#[test]
+fn continuations_and_their_ticks_allocate_nothing() {
+    let mut rig = Rig::new(PortConfig { output_delay_ms: 200.0, ..clocked() });
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    let mut faster = TempoMap::default();
+    faster.set_tempo(0, 121.0).unwrap();
+    let faster = Arc::new(faster);
+    let records = [
+        (record(1, AppliedKind::Basis, 12_000, true, 60_000), Arc::clone(&faster)),
+        (unmapped(2, AppliedKind::Basis, 15_000, 63_000), Arc::clone(&faster)),
+        (record(3, AppliedKind::Basis, 18_000, true, 66_000), faster),
+    ];
+    let Rig { sender, .. } = &mut rig;
+    let mut n = 0usize;
+    let mut send = |_: &Wire| {
+        n += 1;
+        Outcome::Sent
+    };
+    let ((), heap) = transit_rt::testing::measure(|| {
+        let mut now = H0;
+        for (e, map) in &records {
+            let at = host(e.output_frame) - LATENCY;
+            while let Some(due) = sender.next_deadline().filter(|&d| d <= at) {
+                now = now.max(due);
+                sender.dispatch(now, &mut send);
+            }
+            now = now.max(at);
+            sender.observe(e, map, PlanGeneration::EMPTY, now);
+        }
+        while let Some(due) = sender.next_deadline().filter(|&d| d <= host(90_000)) {
+            now = now.max(due);
+            sender.dispatch(now, &mut send);
+        }
+    });
+    assert!(heap.is_zero(), "{heap:?}");
+    assert!(n > 30, "{n} sends");
+    assert_eq!(sender.counts(0).faults, 0);
+    assert!(sender.counts(0).ticks_approximate > 0, "the stretch without a mapping was timed through the last one");
+}
