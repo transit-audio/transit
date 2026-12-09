@@ -157,7 +157,9 @@ impl Sender {
             let natural = prog.first_crossing_at_or_after(prog.origin());
             let k = if recovery && !initial {
                 // A recovery's first Clock: the first crossing whose deadline is at least the minimum
-                // preparation lead after now (a skipped crossing is a counted preparation gap).
+                // preparation lead after now (a skipped crossing is a counted preparation gap). Interim:
+                // the sync output modes' Pattern rule (Start at the first bar line whose full lead fits)
+                // replaces it (ADR 0043 amendment 2026-12-09 (3), item 5).
                 let ready = (now_ns as i64).saturating_add(MIN_LEAD_NS);
                 let k = (natural..natural.saturating_add(4096))
                     .find(|&k| prog.deadline_f(prog.crossing(k)).is_some_and(|d| d >= ready))
