@@ -54,6 +54,14 @@ fi
 
 echo "==> transit $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NOTARIZE"
 
+# ---- app icon ----------------------------------------------------------------------------------
+# The macOS 26 icon with our own dark variant (#727): Assets.car compiled from
+# assets/app-icon/transit.icon by actool from Xcode 26 (TRANSIT_ICON_XCODE picks one for that step
+# only). Compiled first, so a broken icon fails in seconds and not after the Rust builds; it goes
+# into the bundle below. Kept outside $WORK, which is wiped before the bundle is assembled.
+ICON_OUT="$CARGO_TARGET_DIR/macos-app-icon"
+bash "$HERE/compile-app-icon.sh" "$ICON_OUT"
+
 # ---- build -------------------------------------------------------------------------------------
 if [ "$SKIP_BUILD" = 0 ]; then
   args=()
@@ -138,12 +146,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Executable and icon carry the display name (CFBundleExecutable / CFBundleIconFile).
 cp "$WORK/bin/transit" "$APP/Contents/MacOS/transit"
 cp "$ROOT/assets/app-icon/transit.icns" "$APP/Contents/Resources/transit.icns"
-# The macOS 26 icon with our own dark variant (#727): Assets.car compiled from
-# assets/app-icon/transit.icon by actool from Xcode 26 or later (TRANSIT_ICON_XCODE picks one for
-# that step only). Only Assets.car goes into the bundle: actool's own .icns and partial plist stay
-# in the scratch folder. The .icns above stays for document icons and as the last fallback.
-bash "$HERE/compile-app-icon.sh" "$WORK/app-icon"
-cp "$WORK/app-icon/Assets.car" "$APP/Contents/Resources/Assets.car"
+# The compiled icon catalog (see "app icon" above). Only Assets.car goes into the bundle: actool's
+# own .icns and partial plist stay in the scratch folder. The .icns above stays for document icons
+# and as the last fallback.
+cp "$ICON_OUT/Assets.car" "$APP/Contents/Resources/Assets.car"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
   -e "s/@BUILD_SHA@/${TRANSIT_BUILD_SHA:-unknown}/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
