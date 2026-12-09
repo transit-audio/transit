@@ -93,11 +93,8 @@ impl Port<Sequence> for PlayerPort<'_> {
                 // resolved to an exact start before it is submitted (ADR 0043 slice 1).
                 StartCommand::Record | StartCommand::Source(_) => return Submitted::Refused(NOT_A_START.into()),
             };
-            // The transport's own Play and Play selection are local starts; an exact start (a
-            // selected source's, a MIDI device's button, a command) is not.
-            let local = matches!(start, StartCommand::Play | StartCommand::TogglePlay | StartCommand::PlaySelection);
             let Some(p) = &app.player else { return Submitted::Refused(NO_PLAYER.into()) };
-            let result = submit::play(p, app.engine.session(), from, end, looped, local);
+            let result = submit::play(p, app.engine.session(), from, end, looped);
             if result.is_ok() {
                 // A newer start: the stopped Record no longer holds the Play button's clicks.
                 app.admission.record_from_stopped = false;

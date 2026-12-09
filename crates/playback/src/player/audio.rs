@@ -36,16 +36,6 @@ pub enum Command {
         end: Option<Samples>,
         looped: Option<Range>,
     },
-    /// Play from a stopped transport, prepared on the MIDI idle clock's grid (ADR 0043 section 5,
-    /// installment 2b): the transport stays parked until the output frame [`super::midi_out::sync::aligned_start`]
-    /// names, then starts as Play does; while it waits the readout shows it playing at `from`. A
-    /// transport already playing (or a grid of another runtime) plays at once, as Play.
-    PlayAligned {
-        from: Samples,
-        end: Option<Samples>,
-        looped: Option<Range>,
-        align: super::midi_out::sync::StartAlign,
-    },
     Record {
         ticket: start::Ticket,
         from: Option<Samples>,
@@ -174,20 +164,6 @@ struct Transport {
     cause: Option<action_lane::Sequence>,
     /// The Record command that began the count-in under way, for its start's evidence.
     count_in_cause: Option<action_lane::Sequence>,
-    /// A Play prepared on the MIDI idle clock's grid, waiting for its output frame.
-    deferred: Option<Deferred>,
-}
-
-/// See [`Transport::deferred`].
-#[derive(Debug, Clone, Copy)]
-struct Deferred {
-    from: Samples,
-    end: Option<Samples>,
-    looped: Option<Range>,
-    /// The output frame presenting `from`.
-    at: u64,
-    /// The transport epoch its published Start record names.
-    epoch: u64,
 }
 
 /// See [`Transport::hold`].
@@ -420,7 +396,6 @@ impl Audio {
                     applied: None,
                     cause: None,
                     count_in_cause: None,
-                    deferred: None,
                 },
             },
             record_control,
@@ -617,7 +592,7 @@ impl Audio {
             self.service_lanes(budget);
         }
         self.service_midi(budget);
-        self.shared.playing.store((self.transport.playing || self.transport.deferred.is_some()) && !self.faulted, Ordering::Relaxed);
+        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Relaxed);
         self.publish_count_in();
     }
 

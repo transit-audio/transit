@@ -358,16 +358,6 @@ impl Publisher {
         span_frames > 0 && self.last_frame.is_none_or(|last| next >= last.saturating_add(u64::from(span_frames)))
     }
 
-    /// Main's delay compensation A the next records carry, in session samples (as last measured).
-    pub(super) fn compensation(&self) -> u64 {
-        self.compensation
-    }
-
-    /// The runtime it publishes for.
-    pub(super) fn runtime(&self) -> u64 {
-        self.runtime
-    }
-
     /// The runtime faulted: convert it into the sticky loss, once.
     pub(super) fn runtime_fault(&mut self) {
         if !self.fault_marked {
@@ -537,5 +527,5 @@ mod loop_trace_tests;
 mod observation_tests;
 
 #[cfg(test)]
-#[path = "applied_grid_tests.rs"]
-mod grid_tests;
+#[path = "applied_idle_start_tests.rs"]
+mod idle_start_tests;

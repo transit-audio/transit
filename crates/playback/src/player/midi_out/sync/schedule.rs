@@ -172,8 +172,8 @@ impl Sender {
                 natural
             };
             let lead = prog.lead_ns(prog.first_at_or_after(prog.origin()));
-            // A fresh start from idle that the Player prepared on the idle grid: Start right after the
-            // idle tick a lead before the start's crossing (ADR 0043 section 5).
+            // A fresh start from idle whose first crossing presents on the idle grid: Start right
+            // after the idle tick a lead before that crossing (ADR 0043 section 5).
             let grid = if initial { self.grid_start(i, event, map, k, lead) } else { None };
             let at = match grid {
                 Some((at, _)) => at,
@@ -226,7 +226,7 @@ impl Sender {
             }
             let at = prog.deadline(sample).unwrap_or(boundary) - prog.lead_ns(n);
             if at >= earliest {
-                // A fresh start from idle prepared on the grid: the Continue goes right after the idle
+                // A fresh start from idle on the grid: the Continue goes right after the idle
                 // tick a lead before the sixteenth's crossing (ADR 0043 section 5).
                 let grid = if initial { self.grid_start(i, event, map, n * 6, prog.lead_ns(n)) } else { None };
                 let at = grid.map_or(at, |g| g.0);

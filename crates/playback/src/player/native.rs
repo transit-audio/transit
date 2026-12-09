@@ -389,11 +389,6 @@ impl Native {
         self.out.sync_instance()
     }
 
-    /// The idle grid the output worker last published for a local start.
-    pub(super) fn sync_grid_hint(&self) -> Option<midi_out::sync::GridHint> {
-        self.out.sync_grid_hint()
-    }
-
     /// The output worker runs.
     pub(super) fn sync_running(&self) -> bool {
         self.out.sync_running()

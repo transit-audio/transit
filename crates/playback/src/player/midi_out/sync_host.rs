@@ -250,8 +250,6 @@ pub(super) struct SyncHost {
     /// A guard outcome not yet applied to the sender: applied once every Transport port's lease is
     /// held.
     guard: Option<(u64, MidiGuardUpdate)>,
-    /// The grid hint last published ([`Out::sync_grid_hint`]).
-    hint: Option<super::sync::GridHint>,
 }
 
 impl SyncHost {
@@ -274,7 +272,6 @@ impl SyncHost {
             evidence: Vec::with_capacity(applied::CAPACITY),
             published: None,
             guard: None,
-            hint: None,
         }
     }
 
@@ -668,13 +665,6 @@ impl Worker {
         });
         self.sync.worker_ports = ports;
         self.sync.leases = leases;
-        // The idle grid a local start may be prepared on, published when it changes (a compare per
-        // pass; the lock only on a change).
-        let hint = sender.grid_hint();
-        if hint != self.sync.hint {
-            self.sync.hint = hint;
-            *self.shared.grid_hint.lock().unwrap_or_else(PoisonError::into_inner) = hint;
-        }
         // An ordinary Clock tick changes no status: it is not an attempt here, so it publishes
         // nothing (no allocation or status lock per tick).
         if attempts > 0 || self.sync.published != Some(sender.guard_revision()) {
@@ -885,13 +875,6 @@ impl Out {
     #[must_use]
     pub fn sync_fence_now(&self) -> u64 {
         self.shared.reset_fence.load(Ordering::Acquire)
-    }
-
-    /// The idle grid a local start may be prepared on, as the worker last published it (ADR 0043
-    /// section 5, "Prepare local playback so its compensated Main q=0 reference is that crossing").
-    #[must_use]
-    pub fn sync_grid_hint(&self) -> Option<super::sync::GridHint> {
-        *self.shared.grid_hint.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// This output worker's instance.

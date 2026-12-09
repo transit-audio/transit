@@ -54,8 +54,10 @@
 //! instant, so the next idle tick follows one idle period after it. An output worker's end hands the
 //! grid's next crossing, in host time, to its successor with each port's lease ([`IdleCarry`]): an
 //! audio device reopen keeps the grid. Only a fresh start from a stopped receiver lets idle ticks go
-//! on during its preparation: a start the Player prepared on the grid ([`Sender::grid_start`]) leaves
-//! idle the crossings before its own, its Start or Continue right after the last of them; any other
+//! on during its preparation: a start whose first crossing presents on a grid crossing
+//! ([`Sender::grid_start`]: transit does not place starts there, a start lands there only by its own
+//! timing) leaves idle the crossings before its own, its Start or Continue right after the last of
+//! them; any other
 //! start ends idle before its preparation boundary (the Start or Continue's deadline; for a
 //! Clock-only port one running period before its first tick), so no idle tick falls between Start
 //! and the first running tick; a run that follows a running receiver (a locate, a wrap, a Resync
@@ -315,9 +317,10 @@ pub(super) enum IdleLimit {
     /// Those due before this deadline (the start's preparation boundary: its Start or Continue's
     /// deadline, or for a Clock-only port one running period before its first tick).
     Before(u64),
-    /// Those up to this grid ordinal: the start was prepared on the grid (ADR 0043 section 5, "From
-    /// idle, choose a future crossing on the existing grid"), so idle owns the crossings before its
-    /// first running one and its start messages go right after the last of them.
+    /// Those up to this grid ordinal: the start's first crossing presents on a grid crossing (ADR
+    /// 0043 section 5, "From idle, choose a future crossing on the existing grid"), so idle owns the
+    /// crossings before its first running one and its start messages go right after the last of
+    /// them.
     Through(i64),
 }
 
@@ -343,18 +346,6 @@ pub(crate) struct IdleCarry {
     /// The readout it was sent at.
     sent_at: Option<u64>,
     hold: bool,
-}
-
-/// The idle grid as an output worker publishes it for a local start ([`Sender::grid_hint`]): a
-/// crossing at output frame `frame_fx / FX` of `runtime` (exact, fractional) and the period in the
-/// same units, with the rates the runtime's records carry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GridHint {
-    pub runtime: u64,
-    pub frame_fx: i128,
-    pub period_fx: i128,
-    pub sample_rate: u32,
-    pub device_rate: u32,
 }
 
 /// One port's clock state.
@@ -963,8 +954,8 @@ impl Sender {
                 {
                     p.counts.gaps += 1;
                 }
-                // A fresh start the Player prepared on the idle grid: idle owns the crossings before
-                // its first running one (no gap at all).
+                // A fresh start whose first running crossing presents on the idle grid: idle owns
+                // the crossings before it (no gap at all).
                 let last = if initial { self.on_grid(i, event, map, k).map(|j| j - 1) } else { None };
                 return self.clock_begin(i, event, map, k, deadline - period.ceil() as i64, false, initial, last);
             }
@@ -976,9 +967,9 @@ impl Sender {
     /// q=0"): when port `i` is on the idle grid (joined, idle clock on, its receiver stopped) and
     /// crossing `k` of `event` (the start's first running crossing) presents at a grid crossing,
     /// within the start's own rounding (one device frame, plus a session sample's frames at a
-    /// converted rate), that crossing's ordinal. `None` otherwise: the Player did not prepare the
-    /// start on the grid (no grid, a start the callback could not place there, or a port that sent
-    /// no idle clock).
+    /// converted rate), that crossing's ordinal. `None` otherwise (no grid, a start off the grid, or
+    /// a port that sent no idle clock). transit does not place starts on the grid (Play starts at
+    /// once); a start lands on a crossing only by its own timing.
     pub(super) fn on_grid(&self, i: usize, event: &AppliedEvent, map: &TempoMap, k: i64) -> Option<i64> {
         let p = self.ports.get(i)?;
         if !(p.config.clock && p.config.idle_clock && p.clock.idle.is_some() && !p.clock.hold && !p.running && !p.clock.running()) {
@@ -1001,7 +992,7 @@ impl Sender {
         (diff <= tolerance).then_some(j)
     }
 
-    /// A fresh start from idle prepared on the grid at crossing `k` of `event`, with the preparation
+    /// A fresh start from idle that presents on the grid at crossing `k` of `event`, with the preparation
     /// lead `lead_ns`: its start messages go at the deadline of grid crossing `j - m`, right after
     /// that idle tick, where `j` is the start's crossing and `m` the fewest periods covering the lead
     /// (1 unless the 5 ms minimum exceeds a period: the slots between are suppressed, a counted
@@ -1055,28 +1046,6 @@ impl Sender {
             p.clock.hold |= carry.hold;
             p.clock.idle = None;
         }
-    }
-
-    /// The idle grid a Player may prepare a local start on (ADR 0043 section 5, "Prepare local
-    /// playback so its compensated Main q=0 reference is that crossing"): while transit is stopped,
-    /// the grid is anchored in the bound runtime's device frames, and some port sends idle clock on
-    /// it. `None` otherwise (a start is then placed as ever).
-    #[must_use]
-    pub fn grid_hint(&self) -> Option<GridHint> {
-        if self.playing() {
-            return None;
-        }
-        let obs = self.grid.observation()?;
-        let seg = self.grid.seg?;
-        let sending = (0..self.ports.len())
-            .any(|i| self.idle_eligible(i) && self.ports.get(i).is_some_and(|p| p.clock.idle.is_some() && p.clock.idle_until.is_none()));
-        sending.then_some(GridHint {
-            runtime: obs.runtime,
-            frame_fx: seg.fx,
-            period_fx: seg.period,
-            sample_rate: obs.sample_rate,
-            device_rate: obs.device_rate,
-        })
     }
 
     /// After a Resync while stopped, the port's idle ticks resume at a newly prepared crossing.
