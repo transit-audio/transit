@@ -215,7 +215,9 @@ under **Send sync to MIDI devices**, each MIDI output has:
   stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
   locate the device.
 - **Delay**: sends this device's clock and transport later (positive) or earlier (negative), from
-  -500 to 500 ms. Notes are not moved.
+  -500 to 500 ms. Notes are not moved. When you press Play, a negative Delay of more than about
+  three clock pulses (60 ms at 120 BPM) is not reached in full yet: the device's clock catches up
+  by at most a sixteenth, then runs the rest later than asked until the next start or locate.
 
 The rows apply at once, without Apply, and only while the transport is stopped with nothing
 pending; while it runs they are disabled and their hover says why. They are saved on this machine,
@@ -236,10 +238,11 @@ transit's next start. Pressing Play also clears the fault. For a device getting 
 card adds "The device's song position must be reset on the device itself."
 
 A tempo edit while transit plays takes effect at the device's next clock pulse: that pulse comes
-on time and the new tempo follows from it, with no fault, gap or burst. An edit before the playhead
-moves the beat under it while the device keeps counting from where it was, so a device that follows
-song position is out of step by that move until the next locate, loop or start puts it back in
-place.
+on time and the new tempo follows from it, with no fault or burst. An edit before the playhead
+moves the beat under it while the device keeps counting from where it was, so the device (one that
+follows song position or one that restarts its pattern) is out of step by that move until the next
+locate, loop or start puts it back in place. Many edits in a burst, such as dragging the tempo, can
+drop a few pulses, which also leaves the device out of step until then.
 
 ## Following a MIDI device's transport
 
