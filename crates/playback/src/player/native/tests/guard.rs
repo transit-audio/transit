@@ -193,3 +193,49 @@ fn a_pending_sender_sends_nothing_and_its_deactivation_cuts_off_what_was_queued_
     assert!(keys_events.iter().all(|&b| b == 0xfb), "the Start queued while suppressed was cut off: {keys_events:x?}");
     f.finish();
 }
+
+/// Issue 733 (loop-start hunt): a step sequencer that receives transit's Transport answers each
+/// start and stop with an MMC echo of its own (all-call Play `F0 7F 7F 06 02 F7`, Pause
+/// `F0 7F 7F 06 09 F7`). Before the guard update that echo reaches the button path like any MMC
+/// command; once the update naming that device is acknowledged, neither echo is admitted from it,
+/// while another device's MMC still is. (The button path decodes all-call MMC Play as Play, so an
+/// unguarded echo would act on the transport.)
+#[test]
+fn the_sending_devices_mmc_echo_is_suppressed_by_the_acknowledged_guard() {
+    const PLAY: [u8; 6] = [0xf0, 0x7f, 0x7f, 0x06, 0x02, 0xf7];
+    const PAUSE: [u8; 6] = [0xf0, 0x7f, 0x7f, 0x06, 0x09, 0xf7];
+    let fake = Fake::default();
+    let keys = fake.add_input("Keys");
+    let pads = fake.add_input("Pads");
+    let mut f = Fixture::new(Session::default(), fake.io());
+    f.native.configure_buttons(Default::default());
+    until(|| {
+        f.native.sync_buttons();
+        f.tick();
+        f.native.status().open_inputs == 2
+    });
+    let mut got = Vec::new();
+    until(|| {
+        assert!(fake.input_port(&keys).unwrap().deliver(0, &PLAY));
+        f.native.sync_buttons();
+        f.tick();
+        got.extend(f.native.take_buttons().1);
+        got.iter().any(|e| e.device == "Keys")
+    });
+    assert!(got.iter().any(|e| e.device == "Keys" && e.raw.message() == PLAY), "unguarded, the echo reaches the button path: {got:?}");
+    let sending = MidiOutPort { backend: "fake".into(), name: "Keys".into(), ..Default::default() };
+    assert!(matches!(f.native.update_guard(vec![sending]), GuardUpdate::Acknowledged { .. }));
+    let mut got = Vec::new();
+    until(|| {
+        // The suppressed device's port may already be closed (nothing else wants it open).
+        let _ = fake.input_port(&keys).unwrap().deliver(0, &PLAY);
+        let _ = fake.input_port(&keys).unwrap().deliver(0, &PAUSE);
+        assert!(fake.input_port(&pads).unwrap().deliver(0, &PLAY));
+        f.native.sync_buttons();
+        f.tick();
+        got.extend(f.native.take_buttons().1);
+        got.iter().any(|e| e.device == "Pads")
+    });
+    assert!(got.iter().all(|e| e.device == "Pads"), "the sending device's MMC echo is suppressed: {got:?}");
+    f.finish();
+}

@@ -503,3 +503,7 @@ mod render_tests;
 #[cfg(test)]
 #[path = "applied_span_tests.rs"]
 mod span_tests;
+
+#[cfg(test)]
+#[path = "applied_loop_trace_tests.rs"]
+mod loop_trace_tests;

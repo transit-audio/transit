@@ -1,0 +1,346 @@
+//! Sync output with a cycle range, end to end (issue 733): the real callback publishes the applied
+//! records of Play into a cycle range, cycle wraps and a cycle switched on while playing; the real
+//! transport sender schedules and dispatches them as the output worker would (each record observed
+//! a fixed output latency before the frame it describes is presented, every due message sent at its
+//! deadline); and two receiver models (song-position style and pattern style) say which step a
+//! receiver plays and when. Time is injected throughout: no device, no wall clock.
+#![allow(clippy::unwrap_used, clippy::panic)]
+use super::tests::{drained, fill};
+use super::*;
+use crate::player::MidiGuardUpdate;
+use crate::player::audio::{Audio, Command};
+use crate::player::midi_out::sync::{Message, Outcome, PortConfig, Sender};
+use transit_model::Session;
+use transit_time::{Range, Samples, TempoMap};
+
+/// A record reaches the worker this long before the frame it describes is presented (an output
+/// latency of about 7 ms plus one 128-frame block at 48 kHz).
+const LATENCY: u64 = 10_000_000;
+/// Samples per sixteenth and per bar at 120 BPM, 48 kHz, 4/4.
+pub(super) const SIXTEENTH: Samples = 6_000;
+pub(super) const BAR: Samples = 96_000;
+/// The start of bar 34 (Song Position 528).
+pub(super) const BAR_34: Samples = 33 * BAR;
+/// One MIDI clock period at 120 BPM, nanoseconds.
+const PULSE: f64 = 20_833_333.333;
+
+/// What the scenario does on the transport.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Action {
+    /// Play from `from`, looping `looped`.
+    Play { from: Samples, looped: Option<Range> },
+    /// Retarget the loop of the running transport.
+    SetLoop(Option<Range>),
+}
+
+/// One message on the wire: when it went out, its deadline, and the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Sent {
+    pub(super) at: u64,
+    pub(super) deadline: u64,
+    pub(super) message: Message,
+}
+
+/// A trace: every message sent, the deadline of the first Start record's position (the grid's
+/// origin), and that position.
+pub(super) struct Trace {
+    pub(super) sent: Vec<Sent>,
+    pub(super) origin_ns: u64,
+    pub(super) origin: Samples,
+}
+
+/// A device clock fit through `frame`: observations every 4 ms (192 frames) on the exact nominal
+/// line `1 s + frame / 48 kHz`, the last at or after `frame`, the map read at that observation.
+fn clock_through(audio: &mut Audio, frame: u64) {
+    use crate::device_clock::{ClockFitter, Observation, Quality, Stamp};
+    let key = audio.transport.clock_key;
+    let mut fitter = ClockFitter::new(key);
+    // At least 31 observations (the fit needs a window), so near frame 0 the last one is later.
+    let last = (frame / 192 + 1).max(30);
+    for i in last.saturating_sub(30)..=last {
+        let ns = i * 4_000_000;
+        let _ = fitter.observe(Observation {
+            key,
+            first_frame: i * 192,
+            frames: 192,
+            nominal_rate: 48_000,
+            stamp: Stamp {
+                host_callback_ns: 1_000_000_000 + ns,
+                backend_callback_ns: ns as i64,
+                backend_frame_ns: ns as i64,
+                quality: Quality::BackendEstimate,
+                offset_uncertainty_ns: None,
+            },
+        });
+    }
+    audio.transport.clock_map = Some(fitter.map().unwrap());
+    audio.transport.clock_now = Some(1_000_000_000 + last * 4_000_000);
+}
+
+/// The host time presenting output frame `frame` (the fixture's exact line).
+fn host_of(frame: u64) -> u64 {
+    1_000_000_000 + (frame * 62_500).div_ceil(3)
+}
+
+/// Run `script` (each action at the output frame offset, relative to the frame where the trace
+/// starts) for `frames` output frames in 128-frame blocks on a port configured `config`, with idle
+/// clock at 120 BPM going for a second before anything happens.
+pub(super) fn run(config: PortConfig, script: &[(u64, Action)], frames: u64) -> Trace {
+    let session = Session::default();
+    let map = std::sync::Arc::new(TempoMap::default());
+    let (control, mut audio, _shared) = super::super::tests::fixture_session(48_000, std::sync::Arc::new(session));
+    let (publisher, mut consumer) = channel(1);
+    audio.set_applied(publisher);
+    clock_through(&mut audio, 0);
+    fill(&mut audio, 128);
+    let mut control = control;
+    control.service(&mut super::super::tests::make);
+
+    let mut sender = Sender::new(1, 64);
+    let port = sender.add_port().unwrap();
+    sender.set_open(port, true);
+    sender.configure(port, config);
+    let request = sender.guard_request();
+    sender.guard_settled(request.revision, &MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
+    sender.bind(consumer.runtime(), consumer.watch());
+
+    let base = audio.transport.timeline.next_output();
+    let mut now = host_of(base).saturating_sub(1_000_000_000);
+    sender.set_idle_tempo(120.0, now);
+    let mut sent = Vec::new();
+    let mut origin = None;
+    let mut script = script.iter().copied().peekable();
+    let advance = |sender: &mut Sender, now: &mut u64, until: u64, sent: &mut Vec<Sent>| {
+        loop {
+            let next = sender.next_deadline().map_or(u64::MAX, |d| d.max(*now));
+            if next > until {
+                break;
+            }
+            *now = next;
+            let at = *now;
+            sender.dispatch(at, &mut |w| {
+                sent.push(Sent { at, deadline: w.deadline_ns, message: w.message });
+                Outcome::Sent
+            });
+        }
+        *now = (*now).max(until);
+    };
+    let mut done = 0;
+    while done < frames {
+        let frame = audio.transport.timeline.next_output();
+        while let Some(&(offset, action)) = script.peek() {
+            if base + offset > frame {
+                break;
+            }
+            script.next();
+            // The command is sent when the frame it is due at is about to be rendered: the worker is
+            // then one latency before that frame's presentation.
+            advance(&mut sender, &mut now, host_of(frame).saturating_sub(LATENCY), &mut sent);
+            match action {
+                Action::Play { from, looped } => drop(control.send_action(Command::Play { from, end: None, looped }, true).unwrap()),
+                Action::SetLoop(looped) => drop(control.send_action(Command::SetLoop(looped), false).unwrap()),
+            }
+        }
+        clock_through(&mut audio, frame);
+        fill(&mut audio, 128);
+        control.service(&mut super::super::tests::make);
+        for e in drained(&mut consumer) {
+            let arrival = e.host_ns.map_or(now, |h| h.saturating_sub(LATENCY));
+            advance(&mut sender, &mut now, arrival, &mut sent);
+            if origin.is_none() && e.kind == AppliedKind::Start {
+                origin = Some((e.host_ns.unwrap(), e.position.sample, e.compensation));
+            }
+            sender.observe(&e, &map, e.plan, now);
+        }
+        done += 128;
+    }
+    let end = host_of(base + frames);
+    advance(&mut sender, &mut now, end, &mut sent);
+    let (host, position, compensation) = origin.expect("a Start record");
+    assert_eq!(compensation, 0, "the fixture plan has no delay compensation");
+    control.retire(audio.plans, audio.actions);
+    Trace { sent, origin_ns: host, origin: position }
+}
+
+/// What a receiver does: the step (sixteenth, counted from bar 1) it plays and when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Step {
+    pub(super) at: u64,
+    pub(super) sixteenth: i64,
+}
+
+/// A song-position-style receiver: Song Position sets its position while stopped, Start sets it to
+/// zero, Continue resumes from it; while running each Clock plays the position it is at (a step
+/// when on a sixteenth) and then advances one pulse; Stop stops it; a Clock while stopped does
+/// nothing. `pattern`: a pattern-style receiver, which ignores Song Position.
+pub(super) fn receive(sent: &[Sent], pattern: bool) -> (Vec<Step>, Vec<(u64, &'static str)>) {
+    let (mut pulse, mut running) = (0i64, false);
+    let (mut steps, mut transport) = (Vec::new(), Vec::new());
+    for s in sent {
+        match s.message {
+            Message::SongPosition(n) if !running && !pattern => pulse = i64::from(n) * 6,
+            Message::SongPosition(_) => {}
+            Message::Start => {
+                pulse = 0;
+                running = true;
+                transport.push((s.at, "start"));
+            }
+            Message::Continue => {
+                running = true;
+                transport.push((s.at, "continue"));
+            }
+            Message::Stop => {
+                running = false;
+                transport.push((s.at, "stop"));
+            }
+            Message::Clock if running => {
+                if pulse % 6 == 0 {
+                    steps.push(Step { at: s.at, sixteenth: pulse / 6 });
+                }
+                pulse += 1;
+            }
+            Message::Clock => {}
+        }
+    }
+    (steps, transport)
+}
+
+/// The trace as text: each transport message and the clocks around it, times in ms from the
+/// grid's origin and in pulses, and each receiver's steps against transit's sixteenth then.
+pub(super) fn render(name: &str, trace: &Trace, looped: Option<Range>) -> String {
+    use std::fmt::Write;
+    let rel = |t: u64| (t as f64 - trace.origin_ns as f64) / 1e6;
+    let n0 = trace.origin / SIXTEENTH;
+    let mut out = format!("== {name}: origin sixteenth {n0} (sample {}), grid origin at 0.000 ms\n", trace.origin);
+    let mut clocks = 0;
+    let mut last_clock: Option<u64> = None;
+    for s in &trace.sent {
+        if s.message == Message::Clock {
+            clocks += 1;
+            last_clock = Some(s.at);
+            continue;
+        }
+        let _ = writeln!(
+            out,
+            "  {:>10.3} ms ({:>7.2} pulses) {:?}{} [{} F8 before, last F8 at {}]",
+            rel(s.at),
+            rel(s.at) * 1e6 / PULSE,
+            s.message,
+            if s.at > s.deadline { " LATE" } else { "" },
+            clocks,
+            last_clock.map_or("-".into(), |t| format!("{:.3} ms", rel(t))),
+        );
+    }
+    // The first clocks after each Start or Continue.
+    for (i, s) in trace.sent.iter().enumerate() {
+        if matches!(s.message, Message::Start | Message::Continue) {
+            let next: Vec<String> =
+                trace.sent[i + 1..].iter().filter(|c| c.message == Message::Clock).take(3).map(|c| format!("{:.3}", rel(c.at))).collect();
+            let _ = writeln!(out, "  after {:?} at {:.3} ms: first F8 at {} ms", s.message, rel(s.at), next.join(", "));
+        }
+    }
+    let transit = |t: u64| {
+        // Transit's sixteenth presented at t (on the grid: origin plus 125 ms a sixteenth), folded
+        // into the loop once the playhead reaches its end.
+        let k = ((t as f64 - trace.origin_ns as f64) / 125e6).round() as i64;
+        let s = trace.origin + k * SIXTEENTH;
+        match looped {
+            Some(r) if trace.origin < r.end && s >= r.end => (r.start + (s - r.end).rem_euclid(r.end - r.start)) / SIXTEENTH,
+            _ => s / SIXTEENTH,
+        }
+    };
+    for (label, pattern) in [("song-position receiver", false), ("pattern receiver", true)] {
+        let (steps, transport) = receive(&trace.sent, pattern);
+        let _ = writeln!(out, "  {label}: transport {:?}", transport.iter().map(|(t, m)| format!("{m}@{:.1}", rel(*t))).collect::<Vec<_>>());
+        let shown: Vec<String> = steps
+            .iter()
+            .take(40)
+            .map(|s| {
+                let step = if pattern { (s.sixteenth).rem_euclid(16) + 1 } else { s.sixteenth };
+                format!("{}@{:.1}(transit {})", step, rel(s.at), transit(s.at))
+            })
+            .collect();
+        let _ = writeln!(out, "    steps: {}", shown.join(" "));
+    }
+    out
+}
+
+fn config(song_position: bool) -> PortConfig {
+    PortConfig { transport: true, song_position, clock: true, idle_clock: true, output_delay_ms: 0.0 }
+}
+
+/// Every scenario of the hunt, printed (run with `--nocapture` to read them).
+#[test]
+fn print_every_loop_trace() {
+    let one_bar = Range { start: BAR_34, end: BAR_34 + BAR };
+    let off_bar = Range { start: BAR_34 + 3_000, end: BAR_34 + BAR + 3_000 };
+    let mut text = String::new();
+    for song in [true, false] {
+        let mode = if song { "SPP" } else { "Pattern" };
+        let cases: Vec<(&str, Vec<(u64, Action)>, Option<Range>)> = vec![
+            ("play at the cycle start (bar line), 3 laps", vec![(0, Action::Play { from: BAR_34, looped: Some(one_bar) })], Some(one_bar)),
+            ("play inside the cycle (sixteenth 5)", vec![(0, Action::Play { from: BAR_34 + 4 * SIXTEENTH, looped: Some(one_bar) })], Some(one_bar)),
+            ("play one bar before the cycle", vec![(0, Action::Play { from: BAR_34 - BAR, looped: Some(one_bar) })], Some(one_bar)),
+            ("play at a cycle start off the bar lines", vec![(0, Action::Play { from: off_bar.start, looped: Some(off_bar) })], Some(off_bar)),
+            ("play without a cycle (control)", vec![(0, Action::Play { from: BAR_34, looped: None })], None),
+            (
+                "cycle on while playing, playhead inside",
+                vec![(0, Action::Play { from: BAR_34, looped: None }), (36_000, Action::SetLoop(Some(one_bar)))],
+                Some(one_bar),
+            ),
+            (
+                "cycle on while playing, playhead before it",
+                vec![(0, Action::Play { from: BAR_34 - BAR, looped: None }), (36_000, Action::SetLoop(Some(one_bar)))],
+                Some(one_bar),
+            ),
+        ];
+        for (name, script, len) in cases {
+            let trace = run(config(song), &script, 4 * BAR as u64);
+            text.push_str(&render(&format!("{mode}: {name}"), &trace, len));
+        }
+    }
+    println!("{text}");
+}
+
+/// The transport messages of a trace (everything but Clock), with their send times.
+fn transport(trace: &Trace) -> Vec<(u64, Message)> {
+    trace.sent.iter().filter(|s| s.message != Message::Clock).map(|s| (s.at, s.message)).collect()
+}
+
+/// Play from stopped at a one-bar cycle's start on bar 34, as on the hardware: with Song Position
+/// the receiver gets Song Position 528 and Continue together, then the first Clock exactly at the
+/// named sixteenth's crossing (the position's own deadline), no Clock between them, and nothing
+/// else until the first wrap a bar later (no Stop after the start, no gap in the clock). A
+/// song-position receiver and a pattern receiver both play step 1 on transit's bar line and every
+/// sixteenth of the first lap on transit's grid. With Song Position off, Start alone, then the
+/// same first Clock.
+#[test]
+fn a_start_into_a_cycle_is_one_ordered_start_on_the_grid_until_the_first_wrap() {
+    let one_bar = Range { start: BAR_34, end: BAR_34 + BAR };
+    for song in [true, false] {
+        let trace = run(config(song), &[(0, Action::Play { from: BAR_34, looped: Some(one_bar) })], 2 * BAR as u64);
+        let messages = transport(&trace);
+        let start: &[Message] = if song { &[Message::SongPosition(528), Message::Continue] } else { &[Message::Start] };
+        let lap = 2_000_000_000;
+        let first_lap: Vec<_> = messages.iter().filter(|(at, _)| *at < trace.origin_ns + lap).collect();
+        assert_eq!(first_lap.iter().map(|(_, m)| *m).collect::<Vec<_>>(), start, "{messages:?}");
+        assert!(first_lap.iter().all(|(at, _)| *at == first_lap[0].0), "sent together: {first_lap:?}");
+        let sent_at = first_lap[0].0;
+        let clocks: Vec<u64> = trace.sent.iter().filter(|s| s.message == Message::Clock && s.at > sent_at).map(|s| s.at).collect();
+        assert_eq!(clocks[0], trace.origin_ns, "the first Clock is the named position's crossing");
+        // Every running Clock of the first lap on its crossing: no gap, no catch-up.
+        for (k, at) in clocks.iter().take(95).enumerate() {
+            let crossing = trace.origin_ns + (k as u64 * 1_000_000_000).div_ceil(48);
+            assert!(at.abs_diff(crossing) <= 1, "Clock {k} at {at}, crossing {crossing}");
+        }
+        for pattern in [false, true] {
+            let (steps, _) = receive(&trace.sent, pattern);
+            for (k, step) in steps.iter().take(16).enumerate() {
+                // Start (Song Position off) means song zero to a song-position receiver too (Pattern mode).
+                let expected = if pattern || !song { k as i64 } else { 528 + k as i64 };
+                assert_eq!(step.sixteenth, expected, "receiver (pattern {pattern}) step {k}");
+                assert!(step.at.abs_diff(trace.origin_ns + k as u64 * 125_000_000) <= 1, "{step:?} off transit's grid");
+            }
+        }
+    }
+}
