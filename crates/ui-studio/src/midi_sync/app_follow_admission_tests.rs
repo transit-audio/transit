@@ -53,6 +53,34 @@ fn another_port_with_the_source_devices_name_keeps_its_transport_buttons() {
     r.until("stopped by the second port's Stop button", stopped);
 }
 
+/// Another port attaching does not cancel what the attached ports offered before it (#733): the
+/// followed device's Start offered, then a second input attaches before any host step takes the
+/// Start; the Start still plays. The ordering is forced, not waited for: the second input is
+/// plugged in only after the source is followed, and it is attached by the Player's own service
+/// alone (no host step, so no take of the Start) before the host steps again.
+#[test]
+fn a_start_offered_before_another_port_attaches_still_plays() {
+    let fake = Fake::default();
+    let first = fake.add_input("Controller");
+    let mut r = Rig::new(fake, "sync-follow-attach-window");
+    r.until("the input is enumerated", |r| r.app.sync_world().inputs.iter().any(|p| p.name == "Controller"));
+    r.run("midi.sync_input", json!({"port": port_json_of(&first), "mode": "transport"})).unwrap();
+    r.until("the first is followed", |r| view(r).state == "following");
+    r.steps(2);
+    let second = r.fake.add_input("Controller");
+    send(&r, &first, &[START]);
+    // timing: stall-bound ten seconds catches a stuck MIDI device thread; success always requires the named state
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !player(&r).midi_status().is_ok_and(|s| s.open_input_ports.contains(&second)) {
+        assert!(std::time::Instant::now() < deadline, "did not reach: the second port attached by the Player's service alone");
+        player(&r).service().unwrap();
+        std::thread::yield_now();
+    }
+    assert!(!r.app.is_playing(), "no host step has taken the Start yet");
+    r.until("the first's Start plays", |r| r.app.is_playing());
+    assert_eq!(r.app.retained(), 0, "the source's Start plays from bar 1");
+}
+
 /// A missing stored source of another backend whose name a current input shares: the current
 /// input is not the source, so its Start is a transport button (plays from the cursor), not
 /// discarded as the source's.
