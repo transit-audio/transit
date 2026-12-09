@@ -213,7 +213,10 @@ under **Send sync to MIDI devices**, each MIDI output has:
   "Restarts the device's pattern; does not send song position."
 - **Idle clock** (on by default, acts only with Clock): keeps sending clock while transit is
   stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
-  locate the device.
+  locate the device. Set the device's own sync or clock source to its external MIDI input, not
+  automatic: a device that picks its source automatically may keep its own clock until a Start
+  arrives and ignore idle clock, while one set to external takes transit's tempo within about a
+  second.
 - **Delay**: sends this device's clock and transport later (positive) or earlier (negative), from
   -500 to 500 ms. Notes are not moved. A negative Delay larger than your output latency (plus any
   delay transit adds to line up plug-ins) is not reached in full yet: when you press Play, the
