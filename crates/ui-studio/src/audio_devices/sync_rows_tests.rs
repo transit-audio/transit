@@ -344,6 +344,10 @@ fn clock_and_idle_clock_apply_at_once_and_a_clock_only_card_says_to_reset_the_de
     assert_eq!(captions, [crate::midi_sync::CAPTION_WAITING], "configured sending by its Clock; no Pattern caption without Transport");
     t.click(mid(all(&t, "sync_idle_clock")[0].1));
     assert!(!t.app.ui.midi_sync.output(&port("Box")).unwrap().idle_clock, "enabled with Clock on");
+    // Hosted and stopped, Song Position off but Transport off: no Pattern caption (it needs Transport).
+    t.app.midi_sync.world = Some(world(&["Box"], vec![hosted("Box", Status::Stopped)], vec![]));
+    t.frames(3);
+    assert!(all(&t, "sync_caption").is_empty(), "{:?}", all(&t, "sync_caption"));
     // A Clock-only fault: the card and its second line.
     let record = SyncRecord { port: out("Box"), faults: 1, unresolved: true, last_resync: None, last_sent: None };
     t.app.midi_sync.world = Some(world(&["Box"], vec![hosted("Box", Status::Fault)], vec![record]));

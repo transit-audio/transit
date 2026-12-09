@@ -157,6 +157,18 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     let wires = close.run_all(at(58_000) + 1, at(70_000));
     assert_eq!(sent(&wires), [(Message::Stop, at(58_200))], "faulted at the too-close tick: its sticky Stop, nothing else");
     assert_eq!(close.sender.status(0, at(70_000)), Status::Fault);
+    // The same too-close deadline dispatched 600 frames after the last tick (its send time far
+    // enough apart): the deadline spacing alone faults it.
+    let mut late = Rig::new(clocked());
+    start(&mut late);
+    late.map = close.map.clone();
+    late.feed(record(1, AppliedKind::Basis, 10_101, true, 58_101), at(58_000) + 1);
+    let mut out = Vec::new();
+    late.sender.dispatch(at(58_600), &mut |w| {
+        out.push(*w);
+        Outcome::Sent
+    });
+    assert_eq!(out.iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Stop], "faulted by its deadline, sent nothing else");
 
     // 125 BPM: crossing 11 at sample 10560, 560 frames after crossing 10: continues.
     let mut kept = Rig::new(clocked());
