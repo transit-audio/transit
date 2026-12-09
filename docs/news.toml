@@ -239,3 +239,13 @@ bullets = [
   "The per-output Delay moves the clock as well as Start and Stop. A negative Delay larger than the output latency is not reached in full yet; the user guide says what to expect.",
   "Design record: ADR 0043 gains the clock-send policies (accepted by delegation, the maintainer may overturn the listed choices).",
 ]
+
+[[entries]]
+id = "landing-8720cdc9"
+kind = "landing"
+date = 2026-12-09T15:24:43Z
+url = "https://github.com/transit-audio/transit/compare/dda1260f...8720cdc9"
+bullets = [
+  "Track groups: when a group's only armable tracks sit more than 64 folders deep, R and I now say that the folder depth limit was reached (#779).",
+  "macOS: the app icon now ships with light and dark variants in the system's layered format, and the running app leaves the Dock icon to the bundle (#727). Not yet confirmed on a Mac.",
+]
