@@ -13,9 +13,6 @@
 
 use super::*;
 
-/// Largest lane piece endpoint magnitude eligible for stepping (ADR 0058 amendment, condition (e)).
-const STEPPING_BOUND_DB: f64 = 1_048_576.0; // B = 2^20 dB.
-
 #[cfg(test)]
 std::thread_local! {
     /// Test seam: evaluate every send level per sample, without the stepping (the reference the send
