@@ -31,7 +31,8 @@ pub fn record_engaged(phase: &TransportPhase) -> bool {
     )
 }
 
-/// The four capabilities with a host (record section 8).
+/// The four capabilities with a host (record section 8), and whether a real-time render runs
+/// (ADR 0066 rule 1.10).
 pub fn capabilities<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>, beside: Beside) -> Capabilities {
     let finalizing = beside.take_resources || requests.tracked().record_off;
     let work_outstanding = !requests.idle() || beside.held || beside.deferred > 0;
@@ -41,6 +42,7 @@ pub fn capabilities<S: Copy + Ord>(phase: &TransportPhase, requests: &Ledger<S>,
         finalizing,
         work_outstanding,
         exclusive_ok: *phase == TransportPhase::Stopped && !work_outstanding && !finalizing && !beside.faulted && !render,
+        rendering: render,
     }
 }
 

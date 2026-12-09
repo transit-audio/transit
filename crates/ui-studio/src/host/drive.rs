@@ -288,6 +288,7 @@ impl StudioApp {
                 finalizing: pass,
                 work_outstanding: false,
                 exclusive_ok: !self.engine.transport.playing && !pass && !render,
+                rendering: render,
             };
         }
         let l = &self.lifecycle;

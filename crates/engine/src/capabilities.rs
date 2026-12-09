@@ -15,6 +15,8 @@ pub struct Capabilities {
     pub work_outstanding: bool,
     /// An exclusive operation (a measurement, a real-time render) may start.
     pub exclusive_ok: bool,
+    /// A real-time render runs (the Rendering phase): the tempo map is held (ADR 0066 rule 1.10).
+    pub rendering: bool,
 }
 
 impl Capabilities {
@@ -25,6 +27,8 @@ impl Capabilities {
             finalizing: status.recording,
             work_outstanding: requests_queued,
             exclusive_ok: !(status.playing || status.recording),
+            // Only a host runs a real-time render.
+            rendering: false,
         }
     }
 }

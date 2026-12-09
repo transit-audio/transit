@@ -255,6 +255,10 @@ follows song position or one that restarts its pattern) is out of step by that m
 locate, loop or start puts it back in place. Many edits in a burst, such as dragging the tempo, can
 drop a few pulses, which also leaves the device out of step until then.
 
+Tempo is fixed while a take records (from Record through the count-in to Stop) and while a
+real-time render runs: a tempo edit, an undo or redo of one, or a MIDI file imported with its tempo
+map is refused and the status line says why, once per drag or wheel scroll.
+
 ## Following a MIDI device's transport
 
 transit can also follow one external device: its Start, Stop, Continue and Song Position then run

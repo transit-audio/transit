@@ -9,8 +9,19 @@ use transit_model::{Clip, EditMode, Fade, FadeShape, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |e, _| Ok(json!({"undone": e.undo()}))),
-        cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |e, _| Ok(json!({"redone": e.redo()}))),
+        cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |e, _| {
+            // ADR 0066 rule 1.10: an undo that changes the tempo map waits for the take or render.
+            if let Some(refused) = e.history_tempo_refused(false) {
+                return Err(refused);
+            }
+            Ok(json!({"undone": e.undo()}))
+        }),
+        cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |e, _| {
+            if let Some(refused) = e.history_tempo_refused(true) {
+                return Err(refused);
+            }
+            Ok(json!({"redone": e.redo()}))
+        }),
         cmd!(noundo "edit.squash_undo", "Squash Undo", [], None, "{n, label}", always, |e, p| {
             let bad = |m: &str| EngineError::BadParams("edit.squash_undo".into(), m.into());
             let n = p.get("n").and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("n (count) is required"))?;

@@ -33,6 +33,7 @@ pub mod slice_detect;
 pub mod step_input;
 pub mod take_laps;
 pub mod takes;
+pub mod tempo_lock;
 pub mod zone_read;
 
 use serde_json::{Value, json};
@@ -44,6 +45,7 @@ use transit_time::Samples;
 
 pub use capabilities::Capabilities;
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
+pub use tempo_lock::TempoLock;
 pub use transit_model as model;
 
 /// Shuts the third-party plugin hosts down, running the module exit of every plugin binary they
@@ -83,6 +85,10 @@ pub enum EngineError {
     Internal(String, String),
     #[error("Track is frozen; unfreeze to edit")]
     TrackFrozen,
+    /// A tempo-map change refused while a take is engaged or a real-time render runs (ADR 0066
+    /// rule 1.10). `again`: a later step of a merged gesture whose refusal was already said.
+    #[error("{}", .lock.text())]
+    TempoLocked { lock: TempoLock, again: bool },
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -240,6 +246,8 @@ pub struct Engine {
     retime_base: Option<Arc<Session>>,
     /// Set by a command that retimed material for a tempo change.
     retimed: bool,
+    /// The merged gesture whose tempo refusal was said ([`tempo_lock`]).
+    tempo_refused: Option<String>,
     /// Messages for the UI status line / agents.
     pub messages: Vec<String>,
     /// Messages pushed since creation; unlike `messages.len()` it still counts once the list is full.
@@ -344,6 +352,7 @@ impl Engine {
             tempo_gesture: None,
             retime_base: None,
             retimed: false,
+            tempo_refused: None,
             messages: Vec::new(),
             last_selection: None,
             imports: import::Imports::default(),
@@ -677,6 +686,9 @@ impl Engine {
     }
 
     pub fn undo(&mut self) -> bool {
+        if self.history_tempo_refused(false).is_some() {
+            return false;
+        }
         let Some(h) = self.undo.pop() else { return false };
         let cur = std::mem::replace(&mut self.doc, h.doc);
         self.keep_edit_mode(&cur);
@@ -691,6 +703,9 @@ impl Engine {
     }
 
     pub fn redo(&mut self) -> bool {
+        if self.history_tempo_refused(true).is_some() {
+            return false;
+        }
         let Some(h) = self.redo.pop() else { return false };
         let cur = std::mem::replace(&mut self.doc, h.doc);
         self.keep_edit_mode(&cur);
@@ -1001,6 +1016,10 @@ impl Engine {
         if Arc::ptr_eq(before, &self.doc) || !Arc::ptr_eq(saved, &self.saved) {
             return Ok(());
         }
+        // ADR 0066 rule 1.10: the map is held while a take is engaged or a real-time render runs.
+        if let Some(refused) = self.tempo_change_refused(before, &self.doc) {
+            return Err(refused);
+        }
         if let Some(path) = transit_model::new_cycle(before, &self.doc) {
             return Err(cmd::bad(id, format!("that route would create a routing loop: {}", transit_model::describe_cycle(&self.doc, &path))));
         }
@@ -1070,10 +1089,14 @@ impl Engine {
         let r = self.execute(id, params);
         self.retime_base = None;
         self.history_limit = limit;
-        let Ok(r) = r else {
-            self.tempo_gesture = gesture;
-            return r;
+        let r = match r {
+            Ok(r) => r,
+            Err(e) => {
+                self.tempo_gesture = gesture;
+                return Err(self.tempo_refusal_once(e, &key));
+            }
         };
+        self.tempo_refused = None;
         if std::mem::take(&mut self.retimed) {
             let journal_len = self.journal.len();
             // The journal keeps one step per gesture, which replays from the gesture's start.
@@ -1119,6 +1142,7 @@ impl Engine {
     pub fn end_merge(&mut self) {
         self.merge_key = None;
         self.tempo_gesture = None;
+        self.tempo_refused = None;
     }
 
     /// For commands that changed the tempo map from `old`: keep musical material on its bars

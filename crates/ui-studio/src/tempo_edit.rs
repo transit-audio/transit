@@ -163,9 +163,17 @@ impl StudioApp {
                 result
             }
         };
-        // A refused change (a clip or loop the new tempo would squeeze away) says why.
-        if let Err(e) = &result {
-            self.status.set(format!("Tempo not changed: {e}"));
+        match &result {
+            // Tempo is held while recording or rendering (ADR 0066 rule 1.10): the engine's text,
+            // said once per gesture, not once per wheel or drag step.
+            Err(transit_engine::EngineError::TempoLocked { again, lock }) => {
+                if !again {
+                    self.status.set(lock.text());
+                }
+            }
+            // A refused change (a clip or loop the new tempo would squeeze away) says why.
+            Err(e) => self.status.set(format!("Tempo not changed: {e}")),
+            Ok(_) => {}
         }
         result.is_ok()
     }
@@ -486,3 +494,7 @@ fn popup(app: &mut StudioApp, ctx: &egui::Context, field: Rect) {
     }
     app.tempo_ui.meter = Some(m);
 }
+
+#[cfg(test)]
+#[path = "tempo_edit_lock_tests.rs"]
+mod lock_tests;

@@ -246,7 +246,8 @@ fn kept_placement_requires_exclusive_admission() {
     let dir = transit_test_support::TestDir::created("kept-admission");
     let mut k = keep(scene(&dir.join("Takes"), Cause::Frozen, Timing::Plain), &dir.join("Autosave"), P);
     let idx = index(&k.root);
-    k.e.capabilities = Some(crate::Capabilities { record_engaged: false, finalizing: false, work_outstanding: false, exclusive_ok: false });
+    k.e.capabilities =
+        Some(crate::Capabilities { record_engaged: false, finalizing: false, work_outstanding: false, exclusive_ok: false, rendering: false });
     let before = state(&k.e);
     for target in [Target::Again, Target::NewTracks] {
         let err = place(&mut k.e, &k.root, &idx, P, target).unwrap_err();
