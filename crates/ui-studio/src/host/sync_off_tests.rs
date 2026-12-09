@@ -59,10 +59,11 @@ fn a_restored_sync_configuration_follows_nothing_and_changes_no_button_behavior(
     assert_eq!(restored.ui.midi_sync.requested_source().map(|i| i.port.name.as_str()), Some("Controller"));
     let controller = transit_model::midi_sync::SyncPort { backend: "winmm".into(), name: "Controller".into(), ..Default::default() };
     assert!(restored.ui.midi_sync.effective_source().is_none(), "no stored following: nothing is followed (state off)");
-    // Output activation (installment 1e): the stored Transport and Song Position act, Clock and
-    // Idle clock do not; the device-free Player has no MIDI port connected, so nothing is served.
+    // Output activation (installment 1e) and clock output (slice 2): the stored Transport, Song
+    // Position, Clock and Idle clock act; the device-free Player has no MIDI port connected, so
+    // nothing is served.
     let effective = restored.ui.midi_sync.effective_output(&controller);
-    assert_eq!((effective.transport, effective.song_position, effective.clock, effective.idle_clock), (true, true, false, false));
+    assert_eq!((effective.transport, effective.song_position, effective.clock, effective.idle_clock), (true, true, true, true));
     let world = restored.sync_world();
     assert_eq!(restored.served_sync_outputs(&world).map(|served| served.len()), Some(0), "a port that is not connected is never served");
     let mut plain = app(json!({}));

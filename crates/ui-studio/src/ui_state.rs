@@ -467,9 +467,10 @@ mod sync_prefs_tests {
         assert_eq!(serde_json::to_value(&restored).unwrap()["midi_sync"], stored, "written back as stored");
         assert!(restored.midi_sync.requested_source().is_some());
         assert!(restored.midi_sync.effective_source().is_none());
-        // Output activation (installment 1e): the restored Transport acts, Clock does not.
+        // Output activation (installment 1e) and clock output (slice 2): the restored Transport and
+        // Clock act; the stored Idle clock off is kept and acts as off.
         let out = &restored.midi_sync.outputs[0].port;
         let effective = restored.midi_sync.effective_output(out);
-        assert_eq!((effective.transport, effective.song_position, effective.clock, effective.idle_clock), (true, true, false, false));
+        assert_eq!((effective.transport, effective.song_position, effective.clock, effective.idle_clock), (true, true, true, false));
     }
 }
