@@ -123,7 +123,7 @@ impl Sender {
             // settled record (installment 1d, review finding 4).
             return self.set_plan(i, Plan::Unsettled { initial, from: *event });
         }
-        let (song, delay, transport, clock) = (p.config.song_position, p.config.delay_ns(), p.config.transport, p.config.clock);
+        let (song, delay, transport) = (p.config.song_position, p.config.delay_ns(), p.config.transport);
         let Some(prog) = Progression::new(event, map, delay) else { return self.set_plan(i, Plan::NoPresentation) };
         let Some(boundary) = prog.boundary() else { return self.set_plan(i, Plan::NoPresentation) };
         if !transport {
@@ -136,22 +136,12 @@ impl Sender {
         // with Clock disabled "retain the transport ordering"); its run's ticks catch up from q=0
         // ([`super::clock`]; review round 2, must-fix 3).
         if !song {
-            // Pattern: Start, ahead by the lead on an initial play, after the Stop otherwise. With
-            // Clock on, the first Clock is the first crossing at or after the position, a preparation
-            // lead after the Start (on a restart: the earliest crossing whose lead fits after the
-            // Stop).
-            let first = prog.first_crossing_at_or_after(prog.origin());
-            let (at, k) = if initial {
-                (boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())), first)
-            } else if !clock {
-                (boundary.max(earliest), first)
-            } else {
-                let fits = (first..).take(64).find_map(|k| {
-                    let at = prog.deadline_f(prog.crossing(k))? - prog.lead_at_crossing(k);
-                    (at >= earliest).then_some((at, k))
-                });
-                fits.unwrap_or((boundary.max(earliest), first))
-            };
+            // Pattern: Start, ahead by the lead on an initial play, at the boundary after the Stop on
+            // a restart, with Clock on as with it off. With Clock on, the first Clock is the first
+            // crossing at or after the position (the pattern's q=0), at least the minimum preparation
+            // lead after the Start's send ([`super::clock`]; review round 3, ruling 3).
+            let k = prog.first_crossing_at_or_after(prog.origin());
+            let at = if initial { boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())) } else { boundary.max(earliest) };
             if self.enqueue(i, Message::Start, at, now_ns) {
                 self.set_plan(i, Plan::Queued);
                 self.clock_begin(i, event, map, k, at, true, initial);

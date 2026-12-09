@@ -21,7 +21,7 @@ const SIXTEENTH: i64 = TICKS_PER_QUARTER / 4;
 /// The largest Song Position MIDI represents.
 pub(super) const MAX_SPP: i64 = 16_383;
 /// The preparation lead's minimum: 5 ms (ADR 0043 section 5).
-const MIN_LEAD_NS: i64 = 5_000_000;
+pub(super) const MIN_LEAD_NS: i64 = 5_000_000;
 const NS: i128 = 1_000_000_000;
 
 /// The sixteenth (from bar 1) the session position `position` is exactly at under `map`, if any:

@@ -289,23 +289,27 @@ fn a_clock_only_fault_sends_no_stop_and_resync_resumes_at_a_prepared_crossing() 
 }
 
 /// Pattern mode with Clock: Start a lead ahead and the first Clock at the first crossing; a playing
-/// locate sends Stop, then Start a lead before the earliest crossing whose lead fits after the Stop,
-/// then its Clock.
+/// locate sends Stop and Start at the boundary, as with Clock off, then the located crossing's Clock
+/// (review round 3, ruling 3), at least 5 ms after the Start.
 #[test]
-fn pattern_mode_with_clock_restarts_with_a_lead_before_the_first_clock() {
+fn pattern_mode_with_clock_restarts_at_the_boundary_and_clocks_from_the_located_crossing() {
     let mut rig = Rig::new(PortConfig { song_position: false, ..clocked() });
     rig.feed(record(0, AppliedKind::Start, 500, true, 48_000), H0);
     let wires = rig.run_all(H0, at(48_500));
     assert_eq!(sent(&wires), [(Message::Start, host(48_000) - LEAD), (Message::Clock, at(48_500))]);
     rig.run_all(at(48_500) + 1, host(96_000) - 100_000_000);
     rig.feed(record(1, AppliedKind::Locate, 5 * SIXTEENTH, true, 96_000), host(96_000) - 100_000_000);
-    let wires = rig.run_all(host(96_000) - 100_000_000 + 1, at(98_000));
-    let tail: Vec<_> = sent(&wires).into_iter().filter(|(m, d)| *m != Message::Clock || *d >= host(96_000)).collect();
-    // Crossing 30 (the jump itself) has no room for the lead; crossing 31 does.
-    assert_eq!(
-        tail,
-        [(Message::Stop, host(96_000)), (Message::Start, at(97_000) - LEAD), (Message::Clock, at(97_000)), (Message::Clock, at(98_000))]
-    );
+    let stamped = super::clock_review::run_stamped(&mut rig.sender, host(96_000) - 100_000_000 + 1, at(98_000));
+    let tail: Vec<_> = stamped.iter().filter(|(_, w)| w.message != Message::Clock || w.deadline_ns >= host(96_000)).collect();
+    // Crossing 30 is the jump itself: the pattern's q=0, held 5 ms after the Start.
+    let expected = [
+        (host(96_000), Message::Stop, host(96_000)),
+        (host(96_000), Message::Start, host(96_000)),
+        (host(96_000) + 5_000_000, Message::Clock, at(96_000)),
+        (at(97_000), Message::Clock, at(97_000)),
+        (at(98_000), Message::Clock, at(98_000)),
+    ];
+    assert_eq!(tail.iter().map(|(t, w)| (*t, w.message, w.deadline_ns)).collect::<Vec<_>>(), expected);
 }
 
 /// Before bar 1 with Song Position on: the receiver is held stopped and gets no Clock until its

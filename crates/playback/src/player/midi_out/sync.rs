@@ -255,6 +255,11 @@ pub struct Counts {
     /// Of the ticks sent, those timed through a presentation mapping lent by an earlier record (the
     /// record they followed had none: approximate, ADR 0043 section 5).
     pub ticks_approximate: u64,
+    /// Runs whose first tick went later than their catch-up could absorb: their ticks kept a
+    /// constant lateness (reported late, ADR 0043 section 5; review round 3, ruling 2).
+    pub late_runs: u64,
+    /// That constant lateness of the latest such run, nanoseconds.
+    pub late_run_ns: u64,
 }
 
 /// The guard update the caller is to request for the current configuration.
@@ -908,7 +913,7 @@ impl Sender {
                 match outcome {
                     Outcome::Sent => {
                         p.sticky_stop = false;
-                        Self::record_sent(p, Message::Stop, false);
+                        Self::record_sent(p, Message::Stop, false, now_ns);
                     }
                     Outcome::Failed => p.counts.failed += 1,
                 }
@@ -951,7 +956,7 @@ impl Sender {
             let draining = p.draining;
             let outcome = send(&wire);
             match outcome {
-                Outcome::Sent => Self::record_sent(p, wire.message, wire.late),
+                Outcome::Sent => Self::record_sent(p, wire.message, wire.late, now_ns),
                 Outcome::Failed => p.counts.failed += 1,
             }
             if draining {
@@ -1059,7 +1064,7 @@ impl Sender {
         out.into_iter().map(|e| e.wire).collect()
     }
 
-    fn record_sent(p: &mut Port, message: Message, late: bool) {
+    fn record_sent(p: &mut Port, message: Message, late: bool, now_ns: u64) {
         p.counts.sent += 1;
         p.counts.late += u64::from(late);
         p.last_sent = Some(message);
@@ -1069,8 +1074,9 @@ impl Sender {
                 if !matches!(p.plan, Plan::Fault { .. }) {
                     p.plan = Plan::Running;
                 }
-                // The run this start begins may tick now, never before.
-                p.clock.start_sent();
+                // The run this start begins may tick now, never before (its first tick at least the
+                // minimum preparation lead after this send).
+                p.clock.start_sent(now_ns);
             }
             Message::Stop => p.running = false,
             Message::SongPosition(_) | Message::Clock => {}

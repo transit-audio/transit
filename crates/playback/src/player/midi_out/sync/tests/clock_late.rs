@@ -1,7 +1,8 @@
 //! A late initial start with Clock on, and a held tick at a jump (ADR 0043 section 5, wire
 //! ordering): a late start is sent in order and reported late, with the same transport bytes as with
-//! Clock off; its run's ticks go from q=0 in order, none skipped, none closer than half a period to
-//! the one before by send time, until they are back on their deadlines; a tick held after a stall
+//! Clock off; its run's first tick goes at least 5 ms after the Start or Continue, and its ticks go
+//! from q=0 in order, none skipped, none closer than half a period to the one before by send time,
+//! until they are back on their deadlines; a tick held after a stall
 //! never goes between a jump's Stop and its Continue. Every record, time and outcome is injected (the
 //! fixture of `tests.rs`: 48 kHz, 120 BPM, one clock period is 1000 samples).
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -15,7 +16,7 @@ const P120: f64 = 1e9 / 48.0;
 /// A pattern-style receiver: Start resets its count to zero, so the next Clock is its pattern's
 /// q=0; Continue resumes counting; Stop stops it; Song Position is ignored. Returns every counted
 /// Clock: (count, deadline).
-fn receive_pattern(wires: &[Wire]) -> Vec<(i64, u64)> {
+pub(super) fn receive_pattern(wires: &[Wire]) -> Vec<(i64, u64)> {
     let (mut running, mut count) = (false, 0i64);
     let mut out = Vec::new();
     for w in wires {
@@ -80,6 +81,13 @@ fn late_start(song: bool, position: i64, delay_ms: f64, observed_after: i64) {
     for pair in ticks.windows(2) {
         assert!((pair[1].0 - pair[0].0) as f64 >= P120 / 2.0, "{what}: sent at {} then {}", pair[0].0, pair[1].0);
     }
+    // The first Clock goes at least the record's 5 ms minimum preparation lead after the start
+    // message's actual send (review round 3, must-fix 1), and the catch-up compresses at most six
+    // ticks (review round 3, ruling 2).
+    let start_sent = stamped.iter().find(|(_, w)| matches!(w.message, Message::Start | Message::Continue)).unwrap().0;
+    assert!(ticks[0].0 >= start_sent + 5_000_000, "{what}: the start message sent at {start_sent}, the first Clock at {}", ticks[0].0);
+    let compressed = ticks.windows(2).filter(|pair| ((pair[1].0 - pair[0].0) as f64) < P120 - 1.0).count();
+    assert!(compressed <= 6, "{what}: {compressed} compressed ticks");
     let caught = ticks.iter().position(|&(sent, deadline)| sent <= deadline).unwrap();
     assert!(caught <= 5, "{what}: caught up at tick {caught}");
     assert!(ticks[caught..].iter().all(|&(sent, deadline)| sent <= deadline), "{what}: stays on its deadlines");
@@ -90,14 +98,16 @@ fn late_start(song: bool, position: i64, delay_ms: f64, observed_after: i64) {
 }
 
 /// Review round 2, must-fix 3: Delay -20 ms and -50 ms with 10 ms of output latency (the start's own
-/// crossing already past when its record is observed: 10 ms, then 40 ms, about two periods), and a
-/// worker 5 ms late with no delay, on a pattern-style and a song-style receiver, from song zero; and
-/// a nonzero initial play (sixteenth 4) on a song-style receiver.
+/// crossing already past when its record is observed: 10 ms, then 40 ms, about two periods), Delay
+/// -30 ms with 5 ms of latency (review round 3: 25 ms late), and a worker 5 ms late with no delay, on
+/// a pattern-style and a song-style receiver, from song zero; and a nonzero initial play (sixteenth
+/// 4) on a song-style receiver. Each first Clock goes at least 5 ms after its Start or Continue.
 #[test]
 fn a_late_initial_start_sends_the_same_transport_bytes_and_catches_its_clock_up_from_q0() {
     for song in [false, true] {
         late_start(song, 0, -20.0, -10_000_000);
         late_start(song, 0, -50.0, -10_000_000);
+        late_start(song, 0, -30.0, -5_000_000);
         late_start(song, 0, 0.0, 5_000_000);
     }
     late_start(true, 24_000, -50.0, -10_000_000);
