@@ -137,6 +137,31 @@ fn the_clock_follows_the_device_clock_through_the_callbacks_spans() {
     assert_eq!(sender.counts(0).faults, 0);
 }
 
+/// Publishing running spans on the callback allocates nothing (the callback's whole fill measured,
+/// across 0.2 s of blocks that publish spans).
+#[test]
+fn publishing_running_spans_on_the_callback_allocates_nothing() {
+    let (mut control, mut audio, _shared) = super::super::tests::fixture_session(48_000, Arc::new(Session::default()));
+    let (publisher, mut consumer) = channel(1);
+    audio.set_applied(publisher);
+    audio.transport.clock_map = Some(ClockMap::linear_ns_for_test(audio.transport.clock_key, H0, 1e9 / 48_000.0 * 1.000_03));
+    audio.transport.clock_now = Some(H0);
+    fill(&mut audio, 64);
+    control.service(&mut super::super::tests::make);
+    control.send_action(Command::Play { from: 0, end: None, looped: None }, true).unwrap();
+    fill(&mut audio, 64);
+    let mut out = [0.0f32; 128];
+    let ((), heap) = transit_rt::testing::measure(|| {
+        for _ in 0..150 {
+            super::super::tests::fill(&mut audio, &mut out);
+        }
+    });
+    assert!(heap.is_zero(), "{heap:?}");
+    let spans = drained(&mut consumer).iter().filter(|e| e.kind == AppliedKind::Span).count();
+    assert!(spans >= 1, "a span within 9600 frames: {spans}");
+    control.retire(audio.plans, audio.actions);
+}
+
 /// A span goes to the sender lane only; every other record to both lanes.
 #[test]
 fn a_running_span_goes_to_the_sender_lane_only() {

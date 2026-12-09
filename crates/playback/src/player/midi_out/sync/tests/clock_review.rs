@@ -264,6 +264,18 @@ fn a_canceled_start_cancels_its_runs_ticks() {
     let wires = rig.run_all(host(48_000), host(48_000) + 1_000_000_000);
     assert!(wires.is_empty(), "nothing at all: {:?}", sent(&wires));
     assert_eq!(rig.sender.counts(0).ticks, 0);
+
+    // With Idle clock on, the canceled run leaves nothing behind: idle ticks go on past the canceled
+    // Start's deadline, through the whole second, and none is a running crossing.
+    let mut rig = Rig::new(PortConfig { output_delay_ms: 50.0, ..clocked() });
+    rig.sender.set_idle_tempo(120.0, H0);
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), host(48_000) - 10_000_000);
+    rig.feed(record(1, AppliedKind::Stop, 2_400, false, 50_400), host(48_000));
+    let wires = rig.run_all(host(48_000), host(48_000) + 1_000_000_000);
+    assert!(wires.iter().all(|w| w.message == Message::Clock), "{:?}", sent(&wires));
+    assert!(wires.len() >= 45, "idle clock goes on: {} ticks", wires.len());
+    let running = |t: u64| (0..60).any(|k| t == at(48_000 + 1000 * k) + 50_000_000);
+    assert!(wires.iter().all(|w| !running(w.deadline_ns)), "{:?}", sent(&wires));
 }
 
 /// Review item 9: a loop wrap whose record arrives after the old lap's last tick went (the old run
