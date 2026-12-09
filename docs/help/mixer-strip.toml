@@ -37,12 +37,12 @@ text = "Hear the track's live input through the mixer. Audio tracks only."
 [[entry]]
 id = "mixer_strip.group_arm"
 name = "Group record arm (R)"
-text = "On a group's strip: arms every track in the group that can record, nested groups included, and disarms them all when all are armed. A bar under the letter means only some are armed; a click arms the rest."
+text = "On a group's strip: arms every eligible member (every track in the group that can record), nested groups included, and disarms them all when all are armed. A bar under the letter means only some are armed; a click arms the rest."
 
 [[entry]]
 id = "mixer_strip.group_monitor"
 name = "Group input monitor (I)"
-text = "On a group's strip: turns input monitoring on for every track in the group, nested groups included, and off again when all are on. A bar under the letter means only some are on; a click turns on the rest."
+text = "On a group's strip: turns input monitoring on for every eligible member, nested groups included (a track without an input monitor is skipped), and off again when all are on. A bar under the letter means only some are on; a click turns on the rest."
 
 [[entry]]
 id = "mixer_strip.mono"

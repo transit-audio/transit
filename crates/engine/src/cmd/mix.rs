@@ -40,7 +40,7 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
-        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool}; a plain group target arms its eligible members (nested plain groups, racks as leaves); a frozen track is not armed and is named in `notice`", has_selection, |e, p| {
+        cmd!(noundo "mix.record_arm", "Record Enable", [], None, "{tracks?, value?: bool}; a plain group target arms its eligible members (nested plain groups, racks as leaves); a frozen track is not armed and is named in `notice`", has_selection, |e, p| {
             super::mix_arm::toggle_members(
                 e,
                 p,
@@ -53,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 transit_model::Track::can_record_arm,
             )
         }),
-        cmd!(noundo "mix.input_monitor", "Input Monitoring", [], Some("Shift+I"), "{tracks?, value?: bool}; a plain group target monitors its eligible members (nested plain groups, racks as leaves)", has_selection, |e, p| {
+        cmd!(noundo "mix.input_monitor", "Input Monitoring", [], None, "{tracks?, value?: bool}; a plain group target monitors its eligible members (nested plain groups, racks as leaves)", has_selection, |e, p| {
             super::mix_arm::toggle_members(
                 e,
                 p,

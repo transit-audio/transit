@@ -32,13 +32,13 @@ impl GroupButtons {
     pub fn tip(&self, arm: bool) -> &'static str {
         match (arm, if arm { self.can_arm } else { self.can_monitor }, if arm { self.arm } else { self.monitor }) {
             (true, false, _) => "No track in this group can record",
-            (true, true, Lit::Off) => "Arm every track in this group",
+            (true, true, Lit::Off) => "Arm every eligible member of this group",
             (true, true, Lit::Partial) => "Some tracks in this group are armed: click to arm the rest",
-            (true, true, Lit::On) => "Disarm every track in this group",
+            (true, true, Lit::On) => "Disarm every eligible member of this group",
             (false, false, _) => "No track in this group has input monitoring",
-            (false, true, Lit::Off) => "Monitor the input of every track in this group",
+            (false, true, Lit::Off) => "Monitor the input of every eligible member of this group",
             (false, true, Lit::Partial) => "Some tracks in this group are monitored: click to monitor the rest",
-            (false, true, Lit::On) => "Stop monitoring every track in this group",
+            (false, true, Lit::On) => "Stop monitoring every eligible member of this group",
         }
     }
 }

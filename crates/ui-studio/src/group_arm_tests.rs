@@ -404,3 +404,22 @@ fn a_frozen_member_counts_only_when_armed_and_its_own_r_says_why() {
     s.track_mut(snare).unwrap().mixer.record_arm = false;
     assert_eq!(of(&s).arm, Lit::Partial);
 }
+
+#[test]
+fn the_group_buttons_name_eligible_members_and_the_arm_commands_claim_no_shortcut() {
+    use crate::group_arm::GroupButtons;
+    for (arm, monitor) in [(Lit::Off, Lit::Off), (Lit::On, Lit::On), (Lit::Partial, Lit::Partial)] {
+        let g = GroupButtons { arm, monitor, can_arm: true, can_monitor: true };
+        for is_arm in [true, false] {
+            let tip = g.tip(is_arm);
+            assert!(!tip.contains("every track"), "the tip says every track: {tip}");
+            if !matches!(tip, t if t.starts_with("Some tracks")) {
+                assert!(tip.contains("every eligible member"), "{tip}");
+            }
+        }
+    }
+    // Nothing binds Shift+R or Shift+I to these commands, so the registry claims no key for them.
+    for id in ["mix.record_arm", "mix.input_monitor"] {
+        assert_eq!(transit_engine::find_command(id).unwrap().shortcut, None, "{id}");
+    }
+}
