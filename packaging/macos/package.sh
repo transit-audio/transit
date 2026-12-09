@@ -11,6 +11,11 @@
 #   MACOS_KEYCHAIN        keychain holding the identity (optional)
 # Notarization (env; all three needed, and a real identity):
 #   APPLE_ID, APPLE_PASSWORD (app-specific password), APPLE_TEAM_ID
+# App icon (env):
+#   TRANSIT_ICON_CAR      a prebuilt Assets.car (compiled from assets/app-icon/transit.icon by
+#                         compile-app-icon.sh, as the release's macOS 26 icon job does). Unset: this
+#                         script compiles it, which needs Xcode 26 on a macOS that can run its
+#                         asset compiler (macOS 26).
 set -euo pipefail
 # shellcheck source=../env.sh
 . "$(dirname "${BASH_SOURCE[0]}")/../env.sh"
@@ -22,7 +27,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --arch) ARCH="$2"; shift 2 ;;
     --skip-build) SKIP_BUILD=1; shift ;;
-    -h | --help) sed -n '2,15p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,18p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -57,10 +62,20 @@ echo "==> transit $VERSION for macOS ($ARCH), identity: $IDENTITY, notarize: $NO
 # ---- app icon ----------------------------------------------------------------------------------
 # The macOS 26 icon with our own dark variant (#727): Assets.car compiled from
 # assets/app-icon/transit.icon by actool from Xcode 26 (TRANSIT_ICON_XCODE picks one for that step
-# only). Compiled first, so a broken icon fails in seconds and not after the Rust builds; it goes
+# only), or taken prebuilt from TRANSIT_ICON_CAR (the release compiles it in its own job on a
+# macOS 26 runner, since Xcode 26's asset compiler crashed on the macOS 15 image that builds the
+# binary). Settled first, so a broken icon fails in seconds and not after the Rust builds; it goes
 # into the bundle below. Kept outside $WORK, which is wiped before the bundle is assembled.
-ICON_OUT="$CARGO_TARGET_DIR/macos-app-icon"
-bash "$HERE/compile-app-icon.sh" "$ICON_OUT"
+if [ -n "${TRANSIT_ICON_CAR:-}" ]; then
+  [ -s "$TRANSIT_ICON_CAR" ] ||
+    { echo "error: TRANSIT_ICON_CAR=$TRANSIT_ICON_CAR is missing or empty" >&2; exit 1; }
+  ICON_CAR="$TRANSIT_ICON_CAR"
+  echo "==> app icon: prebuilt $ICON_CAR ($(wc -c <"$ICON_CAR" | tr -d ' ') bytes), not compiled here"
+else
+  ICON_OUT="$CARGO_TARGET_DIR/macos-app-icon"
+  bash "$HERE/compile-app-icon.sh" "$ICON_OUT"
+  ICON_CAR="$ICON_OUT/Assets.car"
+fi
 
 # ---- build -------------------------------------------------------------------------------------
 if [ "$SKIP_BUILD" = 0 ]; then
@@ -149,7 +164,7 @@ cp "$ROOT/assets/app-icon/transit.icns" "$APP/Contents/Resources/transit.icns"
 # The compiled icon catalog (see "app icon" above). Only Assets.car goes into the bundle: actool's
 # own .icns and partial plist stay in the scratch folder. The .icns above stays for document icons
 # and as the last fallback.
-cp "$ICON_OUT/Assets.car" "$APP/Contents/Resources/Assets.car"
+cp "$ICON_CAR" "$APP/Contents/Resources/Assets.car"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
   -e "s/@BUILD_SHA@/${TRANSIT_BUILD_SHA:-unknown}/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
@@ -164,6 +179,17 @@ done
 cmp "$ROOT/assets/app-icon/transit.icns" "$APP/Contents/Resources/transit.icns" ||
   { echo "error: Contents/Resources/transit.icns is not assets/app-icon/transit.icns" >&2; exit 1; }
 [ -s "$APP/Contents/Resources/Assets.car" ] || { echo "error: Contents/Resources/Assets.car is missing" >&2; exit 1; }
+if [ -n "${TRANSIT_ICON_CAR:-}" ]; then
+  # A prebuilt catalog was listed where it was compiled. This host's assetutil may be too old to
+  # read a catalog from Xcode 26; when it can read it, the icon's name must be in it.
+  if assetutil --info "$APP/Contents/Resources/Assets.car" >"$WORK/assetutil.json" 2>/dev/null; then
+    grep -q '"transit"' "$WORK/assetutil.json" ||
+      { cat "$WORK/assetutil.json" >&2; echo "error: assetutil lists nothing named 'transit' in Contents/Resources/Assets.car (listing above)" >&2; exit 1; }
+    echo "==> app icon: assetutil on this host lists 'transit' in Contents/Resources/Assets.car"
+  else
+    echo "==> app icon: assetutil on this host cannot read Assets.car; its listing was verified in the icon job"
+  fi
+fi
 
 # Drop extended attributes picked up during the build (quarantine, FinderInfo) before signing:
 # `codesign --verify --strict` rejects them, and nothing after signing may touch the bundle.

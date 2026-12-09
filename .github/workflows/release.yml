@@ -1,8 +1,9 @@
 # Builds transit for Windows, macOS and Linux and attaches the archives to the GitHub Release for
 # the tag. Linux is unsigned; Windows is unsigned unless the optional signing secrets are set
-# (docs/releasing.md). macOS ships transit.app on a DMG (packaging/macos/package.sh),
-# ad-hoc signed unless the optional signing secrets are set (docs/releasing.md), plus a tarball with
-# the bare binary and the bench harness. Windows ships one zip and one MSI (packaging/windows/transit.wxs):
+# (docs/releasing.md). macOS ships transit.app on a DMG (packaging/macos/package.sh, in the
+# macos-dmg job with the app icon compiled by the app-icon job), ad-hoc signed unless the optional
+# signing secrets are set (docs/releasing.md), plus a tarball with the bare binary and the bench
+# harness (from the build matrix). Windows ships one zip and one MSI (packaging/windows/transit.wxs):
 # transit-<ver>-windows-x86_64 (native WASAPI and native ASIO); the Linux archives carry native JACK. Every archive also carries the audio-bench
 # harness and BENCH-README.txt so testers can measure their interfaces without building.
 name: Release
@@ -155,65 +156,6 @@ jobs:
           ASIO is a trademark of Steinberg Media Technologies GmbH, registered in Europe and other countries.
           "@ | Set-Content -Encoding utf8 "$d/README-WINDOWS.txt"
           Compress-Archive -Path $d -DestinationPath "$d.zip"
-      # Optional: with all five secrets set, import the Developer ID certificate into a temporary
-      # keychain and hand its identity to package.sh, which signs (hardened runtime, entitlements),
-      # notarizes with notarytool --wait and staples. Without them package.sh signs ad hoc.
-      - name: Import signing certificate (macOS, optional)
-        if: runner.os == 'macOS'
-        shell: bash
-        env:
-          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          if [ -z "$MACOS_CERTIFICATE_P12" ] || [ -z "$MACOS_CERTIFICATE_PASSWORD" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_TEAM_ID" ] || [ -z "$APPLE_APP_PASSWORD" ]; then
-            echo "Signing secrets not all set: skipping signing and notarization (ad-hoc signed DMG)."
-            exit 0
-          fi
-          kc="$RUNNER_TEMP/transit-signing.keychain-db"
-          kcpw="$(uuidgen)"
-          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          security create-keychain -p "$kcpw" "$kc"
-          security set-keychain-settings -lut 21600 "$kc"
-          security unlock-keychain -p "$kcpw" "$kc"
-          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc"
-          security list-keychains -d user -s "$kc" login.keychain-db
-          rm -f "$RUNNER_TEMP/certificate.p12"
-          identity="$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application:.*\)".*/\1/p' | head -n 1)"
-          if [ -z "$identity" ]; then echo "::error::no Developer ID Application identity in the certificate"; exit 1; fi
-          {
-            echo "MACOS_SIGN_IDENTITY=$identity"
-            echo "MACOS_KEYCHAIN=$kc"
-            echo "APPLE_ID=$APPLE_ID"
-            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
-            echo "APPLE_PASSWORD=$APPLE_APP_PASSWORD"
-          } >> "$GITHUB_ENV"
-          echo "Signing with: $identity (notarization on)"
-      # The app icon (assets/app-icon/transit.icon) compiles only with actool from Xcode 26 or later,
-      # which this image has installed but not as its default. package.sh takes it for that one
-      # actool call (TRANSIT_ICON_XCODE); the Rust build keeps the default Xcode and SDK. Fails when
-      # no Xcode 26 is installed. Same selection as macos-icon.yml.
-      - name: Select Xcode 26 for the app icon (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          xcode="$(bash packaging/macos/newest-xcode.sh)"
-          echo "App icon: actool from $xcode (default Xcode: $(xcode-select -p))"
-          echo "TRANSIT_ICON_XCODE=$xcode" >> "$GITHUB_ENV"
-      # transit.app on a drag-to-Applications DMG. package.sh builds the aarch64 binary itself (a second,
-      # app-only compile), signs inside-out, verifies, and notarizes and staples when the step above
-      # exported the credentials. The bare-binary tarball below stays: it carries audio-bench.
-      - name: Package transit.app DMG (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then export TRANSIT_VERSION="${GITHUB_REF_NAME#v}"; fi
-          chmod +x packaging/macos/package.sh
-          DIST="$PWD/dist-dmg" packaging/macos/package.sh --arch aarch64
-          cp dist-dmg/transit-v*-macos-arm64.dmg .
       - name: Package (macOS, Linux)
         if: runner.os != 'Windows'
         shell: bash
@@ -253,7 +195,6 @@ jobs:
             transit-*.zip
             transit-*.msi
             transit-*.tar.gz
-            transit-*.dmg
       # AppImage, deb and rpm from packaging/linux/package.sh, built from the binary the Build step
       # already produced (--skip-build). The tar.gz format is left out on purpose: the tarball above
       # is the Linux archive (it also carries audio-bench) and is uploaded before this step, so a
@@ -293,8 +234,108 @@ jobs:
             transit-*.deb
             transit-*.rpm
 
+  # The macOS app icon (#727). Xcode 26's asset compiler crashed on the macos-15 image that builds
+  # the binary, so assets/app-icon/transit.icon is compiled here on macos-26 with its default Xcode
+  # (packaging/macos/icon-job.sh, the same script as macos-icon.yml: the generator check, an actool
+  # of major version exactly 26, the compile, the assertions and the assetutil listing). The
+  # compiled Assets.car goes to the macos-dmg job as an artifact. Only that job waits for this one:
+  # the build matrix does not, and a failed icon skips the DMG and with it the publish job.
+  app-icon:
+    name: macos-app-icon
+    if: ${{ !inputs.discord_test }}
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check, compile and list the app icon
+        shell: bash
+        run: bash packaging/macos/icon-job.sh "$RUNNER_TEMP/app-icon"
+      # Not named transit-*: the publish job downloads only those, so this never reaches the release.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-app-icon
+          path: |
+            ${{ runner.temp }}/app-icon/Assets.car
+            ${{ runner.temp }}/app-icon/assetutil.json
+          if-no-files-found: error
+
+  # transit.app on a drag-to-Applications DMG, on the macos-15 image with its default Xcode and SDK
+  # (the binary's toolchain is unchanged by the icon job). package.sh builds the aarch64 binary
+  # itself, takes the icon job's Assets.car (TRANSIT_ICON_CAR), signs inside-out, verifies, and
+  # notarizes and staples when the certificate step exported the credentials.
+  macos-dmg:
+    name: macos-arm64-dmg
+    needs: app-icon
+    if: ${{ !inputs.discord_test }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: macos-arm64-dmg
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-app-icon
+          path: ${{ runner.temp }}/app-icon
+      # Optional: with all five secrets set, import the Developer ID certificate into a temporary
+      # keychain and hand its identity to package.sh, which signs (hardened runtime, entitlements),
+      # notarizes with notarytool --wait and staples. Without them package.sh signs ad hoc.
+      - name: Import signing certificate (macOS, optional)
+        shell: bash
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERTIFICATE_P12" ] || [ -z "$MACOS_CERTIFICATE_PASSWORD" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_TEAM_ID" ] || [ -z "$APPLE_APP_PASSWORD" ]; then
+            echo "Signing secrets not all set: skipping signing and notarization (ad-hoc signed DMG)."
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/transit-signing.keychain-db"
+          kcpw="$(uuidgen)"
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$kc"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc"
+          security list-keychains -d user -s "$kc" login.keychain-db
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          identity="$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application:.*\)".*/\1/p' | head -n 1)"
+          if [ -z "$identity" ]; then echo "::error::no Developer ID Application identity in the certificate"; exit 1; fi
+          {
+            echo "MACOS_SIGN_IDENTITY=$identity"
+            echo "MACOS_KEYCHAIN=$kc"
+            echo "APPLE_ID=$APPLE_ID"
+            echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            echo "APPLE_PASSWORD=$APPLE_APP_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "Signing with: $identity (notarization on)"
+      - name: Package transit.app DMG
+        shell: bash
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then export TRANSIT_VERSION="${GITHUB_REF_NAME#v}"; fi
+          chmod +x packaging/macos/package.sh
+          TRANSIT_ICON_CAR="$RUNNER_TEMP/app-icon/Assets.car" DIST="$PWD/dist-dmg" packaging/macos/package.sh --arch aarch64
+          cp dist-dmg/transit-v*-macos-arm64.dmg .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transit-macos-arm64-dmg
+          path: transit-v*-macos-arm64.dmg
+          if-no-files-found: error
+
   publish:
-    needs: build
+    needs: [build, macos-dmg]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     # contents: the release and its files. id-token and attestations: the build provenance
@@ -309,9 +350,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: src
+      # Only the release files (every one is named transit-*), not the macos-app-icon artifact.
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: transit-*
           merge-multiple: true
       # Build provenance: a signed statement, stored by GitHub, that each file below was built by this
       # workflow from this tag's commit. Anyone can check a download with

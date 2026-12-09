@@ -40,8 +40,9 @@ Releases are tag-driven. `.github/workflows/release.yml` does the building.
      (native WASAPI and native ASIO; see below). Unsigned unless the
      Windows signing secrets below are set. SmartScreen may ask for "More info", then "Run anyway".
    - macOS arm64: `transit-v<version>-macos-arm64.dmg` (`transit.app` with a drag-to-Applications
-     window, built by `packaging/macos/package.sh`) and a `macos-arm64` tarball with the bare binary
-     and `audio-bench`. Ad-hoc signed and not notarized unless the signing secrets below are set.
+     window, built by `packaging/macos/package.sh` in the `macos-dmg` job, with the app icon compiled
+     on macOS 26 by the `app-icon` job; a failed icon job skips the DMG and the publish job) and a
+     `macos-arm64` tarball with the bare binary and `audio-bench`. Ad-hoc signed and not notarized unless the signing secrets below are set.
      If macOS blocks the app, run `xattr -dr com.apple.quarantine /Applications/transit.app` or
      right-click it and choose Open.
    - Linux x86_64: tarball, AppImage, deb and rpm, built with the native JACK backend (`native-jack`;

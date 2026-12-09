@@ -1,9 +1,10 @@
-# The macOS app icon check (#727): compiles assets/app-icon/transit.icon with actool from Xcode 26 or
-# later, as the release does (packaging/macos/compile-app-icon.sh), so a broken .icon fails on the
-# pull request that breaks it and not at release time. Its own workflow, on its own paths, so it
-# never gates the main CI. It also checks that the .icon is what its generator writes. A weekly run
-# shows runner image drift (the Xcode list changing) without a change to these paths, and the
-# compiled Assets.car and the assetutil listing are kept as an artifact for anyone with a Mac.
+# The macOS app icon check (#727): runs the release's app-icon job (packaging/macos/icon-job.sh, the
+# same script on the same macos-26 image: the generator check, an actool of major version exactly
+# 26, the compile into Assets.car, the assertions and the assetutil listing), so a broken .icon or
+# a runner change fails on the pull request or the weekly run and not at release time. Its own
+# workflow, on its own paths, so it never gates the main CI. A weekly run shows runner image drift
+# (the default Xcode moving) without a change to these paths, and the compiled Assets.car and the
+# assetutil listing are kept as an artifact for anyone with a Mac.
 name: macos-icon
 
 on:
@@ -14,7 +15,7 @@ on:
       - 'assets/app-icon/transit.svg'
       - 'packaging/macos/app-icon.py'
       - 'packaging/macos/compile-app-icon.sh'
-      - 'packaging/macos/newest-xcode.sh'
+      - 'packaging/macos/icon-job.sh'
       - '.github/workflows/macos-icon.yml'
   pull_request:
     paths:
@@ -22,7 +23,7 @@ on:
       - 'assets/app-icon/transit.svg'
       - 'packaging/macos/app-icon.py'
       - 'packaging/macos/compile-app-icon.sh'
-      - 'packaging/macos/newest-xcode.sh'
+      - 'packaging/macos/icon-job.sh'
       - '.github/workflows/macos-icon.yml'
   schedule:
     - cron: '17 6 * * 1'
@@ -38,22 +39,14 @@ concurrency:
 jobs:
   compile:
     name: macOS app icon compiles
-    # The release's macOS image, so this tries the same Xcode selection the release uses.
-    runs-on: macos-15
+    # The image of the release's app-icon job (release.yml), with its default Xcode.
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: The .icon is what its generator writes
-        run: python3 packaging/macos/app-icon.py --check
-      - name: Select Xcode 26 for the app icon
+      - name: Check, compile and list the app icon
         shell: bash
-        run: |
-          xcode="$(bash packaging/macos/newest-xcode.sh)"
-          echo "App icon: actool from $xcode (default Xcode: $(xcode-select -p))"
-          echo "TRANSIT_ICON_XCODE=$xcode" >> "$GITHUB_ENV"
-      - name: Compile and check Assets.car
-        shell: bash
-        run: bash packaging/macos/compile-app-icon.sh "$RUNNER_TEMP/app-icon"
+        run: bash packaging/macos/icon-job.sh "$RUNNER_TEMP/app-icon"
       # The compiled catalog and its listing, also when the compile step fails after writing them.
       - uses: actions/upload-artifact@v4
         if: always()

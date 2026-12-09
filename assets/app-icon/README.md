@@ -40,9 +40,18 @@ onto the full 1024 layer square (the system applies the icon shape and margin).
 `packaging/macos/compile-app-icon.sh` compiles it with `actool` from Xcode 26 or later into
 `Assets.car`, which `package.sh` puts in `transit.app/Contents/Resources` (`CFBundleIconName` =
 `transit`, beside `CFBundleIconFile` for the `.icns`). On macOS 11 to 15 the bundle is expected to show Xcode's
-rendering of the same `.icon`. The `macos-icon` workflow compiles it on every change to these files.
-The release image has Xcode 26 installed but not as its default, so the release and that workflow
-hand the newest installed Xcode 26 to this step only (`packaging/macos/newest-xcode.sh`,
-`TRANSIT_ICON_XCODE`); the binary keeps the default toolchain and SDK.
+rendering of the same `.icon`.
+
+Xcode 26's asset compiler crashed on the macOS 15 runner image (`IBPlatformToolFailureException`,
+"The tool closed the connection (AssetCatalogAgent-AssetRuntime)"), so CI compiles the icon on a
+macOS 26 runner with that image's default Xcode: `packaging/macos/icon-job.sh` runs the generator's
+`--check`, requires `actool` of major version exactly 26 (it fails with the installed Xcode list
+when the image's default moves on), compiles, checks and prints the `assetutil` listing. The
+release's `app-icon` job runs it and hands `Assets.car` to the `macos-dmg` job as an artifact; that
+job builds the binary on the macOS 15 image with its default Xcode and SDK and passes the catalog to
+`package.sh` through `TRANSIT_ICON_CAR`. The `macos-icon` workflow runs the same script on every
+change to these files and weekly. Locally, without `TRANSIT_ICON_CAR`, `package.sh` compiles the
+icon itself, which needs Xcode 26 on macOS 26 (`TRANSIT_ICON_XCODE` picks an Xcode for that one
+step).
 
 License: part of the project under MIT OR Apache-2.0. The artwork is by its owner, @derekmwright.

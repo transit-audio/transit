@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Compile assets/app-icon/transit.icon into <out>/Assets.car with actool from Xcode 26 or later, and
-# check the result (#727). package.sh copies only Assets.car into transit.app; the macOS icon
-# workflow runs this alone so a broken .icon fails before a release.
+# check the result (#727). package.sh copies only Assets.car into transit.app; the CI icon job
+# (icon-job.sh) runs this on a macOS 26 runner and hands Assets.car to the release's packaging.
 #
 # Usage: packaging/macos/compile-app-icon.sh <out dir>
 #
-#   TRANSIT_ICON_XCODE   an Xcode.app to take actool from, for this script only (its DEVELOPER_DIR
-#                        never reaches the caller, so the binary keeps the default toolchain and SDK).
-#                        Unset: the Xcode that xcode-select names.
+#   TRANSIT_ICON_XCODE         an Xcode.app to take actool from, for this script only (its
+#                              DEVELOPER_DIR never reaches the caller, so the binary keeps the default
+#                              toolchain and SDK). Unset: the Xcode that xcode-select names.
+#   TRANSIT_ICON_ACTOOL_MAJOR  if set, actool's major version must be exactly this (CI sets 26, so an
+#                              image whose default moves to a later Xcode fails loudly instead of
+#                              changing the release's compiler unread). Unset: 26 or later.
+#
+# Xcode 26's asset compiler runs a helper (AssetCatalogAgent) that crashed on a macOS 15 host
+# (IBPlatformToolFailureException, "The tool closed the connection"), though Apple lists macOS 15.6
+# as supported for Xcode 26.0 to 26.3. Compile on macOS 26.
 #
 # The out dir also keeps actool's partial Info.plist, its own .icns (never shipped: ours is the one
 # in assets/app-icon) and the assetutil listing, for the job log.
@@ -45,6 +52,11 @@ case "$major" in
     cat "$OUT/actool-version.plist" >&2
     fail "could not read actool's version (above)" ;;
 esac
+if [ -n "${TRANSIT_ICON_ACTOOL_MAJOR:-}" ] && [ "$major" != "$TRANSIT_ICON_ACTOOL_MAJOR" ]; then
+  echo "Installed Xcode apps:" >&2
+  ls -d /Applications/Xcode*.app >&2 || true
+  fail "actool $version is not major version $TRANSIT_ICON_ACTOOL_MAJOR (TRANSIT_ICON_ACTOOL_MAJOR); set TRANSIT_ICON_XCODE to an Xcode $TRANSIT_ICON_ACTOOL_MAJOR app from the list above, or change the pin after reading what the newer Xcode changes"
+fi
 if [ "$major" -lt 26 ]; then
   fail "actool $version is too old: compiling $NAME.icon needs Xcode 26 or later (set TRANSIT_ICON_XCODE to an Xcode 26 app)"
 fi
@@ -54,7 +66,7 @@ if ! xcrun actool "$ICON" --compile "$OUT" --app-icon "$NAME" --include-all-app-
   --platform macosx --target-device mac --minimum-deployment-target "$MIN_MACOS" \
   --output-partial-info-plist "$OUT/partial.plist" \
   --output-format human-readable-text --notices --warnings --errors; then
-  fail "actool could not compile $ICON (output above)"
+  fail "actool could not compile $ICON (output above). If it crashed (IBPlatformToolFailureException, AssetCatalogAgent), this macOS is likely too old for Xcode $major's asset compiler: compile on macOS 26, or pass a prebuilt Assets.car to package.sh through TRANSIT_ICON_CAR"
 fi
 
 [ -s "$OUT/Assets.car" ] || fail "actool wrote no Assets.car into $OUT"
