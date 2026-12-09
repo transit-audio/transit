@@ -470,6 +470,8 @@ ids! {
     SyncOutTransport => "transport.sync_out_transport",
     SyncOutSongPosition => "transport.sync_out_song_position",
     SyncOutDelay => "transport.sync_out_delay",
+    SyncOutClock => "transport.sync_out_clock",
+    SyncOutIdleClock => "transport.sync_out_idle_clock",
     SyncResync => "transport.sync_resync",
     SyncFollow => "transport.sync_follow",
     SyncExt => "transport.sync_ext",

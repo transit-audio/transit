@@ -19,6 +19,16 @@ name = "Learn a transport button"
 text = "Press a note or CC button to assign Play, Stop, Record, Cycle, Return to Zero or Pause. Assignments are stored for this device on this machine and work in every session. Release before pressing again."
 
 [[entry]]
+id = "transport.sync_out_clock"
+name = "Clock"
+text = "Sends MIDI clock, so the device plays at transit's tempo."
+
+[[entry]]
+id = "transport.sync_out_idle_clock"
+name = "Idle clock"
+text = "Send tempo while stopped; does not start or locate the receiver."
+
+[[entry]]
 id = "transport.sync_out_transport"
 name = "Transport"
 text = "Sends Start, Stop and Continue to this device, so it plays and stops with transit. Off by default. Can be on for up to 16 outputs."

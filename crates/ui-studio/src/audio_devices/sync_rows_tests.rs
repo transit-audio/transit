@@ -1,7 +1,8 @@
 //! Audio Devices > MIDI's **Send sync to MIDI devices** group (ADR 0043 amendment 2026-12-07 (2),
 //! installment 1e, item 8, UI): the rows and their captions, the fault card and Resync, the rows
 //! disabled while the transport runs, the refused-race error line and its removal, one row per
-//! port, the Learn block below the outputs, nothing of input following or clock drawn, the input
+//! port, the Learn block below the outputs, Clock and Idle clock (slice 2), the Clock-only card line,
+//! nothing of input following drawn without a request, the input
 //! block's suspended caption, the delay field committing once, and the layout at 1.0, 1.5 and 2.0
 //! pixels per point. Runtime facts are injected; no device is listed or opened.
 use super::*;
@@ -69,7 +70,7 @@ fn sending(entries: &[(&str, bool)]) -> serde_json::Value {
 }
 
 #[test]
-fn the_output_rows_show_their_switches_captions_and_nothing_of_following_or_clock() {
+fn the_output_rows_show_their_switches_captions_and_nothing_of_following() {
     let facts = world(
         &["Drum Machine", "Sequencer", "Unused"],
         vec![hosted("Drum Machine", Status::Stopped), hosted("Sequencer", Status::GuardPending)],
@@ -86,14 +87,20 @@ fn the_output_rows_show_their_switches_captions_and_nothing_of_following_or_cloc
         [crate::midi_sync::CAPTION_PATTERN, crate::midi_sync::CAPTION_DISCONNECTED, crate::midi_sync::CAPTION_PREPARING],
         "the unused port (Transport off) shows nothing"
     );
+    assert_eq!(all(&t, "sync_clock").len(), 4, "Clock in every row (slice 2)");
     assert_eq!(all(&t, "sync_transport").len(), 4);
     assert_eq!(all(&t, "sync_song_position").len(), 4);
+    assert_eq!(all(&t, "sync_idle_clock").len(), 4, "Idle clock in every row (slice 2)");
+    // Clock before Transport, Idle clock after Song Position on locate, then Delay.
+    let order =
+        ["sync_clock", "sync_transport", "sync_song_position", "sync_idle_clock", "sync_delay_label", "sync_delay"].map(|k| all(&t, k)[0].1[0]);
+    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     assert_eq!(all(&t, "sync_delay").len(), 4);
     assert_eq!(all(&t, "sync_heading")[0].0, "Send sync to MIDI devices");
-    // Not drawn in this build: Clock, Idle clock, Transport and Clock; with no input and no request,
-    // no Follow row and no EXT (installment 1f), and the sync source line reads none.
+    // Not drawn in this build: Transport and Clock; with no input and no request, no Follow row and
+    // no EXT (installment 1f), and the sync source line reads none.
     for (label, _, _) in controls(&t) {
-        assert!(!["Clock", "Idle clock", "Follow", "Off", "Transport and Clock"].contains(&label.as_str()), "{label}");
+        assert!(!["Follow", "Off", "Transport and Clock"].contains(&label.as_str()), "{label}");
     }
     assert_eq!(all(&t, "sync_source_line").into_iter().map(|(l, _)| l).collect::<Vec<_>>(), ["Sync source: none"]);
     assert!(all(&t, "sync_follow").is_empty());
@@ -237,10 +244,11 @@ fn the_sync_rows_lay_out_cleanly_at_each_scale() {
         let found = layout_gate::findings(&t.ctx, layout_gate::window("Audio Devices"));
         assert!(found.is_empty(), "{zoom} ppp: {found:?}");
         let rows = |key: &str| all(&t, key);
-        let (checks, songs, labels, fields) = (rows("sync_transport"), rows("sync_song_position"), rows("sync_delay_label"), rows("sync_delay"));
+        let (clocks, checks, songs, idles) = (rows("sync_clock"), rows("sync_transport"), rows("sync_song_position"), rows("sync_idle_clock"));
+        let (labels, fields) = (rows("sync_delay_label"), rows("sync_delay"));
         assert_eq!(checks.len(), 3);
         for i in 0..3 {
-            let rects = [checks[i].1, songs[i].1, labels[i].1, fields[i].1];
+            let rects = [clocks[i].1, checks[i].1, songs[i].1, idles[i].1, labels[i].1, fields[i].1];
             let centers = rects.map(|r| mid(r).1);
             let spread = centers.iter().cloned().fold(f32::MIN, f32::max) - centers.iter().cloned().fold(f32::MAX, f32::min);
             assert!(spread <= 1.0, "{zoom} ppp row {i}: one vertical center: {centers:?}");
@@ -250,7 +258,10 @@ fn the_sync_rows_lay_out_cleanly_at_each_scale() {
             assert!((fields[i].1[2] - fields[i].1[0] - 76.0).abs() <= 1.0, "{zoom} ppp: the field is 76 points wide: {:?}", fields[i].1);
         }
         let pane = (t.screen.x - 40.0).clamp(480.0, 780.0) - 130.0 - 32.0;
-        let left = checks[0].1[0];
+        let left = clocks[0].1[0];
+        for f in &fields {
+            assert!(f.1[2] <= left + pane + 0.5, "{zoom} ppp: the row fits the pane: {:?}", f.1);
+        }
         for (text, r) in rows("sync_caption").into_iter().chain(rows("sync_fault_card")) {
             assert!(r[2] <= left + pane + 0.5, "{zoom} ppp: {text} stays inside the pane: {r:?}");
         }
@@ -285,11 +296,17 @@ fn disabled_rows_hover_the_not_exclusive_reason_by_cause() {
         out.textures_delta.clear();
         drawn.into_iter().filter(|(_, k, _)| *k == key).map(|(text, _, _)| text).collect()
     };
-    let keys = ["sync_transport_hover", "sync_song_position_hover", "sync_delay_hover"];
+    let keys = ["sync_transport_hover", "sync_song_position_hover", "sync_delay_hover", "sync_clock_hover", "sync_idle_clock_hover"];
     let mut sim = StudioApp::new(transit_engine::Engine::default(), None, Services::default());
     prepare(&mut sim);
-    assert!(hovers(&mut sim, keys[0]).is_empty() && hovers(&mut sim, keys[2]).is_empty(), "exclusive: enabled");
+    assert!(
+        hovers(&mut sim, keys[0]).is_empty() && hovers(&mut sim, keys[2]).is_empty() && hovers(&mut sim, keys[3]).is_empty(),
+        "exclusive: enabled"
+    );
     assert_eq!(hovers(&mut sim, keys[1]), [crate::midi_sync::SONG_POSITION_NEEDS_TRANSPORT], "only under Transport off");
+    let idle = crate::midi_sync::IDLE_CLOCK_NEEDS_CLOCK;
+    assert_eq!(idle, "Turn on Clock to send tempo while stopped.");
+    assert_eq!(hovers(&mut sim, keys[4]), [idle, idle], "Idle clock disabled while Clock is off, on both rows");
     sim.engine.transport.playing = true;
     let stop = "Stop the transport and finish pending work before changing sync settings.";
     for key in keys {
@@ -307,4 +324,31 @@ fn disabled_rows_hover_the_not_exclusive_reason_by_cause() {
     for key in keys {
         assert_eq!(hovers(&mut rig.app, key), [rendering, rendering], "{key}: Rendering before the fault");
     }
+}
+
+/// Slice 2: Clock and Idle clock run `midi.sync_output` at once; a Clock-only port is configured
+/// sending (its row shows its caption and card, never the Pattern caption), Idle clock is enabled
+/// only with Clock, and a Clock-only fault card adds that the device's song position must be reset
+/// on the device itself.
+#[test]
+fn clock_and_idle_clock_apply_at_once_and_a_clock_only_card_says_to_reset_the_device() {
+    let stored = json!({"outputs": [{"port": {"backend": "fake", "name": "Box"}, "song_position": false}]});
+    let mut t = midi(stored, world(&["Box"], vec![], vec![]));
+    assert!(all(&t, "sync_caption").is_empty(), "not configured sending: nothing under the row");
+    t.click(mid(all(&t, "sync_idle_clock")[0].1));
+    assert!(t.app.ui.midi_sync.output(&port("Box")).unwrap().idle_clock, "Idle clock is disabled while Clock is off: unchanged");
+    t.click(mid(all(&t, "sync_clock")[0].1));
+    assert!(t.app.ui.midi_sync.output(&port("Box")).unwrap().clock, "applied at once, without Apply");
+    t.frames(2);
+    let captions: Vec<String> = all(&t, "sync_caption").into_iter().map(|(l, _)| l).collect();
+    assert_eq!(captions, [crate::midi_sync::CAPTION_WAITING], "configured sending by its Clock; no Pattern caption without Transport");
+    t.click(mid(all(&t, "sync_idle_clock")[0].1));
+    assert!(!t.app.ui.midi_sync.output(&port("Box")).unwrap().idle_clock, "enabled with Clock on");
+    // A Clock-only fault: the card and its second line.
+    let record = SyncRecord { port: out("Box"), faults: 1, unresolved: true, last_resync: None, last_sent: None };
+    t.app.midi_sync.world = Some(world(&["Box"], vec![hosted("Box", Status::Fault)], vec![record]));
+    t.frames(3);
+    assert_eq!(all(&t, "sync_fault_card")[0].0, "MIDI sync fault: resync required");
+    let lines: Vec<String> = all(&t, "sync_fault_line").into_iter().map(|(l, _)| l).collect();
+    assert_eq!(lines, ["The device's song position must be reset on the device itself."]);
 }

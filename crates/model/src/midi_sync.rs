@@ -19,7 +19,8 @@
 //!   those entries (one left at its defaults stays while another names its port).
 //! - The effective accessors ([`SyncPrefs::effective_source`], [`SyncPrefs::effective_output`]):
 //!   what the app acts on. Output activation (installment 1e) makes `effective_output` answer an
-//!   output's stored Transport and Song Position within the limit; input following (installment
+//!   output's stored Transport and Song Position within the limit, and clock output (slice 2) its
+//!   Clock and Idle clock; input following (installment
 //!   1f) makes `effective_source` answer the one requested source whose mode this build offers
 //!   (Transport) while stored following is on ([`SyncPrefs::request_state`]).
 //! - `following` (ADR 0043 amendment 2026-12-07 (2), item 3): whether transit follows the requested
@@ -59,7 +60,7 @@ pub const FOLLOW_AMBIGUOUS: &str = "More than one input is set to follow sync. C
 /// `midi.sync_follow` with no input requesting a source (item 4, refusal 4).
 pub const FOLLOW_NO_SOURCE: &str = "No sync source is chosen. Choose one in Audio Devices > MIDI.";
 /// Clock output (Clock and Idle clock) is available in this build (from slice 2).
-pub const CLOCK_OUTPUT_AVAILABLE: bool = false;
+pub const CLOCK_OUTPUT_AVAILABLE: bool = true;
 /// Input delay and Transport and Clock are available in this build (from slice 3).
 pub const CLOCK_FOLLOW_AVAILABLE: bool = false;
 
@@ -355,9 +356,9 @@ impl SyncPrefs {
     }
 
     /// The configured sending outputs (item 2, rule 6): the first stored entry of each output port
-    /// whose stored Transport is on, connected or not, in stored order.
+    /// whose stored Transport or (from slice 2) Clock is on, connected or not, in stored order.
     pub fn configured_sending(&self) -> impl Iterator<Item = &OutputSync> {
-        self.output_ports().filter(|o| o.transport)
+        self.output_ports().filter(|o| o.transport || (o.clock && CLOCK_OUTPUT_AVAILABLE))
     }
 
     /// The output `port` is a configured sending output beyond the limit: one of those after the
@@ -368,17 +369,18 @@ impl SyncPrefs {
         self.configured_sending().skip(MAX_SENDING_OUTPUTS).any(|o| o.port.same_port(port))
     }
 
-    /// What the stored switches of the output `port` would make act in installment 1e: Transport and
-    /// Song Position on locate from its first entry, within the limit; Clock and Idle clock never
-    /// (clock output is not available).
+    /// What the stored switches of the output `port` make act: from its first entry, within the
+    /// limit, Transport, Song Position on locate (only with Transport), Clock, and Idle clock (only
+    /// with Clock).
     #[must_use]
     pub fn sending_switches(&self, port: &SyncPort) -> EffectiveOutput {
+        let clock_on = |o: &OutputSync| o.clock && CLOCK_OUTPUT_AVAILABLE;
         match self.output(port) {
-            Some(o) if o.transport && !self.beyond_limit(port) => EffectiveOutput {
-                clock: o.clock && CLOCK_OUTPUT_AVAILABLE,
-                transport: true,
-                song_position: o.song_position,
-                idle_clock: o.idle_clock && o.clock && CLOCK_OUTPUT_AVAILABLE,
+            Some(o) if (o.transport || clock_on(o)) && !self.beyond_limit(port) => EffectiveOutput {
+                clock: clock_on(o),
+                transport: o.transport,
+                song_position: o.transport && o.song_position,
+                idle_clock: o.idle_clock && clock_on(o),
             },
             _ => EffectiveOutput::OFF,
         }
@@ -503,9 +505,8 @@ impl SyncPrefs {
     }
 
     /// The switches the app acts on for the output `port` (ADR 0043 amendment 2026-12-07 (2),
-    /// installment 1e): its first entry's Transport and Song Position on locate, within the limit
-    /// of configured sending outputs; Clock and Idle clock are never effective before clock output
-    /// (slice 2). Whether a port is served also needs it connected, which the app decides.
+    /// installment 1e and slice 2): [`Self::sending_switches`]. Whether a port is served also needs
+    /// it connected, which the app decides.
     #[must_use]
     pub fn effective_output(&self, port: &SyncPort) -> EffectiveOutput {
         self.sending_switches(port)

@@ -198,33 +198,45 @@ session mappings, which remain stored and are shown as overridden.
 
 ## Sending transport to MIDI devices
 
-A drum machine, sequencer or arpeggiator that follows MIDI Start, Stop, Continue and Song
-Position can play and stop with transit. In **Audio > Audio Devices > MIDI**, under **Send sync
-to MIDI devices**, each MIDI output has:
+A drum machine, sequencer or arpeggiator that follows MIDI clock, Start, Stop, Continue and Song
+Position can play and stop with transit, at transit's tempo. In **Audio > Audio Devices > MIDI**,
+under **Send sync to MIDI devices**, each MIDI output has:
 
-- **Transport**: sends Start, Stop and Continue to that device. Off by default; it can be on for
-  up to 16 outputs.
+- **Clock**: sends MIDI clock (24 pulses per quarter note), so the device runs at transit's
+  tempo, through tempo changes, loops and locates. Off by default. With Clock alone a device's
+  LFOs or arpeggiator follow the tempo without being started or stopped.
+- **Transport**: sends Start, Stop and Continue to that device. Off by default. Clock or Transport
+  can be on for up to 16 outputs.
 - **Song Position on locate**: sends where transit starts, so the device starts there too. MIDI
   song position counts in sixteenth notes: from a position between two of them, the device starts
   at the next one. Turn it off for a device that restarts its pattern instead; the row then says
   "Restarts the device's pattern; does not send song position."
-- **Delay**: sends this device's transport later (positive) or earlier (negative), from -500 to
-  500 ms. Notes are not moved.
+- **Idle clock** (on by default, acts only with Clock): keeps sending clock while transit is
+  stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
+  locate the device.
+- **Delay**: sends this device's clock and transport later (positive) or earlier (negative), from
+  -500 to 500 ms. Notes are not moved.
 
 The rows apply at once, without Apply, and only while the transport is stopped with nothing
 pending; while it runs they are disabled and their hover says why. They are saved on this machine,
 not in the session. A device you unplug keeps its settings and shows "(disconnected)"; when it
-returns it stays stopped until transit starts. Before bar 1, or past the range MIDI song position
-can name, the device is held stopped.
+returns it stays stopped (and gets no idle clock) until transit starts. Before bar 1, or past the
+range MIDI song position can name, a device with Song Position on locate is held stopped and gets
+no clock; with Clock alone it keeps getting clock there.
 
 When transit sends transport to a device whose own transport buttons reach transit through its
 MIDI input, those buttons are suspended, so the device cannot start transit with its own echo; its
 input row says "Transport buttons suspended: sending transport to this device".
 
-If the timing behind a device's transport changes while it plays, transit stops that device and
-shows **MIDI sync fault: resync required** with a **Resync** button. Resync sends the device
-transit's position again. While transit is stopped it does not start the device; the device
-starts with transit's next start. Pressing Play also clears the fault.
+If the timing behind a device's sync changes while it plays (or its clock would come late or
+bunched), transit stops that device's clock and transport and shows **MIDI sync fault: resync
+required** with a **Resync** button. Resync sends the device transit's position again. While
+transit is stopped it does not start the device (idle clock resumes); the device starts with
+transit's next start. Pressing Play also clears the fault. For a device getting Clock alone the
+card adds "The device's song position must be reset on the device itself."
+
+A tempo edit while transit plays can move the beat under the playhead; if that would put two clock
+pulses too close together, the device gets a sync fault rather than a wrong pulse.
 
 ## Following a MIDI device's transport
 

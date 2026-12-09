@@ -202,9 +202,9 @@ fn an_explicit_idle_clock_off_survives_clock_off_and_on() {
     assert_eq!(p.output(&out).map(|o| (o.clock, o.idle_clock)), Some((true, false)));
 }
 
-/// Installment 1e (ADR 0043 amendment 2026-12-07 (2), item 8, Model): `effective_output` for every
-/// stored combination of the four switches answers its Transport and Song Position on locate, and
-/// never Clock or Idle clock. Installment 1f: `effective_source` is the one available request
+/// Installment 1e and slice 2 (ADR 0043 amendment 2026-12-07 (2), item 8, Model): `effective_output`
+/// for every stored combination of the four switches answers its Transport, Song Position on locate
+/// only with Transport, Clock, and Idle clock only with Clock. Installment 1f: `effective_source` is the one available request
 /// whose stored following names its mode, and nothing for every other restored input preference.
 #[test]
 fn effective_outputs_follow_transport_and_song_position_and_only_a_followed_transport_request_is_a_source() {
@@ -213,9 +213,9 @@ fn effective_outputs_follow_transport_and_song_position_and_only_a_followed_tran
         let p: SyncPrefs = serde_json::from_value(json!({"outputs": [{"port": {"backend": "fake", "name": "Out"},
             "clock": clock, "transport": transport, "song_position": song_position, "idle_clock": idle_clock}]}))
         .unwrap();
-        let expected = EffectiveOutput { clock: false, transport, song_position: transport && song_position, idle_clock: false };
+        let expected = EffectiveOutput { clock, transport, song_position: transport && song_position, idle_clock: clock && idle_clock };
         assert_eq!(p.effective_output(&port("Out")), expected, "clock {clock}, transport {transport}, song {song_position}, idle {idle_clock}");
-        assert_eq!(p.evidence_wanted(), transport, "evidence for a sending Transport output only");
+        assert_eq!(p.evidence_wanted(), transport || clock, "evidence for a sending Transport or Clock output");
     }
     assert_eq!(SyncPrefs::default().effective_output(&port("Out")), EffectiveOutput::OFF, "no entry: Off");
     let entry = |name: &str, mode: &str| json!({"port": {"backend": "fake", "name": name}, "mode": mode});
@@ -519,8 +519,8 @@ fn unavailable_fields_and_the_capacity_are_refused_in_order_before_exclusive_ok(
         Err(SyncRefusal::ClockFollowUnavailable),
         "the mode comes before the delay"
     );
-    assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Clock, false)]), Err(SyncRefusal::ClockOutputUnavailable), "also false");
-    assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::IdleClock, true)]), Err(SyncRefusal::ClockOutputUnavailable));
+    assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Clock, true)]), Ok(()), "Clock output is available (slice 2)");
+    assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::IdleClock, false)]), Ok(()));
     assert_eq!(p.admissible(&[out_switch("O", SyncSwitch::Transport, true), out_switch("O", SyncSwitch::SongPosition, false)]), Ok(()));
     let mut q = SyncPrefs::default();
     assert_eq!(
@@ -542,6 +542,10 @@ fn unavailable_fields_and_the_capacity_are_refused_in_order_before_exclusive_ok(
     assert_eq!(full.transact_admissible(&[out_switch("O16", SyncSwitch::Transport, true)], false), Err(SyncRefusal::Capacity));
     assert_eq!(full.transact_admissible(&[out_switch("O16", SyncSwitch::Transport, true)], true), Err(SyncRefusal::Capacity));
     assert_eq!(full, before);
+    // A Clock-only output is a sending output too (slice 2): a seventeenth is refused.
+    assert_eq!(full.transact_admissible(&[out_switch("O16", SyncSwitch::Clock, true)], true), Err(SyncRefusal::Capacity));
+    // Clock added to an output already sending Transport is not a seventeenth.
+    full.transact_admissible(&[out_switch("O1", SyncSwitch::Clock, true)], true).unwrap();
     // Swapping one for another in one transaction is not a seventeenth; neither is a delay edit.
     full.transact_admissible(&[out_switch("O0", SyncSwitch::Transport, false), out_switch("O16", SyncSwitch::Transport, true)], true).unwrap();
     full.transact_admissible(&[SyncChange::OutputDelay { port: port("O3"), ms: 4.0 }], true).unwrap();
@@ -566,8 +570,9 @@ fn restored_sending_outputs_beyond_the_limit_keep_their_switches_and_send_nothin
     assert!(p.beyond_limit(&port("O16")));
     p.transact_admissible(&[out_switch("O3", SyncSwitch::Transport, false)], true).unwrap();
     assert!(!p.beyond_limit(&port("O16")), "a slot within the limit freed: the next in stored order acts");
-    // Clock and Idle clock never act in this build, whatever is stored.
+    // A Clock-only output acts (slice 2) and counts toward the limit.
     let clocked: SyncPrefs =
         serde_json::from_value(json!({"outputs": [{"port": {"backend": "fake", "name": "C"}, "clock": true, "idle_clock": true}]})).unwrap();
-    assert_eq!(clocked.sending_switches(&port("C")), EffectiveOutput::OFF, "Clock only: nothing acts");
+    assert_eq!(clocked.sending_switches(&port("C")), EffectiveOutput { clock: true, transport: false, song_position: false, idle_clock: true });
+    assert_eq!(clocked.configured_sending().count(), 1);
 }

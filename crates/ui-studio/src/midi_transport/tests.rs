@@ -367,8 +367,8 @@ fn record_strobe_uses_the_same_armed_count_in_and_pre_roll_plan_as_ui_record() {
 }
 
 /// Served sync outputs keep the first matching entry (round 4 review): a port named by two entries
-/// is served once, with the first entry's switches and delay; an entry whose Transport is off (a
-/// Clock-only entry: clock output is not available) is not served; a stored port that is not
+/// is served once, with the first entry's switches and delay; a Clock-only entry is served with
+/// Clock and Idle clock and no Transport (slice 2); a stored port that is not
 /// connected is not served (ADR 0043 amendment 2026-12-07 (2), item 2, rule 6).
 #[test]
 fn the_served_sync_outputs_are_the_first_entry_of_each_connected_port() {
@@ -383,7 +383,17 @@ fn the_served_sync_outputs_are_the_first_entry_of_each_connected_port() {
     let port = |name: &str| SyncPort { backend: "fake".into(), name: name.into(), ordinal: 0, id: String::new() };
     let served = crate::midi_sync::served_outputs(&prefs, &[port("Out"), port("Clock only")]);
     assert_eq!(
-        served.iter().map(|s| (s.port.name.as_str(), s.config.song_position, s.config.clock, s.config.output_delay_ms)).collect::<Vec<_>>(),
-        [("Out", false, false, 4.0)]
+        served
+            .iter()
+            .map(|s| (
+                s.port.name.as_str(),
+                s.config.transport,
+                s.config.song_position,
+                s.config.clock,
+                s.config.idle_clock,
+                s.config.output_delay_ms
+            ))
+            .collect::<Vec<_>>(),
+        [("Out", true, false, false, false, 4.0), ("Clock only", false, false, true, true, 0.0)]
     );
 }

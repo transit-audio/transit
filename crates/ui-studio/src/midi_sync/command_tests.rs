@@ -71,11 +71,11 @@ fn setter_refusals_come_in_their_order_and_change_nothing() {
         json!({"port": p("In"), "mode": "transport", "delay_ms": 3.0}),
         "Input delay is not available in this build.",
     );
-    refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "clock": false}), "Clock output is not available in this build.");
-    refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "idle_clock": true}), "Clock output is not available in this build.");
     // 6. Not exclusive_ok, the stop sentence (Off is never refused as unavailable; Transport and
-    // following are available from installment 1f).
+    // following are available from installment 1f, Clock and Idle clock from slice 2).
     let stop = "Stop the transport and finish pending work before changing sync settings.";
+    refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "clock": false}), stop);
+    refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "idle_clock": true}), stop);
     refused(&mut app, "midi.sync_input", json!({"port": p("In"), "mode": "transport"}), stop);
     refused(&mut app, "midi.sync_follow", json!({}), stop);
     refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "transport": true}), stop);
@@ -97,6 +97,13 @@ fn setter_refusals_come_in_their_order_and_change_nothing() {
         &mut full,
         "midi.sync_output",
         json!({"port": p("O16"), "transport": true}),
+        "Sync can be set for at most 16 MIDI outputs. Turn one off first.",
+    );
+    // Clock alone makes a sending output too (slice 2).
+    refused(
+        &mut full,
+        "midi.sync_output",
+        json!({"port": p("O16"), "clock": true}),
         "Sync can be set for at most 16 MIDI outputs. Turn one off first.",
     );
 }
@@ -255,8 +262,8 @@ fn resync_is_requested_only_when_every_check_passes_and_reports_each_admission_o
 }
 
 /// Unreachable behavior: a restored file setting every unavailable value (input modes, following,
-/// input delays, Clock, Idle clock) sends no clock, follows nothing, and every command setting one
-/// refuses (`mode: "off"` excepted).
+/// input delays) follows nothing, and every command setting one refuses (`mode: "off"` excepted);
+/// its restored Clock and Idle clock act from slice 2 (a Clock-only output is served).
 #[test]
 fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     let stored = json!({
@@ -268,9 +275,12 @@ fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
     w.inputs = vec![port("In")];
     let mut app = with(stored, w);
     let state = app.run("midi.sync", json!({})).unwrap();
-    assert_eq!(state["outputs"][0]["effective"], json!({"transport": false, "song_position": false, "clock": false, "idle_clock": false}));
+    assert_eq!(state["outputs"][0]["effective"], json!({"transport": false, "song_position": false, "clock": true, "idle_clock": true}));
+    assert_eq!(state["outputs"][0]["sending"], true, "Clock alone is configured sending");
     assert_eq!((state["follow"]["effective"].clone(), state["follow"]["state"].clone()), (json!(false), json!("unavailable")));
-    assert!(app.served_sync_outputs(&app.sync_world()).unwrap().is_empty(), "nothing served: no clock");
+    let served = app.served_sync_outputs(&app.sync_world()).unwrap();
+    assert_eq!(served.len(), 1, "served for its clock");
+    assert_eq!((served[0].config.transport, served[0].config.clock, served[0].config.idle_clock), (false, true, true));
     assert!(app.ui.midi_sync.effective_source().is_none());
     refused(
         &mut app,
@@ -279,7 +289,7 @@ fn restored_unavailable_values_act_on_nothing_and_their_commands_refuse() {
         "Transport and Clock is not available in this build.",
     );
     refused(&mut app, "midi.sync_input", json!({"port": p("In"), "delay_ms": 0.0}), "Input delay is not available in this build.");
-    refused(&mut app, "midi.sync_output", json!({"port": p("Out"), "clock": true}), "Clock output is not available in this build.");
     refused(&mut app, "midi.sync_follow", json!({"value": false}), "Transport and Clock is not available in this build.");
+    assert!(app.run("midi.sync_output", json!({"port": p("Out"), "clock": false})).is_ok(), "Clock is available");
     assert!(app.run("midi.sync_input", json!({"port": p("In"), "mode": "off"})).is_ok());
 }

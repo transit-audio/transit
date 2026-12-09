@@ -314,3 +314,24 @@ fn input_routes_follow_the_guard_in_force_and_the_buttons_switch() {
     profiles.entry("Keys".into()).or_default().transport_buttons = false;
     assert_eq!(input_route(&keys, true, &profiles, Some(&moving)), "ignored", "the switch gates both paths first");
 }
+
+/// Slice 2: idle clock's tempo is the session tempo at the retained (published stopped) position,
+/// so a stopped locate into another tempo hands the worker that tempo; a cursor move alone does not.
+#[test]
+fn the_idle_tempo_is_the_session_tempo_at_the_stopped_position() {
+    let mut app = app();
+    let quarter = transit_time::TICKS_PER_QUARTER;
+    app.engine.session_mut().tempo.set_tempo(8 * quarter, 90.0).unwrap();
+    assert_eq!(app.sync_idle_tempo(), 120.0, "bar 1");
+    let bar3 = {
+        let s = app.engine.session();
+        s.tempo.tick_to_samples(8 * quarter, s.sample_rate)
+    };
+    app.ui.cursor = bar3;
+    app.cursor_moved();
+    assert_eq!(app.sync_idle_tempo(), 120.0, "a cursor move does not move the stopped position");
+    app.retain(bar3);
+    assert_eq!(app.sync_idle_tempo(), 90.0, "a stopped locate into the new tempo");
+    app.retain(bar3 - 1);
+    assert_eq!(app.sync_idle_tempo(), 120.0, "one sample before the change");
+}

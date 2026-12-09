@@ -107,6 +107,13 @@ impl StudioApp {
         })
     }
 
+    /// The idle clock's tempo (ADR 0043 section 5, "Idle grid"; slice 2): the session tempo map's
+    /// tempo at the retained position, which is the published stopped position while stopped.
+    pub(crate) fn sync_idle_tempo(&self) -> f64 {
+        let session = self.engine.session();
+        transit_playback::player::midi_out::sync::idle_tempo(&session.tempo, session.sample_rate, self.positions.retained)
+    }
+
     /// [`Self::stopped_sync_locate_unless`] for a sender that has nothing yet (tests).
     #[cfg(test)]
     pub(crate) fn stopped_sync_locate(&self) -> Option<transit_playback::player::midi_out::sync::StoppedLocate> {

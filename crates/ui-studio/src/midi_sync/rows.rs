@@ -1,10 +1,10 @@
 //! Audio Devices > MIDI's **Send sync to MIDI devices** group (ADR 0043 amendment 2026-12-07 (2),
-//! item 5, installment 1e): one block per output port of the current backend with **Transport**,
-//! **Song Position on locate** and **Delay**, the caption or the fault card with **Resync** under a
-//! configured sending output. The rows apply at once through the `midi.sync` commands and are
-//! disabled, with the not-exclusive reason on their hover, while the host is not `exclusive_ok`; a
-//! refused row shows in the error line at the top of the section's sync rows (drawn with the input
-//! rows, `crate::midi_transport::settings`). Clock and Idle clock are not drawn in this build.
+//! item 5, installment 1e and slice 2): one block per output port of the current backend with
+//! **Clock**, **Transport**, **Song Position on locate**, **Idle clock** and **Delay**, the caption or
+//! the fault card with **Resync** under a configured sending output (Transport or Clock on). The rows
+//! apply at once through the `midi.sync` commands and are disabled, with the not-exclusive reason on
+//! their hover, while the host is not `exclusive_ok`; a refused row shows in the error line at the
+//! top of the section's sync rows (drawn with the input rows, `crate::midi_transport::settings`).
 
 use super::*;
 use crate::midi_transport::Drawn;
@@ -20,9 +20,9 @@ pub(crate) fn caption(ui: &mut egui::Ui, text: &str) -> egui::Response {
 }
 
 /// The fault card (the warning card with an action): the triangle-alert and **MIDI sync fault:
-/// resync required**, an optional second line, and **Resync** (the Notice's 24 px `button.hover`
+/// resync required**, its further lines, and **Resync** (the Notice's 24 px `button.hover`
 /// action) at the card's right edge. Returns the card's rect and the button's response.
-fn fault_card(ui: &mut egui::Ui, line: Option<&str>, resync_enabled: bool, disabled_why: &str) -> (egui::Rect, egui::Response) {
+fn fault_card(ui: &mut egui::Ui, lines: &[Option<&str>], resync_enabled: bool, disabled_why: &str) -> (egui::Rect, egui::Response) {
     use crate::tokens::chrome as c;
     let t = &crate::theme::TOKENS;
     let [top, right, bottom, left] = c::NOTICE_PADDING;
@@ -48,8 +48,8 @@ fn fault_card(ui: &mut egui::Ui, line: Option<&str>, resync_enabled: bool, disab
                 ui.vertical(|ui| {
                     ui.set_width(text_w);
                     ui.add(egui::Label::new(egui::RichText::new(SYNC_FAULT).font(font.clone()).color(t.text)).wrap());
-                    if let Some(line) = line {
-                        ui.add(egui::Label::new(egui::RichText::new(line).font(font.clone()).color(t.text)).wrap());
+                    for line in lines.iter().flatten() {
+                        ui.add(egui::Label::new(egui::RichText::new(*line).font(font.clone()).color(t.text)).wrap());
                     }
                 });
                 let b = ui.add_enabled(
@@ -102,6 +102,16 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
             ui.scope(|ui| {
                 ui.spacing_mut().interact_size.y = crate::tokens::chrome::CONTROL_HEIGHT;
                 ui.horizontal(|ui| {
+                    let mut clock = o.entry.clock;
+                    let b = crate::chrome::checkbox_enabled(ui, view.exclusive_ok, &mut clock, "Clock").on_disabled_hover_text(&reason);
+                    crate::help::hover(ui, &b, crate::help::Id::SyncOutClock);
+                    drawn.push((name.clone(), "sync_clock", b.rect));
+                    if !view.exclusive_ok {
+                        drawn.push((reason.clone(), "sync_clock_hover", b.rect));
+                    }
+                    if b.changed() {
+                        run = Some(json!({"port": port_json(&o.port), "clock": clock}));
+                    }
                     let mut transport = o.entry.transport;
                     let b = crate::chrome::checkbox_enabled(ui, view.exclusive_ok, &mut transport, "Transport").on_disabled_hover_text(&reason);
                     crate::help::hover(ui, &b, crate::help::Id::SyncOutTransport);
@@ -124,6 +134,18 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
                     }
                     if b.changed() {
                         run = Some(json!({"port": port_json(&o.port), "song_position": song}));
+                    }
+                    let mut idle = o.entry.idle_clock;
+                    let enabled = view.exclusive_ok && o.entry.clock;
+                    let why = if view.exclusive_ok { IDLE_CLOCK_NEEDS_CLOCK.to_owned() } else { reason.clone() };
+                    let b = crate::chrome::checkbox_enabled(ui, enabled, &mut idle, "Idle clock").on_disabled_hover_text(&why);
+                    crate::help::hover(ui, &b, crate::help::Id::SyncOutIdleClock);
+                    drawn.push((name.clone(), "sync_idle_clock", b.rect));
+                    if !enabled {
+                        drawn.push((why, "sync_idle_clock_hover", b.rect));
+                    }
+                    if b.changed() {
+                        run = Some(json!({"port": port_json(&o.port), "idle_clock": idle}));
                     }
                     let label = ui.label("Delay");
                     drawn.push((name.clone(), "sync_delay_label", label.rect));
@@ -173,13 +195,15 @@ pub(crate) fn outputs(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
                     let uncertain = o.last_resync.is_some_and(|r| {
                         r.result == ResyncResult::Uncertain && o.fault.is_some_and(|(worker, count)| (r.worker, r.count) == (worker, count))
                     });
-                    let (card, button) =
-                        fault_card(ui, uncertain.then_some(CARD_UNCERTAIN), !view.rendering, crate::finish::REALTIME_REFUSED_TRANSPORT);
+                    // A Clock-only port's second line: no transport byte resets its song position.
+                    let clock_only = o.entry.clock && !o.entry.transport;
+                    let lines = [uncertain.then_some(CARD_UNCERTAIN), clock_only.then_some(CARD_CLOCK_ONLY)];
+                    let (card, button) = fault_card(ui, &lines, !view.rendering, crate::finish::REALTIME_REFUSED_TRANSPORT);
                     crate::help::hover(ui, &button, crate::help::Id::SyncResync);
                     drawn.push((SYNC_FAULT.into(), "sync_fault_card", card));
                     drawn.push(("Resync".into(), "sync_resync", button.rect));
-                    if uncertain {
-                        drawn.push((CARD_UNCERTAIN.into(), "sync_fault_line", card));
+                    for line in lines.into_iter().flatten() {
+                        drawn.push((line.into(), "sync_fault_line", card));
                     }
                     if button.clicked() {
                         resync = Some(o.port.clone());

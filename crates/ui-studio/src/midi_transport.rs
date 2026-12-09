@@ -217,6 +217,9 @@ impl StudioApp {
         if let Some(locate) = self.stopped_sync_locate_unless(|generation, revision| player.midi_sync_stopped_taken(generation, revision)) {
             player.stopped_midi_sync(locate);
         }
+        // Idle clock's tempo: the session tempo at the published stopped position (where Continue
+        // resumes); the output worker latches a change at its next idle tick.
+        player.idle_tempo_midi_sync(self.sync_idle_tempo());
         let (lost, events) = player.take_midi_buttons();
         #[cfg(test)]
         let events = [events, std::mem::take(&mut self.test_midi_buttons)].concat();

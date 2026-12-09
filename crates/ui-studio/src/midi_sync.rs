@@ -49,6 +49,10 @@ pub(crate) const HEADING: &str = "Send sync to MIDI devices";
 pub(crate) const NO_OUTPUTS: &str = "No MIDI outputs available";
 /// The disabled Song Position on locate's hover.
 pub(crate) const SONG_POSITION_NEEDS_TRANSPORT: &str = "Turn on Transport to send Song Position.";
+/// The disabled Idle clock's hover (slice 2).
+pub(crate) const IDLE_CLOCK_NEEDS_CLOCK: &str = "Turn on Clock to send tempo while stopped.";
+/// The fault card's second line for a Clock-only port (slice 2): no transport byte can reset it.
+pub(crate) const CARD_CLOCK_ONLY: &str = "The device's song position must be reset on the device itself.";
 /// The not-exclusive reason's last case (installment 1b; ADR 0043 section 1).
 pub(crate) use transit_model::midi_sync::REFUSED_NOT_EXCLUSIVE;
 
@@ -177,7 +181,7 @@ pub(crate) struct OutputView {
     pub connected: bool,
     /// The first stored entry (defaults when none).
     pub entry: OutputSync,
-    /// Configured sending: its stored Transport is on.
+    /// Configured sending: its stored Transport or Clock is on.
     pub sending: bool,
     pub served: bool,
     /// Same device as the effective source: not served (12-06 ruling 6).
@@ -309,7 +313,7 @@ impl StudioApp {
             .map(|(port, display)| {
                 let connected = connected_outputs.iter().any(|c| c.same_port(port));
                 let entry = prefs.output(port).cloned().unwrap_or_else(|| OutputSync { port: port.clone(), ..OutputSync::default() });
-                let sending = entry.transport;
+                let sending = entry.transport || entry.clock;
                 let beyond = prefs.beyond_limit(port);
                 let suspended = same_device_as(source, port);
                 let served = sending && !beyond && connected && !suspended;
@@ -340,7 +344,7 @@ impl StudioApp {
                             Some(Status::NoPresentation) => Some(Caption::Text(CAPTION_NO_TIMING)),
                             Some(Status::OutsideSppRange) => Some(Caption::Text(CAPTION_OUTSIDE)),
                             Some(Status::WaitingForSixteenth) => Some(Caption::Text(CAPTION_SIXTEENTH)),
-                            _ if !entry.song_position => Some(Caption::Text(CAPTION_PATTERN)),
+                            _ if entry.transport && !entry.song_position => Some(Caption::Text(CAPTION_PATTERN)),
                             _ => None,
                         }
                     }
@@ -545,10 +549,10 @@ pub(crate) fn served_outputs(prefs: &SyncPrefs, connected: &[SyncPort]) -> Vec<t
                 return None;
             }
             let effective = prefs.effective_output(&o.port);
-            effective.transport.then(|| transit_playback::player::SyncOutput {
+            (effective.transport || effective.clock).then(|| transit_playback::player::SyncOutput {
                 port: out_port(present),
                 config: transit_playback::player::midi_out::sync::PortConfig {
-                    transport: true,
+                    transport: effective.transport,
                     song_position: effective.song_position,
                     clock: effective.clock,
                     idle_clock: effective.idle_clock,
