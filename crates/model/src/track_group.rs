@@ -49,16 +49,36 @@ impl Session {
         }
         self.tracks
             .iter()
-            .filter(|t| t.id != g && !(t.is_folder() && !t.is_rack()) && self.reaches_through_groups(t.folder, t.id, g, step))
+            .filter(|t| t.id != g && !(t.is_folder() && !t.is_rack()) && self.reaches_through_groups(t.folder, t.id, g, MAX_DEPTH, step))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// The tracks inside the plain group `g` that [`Self::group_members_deep`] does not reach
+    /// only because they sit more than 64 folder levels down: the same walk without that limit,
+    /// stopped after as many links as the session has tracks (a longer chain is a loop, which
+    /// never counts as depth). Empty when `g` is not a plain group.
+    #[must_use]
+    pub fn group_members_beyond_depth(&self, g: TrackId) -> Vec<TrackId> {
+        if !self.track(g).is_some_and(|t| t.is_folder() && !t.is_rack()) {
+            return Vec::new();
+        }
+        self.tracks
+            .iter()
+            .filter(|t| t.id != g && !(t.is_folder() && !t.is_rack()))
+            .filter(|t| {
+                !self.reaches_through_groups(t.folder, t.id, g, MAX_DEPTH, &mut || {})
+                    && self.reaches_through_groups(t.folder, t.id, g, self.tracks.len(), &mut || {})
+            })
             .map(|t| t.id)
             .collect()
     }
 
     /// Whether the folder chain from `start` (the folder of track `from`) reaches `g` through
-    /// plain groups only, looking at no more than [`MAX_DEPTH`] folders.
-    fn reaches_through_groups(&self, start: Option<TrackId>, from: TrackId, g: TrackId, step: &mut impl FnMut()) -> bool {
+    /// plain groups only, looking at no more than `limit` folders.
+    fn reaches_through_groups(&self, start: Option<TrackId>, from: TrackId, g: TrackId, limit: usize, step: &mut impl FnMut()) -> bool {
         let mut cur = start.filter(|f| *f != from);
-        for _ in 0..MAX_DEPTH {
+        for _ in 0..limit {
             step();
             let Some(f) = cur else { return false };
             if f == g {
@@ -132,6 +152,33 @@ mod tests {
         // Inside the loop each group still reaches the track below it.
         assert_eq!(bounded_members(&s, left).0, vec![lost]);
         assert_eq!(bounded_members(&s, right).0, vec![lost]);
+    }
+
+    #[test]
+    fn members_beyond_the_depth_limit_are_found_and_a_loop_is_not_depth() {
+        let mut s = Session::default();
+        let mut folders = Vec::new();
+        for i in 0..65 {
+            let f = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some(&format!("G{i}")));
+            if let Some(&above) = folders.last() {
+                s.track_mut(f).unwrap().folder = Some(above);
+            }
+            folders.push(f);
+        }
+        let leaf = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Deep"));
+        s.track_mut(leaf).unwrap().folder = folders.last().copied();
+        assert_eq!(s.group_members_beyond_depth(folders[0]), vec![leaf]);
+        assert!(s.group_members_beyond_depth(folders[1]).is_empty(), "64 levels down is reached, not beyond");
+        assert!(s.group_members_beyond_depth(leaf).is_empty(), "a track is not a group");
+        // A loop that never reaches the queried group is not depth.
+        let band = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Band"));
+        let left = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Left"));
+        let right = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Right"));
+        let lost = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Lost"));
+        for (t, f) in [(left, right), (right, left), (lost, left)] {
+            s.track_mut(t).unwrap().folder = Some(f);
+        }
+        assert!(s.group_members_beyond_depth(band).is_empty());
     }
 
     #[test]

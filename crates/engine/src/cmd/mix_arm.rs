@@ -96,10 +96,14 @@ pub(super) fn toggle_members(
 ) -> Result<Value> {
     let given = tracks_required(e, w.cmd, p)?;
     let mut t = targets(e.session(), &given, can);
+    let groups: Vec<TrackId> = given.iter().copied().filter(|id| e.session().track(*id).is_some_and(|g| g.is_folder() && !g.is_rack())).collect();
     let place = if t.groups.len() == 1 { t.groups[0].clone() } else { "the selected groups".to_string() };
     if t.tracks.is_empty() {
         // Only groups were given, and none holds a track whose button works.
-        return Ok(json!({"value": Value::Null, "tracks": 0, "notice": format!("No track in {place} {}.", w.none)}));
+        // A member beyond the folder depth limit that could have been set is the reason, when there is one.
+        let deep = groups.iter().flat_map(|g| e.session().group_members_beyond_depth(*g)).filter_map(|m| e.session().track(m)).any(can);
+        let why = if deep { ": the folder depth limit was reached" } else { "" };
+        return Ok(json!({"value": Value::Null, "tracks": 0, "notice": format!("No track in {place} {}{why}.", w.none)}));
     }
     let s = e.session_mut();
     // A frozen track that is off cannot be turned on (#25): the press decides from the targets it

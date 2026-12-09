@@ -117,6 +117,62 @@ fn a_skipped_member_is_named_and_a_group_with_nothing_to_arm_changes_nothing() {
     assert_eq!(b.run("mix.record_arm", json!({"tracks": [empty.0]}))["notice"], "No track in Empty can record.");
 }
 
+/// A chain of 65 plain groups (`folders[0]` outermost) with an audio track in the innermost one:
+/// the track sits 65 folders below `folders[0]` and 64 below `folders[1]`.
+fn deep_chain() -> (Engine, Vec<TrackId>) {
+    let mut s = Session::default();
+    let mut folders: Vec<TrackId> = Vec::new();
+    for i in 0..65 {
+        let f = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some(&format!("G{i}")));
+        if let Some(&above) = folders.last() {
+            s.track_mut(f).unwrap().folder = Some(above);
+        }
+        folders.push(f);
+    }
+    let leaf = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Deep"));
+    s.track_mut(leaf).unwrap().folder = folders.last().copied();
+    folders.push(leaf);
+    (Engine::new(s), folders)
+}
+
+#[test]
+fn a_group_whose_only_member_is_beyond_the_folder_depth_limit_says_so() {
+    let (mut e, ids) = deep_chain();
+    let (outer, within, leaf) = (ids[0], ids[1], ids[65]);
+    fn run(e: &mut Engine, cmd: &str, g: TrackId) -> Value {
+        e.execute(cmd, &json!({"tracks": [g.0]})).unwrap()
+    }
+    let r = run(&mut e, "mix.record_arm", outer);
+    assert_eq!(r["notice"], "No track in G0 can record: the folder depth limit was reached.");
+    let r = run(&mut e, "mix.input_monitor", outer);
+    assert_eq!(r["notice"], "No track in G0 has input monitoring: the folder depth limit was reached.");
+    assert!(!e.session().track(leaf).unwrap().mixer.record_arm && !e.session().track(leaf).unwrap().mixer.input_monitor);
+    // One folder lower the member is within the limit: it is set, with no notice.
+    let r = run(&mut e, "mix.record_arm", within);
+    assert_eq!(r["tracks"].as_u64(), Some(1));
+    assert!(r.get("notice").is_none());
+    assert!(e.session().track(leaf).unwrap().mixer.record_arm);
+}
+
+#[test]
+fn a_group_with_no_deep_members_keeps_the_plain_notice() {
+    // An empty group, and a group beside a deep chain that does not lead to it.
+    let (mut e, ids) = deep_chain();
+    let mut s = e.session().clone();
+    let empty = s.add_track(TrackKind::Folder, ChannelFormat::Stereo, Some("Empty"));
+    e.replace_session(s);
+    let r = e.execute("mix.record_arm", &json!({"tracks": [empty.0]})).unwrap();
+    assert_eq!(r["notice"], "No track in Empty can record.");
+    // A track that cannot record beyond the limit is not what the group lacks.
+    let mut s = e.session().clone();
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Verb"));
+    s.track_mut(aux).unwrap().folder = Some(ids[64]);
+    s.track_mut(ids[65]).unwrap().kind = TrackKind::Aux;
+    e.replace_session(s);
+    let r = e.execute("mix.record_arm", &json!({"tracks": [ids[0].0]})).unwrap();
+    assert_eq!(r["notice"], "No track in G0 can record.");
+}
+
 #[test]
 fn a_selected_group_is_the_target_and_tracks_keep_their_own_behavior() {
     let mut b = band();
