@@ -215,10 +215,10 @@ under **Send sync to MIDI devices**, each MIDI output has:
   stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
   locate the device.
 - **Delay**: sends this device's clock and transport later (positive) or earlier (negative), from
-  -500 to 500 ms. Notes are not moved. A negative Delay larger than your output latency is not
-  reached in full yet: when you press Play, the device's clock starts late and catches up within a
-  sixteenth. With more than your output latency plus about three clock pulses (60 ms at 120 BPM),
-  the rest stays late. A device that follows song position is back in place from the next locate
+  -500 to 500 ms. Notes are not moved. A negative Delay larger than your output latency (plus any
+  delay transit adds to line up plug-ins) is not reached in full yet: when you press Play, the
+  device's clock starts late and catches up within a sixteenth. With more than that plus about
+  three clock pulses (60 ms at 120 BPM), the rest stays late. A device that follows song position is back in place from the next locate
   or loop. A device that restarts its pattern starts late again, the same way, at every locate and
   every loop pass.
 
