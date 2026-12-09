@@ -1,8 +1,12 @@
 //! The switch from idle clock to a start (ADR 0043 amendment 2026-12-09, item 9; amendment
 //! 2026-12-09 (3), item 4): transit places no start on the idle grid, so every fresh start ends idle
-//! before its preparation boundary and the receiver sees one interval longer than a period, at most
-//! one preparation lead plus one period (for a Clock-only port a running period plus an idle period),
-//! never shorter than a period; the first running Clock is the start's own crossing (q=0, or the
+//! before its preparation boundary and the receiver sees one switch interval of at least half a period
+//! and at most max(lead, latency) plus one period (latency: output latency plus plug-in delay
+//! compensation plus the output's Delay). These tests observe the Start record exactly one lead
+//! ahead (latency at least one lead, the on-time case), so the interval is longer than a period, at
+//! most one lead plus one period (for a Clock-only port a running period plus an idle period); with
+//! latency below one lead every start is late and the interval is anywhere from half a period up
+//! (the real-callback tests in `audio/applied_idle_start_tests.rs`); the first running Clock is the start's own crossing (q=0, or the
 //! sixteenth's crossing). A start that lands exactly on an idle grid crossing behaves the same as one
 //! off the grid (no recognition by arithmetic: amendment 2026-12-09 (3), ruling F). Also the
 //! amendment's follow-up for a Pattern recovery while playing. The receivers are the record's

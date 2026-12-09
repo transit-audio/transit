@@ -3,8 +3,9 @@
 //! clock on a grid in the device's frames (the callback's stopped observations), a Play applies in
 //! the callback that takes it, exactly as without the clock: transit's start is never moved to the
 //! grid. The device sees what amendment 2026-12-09 item 9 allows at the switch from idle to running:
-//! one interval longer than a period (at most the preparation lead plus one period), never a
-//! shorter one, and its first running Clock at least 5 ms after the Start. A Play or Record that
+//! one interval of at least half a period and at most max(lead, latency) plus one period (with
+//! latency under one lead every Play is a late start and the interval can be shorter than a
+//! period), and its first running Clock at least 5 ms after the Start. A Play or Record that
 //! publishes nothing leaves the transport where its last record says, and a Record, a count-in, a
 //! loop change or a speed change arriving while the start is still being prepared keeps the
 //! device's byte order. Nothing opens a device; every time is injected.

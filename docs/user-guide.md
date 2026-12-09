@@ -219,7 +219,7 @@ under **Send sync to MIDI devices**, each MIDI output has:
   while stopped (on the device tested, within about a second). Idle clock follows your audio
   interface's clock (your computer's clock while the interface is paused or not running). Play
   starts at once, as always; as transit starts, the device sees one uneven gap between two clock
-  pulses, up to two pulses long (a little longer above 500 BPM). Reconnecting or changing the
+  pulses, up to two pulses long (a little longer above 500 BPM); with a negative Delay a few quicker pulses can follow. Reconnecting or changing the
   audio device keeps the idle clock's beat: the device misses the pulses during the change, then
   gets them on the same beat.
 - **Delay**: sends this device's clock and transport later (positive) or earlier (negative), from

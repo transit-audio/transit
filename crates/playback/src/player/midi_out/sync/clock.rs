@@ -56,9 +56,14 @@
 //! audio device reopen keeps the grid. Only a fresh start from a stopped receiver lets idle ticks go
 //! on before its preparation boundary (the Start or Continue's deadline; for a Clock-only port one
 //! running period before its first tick), so no idle tick falls between Start and the first running
-//! tick, and the switch from idle to running has one interval longer than a period (ADR 0043
-//! amendment 2026-12-09, item 9: transit does not place starts on the idle grid, amendment 2026-12-09
-//! (3), item 4); a run that follows a running receiver (a locate, a wrap, a Resync
+//! tick, and the switch from idle to running has one interval of at least half a period and at most
+//! max(lead, latency) plus one period, latency being the output latency plus plug-in delay
+//! compensation plus the output's Delay (ADR 0043 amendment 2026-12-09, item 9: transit does not
+//! place starts on the idle grid, amendment 2026-12-09 (3), item 4). With latency below one lead
+//! (most low-latency rigs at 500 BPM and below) every Play is a late start and the interval falls
+//! anywhere in that range, shorter than a period on part of the presses (120 BPM, 10 ms latency: 10.4
+//! to 30.8 ms); a Clock-only port can be short without a late start, and a negative Delay adds a
+//! few further short intervals (the catch-up). A run that follows a running receiver (a locate, a wrap, a Resync
 //! while playing) has no such boundary, so no idle tick falls inside its ordered sequence. While
 //! transit plays, a port whose receiver is held stopped sends nothing. An idle tick in device frames
 //! past the reach of the newest observation (the observations lapsed: the stream paused or stalled,
