@@ -78,6 +78,15 @@ impl Composite {
         Some(out)
     }
 
+    /// The ticks the editor shows content in: from the earliest open clip's start (never after the
+    /// foreground's) to the latest end, the foreground's end being `fg_full` (its arrangement
+    /// length, a looped clip's repeats included; the others' first passes).
+    pub(super) fn span(&self, fg_full: i64) -> (i64, i64) {
+        let lo = self.parts.iter().map(|p| p.off).min().unwrap_or(0).min(0);
+        let hi = self.parts.iter().map(|p| p.off + p.len).max().unwrap_or(0).max(fg_full);
+        (lo, hi)
+    }
+
     pub(super) fn several(&self) -> bool {
         self.parts.len() > 1
     }

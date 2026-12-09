@@ -17,6 +17,7 @@ pub fn pane(app: &mut StudioApp, ui: &mut Ui) -> bool {
             let next = app.keys.others.remove(0);
             app.keys.clip = Some(next);
             app.keys.fit = true;
+            app.keys.reveal = true;
             // Nothing of the deleted clip's ticks carries into the next one's.
             app.keys.click_tick = None;
             app.keys.step = StepState::default();
@@ -103,12 +104,16 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
             _ => 60.0,
         };
         app.keys.top = row_map.pitch((row_map.rank(center) + rows / 2.0).round());
+    }
+    let (span_lo, span_hi) = all.span(cv.full);
+    if std::mem::take(&mut app.keys.reveal) {
         // From the earliest open clip (the foreground's start when it is the only one).
-        app.keys.scroll = all.parts.iter().map(|p| p.off).min().unwrap_or(0).min(0) as f64;
+        app.keys.scroll = span_lo as f64;
     }
     let last_row = row_map.last_rank();
     app.keys.top = row_map.pitch(row_map.rank(app.keys.top).clamp((rows - 1.0).min(last_row), last_row));
-    app.keys.scroll = app.keys.scroll.max(-(cv.c0 as f64));
+    // Never before the session start: bar 1, or the start of a pre-count zone (ADR 0052).
+    app.keys.scroll = app.keys.scroll.max((s.tempo.samples_to_ticks(s.start(), s.sample_rate) - cv.c0) as f64);
     let step_cur = app.step_cursor(ppt, grid.width());
     let map = Map {
         gx0: grid.min.x,
@@ -212,9 +217,12 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         let rel = to_rel(app.engine.transport.position);
         let px = map.x(rel);
         p.line_segment([pos2(px, ruler.min.y), pos2(px, vel.max.y)], Stroke::new(1.5, TOKENS.accent));
-        // Page the view so the playhead stays on screen; the editor stays on its clip.
+        // Page the view so the playhead stays on screen, only while it plays inside what the editor
+        // shows (the open clips, a looped clip's repeats included); elsewhere the editor stays on
+        // its clip (#785).
         let w = f64::from(grid.width()) / ppt;
-        if app.keys.gesture.is_none() && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll) {
+        let inside = (span_lo..span_hi).contains(&rel);
+        if app.keys.gesture.is_none() && inside && ((rel as f64) > app.keys.scroll + w * 0.97 || (rel as f64) < app.keys.scroll) {
             app.keys.scroll = rel as f64 - w * 0.05;
         }
         ui.ctx().request_repaint();

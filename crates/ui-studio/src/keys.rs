@@ -284,8 +284,11 @@ pub struct KeysState {
     pub scroll: f64,
     /// The pitch whose row is at the grid's top edge (fractional when scrolled).
     pub top: f32,
-    /// Center the view on the notes on the next frame (after opening a clip).
+    /// Center the rows on the notes on the next frame (after opening a clip; `reveal` does the time).
     fit: bool,
+    /// Bring the open clips back into view on the next frame, zoom and pitch kept (a double-click
+    /// on the clip already open, #785).
+    reveal: bool,
     pub active: bool,
     /// Auditioned notes still sounding: (track, pitch, earliest release time).
     held: Vec<(TrackId, u8, f64)>,
@@ -327,6 +330,7 @@ impl Default for KeysState {
             scroll: 0.0,
             top: 0.0,
             fit: false,
+            reveal: false,
             active: false,
             held: Vec::new(),
             auditions: 0,
@@ -571,6 +575,8 @@ impl StudioApp {
             self.keys.focus = false;
             self.keys.focus_down = None;
         }
+        // Opening always shows the clip, even the one already open that the view has left (#785).
+        self.keys.reveal = true;
         self.keys.cc.cancel();
         self.keys.length_edit = None;
         self.keys.clip = Some(clip);
