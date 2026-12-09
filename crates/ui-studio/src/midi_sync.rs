@@ -549,6 +549,8 @@ mod app_follow_ingress_tests;
 #[cfg(test)]
 mod app_follow_tests;
 #[cfg(test)]
+mod app_idle_tempo_tests;
+#[cfg(test)]
 mod app_sync_tests;
 #[cfg(test)]
 mod command_tests;

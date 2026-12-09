@@ -79,6 +79,26 @@ impl Rig {
         self.clock.step_to(at);
     }
 
+    /// [`Self::step`], with the output thread's clock stepped through every deadline due up to the
+    /// next frame's presentation time, so each message goes out at its own deadline.
+    pub(super) fn step_through(&mut self) {
+        if let Some(player) = &self.app.player {
+            player.step_device_free();
+        }
+        self.frames += BLOCK;
+        self.steps += 1;
+        let now = crate::host::testing::FRAME * self.steps;
+        self.app.step_host(now.as_secs_f64(), crate::host::testing::FRAME.as_secs_f64(), now);
+        let at = host(self.frames).max(self.clock.now_ns());
+        let mut passes = 0;
+        while let Some(due) = self.clock.next_due().filter(|&d| d <= at) {
+            passes += 1;
+            assert!(passes < 256, "the output thread keeps a deadline due at {due} (now {})", self.clock.now_ns());
+            self.clock.step_to(due.max(self.clock.now_ns()));
+        }
+        self.clock.step_to(at);
+    }
+
     pub(super) fn steps(&mut self, n: usize) {
         for _ in 0..n {
             self.step();
@@ -189,7 +209,7 @@ impl Rig {
 
     /// A Drum device (output and input of one device) whose input is open through an armed track's
     /// route, so every guard change is a change of the ingress worker's configuration.
-    fn drum(name: &str) -> (Self, PortKey) {
+    pub(super) fn drum(name: &str) -> (Self, PortKey) {
         let fake = Fake::default();
         let out = fake.add_output("Drum");
         fake.add_input("Drum");
