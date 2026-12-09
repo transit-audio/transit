@@ -252,6 +252,9 @@ pub struct Counts {
     pub ticks_late: u64,
     /// Clock ticks a whole period or more late when their port faulted on it.
     pub missed: u64,
+    /// Of the ticks sent, those timed through a presentation mapping lent by an earlier record (the
+    /// record they followed had none: approximate, ADR 0043 section 5).
+    pub ticks_approximate: u64,
 }
 
 /// The guard update the caller is to request for the current configuration.
@@ -919,7 +922,7 @@ impl Sender {
                 .queue
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| e.wire.deadline_ns <= now_ns && !owing(e.wire.port))
+                .filter(|(_, e)| self.message_due(e) <= now_ns && !owing(e.wire.port))
                 .min_by_key(|(_, e)| (e.wire.deadline_ns, e.order));
             // A clock tick precedes a transport message of an equal deadline: a run's last tick
             // goes before the jump's Stop; a start sequence's first tick is always a preparation
@@ -969,7 +972,18 @@ impl Sender {
         if unseen_loss || self.ports.iter().any(|p| p.sticky_stop && p.active && p.sending_enabled()) {
             return Some(0);
         }
-        [self.queue.iter().map(|e| e.wire.deadline_ns).min(), self.next_tick_deadline()].into_iter().flatten().min()
+        [self.queue.iter().map(|e| self.message_due(e)).min(), self.next_tick_deadline()].into_iter().flatten().min()
+    }
+
+    /// When a scheduled message may go: its deadline, or later while its port's next tick has an
+    /// earlier or equal deadline but is held (the last tick went late): the tick goes first, so a
+    /// held tick of a run never follows the Stop that ends it (review round 2, item 5).
+    fn message_due(&self, e: &Entry) -> u64 {
+        let deadline = e.wire.deadline_ns;
+        match self.next_tick(e.wire.port) {
+            Some(t) if t.deadline <= deadline && t.due > deadline => t.due,
+            _ => deadline,
+        }
     }
 
     /// A port's state at `now_ns`.

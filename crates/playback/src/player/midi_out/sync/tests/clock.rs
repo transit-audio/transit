@@ -132,10 +132,11 @@ fn a_playing_locate_sends_no_clock_between_stop_and_continue() {
     assert_eq!(sent(&wires), expected);
 }
 
-/// A Basis record of the same map continues the ticks with nothing doubled or skipped; one whose map
-/// moves the next crossing too close to the last tick (without moving the record's own musical
-/// position: a tempo step within the clock interval ahead) faults the port at that tick (Stop, no
-/// more ticks), and one that keeps the spacing bound continues without a fault.
+/// A Basis record of the same map continues the ticks with nothing doubled or skipped; one whose
+/// presentation mapping moves the next crossing too close to the last tick (a revision of the device
+/// clock fit 15 ms earlier: crossing 11 due 5.8 ms after crossing 10, half a period being 10.4 ms)
+/// faults the port at that tick (Stop, no more ticks), and a tempo edit takes the next-tick rule
+/// (the next crossing keeps its deadline, the new period applies from it) without a fault.
 #[test]
 fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     let start = |rig: &mut Rig| {
@@ -148,26 +149,22 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     let expected: Vec<u64> = (59..=70).map(|t| at(1000 * t)).collect();
     assert_eq!(clocks(&rig.run_all(at(58_000) + 1, at(70_000))), expected, "the same map: every crossing once");
 
-    // 960 BPM from tick 405 (sample 10125, after the record's position) to tick 439, then 120 BPM:
-    // crossing 11 (tick 440) at sample 10125 + 106.25 + 25 = 10256.25, presented at frame 58257,
-    // 257 frames after crossing 10 (half a period is 500 frames on both sides).
+    let revised = || {
+        let mut basis = record(1, AppliedKind::Basis, 10_101, true, 58_101);
+        basis.host_ns = Some(host(58_101) - 15_000_000);
+        basis
+    };
     let mut close = Rig::new(clocked());
     start(&mut close);
-    let mut map = TempoMap::default();
-    map.set_tempo(405, 960.0).unwrap();
-    map.set_tempo(439, 120.0).unwrap();
-    close.map = Arc::new(map);
-    close.feed(record(1, AppliedKind::Basis, 10_101, true, 58_101), at(58_000) + 1);
-    assert_eq!(close.sender.status(0, at(58_000) + 1), Status::Running, "the record's own position did not move");
+    close.feed(revised(), at(58_000) + 1);
     let wires = close.run_all(at(58_000) + 1, at(70_000));
-    assert_eq!(sent(&wires), [(Message::Stop, at(58_257))], "faulted at the too-close tick: its sticky Stop, nothing else");
+    assert_eq!(sent(&wires), [(Message::Stop, at(59_000) - 15_000_000)], "faulted at the too-close tick: its sticky Stop, nothing else");
     assert_eq!(close.sender.status(0, at(70_000)), Status::Fault);
     // The same too-close deadline dispatched 600 frames after the last tick (its send time far
     // enough apart): the deadline spacing alone faults it.
     let mut late = Rig::new(clocked());
     start(&mut late);
-    late.map = close.map.clone();
-    late.feed(record(1, AppliedKind::Basis, 10_101, true, 58_101), at(58_000) + 1);
+    late.feed(revised(), at(58_000) + 1);
     let mut out = Vec::new();
     late.sender.dispatch(at(58_600), &mut |w| {
         out.push(*w);
@@ -175,7 +172,8 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     });
     assert_eq!(out.iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Stop], "faulted by its deadline, sent nothing else");
 
-    // 125 BPM: crossing 11 at sample 10560, 560 frames after crossing 10: continues.
+    // 125 BPM from bar 1: crossing 11 keeps its deadline (sample 11000), crossing 12 follows one
+    // 125 BPM period (960 samples) later: continues.
     let mut kept = Rig::new(clocked());
     start(&mut kept);
     let mut map = TempoMap::default();
@@ -183,7 +181,7 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     kept.map = Arc::new(map);
     kept.feed(record(1, AppliedKind::Basis, 10_101, true, 58_101), at(58_000) + 1);
     let ticks = clocks(&kept.run_all(at(58_000) + 1, at(60_000)));
-    assert_eq!(ticks, [at(58_560), at(59_520)]);
+    assert_eq!(ticks, [at(59_000), at(59_960)]);
     assert_eq!(kept.sender.status(0, at(60_000)), Status::Running);
 }
 

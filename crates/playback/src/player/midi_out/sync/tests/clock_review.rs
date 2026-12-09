@@ -1,10 +1,10 @@
 //! MIDI clock cases of the slice 2 review (ADR 0043 section 5): the first Clock of a run never
-//! precedes its start messages and an unreachable start crossing takes the recovery start; a delay
+//! precedes its start messages, even when the start goes late; a delay
 //! change while idle clock runs rejoins the grid; a Clock-only port's spacing floor counts the
 //! replaced run's unsent ticks at a wrap or locate; minor lateness holds the next tick instead of
 //! faulting; a canceled start cancels its run's ticks; no idle tick inside a jump's ordered
-//! sequence, whatever the record's timing; a tempo edit before the playhead while playing is a
-//! discontinuous mapping change. Every record, time and outcome is injected.
+//! sequence, whatever the record's timing; a tempo edit after the playhead changes nothing before
+//! it. Every record, time and outcome is injected.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::clock::{at, clock_only, clock_only_rig, clocked, clocks};
 use super::*;
@@ -99,11 +99,11 @@ fn start_observed_late(delay_ms: f64, observed_after: i64) {
 
 /// Review must-fix 2: a negative Delay larger than the output latency (10 ms) puts the start's own
 /// crossing in the past when its record is observed (-20 ms: the first Clock would go before Start;
-/// -50 ms: a whole period late, a fault); so does a worker that drains the record late with no
-/// delay. The recovery start (a later sixteenth with `earliest = now`) keeps the order and the
-/// receiver's count.
+/// -50 ms: a whole period late); so does a worker that drains the record late with no delay. The
+/// late Start goes first and its clock catches up from q=0 (review round 2, must-fix 3; the
+/// transport bytes and the catch-up are asserted in `clock_late.rs`), keeping the receiver's count.
 #[test]
-fn an_unreachable_start_crossing_takes_the_recovery_start_and_no_clock_precedes_the_start() {
+fn a_late_start_crossing_keeps_the_receivers_count_and_no_clock_precedes_the_start() {
     start_observed_late(-20.0, -10_000_000);
     start_observed_late(-50.0, -10_000_000);
     start_observed_late(0.0, 5_000_000);
@@ -357,24 +357,12 @@ fn a_resync_while_playing_admits_no_idle_clock_before_its_prepared_crossing() {
     }
 }
 
-/// Review item 10: a tempo edit before the playhead while playing moves the playhead's musical
-/// position (120 to 60 BPM from bar 1 at quarter 10: now quarter 5): a discontinuous mapping change,
-/// which faults the port (its Stop at once) rather than leaving the receiver running through a long
-/// silence to a far crossing; an edit after the playhead continues without a fault.
+/// Review item 10, as ruled in review round 2 (must-fix 4: a tempo edit while playing takes the
+/// next-tick rule; `clock_edit.rs` covers edits before the playhead): an edit after the playhead
+/// changes nothing before it: the next crossing is unchanged and the port runs on.
 #[test]
-fn a_tempo_edit_before_the_playhead_while_playing_faults_and_one_after_it_continues() {
-    let mut rig = Rig::new(clocked());
-    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
-    rig.run_all(H0, at(288_000));
-    let mut map = TempoMap::default();
-    map.set_tempo(0, 60.0).unwrap();
-    rig.map = Arc::new(map);
+fn a_tempo_edit_after_the_playhead_changes_nothing_before_it() {
     let now = at(288_000) + 1;
-    rig.feed(record(1, AppliedKind::Basis, 240_300, true, 288_300), now);
-    let wires = rig.run_all(now, now + 30_000_000_000);
-    assert_eq!(rig.sender.status(0, now), Status::Fault);
-    assert_eq!(sent(&wires), [(Message::Stop, now)], "its Stop at once, no Clock after the edit");
-
     let mut rig = Rig::new(clocked());
     rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
     rig.run_all(H0, at(288_000));

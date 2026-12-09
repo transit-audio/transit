@@ -46,13 +46,52 @@ pub(super) struct Progression<'a> {
     rate: SampleRate,
     /// The port's output delay, nanoseconds (sanitized by the caller).
     delay_ns: i64,
+    /// The clock crossings' shift ([`Shift`]): none but for a run continued across a tempo edit.
+    shift: Shift,
+}
+
+/// How a run continued across a tempo edit numbers its clock crossings (the next-tick rule, ADR 0043
+/// section 5): crossing `k` is model tick `40 k + ticks` of the map, `samples` session samples later,
+/// chosen so the next crossing keeps its session position (and so its deadline) and the new tempo
+/// applies from it. Zero for every other progression.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Shift {
+    pub(super) ticks: i64,
+    pub(super) samples: f64,
+}
+
+impl Shift {
+    /// The shift that puts crossing `k` of `map` at the session position `s` at session rate
+    /// `rate`: whole model ticks to the nearest, and the remainder (less than a tick) in samples;
+    /// none when `map`'s own crossing `k` is already there (within a millionth of a sample).
+    pub(super) fn keeping(map: &TempoMap, rate: SampleRate, k: i64, s: f64) -> Self {
+        let tick = k.saturating_mul(CLOCK_TICKS);
+        let ticks = (map.samples_to_ticks_f(s.round() as Samples, rate).round() as i64).saturating_sub(tick);
+        let samples = s - map.tick_to_samples_f(tick.saturating_add(ticks), rate);
+        if ticks == 0 && samples.abs() < 1e-6 || !samples.is_finite() { Self::default() } else { Self { ticks, samples } }
+    }
+}
+
+/// `n / d` rounded up, for any sign of `n` (`d` positive).
+fn div_ceil(n: i128, d: i128) -> i128 {
+    n.div_euclid(d) + i128::from(n.rem_euclid(d) != 0)
 }
 
 impl<'a> Progression<'a> {
     /// `None` when the record's rates cannot describe a progression.
     pub(super) fn new(event: &'a AppliedEvent, map: &'a TempoMap, delay_ns: i64) -> Option<Self> {
         let rate = SampleRate::new(event.sample_rate).ok()?;
-        (event.device_rate > 0 && event.speed > 0).then_some(Self { event, map, rate, delay_ns })
+        (event.device_rate > 0 && event.speed > 0).then_some(Self { event, map, rate, delay_ns, shift: Shift::default() })
+    }
+
+    /// The same progression with its clock crossings shifted by `shift`.
+    pub(super) fn shifted(self, shift: Shift) -> Self {
+        Self { shift, ..self }
+    }
+
+    /// The session rate.
+    pub(super) fn rate(&self) -> SampleRate {
+        self.rate
     }
 
     /// The anchor's position, fractional part included.
@@ -115,17 +154,22 @@ impl<'a> Progression<'a> {
         (num + den - 1) / den
     }
 
-    /// The host time of `frames` (at least 0) output frames after the anchor's, in nanoseconds,
-    /// rounded up: through the fitted device clock map's time per frame when the record carries it
-    /// (ADR 0043 section 1), otherwise at the nominal device rate.
+    /// The host time of `frames` output frames after the anchor's (before it when negative), in
+    /// nanoseconds, rounded up: through the fitted device clock map's time per frame when the record
+    /// carries it (ADR 0043 section 1), otherwise at the nominal device rate.
     fn frames_ns(&self, frames: i128) -> i128 {
         match self.event.frame_fs {
-            0 => {
-                let dr = i128::from(self.event.device_rate);
-                (frames * NS + dr - 1) / dr
-            }
-            fs => (frames * i128::from(fs) + 999_999) / 1_000_000,
+            0 => div_ceil(frames * NS, i128::from(self.event.device_rate)),
+            fs => div_ceil(frames * i128::from(fs), 1_000_000),
         }
+    }
+
+    /// The host time presenting output frame `frame` through this record's presentation mapping (a
+    /// frame before the anchor's included), or `None` without one.
+    pub(super) fn presented_at(&self, frame: u64) -> Option<u64> {
+        let host = i128::from(self.event.host_ns?);
+        let presented = host + self.frames_ns(i128::from(frame) - i128::from(self.event.output_frame));
+        u64::try_from(presented).ok()
     }
 
     /// The sync deadline of position `s` (at or after the anchor in this lap), or `None` without a
@@ -171,15 +215,31 @@ impl<'a> Progression<'a> {
         60e9 / (24.0 * bpm) * 1000.0 / f64::from(self.event.speed)
     }
 
+    /// One MIDI clock period at clock crossing `k`'s tempo, in nanoseconds, unrounded.
+    pub(super) fn period_at_crossing(&self, k: i64) -> f64 {
+        self.period_at_tick(self.crossing_tick(k))
+    }
+
+    /// The preparation lead before clock crossing `k`.
+    pub(super) fn lead_at_crossing(&self, k: i64) -> i64 {
+        self.lead_at_tick(self.crossing_tick(k))
+    }
+
+    /// The model tick of clock crossing `k` (shifted).
+    fn crossing_tick(&self, k: i64) -> i64 {
+        k.saturating_mul(CLOCK_TICKS).saturating_add(self.shift.ticks)
+    }
+
     /// The session position (fractional) of MIDI clock crossing `k`: quarter `k / 24`, model tick
-    /// `40 k` from bar 1, through the record's tempo map, unrounded (ADR 0043 section 5).
+    /// `40 k` from bar 1, through the record's tempo map, unrounded (ADR 0043 section 5); shifted for
+    /// a run continued across a tempo edit ([`Shift`]).
     pub(super) fn crossing(&self, k: i64) -> f64 {
-        self.map.tick_to_samples_f(k.saturating_mul(CLOCK_TICKS), self.rate)
+        self.map.tick_to_samples_f(self.crossing_tick(k), self.rate) + self.shift.samples
     }
 
     /// The first clock crossing at or after the session position `p`.
     pub(super) fn first_crossing_at_or_after(&self, p: f64) -> i64 {
-        let ticks = self.map.samples_to_ticks_f(p.floor() as Samples, self.rate);
+        let ticks = self.map.samples_to_ticks_f((p - self.shift.samples).floor() as Samples, self.rate) - self.shift.ticks as f64;
         let mut k = (ticks / CLOCK_TICKS as f64).floor() as i64;
         while self.crossing(k) < p {
             k = k.saturating_add(1);
@@ -202,10 +262,11 @@ impl<'a> Progression<'a> {
     }
 
     /// The output frames from the anchor's to the first device frame at or after the fractional
-    /// session position `s` (0 at or before the anchor): the one rounding of [`Self::deadline_f`].
+    /// session position `s` (negative before the anchor: a running span times the crossings of its
+    /// progression before its own position too): the one rounding of [`Self::deadline_f`].
     fn frames_to(&self, s: f64) -> i128 {
         let frames = (s - self.origin()) * f64::from(self.event.device_rate) * 1000.0 / self.rate_milli() as f64;
-        if frames.is_finite() && frames > 0.0 {
+        if frames.is_finite() {
             let whole = frames.round();
             (if (frames - whole).abs() < 1e-6 { whole } else { frames.ceil() }) as i128
         } else {
@@ -216,7 +277,7 @@ impl<'a> Progression<'a> {
     /// The device frame presenting the fractional session position `s` (rounded up, as
     /// [`Self::deadline_f`] rounds it).
     pub(super) fn frame_f(&self, s: f64) -> u64 {
-        self.event.output_frame.saturating_add(u64::try_from(self.frames_to(s)).unwrap_or(u64::MAX))
+        u64::try_from(i128::from(self.event.output_frame) + self.frames_to(s)).unwrap_or(0)
     }
 
     /// The exact (unrounded) compensated presentation instant of the fractional session position
@@ -224,7 +285,7 @@ impl<'a> Progression<'a> {
     /// origin at a running-to-idle handoff (ADR 0043 section 5).
     pub(super) fn instant_fx(&self, s: f64) -> Option<i128> {
         let host = i128::from(self.event.host_ns?);
-        let delta = (s - self.origin()).max(0.0);
+        let delta = s - self.origin();
         if !delta.is_finite() {
             return None;
         }
@@ -237,14 +298,14 @@ impl<'a> Progression<'a> {
             0 => NS * 1000 * FX,
             fs => i128::from(self.event.device_rate) * 1000 * i128::from(fs) * 1000,
         };
-        let samples = whole as i128 * unit / rate + ((delta - whole) * unit as f64 / rate as f64) as i128;
+        let samples = (whole as i128 * unit).div_euclid(rate) + ((delta - whole) * unit as f64 / rate as f64) as i128;
         Some(host * FX + samples + i128::from(self.event.compensation) * unit / rate)
     }
 
-    /// The session position this progression presents at output frame `frame` (fractional; a
-    /// frame before the anchor gives the anchor's position).
+    /// The session position this progression presents at output frame `frame` (fractional; before
+    /// the anchor's position for a frame before the anchor's).
     pub(super) fn position_at_frame(&self, frame: u64) -> f64 {
-        let frames = frame.saturating_sub(self.event.output_frame) as f64;
+        let frames = (i128::from(frame) - i128::from(self.event.output_frame)) as f64;
         self.origin() + frames * self.rate_milli() as f64 / (f64::from(self.event.device_rate) * 1000.0)
     }
 }

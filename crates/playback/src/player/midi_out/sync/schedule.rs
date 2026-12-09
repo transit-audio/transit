@@ -2,7 +2,7 @@
 //! section 5): the per-port reaction ([`Sender::react`]) and the start sequence ([`Sender::start`]),
 //! with the clock run each start sequence begins (slice 2, [`super::clock`]).
 
-use super::timing::{CLOCK_TICKS, MAX_SPP, Progression};
+use super::timing::{MAX_SPP, Progression};
 use super::{Message, Plan, Sender};
 use crate::player::applied::{AppliedEvent, AppliedKind};
 use std::sync::Arc;
@@ -130,25 +130,24 @@ impl Sender {
             // Clock only: no transport byte, the clock from a crossing that keeps the spacing bound.
             return self.clock_only_start(i, event, map, earliest, false, initial);
         }
-        // With Clock on, an initial start's own first crossing must still be ahead: its first Clock
-        // follows the start messages, and once that crossing has passed the receiver's q=0 would be
-        // the wrong one. Then the start takes the recovery path instead: a later crossing with
-        // `earliest = now` (review must-fix 2).
-        let reachable = |k: i64| !clock || prog.deadline_f(prog.crossing(k)).is_some_and(|d| d >= now_ns as i64);
+        // A late initial start (its own crossing already past when its record is observed) is sent in
+        // order and reported late, with the same transport bytes whether Clock is on or off (ADR 0043
+        // section 5: "an external start that arrives too late is sent in order and reported late";
+        // with Clock disabled "retain the transport ordering"); its run's ticks catch up from q=0
+        // ([`super::clock`]; review round 2, must-fix 3).
         if !song {
             // Pattern: Start, ahead by the lead on an initial play, after the Stop otherwise. With
             // Clock on, the first Clock is the first crossing at or after the position, a preparation
-            // lead after the Start (on a restart, or a late initial play: the earliest crossing whose
-            // lead fits after the Stop and now).
+            // lead after the Start (on a restart: the earliest crossing whose lead fits after the
+            // Stop).
             let first = prog.first_crossing_at_or_after(prog.origin());
-            let (at, k) = if !clock {
-                let at = if initial { boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())) } else { boundary.max(earliest) };
-                (at, first)
-            } else if initial && reachable(first) {
+            let (at, k) = if initial {
                 (boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())), first)
+            } else if !clock {
+                (boundary.max(earliest), first)
             } else {
                 let fits = (first..).take(64).find_map(|k| {
-                    let at = prog.deadline_f(prog.crossing(k))? - prog.lead_at_tick(k.saturating_mul(CLOCK_TICKS));
+                    let at = prog.deadline_f(prog.crossing(k))? - prog.lead_at_crossing(k);
                     (at >= earliest).then_some((at, k))
                 });
                 fits.unwrap_or((boundary.max(earliest), first))
@@ -159,10 +158,7 @@ impl Sender {
             }
             return;
         }
-        if initial
-            && let Some(n) = prog.aligned().filter(|n| (0..=MAX_SPP).contains(n))
-            && reachable(n * 6)
-        {
+        if initial && let Some(n) = prog.aligned().filter(|n| (0..=MAX_SPP).contains(n)) {
             let at = prog.deadline(prog.sample(n)).unwrap_or(boundary) - prog.lead_ns(n);
             let queued = if n == 0 {
                 self.enqueue(i, Message::Start, at, now_ns)
