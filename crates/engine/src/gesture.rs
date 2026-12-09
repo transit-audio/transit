@@ -91,6 +91,10 @@ impl Engine {
     /// For commands that changed the tempo map from `old`: keep musical material on its bars
     /// (see [`retime`]). Within a merged gesture it converts from the gesture's start.
     pub(crate) fn retime_after_tempo(&mut self, id: &str, old: &transit_time::TempoMap) -> Result<()> {
+        // ADR 0066 rule 1.10: a held map refuses before the retime can (see `tempo_command_refused`).
+        if let Some(refused) = self.tempo_command_refused(old) {
+            return Err(refused);
+        }
         self.retimed = true;
         let base = self.retime_base.clone();
         let s = self.session_mut();

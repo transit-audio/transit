@@ -16,6 +16,7 @@
 
 use crate::{Engine, EngineError};
 use transit_model::Session;
+use transit_time::TempoMap;
 
 /// What a refused tempo change says while a take is engaged (ADR 0066 rule 1.10).
 pub const TEMPO_LOCKED_RECORDING: &str = "Tempo can't change while recording. Stop recording first.";
@@ -58,8 +59,20 @@ impl Engine {
     /// The refusal for a change of the document from `from` to `to`, if it changes the tempo map
     /// while the map is held.
     pub(crate) fn tempo_change_refused(&self, from: &Session, to: &Session) -> Option<EngineError> {
+        self.tempo_map_refused(&from.tempo, &to.tempo)
+    }
+
+    /// The refusal for a tempo command that has just changed the document's map from `old`,
+    /// checked before it retimes anything: while the map is held the lock decides first, so a step
+    /// that would also squeeze a clip or loop away says the lock's text (once per gesture), not
+    /// the squeeze. The check after the command stays for everything else.
+    pub(crate) fn tempo_command_refused(&self, old: &TempoMap) -> Option<EngineError> {
+        self.tempo_map_refused(old, &self.doc.tempo)
+    }
+
+    fn tempo_map_refused(&self, from: &TempoMap, to: &TempoMap) -> Option<EngineError> {
         let lock = self.tempo_lock()?;
-        (from.tempo.tempos() != to.tempo.tempos()).then_some(EngineError::TempoLocked { lock, again: false })
+        (from.tempos() != to.tempos()).then_some(EngineError::TempoLocked { lock, again: false })
     }
 
     /// The refusal of the next Undo (`redo` false) or Redo, if the document it would bring back

@@ -238,6 +238,40 @@ fn a_tempo_edit_while_playing_and_not_recording_applies_as_before() {
     assert_eq!(playing.journal.len(), 3, "the marker, the typed edit and one entry for the wheel gesture");
 }
 
+/// A MIDI clip whose loop cycle is the 64-sample minimum: any faster tempo would squeeze it away.
+fn minimum_loop() -> (Engine, ClipId) {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
+    let id = s.new_clip_id();
+    let mut c = Clip::midi(id, "tiny", 0, 1000, Sequence::default());
+    c.looping = Some(transit_model::ClipLoop { start: 0, end: 64 });
+    crate::edit::place_clip(&mut s, t, c);
+    (Engine::new(s), id)
+}
+
+/// While the map is held the lock decides first: a tempo step that would also squeeze a loop away
+/// says the lock's text, once per gesture, not the squeeze. With nothing held the squeeze still
+/// speaks as before.
+#[test]
+fn a_held_tempo_step_that_would_squeeze_a_loop_says_the_lock_first() {
+    let (mut e, id) = minimum_loop();
+    let squeeze = e.execute("event.tempo", &json!({"bpm": 121, "at": 0})).unwrap_err();
+    assert!(matches!(squeeze, EngineError::BadParams(..)) && squeeze.to_string().contains("tiny"), "{squeeze}");
+    for (caps, lock) in [(RECORDING, TempoLock::Recording), (RENDERING, TempoLock::Rendering)] {
+        e.capabilities = Some(caps);
+        let doc = e.session_arc();
+        assert_eq!(e.execute("event.tempo", &json!({"bpm": 121, "at": 0})).unwrap_err(), refused(lock));
+        assert_eq!(e.execute("event.tempo_scale", &json!({"factor": 2.0})).unwrap_err(), refused(lock));
+        let step = |e: &mut Engine, bpm: f64| e.execute_merged("event.tempo", &json!({"bpm": bpm, "at": 0}), "tempo:wheel:0").unwrap_err();
+        assert_eq!(step(&mut e, 121.0), refused(lock), "the first step of the gesture says it");
+        assert_eq!(step(&mut e, 122.0), EngineError::TempoLocked { lock, again: true }, "a later step says nothing");
+        e.end_merge();
+        assert!(Arc::ptr_eq(&doc, &e.session_arc()), "nothing changed");
+    }
+    e.capabilities = None;
+    assert_eq!(e.session().find_clip(id).unwrap().1.looping, Some(transit_model::ClipLoop { start: 0, end: 64 }));
+}
+
 /// A meter change leaves the sample-to-tick mapping alone (ADR 0066 section 3): not refused.
 #[test]
 fn a_meter_change_while_recording_is_not_refused() {
@@ -248,8 +282,9 @@ fn a_meter_change_while_recording_is_not_refused() {
 }
 
 /// Replacing the session is not a tempo edit: the saved snapshot is replaced with the document.
-/// (While a take is engaged replacement is refused on its own, `blocked_while_recording`; during
-/// a render the interface refuses it before the engine runs it.)
+/// (While a take is engaged replacement is refused on its own, `blocked_while_recording`. While a
+/// render's job runs the interface refuses it before the engine runs it; once the job has ended
+/// and the render only waits for its Stop, a replacement cancels the render and resets.)
 #[test]
 fn replacing_the_session_is_not_a_tempo_edit() {
     let (mut e, _, _) = engine();

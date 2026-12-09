@@ -133,6 +133,95 @@ fn a_tempo_wheel_or_drag_while_recording_says_the_refusal_once_per_gesture() {
     assert!(in_recording(&app));
 }
 
+/// A wheel step that would also squeeze a clip's loop away (a 64-sample cycle, the minimum) says
+/// the recording text once, not "Tempo not changed: ..." at every notch: the lock decides first.
+#[test]
+fn a_tempo_wheel_that_would_squeeze_a_loop_while_recording_says_the_recording_text_once() {
+    let dir = transit_test_support::TestDir::new("tempo-lock-squeeze");
+    let mut app = armed(&dir);
+    let s = app.engine.session_mut();
+    let t = s.add_track(transit_model::TrackKind::Midi, transit_model::ChannelFormat::Mono, None);
+    let id = s.new_clip_id();
+    let mut clip = transit_model::Clip::midi(id, "tiny", 0, 1000, transit_midi::Sequence::default());
+    clip.looping = Some(transit_model::ClipLoop { start: 0, end: 64 });
+    transit_engine::edit::place_clip(s, t, clip);
+    app.run("transport.record", json!({})).unwrap();
+    until(&mut app, 400, in_recording);
+    app.status.clear();
+    for n in 0..3 {
+        app.wheel_tempo(1.0, false, false, rect(), f64::from(n) * 0.1);
+        if n == 0 {
+            assert_eq!(app.status.to_string(), TEMPO_LOCKED_RECORDING, "the first notch says it");
+        } else {
+            assert_eq!(app.status.message(), None, "notch {n} of the same scroll says nothing");
+        }
+        age_out(&mut app);
+        step(&mut app);
+    }
+    assert_eq!(bpm(&app), 120.0);
+    app.tempo_ui.wheel = None;
+    app.engine.end_merge();
+    assert!(in_recording(&app));
+}
+
+fn note(frame: u64, track: TrackId, on: bool) -> transit_playback::midi_capture::CapturedEvent {
+    let message = if on {
+        transit_mix::Message::NoteOn { key: 60, velocity: 100, id: transit_mix::NoteId::NONE }
+    } else {
+        transit_mix::Message::NoteOff { key: 60, velocity: 0, id: transit_mix::NoteId::NONE }
+    };
+    transit_playback::midi_capture::CapturedEvent { frame, track, channel: 0, message, approximate: false }
+}
+
+/// The window after Stop: the Stop places the take inside its own transition, before the command
+/// returns, so a control script's `transport.stop` and then `event.tempo` finds the take in the
+/// document; the edit is accepted and retimes it with the rest, so it stays on its bars. The
+/// window still shows `finalizing` (the record-off not yet acknowledged) with `record_engaged`
+/// false. Inside the transition, before the placement, the capabilities still hold the map.
+#[test]
+fn a_tempo_edit_right_after_stop_finds_the_take_placed_and_keeps_it_on_its_bars() {
+    let dir = transit_test_support::TestDir::new("tempo-lock-after-stop");
+    let mut app = armed(&dir);
+    app.ui.count_in = false;
+    let t = app.engine.session().tracks.last().unwrap().id;
+    app.run("transport.record", json!({})).unwrap();
+    until(&mut app, 400, |a| a.is_playing() && a.player.as_ref().unwrap().midi_recording_latch().is_some());
+    let latch = app.player.as_ref().unwrap().midi_recording_latch().unwrap().output_frame;
+    app.player.as_ref().unwrap().inject_midi_capture(note(latch + 100, t, true));
+    app.player.as_ref().unwrap().inject_midi_capture(note(latch + 2_000, t, false));
+    for _ in 0..8 {
+        step(&mut app);
+    }
+    let inside = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = std::rc::Rc::clone(&inside);
+    app.test_before_finish = Some(Box::new(move |app: &mut StudioApp| {
+        let placed = app.engine.session().track(t).unwrap().clips().len();
+        *seen.borrow_mut() = Some((placed, app.engine.execute("event.tempo", &json!({"bpm": 90, "at": 0})).map_err(|e| e.to_string())));
+    }));
+    let reply = control(&mut app, "transport.stop", json!({}));
+    assert_eq!(reply["ok"], json!(true), "{reply}");
+    let (placed, edit) = inside.borrow_mut().take().expect("the hook ran in the Stop's transition");
+    assert_eq!((placed, edit), (0, Err(TEMPO_LOCKED_RECORDING.to_string())), "before the placement the map is held");
+    assert!(!app.record_engaged() && app.finalizing(), "the window after Stop");
+    let s = app.engine.session_arc();
+    let clips = s.track(t).unwrap().clips();
+    assert_eq!(clips.len(), 1, "the take is placed before the next command");
+    let (id, tick) = (clips[0].id, s.tempo.samples_to_ticks(clips[0].start, s.sample_rate));
+    let notes = |app: &StudioApp| match &app.engine.session().find_clip(id).unwrap().1.content {
+        transit_model::ClipContent::Midi { sequence } => sequence.notes.iter().map(|n| (n.pitch, n.start, n.length)).collect::<Vec<_>>(),
+        _ => panic!("a MIDI take"),
+    };
+    let before = notes(&app);
+    assert_eq!(before.len(), 1);
+    let reply = control(&mut app, "event.tempo", json!({"bpm": 60, "at": 0}));
+    assert_eq!(reply["ok"], json!(true), "the edit after the placement is accepted: {reply}");
+    assert_eq!(bpm(&app), 60.0);
+    let s = app.engine.session_arc();
+    let clip = s.find_clip(id).unwrap().1;
+    assert_eq!(s.tempo.samples_to_ticks(clip.start, s.sample_rate), tick, "the take keeps its bar");
+    assert_eq!(notes(&app), before, "and its notes keep their ticks");
+}
+
 /// While a take is engaged the interface refuses every Undo and Redo on its own (its history
 /// rule, before the engine runs); during a real-time render the engine's tempo rule speaks.
 #[test]
