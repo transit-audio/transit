@@ -31,6 +31,10 @@ pub(super) enum Action {
     Play { from: Samples, looped: Option<Range> },
     /// Retarget the loop of the running transport.
     SetLoop(Option<Range>),
+    /// A tempo edit while playing, as the tempo field makes it: the session's tempo at tick 0 set to
+    /// `bpm` (a new session for the Player), then the cycle kept on its bars (`event.tempo` retimes
+    /// the loop range) sent as the running loop.
+    Tempo { bpm: f64, cycle_bars: Option<(i64, i64)> },
 }
 
 /// One message on the wire: when it went out, its deadline, and the message.
@@ -47,6 +51,10 @@ pub(super) struct Trace {
     pub(super) sent: Vec<Sent>,
     pub(super) origin_ns: u64,
     pub(super) origin: Samples,
+    /// Every record but spans: its presentation, position (fractional) and its plan's tempo map.
+    pub(super) records: Vec<(u64, f64, std::sync::Arc<TempoMap>, AppliedKind, bool)>,
+    /// The port's preparation gaps (dropped runs and skipped crossings included).
+    pub(super) gaps: u64,
 }
 
 /// A device clock fit through `frame`: observations every 4 ms (192 frames) on the exact nominal
@@ -86,9 +94,15 @@ fn host_of(frame: u64) -> u64 {
 /// starts) for `frames` output frames in 128-frame blocks on a port configured `config`, with idle
 /// clock at 120 BPM going for a second before anything happens.
 pub(super) fn run(config: PortConfig, script: &[(u64, Action)], frames: u64) -> Trace {
-    let session = Session::default();
-    let map = std::sync::Arc::new(TempoMap::default());
-    let (control, mut audio, _shared) = super::super::tests::fixture_session(48_000, std::sync::Arc::new(session));
+    run_session(Session::default(), config, script, frames)
+}
+
+/// [`run`] on `session`; each record is scheduled with the tempo map of its own plan.
+pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64) -> Trace {
+    let mut session = session;
+    let mut maps: std::collections::HashMap<transit_mix::PlanGeneration, std::sync::Arc<TempoMap>> = std::collections::HashMap::new();
+    let mut records = Vec::new();
+    let (control, mut audio, _shared) = super::super::tests::fixture_session(48_000, std::sync::Arc::new(session.clone()));
     let (publisher, mut consumer) = channel(1);
     audio.set_applied(publisher);
     clock_through(&mut audio, 0);
@@ -106,7 +120,7 @@ pub(super) fn run(config: PortConfig, script: &[(u64, Action)], frames: u64) -> 
 
     let base = audio.transport.timeline.next_output();
     let mut now = host_of(base).saturating_sub(1_000_000_000);
-    sender.set_idle_tempo(120.0, now);
+    sender.set_idle_tempo(session.tempo.tempo_at_tick(0), now);
     let mut sent = Vec::new();
     let mut origin = None;
     let mut script = script.iter().copied().peekable();
@@ -139,12 +153,30 @@ pub(super) fn run(config: PortConfig, script: &[(u64, Action)], frames: u64) -> 
             match action {
                 Action::Play { from, looped } => drop(control.send_action(Command::Play { from, end: None, looped }, true).unwrap()),
                 Action::SetLoop(looped) => drop(control.send_action(Command::SetLoop(looped), false).unwrap()),
+                Action::Tempo { bpm, cycle_bars } => {
+                    session.tempo.set_tempo(0, bpm).unwrap();
+                    drop(control.request(std::sync::Arc::new(session.clone()), None).unwrap());
+                    if let Some((first, last)) = cycle_bars {
+                        let at = |bar: i64| session.tempo.tick_to_samples(bar * 4 * transit_time::TICKS_PER_QUARTER, session.sample_rate);
+                        drop(control.send_action(Command::SetLoop(Some(Range { start: at(first), end: at(last) })), false).unwrap());
+                    }
+                }
             }
         }
         clock_through(&mut audio, frame);
         fill(&mut audio, 128);
         control.service(&mut super::super::tests::make);
+        let engine = audio.plans.engine();
+        maps.entry(engine.active().generation).or_insert_with(|| std::sync::Arc::new(engine.session().tempo.clone()));
         for e in drained(&mut consumer) {
+            let map = std::sync::Arc::clone(maps.get(&e.plan).expect("the plan's map"));
+            if e.kind != AppliedKind::Span
+                && let Some(host) = e.host_ns
+            {
+                let p = e.position;
+                let fraction = if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 };
+                records.push((host, p.sample as f64 + fraction, std::sync::Arc::clone(&map), e.kind, e.settled));
+            }
             let arrival = e.host_ns.map_or(now, |h| h.saturating_sub(LATENCY));
             advance(&mut sender, &mut now, arrival, &mut sent);
             if origin.is_none() && e.kind == AppliedKind::Start {
@@ -158,8 +190,9 @@ pub(super) fn run(config: PortConfig, script: &[(u64, Action)], frames: u64) -> 
     advance(&mut sender, &mut now, end, &mut sent);
     let (host, position, compensation) = origin.expect("a Start record");
     assert_eq!(compensation, 0, "the fixture plan has no delay compensation");
+    let gaps = sender.counts(port).gaps;
     control.retire(audio.plans, audio.actions);
-    Trace { sent, origin_ns: host, origin: position }
+    Trace { sent, origin_ns: host, origin: position, records, gaps }
 }
 
 /// What a receiver does: the step (sixteenth, counted from bar 1) it plays and when.
@@ -342,5 +375,115 @@ fn a_start_into_a_cycle_is_one_ordered_start_on_the_grid_until_the_first_wrap() 
                 assert!(step.at.abs_diff(trace.origin_ns + k as u64 * 125_000_000) <= 1, "{step:?} off transit's grid");
             }
         }
+    }
+}
+
+/// Transit's musical position, in clock pulses from bar 1, presented at host time `t` (from the
+/// latest record at or before it, through that record's plan's tempo map).
+fn transit_pulse(trace: &Trace, t: u64) -> Option<f64> {
+    let (host, position, map, ..) = trace.records.iter().rev().find(|(host, ..)| *host <= t)?;
+    let s = position + (t - host) as f64 * 48_000.0 / 1e9;
+    Some(map.samples_to_ticks_f(s.floor() as Samples, transit_time::SampleRate::new(48_000).unwrap()) / 40.0)
+}
+
+/// The tempo-scroll report: a four-bar cycle from bar 1 at 60 BPM, Pattern (Song Position off),
+/// Clock and Idle clock on, Delay -2 ms; 5 s in, the tempo is scrolled up 1 BPM every 50 ms to
+/// 90 BPM (each edit a new session and the cycle kept on its bars), then several quiet laps. For
+/// each quarter of the pattern receiver (counting pulses from its last Start): its pulse, transit's
+/// pulse within the lap at that Clock's presentation, and how far the receiver is out of step.
+#[test]
+fn print_the_tempo_scroll_trace() {
+    let scroll: Vec<(u64, f64)> = (61..=90).enumerate().map(|(i, bpm)| (240_000 + i as u64 * 2_400, f64::from(bpm))).collect();
+    let jump = [(384_000, 120.0)];
+    let mut out = tempo_case("tempo scroll 60 -> 90 BPM from 5 s", &scroll, 34 * 48_000);
+    out.push_str(&tempo_case("one edit 60 -> 120 BPM at bar 3 beat 1 (8 s)", &jump, 20 * 48_000));
+    println!("{out}");
+}
+
+/// Delay of the tempo cases' port, ms.
+const TEMPO_DELAY_MS: f64 = -2.0;
+
+/// A four-bar cycle from bar 1 at 60 BPM on a Pattern port (Clock, Idle clock, Delay -2 ms), with
+/// `edits` (output frame, BPM) made while playing, each keeping the cycle on its bars.
+fn tempo_trace(edits: &[(u64, f64)], frames: u64) -> Trace {
+    let mut session = Session::default();
+    session.tempo.set_tempo(0, 60.0).unwrap();
+    let cycle = Range { start: 0, end: session.tempo.tick_to_samples(16 * transit_time::TICKS_PER_QUARTER, session.sample_rate) };
+    let mut script = vec![(0, Action::Play { from: 0, looped: Some(cycle) })];
+    for &(frame, bpm) in edits {
+        script.push((frame, Action::Tempo { bpm, cycle_bars: Some((0, 4)) }));
+    }
+    let config = PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: TEMPO_DELAY_MS };
+    run_session(session, config, &script, frames)
+}
+
+/// For each quarter a pattern receiver plays (counting pulses from its last Start): when its Clock
+/// went out, its pulse, transit's pulse within the four-bar lap at that Clock's presentation, and
+/// how far the receiver is out of step (pulses, folded into the lap).
+fn out_of_step(trace: &Trace) -> Vec<(u64, i64, f64, f64)> {
+    let lap = 16.0 * 24.0;
+    let (mut pulse, mut running, mut out) = (0i64, false, Vec::new());
+    for s in &trace.sent {
+        match s.message {
+            Message::Clock if running => {
+                if pulse % 24 == 0 {
+                    let presented = (s.deadline as i64 - (TEMPO_DELAY_MS * 1e6) as i64) as u64;
+                    let transit = transit_pulse(trace, presented).map_or(f64::NAN, |p| p.rem_euclid(lap));
+                    let d = (pulse as f64).rem_euclid(lap) - transit;
+                    out.push((s.at, pulse, transit, d - lap * (d / lap).round()));
+                }
+                pulse += 1;
+            }
+            Message::Start => (running, pulse) = (true, 0),
+            Message::Stop => running = false,
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One tempo case of [`print_the_tempo_scroll_trace`].
+fn tempo_case(name: &str, edits: &[(u64, f64)], frames: u64) -> String {
+    use std::fmt::Write;
+    let trace = tempo_trace(edits, frames);
+    let rel = |t: u64| (t as f64 - trace.origin_ns as f64) / 1e6;
+    let mut out = format!(
+        "== {name}, 4-bar cycle from 60 BPM, Pattern, Delay {TEMPO_DELAY_MS} ms; gaps {}
+",
+        trace.gaps
+    );
+    for s in trace.sent.iter().filter(|s| s.message != Message::Clock) {
+        let _ = writeln!(out, "  {:>10.1} ms {:?}{}", rel(s.at), s.message, if s.at > s.deadline { " LATE" } else { "" });
+    }
+    for (at, pulse, transit, off) in out_of_step(&trace) {
+        let _ = writeln!(
+            out,
+            "  {:>10.1} ms receiver beat {:>3} (pulse {pulse:>4})  transit pulse {transit:>7.2}  receiver out of step {off:>+7.2} pulses",
+            rel(at),
+            pulse / 24 + 1
+        );
+    }
+    for (h, p, m, kind, settled) in trace.records.iter().filter(|(_, _, _, kind, _)| *kind != AppliedKind::Span) {
+        let _ = writeln!(out, "  record {kind:?} at {:.1} ms, position {p:.1}, {} BPM, settled {settled}", rel(*h), m.tempo_at_tick(0));
+    }
+    out
+}
+
+/// A tempo edit that makes the playhead reach the cycle's end (60 to 120 BPM at bar 3 beat 1 of a
+/// four-bar cycle: the playhead keeps its sample, now the cycle's end): the cycle wraps at once and
+/// the new plan's Basis records reach the sender before the wrap's Pattern restart was sent. The
+/// restart still starts the pattern at the lap's first crossing: a pattern receiver is in step with
+/// transit for the whole next lap (on f0ce829f the Basis replanned the restart from its own
+/// position, a block later, so the receiver's q=0 was crossing 1 and it ran a clock behind for the
+/// lap).
+#[test]
+fn a_plan_change_right_after_a_wrap_keeps_the_pattern_restart_on_the_laps_first_crossing() {
+    let trace = tempo_trace(&[(384_000, 120.0)], 15 * 48_000);
+    let kinds: Vec<AppliedKind> = trace.records.iter().map(|r| r.3).filter(|k| *k != AppliedKind::Span).collect();
+    assert!(kinds.windows(2).any(|w| w == [AppliedKind::Wrap, AppliedKind::Basis]), "the plan change follows the wrap: {kinds:?}");
+    let steps = out_of_step(&trace);
+    assert!(steps.len() > 20, "{steps:?}");
+    for (at, pulse, transit, off) in steps {
+        assert!(off.abs() < 0.01, "receiver pulse {pulse} at {at}: transit at {transit}, out of step by {off} pulses");
     }
 }
