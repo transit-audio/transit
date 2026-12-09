@@ -327,6 +327,36 @@ fn a_playing_locate_and_a_wrap_admit_no_idle_clock_on_transport_and_clock_only_p
     }
 }
 
+/// Review item 9: a Resync while transit plays is an ordered recovery sequence too: with an idle
+/// tempo set, no idle Clock goes between the fault's Stop and the recovery's Continue (Transport) or
+/// before the recovery's prepared crossing (Clock-only); every Clock after the Resync is a running
+/// crossing of the record the recovery is scheduled from.
+#[test]
+fn a_resync_while_playing_admits_no_idle_clock_before_its_prepared_crossing() {
+    for transport in [true, false] {
+        let mut rig = if transport { Rig::new(clocked()) } else { clock_only_rig(clock_only()) };
+        rig.sender.set_idle_tempo(120.0, H0 + 7_000_000);
+        rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0 + 7_000_000);
+        rig.run_all(H0, at(50_000));
+        let mut basis = record(1, AppliedKind::Basis, 2_502, true, 50_502);
+        basis.compensation = 480;
+        rig.feed(basis, at(50_000) + 1);
+        rig.run_all(at(50_000) + 1, at(60_000));
+        assert_eq!(rig.sender.status(0, at(60_000)), Status::Fault);
+        let now = at(60_000);
+        assert_eq!(rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now), ResyncOutcome::Recovered);
+        let wires = rig.run_all(now, now + 300_000_000);
+        // The basis record's crossings: frame 50502 + 1000 k - 2502 + 480 samples of A (10 ms).
+        let running = |t: u64| (0..400).any(|k| t == at(48_000 + 1000 * k) + 10_000_000);
+        assert!(wires.iter().filter(|w| w.message == Message::Clock).all(|w| running(w.deadline_ns)), "transport {transport}: {:?}", sent(&wires));
+        assert!(wires.iter().any(|w| w.message == Message::Clock), "transport {transport}: the recovery's clock goes");
+        if transport {
+            let cont = wires.iter().position(|w| w.message == Message::Continue).unwrap();
+            assert!(wires[..cont].iter().all(|w| w.message != Message::Clock), "{:?}", sent(&wires));
+        }
+    }
+}
+
 /// Review item 10: a tempo edit before the playhead while playing moves the playhead's musical
 /// position (120 to 60 BPM from bar 1 at quarter 10: now quarter 5): a discontinuous mapping change,
 /// which faults the port (its Stop at once) rather than leaving the receiver running through a long
