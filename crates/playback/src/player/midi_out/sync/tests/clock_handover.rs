@@ -148,14 +148,19 @@ fn the_carry_after_a_running_tick_a_held_port_and_a_faulted_one() {
 }
 
 /// A new runtime bound by the same sender retires the old device's clock: the grid's next crossing
-/// continues in host time (within a frame) until the new runtime's clock is observed.
+/// continues in host time (within a frame) until the new runtime's clock is observed, so the old
+/// runtime's observation, no longer renewed, never expires under it (a full second of idle clock
+/// after the bind, past four span intervals, without a fault).
 #[test]
 fn binding_a_new_runtime_converts_the_grid_into_host_time() {
     let mut rig = Rig::new(clocked());
-    rig.feed(record(0, AppliedKind::Span, 0, false, 0), H0);
+    let mut span = record(0, AppliedKind::Span, 0, false, 0);
+    span.span_frames = 4_800;
+    rig.feed(span, H0);
     rig.sender.set_idle_tempo(120.0, H0);
     let mut wires = rig.run_all(H0, at(5_500));
     rig.sender.bind_at(2, LossWatch::detached(2), at(5_500));
-    wires.extend(rig.run_all(at(5_500), at(9_000)));
-    assert_eq!(ticks(&wires), (1..=9).map(|j| at(1000 * j)).collect::<Vec<_>>());
+    wires.extend(rig.run_all(at(5_500), at(60_000)));
+    assert_eq!(ticks(&wires), (1..=60).map(|j| at(1000 * j)).collect::<Vec<_>>());
+    assert_eq!(rig.sender.counts(0).faults, 0);
 }

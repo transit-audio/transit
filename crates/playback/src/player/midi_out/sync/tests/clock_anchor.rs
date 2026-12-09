@@ -113,19 +113,20 @@ fn idle_clock_follows_the_device_clock_while_stopped() {
     assert_eq!(rig.sender.counts(0).faults, 0, "worst {worst:.0} ns");
 }
 
-/// A stopped span changes nothing else: no transport byte, the port stays stopped, and a later start
-/// is scheduled as ever (the record it follows is the Stop, not the span).
+/// A stopped span changes nothing else: arriving while the Stop's FC is still queued for its
+/// boundary, with another compensation, it neither faults the port (it is no compensation change of
+/// a sending port) nor moves the Stop; no transport byte follows, the port stays stopped, and a later
+/// start is scheduled as ever (the record it follows is the Stop, not the span).
 #[test]
 fn a_stopped_span_is_only_a_clock_observation() {
     let mut rig = Rig::new(song());
     rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
-    rig.run(H0, host(60_000));
-    rig.feed(record(1, AppliedKind::Stop, 12_000, false, 60_000), host(60_000) - 1);
-    assert_eq!(sent(&rig.run(host(60_000) - 1, host(66_000))), [(Message::Stop, host(60_000))]);
-    let mut span = record(2, AppliedKind::Span, 99, false, 66_000);
+    rig.run(H0, host(60_000) - 2);
+    rig.feed(record(1, AppliedKind::Stop, 12_000, false, 60_000), host(60_000) - 2);
+    let mut span = record(2, AppliedKind::Span, 99, false, 60_000);
     span.compensation = 480;
-    rig.feed(span, host(66_000));
-    assert!(rig.run(host(66_000), host(90_000)).is_empty(), "a stopped span sends nothing (its A is no compensation change)");
+    rig.feed(span, host(60_000) - 1);
+    assert_eq!(sent(&rig.run(host(60_000) - 1, host(90_000))), [(Message::Stop, host(60_000))]);
     assert_eq!(rig.sender.status(0, host(90_000)), Status::Stopped);
     assert_eq!(rig.sender.counts(0).faults, 0);
     rig.feed(record(3, AppliedKind::Start, 0, true, 96_000), host(90_000));
