@@ -290,6 +290,9 @@ fn an_audio_device_reopen_hands_the_idle_grid_to_the_next_worker() {
     step_through(&old_clock, grid(10) + 1_000_000);
     let old_ticks: Vec<u64> = old_clock.sent().into_iter().filter(|(_, m)| m[0] == CLOCK).map(|(t, _)| t).collect();
     assert_eq!(old_ticks, (1..=10).map(grid).collect::<Vec<_>>());
+    // The grid a local start may be prepared on: in the old runtime's frames, 1000 a period.
+    let hint = old.sync_grid_hint().expect("idle clock on the device's frames");
+    assert_eq!((hint.runtime, hint.period_fx, hint.device_rate), (1, 1_000 * 1_000_000_000, 48_000));
     drop(old);
 
     let reopened = grid(13) + 10_416_667;
@@ -299,6 +302,7 @@ fn an_audio_device_reopen_hands_the_idle_grid_to_the_next_worker() {
     step_through(&new_clock, grid(17));
     let new_ticks: Vec<u64> = new_clock.sent().into_iter().filter(|(_, m)| m[0] == CLOCK).map(|(t, _)| t).collect();
     assert_eq!(new_ticks, (14..=17).map(grid).collect::<Vec<_>>(), "the old grid's crossings from the first at or after the reopen");
+    assert!(new.sync_grid_hint().is_none(), "no device clock observed yet: no start is prepared on the grid");
     assert_eq!(new.sync_status().ports[0].counts.faults, 0);
     assert_eq!(fake.sent(&key).len(), 14, "every Clock once: ten from the old worker, four from the new");
 }

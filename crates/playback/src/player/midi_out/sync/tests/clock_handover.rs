@@ -34,8 +34,13 @@ fn old_sender(delay_ms: f64, until: u64, retempo: Option<(u64, f64)>) -> (Vec<Wi
         }
         None => wires.extend(rig.run_all(H0, until)),
     }
+    // The carry is the same host instant whether it is taken from the device-frame grid or after
+    // the grid was converted into host time.
+    let before = rig.sender.carry_out(0, until);
     rig.sender.clock_retired(until);
-    (wires, rig.sender.carry_out(0, until))
+    let carry = rig.sender.carry_out(0, until);
+    assert_eq!(before, carry, "the carry is in host time either way");
+    (wires, carry)
 }
 
 /// The new sender takes `carry` (from its first pass at `from`), runs in host time, then observes a
