@@ -367,17 +367,16 @@ const APP_USER_MODEL_ID: &str = "dev.derekmwright.transit";
 /// documents as "the OS default" (`ViewportBuilder::with_icon`): eframe then leaves the application
 /// icon alone, so the Dock keeps the bundle's icon (`Assets.car` with its dark, clear and tinted
 /// variants, #727) instead of a static bitmap while transit runs. Unbundled (the release tarball,
-/// `cargo run`) and on every other platform it is the PNG.
-fn app_icon() -> egui::IconData {
-    #[cfg(target_os = "macos")]
-    if std::env::current_exe().is_ok_and(|exe| inside_app_bundle(&exe)) {
+/// `cargo run`) and on every other platform it is the PNG. `exe` is the running executable's path
+/// (`std::env::current_exe()`), or `None` when the OS cannot say.
+fn app_icon(exe: Option<&std::path::Path>) -> egui::IconData {
+    if cfg!(target_os = "macos") && exe.is_some_and(inside_app_bundle) {
         return egui::IconData::default();
     }
     png_icon()
 }
 
 /// Is `exe` the executable of an app bundle (`<name>.app/Contents/MacOS/<exe>`)?
-#[cfg(any(target_os = "macos", test))]
 fn inside_app_bundle(exe: &std::path::Path) -> bool {
     use std::path::Path;
     let named = |p: Option<&Path>, want: &str| p.and_then(Path::file_name).is_some_and(|n| n == want);
@@ -548,7 +547,7 @@ fn main() -> eframe::Result {
         log::warn!("could not set the AppUserModelID");
     }
     // The main window's icon for eframe; on Windows `apply_exe_icons` also sets the big taskbar icon from the exe resource.
-    let icon = Arc::new(app_icon());
+    let icon = Arc::new(app_icon(std::env::current_exe().ok().as_deref()));
     let window_size = sane_window_size(prefs.window_size);
     let base_options = move || eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -725,11 +724,25 @@ mod tests {
 
     #[test]
     fn app_icon_decodes_to_a_square_rgba_image() {
-        // A test binary never runs from an app bundle, so both are the PNG on every platform.
-        for icon in [app_icon(), png_icon()] {
+        // Outside an app bundle (or with no path) the icon is the PNG on every platform.
+        let unbundled = std::path::Path::new("/usr/local/bin/transit");
+        for icon in [app_icon(std::env::current_exe().ok().as_deref()), app_icon(Some(unbundled)), app_icon(None), png_icon()] {
             assert!(icon.width >= 128 && icon.width == icon.height, "{}x{}", icon.width, icon.height);
             assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
             assert!(icon.rgba.chunks(4).any(|p| p[3] > 0), "fully transparent icon");
+        }
+    }
+
+    /// Inside an app bundle macOS gets the OS default icon (the bundle's own), every other platform
+    /// the PNG (#727).
+    #[test]
+    fn a_bundled_executable_gets_the_os_default_icon_on_macos_only() {
+        let bundled = std::path::Path::new("/Applications/transit.app/Contents/MacOS/transit");
+        let icon = app_icon(Some(bundled));
+        if cfg!(target_os = "macos") {
+            assert!(icon.is_empty(), "{}x{}", icon.width, icon.height);
+        } else {
+            assert_eq!(icon, png_icon());
         }
     }
 
