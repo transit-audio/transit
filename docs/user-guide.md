@@ -235,8 +235,11 @@ transit is stopped it does not start the device (idle clock resumes); the device
 transit's next start. Pressing Play also clears the fault. For a device getting Clock alone the
 card adds "The device's song position must be reset on the device itself."
 
-A tempo edit while transit plays can move the beat under the playhead; if that would put two clock
-pulses too close together, the device gets a sync fault rather than a wrong pulse.
+A tempo edit while transit plays takes effect at the device's next clock pulse: that pulse comes
+on time and the new tempo follows from it, with no fault, gap or burst. An edit before the playhead
+moves the beat under it while the device keeps counting from where it was, so a device that follows
+song position is out of step by that move until the next locate, loop or start puts it back in
+place.
 
 ## Following a MIDI device's transport
 
