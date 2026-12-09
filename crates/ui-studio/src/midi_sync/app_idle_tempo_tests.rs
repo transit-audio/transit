@@ -59,14 +59,24 @@ impl Rig {
     }
 }
 
-/// Every interval between consecutive instants is one period at `bpm`, within a nanosecond (each
-/// deadline is rounded up once from an exact grid).
+/// One output frame of the rig's device (48 kHz), nanoseconds.
+const FRAME_NS: f64 = 1e9 / 48_000.0;
+
+/// Every Clock is on one grid at `bpm` with nothing accumulated: each instant is within one device
+/// frame of the exact crossing `ticks[0] + k` periods, so every interval is one period within a
+/// frame (with the device clock observed, an idle deadline is the first device frame at or after
+/// its exact crossing, mapped to host time and rounded up: ADR 0043 amendment 2026-12-09 (3), item
+/// 2), plus 2 ns for the mapping's rounding.
 fn assert_periods(ticks: &[u64], bpm: f64, what: &str) {
     assert!(ticks.len() >= 4, "{what}: at least four Clock bytes, got {ticks:?}");
     let want = period(bpm);
     for w in ticks.windows(2) {
         let got = (w[1] - w[0]) as f64;
-        assert!((got - want).abs() <= 1.0, "{what}: interval {got} ns, want {want} ns at {bpm} BPM; ticks {ticks:?}");
+        assert!((got - want).abs() <= FRAME_NS + 2.0, "{what}: interval {got} ns, want {want} ns at {bpm} BPM; ticks {ticks:?}");
+    }
+    for (k, t) in ticks.iter().enumerate() {
+        let off = (t - ticks[0]) as f64 - k as f64 * want;
+        assert!(off.abs() <= FRAME_NS + 2.0, "{what}: Clock {k} is {off} ns off the grid at {bpm} BPM; ticks {ticks:?}");
     }
 }
 
