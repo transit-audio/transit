@@ -31,6 +31,13 @@
 //! drains its lane slowly must not lose evidence to them. Their publication ids come from the same
 //! counter, so the ledger sees those ids skipped (it orders records and never reads a gap as loss).
 //!
+//! Stopped clock observations (installment 2b: "Stopped idle generation requires clock observations,
+//! not transport render spans"): while stopped with a valid presentation mapping, the callback
+//! publishes a span with `playing` false at its first such block boundary in the runtime and then
+//! whenever [`AppliedEvent::span_frames`] output frames went by since its last record. It describes
+//! no transport change: a sender takes only its device clock map (output frame, host time, time per
+//! frame), to anchor the idle clock in device frames.
+//!
 //! Settlement (installment 1d, review finding 4): A is measured by rendering, so from a plan's
 //! adoption until a block rendered under it (and before a runtime's first render) the value at hand
 //! describes an earlier plan or nothing. Records published in that window name the adopted plan
@@ -104,7 +111,8 @@ pub enum AppliedKind {
     Basis,
     /// While playing with a valid presentation mapping, the same progression republished with the
     /// device clock map as it is fitted now (nothing else changed): see the module documentation.
-    /// Sender lanes only.
+    /// While stopped (`playing` false), a device clock observation for the idle clock. Sender lanes
+    /// only.
     Span,
 }
 
@@ -344,6 +352,22 @@ impl Publisher {
         span_frames > 0 && self.last_frame.is_some_and(|last| next >= last.saturating_add(u64::from(span_frames)))
     }
 
+    /// A stopped clock observation is due at output frame `next`: none was published yet in this
+    /// runtime, or `span_frames` (nonzero) output frames went by since the last record.
+    pub(super) fn observation_due(&self, next: u64, span_frames: u32) -> bool {
+        span_frames > 0 && self.last_frame.is_none_or(|last| next >= last.saturating_add(u64::from(span_frames)))
+    }
+
+    /// Main's delay compensation A the next records carry, in session samples (as last measured).
+    pub(super) fn compensation(&self) -> u64 {
+        self.compensation
+    }
+
+    /// The runtime it publishes for.
+    pub(super) fn runtime(&self) -> u64 {
+        self.runtime
+    }
+
     /// The runtime faulted: convert it into the sticky loss, once.
     pub(super) fn runtime_fault(&mut self) {
         if !self.fault_marked {
@@ -507,3 +531,11 @@ mod span_tests;
 #[cfg(test)]
 #[path = "applied_loop_trace_tests.rs"]
 mod loop_trace_tests;
+
+#[cfg(test)]
+#[path = "applied_observation_tests.rs"]
+mod observation_tests;
+
+#[cfg(test)]
+#[path = "applied_grid_tests.rs"]
+mod grid_tests;

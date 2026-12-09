@@ -2,7 +2,7 @@
 //! section 5): the per-port reaction ([`Sender::react`]) and the start sequence ([`Sender::start`]),
 //! with the clock run each start sequence begins (slice 2, [`super::clock`]).
 
-use super::timing::{MAX_SPP, Progression};
+use super::timing::{MAX_SPP, MIN_LEAD_NS, Progression};
 use super::{Message, Plan, Sender};
 use crate::player::applied::{AppliedEvent, AppliedKind};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ impl Sender {
             // Only a fresh applied start recovers; the sticky Stop still goes first.
             if event.kind == AppliedKind::Start && event.playing && after.is_none_or(|a| event.publication > a) {
                 self.set_plan(i, Plan::Idle);
-                self.start(i, event, map, now_ns as i64, now_ns, true);
+                self.start(i, event, map, now_ns as i64, now_ns, true, false);
             }
             return;
         }
@@ -65,7 +65,7 @@ impl Sender {
                     }
                     earliest = earliest.max(at);
                 }
-                self.start(i, event, map, earliest, now_ns, !running && event.kind == AppliedKind::Start);
+                self.start(i, event, map, earliest, now_ns, !running && event.kind == AppliedKind::Start, false);
             }
             AppliedKind::Rate | AppliedKind::Loop | AppliedKind::Basis => {
                 // An unsent recovery (or a hold) was planned against the previous basis: keep the
@@ -97,7 +97,7 @@ impl Sender {
                             if event.kind == AppliedKind::Basis && event.settled && from.host_ns.is_some() && event.host_ns.is_some() =>
                         {
                             let settled = AppliedEvent { plan: event.plan, compensation: event.compensation, settled: true, ..from };
-                            self.start(i, &settled, map, earliest, now_ns, initial);
+                            self.start(i, &settled, map, earliest, now_ns, initial, !initial);
                         }
                         // An unsettled Basis keeps holding from the same record.
                         Some((initial, from)) if event.kind == AppliedKind::Basis && !event.settled => {
@@ -105,7 +105,7 @@ impl Sender {
                         }
                         // A Rate or Loop (or a settled Basis with no presentation) replans from itself
                         // as a recovery; unsettled, it is held from itself.
-                        _ => self.start(i, event, map, earliest, now_ns, false),
+                        _ => self.start(i, event, map, earliest, now_ns, false, true),
                     }
                 } else {
                     // A running clock continues under this record's anchor.
@@ -123,8 +123,13 @@ impl Sender {
     }
 
     /// Schedule the start sequence for `event`'s position: no message before `earliest`; `initial`
-    /// (a fresh applied start with the receiver stopped) may send late at the position itself.
-    pub(super) fn start(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, earliest: i64, now_ns: u64, initial: bool) {
+    /// (a fresh applied start with the receiver stopped) may send late at the position itself;
+    /// `recovery` (a Resync or a replan while playing, from a record that may be up to a span
+    /// interval old): a Pattern restart's first Clock is the first crossing at least the minimum
+    /// preparation lead (5 ms) out, never a crossing already past (ADR 0043 amendment 2026-12-09,
+    /// follow-up).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn start(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, earliest: i64, now_ns: u64, initial: bool, recovery: bool) {
         let Some(p) = self.ports.get_mut(i) else { return };
         p.start_from = Some((initial, *event));
         if !event.settled {
@@ -149,16 +154,41 @@ impl Sender {
             // a restart, with Clock on as with it off. With Clock on, the first Clock is the first
             // crossing at or after the position (the pattern's q=0), at least the minimum preparation
             // lead after the Start's send ([`super::clock`]; review round 3, ruling 3).
-            let k = prog.first_crossing_at_or_after(prog.origin());
-            let at = if initial { boundary - prog.lead_ns(prog.first_at_or_after(prog.origin())) } else { boundary.max(earliest) };
+            let natural = prog.first_crossing_at_or_after(prog.origin());
+            let k = if recovery && !initial {
+                // A recovery's first Clock: the first crossing whose deadline is at least the minimum
+                // preparation lead after now (a skipped crossing is a counted preparation gap).
+                let ready = (now_ns as i64).saturating_add(MIN_LEAD_NS);
+                let k = (natural..natural.saturating_add(4096))
+                    .find(|&k| prog.deadline_f(prog.crossing(k)).is_some_and(|d| d >= ready))
+                    .unwrap_or(natural);
+                if k > natural
+                    && let Some(p) = self.ports.get_mut(i)
+                {
+                    p.counts.gaps += 1;
+                }
+                k
+            } else {
+                natural
+            };
+            let lead = prog.lead_ns(prog.first_at_or_after(prog.origin()));
+            // A fresh start from idle that the Player prepared on the idle grid: Start right after the
+            // idle tick a lead before the start's crossing (ADR 0043 section 5).
+            let grid = if initial { self.grid_start(i, event, map, k, lead) } else { None };
+            let at = match grid {
+                Some((at, _)) => at,
+                None if initial => boundary - lead,
+                None => boundary.max(earliest),
+            };
             if self.enqueue(i, Message::Start, at, now_ns) {
                 self.set_plan(i, Plan::Queued);
-                self.clock_begin(i, event, map, k, at, true, initial);
+                self.clock_begin(i, event, map, k, at, true, initial, grid.map(|g| g.1));
             }
             return;
         }
         if initial && let Some(n) = prog.aligned().filter(|n| (0..=MAX_SPP).contains(n)) {
-            let at = prog.deadline(prog.sample(n)).unwrap_or(boundary) - prog.lead_ns(n);
+            let grid = self.grid_start(i, event, map, n * 6, prog.lead_ns(n));
+            let at = grid.map_or_else(|| prog.deadline(prog.sample(n)).unwrap_or(boundary) - prog.lead_ns(n), |g| g.0);
             let queued = if n == 0 {
                 self.enqueue(i, Message::Start, at, now_ns)
             } else {
@@ -167,7 +197,7 @@ impl Sender {
             if queued {
                 self.set_plan(i, Plan::Queued);
                 // The first Clock at the position's own crossing (six per sixteenth).
-                self.clock_begin(i, event, map, n * 6, at, true, true);
+                self.clock_begin(i, event, map, n * 6, at, true, true, grid.map(|g| g.1));
             }
             return;
         }
@@ -196,9 +226,13 @@ impl Sender {
             }
             let at = prog.deadline(sample).unwrap_or(boundary) - prog.lead_ns(n);
             if at >= earliest {
+                // A fresh start from idle prepared on the grid: the Continue goes right after the idle
+                // tick a lead before the sixteenth's crossing (ADR 0043 section 5).
+                let grid = if initial { self.grid_start(i, event, map, n * 6, prog.lead_ns(n)) } else { None };
+                let at = grid.map_or(at, |g| g.0);
                 let queued = self.enqueue(i, Message::SongPosition(n as u16), at, now_ns) && self.enqueue(i, Message::Continue, at, now_ns);
                 if queued {
-                    self.clock_begin(i, event, map, n * 6, at, true, initial);
+                    self.clock_begin(i, event, map, n * 6, at, true, initial, grid.map(|g| g.1));
                     self.set_plan(i, Plan::Waiting { reentry });
                     if n > natural
                         && let Some(p) = self.ports.get_mut(i)

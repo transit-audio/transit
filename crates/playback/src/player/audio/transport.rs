@@ -381,7 +381,102 @@ impl Transport {
         result
     }
 
+    /// Play from `from`: the transport starts where the converter, running on, presents the first
+    /// block rendered for it (`ahead` output frames after the next consumed one, #725).
+    fn play(
+        &mut self,
+        from: Samples,
+        end: Option<Samples>,
+        looped: Option<Range>,
+        live: &mut plan_bridge::Processing<'_>,
+        ahead: u64,
+    ) -> Result<(), timeline_map::MapError> {
+        self.end_count_in();
+        self.deferred = None;
+        self.change(Some(from), true, looped).map(|()| {
+            self.render_position = from;
+            self.end = end;
+            self.loop_engaged = looped.is_some_and(|r| from < r.end);
+            // The converter runs on: what is sounding stays continuous (#725).
+            self.lead_in(from, ahead);
+            live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
+            let presented = self.hold.map_or(self.timeline.next_output(), |hold| hold.until);
+            self.publish(applied::AppliedKind::Start, self.cause, Some(from), presented);
+        })
+    }
+
+    /// A Play prepared on the MIDI idle clock's grid (ADR 0043 section 5, installment 2b): from a
+    /// stopped transport whose grid is this runtime's, the start waits, parked, until the output
+    /// frame that presents its first clock crossing on a grid crossing a preparation lead ahead
+    /// ([`crate::player::midi_out::sync::aligned_start`]); otherwise it plays at once.
+    fn play_aligned(
+        &mut self,
+        from: Samples,
+        end: Option<Samples>,
+        looped: Option<Range>,
+        align: &crate::player::midi_out::sync::StartAlign,
+        live: &mut plan_bridge::Processing<'_>,
+        ahead: u64,
+    ) -> Result<(), timeline_map::MapError> {
+        self.end_count_in();
+        self.deferred = None;
+        let ours = self.applied.as_ref().filter(|p| p.runtime() == align.runtime).map(applied::Publisher::compensation);
+        if let Some(compensation) = ours.filter(|_| !self.playing) {
+            let next = self.timeline.next_output();
+            let frames_per_sample = f64::from(self.device_rate) * 1000.0 / (f64::from(self.sample_rate) * f64::from(self.speed));
+            let natural = next.saturating_add(ahead);
+            let at = crate::player::midi_out::sync::aligned_start(align, natural, next, compensation, frames_per_sample, self.device_rate);
+            if let Some(at) = at {
+                self.deferred = Some(Deferred { from, end, looped, at, cause: self.cause });
+                return Ok(());
+            }
+        }
+        self.play(from, end, looped, live, ahead)
+    }
+
+    /// A deferred Play starts now, at this boundary (`ahead` as [`Self::play`] takes it): its frame
+    /// was reached, or a command that needs a running transport arrived first.
+    pub(super) fn start_deferred(&mut self, live: &mut plan_bridge::Processing<'_>, ahead: u64) -> Result<(), timeline_map::MapError> {
+        let Some(d) = self.deferred.take() else { return Ok(()) };
+        let cause = std::mem::replace(&mut self.cause, d.cause);
+        let result = self.play(d.from, d.end, d.looped, live, ahead);
+        self.cause = cause;
+        result
+    }
+
+    /// The session samples to render before a deferred Play's frame, at `next + ahead` output frames
+    /// (at least one): the render block ends where the start begins.
+    pub(super) fn deferred_left(&self, ahead: u64) -> Option<usize> {
+        let d = self.deferred?;
+        let reached = self.timeline.next_output().saturating_add(ahead);
+        let left = d.at.saturating_sub(reached) as f64 * f64::from(self.sample_rate) * f64::from(self.speed) / (f64::from(self.device_rate) * 1000.0);
+        Some((left.floor() as usize).max(1))
+    }
+
+    /// A deferred Play's frame is reached at this boundary (`ahead` as [`Self::play`] takes it).
+    pub(super) fn deferred_due(&self, ahead: u64) -> bool {
+        self.deferred.is_some_and(|d| self.timeline.next_output().saturating_add(ahead) >= d.at)
+    }
+
     fn apply_command(&mut self, event: action_lane::Event<Command>, live: &mut plan_bridge::Processing<'_>, ahead: u64) -> ActionResult {
+        // A deferred Play: a Stop or another start replaces it; a command that needs the running
+        // transport (a punch in, a locate, a loop retarget) starts it at once, off the grid.
+        if self.deferred.is_some() {
+            match event {
+                action_lane::Event::Action { payload: Command::Record { from: None, .. } | Command::Locate(_) | Command::SetLoop(_), .. } => {
+                    if let Err(error) = self.start_deferred(live, ahead) {
+                        self.timeline_fault = Some(error);
+                        live.fault();
+                        return ActionResult::Timeline(error);
+                    }
+                }
+                action_lane::Event::Stop { .. }
+                | action_lane::Event::Action { payload: Command::Play { .. } | Command::PlayAligned { .. } | Command::Record { .. }, .. } => {
+                    self.deferred = None;
+                }
+                _ => {}
+            }
+        }
         let result = match event {
             action_lane::Event::Action { payload: Command::Record { ticket, from, end, looped, count_in }, .. } => {
                 return match (from, count_in) {
@@ -393,23 +488,16 @@ impl Transport {
                 };
             }
             action_lane::Event::Action { payload: Command::Play { from, end, looped }, .. } => {
-                if !(-MAX_POSITION..=MAX_POSITION).contains(&from)
-                    || end.is_some_and(|e| !(-MAX_POSITION..=MAX_POSITION).contains(&e) || e < from)
-                    || looped.is_some_and(|r| r.start >= r.end || r.start < -MAX_POSITION || r.end > MAX_POSITION)
-                {
+                if !Self::playable(from, end, looped) {
                     return ActionResult::InvalidPosition;
                 }
-                self.end_count_in();
-                self.change(Some(from), true, looped).map(|()| {
-                    self.render_position = from;
-                    self.end = end;
-                    self.loop_engaged = looped.is_some_and(|r| from < r.end);
-                    // The converter runs on: what is sounding stays continuous (#725).
-                    self.lead_in(from, ahead);
-                    live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
-                    let presented = self.hold.map_or(self.timeline.next_output(), |hold| hold.until);
-                    self.publish(applied::AppliedKind::Start, self.cause, Some(from), presented);
-                })
+                self.play(from, end, looped, live, ahead)
+            }
+            action_lane::Event::Action { payload: Command::PlayAligned { from, end, looped, align }, .. } => {
+                if !Self::playable(from, end, looped) {
+                    return ActionResult::InvalidPosition;
+                }
+                self.play_aligned(from, end, looped, &align, live, ahead)
             }
             action_lane::Event::Action { payload: Command::Locate(at), .. } => {
                 if !(-MAX_POSITION..=MAX_POSITION).contains(&at) {
@@ -488,6 +576,13 @@ impl Transport {
         result.map_or_else(ActionResult::Timeline, |()| ActionResult::Applied)
     }
 
+    /// A Play's positions are within range and its loop is valid.
+    fn playable(from: Samples, end: Option<Samples>, looped: Option<Range>) -> bool {
+        (-MAX_POSITION..=MAX_POSITION).contains(&from)
+            && end.is_none_or(|e| (-MAX_POSITION..=MAX_POSITION).contains(&e) && e >= from)
+            && looped.is_none_or(|r| r.start < r.end && r.start >= -MAX_POSITION && r.end <= MAX_POSITION)
+    }
+
     pub(super) fn consumed(&mut self, frames: usize, shared: &Shared) -> Result<(), timeline_map::MapError> {
         let frames = u32::try_from(frames).map_err(|_| timeline_map::MapError::Arithmetic)?;
         let mut error = None;
@@ -501,8 +596,10 @@ impl Transport {
         }
         let position = self.timeline.position()?.sample;
         // A start leading in shows its own position until the frame that presents it (#725).
-        let shown = match self.hold {
-            Some(hold) if self.timeline.next_output() < hold.until => hold.sample,
+        // A Play waiting for its frame on the idle clock's grid shows its own position, playing.
+        let shown = match (self.deferred, self.hold) {
+            (Some(d), _) => d.from,
+            (None, Some(hold)) if self.timeline.next_output() < hold.until => hold.sample,
             _ => {
                 self.hold = None;
                 position
@@ -510,7 +607,7 @@ impl Transport {
         };
         shared.position.store(shown, Ordering::Relaxed);
         shared.output_frame.store(self.timeline.next_output(), Ordering::Relaxed);
-        shared.playing.store(self.playing, Ordering::Relaxed);
+        shared.playing.store(self.playing || self.deferred.is_some(), Ordering::Relaxed);
         Ok(())
     }
 }

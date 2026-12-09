@@ -208,9 +208,11 @@ fn a_stop_after_a_constant_lateness_hands_over_to_idle_clock_from_the_last_tick_
     assert!(idle.len() >= 40, "idle clock goes on: {} ticks", idle.len());
     let last = running.last().unwrap().0;
     // One idle period after the last running tick as it was sent (its run's constant lateness
-    // included), within the nanosecond rounding of each deadline.
+    // included): the idle grid is anchored in device frames (installment 2b), so the tick goes at the
+    // first device frame at or after that instant (within one frame, 20 833 ns, and on a frame).
     let gap = (idle[0].0 - last) as f64;
-    assert!((P120 - 1.0..=P120 + 1.0).contains(&gap), "the first idle tick a period after the last running one: {last} then {}", idle[0].0);
+    assert!((P120 - 1.0..=P120 + 20_834.0).contains(&gap), "the first idle tick a period after the last running one: {last} then {}", idle[0].0);
+    assert!((0..1_000_000u64).any(|f| super::clock::at(f) == idle[0].0), "the first idle tick on a device frame: {}", idle[0].0);
     assert!(idle.iter().all(|&(sent, deadline)| sent == deadline), "idle ticks on their grid");
     let all = ticks(&stamped, start);
     for pair in all.windows(2) {

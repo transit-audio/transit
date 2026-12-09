@@ -2,8 +2,28 @@
 use super::*;
 
 impl Player {
+    /// Play from `from`. While a MIDI output sends idle clock on a grid in this runtime's device
+    /// frames, the start is prepared on that grid (ADR 0043 section 5, installment 2b): the callback
+    /// presents `from` so that its first clock crossing falls on a grid crossing a preparation lead
+    /// ahead, at most that lead plus one clock period later than it would otherwise start.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) -> Result<action_lane::Sequence, PlayerError> {
-        self.owner()?.send_action(Command::Play { from, end, looped }, true)
+        let command = match self.grid_start(from) {
+            Some(align) => Command::PlayAligned { from, end, looped, align },
+            None => Command::Play { from, end, looped },
+        };
+        self.owner()?.send_action(command, true)
+    }
+
+    /// Where a start from `from` is prepared on the MIDI idle clock's grid, if a MIDI output sends
+    /// idle clock on this runtime's device frames.
+    fn grid_start(&self, from: Samples) -> Option<crate::player::midi_out::sync::StartAlign> {
+        let hint = self.midi.try_borrow().ok()?.as_ref()?.sync_grid_hint()?;
+        let runtime = self.applied.try_borrow().ok()?.as_ref()?.runtime();
+        if hint.runtime != runtime {
+            return None;
+        }
+        let map = self.owner.try_borrow().ok()?.as_ref()?.newest_map()?;
+        crate::player::midi_out::sync::start_alignment(&hint, &map, from)
     }
     /// Retarget (or clear) the loop of a running transport without moving the playhead (#81). The
     /// callback adopts it at its next block boundary: a playhead before the new end wraps there,

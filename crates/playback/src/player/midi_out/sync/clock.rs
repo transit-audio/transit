@@ -41,20 +41,27 @@
 //! follows still have to send (a skipped crossing is a preparation gap).
 //!
 //! **Idle clock.** While transit is stopped a port with Clock and Idle clock on sends tempo-only
-//! ticks on one grid shared by every port, in host nanoseconds (H), each port adding its own delay:
-//! exact fractional instants in fixed point ([`FX`] units per ns), each deadline rounded up once.
-//! The grid is seeded at its first use at the worker's readout, its first tick one period later;
-//! a port joins at the grid's next future crossing without moving it, and rejoins it so when its
-//! output delay changes. The tempo is the host's idle tempo ([`Sender::set_idle_tempo`]: the session
-//! tempo at the stopped position); a new tempo takes effect at the next tick: that tick keeps its
-//! deadline and the new period applies from it. At a Stop the grid is seeded again from the last
-//! running crossing's exact compensated instant, so the next idle tick follows one idle period
-//! after it. Only a fresh start from a stopped receiver lets idle ticks go on before its preparation
-//! boundary (the Start or Continue's deadline; for a Clock-only port one running period before its
-//! first tick), so no idle tick falls between Start and the first running tick; a run that follows a
-//! running receiver (a locate, a wrap, a Resync while playing) has no such boundary, so no idle tick
-//! falls inside its ordered sequence. While transit plays, a port whose receiver is held stopped
-//! sends nothing.
+//! ticks on one grid shared by every port ([`super::grid`]), each port adding its own delay: exact
+//! fractional crossings in fixed point, each deadline rounded up once. With the bound runtime's
+//! device clock observed (its stopped spans while stopped, any record with a presentation mapping)
+//! the grid is in that runtime's device frames, so it follows the device clock; before that, and
+//! after the runtime's clock is retired, in host nanoseconds. The grid is seeded at its first use at
+//! the worker's readout, its first tick one period later; a port joins at the grid's next future
+//! crossing without moving it, and rejoins it so when its output delay changes. The tempo is the
+//! host's idle tempo ([`Sender::set_idle_tempo`]: the session tempo at the stopped position); a new
+//! tempo takes effect at the next tick: that tick keeps its deadline and the new period applies from
+//! it. At a Stop the grid is seeded again from the last running crossing's exact compensated
+//! instant, so the next idle tick follows one idle period after it. An output worker's end hands the
+//! grid's next crossing, in host time, to its successor with each port's lease ([`IdleCarry`]): an
+//! audio device reopen keeps the grid. Only a fresh start from a stopped receiver lets idle ticks go
+//! on during its preparation: a start the Player prepared on the grid ([`Sender::grid_start`]) leaves
+//! idle the crossings before its own, its Start or Continue right after the last of them; any other
+//! start ends idle before its preparation boundary (the Start or Continue's deadline; for a
+//! Clock-only port one running period before its first tick), so no idle tick falls between Start
+//! and the first running tick; a run that follows a running receiver (a locate, a wrap, a Resync
+//! while playing) has no such boundary, so no idle tick falls inside its ordered sequence. While
+//! transit plays, a port whose receiver is held stopped sends nothing. An idle tick in device frames
+//! past the reach of the newest observation (an expired fit) faults the port.
 //!
 //! **Faults.** A tick whose deadline is closer than half the smaller of the two local periods to
 //! the previous admitted tick, a tick a whole period late (after its run's constant lateness; except
@@ -69,7 +76,7 @@
 //! Nothing here allocates: the runs live in a preallocated queue and hold the record and a shared
 //! reference to its tempo map.
 
-use super::grid::{Segment, period_fx};
+use super::grid::Observation;
 use super::timing::{FX, MIN_LEAD_NS, Progression, Shift};
 use super::{Message, Outcome, Plan, Sender, Wire};
 use crate::player::applied::{AppliedEvent, AppliedKind};
@@ -302,14 +309,63 @@ impl Runs {
     }
 }
 
+/// Which idle crossings may still go while a fresh start from a stopped receiver is scheduled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum IdleLimit {
+    /// Those due before this deadline (the start's preparation boundary: its Start or Continue's
+    /// deadline, or for a Clock-only port one running period before its first tick).
+    Before(u64),
+    /// Those up to this grid ordinal: the start was prepared on the grid (ADR 0043 section 5, "From
+    /// idle, choose a future crossing on the existing grid"), so idle owns the crossings before its
+    /// first running one and its start messages go right after the last of them.
+    Through(i64),
+}
+
+impl IdleLimit {
+    fn admits(self, j: i64, deadline: u64) -> bool {
+        match self {
+            Self::Before(until) => deadline < until,
+            Self::Through(last) => j <= last,
+        }
+    }
+}
+
+/// What an output worker hands its successor with a port's lease at its end (ADR 0043 section 5,
+/// "Audio-device handover"): the idle grid's crossing the port sends next (or, after a running
+/// tick, that tick as the grid's origin), in host time, with the port's spacing history and its
+/// reconnection hold.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IdleCarry {
+    /// The grid: ordinal `j` at the exact host instant `fx` (FX units of a nanosecond), at `bpm`.
+    grid: Option<(i64, i128, f64)>,
+    /// The last tick sent: its deadline and local period.
+    last: Option<(u64, f64)>,
+    /// The readout it was sent at.
+    sent_at: Option<u64>,
+    hold: bool,
+}
+
+/// The idle grid as an output worker publishes it for a local start ([`Sender::grid_hint`]): a
+/// crossing at output frame `frame_fx / FX` of `runtime` (exact, fractional) and the period in the
+/// same units, with the rates the runtime's records carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridHint {
+    pub runtime: u64,
+    pub frame_fx: i128,
+    pub period_fx: i128,
+    pub sample_rate: u32,
+    pub device_rate: u32,
+}
+
 /// One port's clock state.
 #[derive(Default)]
 pub(super) struct PortClock {
     runs: Runs,
     /// The next idle grid index this port sends, once it joined the grid.
     idle: Option<i64>,
-    /// Idle ticks only before this deadline: a scheduled start's preparation boundary.
-    idle_until: Option<u64>,
+    /// While a fresh start from a stopped receiver is scheduled, the idle crossings that may still
+    /// go ([`IdleLimit`]).
+    idle_until: Option<IdleLimit>,
     /// The next idle join is a newly prepared crossing (a preparation lead ahead: after a Resync).
     prepare: bool,
     /// Idle stays silent until a fresh start or a Resync (ADR 0043 section 6: a reconnected output).
@@ -452,22 +508,54 @@ impl Sender {
     /// grid's next crossing after `now_ns`) and the new period applies from it, so no train of
     /// old-tempo ticks is queued. Not a finite positive tempo: ignored.
     pub fn set_idle_tempo(&mut self, bpm: f64, now_ns: u64) {
-        let Some(period) = period_fx(bpm) else { return };
-        if self.grid.bpm == Some(bpm) {
+        if self.grid.period_of(bpm).is_none() || self.grid.bpm == Some(bpm) {
             return;
         }
-        self.grid.bpm = Some(bpm);
-        let Some(seg) = self.grid.seg else { return };
-        if seg.period == period {
+        let Some(seg) = self.grid.seg else {
+            self.grid.bpm = Some(bpm);
             return;
-        }
-        let first = self.grid.first_after(i128::from(now_ns) * FX).unwrap_or(seg.j);
+        };
+        let first = self.grid.first_after_host(i128::from(now_ns) * FX).unwrap_or(seg.j);
         let latch = self.ports.iter().filter_map(|p| p.clock.idle).fold(first, i64::max);
-        let Some(fx) = self.grid.instant(latch) else { return };
-        if latch > seg.j {
-            self.grid.prev = Some(seg);
+        self.grid.retempo(bpm, latch);
+    }
+
+    /// The grid's next crossing for a handover (the earliest any port is still to send, else the
+    /// first after `now_ns`).
+    fn grid_latch(&self, now_ns: u64) -> i64 {
+        let first = self.grid.first_after_host(i128::from(now_ns) * FX).or(self.grid.seg.map(|s| s.j)).unwrap_or(0);
+        self.ports.iter().filter_map(|p| p.clock.idle).min().unwrap_or(first)
+    }
+
+    /// A device clock observation (the fitted map at a record's output frame): the idle grid is
+    /// anchored in that runtime's device frames from now on (its next crossing converted from host
+    /// time at the runtime's first observation: ADR 0043 section 5, "At open keep H until the new
+    /// D-to-H fit is valid, then convert that same next crossing into the new D domain").
+    pub(super) fn clock_observation(&mut self, event: &AppliedEvent, now_ns: u64) {
+        let Some(host_ns) = event.host_ns else { return };
+        if event.device_rate == 0 {
+            return;
         }
-        self.grid.seg = Some(Segment { j: latch, fx, period });
+        let obs = Observation {
+            runtime: event.runtime,
+            frame: event.output_frame,
+            host_ns,
+            frame_fs: event.frame_fs,
+            device_rate: event.device_rate,
+            sample_rate: event.sample_rate,
+            span_frames: event.span_frames,
+        };
+        let latch = self.grid_latch(now_ns);
+        self.grid.observe(obs, latch);
+    }
+
+    /// The device clock of the bound runtime is retired (another runtime, or the worker's end): the
+    /// idle grid's next crossing is converted into host time through the last observation (ADR 0043
+    /// section 5, "At an orderly close convert the exact next D crossing through the last valid fit
+    /// into H").
+    pub fn clock_retired(&mut self, now_ns: u64) {
+        let latch = self.grid_latch(now_ns);
+        self.grid.retire_device(latch);
     }
 
     /// The port may send idle ticks now (before any start's boundary, which [`Self::next_tick`]
@@ -527,7 +615,7 @@ impl Sender {
             let floor = [queued_stop, p.clock.last.map(|(d, _)| d)].into_iter().flatten().max().unwrap_or(0);
             if let Some(moved) = self.grid.seed(seed) {
                 let target = (i128::from(floor) - i128::from(delay)) * FX;
-                p.clock.idle = self.grid.first_after(target).map(|j| j.max(1));
+                p.clock.idle = self.grid.first_after_host(target).map(|j| j.max(1));
                 if moved {
                     for (other, q) in self.ports.iter_mut().enumerate() {
                         if other != i {
@@ -557,7 +645,7 @@ impl Sender {
             let floor = p.clock.last.map_or(0, |(d, per)| d.saturating_add((per / 2.0).ceil() as u64));
             let at = now_ns.saturating_add_signed(lead).max(floor);
             // Index 0 is the seed instant, never a tick: the first tick is one period later.
-            p.clock.idle = self.grid.first_after((i128::from(at) - i128::from(delay)) * FX).map(|j| j.max(1));
+            p.clock.idle = self.grid.first_after_host((i128::from(at) - i128::from(delay)) * FX).map(|j| j.max(1));
             p.clock.prepare = false;
         }
     }
@@ -586,7 +674,7 @@ impl Sender {
         });
         let idle = p.clock.idle.filter(|_| self.idle_eligible(i)).and_then(|j| {
             let deadline = self.grid.deadline(j, delay)?;
-            p.clock.idle_until.is_none_or(|until| deadline < until).then(|| Tick {
+            p.clock.idle_until.is_none_or(|limit| limit.admits(j, deadline)).then(|| Tick {
                 deadline,
                 due: deadline,
                 period: self.grid.period_ns(j),
@@ -648,7 +736,16 @@ impl Sender {
     /// span checks (any of them faults the port instead). Returns whether the port's state changed
     /// beyond an ordinary successful tick (a fault or a failed send).
     pub(super) fn send_tick(&mut self, i: usize, tick: Tick, now_ns: u64, send: &mut dyn FnMut(&Wire) -> Outcome) -> bool {
-        let beyond = tick.frame.is_some_and(|frame| self.beyond_reach(frame, self.ports.get(i).map_or(0, |p| p.config.delay_ns())));
+        let delay = self.ports.get(i).map_or(0, |p| p.config.delay_ns());
+        let beyond = tick.frame.is_some_and(|frame| self.beyond_reach(frame, delay));
+        // An idle tick in device frames past the reach of the newest device clock observation: the
+        // fit expired (ADR 0043 section 5: "Stopped idle generation requires clock observations";
+        // an expired fit takes the fault rule).
+        let ahead = u64::try_from(delay.saturating_neg().max(0)).unwrap_or(0);
+        let expired = tick.idle.and_then(|j| self.grid.frame(j)).is_some_and(|frame| {
+            let rate = self.grid.observation().map_or(0, |o| u64::from(o.device_rate));
+            self.grid.expired(frame, SPAN_REACH, ahead.saturating_mul(rate) / 1_000_000_000 + 1)
+        });
         let Some(p) = self.ports.get_mut(i) else { return false };
         // The first tick of a catching-up run after its start: what [`CATCH_UP`] compressed ticks
         // (each held half a period, rounded up, after the one before) cannot absorb of its lateness
@@ -668,7 +765,7 @@ impl Sender {
         let spaced = tick.catch_up || p.clock.last.is_none_or(|(d, per)| tick.deadline as f64 >= d as f64 + per.min(tick.period) / 2.0);
         let apart = p.clock.sent_at.zip(p.clock.last).is_none_or(|(at, (_, per))| (now_ns.saturating_sub(at)) as f64 >= per.min(tick.period) / 2.0);
         let too_late = !tick.catch_up && late_by >= tick.period;
-        if !spaced || !apart || too_late || beyond {
+        if !spaced || !apart || too_late || beyond || expired {
             if too_late && tick.period > 0.0 {
                 p.counts.missed += (late_by / tick.period).floor() as u64;
             }
@@ -768,7 +865,17 @@ impl Sender {
     /// stopped; only such a start, with no running clock and no Stop owed, lets idle ticks go on
     /// before the boundary.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn clock_begin(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, k: i64, boundary: i64, awaits: bool, initial: bool) {
+    pub(super) fn clock_begin(
+        &mut self,
+        i: usize,
+        event: &AppliedEvent,
+        map: &Arc<TempoMap>,
+        k: i64,
+        boundary: i64,
+        awaits: bool,
+        initial: bool,
+        idle_last: Option<i64>,
+    ) {
         let stop_owed = self.queued_stop(i).is_some();
         let Some(p) = self.ports.get_mut(i) else { return };
         if !p.config.clock {
@@ -785,7 +892,10 @@ impl Sender {
         if p.clock.queue(run) {
             p.counts.gaps += 1;
         }
-        p.clock.idle_until = from_stopped.then(|| u64::try_from(boundary).unwrap_or(0));
+        p.clock.idle_until = from_stopped.then(|| match idle_last {
+            Some(last) => IdleLimit::Through(last),
+            None => IdleLimit::Before(u64::try_from(boundary).unwrap_or(0)),
+        });
     }
 
     /// A Basis, speed or loop record while port `i`'s clock runs: the clock continues under the
@@ -853,9 +963,120 @@ impl Sender {
                 {
                     p.counts.gaps += 1;
                 }
-                return self.clock_begin(i, event, map, k, deadline - period.ceil() as i64, false, initial);
+                // A fresh start the Player prepared on the idle grid: idle owns the crossings before
+                // its first running one (no gap at all).
+                let last = if initial { self.on_grid(i, event, map, k).map(|j| j - 1) } else { None };
+                return self.clock_begin(i, event, map, k, deadline - period.ceil() as i64, false, initial, last);
             }
         }
+    }
+
+    /// The grid crossing a fresh start from idle begins on (ADR 0043 section 5, "From idle, choose a
+    /// future crossing on the existing grid ... send FA, then the next emitted F8 at that crossing as
+    /// q=0"): when port `i` is on the idle grid (joined, idle clock on, its receiver stopped) and
+    /// crossing `k` of `event` (the start's first running crossing) presents at a grid crossing,
+    /// within the start's own rounding (one device frame, plus a session sample's frames at a
+    /// converted rate), that crossing's ordinal. `None` otherwise: the Player did not prepare the
+    /// start on the grid (no grid, a start the callback could not place there, or a port that sent
+    /// no idle clock).
+    pub(super) fn on_grid(&self, i: usize, event: &AppliedEvent, map: &TempoMap, k: i64) -> Option<i64> {
+        let p = self.ports.get(i)?;
+        if !(p.config.clock && p.config.idle_clock && p.clock.idle.is_some() && !p.clock.hold && !p.running && !p.clock.running()) {
+            return None;
+        }
+        let prog = Progression::new(event, map, 0)?;
+        let host = prog.instant_fx(prog.crossing(k))?;
+        let x = self.grid.domain_fx(host)?;
+        let seg = self.grid.seg?;
+        let j = self.grid.first_after(x - seg.period / 2)?;
+        let diff = (x - self.grid.instant(j)?).abs();
+        // The start's rounding: one device frame, plus the device frames of one session sample (a
+        // converted rate's start lands on the first output frame at or after its target), in the
+        // grid's unit.
+        let frames = 2 + i128::from(event.device_rate) * 1000 / (i128::from(event.sample_rate) * i128::from(event.speed)).max(1);
+        let tolerance = match self.grid.domain {
+            super::grid::Domain::Host => frames * 1_000_000_000 * FX / i128::from(event.device_rate.max(1)),
+            super::grid::Domain::Device { .. } => frames * FX,
+        };
+        (diff <= tolerance).then_some(j)
+    }
+
+    /// A fresh start from idle prepared on the grid at crossing `k` of `event`, with the preparation
+    /// lead `lead_ns`: its start messages go at the deadline of grid crossing `j - m`, right after
+    /// that idle tick, where `j` is the start's crossing and `m` the fewest periods covering the lead
+    /// (1 unless the 5 ms minimum exceeds a period: the slots between are suppressed, a counted
+    /// preparation gap, and the grid keeps its phase). Returns that deadline and `j - m`, the last
+    /// crossing idle owns; `None` when the start is not on the grid.
+    pub(super) fn grid_start(&mut self, i: usize, event: &AppliedEvent, map: &TempoMap, k: i64, lead_ns: i64) -> Option<(i64, i64)> {
+        let j = self.on_grid(i, event, map, k)?;
+        let delay = self.ports.get(i)?.config.delay_ns();
+        let period = self.grid.period_ns(j - 1);
+        if !(period.is_finite() && period > 0.0) {
+            return None;
+        }
+        let m = (((lead_ns as f64 - 1.0) / period).ceil() as i64).max(1);
+        let at = i64::try_from(self.grid.deadline(j - m, delay)?).ok()?;
+        if let Some(p) = self.ports.get_mut(i) {
+            p.counts.gaps += u64::try_from(m - 1).unwrap_or(0);
+        }
+        Some((at, j - m))
+    }
+
+    /// What port `i` hands the next output worker at this worker's end, at `now_ns`
+    /// ([`IdleCarry`]): `None` for a port whose clock is off or faulted (the successor starts it
+    /// afresh). The grid's crossing is converted into host time through the last observation.
+    pub(crate) fn carry_out(&self, i: usize, now_ns: u64) -> Option<IdleCarry> {
+        let p = self.ports.get(i).filter(|p| p.hosted && p.config.clock && !matches!(p.plan, Plan::Fault { .. }))?;
+        let grid = match (p.clock.last_cross, self.grid.bpm) {
+            // The last tick was a running one: it is the grid's origin, as at a Stop.
+            (Some(at), Some(bpm)) => Some((0, at, bpm)),
+            (None, Some(bpm)) => {
+                let j = p.clock.idle.or_else(|| self.grid.first_after_host(i128::from(now_ns) * FX));
+                j.and_then(|j| self.grid.host_instant(j).map(|at| (j, at, bpm)))
+            }
+            _ => None,
+        };
+        Some(IdleCarry { grid, last: p.clock.last, sent_at: p.clock.sent_at, hold: p.clock.hold })
+    }
+
+    /// The previous output worker's [`IdleCarry`] for port `i`, taken with its lease: the port keeps
+    /// its spacing history and hold, and an unseeded grid continues the carried one (its crossing at
+    /// the same host instant, the same ordinal and tempo; in host time until this worker's runtime
+    /// is observed). The port joins at its next crossing that keeps the spacing bound after the last
+    /// tick sent, so crossings that passed while no worker held the port are skipped, never caught
+    /// up: the receiver sees one longer interval at most.
+    pub(crate) fn carry_in(&mut self, i: usize, carry: IdleCarry) {
+        if let Some((j, at, bpm)) = carry.grid {
+            self.grid.adopt(j, at, bpm);
+        }
+        if let Some(p) = self.ports.get_mut(i) {
+            p.clock.last = p.clock.last.or(carry.last);
+            p.clock.sent_at = p.clock.sent_at.or(carry.sent_at);
+            p.clock.hold |= carry.hold;
+            p.clock.idle = None;
+        }
+    }
+
+    /// The idle grid a Player may prepare a local start on (ADR 0043 section 5, "Prepare local
+    /// playback so its compensated Main q=0 reference is that crossing"): while transit is stopped,
+    /// the grid is anchored in the bound runtime's device frames, and some port sends idle clock on
+    /// it. `None` otherwise (a start is then placed as ever).
+    #[must_use]
+    pub fn grid_hint(&self) -> Option<GridHint> {
+        if self.playing() {
+            return None;
+        }
+        let obs = self.grid.observation()?;
+        let seg = self.grid.seg?;
+        let sending = (0..self.ports.len())
+            .any(|i| self.idle_eligible(i) && self.ports.get(i).is_some_and(|p| p.clock.idle.is_some() && p.clock.idle_until.is_none()));
+        sending.then_some(GridHint {
+            runtime: obs.runtime,
+            frame_fx: seg.fx,
+            period_fx: seg.period,
+            sample_rate: obs.sample_rate,
+            device_rate: obs.device_rate,
+        })
     }
 
     /// After a Resync while stopped, the port's idle ticks resume at a newly prepared crossing.

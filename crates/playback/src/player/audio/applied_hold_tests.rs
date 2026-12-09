@@ -76,9 +76,13 @@ fn held_from(from: i64) -> Held {
     let (mut control, mut audio, shared, consumer) = player(true);
     let mut consumer = consumer.unwrap();
     super::super::tests::recording_clock(&mut audio, 48_000);
-    fill(&mut audio, 64);
-    drained(&mut consumer);
     let mut sender = sender_for(&consumer);
+    fill(&mut audio, 64);
+    // Stopped, the callback publishes its device clock observation (installment 2b): the sender
+    // takes it and sends nothing.
+    let observed = drained(&mut consumer);
+    assert_eq!(observed.iter().map(|e| (e.kind, e.playing)).collect::<Vec<_>>(), [(AppliedKind::Span, false)], "{observed:?}");
+    assert!(observe(&mut sender, &observed, 0, u64::MAX).is_empty());
     control.request(latent_session(), None).unwrap();
     control.service(&mut super::super::tests::make);
     let _ = audio.plans.service(&mut crate::plan_bridge::callback_scope(), true);

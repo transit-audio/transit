@@ -583,6 +583,13 @@ impl Control {
     pub fn set_map_book(&mut self, book: Arc<MapBook>) {
         self.map_book = Some(book);
     }
+
+    /// The newest issued plan's tempo map, when a map book is installed (a local start prepared on
+    /// the MIDI idle clock's grid reads it).
+    #[must_use]
+    pub fn newest_map(&self) -> Option<Arc<transit_time::TempoMap>> {
+        self.map_book.as_ref().and_then(|book| book.newest()).map(|(_, map)| map)
+    }
     /// Whether a plan for `spec` would not call the factory for it (see [`PlanCompiler::reuses`]).
     pub(super) fn reuses(&self, spec: &InstanceSpec) -> bool {
         self.compiler.reuses(spec)

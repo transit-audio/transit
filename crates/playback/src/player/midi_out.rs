@@ -287,6 +287,9 @@ struct Shared {
     /// The host's reset fence: the newest session reset generation it admitted
     /// ([`sync::Sender::fenced`], [`Out::sync_fence`]).
     reset_fence: Arc<AtomicU64>,
+    /// The idle grid a local start may be prepared on, as the worker last published it
+    /// ([`sync::Sender::grid_hint`]; written only when it changes).
+    grid_hint: Mutex<Option<sync::GridHint>>,
 }
 
 /// Control's handle (Main). Dropping it stops the thread, which first releases every held note

@@ -42,9 +42,13 @@ fn rendering() -> Render {
     let (mut control, mut audio, _shared, consumer) = player(true);
     let mut consumer = consumer.unwrap();
     super::super::tests::recording_clock(&mut audio, 48_000);
-    fill(&mut audio, 64);
-    drained(&mut consumer);
     let mut sender = sender_for(&consumer);
+    fill(&mut audio, 64);
+    // Stopped, the callback publishes its device clock observation (installment 2b): the sender
+    // takes it and sends nothing.
+    let observed = drained(&mut consumer);
+    assert_eq!(observed.iter().map(|e| (e.kind, e.playing)).collect::<Vec<_>>(), [(AppliedKind::Span, false)], "{observed:?}");
+    assert!(observe(&mut sender, &observed, 0, 0).is_empty());
     let tap = Arc::new(RenderTap::with_capacity(1 << 16));
     assert!(tap.arm(START, 9_600, 0, 2, &[]), "the render's capture is armed");
     audio.set_render_tap(Arc::clone(&tap));

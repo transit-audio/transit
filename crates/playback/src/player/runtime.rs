@@ -302,6 +302,12 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub(super) fn set_map_book(&mut self, book: Arc<plan_bridge::MapBook>) {
         self.control.sessions.bridge.set_map_book(book);
     }
+
+    /// The newest issued plan's tempo map (ADR 0043 section 5: a local start prepared on the MIDI idle
+    /// clock's grid reads it).
+    pub(super) fn newest_map(&self) -> Option<Arc<transit_time::TempoMap>> {
+        self.control.sessions.bridge.newest_map()
+    }
     pub(super) fn failure_signal(&self) -> plan_bridge::RuntimeIdentity {
         self.control.sessions.bridge.runtime_identity()
     }

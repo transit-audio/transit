@@ -24,7 +24,9 @@
 //!   Start**, labeled **Restarts the device's pattern; does not send song position.**;
 //! * with Clock on, MIDI clock (F8) goes with these sequences ([`clock`], slice 2): the first Clock
 //!   after Start or Continue is the start position's own crossing, none falls before them or
-//!   between Stop and Continue (or Stop and Start), and idle clock runs while stopped; with Clock off
+//!   between Stop and Continue (or Stop and Start), and idle clock runs while stopped (a start the
+//!   Player prepared on the idle grid sends its Start or Continue right after the idle tick a lead
+//!   before its first crossing, which is the next grid crossing: installment 2b); with Clock off
 //!   no F8 at all. The transport bytes are the same either way, except that with Clock on an initial
 //!   start whose own first crossing has already passed when its record is observed (a negative
 //!   output delay beyond the output latency, a late worker) takes the recovery start at a later
@@ -87,13 +89,16 @@
 
 mod clock;
 mod grid;
+mod prepare;
 mod schedule;
 mod timing;
 
+pub use clock::GridHint;
+pub(crate) use clock::IdleCarry;
+pub use prepare::{StartAlign, aligned_start, start_alignment};
+
 use crate::player::MidiGuardUpdate;
-#[cfg(test)]
-use crate::player::applied::AppliedKind;
-use crate::player::applied::{AppliedEvent, LossWatch};
+use crate::player::applied::{AppliedEvent, AppliedKind, LossWatch};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use timing::MAX_SPP;
@@ -410,6 +415,9 @@ pub struct Sender {
     /// The latest trustworthy record: cleared by a loss, set only by a record observed with no
     /// reported loss outstanding.
     anchor: Option<AppliedEvent>,
+    /// The bound runtime has published a record other than a stopped clock observation, or one may
+    /// have been dropped (a publication gap): a Resync can no longer take it as stopped by default.
+    transport_seen: bool,
     ports: Vec<Port>,
     queue: Vec<Entry>,
     order: u64,
@@ -438,6 +446,7 @@ impl Sender {
             owed: 0,
             last_publication: None,
             anchor: None,
+            transport_seen: false,
             ports: Vec::with_capacity(ports),
             queue: Vec::with_capacity(queue),
             order: 0,
@@ -733,12 +742,23 @@ impl Sender {
     /// scheduled messages are canceled and a running receiver gets a sticky Stop; a fault stays
     /// until a fresh start of the new runtime. The new runtime's records are fresh evidence.
     pub fn bind(&mut self, runtime: u64, watch: LossWatch) {
+        self.bind_at(runtime, watch, 0);
+    }
+
+    /// [`Self::bind`] at the readout `now_ns`: the previous runtime's device clock is retired first,
+    /// so the idle grid's next crossing after `now_ns` continues in host time until the new
+    /// runtime's clock is observed (ADR 0043 section 5, "Audio-device handover").
+    pub fn bind_at(&mut self, runtime: u64, watch: LossWatch, now_ns: u64) {
+        if self.runtime.is_some_and(|r| r != runtime) {
+            self.clock_retired(now_ns);
+        }
         self.runtime = Some(runtime);
         self.watch = Some(watch);
         self.loss_seen = 0;
         self.owed = 0;
         self.last_publication = None;
         self.anchor = None;
+        self.transport_seen = false;
         for i in 0..self.ports.len() {
             self.purge(i);
             if let Some(p) = self.ports.get_mut(i) {
@@ -777,6 +797,8 @@ impl Sender {
         // A runtime numbers its publications from 0, so a record dropped before the first one this
         // sender observed is a gap too (the initial baseline).
         let missing = event.publication - self.last_publication.map_or(0, |last| last + 1);
+        // A dropped record may have been a transport change.
+        self.transport_seen |= missing > 0 || !(event.kind == AppliedKind::Span && !event.playing);
         let paid = missing.min(self.owed);
         self.owed -= paid;
         if missing > paid {
@@ -787,6 +809,12 @@ impl Sender {
             self.fault_all();
         }
         self.last_publication = Some(event.publication);
+        // Every record with a presentation mapping is a device clock observation; a stopped span is
+        // nothing else (it describes no transport change and replaces no evidence).
+        self.clock_observation(event, now_ns);
+        if event.kind == AppliedKind::Span && !event.playing {
+            return;
+        }
         if self.owed > 0 {
             // A reported loss is not accounted for by a gap observed after it: this record may
             // predate it, so it does not establish the current transport (a runtime fault never
@@ -837,9 +865,9 @@ impl Sender {
         if !p.active || !p.sends() {
             return ResyncOutcome::Inactive;
         }
-        // A runtime starts stopped and publishes every start: bound, with nothing published and no
-        // loss reported, it is stopped.
-        let quiet = self.runtime.is_some() && self.last_publication.is_none() && self.owed == 0 && self.loss_seen == 0;
+        // A runtime starts stopped and publishes every start: bound, with nothing published but its
+        // stopped clock observations and no loss reported, it is stopped.
+        let quiet = self.runtime.is_some() && !self.transport_seen && self.owed == 0 && self.loss_seen == 0;
         let anchor = self.anchor.filter(|a| a.plan == plan);
         if anchor.is_none() && !quiet {
             return ResyncOutcome::Uncertain;
@@ -853,7 +881,7 @@ impl Sender {
             // (Held like any start while its compensation is unmeasured.)
             Some(anchor) if !transport && !anchor.settled => self.set_plan(port, Plan::Unsettled { initial: false, from: anchor }),
             Some(anchor) if !transport => self.clock_only_start(port, &anchor, map, now_ns as i64, true, false),
-            Some(anchor) => self.start(port, &anchor, map, now_ns as i64, now_ns, false),
+            Some(anchor) => self.start(port, &anchor, map, now_ns as i64, now_ns, false, true),
             // Stopped: tempo-only idle ticks at a newly prepared crossing of the shared grid, after
             // the sticky Stop.
             None => self.clock_prepare_idle(port),

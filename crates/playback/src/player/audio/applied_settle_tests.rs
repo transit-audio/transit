@@ -71,9 +71,13 @@ fn a_start_applied_between_an_adoption_and_its_first_render_waits_for_the_measur
     let (mut control, mut audio, _shared, consumer) = player(true);
     let mut consumer = consumer.unwrap();
     super::super::tests::recording_clock(&mut audio, 48_000);
-    fill(&mut audio, 64);
-    assert!(drained(&mut consumer).is_empty(), "stopped: nothing published yet");
     let mut sender = sender_for(&consumer);
+    fill(&mut audio, 64);
+    // Stopped: nothing but the device clock observation (installment 2b), which the sender takes
+    // without sending anything.
+    let observed = drained(&mut consumer);
+    assert_eq!(observed.iter().map(|e| (e.kind, e.playing)).collect::<Vec<_>>(), [(AppliedKind::Span, false)], "stopped: {observed:?}");
+    assert!(observe(&mut sender, &observed, 0, u64::MAX).is_empty());
 
     adopt_then_apply(&mut control, &mut audio, Command::Play { from: 0, end: None, looped: None });
     let new = audio.plans.engine().active().generation;
@@ -168,8 +172,15 @@ fn a_start_before_a_runtimes_first_render_is_unsettled_and_held() {
     fill(&mut audio, 64);
     let records = drained(&mut consumer);
     let (held, settled) = records.split_at(records.iter().position(|e| e.settled).unwrap_or(records.len()));
-    assert_eq!(held.iter().map(|e| (e.kind, e.settled)).collect::<Vec<_>>(), [(AppliedKind::Start, false)], "{records:?}");
-    let start_host = held[0].host_ns.unwrap();
+    // The device clock observation published stopped, before the Start (installment 2b), then the
+    // unsettled Start.
+    assert_eq!(
+        held.iter().map(|e| (e.kind, e.settled)).collect::<Vec<_>>(),
+        [(AppliedKind::Span, false), (AppliedKind::Start, false)],
+        "{records:?}"
+    );
+    assert!(!held[0].playing);
+    let start_host = held[1].host_ns.unwrap();
     let now = start_host - 1_000_000_000;
     assert!(observe(&mut sender, held, now, u64::MAX).is_empty(), "nothing from the unmeasured first plan, however late");
     assert!(sender.scheduled().is_empty());

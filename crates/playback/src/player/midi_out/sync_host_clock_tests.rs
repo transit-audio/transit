@@ -268,3 +268,37 @@ fn a_port_turned_off_while_missing_is_not_held_when_turned_on_after_its_return()
     assert!(idle_after_return(true), "turned off while missing, on after its return: idle clock at once");
     assert!(!idle_after_return(false), "a reconnection: held until a fresh start");
 }
+
+/// Installment 2b, the audio-device handover (ADR 0043 section 5): an audio device reopen replaces
+/// the output worker. The old worker sends idle clock on a grid anchored in its runtime's device
+/// frames; at its end it converts the grid's next crossing into host time and leaves it with the
+/// port's lease; the new worker (another runtime, no device clock observed yet) continues that grid
+/// in host time. The reopen takes three and a half periods here, so the crossings that passed while
+/// neither worker held the port are skipped, never caught up: the receiver sees one longer interval
+/// (four periods), then Clocks on the old grid's phase, one period apart.
+#[test]
+fn an_audio_device_reopen_hands_the_idle_grid_to_the_next_worker() {
+    let fake = Fake::default();
+    let key = fake.add_output("Clock OUT");
+    let clock_only = sync::PortConfig { clock: true, ..sync::PortConfig::default() };
+    let served = || vec![sync_host::SyncOutput { port: port_of(&key), config: clock_only }];
+    let old_clock = MidiClock::new(T0);
+    let (mut old, mut old_publisher) = worker(&fake, &old_clock, 1, served());
+    // The old runtime's stopped clock observation: frame 0 presented at `T0`.
+    old_publisher.publish_test(AppliedKind::Span, 0, false, 0, T0);
+    acknowledge_any(&mut old, &old_clock);
+    step_through(&old_clock, grid(10) + 1_000_000);
+    let old_ticks: Vec<u64> = old_clock.sent().into_iter().filter(|(_, m)| m[0] == CLOCK).map(|(t, _)| t).collect();
+    assert_eq!(old_ticks, (1..=10).map(grid).collect::<Vec<_>>());
+    drop(old);
+
+    let reopened = grid(13) + 10_416_667;
+    let new_clock = MidiClock::new(reopened);
+    let (mut new, _new_publisher) = worker(&fake, &new_clock, 2, served());
+    acknowledge_any(&mut new, &new_clock);
+    step_through(&new_clock, grid(17));
+    let new_ticks: Vec<u64> = new_clock.sent().into_iter().filter(|(_, m)| m[0] == CLOCK).map(|(t, _)| t).collect();
+    assert_eq!(new_ticks, (14..=17).map(grid).collect::<Vec<_>>(), "the old grid's crossings from the first at or after the reopen");
+    assert_eq!(new.sync_status().ports[0].counts.faults, 0);
+    assert_eq!(fake.sent(&key).len(), 14, "every Clock once: ten from the old worker, four from the new");
+}

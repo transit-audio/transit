@@ -250,6 +250,8 @@ pub(super) struct SyncHost {
     /// A guard outcome not yet applied to the sender: applied once every Transport port's lease is
     /// held.
     guard: Option<(u64, MidiGuardUpdate)>,
+    /// The grid hint last published ([`Out::sync_grid_hint`]).
+    hint: Option<super::sync::GridHint>,
 }
 
 impl SyncHost {
@@ -272,6 +274,7 @@ impl SyncHost {
             evidence: Vec::with_capacity(applied::CAPACITY),
             published: None,
             guard: None,
+            hint: None,
         }
     }
 
@@ -490,8 +493,9 @@ impl Worker {
 
     fn sync_bind(&mut self, lane: applied::Consumer, book: Arc<MapBook>) {
         let runtime = lane.runtime();
+        let now = self.now();
         if let Some(sender) = &mut self.sync.sender {
-            sender.bind(runtime, lane.watch());
+            sender.bind_at(runtime, lane.watch(), now);
         }
         self.sync.lane = Some(lane);
         self.sync.runtime = Some(runtime);
@@ -539,9 +543,13 @@ impl Worker {
                 continue;
             }
             let lease = sync_link::lease(domain, &key);
-            if let Claim::Held { running } = lease.claim(self.shared.instance, &self.shared) {
+            if let Claim::Held { running, carry } = lease.claim(self.shared.instance, &self.shared) {
                 if running {
                     sender.owe_stop(i);
+                }
+                if let Some(carry) = carry {
+                    // The previous worker's idle grid and spacing history (an audio device reopen).
+                    sender.carry_in(i, carry);
                 }
                 if let Some(slot) = self.sync.leases.get_mut(i) {
                     *slot = Some(lease);
@@ -660,6 +668,13 @@ impl Worker {
         });
         self.sync.worker_ports = ports;
         self.sync.leases = leases;
+        // The idle grid a local start may be prepared on, published when it changes (a compare per
+        // pass; the lock only on a change).
+        let hint = sender.grid_hint();
+        if hint != self.sync.hint {
+            self.sync.hint = hint;
+            *self.shared.grid_hint.lock().unwrap_or_else(PoisonError::into_inner) = hint;
+        }
         // An ordinary Clock tick changes no status: it is not an attempt here, so it publishes
         // nothing (no allocation or status lock per tick).
         if attempts > 0 || self.sync.published != Some(sender.guard_revision()) {
@@ -675,12 +690,23 @@ impl Worker {
     /// The worker's exit: every receiver that may run gets its Stop now (under its lease: a lease a
     /// successor took sends nothing), then the leases go.
     pub(super) fn sync_release(&mut self) {
+        // What each port hands the next worker (the idle grid's next crossing in host time, its
+        // spacing history), taken before the release cancels the clocks.
+        let now = self.now();
+        let mut carries = [None; SYNC_PORTS];
         if let Some(sender) = &mut self.sync.sender {
+            sender.clock_retired(now);
+            for (i, carry) in carries.iter_mut().enumerate().take(self.sync.leases.len()) {
+                *carry = sender.carry_out(i, now);
+            }
             sender.release();
         }
         self.sync_dispatch();
-        for lease in self.sync.leases.iter_mut().filter_map(Option::take) {
-            lease.release(self.shared.instance);
+        for (i, slot) in self.sync.leases.iter_mut().enumerate() {
+            if let Some(lease) = slot.take() {
+                lease.deposit(self.shared.instance, carries.get(i).copied().flatten());
+                lease.release(self.shared.instance);
+            }
         }
     }
 
@@ -859,6 +885,13 @@ impl Out {
     #[must_use]
     pub fn sync_fence_now(&self) -> u64 {
         self.shared.reset_fence.load(Ordering::Acquire)
+    }
+
+    /// The idle grid a local start may be prepared on, as the worker last published it (ADR 0043
+    /// section 5, "Prepare local playback so its compensated Main q=0 reference is that crossing").
+    #[must_use]
+    pub fn sync_grid_hint(&self) -> Option<super::sync::GridHint> {
+        *self.shared.grid_hint.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// This output worker's instance.

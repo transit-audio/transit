@@ -32,7 +32,7 @@
 //! possibly running.
 
 use super::Shared;
-use super::sync::Message;
+use super::sync::{IdleCarry, Message};
 use crate::plan_bridge::MapBook;
 use crate::player::MidiGuardUpdate;
 use crate::player::applied;
@@ -80,6 +80,9 @@ struct State {
     holder: Option<Holder>,
     /// A Start or Continue was the last transport message sent under this lease.
     running: bool,
+    /// What the last holder handed its successor at its end (its idle grid and spacing history:
+    /// ADR 0043 section 5, "Audio-device handover"), taken by the next claim.
+    carry: Option<IdleCarry>,
 }
 
 /// One sync output port's lease.
@@ -90,11 +93,11 @@ pub(super) struct Lease {
 }
 
 /// What a claim found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Claim {
     /// Held now; `running`: the receiver may run (the previous holder's last transport message was
-    /// a Start or Continue), so a Stop is owed first.
-    Held { running: bool },
+    /// a Start or Continue), so a Stop is owed first; `carry`: what the previous holder handed over.
+    Held { running: bool, carry: Option<IdleCarry> },
     /// Held by a live worker, or a worker is inside a send under it: try again later.
     Busy,
 }
@@ -114,11 +117,11 @@ static LEASES: Mutex<Vec<Arc<Lease>>> = Mutex::new(Vec::new());
 pub(super) fn lease(domain: u64, key: &PortKey) -> Arc<Lease> {
     let mut leases = lock(&LEASES);
     // Only the table references it (no worker holds the `Arc`, so none is inside a send): drop it
-    // when nobody holds it and its receiver is known stopped.
+    // when nobody holds it, its receiver is known stopped and it carries nothing for a successor.
     leases.retain(|l| {
         Arc::strong_count(l) > 1
             || match l.state.try_lock() {
-                Ok(state) => state.holder.is_some() || state.running,
+                Ok(state) => state.holder.is_some() || state.running || state.carry.is_some(),
                 Err(_) => true,
             }
     });
@@ -146,8 +149,11 @@ impl Lease {
         if state.holder.as_ref().is_some_and(|h| h.instance != instance && !h.retired()) {
             return Claim::Busy;
         }
+        let changed = state.holder.as_ref().is_none_or(|h| h.instance != instance);
         state.holder = Some(Holder { instance, shared: Arc::downgrade(shared) });
-        Claim::Held { running: state.running }
+        // A carry is handed to a new holder only (a holder claiming again keeps its own state).
+        let carry = if changed { state.carry.take() } else { None };
+        Claim::Held { running: state.running, carry }
     }
 
     /// Send `message` through `send` while the worker `instance` holds the lease, holding its lock
@@ -167,6 +173,15 @@ impl Lease {
             }
         }
         Some(sent)
+    }
+
+    /// The worker `instance`, at its end, leaves `carry` for the lease's next holder (replacing any
+    /// earlier one; `None` clears it).
+    pub(super) fn deposit(&self, instance: u64, carry: Option<IdleCarry>) {
+        let mut state = lock(&self.state);
+        if state.holder.as_ref().is_some_and(|h| h.instance == instance) {
+            state.carry = carry;
+        }
     }
 
     /// The worker `instance` lets the lease go (its exit, after its exit Stops).

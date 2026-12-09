@@ -31,6 +31,20 @@ impl Audio {
             self.converter_follows_starts();
             self.publish_count_in();
         }
+        let step = u64::from(self.sample_rate) * u64::from(self.transport.speed);
+        if self.transport.deferred_due(self.read.ahead(step)) {
+            // A Play prepared on the MIDI idle clock's grid reached its frame: it starts for the block
+            // about to render, presented where the converter, running on, presents that block (at
+            // equal rates the next consumed frame, which is its frame).
+            let ahead = self.read.ahead(step);
+            let mut live = self.plans.processing();
+            if let Err(error) = self.transport.start_deferred(&mut live, ahead) {
+                self.transport.timeline_fault = Some(error);
+                live.fault();
+                return Err(error);
+            }
+            self.converter_follows_starts();
+        }
         let gain = f32::from_bits(self.shared.metro.gain.load(Ordering::Relaxed));
         let gain = if gain.is_finite() { gain.clamp(0.0, 8.0) } else { 1.0 };
         let state = &mut self.transport;
@@ -71,6 +85,10 @@ impl Audio {
         let counting = state.count_in;
         if let Some(c) = counting {
             frames = frames.min(usize::try_from(c.left).unwrap_or(usize::MAX));
+        }
+        // A deferred Play: the block ends where it starts.
+        if let Some(left) = state.deferred_left(self.read.ahead(u64::from(self.sample_rate) * u64::from(state.speed))) {
+            frames = frames.min(left);
         }
         self.plans.set_processing(!state.playing, state.recording, self.shared.editors_open.load(Ordering::Relaxed));
         self.plans.set_monitor_armed(self.shared.monitor_armed.load(Ordering::Relaxed));

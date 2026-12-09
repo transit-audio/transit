@@ -36,6 +36,16 @@ pub enum Command {
         end: Option<Samples>,
         looped: Option<Range>,
     },
+    /// Play from a stopped transport, prepared on the MIDI idle clock's grid (ADR 0043 section 5,
+    /// installment 2b): the transport stays parked until the output frame [`super::midi_out::sync::aligned_start`]
+    /// names, then starts as Play does; while it waits the readout shows it playing at `from`. A
+    /// transport already playing (or a grid of another runtime) plays at once, as Play.
+    PlayAligned {
+        from: Samples,
+        end: Option<Samples>,
+        looped: Option<Range>,
+        align: super::midi_out::sync::StartAlign,
+    },
     Record {
         ticket: start::Ticket,
         from: Option<Samples>,
@@ -164,6 +174,19 @@ struct Transport {
     cause: Option<action_lane::Sequence>,
     /// The Record command that began the count-in under way, for its start's evidence.
     count_in_cause: Option<action_lane::Sequence>,
+    /// A Play prepared on the MIDI idle clock's grid, waiting for its output frame.
+    deferred: Option<Deferred>,
+}
+
+/// See [`Transport::deferred`].
+#[derive(Debug, Clone, Copy)]
+struct Deferred {
+    from: Samples,
+    end: Option<Samples>,
+    looped: Option<Range>,
+    /// The output frame presenting `from`.
+    at: u64,
+    cause: Option<action_lane::Sequence>,
 }
 
 /// See [`Transport::hold`].
@@ -396,6 +419,7 @@ impl Audio {
                     applied: None,
                     cause: None,
                     count_in_cause: None,
+                    deferred: None,
                 },
             },
             record_control,
@@ -435,13 +459,23 @@ impl Audio {
     /// since the last record (slice 2: a comparison per call, one Copy push per span).
     fn applied_basis(&mut self) {
         self.applied_plan();
-        if self.transport.applied.is_none() || !self.transport.playing {
+        if self.transport.applied.is_none() {
             return;
         }
         let next = self.transport.timeline.next_output();
         let presented = self.transport.presents(next);
         let span_frames = self.transport.device_rate / applied::SPANS_PER_SECOND;
         let Some(publisher) = self.transport.applied.as_ref() else { return };
+        if !self.transport.playing {
+            // Stopped: the device clock observation the idle clock is anchored in (ADR 0043 section
+            // 5: "Stopped idle generation requires clock observations, not transport render spans"),
+            // a stopped span with the fitted map's host time and time per frame, at most one per
+            // interval (one Copy push).
+            if presented && publisher.observation_due(next, span_frames) {
+                self.transport.publish(applied::AppliedKind::Span, None, None, next);
+            }
+            return;
+        }
         if publisher.basis_changed(presented) {
             self.transport.publish(applied::AppliedKind::Basis, None, None, next);
         } else if presented && publisher.span_due(next, span_frames) {
@@ -582,7 +616,7 @@ impl Audio {
             self.service_lanes(budget);
         }
         self.service_midi(budget);
-        self.shared.playing.store(self.transport.playing && !self.faulted, Ordering::Relaxed);
+        self.shared.playing.store((self.transport.playing || self.transport.deferred.is_some()) && !self.faulted, Ordering::Relaxed);
         self.publish_count_in();
     }
 

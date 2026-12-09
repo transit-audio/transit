@@ -203,10 +203,13 @@ fn a_record_start_and_a_count_in_are_published_with_the_record_command() {
     }
     let start::Status::Started(point) = reader.status() else { panic!("the count-in did not end in a start: {:?}", reader.status()) };
     let events = drained(&mut consumer);
+    // The device clock observation published stopped before the Record (installment 2b), then the
+    // count-in and its Start.
     assert_eq!(
         events.iter().map(|e| (e.kind, e.action)).collect::<Vec<_>>(),
-        [(AppliedKind::CountIn, Some(record)), (AppliedKind::Start, Some(record))]
+        [(AppliedKind::Span, None), (AppliedKind::CountIn, Some(record)), (AppliedKind::Start, Some(record))]
     );
+    let events = &events[1..];
     assert!(!events[0].playing && events[0].position.sample == 4_800);
     assert_eq!((events[1].output_frame, events[1].position.sample, events[1].playing), (point.output_frame, 4_800, true));
     assert_eq!(events[1].host_ns, Some(point.host_ns), "the presentation host time is the latch's");
@@ -400,14 +403,15 @@ fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
     fill(&mut audio, 256);
     assert!(receipts(&mut control).iter().any(|(sequence, _)| *sequence == record), "the Record's receipt is reclaimed: it retired");
     let mut events = drained(&mut consumer);
-    assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), [AppliedKind::CountIn], "its Start is not published yet");
+    // The device clock observation published stopped before the Record (installment 2b).
+    assert_eq!(events.iter().map(|e| e.kind).collect::<Vec<_>>(), [AppliedKind::Span, AppliedKind::CountIn], "its Start is not published yet");
     for _ in 0..6 {
         fill(&mut audio, 256);
     }
     events.extend(drained(&mut consumer));
     assert_eq!(
         events.iter().map(|e| (e.kind, e.action)).collect::<Vec<_>>(),
-        [(AppliedKind::CountIn, Some(record)), (AppliedKind::Start, Some(record))]
+        [(AppliedKind::Span, None), (AppliedKind::CountIn, Some(record)), (AppliedKind::Start, Some(record))]
     );
 
     let mut sender = Sender::new(1, 8);
@@ -418,7 +422,7 @@ fn the_sender_accepts_a_count_in_start_published_after_its_record_retired() {
     sender.guard_settled(request.revision, &crate::player::MidiGuardUpdate::Acknowledged { revision: 1, cutoffs: Vec::new() });
     sender.bind(1, consumer.watch());
     let map = transit_time::TempoMap::default();
-    let start_host = events[1].host_ns.expect("the latch's presentation host time");
+    let start_host = events[2].host_ns.expect("the latch's presentation host time");
     for e in &events {
         sender.observe(e, &std::sync::Arc::new(map.clone()), e.plan, start_host - 100_000_000);
     }
