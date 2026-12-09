@@ -387,6 +387,14 @@ the newest when you stop. Takes work the same for audio and MIDI.
   as kept but not placed, its MIDI journal is kept on disk (and listed too), and the status line
   says "Recording kept but not placed:" and why.
   When transit successfully retains the recording in its autosave folder, it offers that refusal-time session again on later launches. Recovering it can refuse placement again; unfreezing or editing the recovered session does not update the retained snapshot. Without an autosave folder, or if retention fails, the original recording files remain on disk, but no separate recovery offer is guaranteed.
+- **A recording whose MIDI journal crash recovery cannot use.** When recovery cannot use the MIDI journal of an
+  interrupted recording (it is missing, is not a journal transit wrote, cannot be opened, or cannot be read), it does not
+  place the audio without its MIDI. The journal is never deleted or changed, the recording is kept but not placed, and its
+  readable audio takes are listed as unplaced takes. The take files remain in Audio Files. The status line says
+  "Recording kept but not placed:" followed by the reason, for example "its MIDI journal is missing", and "Its take files remain
+  in Audio Files"; the log adds "Restore journal access and retry recovery to place the pass, or import the audio by hand."
+  A journal that the crash only cut off is not in this case: recovery places the complete records it holds and says how many
+  events came back.
 
 Swipe comping (picking a range from one take and the next range from another, with crossfades),
 renaming or coloring takes and auditioning a lane are not in this version. Logic's Take Folder and
