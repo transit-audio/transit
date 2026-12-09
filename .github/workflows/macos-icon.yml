@@ -1,7 +1,9 @@
 # The macOS app icon check (#727): compiles assets/app-icon/transit.icon with actool from Xcode 26 or
 # later, as the release does (packaging/macos/compile-app-icon.sh), so a broken .icon fails on the
 # pull request that breaks it and not at release time. Its own workflow, on its own paths, so it
-# never gates the main CI. It also checks that the .icon is what its generator writes.
+# never gates the main CI. It also checks that the .icon is what its generator writes. A weekly run
+# shows runner image drift (the Xcode list changing) without a change to these paths, and the
+# compiled Assets.car and the assetutil listing are kept as an artifact for anyone with a Mac.
 name: macos-icon
 
 on:
@@ -22,6 +24,8 @@ on:
       - 'packaging/macos/compile-app-icon.sh'
       - 'packaging/macos/newest-xcode.sh'
       - '.github/workflows/macos-icon.yml'
+  schedule:
+    - cron: '17 6 * * 1'
   workflow_dispatch:
 
 permissions:
@@ -50,3 +54,13 @@ jobs:
       - name: Compile and check Assets.car
         shell: bash
         run: bash packaging/macos/compile-app-icon.sh "$RUNNER_TEMP/app-icon"
+      # The compiled catalog and its listing, also when the compile step fails after writing them.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-app-icon
+          path: |
+            ${{ runner.temp }}/app-icon/Assets.car
+            ${{ runner.temp }}/app-icon/assetutil.json
+          if-no-files-found: warn
+          retention-days: 30
