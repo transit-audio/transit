@@ -8,7 +8,8 @@
 //! time through the newest device clock observation (the fitted map's host time and time per frame
 //! at an output frame: a stopped span, or any record with a presentation mapping), so the idle clock
 //! follows the device clock while transit is stopped. Without one (no stream yet, its fit not valid
-//! yet, or after the stream closed) it runs in host nanoseconds H, `60e9 / (24 * B)` ns apart.
+//! yet, after the stream closed, or while its observations lapse) it runs in host nanoseconds H,
+//! `60e9 / (24 * B)` ns apart.
 //!
 //! **Handovers** keep the grid: the first observation of a runtime converts the grid's next crossing
 //! (the latch the caller names) from H into that runtime's frames, and a runtime's end converts it
@@ -304,8 +305,9 @@ impl Grid {
         self.rebase(domain, Some(obs), latch);
     }
 
-    /// The device's clock is retired (its runtime ends): crossing `latch` is converted into host time
-    /// through the last observation, and the grid runs in host time from it.
+    /// The device's clock is retired (its runtime ends, or its observations lapsed while stopped):
+    /// crossing `latch` is converted into host time through the last observation, and the grid runs
+    /// in host time from it until the next observation converts it back.
     pub(super) fn retire_device(&mut self, latch: i64) {
         if self.domain != Domain::Host {
             self.rebase(Domain::Host, None, latch);
@@ -313,7 +315,8 @@ impl Grid {
     }
 
     /// While in device frames: whether output frame `frame` lies past the reach of the newest
-    /// observation (`reach` intervals of its promised span, plus `ahead` frames): its fit expired.
+    /// observation (`reach` intervals of its promised span, plus `ahead` frames): the observations
+    /// lapsed, and the caller falls back to host time ([`Self::retire_device`]).
     pub(super) fn expired(&self, frame: u64, reach: u64, ahead: u64) -> bool {
         self.device().is_some_and(|o| {
             o.span_frames > 0 && frame > o.frame.saturating_add(u64::from(o.span_frames).saturating_mul(reach)).saturating_add(ahead)

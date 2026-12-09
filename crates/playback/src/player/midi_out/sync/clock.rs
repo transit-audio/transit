@@ -63,7 +63,10 @@
 //! and the first running tick; a run that follows a running receiver (a locate, a wrap, a Resync
 //! while playing) has no such boundary, so no idle tick falls inside its ordered sequence. While
 //! transit plays, a port whose receiver is held stopped sends nothing. An idle tick in device frames
-//! past the reach of the newest observation (an expired fit) faults the port.
+//! past the reach of the newest observation (the observations lapsed: the stream paused or stalled,
+//! or its presentation mapping went stale) does not fault the port: the grid falls back to host time
+//! from that crossing (converted through the last observation, so its instant is kept) and returns
+//! to the device's frames at the next observation (coordinator ruling C).
 //!
 //! **Faults.** A tick whose deadline is closer than half the smaller of the two local periods to
 //! the previous admitted tick, a tick a whole period late (after its run's constant lateness; except
@@ -730,13 +733,22 @@ impl Sender {
         let delay = self.ports.get(i).map_or(0, |p| p.config.delay_ns());
         let beyond = tick.frame.is_some_and(|frame| self.beyond_reach(frame, delay));
         // An idle tick in device frames past the reach of the newest device clock observation: the
-        // fit expired (ADR 0043 section 5: "Stopped idle generation requires clock observations";
-        // an expired fit takes the fault rule).
+        // observations lapsed while transit is stopped (the stream paused or stalled, or its
+        // presentation mapping went stale). It is no fault (coordinator ruling C, review S3): the
+        // grid falls back to host time from this crossing, converted through the last observation
+        // (its instant is kept, so this tick goes as computed and the next one period after it),
+        // and returns to the device's frames at the next observation ([`Self::clock_observation`]).
         let ahead = u64::try_from(delay.saturating_neg().max(0)).unwrap_or(0);
-        let expired = tick.idle.and_then(|j| self.grid.frame(j)).is_some_and(|frame| {
-            let rate = self.grid.observation().map_or(0, |o| u64::from(o.device_rate));
-            self.grid.expired(frame, SPAN_REACH, ahead.saturating_mul(rate) / 1_000_000_000 + 1)
-        });
+        if let Some(j) = tick.idle
+            && self.grid.frame(j).is_some_and(|frame| {
+                let rate = self.grid.observation().map_or(0, |o| u64::from(o.device_rate));
+                self.grid.expired(frame, SPAN_REACH, ahead.saturating_mul(rate) / 1_000_000_000 + 1)
+            })
+        {
+            // The earliest crossing a port still has to send keeps its instant.
+            let latch = self.grid_latch(now_ns).min(j);
+            self.grid.retire_device(latch);
+        }
         let Some(p) = self.ports.get_mut(i) else { return false };
         // The first tick of a catching-up run after its start: what [`CATCH_UP`] compressed ticks
         // (each held half a period, rounded up, after the one before) cannot absorb of its lateness
@@ -756,7 +768,7 @@ impl Sender {
         let spaced = tick.catch_up || p.clock.last.is_none_or(|(d, per)| tick.deadline as f64 >= d as f64 + per.min(tick.period) / 2.0);
         let apart = p.clock.sent_at.zip(p.clock.last).is_none_or(|(at, (_, per))| (now_ns.saturating_sub(at)) as f64 >= per.min(tick.period) / 2.0);
         let too_late = !tick.catch_up && late_by >= tick.period;
-        if !spaced || !apart || too_late || beyond || expired {
+        if !spaced || !apart || too_late || beyond {
             if too_late && tick.period > 0.0 {
                 p.counts.missed += (late_by / tick.period).floor() as u64;
             }

@@ -3,8 +3,9 @@
 //! observations, not transport render spans"; installment 2b). While transit is stopped the callback
 //! publishes stopped spans, each with the device clock map as refitted at its frame; the grid's
 //! crossings are device frames, so the idle clock follows the device clock, not host time. Without an
-//! observation the grid runs in host time; the first one converts the next crossing; an expired fit
-//! faults the port. Every record, time and outcome is injected.
+//! observation the grid runs in host time; the first one converts the next crossing; when the
+//! observations lapse the grid falls back to host time and returns to the device's frames at the
+//! next one (coordinator ruling C). Every record, time and outcome is injected.
 //!
 //! The device model is the test's own: its rate wanders against host time (25 ppm slow on average,
 //! swinging 35 ppm either way every 50 s), each stopped span carries the tangent of the true curve as
@@ -95,13 +96,6 @@ fn idle_clock_follows_the_device_clock_while_stopped() {
     assert!(ticks.len() > 20 * 60 * 48 - 10, "{} ticks", ticks.len());
     assert!(wires.iter().all(|w| w.message == Message::Clock), "nothing but Clock while stopped");
     // The device frame the first tick presents: the inverse of the true curve, near a whole frame.
-    let inverse = |t: f64| {
-        let mut f = t * 48_000.0 / 1e9;
-        for _ in 0..8 {
-            f -= (Drift::exact(f) - t) / (1e9 / 48_000.0 * (1.0 + Drift::ppm(f) / 1e6));
-        }
-        f
-    };
     let f0 = inverse((ticks[0] - H0) as f64).round();
     let mut worst = 0.0f64;
     for (n, &t) in ticks.iter().enumerate() {
@@ -189,33 +183,113 @@ fn clocks(wires: &[Wire]) -> Vec<u64> {
     super::clock::clocks(wires)
 }
 
-/// An observation that is not renewed (the stream stopped advancing without the worker's end): an
-/// idle tick more than four span intervals past the newest observation faults the port (its Stop
-/// for a Transport port), and idle stays silent; a Resync after a fresh observation resumes it on
-/// the grid.
+/// The device frame whose true presentation instant is `t` ns after `H0` (the inverse of the
+/// device model's curve, by Newton's method).
+fn inverse(t: f64) -> f64 {
+    let mut f = t * 48_000.0 / 1e9;
+    for _ in 0..8 {
+        f -= (Drift::exact(f) - t) / (1e9 / 48_000.0 * (1.0 + Drift::ppm(f) / 1e6));
+    }
+    f
+}
+
+/// Coordinator ruling C (review S3): the stopped observations lapse for three seconds while
+/// transit is stopped, either because the presentation mapping went stale while the stream kept
+/// running (`paused` false: the device's frames run on along the same curve) or because the OS
+/// paused the stream (`paused` true: the frames stop, and when the stream resumes they present
+/// that much later). The port never faults and nothing but Clock is sent (no Stop for this Song
+/// Position port). Every interval between Clocks stays one period within the fit noise and two
+/// frame roundings: no doubled, bunched or skipped Clock, and not even the one longer interval the
+/// rule allows. Well inside the lapse the Clocks run in host time, exactly the host period apart
+/// (within the nanosecond rounding); from a span interval after the observations resume they are
+/// on the device's frames again, a thousand frames apart by the device's own clock.
 #[test]
-fn an_expired_device_fit_faults_the_idle_clock() {
-    let mut rig = Rig::new(clocked());
-    let mut span = device_span(0, 0, H0);
-    span.span_frames = SPAN as u32;
-    rig.feed(span, H0);
-    rig.sender.set_idle_tempo(120.0, H0);
-    let wires = rig.run_all(H0, H0 + 2_000_000_000);
-    // Frames up to 4 * 4800 + 1 past frame 0 may still go: 20 ticks, then the 20th (frame 20 000)
-    // is past the reach.
-    let ticks = clocks(&wires);
-    assert_eq!(ticks.len(), 19, "{:?}", sent(&wires));
-    assert_eq!(wires.last().unwrap().message, Message::Stop, "the fault's Stop");
-    assert_eq!(rig.sender.status(0, H0 + 2_000_000_000), Status::Fault);
-    assert!(rig.run_all(H0 + 2_000_000_000, H0 + 3_000_000_000).is_empty(), "silent until a Resync");
-    let mut fresh = device_span(1, 144_000, H0 + 3_000_000_000);
-    fresh.span_frames = SPAN as u32;
-    rig.feed(fresh, H0 + 3_000_000_000);
-    let now = H0 + 3_000_000_000;
-    assert_eq!(rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now), ResyncOutcome::Recovered);
-    let resumed = clocks(&rig.run_all(now, now + 100_000_000));
-    assert!(!resumed.is_empty(), "idle resumes after the Resync");
-    assert!(resumed.windows(2).all(|p| ((p[1] - p[0]) as f64 - 1000.0 * FS as f64 / 1e6).abs() <= 1.0), "{resumed:?}");
+fn lapsed_observations_while_stopped_fall_back_to_host_time_and_return_to_device_frames() {
+    const LAPSE: u64 = 3_000_000_000;
+    const HOST_PERIOD: f64 = 60e9 / (24.0 * 120.0);
+    for paused in [false, true] {
+        let what = if paused { "a paused stream" } else { "a stale mapping" };
+        let mut rig = Rig::new(clocked());
+        let mut wires = Vec::new();
+        let first = Drift::span(0, 0);
+        let mut now = first.host_ns.unwrap() - LATENCY;
+        rig.feed(first, now);
+        rig.sender.set_idle_tempo(120.0, now);
+        // Ten seconds of stopped spans.
+        let (mut publication, mut last, mut boundary) = (1, 0u64, BLOCK);
+        while boundary < 10 * 48_000 {
+            if boundary >= last + SPAN {
+                let span = Drift::span(publication, boundary);
+                let at = span.host_ns.unwrap() - LATENCY;
+                wires.extend(rig.run_all(now, at));
+                now = now.max(at);
+                rig.feed(span, now);
+                publication += 1;
+                last = boundary;
+            }
+            boundary += BLOCK;
+        }
+        let lapsed_at = Drift::span(0, last).host_ns.unwrap();
+        // The lapse: a stale mapping lets the frames run on (the next span at the frame the stream
+        // reached); a paused stream resumes one span later in frames, the lapse later in host time.
+        let (resume, offset) = if paused {
+            (last + SPAN, LAPSE as i64 - (Drift::exact((last + SPAN) as f64) - Drift::exact(last as f64)) as i64)
+        } else {
+            ((last + SPAN + LAPSE * 48 / 1_000_000).next_multiple_of(BLOCK), 0)
+        };
+        let shifted = |publication: u64, frame: u64| {
+            let mut span = Drift::span(publication, frame);
+            span.host_ns = span.host_ns.map(|h| (h as i64 + offset) as u64);
+            span
+        };
+        let resumed_at = shifted(0, resume).host_ns.unwrap();
+        let (mut last, mut boundary) = (resume, resume);
+        while boundary < resume + 10 * 48_000 {
+            if boundary == resume || boundary >= last + SPAN {
+                let span = shifted(publication, boundary);
+                let at = span.host_ns.unwrap() - LATENCY;
+                wires.extend(rig.run_all(now, at));
+                now = now.max(at);
+                rig.feed(span, now);
+                publication += 1;
+                last = boundary;
+            }
+            boundary += BLOCK;
+        }
+        assert_eq!(rig.sender.counts(0).faults, 0, "{what}");
+        assert!(wires.iter().all(|w| w.message == Message::Clock), "{what}: nothing but Clock while stopped: {:?}", sent(&wires));
+        let ticks: Vec<u64> = wires.iter().map(|w| w.deadline_ns).collect();
+        assert!(ticks.len() > 22 * 48 - 10, "{what}: {} ticks", ticks.len());
+        for pair in ticks.windows(2) {
+            let interval = (pair[1] - pair[0]) as f64;
+            assert!(
+                (interval - HOST_PERIOD).abs() <= (2 * NOISE + 2 * FRAME) as f64 + 1_500.0,
+                "{what}: {interval} ns between the Clocks at {} and {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        // Inside the lapse (from a second after the last span to the resumed one): host time.
+        let inside: Vec<u64> = ticks.iter().copied().filter(|&t| t > lapsed_at + 1_000_000_000 && t < resumed_at - LATENCY).collect();
+        assert!(inside.len() > 40, "{what}: {} ticks inside the lapse", inside.len());
+        for pair in inside.windows(2) {
+            let interval = (pair[1] - pair[0]) as f64;
+            assert!((interval - HOST_PERIOD).abs() <= 1.0, "{what}: {interval} ns inside the lapse, host period {HOST_PERIOD}");
+        }
+        // From a span interval after the resume: the device's frames, 1000 apart by its clock.
+        let after: Vec<u64> = ticks.iter().copied().filter(|&t| t > resumed_at + 100_000_000).collect();
+        assert!(after.len() > 400, "{what}: {} ticks after the resume", after.len());
+        let f0 = inverse((after[0] as i64 - offset - H0 as i64) as f64).round();
+        for (n, &t) in after.iter().enumerate() {
+            let truth = H0 as f64 + offset as f64 + Drift::exact(f0 + 1000.0 * n as f64);
+            let error = t as f64 - truth;
+            assert!(
+                error.abs() <= (NOISE + FRAME) as f64,
+                "{what}: tick {n} after the resume at {t}: {error:.0} ns from device frame {}",
+                f0 + 1000.0 * n as f64
+            );
+        }
+    }
 }
 
 /// Receiving stopped spans, converting the grid and sending idle ticks in device frames allocate
