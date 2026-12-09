@@ -213,14 +213,11 @@ under **Send sync to MIDI devices**, each MIDI output has:
   "Restarts the device's pattern; does not send song position."
 - **Idle clock** (on by default, acts only with Clock): keeps sending clock while transit is
   stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
-  locate the device. It follows your audio interface's clock, and it carries on through Play:
-  when you press Play (or play a selection) from a stop, transit starts on the idle clock's next
-  pulse that leaves the device time to prepare (one pulse, or 5 ms at very fast tempos), so the
-  device gets its Start and then a clock pulse every period, with no gap or extra pulse. Play then
-  begins up to about two clock pulses later than it would without Idle clock (42 ms at 120 BPM).
-  Recording, count-in, half speed and starts from a MIDI device's buttons or from commands begin
-  as before. Reconnecting or changing the audio device keeps the idle clock's beat: the device
-  misses the pulses during the change, then gets them on the same beat.
+  locate the device. It follows your audio interface's clock (your computer's clock while the
+  interface is paused or not running). Play starts at once, as always; as transit starts, the
+  device may see one uneven gap between two clock pulses (at most two pulses long). Reconnecting or
+  changing the audio device keeps the idle clock's beat: the device misses the pulses during the
+  change, then gets them on the same beat.
   If the device has a sync or clock source setting, set it to its external
   MIDI input rather than automatic: a device set to choose automatically may keep its own clock
   until a Start arrives and ignore idle clock, while one set to external follows transit's tempo
