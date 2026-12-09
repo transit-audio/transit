@@ -60,7 +60,8 @@ The code is behind the Cargo feature `update-check` of the `transit` app, on by 
 `packaging/` holds the per-platform scripts, all building `-p transit` and reading the version from
 `apps/transit/Cargo.toml`: `linux/package.sh` (AppImage, deb, rpm, tar.gz; `flatpak-bundle.sh` and
 the `dev.derekmwright.transit*.yml` manifests for Flatpak), `macos/package.sh` (`transit.app` in a DMG
-named `transit`; the icon is `assets/app-icon/transit.icns`), `windows/package.ps1` (MSI and portable zip),
+named `transit`; the icon is `assets/app-icon/transit.icns` plus `Assets.car`, compiled from
+`assets/app-icon/transit.icon` with `actool` from Xcode 26 or later, see `assets/app-icon/README.md`), `windows/package.ps1` (MSI and portable zip),
 and `freebsd/package.sh`. Outputs land in `dist/release/` as `transit-<version>-<platform>-<arch>.*`.
 The tagged GitHub release (`.github/workflows/release.yml`) is separate: it ships plain archives, plus on Windows an MSI built from `packaging/windows/transit.wxs` with the same WiX v5 (`dotnet tool install --global wix --version 5.0.2`) and optional signing (`docs/releasing.md`).
 

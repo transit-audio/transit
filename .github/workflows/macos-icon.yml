@@ -1,0 +1,52 @@
+# The macOS app icon check (#727): compiles assets/app-icon/transit.icon with actool from Xcode 26 or
+# later, as the release does (packaging/macos/compile-app-icon.sh), so a broken .icon fails on the
+# pull request that breaks it and not at release time. Its own workflow, on its own paths, so it
+# never gates the main CI. It also checks that the .icon is what its generator writes.
+name: macos-icon
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'assets/app-icon/transit.icon/**'
+      - 'assets/app-icon/transit.svg'
+      - 'packaging/macos/app-icon.py'
+      - 'packaging/macos/compile-app-icon.sh'
+      - 'packaging/macos/newest-xcode.sh'
+      - '.github/workflows/macos-icon.yml'
+  pull_request:
+    paths:
+      - 'assets/app-icon/transit.icon/**'
+      - 'assets/app-icon/transit.svg'
+      - 'packaging/macos/app-icon.py'
+      - 'packaging/macos/compile-app-icon.sh'
+      - 'packaging/macos/newest-xcode.sh'
+      - '.github/workflows/macos-icon.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-icon-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: macOS app icon compiles
+    # The release's macOS image, so this tries the same Xcode selection the release uses.
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The .icon is what its generator writes
+        run: python3 packaging/macos/app-icon.py --check
+      - name: Select Xcode 26 for the app icon
+        shell: bash
+        run: |
+          xcode="$(bash packaging/macos/newest-xcode.sh)"
+          echo "App icon: actool from $xcode (default Xcode: $(xcode-select -p))"
+          echo "TRANSIT_ICON_XCODE=$xcode" >> "$GITHUB_ENV"
+      - name: Compile and check Assets.car
+        shell: bash
+        run: bash packaging/macos/compile-app-icon.sh "$RUNNER_TEMP/app-icon"

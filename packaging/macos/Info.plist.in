@@ -28,6 +28,11 @@
   <string>@VERSION@</string>
   <key>TransitBuildCommit</key>
   <string>@BUILD_SHA@</string>
+  <!-- CFBundleIconName: the icon in Contents/Resources/Assets.car, compiled from
+       assets/app-icon/transit.icon (dark, clear and tinted variants on macOS 26 and later; Xcode's
+       rendering of it on older systems). CFBundleIconFile: transit.icns, the fallback. -->
+  <key>CFBundleIconName</key>
+  <string>transit</string>
   <key>CFBundleIconFile</key>
   <string>transit</string>
   <key>LSApplicationCategoryType</key>

@@ -192,6 +192,17 @@ jobs:
             echo "APPLE_PASSWORD=$APPLE_APP_PASSWORD"
           } >> "$GITHUB_ENV"
           echo "Signing with: $identity (notarization on)"
+      # The app icon (assets/app-icon/transit.icon) compiles only with actool from Xcode 26 or later,
+      # which this image has installed but not as its default. package.sh takes it for that one
+      # actool call (TRANSIT_ICON_XCODE); the Rust build keeps the default Xcode and SDK. Fails when
+      # no Xcode 26 is installed. Same selection as macos-icon.yml.
+      - name: Select Xcode 26 for the app icon (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          xcode="$(bash packaging/macos/newest-xcode.sh)"
+          echo "App icon: actool from $xcode (default Xcode: $(xcode-select -p))"
+          echo "TRANSIT_ICON_XCODE=$xcode" >> "$GITHUB_ENV"
       # transit.app on a drag-to-Applications DMG. package.sh builds the aarch64 binary itself (a second,
       # app-only compile), signs inside-out, verifies, and notarizes and staples when the step above
       # exported the credentials. The bare-binary tarball below stays: it carries audio-bench.

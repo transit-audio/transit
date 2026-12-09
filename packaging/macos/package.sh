@@ -138,11 +138,26 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 # Executable and icon carry the display name (CFBundleExecutable / CFBundleIconFile).
 cp "$WORK/bin/transit" "$APP/Contents/MacOS/transit"
 cp "$ROOT/assets/app-icon/transit.icns" "$APP/Contents/Resources/transit.icns"
+# The macOS 26 icon with our own dark variant (#727): Assets.car compiled from
+# assets/app-icon/transit.icon by actool from Xcode 26 or later (TRANSIT_ICON_XCODE picks one for
+# that step only). Only Assets.car goes into the bundle: actool's own .icns and partial plist stay
+# in the scratch folder. The .icns above stays for document icons and as the last fallback.
+bash "$HERE/compile-app-icon.sh" "$WORK/app-icon"
+cp "$WORK/app-icon/Assets.car" "$APP/Contents/Resources/Assets.car"
 sed -e "s/@VERSION@/$VERSION/g" -e "s/@SHORT_VERSION@/$SHORT_VERSION/g" \
   -e "s/@BUILD_SHA@/${TRANSIT_BUILD_SHA:-unknown}/g" \
   "$HERE/Info.plist.in" >"$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist"
 printf 'APPL????' >"$APP/Contents/PkgInfo"
+# Both icon keys name the bundle's icons: CFBundleIconName the icon in Assets.car, CFBundleIconFile
+# transit.icns, which must still be ours, byte for byte.
+for key in CFBundleIconName CFBundleIconFile; do
+  got="$(/usr/libexec/PlistBuddy -c "Print :$key" "$APP/Contents/Info.plist" 2>/dev/null || true)"
+  [ "$got" = transit ] || { echo "error: Info.plist $key is '${got:-missing}', expected 'transit'" >&2; exit 1; }
+done
+cmp "$ROOT/assets/app-icon/transit.icns" "$APP/Contents/Resources/transit.icns" ||
+  { echo "error: Contents/Resources/transit.icns is not assets/app-icon/transit.icns" >&2; exit 1; }
+[ -s "$APP/Contents/Resources/Assets.car" ] || { echo "error: Contents/Resources/Assets.car is missing" >&2; exit 1; }
 
 # Drop extended attributes picked up during the build (quarantine, FinderInfo) before signing:
 # `codesign --verify --strict` rejects them, and nothing after signing may touch the bundle.
