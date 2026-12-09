@@ -131,11 +131,11 @@ fn a_group_of_100_000_points_is_crossed_in_one_step_through_its_index() {
     pts.push((128, 1.0));
     let index = build_group_index(&pts).unwrap();
     let short = [(0, 0.0f32), (64, 0.25), (64, 0.75), (128, 1.0)];
-    for (ix, crossing) in [(Some(&index[..]), 1), (None, 100_000)] {
+    for (ix, crossing) in [(Some(&index[..]), 1), (None, 1)] {
         let mut c = GainCursor::seek(&pts, 63);
         assert_eq!(c.advance(&pts, ix, 64), 0);
         assert_eq!(c.value(&pts, 64, false), Some(0.25), "the first point's value at the group's time");
-        assert_eq!(c.advance(&pts, ix, 65), crossing, "steps to cross the group: one with the index");
+        assert_eq!(c.advance(&pts, ix, 65), crossing, "steps to cross the group: one, with the index or without");
         assert_eq!(c.value(&pts, 65, false), Some(0.75 + (1.0 - 0.75) * (1.0 / 64.0)), "from the last point's value after it");
     }
     for at in -2..=130 {
@@ -252,4 +252,35 @@ fn a_piece_is_the_evaluator_value_with_its_group_slope_and_neighbors() {
         assert_eq!(at(900), GainPiece { value: -9.0, outgoing: -9.0, slope: 0.0, from: -9.0, to: -9.0, prev: Some(700), next: None });
     }
     assert_eq!(GainCursor::seek::<(Samples, f32)>(&[], 5).piece::<(Samples, f32)>(&[], None, 5), None);
+}
+
+/// A point that counts every read of it.
+struct Counted<'a>(Samples, f32, &'a std::cell::Cell<usize>);
+
+impl GainPoint for Counted<'_> {
+    fn at(&self) -> Samples {
+        self.2.set(self.2.get() + 1);
+        self.0
+    }
+    fn value(&self) -> f32 {
+        self.2.set(self.2.get() + 1);
+        self.1
+    }
+}
+
+#[test]
+fn a_lane_without_a_group_index_reads_a_large_group_in_a_bounded_number_of_points() {
+    let reads = std::cell::Cell::new(0);
+    let mut pts = vec![Counted(0, 0.0, &reads)];
+    pts.extend((0..100_000).map(|_| Counted(64, 0.5, &reads)));
+    pts.push(Counted(128, 1.0, &reads));
+    let mut c = GainCursor::seek(&pts, 64);
+    reads.set(0);
+    let piece = c.piece(&pts, None, 64).unwrap();
+    assert!(reads.get() <= 64, "a piece at the group reads {} points", reads.get());
+    assert_eq!((piece.value, piece.outgoing, piece.next), (0.5, 0.5, Some(128)), "the same piece an index would give");
+    reads.set(0);
+    assert_eq!(c.advance(&pts, None, 65), 1);
+    assert!(reads.get() <= 64, "crossing the group reads {} points", reads.get());
+    assert_eq!(c.value(&pts, 65, false), Some(0.5 + (1.0 - 0.5) / 64.0));
 }

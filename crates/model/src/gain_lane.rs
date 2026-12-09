@@ -108,6 +108,19 @@ pub fn fill_group_index<P: GainPoint>(points: &[P], out: &mut [u32]) -> bool {
     true
 }
 
+/// The group index's entry for the group starting at `first`, if it has one that does not point
+/// backward.
+fn indexed_last(index: Option<&[u32]>, first: usize) -> Option<usize> {
+    index.and_then(|ix| ix.get(first)).and_then(|&l| usize::try_from(l).ok()).filter(|&l| l >= first)
+}
+
+/// The last point of the group starting at `first` (points sorted by time) without an index: one
+/// binary search, so the work never depends on the group's size.
+fn group_end<P: GainPoint>(points: &[P], first: usize) -> usize {
+    let Some(at) = points.get(first).map(GainPoint::at) else { return first };
+    first + points[first..].partition_point(|p| p.at() <= at).saturating_sub(1)
+}
+
 /// A forward cursor over one lane's breakpoints (ADR 0058, decision 2: bounded traversal). `next` is
 /// the first point at or after the cursor's position, which is always the first point of its group;
 /// the point before it is the last point of the previous group.
@@ -125,15 +138,16 @@ impl GainCursor {
 
     /// Moves the cursor forward to `at` (never backward: an earlier `at` leaves it where it is) and
     /// returns the steps it took. With the lane's group index each group is one step, so moving one
-    /// sample takes at most one; without it a group is walked point by point. A malformed index (too
-    /// short, or pointing backward) falls back to single steps.
+    /// sample takes at most one; without it (or past a malformed index: too short, or pointing
+    /// backward) the group's end is one binary search, so a group is still one step and the work per
+    /// step is bounded by `log2` of the lane, never by the group's size.
     pub fn advance<P: GainPoint>(&mut self, points: &[P], index: Option<&[u32]>, at: Samples) -> usize {
         let mut steps = 0;
         while let Some(p) = points.get(self.next)
             && p.at() < at
         {
-            let last = index.and_then(|ix| ix.get(self.next)).and_then(|&l| usize::try_from(l).ok()).unwrap_or(self.next);
-            self.next = last.max(self.next).saturating_add(1);
+            let last = indexed_last(index, self.next).unwrap_or_else(|| group_end(points, self.next));
+            self.next = last.saturating_add(1);
             steps += 1;
         }
         steps
@@ -174,18 +188,12 @@ impl GainCursor {
     /// The straight piece of a linear lane (not a step lane) at `at`, for a cursor positioned there
     /// ([`Self::seek`] or [`Self::advance`] to `at`); `None` for an empty lane. ADR 0058 decision 17's
     /// anchored stepping reads it at an anchor: [`GainPiece::value`] is exactly what [`Self::value`]
-    /// returns there. A group's last member is one lookup through `index`; without it the group is
-    /// walked.
+    /// returns there. A group's last member is one lookup through `index`; without it, one binary search.
     #[must_use]
     pub fn piece<P: GainPoint>(&self, points: &[P], index: Option<&[u32]>, at: Samples) -> Option<GainPiece> {
         let next = points.get(self.next);
         if let Some(head) = next.filter(|w| w.at() == at) {
-            let mut last = index.and_then(|ix| ix.get(self.next)).and_then(|&l| usize::try_from(l).ok()).unwrap_or(self.next).max(self.next);
-            if index.is_none() {
-                while points.get(last + 1).is_some_and(|p| p.at() == at) {
-                    last += 1;
-                }
-            }
+            let last = indexed_last(index, self.next).unwrap_or_else(|| group_end(points, self.next));
             let outgoing = f64::from(points.get(last).map_or(head.value(), GainPoint::value));
             let right = points.get(last + 1);
             let to = right.map_or(outgoing, |w| f64::from(w.value()));
