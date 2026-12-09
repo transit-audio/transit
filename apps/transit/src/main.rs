@@ -363,9 +363,35 @@ fn sane_window_size([w, h]: [f32; 2]) -> [f32; 2] {
 /// shortcut (`packaging/windows/transit.wxs`; a test keeps the two equal).
 const APP_USER_MODEL_ID: &str = "dev.derekmwright.transit";
 
-/// The window, Dock, taskbar and Alt-Tab icon. macOS gets Apple's icon grid (transparent margin);
-/// elsewhere the full tile. Regenerate with `packaging/icons.sh`.
+/// The icon handed to eframe. Inside a macOS app bundle it is `IconData::default()`, which egui
+/// documents as "the OS default" (`ViewportBuilder::with_icon`): eframe then leaves the application
+/// icon alone, so the Dock keeps the bundle's icon (`Assets.car` with its dark, clear and tinted
+/// variants, #727) instead of a static bitmap while transit runs. Unbundled (the release tarball,
+/// `cargo run`) and on every other platform it is the PNG.
 fn app_icon() -> egui::IconData {
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe().is_ok_and(|exe| inside_app_bundle(&exe)) {
+        return egui::IconData::default();
+    }
+    png_icon()
+}
+
+/// Is `exe` the executable of an app bundle (`<name>.app/Contents/MacOS/<exe>`)?
+#[cfg(any(target_os = "macos", test))]
+fn inside_app_bundle(exe: &std::path::Path) -> bool {
+    use std::path::Path;
+    let named = |p: Option<&Path>, want: &str| p.and_then(Path::file_name).is_some_and(|n| n == want);
+    let macos = exe.parent();
+    let contents = macos.and_then(Path::parent);
+    let bundle = contents.and_then(Path::parent);
+    named(macos, "MacOS")
+        && named(contents, "Contents")
+        && bundle.and_then(Path::extension).and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("app"))
+}
+
+/// The window, Dock, taskbar and Alt-Tab icon as a bitmap. macOS gets Apple's icon grid
+/// (transparent margin); elsewhere the full tile. Regenerate with `packaging/icons.sh`.
+fn png_icon() -> egui::IconData {
     #[cfg(target_os = "macos")]
     let png: &[u8] = include_bytes!("../../../assets/app-icon/transit-macos-512.png");
     #[cfg(not(target_os = "macos"))]
@@ -653,7 +679,7 @@ struct Startup {
 
 #[cfg(test)]
 mod tests {
-    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, launch_audio, report_refusal, sane_window_size};
+    use super::{APP_USER_MODEL_ID, NULL_AUDIO_FLAG, app_icon, inside_app_bundle, launch_audio, png_icon, report_refusal, sane_window_size};
 
     /// `--report` lists the machine's audio devices, so it refuses `--null-audio`; nothing else.
     #[test]
@@ -699,10 +725,48 @@ mod tests {
 
     #[test]
     fn app_icon_decodes_to_a_square_rgba_image() {
-        let icon = app_icon();
-        assert!(icon.width >= 128 && icon.width == icon.height, "{}x{}", icon.width, icon.height);
-        assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
-        assert!(icon.rgba.chunks(4).any(|p| p[3] > 0), "fully transparent icon");
+        // A test binary never runs from an app bundle, so both are the PNG on every platform.
+        for icon in [app_icon(), png_icon()] {
+            assert!(icon.width >= 128 && icon.width == icon.height, "{}x{}", icon.width, icon.height);
+            assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
+            assert!(icon.rgba.chunks(4).any(|p| p[3] > 0), "fully transparent icon");
+        }
+    }
+
+    /// Only the executable of an app bundle leaves the Dock icon to the bundle (#727).
+    #[test]
+    fn only_an_app_bundle_executable_counts_as_bundled() {
+        use std::path::Path;
+        for bundled in [
+            "/Applications/transit.app/Contents/MacOS/transit",
+            "/Volumes/transit/transit.app/Contents/MacOS/transit",
+            "build/Transit.APP/Contents/MacOS/transit",
+        ] {
+            assert!(inside_app_bundle(Path::new(bundled)), "{bundled}");
+        }
+        for unbundled in [
+            "/usr/local/bin/transit",
+            "target/release/transit",
+            "/Applications/transit.app/Contents/Resources/transit",
+            "/Applications/transit/Contents/MacOS/transit",
+            "/Applications/transit.app/MacOS/transit",
+            "Contents/MacOS/transit",
+            "transit",
+            "/",
+        ] {
+            assert!(!inside_app_bundle(Path::new(unbundled)), "{unbundled}");
+        }
+    }
+
+    /// The bundled icon is what eframe 0.36 and egui-winit treat as no icon: eframe skips
+    /// `setApplicationIconImage` for an icon equal to `IconData::default()`, and egui-winit gives
+    /// winit no window icon for an empty one (`ViewportBuilder::with_icon` documents
+    /// `IconData::default()` as the OS default). Recheck both on an eframe upgrade.
+    #[test]
+    fn the_bundled_icon_is_the_documented_os_default() {
+        let os_default = egui::IconData::default();
+        assert!(os_default.is_empty());
+        assert_eq!((os_default.width, os_default.height), (0, 0));
     }
 
     #[test]
@@ -710,6 +774,26 @@ mod tests {
         let wxs = include_str!("../../../packaging/windows/transit.wxs");
         assert!(wxs.contains("System.AppUserModel.ID"), "the Start Menu shortcut sets no AppUserModelID");
         assert!(wxs.contains(&format!("Value=\"{APP_USER_MODEL_ID}\"")), "the MSI's AppUserModelID differs from the app's");
+    }
+
+    /// The macOS bundle names its icon `transit` under both keys: CFBundleIconName is the icon actool
+    /// compiles from `transit.icon` (named after the folder), CFBundleIconFile is `transit.icns`.
+    /// The .icon's one layer is a file in its Assets folder (#727).
+    #[test]
+    fn the_macos_bundle_icon_names_match_the_icon_sources() {
+        let plist = include_str!("../../../packaging/macos/Info.plist.in");
+        let value = |key: &str| {
+            let tag = format!("<key>{key}</key>");
+            let at = plist.find(&tag).unwrap_or_else(|| panic!("Info.plist.in has no {key}")) + tag.len();
+            let rest = plist[at..].trim_start();
+            rest.strip_prefix("<string>").and_then(|r| r.split_once("</string>")).map(|(v, _)| v.to_owned())
+        };
+        assert_eq!(value("CFBundleIconName").as_deref(), Some("transit"));
+        assert_eq!(value("CFBundleIconFile").as_deref(), Some("transit"));
+        let json = include_str!("../../../assets/app-icon/transit.icon/icon.json");
+        assert!(json.contains("\"image-name\" : \"t.svg\""), "icon.json names another layer");
+        let layer = include_str!("../../../assets/app-icon/transit.icon/Assets/t.svg");
+        assert!(layer.contains("id=\"approved-t\""), "the layer is not the t");
     }
 
     /// The session MIME type at its five registration points (ADR 0049).
