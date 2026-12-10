@@ -37,3 +37,43 @@ impl crate::Host {
         self.inner.creation_timeout.store(nanos, std::sync::atomic::Ordering::Release);
     }
 }
+
+/// What a turn of a host thread's loop did, as [`record_loop_steps`] records it (ADR 0018,
+/// amendment section F.1).
+pub(crate) const STEP_OFFLINE: &str = "offline";
+pub(crate) const STEP_JOB: &str = "job";
+pub(crate) const STEP_DISPATCH: &str = "dispatch";
+pub(crate) const STEP_TICK: &str = "tick";
+
+/// The loop steps recorded per host thread (test seam).
+#[cfg(feature = "testing")]
+type Steps = std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>;
+
+#[cfg(feature = "testing")]
+fn recorders() -> &'static std::sync::Mutex<Vec<(std::thread::ThreadId, Steps)>> {
+    static RECORDERS: std::sync::Mutex<Vec<(std::thread::ThreadId, Steps)>> = std::sync::Mutex::new(Vec::new());
+    &RECORDERS
+}
+
+/// Records, from now on, every step the loop of host thread `thread` takes (an offline servicing
+/// entry, a job, a window-message pass, a tick), in order, so a test reads the loop's order
+/// instead of timing it.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn record_loop_steps(thread: std::thread::ThreadId) -> Steps {
+    let steps = Steps::default();
+    crate::lock(recorders()).push((thread, std::sync::Arc::clone(&steps)));
+    steps
+}
+
+#[cfg(feature = "testing")]
+pub(crate) fn loop_step(step: &'static str) {
+    let me = std::thread::current().id();
+    let found = crate::lock(recorders()).iter().find(|(t, _)| *t == me).map(|(_, s)| std::sync::Arc::clone(s));
+    if let Some(steps) = found {
+        crate::lock(&steps).push(step);
+    }
+}
+
+#[cfg(not(feature = "testing"))]
+pub(crate) fn loop_step(_step: &'static str) {}

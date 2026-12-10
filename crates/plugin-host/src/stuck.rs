@@ -26,7 +26,11 @@ pub mod call {
     pub const EDITOR_WINDOWS: &str = "arranging its editor windows with the main window";
     pub const STATE_READ: &str = "reading its state";
     pub const PRESET_JOB: &str = "a preset save or load";
-    pub const DESTROY: &str = "destroying it";
+    /// ADR 0018 E.6: "<plug-in> stuck while being destroyed".
+    pub const DESTROY: &str = "being destroyed";
+    /// ADR 0018 E.3: an offline render's request that its instances' main-thread requests (a
+    /// restart, a callback, a parameter rescan) be answered.
+    pub const OFFLINE_SERVICE: &str = "servicing it for an offline render (a restart or callback it asked for)";
     pub const RELEASE: &str = "releasing its editor and state handles";
     /// A window message: a click or key in a plug-in's own window (its editor, or a dialog it
     /// opened) runs the plug-in's code inside it.

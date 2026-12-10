@@ -16,7 +16,7 @@
 //! plug-in object it held (leaked), never runs a job again and only retrieves window messages,
 //! so its hidden windows never ghost.
 
-use crate::{Ctx, Host, JobCell, Worker, lock};
+use crate::{Ctx, Host, Worker, lock};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
@@ -109,7 +109,7 @@ impl Host {
 
 /// The end of an abandoned thread whose call returned (see the module docs). Never returns: the
 /// thread retrieves window messages until the process ends.
-pub(crate) fn park(worker: &Worker, rx: mpsc::Receiver<Arc<JobCell>>, queue: &MessageQueue, ctx: Ctx) -> ! {
+pub(crate) fn park(worker: &Worker, rx: mpsc::Receiver<crate::Msg>, queue: &MessageQueue, ctx: Ctx) -> ! {
     worker.running.store(false, Ordering::Release);
     log::warn!(
         "plug-in host: {} returned after it was given up on; its plug-ins stay quarantined and its windows hidden until transit exits",

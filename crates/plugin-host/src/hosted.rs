@@ -105,10 +105,32 @@ impl Token {
         Busy::new(&self.name, call)
     }
 
+    /// The thread that made the instance (an inline host's main-thread queue).
+    pub(crate) fn worker(&self) -> &Arc<Worker> {
+        &self.worker
+    }
+
+    /// The instance's key in its thread's context.
+    pub(crate) fn key(&self) -> u64 {
+        self.key
+    }
+
+    /// The plug-in's name.
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Sends `job` (the call `call`) to the instance's thread, fire and forget; on an inline host
+    /// it runs at once when this is the plug-in main thread (ADR 0018 F.2).
+    fn send(&self, call: &'static str, job: impl FnOnce(&mut crate::Ctx) + Send + 'static) {
+        self.worker.send_or_leak(self.busy(call), job);
+        crate::main_thread::after_send_weak(&self.host);
+    }
+
     /// Runs `f` (the call `call`) with this instance's editor on its host thread (fire and forget).
     fn with_editor(&self, call: &'static str, f: impl FnOnce(Option<&mut Box<dyn PluginEditor>>, &EditorShared) + Send + 'static) {
         let (key, shared, name) = (self.key, Arc::clone(&self.shared), Arc::clone(&self.name));
-        self.worker.send_or_leak(self.busy(call), move |ctx| {
+        self.send(call, move |ctx| {
             // A panic in the editor's code is recorded for this instance and ends here (issue #425).
             if catch_unwind(AssertUnwindSafe(|| f(ctx.local(key).and_then(|l| l.editor.as_mut()), &shared))).is_err() {
                 log::error!("plug-in host: {name} panicked in its editor ({call})");
@@ -120,7 +142,7 @@ impl Token {
 impl Drop for Token {
     fn drop(&mut self) {
         let (key, name) = (self.key, Arc::clone(&self.name));
-        self.worker.send_or_leak(self.busy(call::RELEASE), move |ctx| {
+        self.send(call::RELEASE, move |ctx| {
             // Removed and counted before the value drops, so a panicking destructor leaves `ctx`
             // consistent; the drop itself is caught for this instance (issue #425).
             let removed = ctx.entries.remove(&key);
@@ -157,7 +179,7 @@ impl Drop for Hosted {
             // Destroyed on its own thread, after any request queued before; leaked if that
             // thread is gone. `token` drops after this, so the handles go after the instance.
             let name = Arc::clone(&self.token.name);
-            self.token.worker.send_or_leak(self.token.busy(call::DESTROY), move |_| {
+            self.token.send(call::DESTROY, move |_| {
                 // A destructor that panics is recorded for this instance and ends here (issue #425).
                 if catch_unwind(AssertUnwindSafe(|| drop(plugin))).is_err() {
                     log::error!("plug-in host: {name} panicked while it was destroyed");
@@ -317,6 +339,11 @@ impl Plugin for Hosted {
             p.collect_note_output(on);
         }
     }
+    /// The instance's own (atomic reads, any thread). Its offline service is not handed out
+    /// again: it lives on the instance's thread ([`crate::Ctx::adopt_offline`]).
+    fn main_thread_requests_pending(&self) -> bool {
+        self.inner.as_ref().is_some_and(|p| p.main_thread_requests_pending())
+    }
 }
 
 /// An editor open on its host thread, as the UI's open request runs it ([`RemoteEditor::open`]) and
@@ -468,6 +495,8 @@ impl PluginEditor for RemoteEditor {
     }
 
     fn idle(&mut self) -> Vec<(String, f32)> {
+        // Inline (ADR 0018 F.3): the editor is idled when the UI asks, as before it was wrapped.
+        let _ran = crate::main_thread::idle_here(&self.token.host, self.token.key, true);
         std::mem::take(&mut *lock(&self.token.shared.edits))
     }
 
@@ -618,6 +647,8 @@ impl RemoteState {
 
 impl PluginStateReader for RemoteState {
     fn take_state_changed(&mut self) -> bool {
+        // Inline (ADR 0018 F.3): the state handle is asked when the UI asks, as before.
+        let _ran = crate::main_thread::idle_here(&self.token.host, self.token.key, false);
         self.token.shared.state_changed.swap(false, Ordering::AcqRel)
     }
 

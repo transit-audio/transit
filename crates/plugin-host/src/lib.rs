@@ -39,9 +39,20 @@
 //! without waiting for them, and a thread that returns later parks (module `give_up`).
 //!
 //! **Inline mode.** On macOS (AppKit wants editors on the process main thread, and both SDKs want
-//! the editor and the instance on one thread) the host runs every job at once on
-//! the calling thread and [`Ctx::adopt`] returns the instance as it is: the behavior before
-//! ADR 0018.
+//! the editor and the instance on one thread) the plug-in main thread is the UI thread (ADR 0018,
+//! amendment section F.2): a job submitted there runs at once, and a job, a drop or an offline
+//! service submitted on any other thread is queued and run by the UI thread at its next frame
+//! ([`Host::run_main_thread_jobs`], module `main_thread`), never on the submitting thread.
+//! [`Ctx::adopt`] wraps the instance in this mode too (section F.3), so every drop goes back to
+//! the main thread.
+//!
+//! **Offline instances** (ADR 0018, amendment section E.3). An instance an offline render
+//! processes is adopted with [`Ctx::adopt_offline`]: the live servicing leaves it alone, and the
+//! render asks for its main-thread requests to be answered between two slices
+//! ([`Host::service_offline`]), which the host thread runs at the top of its loop, outside any
+//! host call (module `offline`). The loop takes, in this order, the offline servicing entries
+//! waiting (at most one per render), one queued job, one window-message pass and the tick when it
+//! is due (section F.1, module `host_loop`).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -49,7 +60,9 @@ mod editor_windows;
 mod give_up;
 mod host_loop;
 mod hosted;
+mod main_thread;
 mod module_thread;
+mod offline;
 mod phases;
 mod seams;
 mod stuck;
@@ -60,15 +73,17 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
-use transit_dsp::{Plugin, PluginEditor, PluginStateReader};
+use transit_dsp::{OfflineService, Plugin, PluginEditor, PluginStateReader};
 use transit_rt::gui_thread::{MessageQueue, QueueWaker};
 
 pub use give_up::{GaveUp, Quarantined};
 use hosted::EditorShared;
+pub use main_thread::run_main_thread_jobs;
+pub use offline::{OfflineInstance, OfflineServicing, RenderId};
 pub use phases::{Clock, LoadPhase, PhaseLog, loading_text, log_lines, open_log_line, report_phase, scope as phase_scope, seconds_text};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
-pub use seams::before_creation_send;
+pub use seams::{before_creation_send, record_loop_steps};
 pub use stuck::{Busy, RELOG_EVERY, StuckCall, call};
 
 /// How long a request may run before its host thread counts as wedged (ADR 0018).
@@ -160,6 +175,13 @@ impl Default for Config {
 
 type Job = Box<dyn FnOnce(&mut Ctx) + Send>;
 
+/// What a host thread's queue carries: a job, or an offline servicing entry (module `offline`),
+/// which the loop runs before jobs (ADR 0018, amendment section F.1).
+pub(crate) enum Msg {
+    Job(Arc<JobCell>),
+    Offline(Arc<offline::Entry>),
+}
+
 /// One queued job. Taking it claims it, so a job that was moved to a fresh thread runs once.
 struct JobCell {
     job: Mutex<Option<Job>>,
@@ -185,6 +207,15 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The lock if nobody holds it (a poisoned one too).
+fn try_lock<T>(m: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    match m.try_lock() {
+        Ok(g) => Some(g),
+        Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// One host thread.
 pub(crate) struct Worker {
     /// The thread's name (`plugin-host-0`), for the log.
@@ -192,8 +223,10 @@ pub(crate) struct Worker {
     /// The job gate: `None` once the thread has closed it ([`Worker::close`]). Sending holds
     /// this lock, so a send either lands before the close (and the thread drains it) or is
     /// refused (issue #420).
-    tx: Mutex<Option<mpsc::Sender<Arc<JobCell>>>>,
-    waker: QueueWaker,
+    tx: Mutex<Option<mpsc::Sender<Msg>>>,
+    /// Wakes the thread's message queue; `None` for the main-thread queue of an inline host,
+    /// which the UI frame drains (module `main_thread`).
+    waker: Option<QueueWaker>,
     epoch: Instant,
     /// Milliseconds since `epoch` plus one when the current job, tick or dispatch began. Valid
     /// only for the section `section` names (read with [`Worker::busy_section`]).
@@ -230,6 +263,28 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
+    fn new(name: String, tx: mpsc::Sender<Msg>, waker: Option<QueueWaker>) -> Worker {
+        Worker {
+            name,
+            tx: Mutex::new(Some(tx)),
+            waker,
+            epoch: Instant::now(),
+            busy_since: AtomicU64::new(0),
+            section: AtomicU64::new(0),
+            dispatching: AtomicBool::new(false),
+            creating: AtomicBool::new(false),
+            wedged: AtomicU64::new(0),
+            running: AtomicBool::new(true),
+            movable: Mutex::new(Vec::new()),
+            thread: OnceLock::new(),
+            label: Mutex::new(Busy::any(call::START)),
+            logged: Mutex::new((0, Duration::ZERO)),
+            abandoned: AtomicBool::new(false),
+            os_thread: AtomicU32::new(0),
+            hosted: AtomicUsize::new(0),
+        }
+    }
+
     fn now_ms(&self) -> u64 {
         u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX - 1)
     }
@@ -334,15 +389,22 @@ impl Worker {
     /// check and the queueing happen under the gate's lock, so they are one step against
     /// [`Worker::close`] (issue #420).
     fn send(&self, cell: Arc<JobCell>) -> Result<(), Arc<JobCell>> {
+        if self.send_msg(Msg::Job(Arc::clone(&cell))) { Ok(()) } else { Err(cell) }
+    }
+
+    /// [`Worker::send`] for any message (an offline servicing entry too); false when refused (the
+    /// message is dropped here; its sender keeps its own handle to what it sent).
+    fn send_msg(&self, msg: Msg) -> bool {
         let gate = lock(&self.tx);
-        let Some(tx) = gate.as_ref() else { return Err(cell) };
-        if !self.running.load(Ordering::Acquire) || self.is_abandoned() {
-            return Err(cell);
+        let Some(tx) = gate.as_ref() else { return false };
+        if !self.running.load(Ordering::Acquire) || self.is_abandoned() || tx.send(msg).is_err() {
+            return false;
         }
-        tx.send(cell).map_err(|e| e.0)?;
         drop(gate);
-        self.waker.wake();
-        Ok(())
+        if let Some(waker) = &self.waker {
+            waker.wake();
+        }
+        true
     }
 
     /// Closes the job gate, on the host thread at shutdown: every later send is refused and its
@@ -592,26 +654,40 @@ struct Local {
     state: Option<Box<dyn PluginStateReader>>,
     shared: Arc<EditorShared>,
     name: Arc<str>,
+    /// An offline instance's main-thread service ([`Ctx::adopt_offline`]); `None` for a live one.
+    offline: Option<Box<dyn OfflineService>>,
 }
 
 impl Ctx {
     /// Takes an instance made on this thread into the host: the returned plug-in forwards to it,
     /// its editor and state reader stay here (the returned one hands out proxies), and dropping it
-    /// destroys the instance here. In inline mode it returns `plugin` unchanged. Call it in the
-    /// job that made the instance.
-    pub fn adopt(&mut self, mut plugin: Box<dyn Plugin>) -> Box<dyn Plugin> {
-        let Some(worker) = self.worker.clone() else { return plugin };
-        let editor = plugin.editor();
+    /// destroys the instance here. In inline mode too (ADR 0018, amendment section F.3): there
+    /// "here" is the plug-in main thread, the UI thread. Call it in the job that made the
+    /// instance.
+    pub fn adopt(&mut self, plugin: Box<dyn Plugin>) -> Box<dyn Plugin> {
+        match self.adopt_as(plugin, false) {
+            Ok((plugin, _)) | Err(plugin) => plugin,
+        }
+    }
+
+    /// [`Ctx::adopt`], for an offline instance (`offline`, see [`Ctx::adopt_offline`]) or a live
+    /// one. `Err` gives the plug-in back unchanged when this context has no thread to keep it on
+    /// (a context no host hands out).
+    fn adopt_as(&mut self, mut plugin: Box<dyn Plugin>, offline: bool) -> Result<(Box<dyn Plugin>, Arc<hosted::Token>), Box<dyn Plugin>> {
+        let Some(worker) = self.worker.clone() else { return Err(plugin) };
+        // An offline instance opens no editor (a render shows none), and an editor's idle in the
+        // tick would service it (ADR 0018 E.3): it keeps only its state handle and its service.
+        let (editor, service) = if offline { (None, plugin.offline_service()) } else { (plugin.editor(), None) };
         let state = plugin.state_reader();
         let shared = Arc::new(EditorShared::new(editor.as_ref().is_some_and(|e| e.has_gui())));
         let name: Arc<str> = Arc::from(plugin.info().name);
         let key = self.next_key;
         self.next_key += 1;
         let (has_editor, has_state) = (editor.is_some(), state.is_some());
-        self.entries.insert(key, Local { editor, state, shared: Arc::clone(&shared), name: Arc::clone(&name) });
+        self.entries.insert(key, Local { editor, state, shared: Arc::clone(&shared), name: Arc::clone(&name), offline: service });
         self.count_hosted();
         let token = hosted::Token::new(key, worker, shared, self.timeout, self.host.clone(), Arc::clone(&self.clock), name);
-        Box::new(hosted::Hosted::new(plugin, token, has_editor, has_state))
+        Ok((Box::new(hosted::Hosted::new(plugin, Arc::clone(&token), has_editor, has_state)), token))
     }
 
     /// Names the plug-in the running job works for (issue #205): a creation names the plug-in it
@@ -646,29 +722,10 @@ impl Ctx {
     /// the shared side. Each idle is
     /// labeled with its plug-in (issue #205), and the open editors are named for the dispatches.
     fn idle(&mut self) {
-        // A plug-in with no editor handle reports its state change through its state handle.
-        for local in self.entries.values_mut() {
-            if local.editor.is_none() && local.state.as_mut().is_some_and(|s| s.take_state_changed()) {
-                local.shared.state_changed.store(true, Ordering::Release);
-            }
-        }
         let mut open: Vec<&str> = Vec::new();
         for local in self.entries.values_mut() {
-            if let Some(editor) = &mut local.editor {
-                if let Some(worker) = &self.worker {
-                    worker.relabel(Busy::new(&local.name, call::EDITOR_IDLE));
-                }
-                let edits = editor.idle();
-                let actions = editor.take_header_actions();
-                let is_open = editor.is_open();
-                if editor.take_state_changed() {
-                    local.shared.state_changed.store(true, Ordering::Release);
-                }
-                local.shared.publish(edits, actions, is_open);
-                editor_windows::publish(&local.shared, is_open);
-                if is_open {
-                    open.push(&local.name);
-                }
+            if idle_local(local, self.worker.as_deref()) {
+                open.push(&local.name);
             }
         }
         open.sort_unstable();
@@ -677,6 +734,31 @@ impl Ctx {
             self.open_editors = label;
         }
     }
+}
+
+/// One instance's part of [`Ctx::idle`]: a plug-in with no editor handle reports its state change
+/// through its state handle; an editor's `idle` (labeled with its plug-in, issue #205) hands its
+/// edits, open state and state-changed notice (issue #574) to the shared side. Whether its editor
+/// is open.
+fn idle_local(local: &mut Local, worker: Option<&Worker>) -> bool {
+    let Some(editor) = &mut local.editor else {
+        if local.state.as_mut().is_some_and(|s| s.take_state_changed()) {
+            local.shared.state_changed.store(true, Ordering::Release);
+        }
+        return false;
+    };
+    if let Some(worker) = worker {
+        worker.relabel(Busy::new(&local.name, call::EDITOR_IDLE));
+    }
+    let edits = editor.idle();
+    let actions = editor.take_header_actions();
+    let is_open = editor.is_open();
+    if editor.take_state_changed() {
+        local.shared.state_changed.store(true, Ordering::Release);
+    }
+    local.shared.publish(edits, actions, is_open);
+    editor_windows::publish(&local.shared, is_open);
+    is_open
 }
 
 /// The name of plug-in `id` (`clap:…`, `vst3:…`) as its format's cache knows it, or the id itself
@@ -697,8 +779,16 @@ struct Inner {
     config: Config,
     current: Mutex<Option<Arc<Worker>>>,
     workers: Mutex<Vec<Arc<Worker>>>,
-    /// Inline mode: the one context, used on the calling thread.
+    /// Inline mode: the one context, used on the plug-in main thread (module `main_thread`).
     inline: Mutex<Option<Ctx>>,
+    /// Inline mode: the plug-in main thread's queue (jobs, drops and offline services submitted on
+    /// other threads), its receiving end, and what a drain took from it but could not run yet.
+    main_worker: OnceLock<Arc<Worker>>,
+    main_rx: Mutex<Option<mpsc::Receiver<Msg>>>,
+    main_stash: Mutex<Vec<Msg>>,
+    /// Inline mode: the plug-in main thread, the first to drain the queue
+    /// ([`Host::run_main_thread_jobs`], called by the UI frame).
+    main_thread: OnceLock<std::thread::ThreadId>,
     closed: AtomicBool,
     wedged: AtomicUsize,
     /// The thread each plug-in module is bound to, by each key it is known by (`module_thread`).
@@ -734,6 +824,10 @@ impl Host {
                 current: Mutex::new(None),
                 workers: Mutex::new(Vec::new()),
                 inline: Mutex::new(None),
+                main_worker: OnceLock::new(),
+                main_rx: Mutex::new(None),
+                main_stash: Mutex::new(Vec::new()),
+                main_thread: OnceLock::new(),
                 closed: AtomicBool::new(false),
                 wedged: AtomicUsize::new(0),
                 modules: Mutex::new(HashMap::new()),
@@ -744,8 +838,12 @@ impl Host {
             if !inline {
                 log::error!("plug-in host: cannot start the host thread; plug-ins run on the UI thread");
             }
+            let (tx, rx) = mpsc::channel::<Msg>();
+            let main = Arc::new(Worker::new("plugin-main-thread".into(), tx, None));
+            let _ = host.inner.main_worker.set(Arc::clone(&main));
+            *lock(&host.inner.main_rx) = Some(rx);
             *lock(&host.inner.inline) = Some(Ctx {
-                worker: None,
+                worker: Some(main),
                 host: Arc::downgrade(&host.inner),
                 timeout: host.inner.config.timeout,
                 clock: Arc::clone(&host.inner.config.clock),
@@ -761,7 +859,7 @@ impl Host {
     /// Whether jobs run on the calling thread (see the crate docs).
     #[must_use]
     pub fn is_inline(&self) -> bool {
-        lock(&self.inner.inline).is_some()
+        self.inner.main_worker.get().is_some()
     }
 
     /// The request timeout.
@@ -771,7 +869,7 @@ impl Host {
     }
 
     fn start_worker(&self) -> Option<Arc<Worker>> {
-        let (tx, rx) = mpsc::channel::<Arc<JobCell>>();
+        let (tx, rx) = mpsc::channel::<Msg>();
         let (ready_tx, ready_rx) = mpsc::sync_channel::<QueueWaker>(1);
         let n = lock(&self.inner.workers).len();
         let config = self.inner.config.clone();
@@ -793,32 +891,15 @@ impl Host {
             return None;
         }
         let waker = ready_rx.recv().ok()?;
-        let worker = Arc::new(Worker {
-            name: format!("plugin-host-{n}"),
-            tx: Mutex::new(Some(tx)),
-            waker,
-            epoch: Instant::now(),
-            busy_since: AtomicU64::new(0),
-            section: AtomicU64::new(0),
-            dispatching: AtomicBool::new(false),
-            creating: AtomicBool::new(false),
-            wedged: AtomicU64::new(0),
-            running: AtomicBool::new(true),
-            movable: Mutex::new(Vec::new()),
-            thread: OnceLock::new(),
-            label: Mutex::new(Busy::any(call::START)),
-            logged: Mutex::new((0, Duration::ZERO)),
-            abandoned: AtomicBool::new(false),
-            os_thread: AtomicU32::new(0),
-            hosted: AtomicUsize::new(0),
-        });
+        let worker = Arc::new(Worker::new(format!("plugin-host-{n}"), tx, Some(waker)));
         worker_tx.send(Arc::clone(&worker)).ok()?;
         lock(&self.inner.workers).push(Arc::clone(&worker));
         *lock(&self.inner.current) = Some(Arc::clone(&worker));
         Some(worker)
     }
 
-    /// Runs `job` on the host thread (at once, in inline mode) and returns its result to poll.
+    /// Runs `job` on the host thread (in inline mode: at once on the plug-in main thread, queued
+    /// for it from any other thread) and returns its result to poll.
     /// Creation jobs (`movable`) run on the creation budget and move to a fresh thread if theirs
     /// wedges, or is held by a slow creation, before starting them; jobs for an existing
     /// instance stay on the instance's thread ([`Host::submit_to`]).
@@ -896,17 +977,23 @@ impl Host {
             failed(&slot);
             return Pending { slot, cell: None, host: self.clone(), budget };
         }
-        if let Some(ctx) = lock(&self.inner.inline).as_mut() {
-            // The job calls into plug-in code on this thread (issue #205: no servicing inside it).
-            let _call = transit_dsp::host_call::enter();
-            wrapped(ctx);
-            return Pending { slot, cell: None, host: self.clone(), budget };
-        }
-        let Some(worker) = worker else {
+        // Inline (ADR 0018 F.2): every job goes to the plug-in main thread's queue, which runs it
+        // at once when this is that thread (`main_thread::after_send`) and otherwise at its next
+        // frame; never on another thread.
+        let main = self.inner.main_worker.get().cloned();
+        let inline = main.is_some();
+        let Some(worker) = main.or(worker) else {
             failed(&slot);
             return Pending { slot, cell: None, host: self.clone(), budget };
         };
         let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(wrapped))), creation: movable, busy, module });
+        if inline {
+            if worker.send(Arc::clone(&cell)).is_err() {
+                drop(cell.take());
+            }
+            main_thread::after_send(&self.inner);
+            return Pending { slot, cell: Some(cell), host: self.clone(), budget };
+        }
         if movable {
             let mut list = lock(&worker.movable);
             list.retain(|c| !c.claimed());

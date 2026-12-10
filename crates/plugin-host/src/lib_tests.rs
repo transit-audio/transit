@@ -8,7 +8,7 @@ fn worker(queue: &MessageQueue) -> Worker {
     Worker {
         name: "plugin-host-test".into(),
         tx: Mutex::new(Some(tx)),
-        waker: queue.waker(),
+        waker: Some(queue.waker()),
         epoch: Instant::now(),
         busy_since: AtomicU64::new(0),
         section: AtomicU64::new(0),
@@ -71,7 +71,10 @@ fn a_tick_inside_a_host_call_is_deferred_to_the_next_one() {
         open_editors: Arc::from(stuck::NO_EDITOR),
     };
     let editor: Box<dyn PluginEditor> = Box::new(Counting(Arc::clone(&idles)));
-    ctx.entries.insert(0, Local { editor: Some(editor), state: None, shared: Arc::new(EditorShared::default()), name: Arc::from("Guitar Rig 7") });
+    ctx.entries.insert(
+        0,
+        Local { editor: Some(editor), state: None, shared: Arc::new(EditorShared::default()), name: Arc::from("Guitar Rig 7"), offline: None },
+    );
     let deferred = transit_dsp::host_call::deferred();
     {
         let _load = transit_dsp::host_call::enter();

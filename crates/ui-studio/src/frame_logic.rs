@@ -549,6 +549,9 @@ impl StudioApp {
 
     /// Lay out the whole window.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        // ADR 0018 F.2 (macOS, where the plug-in host runs on this thread): what other threads
+        // queued for the plug-in main thread runs here, every frame. Nothing elsewhere.
+        let _ran = transit_playback::run_main_thread_jobs();
         let ctx = ui.ctx().clone();
         theme::follow(&ctx);
         ui.set_style(ctx.global_style());
