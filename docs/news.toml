@@ -301,3 +301,17 @@ bullets = [
   "Track headers: the header column can be dragged wider by its right edge and back again. It never goes narrower than its default width, where every control stays readable (#516).",
   "Keyboard: Shift+F10 opens the context menu of the focused control and is listed in Help > Keyboard Shortcuts.",
 ]
+
+[[entries]]
+id = "landing-603e1647"
+kind = "landing"
+date = 2026-12-10T15:36:25Z
+url = "https://github.com/transit-audio/transit/compare/50bb27d2dd20c1d2609361f3949b1ede7ff0f5ba...603e1647e44cbaef4adc83a23e602fd3881d7652"
+bullets = [
+  "Hardware sync: a sync output with \"Song Position on locate\" off now behaves the way a pattern device expects. Only Start, Stop and clock are sent; nothing is sent at a loop wrap or when you click to a new position during play, so the device's pattern runs straight through (#733).",
+  "Hardware sync: pressing Play in the middle of a bar starts transit at once and starts the device on the next bar line. The output shows \"Waiting for the next bar line\" meanwhile, and Stop before that bar line sends the device nothing (#733).",
+  "Hardware sync: fixed loops at tempos where a bar is not a whole number of samples (a device could start late or drift a clock per lap), a gap in the idle clock before a mid-bar start, and a Stop sent to a device that was never started (#733).",
+  "MIDI Monitor: \"Copy report\" now copies what the window shows, so hidden clock pulses no longer crowd out the Song Position, Continue, SysEx and note lines you were looking at (#733).",
+  "MIDI Monitor: \"Show clock pulses\" now works whether Real-time is on or off, and it hides the clock transit sends as well as the clock it receives (#733).",
+  "Macro Oscillator: knobs now show where modulation has the value right now. A dot rides the amber modulation ring, with a short trail for fast movement, while the knob's pointer stays where you set it (#653).",
+]
