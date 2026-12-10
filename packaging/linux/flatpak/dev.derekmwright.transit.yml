@@ -8,9 +8,9 @@
 #   flatpak run dev.derekmwright.transit
 #
 # For Flathub, replace the `dir` source with a `git` source pinned to a release tag and commit.
-# dev.derekmwright.transit.bundle.yml repackages the release tarball into the .flatpak attached
-# to each GitHub release; keep runtime-version, finish-args and add-extensions identical in both
-# (packaging-lint checks this).
+# dev.derekmwright.transit.bundle.yml repackages the release tarball into a .flatpak bundle that
+# is built by hand (the release workflow does not attach one); keep runtime-version, finish-args
+# and add-extensions identical in both (no check enforces this).
 #
 # Audio: cpal talks to ALSA. alsa-lib (headers in the Sdk, the library in the Platform) and its
 # PulseAudio plugin ship with the freedesktop runtime, which routes ALSA through the PulseAudio

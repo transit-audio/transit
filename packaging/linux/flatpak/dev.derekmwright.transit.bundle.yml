@@ -1,5 +1,5 @@
-# Flatpak manifest for the single-file bundle attached to every GitHub release
-# (transit-<version>-linux-<arch>.flatpak). Build it with packaging/linux/flatpak-bundle.sh.
+# Flatpak manifest for the single-file bundle (transit-<version>-linux-<arch>.flatpak). Build it
+# by hand with packaging/linux/flatpak-bundle.sh; the release workflow does not attach it yet.
 #
 # It repackages the release's own Linux tarball (transit-<version>-linux-<arch>.tar.gz,
 # built on Ubuntu 22.04 by package.sh) instead of compiling Rust inside flatpak-builder: no
@@ -11,7 +11,7 @@
 # org.freedesktop.Platform.GL extension.
 #
 # dev.derekmwright.transit.yml (same directory) is the from-source manifest for Flathub. Keep
-# runtime-version, finish-args and add-extensions identical in both (packaging-lint checks this).
+# runtime-version, finish-args and add-extensions identical in both (no check enforces this).
 id: dev.derekmwright.transit
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
