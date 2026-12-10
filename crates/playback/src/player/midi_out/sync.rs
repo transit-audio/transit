@@ -1068,7 +1068,9 @@ impl Sender {
         let after = self.last_publication;
         if let Some(p) = self.ports.get_mut(port) {
             p.plan = Plan::Fault { after };
-            p.sticky_stop |= p.sending_enabled() && p.last_sent != Some(Message::Stop);
+            // As for the user's Stop: only to a receiver that has had a Start or Continue since its
+            // last Stop (ADR 0043 amendment 2026-12-10, point 10; judging round 1 of M1, finding 4).
+            p.sticky_stop |= p.sending_enabled() && p.running;
             p.counts.faults += 1;
         }
     }

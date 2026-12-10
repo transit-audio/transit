@@ -239,3 +239,34 @@ fn the_bar_line_caption_shows_only_while_the_bar_line_lies_after_the_start_posit
         }
     }
 }
+
+/// Judging round 1 of the M1 code, finding 4: a fault's Stop follows the user's Stop rule, so no
+/// Stop goes to a port that has had no Start since its last Stop (or since it was opened). Play
+/// mid-bar (the Start waits for bar 2), then a publication is lost 100 ms later, before the Start
+/// went: the port faults and nothing more is sent, no Stop (with Clock on, the waiting clock's
+/// Clocks before the loss and nothing after it). The opposite case: lost 100 ms after the Start
+/// went, the fault's Stop goes at once.
+#[test]
+fn a_fault_before_a_pattern_start_went_sends_no_stop_and_one_after_it_does() {
+    for clock in [false, true] {
+        let mut rig = Rig::new(pattern(clock));
+        rig.feed(record(0, AppliedKind::Start, 48_000, true, 48_000), H0);
+        let lost = host(48_000) + 100_000_000;
+        let before = rig.run_all(H0, lost);
+        assert!(before.iter().all(|w| w.message == Message::Clock), "clock {clock}: {before:?}");
+        rig.watch.lose();
+        let after = rig.run_all(lost, 4 * H0);
+        assert!(after.is_empty(), "clock {clock}: nothing after the loss, no Stop: {after:?}");
+        assert_eq!(rig.sender.status(0, 4 * H0), Status::Fault, "clock {clock}");
+
+        let mut rig = Rig::new(pattern(clock));
+        rig.feed(record(0, AppliedKind::Start, 48_000, true, 48_000), H0);
+        let lost = host(96_000) + 100_000_000;
+        let before = rig.run_all(H0, lost);
+        assert_eq!(transport(&before), [(Message::Start, host(96_000) - LEAD, false)], "clock {clock}");
+        rig.watch.lose();
+        let after = rig.run_all(lost, 4 * H0);
+        assert_eq!(transport(&after), [(Message::Stop, lost, false)], "clock {clock}: the fault's Stop to the started device");
+        assert!(after.iter().all(|w| w.message != Message::Clock), "clock {clock}: no Clock after the fault");
+    }
+}

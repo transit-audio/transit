@@ -17,8 +17,9 @@
 //!   across it.
 //! * **A wrap or playing locate while the device runs**: nothing is sent; the clock continues
 //!   ([`Sender::clock_carry`]).
-//! * **A Stop** (an end, a session change) before the Start goes cancels it: no Stop goes to a
-//!   device that was never started. A started device gets its Stop at the stop boundary.
+//! * **A Stop** (an end, a session change) or a fault before the Start goes cancels it: no Stop
+//!   goes to a device that was never started (amendment 2026-12-10, point 10). A started device
+//!   gets its Stop at the stop boundary, or at once after a fault.
 //! * **A recovery** (a Resync while playing) starts the device at the first bar line playback
 //!   reaches whose full lead fits after the present; its sticky Stop goes first.
 //! * **A tempo or meter edit, a speed change or a loop change while the Start waits** (planned, or

@@ -172,7 +172,8 @@ fn a_stop_dropped_by_the_sender_lane_still_reaches_the_wire_and_resync_restarts_
 }
 
 /// A Start queued for a later deadline, then the runtime faults: the queued Start never goes out
-/// (a sticky Stop does), Resync restarts nothing, later records of that runtime are not trusted;
+/// (nor a Stop: the receiver was never started, ADR 0043 amendment 2026-12-10, point 10), Resync
+/// restarts nothing, later records of that runtime are not trusted;
 /// a replacement runtime bound with its own lane is followed, its start runs the receiver.
 #[test]
 fn a_runtime_fault_cancels_a_queued_start_and_only_a_replacement_runtime_restarts() {
@@ -182,17 +183,17 @@ fn a_runtime_fault_cancels_a_queued_start_and_only_a_replacement_runtime_restart
     assert_eq!(rig.statuses(), [Status::Starting]);
     rig.publisher.fault_test();
     rig.clock.step_to(host(48_000));
-    assert_eq!(rig.sent(0), [STOP], "the queued pre-fault Start never went out");
+    assert!(rig.sent(0).is_empty(), "the queued pre-fault Start never went out, and no Stop");
     rig.resync(0);
     rig.publish(AppliedKind::Start, true, 96_000);
     rig.clock.step_to(host(96_000));
-    assert_eq!(rig.sent(0), [STOP], "nothing restarts from the faulted runtime");
+    assert!(rig.sent(0).is_empty(), "nothing restarts from the faulted runtime");
     let (mut next, lanes) = fan_out(2);
     rig.out.sync_bind(lanes.sender, book());
     rig.clock.settle();
     next.publish_test(AppliedKind::Start, 0, true, 144_000, host(144_000));
     rig.clock.step_to(host(144_000));
-    assert_eq!(rig.sent(0), [STOP, START]);
+    assert_eq!(rig.sent(0), [START]);
     assert_eq!(rig.status().runtime, Some(2));
 }
 

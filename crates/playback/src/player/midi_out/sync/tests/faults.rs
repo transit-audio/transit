@@ -43,8 +43,9 @@ fn stale_records_are_refused_and_a_gap_or_a_foreign_map_faults_the_port() {
 }
 
 /// Publication loss is checked at the dispatch boundary, before every message, not only when
-/// records are observed: a loss reported between the SPP and the Continue stops the Continue; the
-/// sticky Stop goes next. Later records do not recover the port; a fresh applied start published
+/// records are observed: a loss reported between the SPP and the Continue stops the Continue; no
+/// Stop follows, since the receiver had no Start or Continue since the locate's Stop (ADR 0043
+/// amendment 2026-12-10, point 10). Later records do not recover the port; a fresh applied start published
 /// after the loss (after the dropped record's gap) does, after the sticky Stop, in a new
 /// generation.
 #[test]
@@ -63,10 +64,10 @@ fn a_loss_seen_at_the_dispatch_boundary_faults_and_only_a_fresh_start_recovers_a
         });
     }
     let messages: Vec<_> = wires.iter().map(|w| w.message).collect();
-    assert_eq!(messages, [Message::Stop, Message::SongPosition(11), Message::Stop], "Continue never left after the loss");
+    assert_eq!(messages, [Message::Stop, Message::SongPosition(11)], "Continue never left after the loss, and no second Stop");
     assert_eq!(rig.sender.status(0, 3 * H0), Status::Fault);
     assert_eq!(rig.sender.counts(0).canceled, 1);
-    assert_eq!(wires[2].generation, wires[1].generation + 1, "the fault advanced the generation");
+    assert!(rig.run(3 * H0, 3 * H0).is_empty(), "no sticky Stop is owed");
 
     // Publication 2 was the dropped record. A locate or a stop does not recover; a fresh start does.
     rig.feed(record(3, AppliedKind::Locate, 20 * SIXTEENTH, true, 150_000), 3 * H0);

@@ -151,7 +151,8 @@ fn clock_off_cancels_and_idle_clock_off_sends_nothing_while_stopped() {
     assert_eq!(sent(&wires), [(Message::Start, host(12_000) - LEAD), (Message::Clock, at(12_000)), (Message::Clock, at(13_000))]);
 }
 
-/// A failed idle send faults the port: its Stop goes, idle stays silent; a Resync while stopped sends
+/// A failed idle send faults the port: no Stop goes (the receiver had no Start: ADR 0043 amendment
+/// 2026-12-10, point 10), idle stays silent; a Resync while stopped sends
 /// no Start or Continue and resumes idle ticks at a newly prepared crossing of the same grid.
 #[test]
 fn an_idle_fault_silences_idle_until_a_stopped_resync_resumes_it_on_the_grid() {
@@ -163,7 +164,7 @@ fn an_idle_fault_silences_idle_until_a_stopped_resync_resumes_it_on_the_grid() {
         out.push(*w);
         if w.message == Message::Clock { Outcome::Failed } else { Outcome::Sent }
     });
-    assert_eq!(out.iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Clock, Message::Stop], "the failed tick, then the sticky Stop");
+    assert_eq!(out.iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Clock], "the failed tick, and no Stop to a receiver never started");
     assert_eq!(rig.sender.status(0, grid(3)), Status::Fault);
     assert!(rig.run_all(grid(3) + 1, grid(10)).is_empty());
     let now = grid(10);
