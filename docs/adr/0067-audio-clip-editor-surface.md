@@ -3,8 +3,8 @@ title: Audio clip editor surface: the design hand-off ADR 0056 decision 16.2 wai
 -->
 # ADR 0067: Audio clip editor surface
 
-- **Status:** proposed 2026-12-10 (issue #515, milestone v0.8.0); revised after judging round 1 (Revision 2, below).
-- **Amends:** [ADR 0056](0056-audio-clip-editor.md) decision 2.5 (when the view follows the playhead), decision 16.2 (the design hand-off, settled here), decision 16.3 (the Tab order completed with the stops its own text names, decision 7.3), its slice 3 (split into 3a0, 3a, 3b and 3c), the scheduling of the loop fields (slice 5 to 3b) and of ruler locating (slice 8 to 3a), and its minimum cut accordingly; the design language's Hatch rule (narrowed, decision 5.13). Each of these takes effect only if the maintainer accepts this record; the decisions listed under Decisions for the maintainer are not settled until answered.
+- **Status:** proposed 2026-12-10 (issue #515, milestone v0.8.0); revised after judging round 1 (Revision 2, below); design approved by the maintainer 2026-12-10 with the ten decisions at their defaults (Decided, below; Revision 3); stays proposed until the next judging round passes.
+- **Amends:** [ADR 0056](0056-audio-clip-editor.md) decision 2.5 (when the view follows the playhead), decision 16.2 (the design hand-off, settled here), decision 16.3 (the Tab order completed with the stops its own text names, decision 7.3), its slice 3 (split into 3a0, 3a, 3b and 3c), the scheduling of the loop fields (slice 5 to 3b) and of ruler locating (slice 8 to 3a), and its minimum cut accordingly; the design language's Hatch rule (narrowed, decision 5.13). Each takes effect when this record is accepted; the maintainer's decisions on them are recorded under Decided (maintainer, 2026-12-10).
 - **Date:** 2026-12-10
 - **Implementation:** not started. The installments are in decision 12.
 - **Reopen when:** ADR 0056, ADR 0058 or ADR 0063 changes a control, a state or an order this record restates; the bottom pane height work (#516 step 3) gives each view its own height and the shared Editor height of decision 4.1 no longer fits; the property column cannot hold ADR 0063's Tempo group within the rule of decision 4.4; a test at 1.5 scaling shows a row, label or tag clipped at the minimum height; the incumbent DAWs are found to agree on a behavior this record chose differently.
@@ -74,7 +74,7 @@ An edit in the editor changes one clip and no file; another clip on the same sou
 
 ### 4. Layout
 
-1. **The pane.** The Editor tab keeps the piano roll's place and frame: it replaces the lower panes while shown, at one stored Editor height for both kinds (default 340, minimum 160, resized by today's drag strip or the keys of decision 7), kept per machine as the piano roll's is (a decision for the maintainer).
+1. **The pane.** The Editor tab keeps the piano roll's place and frame: it replaces the lower panes while shown, at one stored Editor height for both kinds (default 340, minimum 160, resized by today's drag strip or the keys of decision 7), kept per machine as the piano roll's is (Decided 1).
 2. **The header strip,** 33 high on `bg.titlebar` with a 1 px `line` under it. Left to right: the tabs **Editor**, Mixer, Devices (#311's rule: text in `text`, a 2 point `signal` underline when pressed, `text.faint` when not); a 1 px `line` divider; for an audio clip, a 10 point color chip in the clip's palette color (it opens today's clip color menu), the clip name in `label.hero` (double-click or Enter edits it in place), and the file line in `readout.display`: `file name · format · length`, with `· disk` for a disk-backed source. The format is ADR 0056 decision 2.9's string (`44.1 kHz · 24 bit · stereo, played at 48 kHz`; `48 kHz · 24 bit · mono`; `Opus · 48 kHz · stereo`; only channels and length while pending or missing; `not saved yet` for a recording not on disk). At the right: the Snap menu (decision 7) and a **Zoom to Clip** icon button (26 square, Lucide `scan`). No close or maximize button: the Editor tab and Ctrl+Alt+K close the pane, as they close the piano roll.
    - **When the strip is too narrow,** items give way in this order, each fully before the next: the file line elides from its file name, then from its format, then disappears; the clip name elides to its first 12 characters and an ellipsis; then Zoom to Clip hides (Z still zooms to the clip); then the clip name elides further, down to the color chip alone. The tabs and the Snap menu never give way. Every elided text is whole in its tooltip and accessible name.
    - **For a MIDI clip** the header after the divider is today's piano roll header, unchanged (title, `N clips ·` for several, `· Frozen (unfreeze to edit)`, Step, Velocity, Length, Quantize, the grid label and the audition switch); only the tab's name changes.
@@ -84,7 +84,7 @@ An edit in the editor changes one clip and no file; another clip on the same sou
    - **SPEED · PITCH** (from slice 7b): one row, `Transpose` with its field (`−3 st`) and `Fine` with its field (`+12 ct`), each field 64 wide. The section title and both fields carry ADR 0056 decision 7.9's tooltip.
    - **FADES:** In (length field 88, shape menu 96), Out (the same), Crossfade (length field; `—` with its refusal reason on hover when the clip overlaps nothing, the custom marker when the partners differ, as the inspector strip shows them). Lengths are typed in the main counter's format (ADR 0056 decision 1.5).
    - **LOOP:** the Loop switch rides the section label's row at the right; Start and Length fields in the format the field menu picks (bars and beats by default; samples; Min:Secs; bars and beats only on a following clip). The drift (ADR 0056 decision 10.2) shows only while it applies, as a compact readout right of the Length field (`+0.24 smp/cyc` in `readout.display`), its full sentence (`+0.24 samples a cycle against the grid`) in the tooltip and the accessible value.
-   - At the default 340, with every section open, the four sections fit without scrolling (6 above, 74, 46, 102 and 74 tall: 302 of the 307 under the header). Below that the column scrolls with the floating scroll bar and a 12 point overflow fade. Each section label is a compact disclosure (the Section bar's chevron and collapse behavior at the 18 point label height, no switch except Loop's) whose collapsed state is kept per machine. ADR 0063's Tempo group joins as a fifth section; how it fits is a decision for the maintainer.
+   - At the default 340, with every section open, the four sections fit without scrolling (6 above, 74, 46, 102 and 74 tall: 302 of the 307 under the header). Below that the column scrolls with the floating scroll bar and a 12 point overflow fade. Each section label is a compact disclosure (the Section bar's chevron and collapse behavior at the 18 point label height, no switch except Loop's) whose collapsed state is kept per machine. ADR 0063's Tempo group joins as a fifth section; the sections collapse to make room, the Tempo section starting collapsed when it would not fit (Decided 8).
 5. **The waveform stack,** top to bottom:
    - **Brace strip,** 14 (`arrangement.loopStripHeight`), on `arrangement.ruler`: empty unless the clip loops, then the arrangement's loop brace (solid `loop`, Mono 9 `ink.dark` label `3.1 – 4.1 · 1 bar`). Always reserved, so the layout never jumps when a loop is set.
    - **Bar ruler,** 20, on `arrangement.ruler`: bar numbers in `readout.axis`, beat ticks in `arrangement.grid.beat` where a bar is wider than 64 points, the pre-count zone counted as the arrangement counts it. A click locates (snapped, from 3a); a vertical drag zooms about the pointer (the piano roll's ruler rule).
@@ -184,9 +184,9 @@ Every gesture is one command at release and one undo step; Escape during a drag 
 
 ### 8. The arrangement while editing
 
-The arrangement keeps its geometry, zoom and scroll; opening the editor never scrolls it. The open clip keeps its selection outline while selected and carries an **open mark** (a decision for the maintainer): a 2 point `signal` bar along the inside of its bottom edge, so it reads as open even when the selection moves to several clips (ADR 0056 decision 1.4 leaves the editor on it). Edits made in the editor redraw the clip live; a range set in the editor is drawn on the clip's track in the arrangement as well. The arrangement's own playhead following is its own and is not changed by the editor's.
+The arrangement keeps its geometry, zoom and scroll; opening the editor never scrolls it. The open clip keeps its selection outline while selected and carries an **open mark** (Decided 5): a 2 point `signal` bar along the inside of its bottom edge, so it reads as open even when the selection moves to several clips (ADR 0056 decision 1.4 leaves the editor on it). Edits made in the editor redraw the clip live; a range set in the editor is drawn on the clip's track in the arrangement as well. The arrangement's own playhead following is its own and is not changed by the editor's.
 
-### 9. Following the playhead (amends ADR 0056 decision 2.5; a decision for the maintainer)
+### 9. Following the playhead (amends ADR 0056 decision 2.5; Decided 2)
 
 While the transport plays, the editor pages to keep the playhead on screen **only while the playhead is inside the open clip's span**, from its start to its end with loop repeats included; outside that span the view stays on the clip. It never follows while a gesture is held, and never for a muted clip, an inactive track or a stopped transport. Entering the span from outside pages to the playhead if the view shows another part of the clip. A double-click on the open clip scrolls it into view at its start with the opening margin and keeps the zoom. This is the piano roll's rule since #785, so the two halves of the Editor tab behave alike. Proven by `playing_elsewhere_leaves_the_audio_editor_on_its_clip`, the audio twin of the piano roll's follow test.
 
@@ -205,7 +205,7 @@ Each lands on its own and passes the gates; a control whose installment has not 
 0. **3a0, the format probe (S, audio-io, no UI).** ADR 0056 decision 2.9's read of the file's own format off the UI thread: `transit_audio_io::probe_metadata` (header only) for WAV, AIFF and FLAC and `probe` for the rest, with the probe result extended to keep the exact declared bit depth and the codec (today's `AudioInfo::sample_format` buckets bit depths and cannot supply them); an unavailable depth is omitted, never inferred; results kept in memory per source. Tested by unit fixtures (a 20-bit FLAC reports 20 bit). No session change.
 1. **3a, look (S, the first visible step).** The Editor tab's name; double-click on an audio body and Ctrl+Alt+K open it; follow the selection; the header with the chip, name and the file's own format from 3a0; the waveform on the timeline through the mapping, region bright and the source dim before and after; the brace strip with the loop shown read-only; the region strip as a display; both rulers, with ruler-click locating (moved here from ADR 0056 slice 8; Play Region and Loop Range stay in slice 8); zoom, scroll and Zoom to Clip; channel lanes by decision 4.6; the playhead with decision 9's rule; the empty, pending, missing, frozen and edit-locked, muted and inactive states; the pane-resize keys; focus return; the open mark. No property column and no editing control. User test: open clips of several files and rates, read the header, play from elsewhere in the song.
 2. **3b, the property column (M).** CLIP (Gain, Mute), FADES (lengths, shapes, Crossfade), LOOP's switch and fields (moved here from ADR 0056 slice 5; the brace's drag stays in slice 5), the section disclosures, name and color in the header; the keyboard of decision 7 for these; help entries. Opens ADR 0056 slice 4's parity check and lets ADR 0063 slice 4 add its group.
-3. **3c, on the wave (S).** Fade handles with length and bend by pointer and keyboard, the gain line drag (if the maintainer moves it here from ADR 0056 slice 10), focus rings, the drag readouts.
+3. **3c, on the wave (S).** Fade handles with length and bend by pointer and keyboard, the gain line drag (moved here from ADR 0056 slice 10, Decided 3), focus rings, the drag readouts.
 4. Then ADR 0056's slices otherwise unchanged: 5 (region strip editing, slip, loop brace editing, range), 6a and 6b (Reverse), 7a and 7b (`Speed · Pitch`), 8 (Play Region, Loop Range), 4 (inspector retired), and 6c, 9 and 10 as the burn allows. **Minimum cut for v0.8.0:** 2, 3a0, 3a, 3b, 3c, 5, 6a, 6b, 7a, 7b and 8.
 
 ### 13. Delegated design details
@@ -225,31 +225,28 @@ Settled here by delegation; the maintainer may overturn any of them:
 
 A `clipEditor` token block joins `tokens.json` in the landing that builds each part: `{ "propertyColumnWidth": 272, "rowPitch": 28, "sectionPitch": 18, "braceStripHeight": 14, "barRulerHeight": 20, "cueStripHeight": 16, "regionStripHeight": 12, "sourceRulerHeight": 16, "laneMinHeight": 8, "laneLabelMinHeight": 22, "regionEdgeAlpha": 0.6, "regionStripAlpha": 0.22, "rangeWellAlpha": 0.12, "rangeRulerAlpha": 0.18, "openMarkHeight": 2, "beatTickMinBarWidth": 64, "gainDragDbPerPointAboveTaper": 0.25, "fadeBendKeyStep": 0.05, "paneResizeKeyStep": 20 }`. The design language documents, each with the landing that builds it: the Editor tab bar and clip header and the open mark (3a); the waveform well with its per-use values (slice 2); the dual ruler with the brace, cue and region strips (3a); the editor property column and the compact disclosure (3b); fade handles, the gain line on a wave and the drag readout (3c); the region strip's editing look (5); transient ticks and cue flags in the editor (9); the hatch wording of decision 5.13.
 
-## Decisions for the maintainer
+## Decided (maintainer, 2026-12-10)
 
-The maintainer has seen the mockup and has not answered these. Each has the draft's default; none is settled until answered.
+The maintainer reviewed the revised mockup and the decisions below and approved the design ("Step seq and audio editor designs approved"), each decision at the draft's default:
 
-1. **Pane height:** the audio editor and the piano roll share one Editor height, as the piano roll's height works today. Default: share it.
-2. **Following:** while playing, the editor scrolls along only when the playhead is inside the clip being edited, the piano roll's behavior since #785. Default: yes.
-3. **Early gain dragging:** the gain line on the waveform can be dragged from the third editor step instead of waiting for the Normalize slice. Default: yes.
-4. **Gain line height:** the gain line sits where a mixer fader would put that gain, and gains above +6 dB stay at the top with the real value printed. Default: yes.
-5. **Open mark:** the clip being edited shows a thin blue bar along its bottom in the arrangement. Default: yes.
-6. **Installments:** the large editor slice ships as a format-probe step plus three small steps (look, property column, handles on the wave). Default: yes.
-7. **Z with nothing selected:** Z zooms to the whole clip when no range is selected. Default: yes.
-8. **Tempo section:** when the Tempo group arrives, the editor's sections can collapse (Tempo starts collapsed if it would not fit) rather than the column getting wider. Default: collapsible sections.
-9. **Mac copy chord:** an unsnapped copy on macOS stays Cmd+Shift drag (still open from ADR 0056, to be checked on a Mac before slice 5). Default: Cmd+Shift.
-
-## Open questions
-
-1. **A proposed amendment to ADR 0056 decision 2.1, for the maintainer:** after a looped clip's end, draw nothing instead of the dim source continuing. For it: a looped clip's end is its arrangement loop handle, not a window onto more of the file, so the material drawn there is never reached by a trim. Against: 0056's one rule (the source before and after the region, as if the region covered the whole file) holds for every clip. **Default: ADR 0056's rule, as this record now draws it** (decision 5.3).
+1. **One pane height.** The audio editor and the piano roll share one Editor height (decision 4.1).
+2. **Following.** While playing, the editor scrolls along only when the playhead is inside the clip being edited, the piano roll's behavior since #785 (decision 9).
+3. **Early gain dragging.** The gain line on the waveform can be dragged from 3c; it does not wait for the Normalize slice (decisions 7.2 and 12).
+4. **Gain line height.** The gain line sits where a mixer fader would put that gain; at or above +6 dB it stays at the top with the real value printed (decision 5.7).
+5. **Open mark.** The clip being edited shows a 2 point `signal` bar along its bottom in the arrangement (decision 8).
+6. **Installments.** ADR 0056's slice 3 ships as the format-probe step 3a0 and three small steps, 3a (look), 3b (property column) and 3c (handles on the wave) (decision 12).
+7. **Z with nothing selected** zooms to the whole clip (decision 7.1).
+8. **Tempo section.** When ADR 0063's Tempo group arrives, the sections collapse to make room, Tempo starting collapsed when it would not fit; the column does not widen (decision 4.4).
+9. **The macOS unsnapped copy** stays Cmd+Shift drag, as ADR 0056 decision 3.1 records. The check on a Mac is still owed before slice 5 is briefed; a failed check reopens this point only.
+10. **The dim source past a looped clip's end stays** (ADR 0056 decision 2.1, as decision 5.3 draws it). The proposed amendment to draw nothing there is declined.
 
 ## Consequences
 
 - The UI slices of ADR 0056 can be briefed: each has its layout, states, combinations and keyboard routes here.
 - The first visible step is small and read-only, so the timeline axis, the header's format string and the follow rule reach a user before any editing control.
-- The piano roll and the audio editor share one follow rule and one height, if the maintainer agrees.
+- The piano roll and the audio editor share one follow rule and one height.
 - The hatch wording narrows; nothing else in the design language changes meaning.
-- Scheduling moves: the format probe becomes its own step; ruler locating moves from slice 8 to 3a; the loop switch and fields from slice 5 to 3b; the gain line drag from slice 10 to 3c if decided.
+- Scheduling moves: the format probe becomes its own step; ruler locating moves from slice 8 to 3a; the loop switch and fields from slice 5 to 3b; the gain line drag from slice 10 to 3c.
 
 ## Alternatives rejected
 
@@ -269,6 +266,11 @@ The maintainer has seen the mockup and has not answered these. Each has the draf
 - **Keyboard:** a keyboard route for fade curvature, the color menu, the section disclosures, pane resizing and the Snap menu; the complete Tab order; the accessibility claim limited to what the record lays out.
 - **Rules added:** the region strip before slice 5; no property column in 3a; the narrow-header order; the gain line through fades and the hit priority; the relative gain drag and Shift's scale; wheel and Page Up/Down; the zoom anchor and the edit point; Shift and ADR 0056's slip chords; `cut at next clip` as feedback; tag priority and overflow; frozen and edit-locked; inactive versus stopped; combined restrictions; the format probe as step 3a0; the scheduling moves.
 - **Choices:** split into Decisions for the maintainer and Delegated design details; the arrangement's fade handles noted as required by ADR 0056 decision 2.6.
+
+## Revision 3 (maintainer approval, 2026-12-10)
+
+- The ten Decisions for the maintainer are decided at their defaults and stated under Decided (maintainer, 2026-12-10); the open question (drawing nothing past a looped clip's end) is closed by Decided 10, keeping ADR 0056 decision 2.1. Wording that left these pending is replaced throughout. The status stays proposed until the next judging round passes.
+- The approved mockup joins `docs/design/language/mockups` with the first build slice (3a), as the repository's convention for approved mockups is (#778), not with this record.
 
 ## Related
 
