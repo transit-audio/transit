@@ -1576,7 +1576,7 @@ C++ code ([ADR 0033](adr/0033-built-in-instruments-mutable-instruments-port.md))
   shows the model, and two displays drawn from your settings at C3 (not from the notes you play):
   what excites the resonator (the envelope the bow and the blow follow, and the strike) and, past
   the arrow, what rings (the modal bank's modes, each bar its weight at the pickup times how long
-  it rings next to the lowest mode; the string's harmonics at their nominal places, with idealized pickup weights, not measured levels; the chord's strings,
+  it rings next to the lowest mode; the string's partials where it actually tunes them, so a stiff string's stretch shows, with idealized pickup weights, not measured levels; the chord's strings,
   named; on the FM Pair its filter). A pad sets Brightness and Damping together, and the model buttons put the three
   resonators on one row and the hidden FM Pair on its own. Beside it, the four resonator knobs
   say what they do for the current model, over **Play** (Velocity, Tune, Bend) and **Output**

@@ -16,12 +16,13 @@
 //!   the pickup (Position's comb) times how long it rings relative to the first mode, under a dashed
 //!   `ink.ghost` line of that relative ring time (Brightness and Geometry); a route to Brightness
 //!   adds a `mod` band between that line now and at the route's reach. The heights are drawn
-//!   quantities, not a measured spectral amplitude or a band-pass's peak gain. String: bars at
-//!   nominal harmonic frequencies, with idealized pickup-comb weights; these are not measured
-//!   partial levels (a stiff string stretches its partials above these places; the readout names
-//!   the string's dispersion). Chord Strings: bars at each of the five strings' nominal harmonic
-//!   frequencies, with idealized pickup-comb weights; these are not measured partial levels (each
-//!   string at its place in the chord, the readout naming it).
+//!   quantities, not a measured spectral amplitude or a band-pass's peak gain. String: a bar per
+//!   partial where the string's loop places it (`display::string_partials`: a stiff string's
+//!   partials stretched off the whole harmonics), with idealized pickup-comb weights at that place;
+//!   these are not measured partial levels (the readout names the string's dispersion). Chord
+//!   Strings: each of the five strings' partials where its loop places them (its curved bridge
+//!   lifting the lowest a little), with idealized pickup-comb weights; these are not measured
+//!   partial levels (each string at its place in the chord, the readout naming it).
 //! - **Filter well** (the FM Pair): its first filter's response at the knobs from 20 Hz to the
 //!   voice's 16 kHz Nyquist, -48 to +12 dB with the 0 dB line dashed, the cutoff as a hollow point
 //!   on the curve, and the envelope's sweep (from closed to its peak) as a `mod` band between the

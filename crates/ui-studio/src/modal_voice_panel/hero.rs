@@ -234,7 +234,6 @@ fn spectrum_data(app: &StudioApp, dev: Dev, model: usize, reach: Option<f32>) ->
     if model == FM_PAIR {
         return SpectrumData::Filter { closed: display::fm_filter(note, g, b, d, 0.0), open: display::fm_filter(note, g, b, d, 1.0) };
     }
-    let frequency = display::note_frequency(note);
     let (left, low, bars, ghost, reach) = match model {
         0 => {
             let m = display::modes(note, g, b, d, p);
@@ -253,13 +252,16 @@ fn spectrum_data(app: &StudioApp, dev: Dev, model: usize, reach: Option<f32>) ->
             let chord = display::chord_index(g);
             let mut bars = Vec::new();
             for t in display::chord(chord) {
+                // Each string's partials where its loop places them; the weight at the partial's
+                // place over that string's own frequency.
                 let r = display::transposition_ratio(t);
-                bars.extend(harmonics(frequency, r).map(|k| [k as f32 * r, display::string_weight(p, k)]));
+                bars.extend(on_axis(display::chord_string_partials(note, t, b, d)).map(|x| [x, display::string_weight_at(p, x / r)]));
             }
             (format!("STRINGS · {}", display::chord_name(chord)), 0.5, bars, Vec::new(), None)
         }
         _ => {
-            let bars = harmonics(frequency, 1.0).map(|k| [k as f32, display::string_weight(p, k)]).collect();
+            // The partials where the string's loop places them (a stiff string's stretched).
+            let bars = on_axis(display::string_partials(note, g, b, d)).map(|x| [x, display::string_weight_at(p, x)]).collect();
             (format!("PARTIALS · {}", dispersion_name(g)), 1.0, bars, Vec::new(), None)
         }
     };
@@ -282,10 +284,10 @@ fn spectrum(app: &StudioApp, ui: &mut Ui, dev: Dev, rect: Rect, data: &SpectrumD
     }
 }
 
-/// A string's harmonics (1, 2, ...) at `ratio` times the key's `frequency` that sound (below 0.49 of
-/// the rate, as the modal bank's modes) and sit on the axis.
-pub fn harmonics(frequency: f32, ratio: f32) -> impl Iterator<Item = u32> {
-    (1..).take_while(move |k| (*k as f32) * ratio * frequency < 0.49 && (*k as f32) * ratio <= wells::RATIO_HIGH)
+/// A string's partials (ratios to the key, ascending, those that sound: below 0.49 of the rate,
+/// as the modal bank's modes) that sit on the axis.
+pub fn on_axis(partials: Vec<f32>) -> impl Iterator<Item = f32> {
+    partials.into_iter().take_while(|x| *x <= wells::RATIO_HIGH)
 }
 
 /// A frequency as the filter well's readout prints it.

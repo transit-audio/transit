@@ -6,10 +6,11 @@
 //! - [`modes`]: the modal bank's modes for a key, as `ModalResonator::compute_filters` tunes them
 //!   (each mode's frequency ratio to the key, its weight in the center output from the position
 //!   comb, and how long its band-pass rings).
-//! - [`string_weight`]: the weight of a harmonic in a string's center output (its pickup comb).
-//!   String: bars at nominal harmonic frequencies, with idealized pickup-comb weights; these are not
-//!   measured partial levels. Chord Strings: bars at each of the five strings' nominal harmonic
-//!   frequencies, with idealized pickup-comb weights; these are not measured partial levels.
+//! - [`string_partials`], [`chord_string_partials`]: where a string's partials sound (the string
+//!   model's stiffness stretching them, Chord Strings' curved bridge), solved from the string's
+//!   own loop.
+//! - [`string_weight`], [`string_weight_at`]: the weight of a partial in a string's center output
+//!   (its pickup comb), idealized: not a measured partial level.
 //! - [`chord`], [`chord_index`], [`chord_name`]: the five strings' chord table, the chord the
 //!   geometry picks and its name.
 //! - [`fm_filter`]: the FM pair's first filter at the knobs, and its response.
@@ -160,12 +161,21 @@ pub fn ring_seconds(g: f32, r: f32) -> f32 {
 /// back (`KarplusString`: `c = 0.5 - 0.98 |position - 0.5|`), so harmonic `k` passes `|sin(pi k c)|`
 /// of its level (the comb's gain over its largest, 2). An idealized weight: the ideal delay's sine
 /// formula, where the string reads its tap through a linearly interpolated fractional delay, at
-/// nominal harmonic frequencies; a stiff string (geometry above 26%) stretches its partials above
-/// the harmonics. Not a measured partial level.
+/// the whole harmonic `k` ([`string_weight_at`] takes a partial's own place). Not a measured
+/// partial level.
 #[must_use]
 pub fn string_weight(position: f32, k: u32) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let ratio = k as f32;
+    string_weight_at(position, ratio)
+}
+
+/// [`string_weight`] at a partial `ratio` times the string's frequency that need not be whole (a
+/// partial where [`string_partials`] places it): the same idealized comb, `|sin(pi ratio c)|`.
+#[must_use]
+pub fn string_weight_at(position: f32, ratio: f32) -> f32 {
     let c = 0.5 - 0.98 * (F(position) - 0.5).abs();
-    let x = f64::from(c.0) * f64::from(k) * std::f64::consts::PI;
+    let x = f64::from(c.0) * f64::from(ratio) * std::f64::consts::PI;
     #[allow(clippy::cast_possible_truncation)]
     let w = x.sin().abs() as f32;
     w
@@ -320,6 +330,9 @@ pub fn contour_gain(shape: f32, fm_pair: bool) -> f32 {
 fn adsr(shape: f32, fm_pair: bool) -> [F; 4] {
     if fm_pair { crate::fm_pair::contour_adsr(F(shape)) } else { crate::voice::contour_adsr(F(shape)).0 }
 }
+
+mod string_loop;
+pub use string_loop::{chord_string_partials, string_partials};
 
 #[cfg(test)]
 #[path = "display_tests.rs"]

@@ -95,27 +95,51 @@ fn the_string_models_draw_their_pickup_comb() {
     t.set(tr, "geometry", 25.0);
     let p = t.panel(tr);
     assert_eq!(p.spectrum.readouts[0].0, "PARTIALS · plain");
-    // At the middle the pickup passes the odd harmonics only (|sin(pi k / 2)|).
-    let f = display::note_frequency(f32::from(NOTE));
-    let k = (0.49 / f).floor().min(64.0) as usize;
-    assert_eq!(p.spectrum.bars.len(), k);
-    for (i, bar) in p.spectrum.bars.iter().enumerate() {
-        let want = if i % 2 == 0 { 1.0 } else { 0.0 };
-        assert!((bar[1] - want).abs() < 1e-3, "harmonic {}: {}", i + 1, bar[1]);
+    // Plain, at the middle the pickup passes the odd partials only (|sin(pi x / 2)| at partials a
+    // hair off the whole harmonics), every partial that sounds and sits on the axis drawn. Even a
+    // plain string's partials rise above the harmonics with frequency: the damping low-pass's
+    // delay, which the string's delay compensates at the fundamental, falls off above it.
+    let k = |pct: f32| super::models::knob(pct);
+    let (b, d) = (k(t.param(tr, "brightness")), k(t.param(tr, "damping")));
+    let partials: Vec<f32> = hero::on_axis(display::string_partials(f32::from(NOTE), k(25.0), b, d)).collect();
+    assert_eq!(p.spectrum.bars.len(), partials.len());
+    assert!(partials.len() > 40 && *partials.last().unwrap() <= 64.0, "{} partials up to 64x", partials.len());
+    for (i, (bar, x)) in p.spectrum.bars.iter().zip(&partials).enumerate() {
+        assert!((bar[0] - wells::ratio_x(*x, 1.0)).abs() < 1e-6, "partial {}", i + 1);
+        assert_eq!(bar[1], display::string_weight_at(0.5, *x));
+        if i < 3 {
+            let want = if i % 2 == 0 { 1.0 } else { 0.0 };
+            assert!((bar[1] - want).abs() < 0.05, "partial {}: {}", i + 1, bar[1]);
+        }
     }
     for (g, name) in [(10.0, "bridge"), (25.0, "plain"), (50.0, "stiff"), (90.0, "noisy")] {
         t.set(tr, "geometry", g);
         assert_eq!(t.panel(tr).spectrum.readouts[0].0, format!("PARTIALS · {name}"), "geometry {g}");
     }
-    // Chord Strings: five strings' harmonics from the octave below, the chord named.
+    // Stiff: the bars are the stretched partials, off the whole harmonics.
+    t.set(tr, "geometry", 70.0);
+    let s = t.panel(tr).spectrum;
+    let partials: Vec<f32> = hero::on_axis(display::string_partials(f32::from(NOTE), k(70.0), b, d)).collect();
+    assert_eq!(s.bars.len(), partials.len());
+    for (bar, x) in s.bars.iter().zip(&partials) {
+        assert!((bar[0] - wells::ratio_x(*x, 1.0)).abs() < 1e-6);
+    }
+    let off = s.bars.iter().enumerate().map(|(i, bar)| (bar[0] - wells::ratio_x(i as f32 + 1.0, 1.0)).abs()).fold(0.0f32, f32::max);
+    assert!(off > 0.01, "a stiff string's partials are drawn off the harmonics: {off}");
+    // Chord Strings: five strings' partials from the octave below, the chord named.
     t.set(tr, "model", CHORD_STRINGS as f32);
     t.set(tr, "geometry", 10.0);
     let s = t.panel(tr).spectrum;
     assert_eq!(s.readouts[0].0, "STRINGS · m7");
     assert_eq!(s.axis.first().map(|a| a.0.as_str()), Some("0.5×"));
-    let want: usize = display::chord(1).iter().map(|st| hero::harmonics(f, display::transposition_ratio(*st)).count()).sum();
-    assert_eq!(s.bars.len(), want);
-    assert!(s.bars.iter().any(|b| (b[0] - wells::ratio_x(0.5, 0.5)).abs() < 1e-4), "the octave string below the key");
+    let want: Vec<f32> = display::chord(1)
+        .iter()
+        .flat_map(|st| hero::on_axis(display::chord_string_partials(f32::from(NOTE), *st, b, d)))
+        .map(|x| wells::ratio_x(x, 0.5))
+        .collect();
+    let got: Vec<f32> = s.bars.iter().map(|b| b[0]).collect();
+    assert_eq!(got, want);
+    assert!(s.bars.iter().any(|b| (b[0] - wells::ratio_x(0.5, 0.5)).abs() < 0.01), "the octave string below the key");
 }
 
 #[test]
