@@ -270,3 +270,97 @@ fn a_fault_before_a_pattern_start_went_sends_no_stop_and_one_after_it_does() {
         assert!(after.iter().all(|w| w.message != Message::Clock), "clock {clock}: no Clock after the fault");
     }
 }
+
+/// Judging round 1 of the M1 code, finding 7 (amendment 2026-12-10, point 2): a replan keeps the
+/// start's kind, so a recovery's unsent Start needs a fully prepared bar line again. A compensation
+/// change faults the running port; a Resync while playing plans a recovery whose Start waits for
+/// bar 2 (presented at "2000 ms", its Start due one lead before). A Basis record (nothing changed but
+/// the record) is observed at "1990 ms", after that Start's deadline but before it went: as a
+/// recovery the Start moves to bar 3, on time ("3979.167 ms"), never sent late at 1990 ms on bar 2 as
+/// an initial start would be. Clock on and off, the same transport bytes; the first Clock after the
+/// Start is bar 3's crossing.
+#[test]
+fn a_basis_record_while_a_pattern_recovery_waits_replans_it_as_a_recovery() {
+    const COMPENSATION: u64 = 10_000_000;
+    let mut bytes = Vec::new();
+    for clock in [true, false] {
+        let mut rig = Rig::new(pattern(clock));
+        rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+        let seen = host(50_400) - LATENCY;
+        rig.run_all(H0, seen);
+        let mut changed = record(1, AppliedKind::Basis, 2_400, true, 50_400);
+        changed.compensation = 480;
+        rig.feed(changed, seen);
+        rig.run_all(seen, host(55_200));
+        assert_eq!(rig.sender.status(0, host(55_200)), Status::Fault, "clock {clock}");
+        let request = host(55_200);
+        assert_eq!(rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, request), ResyncOutcome::Recovered);
+        let bar2 = host(144_000) + COMPENSATION;
+        assert_eq!(transport(&rig.sender.scheduled()), [(Message::Start, bar2 - LEAD, false)], "clock {clock}: the recovery waits for bar 2");
+        let mut wires = rig.run_all(request, bar2 - LEAD - 1);
+        let now = bar2 - COMPENSATION;
+        let mut basis = record(2, AppliedKind::Basis, 96_480, true, 144_480);
+        basis.compensation = 480;
+        rig.feed(basis, now);
+        wires.extend(rig.run_all(now, host(288_000)));
+        let bar3 = host(240_000) + COMPENSATION;
+        assert_eq!(transport(&wires), [(Message::Start, bar3 - LEAD, false)], "clock {clock}: on bar 3, on time");
+        if clock {
+            assert_eq!(first_clock_after_start(&wires, 0), bar3, "its first Clock on bar 3");
+        }
+        bytes.push(transport(&wires));
+    }
+    assert_eq!(bytes[0], bytes[1]);
+}
+
+/// Characterization (judging round 1 of the M1 code, finding 3; amendment 2026-12-10, known limits,
+/// for the maintainer's acceptance): the behavior as built in the window after a Pattern Start went
+/// and before its first Clock (one lead). Play mid-bar 2000 frames before bar 2: the Start goes at
+/// "0 ms", bar 2's crossing is 20.8 ms later. A record observed 1 ms after the Start, presented at
+/// 11 ms: (a) a playing locate onto bar 1 beat 2 replaces the outstanding first Clock: the first
+/// Clock after the Start is the locate target's crossing at 11 ms, so the device's step 1 lands off
+/// the bar line; (b) a Basis record continues by the running next-tick rule: the first Clock is still
+/// bar 2's crossing; (c) a Stop cancels the crossings at or after its boundary and sends Stop, though
+/// no Clock followed the Start. This test documents the current choice, so a later change is
+/// deliberate.
+#[test]
+fn characterization_a_record_between_a_pattern_start_and_its_first_clock() {
+    use super::clock::at;
+    let start = at(50_000) - LEAD;
+    for kind in [AppliedKind::Locate, AppliedKind::Basis, AppliedKind::Stop] {
+        let mut rig = Rig::new(pattern(true));
+        rig.feed(record(0, AppliedKind::Start, 94_000, true, 48_000), H0);
+        let mut wires = rig.run_all(H0, start);
+        assert_eq!(transport(&wires), [(Message::Start, start, false)], "{kind:?}");
+        let (position, playing) = match kind {
+            AppliedKind::Locate => (24_000, true),
+            AppliedKind::Basis => (95_528, true),
+            _ => (95_528, false),
+        };
+        let mut e = record(1, kind, position, playing, 0);
+        e.output_frame = 49_528;
+        e.host_ns = Some(at(49_528));
+        rig.feed(e, start + 1_000_000);
+        wires.extend(rig.run_all(start + 1_000_000, at(53_000)));
+        let after: Vec<&Wire> = wires.iter().skip_while(|w| w.message != Message::Start).skip(1).collect();
+        match kind {
+            AppliedKind::Locate => {
+                let clocks: Vec<u64> = after.iter().map(|w| w.deadline_ns).collect();
+                assert!(after.iter().all(|w| w.message == Message::Clock), "{kind:?}: no transport byte: {after:?}");
+                // The carried run's deadlines count from the locate record's own (rounded) host time.
+                let carried: Vec<u64> = (0..3u64).map(|k| at(49_528) + (k * 1000 * 62_500).div_ceil(3)).collect();
+                assert_eq!(clocks[..3], carried, "{kind:?}: the first Clock is the locate target's, at 11 ms");
+            }
+            AppliedKind::Basis => {
+                assert!(after.iter().all(|w| w.message == Message::Clock), "{kind:?}: no transport byte: {after:?}");
+                // Bar 2's crossing, timed from the Basis record (472 frames after it).
+                let bar = at(49_528) + (472 * 62_500u64).div_ceil(3);
+                assert_eq!(after[0].deadline_ns, bar, "{kind:?}: the first Clock is still bar 2's crossing");
+            }
+            _ => {
+                let sent: Vec<(Message, u64)> = after.iter().map(|w| (w.message, w.deadline_ns)).collect();
+                assert_eq!(sent, [(Message::Stop, at(49_528))], "{kind:?}: Stop at its boundary, no Clock after the Start");
+            }
+        }
+    }
+}
