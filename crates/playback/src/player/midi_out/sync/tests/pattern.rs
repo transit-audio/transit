@@ -102,3 +102,32 @@ fn a_waiting_pattern_device_gets_running_clock_up_to_its_start() {
     let after: Vec<u64> = wires[start..].iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).take(3).collect();
     assert_eq!(after, [at(72_000), at(73_000), at(74_000)]);
 }
+
+/// Judging round 1 of the M1 code, finding 5 (amendment 2026-12-10, point 3): a Loop record while an
+/// UNALIGNED Song Position start is unsent keeps the sixteenth that start chose. Play from sample
+/// 1 000, presented at "0 ms": Song Position 1 and Continue are due at 83.3 ms, the first Clock at
+/// 104.2 ms (sixteenth 1). A Loop record (a cycle switched on) is observed at 90 ms, before those
+/// went: they go at once and late at 90 ms, still Song Position 1, never Song Position 2 and
+/// Continue at 208.3 ms (a search from the Loop record's time). Clock on and off; with Clock on the
+/// first Clock is sixteenth 1's crossing.
+#[test]
+fn a_loop_record_while_an_unaligned_song_position_start_is_unsent_keeps_its_sixteenth_and_sends_it_late() {
+    for config in [song(), PortConfig { clock: true, ..song() }] {
+        let mut rig = Rig::new(config);
+        rig.feed(record(0, AppliedKind::Start, 1_000, true, 48_000), H0);
+        let due = rig.sender.scheduled().iter().find(|w| w.message == Message::Continue).unwrap().deadline_ns;
+        assert!(due.abs_diff(host(48_000) + 83_333_333) <= 1, "clock {}: due at 83.3 ms: {due}", config.clock);
+        let mut wires = rig.run_all(H0, due - 1);
+        let now = host(48_000) + 90_000_000;
+        let cycle = Range { start: 0, end: 4 * 96_000 };
+        rig.feed(looped(record(1, AppliedKind::Loop, 5_800, true, 52_800), cycle), now);
+        wires.extend(rig.run_all(now, host(96_000)));
+        let transport: Vec<(Message, u64, bool)> = wires.iter().filter(|w| w.message != Message::Clock).map(|w| (w.message, w.deadline_ns, w.late)).collect();
+        assert_eq!(transport, [(Message::SongPosition(1), now, true), (Message::Continue, now, true)], "clock {}", config.clock);
+        assert_eq!(rig.sender.counts(0).gaps, 0, "clock {}", config.clock);
+        if config.clock {
+            let first = wires.iter().skip_while(|w| w.message != Message::Continue).find(|w| w.message == Message::Clock).unwrap();
+            assert_eq!(first.deadline_ns, at(53_000), "the first Clock is sixteenth 1's crossing");
+        }
+    }
+}

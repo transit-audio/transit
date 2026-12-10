@@ -210,6 +210,7 @@ impl Sender {
             return self.set_plan(i, Plan::Unsettled { initial, recovery, from: *event });
         }
         let reach = p.reach.take().filter(|(from, _)| *from == event.publication).map(|(_, at)| at);
+        let chosen = p.sixteenth.filter(|(from, _)| *from == event.publication).map(|(_, n)| n);
         let (song, delay, transport) = (p.config.song_position, p.config.delay_ns(), p.config.transport);
         let Some(prog) = Progression::new(event, map, delay) else { return self.set_plan(i, Plan::NoPresentation) };
         let Some(boundary) = prog.boundary() else { return self.set_plan(i, Plan::NoPresentation) };
@@ -253,6 +254,21 @@ impl Sender {
         } else {
             (prog.first_at_or_after(origin), earliest, None)
         };
+        // A replan of an initial start from the record it was planned from (a Loop or Basis record
+        // while it is unsent) keeps the sixteenth that start chose, sent at once and late when its
+        // lead no longer fits, never moved to a later one (ADR 0043 amendment 2026-12-10, point 3;
+        // judging round 1 of M1, finding 5), as the aligned start above keeps its own.
+        let kept = chosen.filter(|&n| initial && reach.is_some() && n >= natural && n <= MAX_SPP && prog.sample(n) < lap_end);
+        if let Some(n) = kept {
+            let at = prog.deadline(prog.sample(n)).unwrap_or(boundary) - prog.lead_ns(n);
+            // Never before a Stop still queued; a deadline already past goes at once, reported late.
+            let at = if earliest > now_ns as i64 { at.max(earliest) } else { at };
+            if self.enqueue(i, Message::SongPosition(n as u16), at, now_ns) && self.enqueue(i, Message::Continue, at, now_ns) {
+                self.clock_begin(i, event, map, n * 6, at, true, initial);
+                self.set_plan(i, Plan::Waiting { reentry });
+            }
+            return;
+        }
         let near = prog.position_at(earliest).map_or(natural, |p| prog.first_at_or_after(p).saturating_sub(1));
         for n in (natural.max(near)..).take(64) {
             if n > MAX_SPP {
@@ -267,6 +283,9 @@ impl Sender {
             if at >= earliest {
                 let queued = self.enqueue(i, Message::SongPosition(n as u16), at, now_ns) && self.enqueue(i, Message::Continue, at, now_ns);
                 if queued {
+                    if let Some(p) = self.ports.get_mut(i) {
+                        p.sixteenth = Some((event.publication, n));
+                    }
                     self.clock_begin(i, event, map, n * 6, at, true, initial);
                     self.set_plan(i, Plan::Waiting { reentry });
                     if n > natural

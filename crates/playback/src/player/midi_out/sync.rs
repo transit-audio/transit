@@ -372,6 +372,11 @@ struct Port {
     /// as bar lines (only the planned one, `bar_target`, still counts). Read only by a Pattern start
     /// from that same record.
     reach: Option<(u64, f64)>,
+    /// The sixteenth a Song Position start chose (between sixteenths: the first whose lead fitted),
+    /// with the publication of the record it was planned from: a replan of that initial start from
+    /// the same record keeps it, late when its lead no longer fits (ADR 0043 amendment 2026-12-10,
+    /// point 3; judging round 1 of M1, finding 5).
+    sixteenth: Option<(u64, i64)>,
 }
 
 impl Port {
@@ -393,6 +398,7 @@ impl Port {
             bar_start: None,
             bar_target: None,
             reach: None,
+            sixteenth: None,
         }
     }
 
