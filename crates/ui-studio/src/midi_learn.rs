@@ -86,6 +86,8 @@ pub struct State {
     /// The learn menu's entries as last drawn (while it is open).
     pub menu: Vec<MenuItem>,
     pub window: [f32; 4],
+    /// What the window measured of its frame and its lines above the table in its last pass.
+    pub window_measured: window::Measured,
     /// The window's Range fields as last drawn, two a row (low, high), in row order.
     pub range_fields: Vec<[f32; 4]>,
     /// Adding and editing in the window: the draft row, the editors, the picker (#142).

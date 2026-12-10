@@ -71,9 +71,14 @@ fn scope_cell(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, t
 }
 
 /// "Waiting for a control..." across the Port, Ch and Source cells of a listening row.
-fn waiting(ui: &egui::Ui, from_x: f32, cell: Rect, mono: &egui::FontId) {
+/// The text spans three cells, so it is clipped to the span as far as it shows (from the Port
+/// cell's visible left edge `left` to the Source cell's visible right edge, within the visible
+/// rows), not to the Source cell it is drawn from: a cell's painter only narrows its own clip.
+fn waiting(ui: &egui::Ui, from_x: f32, left: f32, cell: Rect, mono: &egui::FontId) {
     let span = Rect::from_min_max(pos2(from_x, cell.min.y), cell.max);
-    ui.painter().with_clip_rect(span.intersect(ui.clip_rect().union(span))).text(
+    let shown = ui.clip_rect();
+    let clip = span.intersect(Rect::from_min_max(pos2(left, shown.min.y), shown.max));
+    egui::Painter::new(ui.ctx().clone(), ui.layer_id(), clip).text(
         pos2(from_x, cell.center().y),
         egui::Align2::LEFT_CENTER,
         "Waiting for a control...",
@@ -126,11 +131,13 @@ pub(super) fn stored_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, ro
     let middle_c = app.ui.middle_c;
     let mut reserved = None;
     let mut port_x = 0.0;
+    let mut port_left = 0.0;
     let mut edited = false;
     let (port_rect, _) = tr.col(|ui| {
         reserved = Some(reserve(ui));
         ui.add_space(ROW_INSET);
         port_x = ui.cursor().min.x;
+        port_left = ui.clip_rect().min.x;
         if let Some(c) = &conflict {
             cell(ui, &cx.mono, &c.source.port, TOKENS.text);
         } else if let Some(ed) = editing.as_mut() {
@@ -161,13 +168,13 @@ pub(super) fn stored_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, ro
         if let Some(c) = &conflict {
             conflict_source(ui, ("src", &key), &c.source, &c.text, middle_c);
         } else if let Some(ed) = editing.as_mut() {
-            match ui.horizontal(|ui| cells::source_editor(ui, ("src", i), ed, focus_number)).inner {
+            match cells::line(ui, |ui| cells::source_editor(ui, ("src", i), ed, focus_number)).inner {
                 Typed::Commit => cx.evs.push(Ev::Source(Origin::Row(key.clone()), ed.clone(), true)),
                 Typed::Revert => cx.evs.push(Ev::CloseSource),
                 Typed::Nothing => {}
             }
         } else if row.learning {
-            waiting(ui, port_x, ui.max_rect(), &cx.mono);
+            waiting(ui, port_x, port_left, ui.max_rect(), &cx.mono);
         } else if cells::editable(ui, ("src", &key), &row.source, ink, None).clicked()
             && let Some(m) = app.mapping_at(&key)
         {
@@ -240,10 +247,10 @@ pub(super) fn stored_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, ro
     });
     tr.col(|ui| {
         if conflict.is_some() {
-            if ui.button("Cancel").clicked() {
+            if cells::button(ui, "Cancel", false).clicked() {
                 cx.evs.push(Ev::CancelConflict(Origin::Row(key.clone())));
             }
-        } else if ui.button("Delete").clicked() {
+        } else if cells::button(ui, "Delete", false).clicked() {
             cx.evs.push(Ev::Row(i, Action::Delete));
         }
     });
@@ -272,6 +279,7 @@ fn range_fields(ui: &mut egui::Ui, row: &Row, out: &mut Vec<[f32; 4]>) -> Option
     ui.spacing_mut().item_spacing.x = RANGE_GAP;
     let (a, b) = ui
         .horizontal(|ui| {
+            editor_faces(ui);
             let a = crate::chrome::field(ui, |ui| ui.add(egui::DragValue::new(&mut lo).range(0.0..=100.0).suffix("%").speed(0.5)));
             let b = crate::chrome::field(ui, |ui| ui.add(egui::DragValue::new(&mut hi).range(0.0..=100.0).suffix("%").speed(0.5)));
             (a, b)
@@ -293,6 +301,13 @@ fn range_fields(ui: &mut egui::Ui, row: &Row, out: &mut Vec<[f32; 4]>) -> Option
     None
 }
 
+/// The Range fields' faces: a cell editor's height ([`cells::EDITOR_H`], inside the row), the value
+/// centered in it; the line around them stays the row's height so they center on it.
+fn editor_faces(ui: &mut egui::Ui) {
+    ui.spacing_mut().interact_size.y = cells::EDITOR_H;
+    ui.spacing_mut().button_padding.y = 0.0;
+}
+
 /// The Range and Pass through of a draft row: shown, not yet editable (nothing is stored).
 fn draft_range(ui: &mut egui::Ui) {
     ui.spacing_mut().interact_size.y = ROW_H;
@@ -300,6 +315,7 @@ fn draft_range(ui: &mut egui::Ui) {
     ui.spacing_mut().item_spacing.x = RANGE_GAP;
     ui.add_enabled_ui(false, |ui| {
         ui.horizontal(|ui| {
+            editor_faces(ui);
             let (mut lo, mut hi) = (0.0f32, 100.0f32);
             crate::chrome::field(ui, |ui| ui.add(egui::DragValue::new(&mut lo).suffix("%").speed(0.5)));
             crate::chrome::field(ui, |ui| ui.add(egui::DragValue::new(&mut hi).suffix("%").speed(0.5)));
@@ -334,11 +350,13 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
     let middle_c = app.ui.middle_c;
     let mut reserved = None;
     let mut port_x = 0.0;
+    let mut port_left = 0.0;
     let mut changed = false;
     let (port_rect, _) = tr.col(|ui| {
         reserved = Some(reserve(ui));
         ui.add_space(ROW_INSET);
         port_x = ui.cursor().min.x;
+        port_left = ui.clip_rect().min.x;
         if listening {
         } else if let Some(c) = &d.conflict {
             cell(ui, &cx.mono, &c.source.port, TOKENS.text);
@@ -366,12 +384,12 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
     });
     tr.col(|ui| {
         if listening {
-            waiting(ui, port_x, ui.max_rect(), &cx.mono);
+            waiting(ui, port_x, port_left, ui.max_rect(), &cx.mono);
         } else if let Some(c) = &d.conflict {
             conflict_source(ui, ("src", "draft"), &c.source, &c.text, middle_c);
         } else if d.editing {
             let focus = std::mem::take(&mut app.midi_learn.edit.source_focus);
-            let typed = ui.horizontal(|ui| cells::source_editor(ui, ("src", "draft"), &mut d.source, focus));
+            let typed = cells::line(ui, |ui| cells::source_editor(ui, ("src", "draft"), &mut d.source, focus));
             app.midi_learn.edit.push(
                 "draft",
                 "number",
@@ -395,7 +413,7 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
         let anchor = match &d.target {
             None => {
                 let mut typed = String::new();
-                let inner = ui.horizontal(|ui| {
+                let inner = cells::line(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     ui.spacing_mut().interact_size.y = cells::EDITOR_H;
                     if let Some((t, slot)) = d.device {
@@ -409,7 +427,7 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
                         }
                         app.midi_learn.edit.push("draft", "chip", Rect::from_min_size(before, egui::vec2(ui.cursor().min.x - before.x, 18.0)));
                     }
-                    crate::chrome::text_field(
+                    cells::text_field(
                         ui,
                         egui::TextEdit::singleline(&mut typed)
                             .id(ui.id().with("mm_draft_target"))
@@ -490,16 +508,16 @@ pub(super) fn draft_row(app: &mut StudioApp, tr: &mut egui_extras::TableRow, cx:
             if cells::button(ui, "Listening...", true).clicked() {
                 cx.evs.push(Ev::StopListening);
             }
-        } else if ui.add_enabled(d.target.is_some(), egui::Button::new("Learn")).clicked() {
+        } else if cells::button_enabled(ui, "Learn", false, d.target.is_some()).clicked() {
             cx.evs.push(Ev::DraftLearn);
         }
     });
     tr.col(|ui| {
         if d.conflict.is_some() {
-            if ui.button("Cancel").clicked() {
+            if cells::button(ui, "Cancel", false).clicked() {
                 cx.evs.push(Ev::CancelConflict(Origin::Draft));
             }
-        } else if ui.button("Discard").clicked() {
+        } else if cells::button(ui, "Discard", false).clicked() {
             cx.evs.push(Ev::Discard);
         }
     });

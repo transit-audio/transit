@@ -886,6 +886,8 @@ mod midi_mappings_edit_more_tests;
 #[cfg(test)]
 mod midi_mappings_edit_tests;
 #[cfg(test)]
+mod midi_mappings_layout_tests;
+#[cfg(test)]
 mod midi_mappings_window_tests;
 #[cfg(test)]
 mod midi_output_header_tests;

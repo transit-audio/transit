@@ -49,7 +49,12 @@ fn an_oversized_stored_size_opens_within_the_bounds() {
     map(&mut app, "KeyStep", &format!("track:{}:pan", t.0), 50);
     app.ui.midi_mappings.size = [4000.0, 3000.0];
     let w = open(&mut app, &ctx, screen);
-    let (min, max) = midi_learn::window_bounds(egui::vec2(screen.0, screen.1), midi_learn::stretch_widths(&ctx, &midi_learn::rows(&app)));
+    let (min, max) = midi_learn::window_bounds(
+        egui::vec2(screen.0, screen.1),
+        midi_learn::stretch_widths(&ctx, &midi_learn::rows(&app)),
+        app.midi_learn.window_measured,
+        false,
+    );
     let (rw, rh) = (w[2] - w[0], w[3] - w[1]);
     assert!(rw >= min.x - 1.0 && rw <= max.x + 1.0, "width {rw} within {}..{}", min.x, max.x);
     assert!(rh >= min.y - 1.0 && rh <= max.y + 1.0, "height {rh} within {}..{}", min.y, max.y);
@@ -61,6 +66,9 @@ fn an_oversized_stored_size_opens_within_the_bounds() {
     frames(&mut app, &ctx, 2, screen);
     app.ui.midi_mappings.size = [10.0, 10.0];
     let ctx = egui::Context::default();
+    // A new context is a new window: the app themes it as at start, so the button columns the
+    // window measures in it are the ones `min` was built from.
+    app.theme_applied = None;
     let w = open(&mut app, &ctx, screen);
     assert!(w[2] - w[0] >= min.x - 1.0 && w[3] - w[1] >= min.y - 1.0, "{w:?} at least {min:?}");
 }
@@ -184,7 +192,12 @@ fn a_long_port_name_keeps_learn_and_delete_inside_the_window() {
     app.ui.midi_mappings.size = [0.0, 0.0];
     let w = open(&mut app, &ctx, screen);
     let win = egui::Rect::from_min_max(egui::pos2(w[0], w[1]), egui::pos2(w[2], w[3]));
-    let (_, max) = midi_learn::window_bounds(egui::vec2(screen.0, screen.1), midi_learn::stretch_widths(&ctx, &midi_learn::rows(&app)));
+    let (_, max) = midi_learn::window_bounds(
+        egui::vec2(screen.0, screen.1),
+        midi_learn::stretch_widths(&ctx, &midi_learn::rows(&app)),
+        app.midi_learn.window_measured,
+        false,
+    );
     assert!(win.width() <= max.x + 1.0, "the long name does not widen the window: {}", win.width());
     // The buttons are the last cells of the row: find them by their labels in the rendered shapes.
     let mut learn = None;

@@ -2,6 +2,7 @@
 
 use super::*;
 use super::{cells, table};
+use crate::tokens::chrome as c;
 
 pub(super) fn kind_color(over: bool) -> Color32 {
     if over { TOKENS.text_dim } else { TOKENS.text }
@@ -17,9 +18,6 @@ pub(super) const RANGE_FIELD_W: f32 = 68.0;
 pub(super) const RANGE_GAP: f32 = 8.0;
 const COL_RANGE: f32 = 2.0 * RANGE_FIELD_W + RANGE_GAP;
 const COL_THRU: f32 = 90.0;
-const COL_SCOPE: f32 = 176.0;
-const COL_LEARN: f32 = 90.0;
-const COL_DELETE: f32 = 64.0;
 const MIN_PORT: f32 = 70.0;
 /// Room for the source editor: the CC or Note combo, the number field and the gap.
 const MIN_SOURCE: f32 = cells::KIND_W + 4.0 + cells::NUMBER_W + 4.0;
@@ -29,43 +27,80 @@ const MAX_PORT: f32 = 220.0;
 const MAX_SOURCE: f32 = 170.0;
 const MAX_TARGET: f32 = 360.0;
 const COLUMN_GAP: f32 = 8.0;
-const COLUMNS: f32 = 9.0;
+/// The table's columns: the nine named ones and the scroll bar's room after them.
+const COLUMNS: f32 = 10.0;
+/// The last column holds nothing: with the gap before it, it keeps the list's floating scroll bar
+/// at its widest (on hover, with its insets: `chrome.scroll.hover` and two `chrome.scroll.inset`)
+/// clear of the row buttons under it.
+const SCROLL_ROOM: f32 = c::SCROLL_HOVER + 2.0 * c::SCROLL_INSET - COLUMN_GAP;
 pub(super) const ROW_H: f32 = 24.0;
 const HEADER_H: f32 = 20.0;
-/// The Takeover row: a combo box and its line of text.
-const TAKEOVER_H: f32 = 28.0;
-/// What the window adds to its size limits (measured): the title bar and frame heights; the width limits are the outer width.
-const CHROME: egui::Vec2 = egui::vec2(0.0, 36.0);
-/// Room the table keeps beside the window's content edge.
-const SIDE_ROOM: f32 = 24.0;
-/// The vertical scrollbar's room at the table's right edge.
-const SCROLLBAR_W: f32 = 14.0;
+/// The labels each button column shows in its states: a row's Learn, Listening... and Replace, and
+/// its Delete, Discard and Cancel. The columns are as wide as their widest label's button.
+/// Each with whether it takes the option look.
+const LEARN_LABELS: [(&str, bool); 3] = [("Learn", false), ("Listening...", true), ("Replace", true)];
+const LAST_LABELS: [(&str, bool); 3] = [("Delete", false), ("Discard", false), ("Cancel", false)];
+/// Every Scope cell's face: the column is as wide as the widest.
+const SCOPE_LABELS: [&str; 4] = ["Session", "Session (overridden)", "Controller", "Controller (overridden)"];
+
+/// What the window measured of itself in its last pass: what its frame adds around the body's
+/// content rectangle (the title bar, the 1 px edge and `chrome.toolBody.padding` on every side),
+/// and the height of the lines above the table. Its size limits are built from these, so the
+/// limits are the room the content takes, whatever its fonts and text wrapping.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Measured {
+    pub chrome: egui::Vec2,
+    pub top: f32,
+}
+
+impl Default for Measured {
+    /// Before the first pass: the tokens' frame (the title bar, the edge and the body padding) and
+    /// no lines above the table; the window grows to its content in that invisible pass.
+    fn default() -> Self {
+        let edge = 1.0;
+        Measured {
+            chrome: egui::vec2(2.0 * (c::TOOL_BODY_PADDING[1] + edge), c::TITLE_BAR_HEIGHT + 2.0 * (c::TOOL_BODY_PADDING[0] + edge)),
+            top: 0.0,
+        }
+    }
+}
 
 /// The window's size limits (outer rectangle, in points) on a screen whose content area is
-/// `content`: the table's natural width up to 1.5 times it, and from the Takeover row, the header,
-/// three rows and the pinned row under them up to the content height under the transport bar.
-pub fn window_bounds(content: egui::Vec2, cols: StretchWidths) -> (egui::Vec2, egui::Vec2) {
-    let natural = natural_width(cols);
-    let min = egui::vec2(natural.min(content.x), TAKEOVER_H + HEADER_H + 4.0 * ROW_H + CHROME.y);
+/// `content`: the table's natural width up to 1.5 times it; from the lines above the table, the
+/// header, three rows (none while the list is empty) and the pinned row under them, inside the
+/// frame and the body padding, up to the content height under the transport bar.
+pub fn window_bounds(content: egui::Vec2, cols: StretchWidths, m: Measured, empty: bool) -> (egui::Vec2, egui::Vec2) {
+    let natural = table_width(cols) + m.chrome.x;
+    let gap = crate::theme::SPACE / 2.0;
+    let list = if empty { 0.0 } else { least_list(gap) };
+    let hbar = if natural > content.x { HSCROLL_BAR } else { 0.0 };
+    let min = egui::vec2(natural.min(content.x), m.chrome.y + m.top + HEADER_H + gap + list + gap + ROW_H + hbar);
     let max = egui::vec2((natural * 1.5).min(content.x).max(min.x), (content.y - crate::theme::TRANSPORT_H).max(min.y));
     (min, max)
 }
 
-/// The table at its natural width: every column at its width, the gaps, the scrollbar and the
-/// window's margins.
-fn natural_width(cols: StretchWidths) -> f32 {
+/// The least the list shows: three whole rows, each with the gap the table leaves under a row.
+fn least_list(gap: f32) -> f32 {
+    3.0 * (ROW_H + gap)
+}
+
+/// The room a horizontal scroll bar takes under the table when the screen is narrower than the
+/// table (its width and its two insets; not floating, so it never covers the pinned row).
+const HSCROLL_BAR: f32 = c::SCROLL_HOVER + 2.0 * c::SCROLL_INSET;
+
+/// The table at its natural width: every column at its width and the gaps between them.
+fn table_width(cols: StretchWidths) -> f32 {
     cols.port
         + COL_CH
         + cols.source
         + cols.target
         + COL_RANGE
         + COL_THRU
-        + COL_SCOPE
-        + COL_LEARN
-        + COL_DELETE
-        + COLUMN_GAP * COLUMNS
-        + SCROLLBAR_W
-        + SIDE_ROOM
+        + cols.scope
+        + cols.learn
+        + cols.last
+        + SCROLL_ROOM
+        + COLUMN_GAP * (COLUMNS - 1.0)
 }
 
 /// The stored size clamped to `bounds`; the default (natural width, ten rows) when it is unusable.
@@ -76,15 +111,22 @@ fn window_size(stored: [f32; 2], bounds: (egui::Vec2, egui::Vec2)) -> egui::Vec2
 }
 
 /// The widths of the stretch columns at which the longest port, source and target among the rows
-/// show whole (within the caps; the floors for a short or empty list).
+/// show whole (within the caps; the floors for a short or empty list), and of the Scope and button
+/// columns at which every face and label they can show is whole.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StretchWidths {
     pub port: f32,
     pub source: f32,
     pub target: f32,
+    pub scope: f32,
+    pub learn: f32,
+    pub last: f32,
 }
 
-/// The stretch columns' natural widths for `rows`, measured in the table's font.
+/// The columns' natural widths for `rows`, measured in the fonts they draw with: the cells' text
+/// in the table's font, the Scope faces as [`crate::chrome_pick::Combo`] sizes them, and the row
+/// buttons as egui sizes a button (its label and `chrome.button.padding` a side), so no label is
+/// cut at any scale or with any font.
 pub fn stretch_widths(ctx: &egui::Context, rows: &[Row]) -> StretchWidths {
     let font = crate::theme::mono(ctx, 12.0);
     let longest = |f: &dyn Fn(&Row) -> &str, lo: f32, hi: f32| {
@@ -94,11 +136,15 @@ pub fn stretch_widths(ctx: &egui::Context, rows: &[Row]) -> StretchWidths {
             .fold(0.0, f32::max);
         (w + 4.0).clamp(lo, hi)
     };
+    let widest = |widths: &mut dyn Iterator<Item = f32>| widths.fold(0.0, f32::max).ceil();
     StretchWidths {
         // The first column's text starts at the rows' left inset.
         port: longest(&|r| r.port.as_str(), MIN_PORT, MAX_PORT) + cells::ROW_INSET,
         source: longest(&|r| r.source.as_str(), MIN_SOURCE, MAX_SOURCE),
         target: longest(&|r| r.target.as_str(), MIN_TARGET, MAX_TARGET),
+        scope: widest(&mut SCOPE_LABELS.iter().map(|l| crate::chrome_pick::face_width(ctx, l))),
+        learn: widest(&mut LEARN_LABELS.iter().map(|&(l, go)| cells::button_width(ctx, l, go))),
+        last: widest(&mut LAST_LABELS.iter().map(|&(l, go)| cells::button_width(ctx, l, go))),
     }
 }
 
@@ -120,17 +166,23 @@ pub(super) fn middle_fit(ui: &egui::Ui, text: &str, font: &egui::FontId, width: 
     "\u{2026}".to_string()
 }
 
-/// The table's columns, shared by the list and the pinned row under it so their cells line up.
-fn columns(tb: egui_extras::TableBuilder<'_>, cols: StretchWidths) -> egui_extras::TableBuilder<'_> {
-    tb.column(egui_extras::Column::remainder().at_least(cols.port).clip(true))
+/// The table's columns, shared by the list and the pinned row under it so their cells line up:
+/// every column at its natural width, the stretch columns each with a third of the `extra` room a
+/// wider window gives. Each width is set here rather than left to egui's remainder columns, whose
+/// sharing out does not honor their least widths (the table overflowed the content by the
+/// difference).
+fn columns(tb: egui_extras::TableBuilder<'_>, cols: StretchWidths, extra: f32) -> egui_extras::TableBuilder<'_> {
+    let more = extra.max(0.0) / 3.0;
+    tb.column(egui_extras::Column::exact(cols.port + more).clip(true))
         .column(egui_extras::Column::exact(COL_CH))
-        .column(egui_extras::Column::remainder().at_least(cols.source).clip(true))
-        .column(egui_extras::Column::remainder().at_least(cols.target).clip(true))
+        .column(egui_extras::Column::exact(cols.source + more).clip(true))
+        .column(egui_extras::Column::exact(cols.target + more).clip(true))
         .column(egui_extras::Column::exact(COL_RANGE))
         .column(egui_extras::Column::exact(COL_THRU))
-        .column(egui_extras::Column::exact(COL_SCOPE))
-        .column(egui_extras::Column::exact(COL_LEARN))
-        .column(egui_extras::Column::exact(COL_DELETE))
+        .column(egui_extras::Column::exact(cols.scope))
+        .column(egui_extras::Column::exact(cols.learn))
+        .column(egui_extras::Column::exact(cols.last))
+        .column(egui_extras::Column::exact(SCROLL_ROOM))
 }
 
 /// The window closed: the draft and the editors go, and a learn the window armed is canceled.
@@ -166,6 +218,72 @@ fn prune(app: &mut StudioApp, rows: &[Row]) {
     }
 }
 
+/// The list (the header and the stored rows, scrolling, its rows at most `list_h` high) and the
+/// row pinned under it (the draft row, or Add mapping), on one set of columns.
+fn tables(app: &mut StudioApp, ui: &mut egui::Ui, rows: &[Row], cols: StretchWidths, list_h: f32, cx: &mut table::Ctx) {
+    let mono = cx.mono.clone();
+    let least = least_list(ui.spacing().item_spacing.y);
+    let extra = ui.available_width() - table_width(cols);
+    let mut tb = egui_extras::TableBuilder::new(ui)
+        .id_salt("midi_mappings")
+        .striped(true)
+        .resizable(false)
+        .vscroll(true)
+        .auto_shrink([false, false])
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .min_scrolled_height(if rows.is_empty() { 0.0 } else { least })
+        .max_scroll_height(if rows.is_empty() { 0.0 } else { list_h });
+    let e = &mut app.midi_learn.edit;
+    if e.scroll_to
+        && let Some(i) = e.selected.as_ref().and_then(|k| rows.iter().position(|r| r.key == *k))
+    {
+        tb = tb.scroll_to_row(i, Some(egui::Align::Center));
+        e.scroll_to = false;
+    }
+    let list = columns(tb, cols, extra)
+        .header(HEADER_H, |mut h| {
+            for (k, name) in ["Port", "Ch", "Source", "Target", "Range", "Pass through", "Scope"].into_iter().enumerate() {
+                h.col(|ui| {
+                    if k == 0 {
+                        ui.add_space(cells::ROW_INSET);
+                    }
+                    ui.label(egui::RichText::new(name).font(mono.clone()).strong().color(TOKENS.text_dim));
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(ROW_H, rows.len(), |mut tr| {
+                let i = tr.index();
+                table::stored_row(app, &mut tr, &rows[i], cx);
+            });
+        });
+    app.midi_learn.edit.push("list", "viewport", list.inner_rect);
+    if app.midi_learn.edit.draft.is_some() {
+        columns(
+            egui_extras::TableBuilder::new(ui)
+                .id_salt("midi_mappings_draft")
+                .resizable(false)
+                .vscroll(false)
+                .auto_shrink([false, true])
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center)),
+            cols,
+            extra,
+        )
+        .body(|mut body| body.row(ROW_H, |mut tr| table::draft_row(app, &mut tr, cx)));
+    } else {
+        let add = cells::add_row(ui);
+        app.midi_learn.edit.push("add", "row", add.rect);
+        app.midi_learn.edit.push(
+            "add",
+            "text",
+            Rect::from_min_size(pos2(add.rect.min.x + cells::ROW_INSET, add.rect.min.y), egui::vec2(0.0, add.rect.height())),
+        );
+        if add.clicked() {
+            app.midi_learn.edit.draft = Some(Draft::new());
+        }
+    }
+}
+
 /// Window > MIDI Mappings.
 pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     app.midi_learn.window = [0.0; 4];
@@ -191,8 +309,16 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         app.midi_learn.edit.draft = Some(Draft::new());
     }
     let cols = stretch_widths(ctx, &rows);
-    let bounds = window_bounds(ctx.content_rect().size(), cols);
+    let measured = app.midi_learn.window_measured;
+    let screen = ctx.content_rect().size();
+    let bounds = window_bounds(screen, cols, measured, rows.is_empty());
     let size = window_size(app.ui.midi_mappings.size, bounds);
+    // A screen narrower than the table: the window stays on it and the table scrolls sideways.
+    let narrow = table_width(cols) + measured.chrome.x > screen.x;
+    let takeover_w =
+        [MapMode::Scaled, MapMode::Jump, MapMode::Pickup].iter().map(|m| crate::chrome_pick::face_width(ctx, m.label())).fold(0.0, f32::max).ceil();
+    let mut content = Rect::NOTHING;
+    let mut top = measured.top;
     let dropped = app.midi_learn.dropped;
     let mut takeover = app.ui.midi_takeover;
     let ports = app.mapping_ports();
@@ -201,11 +327,14 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         .open(&mut open)
         .collapsible(false)
         .resizable(true)
-        .min_size(bounds.0 - CHROME)
-        .max_size(bounds.1 - CHROME)
-        .default_size(size - CHROME)
+        // egui takes a window's size limits as its outer size (the frame and title bar included).
+        .min_size(bounds.0)
+        .max_size(bounds.1)
+        .default_size(size)
         .default_pos(egui::pos2(ctx.content_rect().center().x - size.x / 2.0, crate::theme::TRANSPORT_H + 80.0))
         .show(ctx, |ui| {
+            // The body's content rectangle: the frame's edge and the body padding around it.
+            content = ui.max_rect();
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Hover a control for what it does.").color(TOKENS.text_dim).size(11.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -223,7 +352,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.label("Takeover");
                 crate::chrome::field(ui, |ui| {
-                    crate::chrome_pick::Combo::new("mm_takeover", takeover.label()).width(90.0).show(ui, |ui| {
+                    crate::chrome_pick::Combo::new("mm_takeover", takeover.label()).width(takeover_w).show(ui, |ui| {
                         for m in [MapMode::Scaled, MapMode::Jump, MapMode::Pickup] {
                             crate::chrome_pick::choice_value(ui, &mut takeover, m, m.label());
                         }
@@ -244,71 +373,34 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
             if rows.is_empty() {
                 ui.add(egui::Label::new(egui::RichText::new(EMPTY_TEXT).color(TOKENS.text_dim)).wrap());
             }
-            let mono = cx.mono.clone();
+            top = ui.cursor().min.y - content.min.y;
             // The list scrolls; the pinned row under it (the draft or Add mapping) stays in view.
-            let pinned = ROW_H + ui.spacing().item_spacing.y;
-            let scroll_h = (ui.available_height() - HEADER_H - 4.0 - pinned).max(3.0 * ROW_H);
-            let mut tb = egui_extras::TableBuilder::new(ui)
-                .id_salt("midi_mappings")
-                .striped(true)
-                .resizable(false)
-                .vscroll(true)
-                .auto_shrink([false, false])
-                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .min_scrolled_height(if rows.is_empty() { 0.0 } else { 3.0 * ROW_H })
-                .max_scroll_height(if rows.is_empty() { 0.0 } else { scroll_h });
-            let e = &mut app.midi_learn.edit;
-            if e.scroll_to
-                && let Some(i) = e.selected.as_ref().and_then(|k| rows.iter().position(|r| r.key == *k))
-            {
-                tb = tb.scroll_to_row(i, Some(egui::Align::Center));
-                e.scroll_to = false;
-            }
-            columns(tb, cols)
-                .header(HEADER_H, |mut h| {
-                    for (k, name) in ["Port", "Ch", "Source", "Target", "Range", "Pass through", "Scope", "", ""].into_iter().enumerate() {
-                        h.col(|ui| {
-                            if k == 0 {
-                                ui.add_space(cells::ROW_INSET);
-                            }
-                            ui.label(egui::RichText::new(name).font(mono.clone()).strong().color(TOKENS.text_dim));
-                        });
-                    }
-                })
-                .body(|body| {
-                    body.rows(ROW_H, rows.len(), |mut tr| {
-                        let i = tr.index();
-                        table::stored_row(app, &mut tr, &rows[i], &mut cx);
+            let gap = ui.spacing().item_spacing.y;
+            let hbar = if narrow { HSCROLL_BAR } else { 0.0 };
+            let list_h = (ui.available_height() - HEADER_H - gap - gap - ROW_H - hbar).max(least_list(gap));
+            if narrow {
+                ui.scope(|ui| {
+                    // The sideways bar takes its own room under the pinned row; the list's own bar
+                    // floats as everywhere (so the list and the pinned row keep one set of columns).
+                    ui.spacing_mut().scroll.floating = false;
+                    egui::ScrollArea::horizontal().id_salt("mm_sideways").auto_shrink([false, true]).show(ui, |ui| {
+                        ui.spacing_mut().scroll.floating = true;
+                        ui.set_width(table_width(cols));
+                        tables(app, ui, &rows, cols, list_h, &mut cx);
                     });
                 });
-            if app.midi_learn.edit.draft.is_some() {
-                columns(
-                    egui_extras::TableBuilder::new(ui)
-                        .id_salt("midi_mappings_draft")
-                        .resizable(false)
-                        .vscroll(false)
-                        .auto_shrink([false, true])
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center)),
-                    cols,
-                )
-                .body(|mut body| body.row(ROW_H, |mut tr| table::draft_row(app, &mut tr, &mut cx)));
             } else {
-                let add = cells::add_row(ui);
-                app.midi_learn.edit.push("add", "row", add.rect);
-                app.midi_learn.edit.push(
-                    "add",
-                    "text",
-                    Rect::from_min_size(pos2(add.rect.min.x + cells::ROW_INSET, add.rect.min.y), egui::vec2(0.0, add.rect.height())),
-                );
-                if add.clicked() {
-                    app.midi_learn.edit.draft = Some(Draft::new());
-                }
+                tables(app, ui, &rows, cols, list_h, &mut cx);
             }
         });
     if let Some(r) = r {
         let rect = r.response.rect;
         app.midi_learn.window = mixer::r4(rect);
         app.ui.midi_mappings.size = window_size([rect.width(), rect.height()], bounds).into();
+        if content.is_positive() {
+            app.midi_learn.window_measured = Measured { chrome: rect.size() - content.size(), top };
+            app.midi_learn.edit.push("window", "content", content);
+        }
     }
     let table::Ctx { evs, range_fields, .. } = cx;
     app.midi_learn.range_fields = range_fields;

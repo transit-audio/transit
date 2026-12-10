@@ -69,6 +69,18 @@ pub fn dropdown_with_fields(response: &Response) -> egui::Popup<'static> {
     dropdown(response).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
 }
 
+/// A combo face's text size and its padding (before the text, and on either side of the chevron).
+const FACE_FONT: f32 = 12.0;
+const FACE_PAD: f32 = 8.0;
+
+/// The width of a [`Combo`] face that shows `text` whole: the padding, the text, the padding, the
+/// chevron and the padding (at least 60). A fixed width that must hold every value a face can show
+/// is the widest of these.
+pub fn face_width(ctx: &egui::Context, text: &str) -> f32 {
+    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(text.to_string(), egui::FontId::proportional(FACE_FONT), TOKENS.text));
+    (galley.size().x + 2.0 * FACE_PAD + c::CHEVRON + FACE_PAD).max(60.0)
+}
+
 /// The spec's dropdown: a `surface.inset` face with a 1 px `line` (`line.strong` on hover or while
 /// open), radius 5, 26 high, the value in `text` and a `text.faint` chevron (`text.muted` hot);
 /// its list is a [`dropdown`] popup as wide as the face.
@@ -113,10 +125,9 @@ impl Combo {
 
     /// Draws the face and, while open, the list built by `add`.
     pub fn show<R>(self, ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<Option<R>> {
-        let font = egui::FontId::proportional(12.0);
-        let galley = ui.painter().layout_no_wrap(self.text.clone(), font.clone(), TOKENS.text);
-        let pad = 8.0;
-        let w = self.width.unwrap_or_else(|| (galley.size().x + 2.0 * pad + c::CHEVRON + pad).max(60.0));
+        let font = egui::FontId::proportional(FACE_FONT);
+        let pad = FACE_PAD;
+        let w = self.width.unwrap_or_else(|| face_width(ui.ctx(), &self.text));
         let h = if let Some(h) = self.row {
             h
         } else if self.dense {

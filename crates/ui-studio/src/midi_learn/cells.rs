@@ -193,7 +193,7 @@ pub fn source_editor(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::D
             }
         }
     });
-    let te = crate::chrome::text_field(
+    let te = text_field(
         ui,
         egui::TextEdit::singleline(&mut edit.number)
             .id(ui.id().with(("mm_number", salt)))
@@ -214,18 +214,65 @@ pub fn source_editor(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::D
 pub const KIND_W: f32 = 52.0;
 pub const NUMBER_W: f32 = 56.0;
 
+/// The edge of a row button's option look (Listening..., Replace).
+const GO_EDGE: f32 = 1.0;
+
 /// A row's decision or state button: `go` is the option look (the option fill, `signal` text and
-/// edge) of Listening... and Replace; otherwise the standard button.
+/// edge) of Listening... and Replace; otherwise the standard button. Its face is a cell editor's
+/// ([`EDITOR_H`], inside the row), as wide as its label and `chrome.button.padding` a side.
 pub fn button(ui: &mut egui::Ui, label: &str, go: bool) -> egui::Response {
-    if go {
-        ui.add(
+    button_enabled(ui, label, go, true)
+}
+
+/// [`button`], enabled or not.
+pub fn button_enabled(ui: &mut egui::Ui, label: &str, go: bool, enabled: bool) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding.y = 0.0;
+        let b = if go {
             egui::Button::new(egui::RichText::new(label).color(TOKENS.signal))
                 .fill(TOKENS.toggle_option_fill)
-                .stroke(Stroke::new(1.0, TOKENS.signal)),
-        )
-    } else {
-        ui.button(label)
-    }
+                .stroke(Stroke::new(GO_EDGE, TOKENS.signal))
+        } else {
+            egui::Button::new(label)
+        };
+        ui.add_enabled(enabled, b.min_size(egui::vec2(0.0, EDITOR_H)))
+    })
+    .inner
+}
+
+/// The width egui gives a row button labeled `label` (`go`: the option look of [`button`]): the
+/// label in the font egui sets a button's text in (its widget style's, the Body style in egui
+/// 0.36, not `TextStyle::Button`) and its frame's margins and edge, the widest of its states.
+pub fn button_width(ctx: &egui::Context, label: &str, go: bool) -> f32 {
+    use egui::widget_style::{Classes, WidgetState};
+    let style = ctx.global_style();
+    let classes = Classes::default();
+    let font = style.widget_style(&classes, WidgetState::Inactive).text.font_id;
+    let text = ctx.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, Color32::WHITE).size().x);
+    [WidgetState::Inactive, WidgetState::Hovered, WidgetState::Active]
+        .into_iter()
+        .map(|state| {
+            let frame = style.button_style(&classes, state).frame;
+            let edge = if go { GO_EDGE } else { frame.stroke.width };
+            text + frame.inner_margin.sum().x + frame.outer_margin.sum().x + 2.0 * edge
+        })
+        .fold(0.0, f32::max)
+}
+
+/// A line of editors across a cell, as tall as the row so the faces in it center on the row (a
+/// horizontal line takes its height from the spacing in force when it starts, not from what is
+/// set inside it).
+pub fn line<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    ui.spacing_mut().interact_size.y = ROW_H;
+    ui.horizontal(add)
+}
+
+/// A text field in a cell (the draft row's Target, a source's number): the field's look on a cell
+/// editor's face ([`EDITOR_H`]), so it lies inside its row as the compact combos do; the chrome's
+/// own field is 26 high and a row is [`ROW_H`].
+pub fn text_field(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+    let edit = edit.min_size(egui::vec2(0.0, EDITOR_H)).vertical_align(egui::Align::Center);
+    crate::chrome::field(ui, |ui| ui.add(edit))
 }
 
 /// The Add mapping row: a full-width row with a dashed top edge, the plus glyph and the label at
