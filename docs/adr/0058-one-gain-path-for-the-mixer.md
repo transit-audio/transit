@@ -852,7 +852,9 @@ Proposed 2026-12-10, found while building slice G4 (#526) and reviewed with it (
 
 ### H.3 Decision 16, storage
 
-10. **Per-send hand state may be fixed storage per strip**: one allocation made with the strip on the control thread (the fader or master level, the static trim, the output's two rows, and each of the ten send slots' level and two rows), counted in `strip_bytes`, and swapped, not copied, when a reused plan adopts the strip. This replaces "a per-plan table sized by the strip's send count" for G4, following G2's send gates. The strip pool's spare strip in each worker cell carries one such allocation that plan admission does not count; it is made when the pool starts, on the control thread.
+10. **Per-send hand state may be fixed storage per strip**: one allocation made with the strip on the control thread (the fader or master level, the static trim, the output's two rows, and each of the ten send slots' level and two rows), counted in `strip_bytes`, and swapped, not copied, when a reused plan adopts the strip. This replaces "a per-plan table sized by the strip's send count" for G4, following G2's send gates. The strip pool's spare strip in each worker cell carries one such allocation that plan admission does not count; it is made when the pool starts, on the control thread. The allocation is 9,312 bytes on a 64-bit target (`size_of::<HandRamps>()`, pinned by the test `a_strips_hand_state_is_the_size_the_record_states`), so a pool of 256 cells holds 2,383,872 bytes (about 2.27 MiB) of it.
+
+**Stated limit.** A pan return that ends inside a block keeps its captured held row until the next block starts, so a partition of smaller blocks drops it sooner: the raw row state differs between partitions for that while, but nothing reads the held row once its return has ended, so the audio is identical.
 
 ## Related
 
