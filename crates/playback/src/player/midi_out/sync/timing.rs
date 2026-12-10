@@ -29,13 +29,7 @@ const NS: i128 = 1_000_000_000;
 pub(super) fn aligned_sixteenth(map: &TempoMap, rate: SampleRate, position: Samples) -> Option<i64> {
     let sample = |n: i64| map.tick_to_samples(n.saturating_mul(SIXTEENTH), rate);
     let ticks = map.samples_to_ticks_f(position, rate);
-    let mut n = (ticks / SIXTEENTH as f64).floor() as i64;
-    while sample(n) < position {
-        n = n.saturating_add(1);
-    }
-    while n > i64::MIN && sample(n - 1) >= position {
-        n -= 1;
-    }
+    let n = first_not_before((ticks / SIXTEENTH as f64).floor() as i64, |n| sample(n) < position);
     (sample(n) == position).then_some(n)
 }
 
@@ -113,14 +107,7 @@ impl<'a> Progression<'a> {
     /// The first sixteenth whose sample is at or after `p`.
     pub(super) fn first_at_or_after(&self, p: f64) -> i64 {
         let ticks = self.map.samples_to_ticks_f(p.floor() as Samples, self.rate);
-        let mut n = (ticks / SIXTEENTH as f64).floor() as i64;
-        while (self.sample(n) as f64) < p {
-            n = n.saturating_add(1);
-        }
-        while n > i64::MIN && (self.sample(n - 1) as f64) >= p {
-            n -= 1;
-        }
-        n
+        first_not_before((ticks / SIXTEENTH as f64).floor() as i64, |n| (self.sample(n) as f64) < p)
     }
 
     /// The sixteenth the anchor's position is exactly aligned to, if any.
@@ -271,14 +258,7 @@ impl<'a> Progression<'a> {
     /// The first clock crossing at or after the session position `p`.
     pub(super) fn first_crossing_at_or_after(&self, p: f64) -> i64 {
         let ticks = self.map.samples_to_ticks_f((p - self.shift.samples).floor() as Samples, self.rate) - self.shift.ticks as f64;
-        let mut k = (ticks / CLOCK_TICKS as f64).floor() as i64;
-        while self.crossing(k) < p {
-            k = k.saturating_add(1);
-        }
-        while k > i64::MIN && self.crossing(k - 1) >= p {
-            k -= 1;
-        }
-        k
+        first_not_before((ticks / CLOCK_TICKS as f64).floor() as i64, |k| self.crossing(k) < p)
     }
 
     /// The sync deadline of the fractional session position `s` (at or after the anchor in this
@@ -359,6 +339,31 @@ pub(super) const BAR_SEARCH: usize = 64;
 /// which side of a cycle's end a crossing falls on: a crossing on the end belongs to the next lap.
 pub(super) fn on_or_after(s: f64, p: f64) -> bool {
     s >= p - HALF_SAMPLE
+}
+
+/// The most steps a position search corrects its estimate by, each way. The estimate comes from the
+/// inverse conversion of the same tempo map, so a search takes one or two steps; the cap only ends a
+/// search at the limits of the arithmetic (where the conversions lose whole samples or saturate).
+pub(super) const SEARCH_STEPS: u32 = 64;
+
+/// The first index from the estimate `n` whose position is not before the searched one (`before`
+/// says it is), the positions increasing with the index: stepped up while `n`'s is before, then down
+/// while `n - 1`'s is not. Each way takes at most [`SEARCH_STEPS`] steps; at the cap the index
+/// reached is the result.
+pub(super) fn first_not_before(mut n: i64, before: impl Fn(i64) -> bool) -> i64 {
+    for _ in 0..SEARCH_STEPS {
+        if !before(n) {
+            break;
+        }
+        n = n.saturating_add(1);
+    }
+    for _ in 0..SEARCH_STEPS {
+        if n == i64::MIN || before(n - 1) {
+            break;
+        }
+        n -= 1;
+    }
+    n
 }
 
 /// Model ticks per MIDI clock (24 per quarter).

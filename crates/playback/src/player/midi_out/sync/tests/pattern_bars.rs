@@ -182,3 +182,21 @@ fn the_bar_line_search_looks_through_at_most_64_bars() {
     assert_eq!(prog.first_bar_from(10, prog.bar_position(10) + 0.6), Some(11), "one further before it is not");
     assert_eq!(prog.first_bar_on_or_after(f64::INFINITY), None);
 }
+
+/// The clock-crossing and sixteenth searches correct their estimate by at most 64 steps each way
+/// (review r2 of M1): an ordinary search ends where the position is, and one at the limits of the
+/// arithmetic (an infinite position, where the old loops could not end) ends at the cap.
+#[test]
+fn the_crossing_and_sixteenth_searches_correct_their_estimate_by_at_most_64_steps() {
+    assert_eq!(timing::first_not_before(10, |n| n < 3), 3);
+    assert_eq!(timing::first_not_before(-5, |n| n < 3), 3);
+    assert_eq!(timing::first_not_before(0, |_| true), 64, "always before: 64 steps up");
+    assert_eq!(timing::first_not_before(0, |_| false), -64, "never before: 64 steps down");
+    let map = TempoMap::default();
+    let event = record(0, AppliedKind::Start, 0, true, 48_000);
+    let prog = timing::Progression::new(&event, &map, 0).unwrap();
+    assert_eq!(prog.first_crossing_at_or_after(1000.0), 1, "a clock period is 1000 samples");
+    assert_eq!(prog.first_at_or_after(6000.5), 2, "a sixteenth is 6000 samples");
+    let _ = prog.first_crossing_at_or_after(f64::INFINITY);
+    let _ = prog.first_at_or_after(f64::INFINITY);
+}
