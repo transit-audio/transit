@@ -275,6 +275,33 @@ fn stopped_monitoring_carries_a_ramp_and_playback_starts_on_the_target() {
 }
 
 #[test]
+fn playback_started_mid_ramp_carries_the_rest_of_a_ramp_begun_while_stopped() {
+    // Moved at 1,024 while stopped; the transport plays 480 samples later, halfway through the
+    // 960-sample ramp: the played samples go on with the same ramp (its counter counts every rendered
+    // sample, stopped or playing), landing on the target at the ramp's 960th sample (ADR 0058,
+    // decision 15 and the G4 amendment's H.2).
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.input_monitor = true;
+    let moved = with(&s, |x| x.track_mut(t).unwrap().mixer.volume_db = -6.0);
+    let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+    let acts = [(0, Act::Stop), (1_024, Act::Publish(moved)), (1_504, Act::Play)];
+    let out = every_partition("playback mid-ramp", &s, 48_000, 4_096, &acts);
+    for (n, &x) in out[0].iter().enumerate() {
+        let want = if n < 1_024 { 1.0 } else { ramp(1.0, g, n - 1_023, 960) as f32 };
+        assert_eq!(x.to_bits(), want.to_bits(), "sample {n}");
+    }
+    assert!(out[0][1_504] < out[0][1_503] && out[0][1_504] > g as f32, "the first played sample is mid-ramp");
+    assert_eq!(out[0][1_024 + 959].to_bits(), db_to_gain_f64(-6.0, FADER_CAP_DB).to_bits(), "on the target at the ramp's 960th sample");
+}
+
+#[test]
+fn a_strips_hand_state_is_the_size_the_record_states() {
+    // The G4 amendment (H.3) states this figure; a strip pool's spare cell carries one each.
+    assert_eq!(size_of::<HandRamps>(), 9_312, "size of HandRamps on a 64-bit target");
+}
+
+#[test]
 fn the_phase_invert_crosses_zero_over_5_ms_by_the_linear_law() {
     for (rate, ns) in [(48_000u32, 240usize), (44_100, 221)] {
         let (s, t) = dc(rate);
