@@ -122,7 +122,8 @@ fn a_loop_record_while_an_unaligned_song_position_start_is_unsent_keeps_its_sixt
         let cycle = Range { start: 0, end: 4 * 96_000 };
         rig.feed(looped(record(1, AppliedKind::Loop, 5_800, true, 52_800), cycle), now);
         wires.extend(rig.run_all(now, host(96_000)));
-        let transport: Vec<(Message, u64, bool)> = wires.iter().filter(|w| w.message != Message::Clock).map(|w| (w.message, w.deadline_ns, w.late)).collect();
+        let transport: Vec<(Message, u64, bool)> =
+            wires.iter().filter(|w| w.message != Message::Clock).map(|w| (w.message, w.deadline_ns, w.late)).collect();
         assert_eq!(transport, [(Message::SongPosition(1), now, true), (Message::Continue, now, true)], "clock {}", config.clock);
         assert_eq!(rig.sender.counts(0).gaps, 0, "clock {}", config.clock);
         if config.clock {
@@ -152,8 +153,11 @@ fn a_crossing_inside_the_start_lead_is_left_out_only_above_625_bpm() {
         assert!(start.abs_diff(at(bar_frame) - 5_000_000) <= 1, "{bpm} BPM: the Start 5 ms before the bar line");
         let ticks: Vec<u64> = wires.iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
         let left_out: Vec<u64> = if bpm > 625.0 { vec![bar_frame - period] } else { Vec::new() };
-        let expected: Vec<u64> =
-            (0..=50).map(|k| 48_000 + k * period).filter(|f| !left_out.contains(f)).map(|f| if f < bar_frame { at(f).min(start) } else { at(f) }).collect();
+        let expected: Vec<u64> = (0..=50)
+            .map(|k| 48_000 + k * period)
+            .filter(|f| !left_out.contains(f))
+            .map(|f| if f < bar_frame { at(f).min(start) } else { at(f) })
+            .collect();
         assert_eq!(ticks, expected, "{bpm} BPM");
     }
 }
