@@ -541,7 +541,13 @@ fn a_block_with_the_gate_closed_throughout_keeps_the_target_the_open_render_woul
                     }
                     _ => {}
                 }
-                let next = if done < 4_096 { 4_096 } else if done < 8_192 { 8_192 } else { 9_216 };
+                let next = if done < 4_096 {
+                    4_096
+                } else if done < 8_192 {
+                    8_192
+                } else {
+                    9_216
+                };
                 let n = sizes[j % sizes.len()].min(next - done);
                 j += 1;
                 rig.eng.render_active(start + done as i64, n, &mut buf);
