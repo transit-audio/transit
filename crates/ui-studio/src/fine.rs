@@ -194,9 +194,9 @@ pub fn exact_text(v: f32) -> String {
 /// `R46.875` for 0.46875, where the readout rounds both to `R47`) (#778).
 ///
 /// `panners` is how many panners hold the balance (`mixer::pans_for`): a stereo track keeps it as
-/// two, which hold a balance between -0.5 and 0.5 to half the precision of an `f32` (the moving
-/// panner sits between -1 and 1, its step twice the balance's), so a typed `R14` reads back as
-/// 0.13999999. The field opens on the shortest text that stores the same panners, `R14`, so what
+/// two, which hold a balance between L25 and R25 more coarsely than an `f32` (the moving panner
+/// sits between -1 and -0.5, where its step is larger than the balance's), so a typed `R14` reads
+/// back as 0.13999999. The field opens on the shortest text that stores the same panners, `R14`, so what
 /// was typed is what the field shows again.
 pub fn edit_text_pan(b: f32, panners: usize) -> String {
     if b == 0.0 {

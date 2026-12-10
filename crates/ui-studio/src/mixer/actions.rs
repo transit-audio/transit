@@ -89,8 +89,8 @@ impl StudioApp {
     }
 
     /// What `v` reads back as once set on `t` ([`Self::value_of`] after [`Self::set_value`]): `v`
-    /// itself, except a stereo track's balance, which its two panners hold to half the precision
-    /// between -0.5 and 0.5 ([`stored_balance`]).
+    /// itself, except a stereo track's balance, which its two panners hold more coarsely than an
+    /// `f32` between L25 and R25 ([`stored_balance`]).
     pub fn stored_as(&self, t: Target, v: f32) -> f32 {
         match t {
             Target::Pan(id) => stored_balance(v, self.engine.session().track(id).map_or(1, |tr| tr.mixer.pan.len())),

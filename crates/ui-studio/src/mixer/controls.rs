@@ -37,8 +37,9 @@ pub fn balance_of(pan: &[f32]) -> f32 {
 }
 
 /// The balance `b` reads back as once set on `panners` panners: `b` itself on a mono track, and on
-/// a stereo one the balance of [`pans_for`], which between -0.5 and 0.5 can be an `f32` step off
-/// (R14 is stored as 0.13999999: the moving panner, -0.72, has half the balance's precision).
+/// a stereo one the balance of [`pans_for`], which between L25 and R25 can be off by an `f32` step
+/// or more (R14 is stored as 0.13999999: the moving panner, -0.72, is held more coarsely than the
+/// balance).
 pub fn stored_balance(b: f32, panners: usize) -> f32 {
     if panners < 2 { b } else { balance_of(&pans_for(b, panners)) }
 }
