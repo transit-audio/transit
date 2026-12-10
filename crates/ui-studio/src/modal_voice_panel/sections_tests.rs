@@ -175,3 +175,75 @@ fn a_knob_drag_is_one_undo_step_and_writes_its_parameter() {
     assert_eq!(t.undo_len(), undo + 1);
     let _ = models::MODEL_TEXT;
 }
+
+/// The Mallet's range map as painted: each range name's glyphs (clipped as painted) and the
+/// `signal` rectangles of the marker inside the marker's extent.
+fn painted_map(t: &T, map: &crate::instrument_editor::marks::RangeMapRecord) -> (Vec<(String, egui::Rect)>, Vec<egui::Rect>) {
+    let strip = egui::Rect::from_min_max(egui::pos2(map.strip[0], map.strip[1]), egui::pos2(map.strip[2], map.strip[3]));
+    let extent = egui::Rect::from_min_max(egui::pos2(map.mark[0], map.mark[1]), egui::pos2(map.mark[2], map.mark[3]));
+    let names: Vec<&str> = map.zones.iter().map(|z| z.0.as_str()).collect();
+    let (mut texts, mut marks) = (Vec::new(), Vec::new());
+    fn walk(s: &egui::Shape, clip: egui::Rect, f: &mut dyn FnMut(&egui::Shape, egui::Rect)) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, clip, f)),
+            s => f(s, clip),
+        }
+    }
+    for c in &t.shapes {
+        walk(&c.shape, c.clip_rect, &mut |s, clip| match s {
+            egui::Shape::Text(x) if names.contains(&x.galley.text()) => {
+                let r = x.galley.mesh_bounds.translate(x.pos.to_vec2()).intersect(clip);
+                if strip.contains(r.center()) && r.is_positive() {
+                    texts.push((x.galley.text().to_string(), r));
+                }
+            }
+            egui::Shape::Rect(r) if r.fill == crate::theme::TOKENS.signal && extent.expand(0.01).contains_rect(r.rect) => marks.push(r.rect),
+            _ => {}
+        });
+    }
+    (texts, marks)
+}
+
+/// #778: the Mallet's marker never crosses a range's name (at 50%, the default, it sat on `MALLET`).
+/// Painted shapes at the design width and the minimum, at 1 and 1.5 pixels per point, over the
+/// Mallet's travel: no marker rectangle meets a name's glyphs, the marker still reaches above and
+/// below the strip, and it is whole away from the names.
+#[test]
+fn the_mallet_marker_breaks_around_the_range_names() {
+    for ppp in [1.0, 1.5] {
+        for width in [super::DESIGN_WIDTH, super::MIN_WIDTH] {
+            let (mut t, tr) = super::width_tests::open_at(width, ppp, None);
+            t.set(tr, "model", 0.0);
+            let mut broken = 0;
+            for i in 0..=40 {
+                let mallet = i as f32 * 2.5;
+                t.set(tr, "mallet", mallet);
+                let map = t.panel(tr).range_map.expect("the range map");
+                let (texts, marks) = painted_map(&t, &map);
+                let at = format!("Mallet {mallet} at {width} @{ppp}");
+                assert_eq!(texts.len(), 4, "{at}: the four names painted");
+                assert!(!marks.is_empty() && marks.len() <= 2, "{at}: {marks:?}");
+                for m in &marks {
+                    for (name, r) in &texts {
+                        assert!(!m.shrink(0.01).intersects(*r), "{at}: the marker {m:?} crosses {name} {r:?}");
+                    }
+                }
+                let top = marks.iter().map(|m| m.min.y).fold(f32::MAX, f32::min);
+                let bottom = marks.iter().map(|m| m.max.y).fold(f32::MIN, f32::max);
+                assert!((top - map.mark[1]).abs() < 0.01 && (bottom - map.mark[3]).abs() < 0.01, "{at}: the marker's reach");
+                assert!(top < map.strip[1] && bottom > map.strip[3], "{at}: above and below the strip");
+                if marks.len() == 2 {
+                    broken += 1;
+                }
+                let painted: Vec<[f32; 4]> = marks.iter().map(|m| [m.min.x, m.min.y, m.max.x, m.max.y]).collect();
+                assert_eq!(painted, map.mark_pieces, "{at}: the record is what was painted");
+            }
+            // At the default it sits on MALLET, so it breaks there; elsewhere it is whole.
+            assert!(broken > 0 && broken < 41, "{width} @{ppp}: broken {broken} times");
+            t.set(tr, "mallet", 50.0);
+            assert_eq!(t.panel(tr).range_map.unwrap().mark_pieces.len(), 2, "{width} @{ppp}: broken at the default");
+            t.set(tr, "mallet", 0.0);
+            assert_eq!(t.panel(tr).range_map.unwrap().mark_pieces.len(), 1, "{width} @{ppp}: whole at the left end");
+        }
+    }
+}

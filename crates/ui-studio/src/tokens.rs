@@ -438,6 +438,8 @@ pub mod range_map {
     pub const MARK_WIDTH: f32 = 2.0;
     /// How far the marker reaches above and below the strip.
     pub const MARK_OVERHANG: f32 = 3.0;
+    /// The marker breaks around a zone name it would cross, this far clear of the name's glyphs.
+    pub const MARK_GAP: f32 = 2.0;
     pub const FONT: TypeRole = role(Family::Mono, 500, 9.0, 0.0, false, Some(Ink::TextFaint));
 }
 

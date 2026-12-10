@@ -188,6 +188,7 @@ fn component_metrics_match_tokens_json() {
         ("rangeMap/height", tokens::range_map::HEIGHT),
         ("rangeMap/markWidth", tokens::range_map::MARK_WIDTH),
         ("rangeMap/markOverhang", tokens::range_map::MARK_OVERHANG),
+        ("rangeMap/markGap", tokens::range_map::MARK_GAP),
         ("rangeMap/font/size", tokens::range_map::FONT.size),
         ("rangeMap/font/tracking", tokens::range_map::FONT.tracking),
         ("rangeMap/font/weight", f32::from(tokens::range_map::FONT.weight)),
