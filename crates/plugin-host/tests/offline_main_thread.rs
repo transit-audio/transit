@@ -146,6 +146,7 @@ fn make_offline(host: &Host, log: &Arc<Log>) -> transit_plugin_host::Pending<(Bo
     })
 }
 
+// timing: stall-bound a job on the real host thread (or the draining thread) under test; STALL (30 s) guard
 fn ready<T>(pending: &transit_plugin_host::Pending<T>) -> T {
     let deadline = Instant::now() + STALL;
     loop {
@@ -157,6 +158,7 @@ fn ready<T>(pending: &transit_plugin_host::Pending<T>) -> T {
     }
 }
 
+// timing: stall-bound an offline servicing entry on the real host thread under test; STALL (30 s) guard
 fn serviced(host: &Host, render: RenderId, insts: &[OfflineInstance]) -> Vec<OfflineServiced> {
     let mut s = host.service_offline(render, insts);
     let deadline = Instant::now() + STALL;

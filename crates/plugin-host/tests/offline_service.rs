@@ -108,6 +108,7 @@ fn host() -> (Host, Arc<Mutex<Vec<&'static str>>>) {
 }
 
 /// Waits until the host thread's loop has run `n` more ticks.
+// timing: stall-bound the host thread's own loop is the subject (its ticks); STALL (30 s) is a stall guard, never a measurement
 fn ticks(steps: &Mutex<Vec<&'static str>>, n: usize) {
     let count = |s: &Mutex<Vec<&'static str>>| s.lock().unwrap().iter().filter(|x| **x == "tick").count();
     let want = count(steps) + n;
@@ -118,6 +119,7 @@ fn ticks(steps: &Mutex<Vec<&'static str>>, n: usize) {
     }
 }
 
+// timing: stall-bound a state job on the real host thread under test; STALL (30 s) guard
 fn finish<T>(mut job: StateJob<T>) -> T {
     let deadline = Instant::now() + STALL;
     loop {
@@ -131,6 +133,7 @@ fn finish<T>(mut job: StateJob<T>) -> T {
 }
 
 /// One offline service, polled to its end, as a render polls it between slices.
+// timing: stall-bound an offline servicing entry on the real host thread under test; STALL (30 s) guard
 fn serviced(host: &Host, render: RenderId, inst: &OfflineInstance) -> Vec<OfflineServiced> {
     let mut s = host.service_offline(render, std::slice::from_ref(inst));
     let deadline = Instant::now() + STALL;
@@ -199,6 +202,7 @@ fn clap_block(p: &mut Box<dyn Plugin>) -> Vec<f32> {
 /// thread: `stop_processing`, `deactivate` and `activate` there, no park. A parameter change queued
 /// at that boundary reaches the next block. Every output sample equals a render without the
 /// request: no faded-silence block.
+// timing: host-timeout every wait gives up after STALL (30 s), past the 10 s request timeout
 #[test]
 fn a_clap_restart_asked_mid_render_is_serviced_before_the_next_block_with_no_silence() {
     let (host, steps) = host();
@@ -260,6 +264,7 @@ fn base_calls(log: &[(String, u64)], what: &str) -> usize {
 /// H.2's negative control, kept as a test: the same offline service sent as an ordinary job runs
 /// inside the host-call scope, so the format defers it: the restart never happens, and the result
 /// is Failed with the request still pending.
+// timing: host-timeout every wait gives up after STALL (30 s), past the 10 s request timeout
 #[test]
 fn the_offline_service_sent_as_an_ordinary_job_restarts_nothing() {
     let (host, _steps) = host();
@@ -285,6 +290,7 @@ fn the_offline_service_sent_as_an_ordinary_job_restarts_nothing() {
 /// instance that is not processing asks for a restart and a callback (a live tick would answer
 /// both at once, under its lock); several ticks later neither ran, and the offline servicing entry
 /// runs both on the main thread.
+// timing: host-timeout every wait gives up after STALL (30 s), past the 10 s request timeout
 #[test]
 fn the_ticks_never_service_an_offline_clap_instance() {
     let (host, steps) = host();
@@ -336,6 +342,7 @@ fn vst3_block(p: &mut Box<dyn Plugin>) -> Vec<f32> {
 /// load its render asked the host thread for). The ticks leave the offline instance alone; the
 /// offline servicing entry reactivates it on its main thread before the next block, and reports
 /// the new latency; the render equals one without the request.
+// timing: host-timeout every wait gives up after STALL (30 s), past the 10 s request timeout
 #[test]
 fn a_vst3_restart_component_mid_render_is_serviced_before_the_next_block() {
     let (host, steps) = host();
