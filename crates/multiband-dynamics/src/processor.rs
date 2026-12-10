@@ -136,7 +136,8 @@ impl Band {
         self.b = flush_state(ut + (self.b - ut) * c);
         let (r, b) = (self.r as f32, self.b as f32);
         let k = depth * on;
-        let change = k * (up * b - down * r);
+        // The gain change in f64 from the f64 states, rounded once to f32 (decision 7).
+        let change = (f64::from(k) * (f64::from(up) * self.b - f64::from(down) * self.r)) as f32;
         let gain = math::db_to_gain(change) * (1.0 + on * (gs - 1.0));
         meter[Meters::BOOST] = meter[Meters::BOOST].max(k * up * b);
         meter[Meters::REDUCTION] = meter[Meters::REDUCTION].max(k * down * r);
@@ -347,8 +348,18 @@ impl MultibandDynamics {
             let up = self.upward.next();
             let gin = self.input.next();
             let gout = self.output.next();
+            // A crossover that is gliding gets its coefficients every sample, for as long as it glides:
+            // on the 16-sample tick alone its steps put a click above the bound once the band gains
+            // differ (decision 14). A settled crossover changes nothing, so the steady cost is the same.
+            let (glide1, glide2) = (self.f1.cur != self.f1.target, self.f2.cur != self.f2.target);
             self.f1.next();
             self.f2.next();
+            if glide1 {
+                self.c1 = Coefs::at(math::exp2(self.f1.cur), self.sr);
+            }
+            if glide2 {
+                self.c2 = Coefs::at(math::exp2(self.f2.cur), self.sr);
+            }
             self.time.next();
             let mut d = [0.0f32; BANDS];
             for (c, ch) in io[..nch].iter_mut().enumerate() {

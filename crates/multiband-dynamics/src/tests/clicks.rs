@@ -9,12 +9,12 @@
 //! sits above its lower threshold, so the boost is 0 and Upward moves nothing (with or without
 //! smoothing). That step uses -50 dBFS, below the lower thresholds, where Upward has work to do.
 //!
-//! Input and the two crossovers change the levels the bands' detectors see, and at Depth 100 the
-//! dynamics answer that change with their own attack, which puts more above 12 kHz than the bound
-//! allows (measured: Input -49.5 dB, Low · Mid -50.1 dB, Mid · High -59.0 dB). The same 48 dB rise made
-//! by the source (a fade with the Input smoother's own shape) gives the same figure as the Input step,
-//! so the parameter adds nothing to it. Those three are held to the bound at Depth 0, where the
-//! parameter's own smoothing is all there is, and their negative controls run at Depth 100.
+//! Input is a pure gain before the detectors: at Depth 100 the dynamics answer its 48 dB rise with their
+//! own attack, which puts more above 12 kHz than the bound allows (measured -49.5 dB), and the same rise
+//! made by the source (a fade with the Input smoother's own shape) measures the same, so the parameter
+//! adds nothing to it. Input alone is held to the bound at Depth 0 and to the source's figure at Depth
+//! 100. The crossovers meet the bound at Depth 0 and at Depth 100: a gliding crossover's coefficients
+//! are recomputed every sample (on the 16-sample tick alone they measured -50.1 and -59.0 dB).
 
 use super::prepared;
 use crate::{BandControl, Control};
@@ -128,12 +128,14 @@ fn source_fade_db() -> f64 {
 #[test]
 fn smoothed_steps_stay_under_the_bound_and_unsmoothed_ones_break_it() {
     let low = |c| Control::Band(0, c);
-    let steps: [(Control, f32, f32, f32); 7] = [
+    let steps: [(Control, f32, f32, f32); 9] = [
         (Control::Depth, 0.0, 100.0, MINUS_6),
         (Control::Downward, 0.0, 100.0, MINUS_6),
         (Control::Upward, 0.0, 100.0, MINUS_50),
         (Control::Output, -24.0, 24.0, MINUS_6),
         (low(BandControl::Gain), -24.0, 24.0, MINUS_6),
+        (Control::XoverLow, 90.0, 400.0, MINUS_6),
+        (Control::XoverHigh, 2_500.0, 600.0, MINUS_6),
         (low(BandControl::Solo), 0.0, 1.0, MINUS_6),
         (low(BandControl::On), 1.0, 0.0, MINUS_6),
     ];
@@ -153,31 +155,27 @@ fn smoothed_steps_stay_under_the_bound_and_unsmoothed_ones_break_it() {
 }
 
 #[test]
-fn level_moving_steps_are_smooth_themselves_and_add_nothing_to_the_dynamics_answer() {
-    let steps: [(Control, f32, f32); 3] = [(Control::Input, -24.0, 24.0), (Control::XoverLow, 90.0, 400.0), (Control::XoverHigh, 2_500.0, 600.0)];
-    let mut failures = Vec::new();
-    for (c, from, to) in steps {
+fn the_input_step_is_smooth_itself_and_adds_nothing_to_the_dynamics_answer() {
+    let (c, from, to) = (Control::Input, -24.0, 24.0);
+    let quiet = click_db_with(c, from, to, MINUS_6, false, 0.0);
+    let full = click_db(c, from, to, MINUS_6, false);
+    let hard = click_db(c, from, to, MINUS_6, true);
+    let fade = source_fade_db();
+    std::eprintln!(
+        "click Input {from} -> {to}: smoothed at Depth 0 {quiet:.1} dB, at Depth 100 {full:.1} dB, unsmoothed at Depth 100 {hard:.1} dB, the same rise from the source {fade:.1} dB"
+    );
+    assert!(quiet <= -60.0, "smoothed at Depth 0 leaves {quiet} dB");
+    assert!(hard > -60.0 && hard >= full + 20.0, "unsmoothed at Depth 100 leaves only {hard} dB (smoothed {full} dB)");
+    assert!((full - fade).abs() <= 0.5, "Input step {full} dB vs the source's own fade {fade} dB");
+}
+
+#[test]
+fn crossover_steps_meet_the_bound_at_depth_zero_too() {
+    for (c, from, to) in [(Control::XoverLow, 90.0f32, 400.0f32), (Control::XoverHigh, 2_500.0, 600.0)] {
         let quiet = click_db_with(c, from, to, MINUS_6, false, 0.0);
-        let full = click_db(c, from, to, MINUS_6, false);
-        let hard = click_db(c, from, to, MINUS_6, true);
-        std::eprintln!(
-            "click {c:?} {from} -> {to}: smoothed at Depth 0 {quiet:.1} dB, at Depth 100 {full:.1} dB, unsmoothed at Depth 100 {hard:.1} dB"
-        );
-        if quiet > -60.0 {
-            failures.push(std::format!("{c:?}: smoothed at Depth 0 leaves {quiet} dB"));
-        }
-        if hard <= -60.0 || hard < full + 20.0 {
-            failures.push(std::format!("{c:?}: unsmoothed at Depth 100 leaves only {hard} dB (smoothed {full} dB)"));
-        }
-        if c == Control::Input {
-            let fade = source_fade_db();
-            std::eprintln!("click: the same rise from the source {fade:.1} dB");
-            if (full - fade).abs() > 0.5 {
-                failures.push(std::format!("Input step {full} dB vs the source's own fade {fade} dB"));
-            }
-        }
+        std::eprintln!("click {c:?} {from} -> {to}: smoothed at Depth 0 {quiet:.1} dB");
+        assert!(quiet <= -60.0, "{c:?}: smoothed at Depth 0 leaves {quiet} dB");
     }
-    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 #[test]

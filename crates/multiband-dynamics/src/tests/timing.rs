@@ -119,3 +119,22 @@ fn the_detectors_fall_in_their_fixed_times() {
         }
     }
 }
+
+#[test]
+fn the_gain_change_is_rounded_once_from_the_f64_states() {
+    // A boost of 20.0000009 dB against a reduction of 20 dB: rounded once, the change is 9e-7 dB and
+    // the gain 1.0000001; rounding each state to f32 first (both to 20.0) would make it exactly 1.
+    let mut p = prepared(SR, 1);
+    let band = &mut p.bands[0];
+    band.fall = 0.0;
+    // Coefficients of 1 hold both states, and a level between the thresholds makes both targets 0, so
+    // `target + (state - target)·1` returns each state exactly.
+    band.att = 1.0;
+    band.rel = 1.0;
+    band.b = 20.000_000_9;
+    band.r = 20.0;
+    let mut m = [0.0f32; 4];
+    let (gain, _) = band.tick(lin(-30.0), 1.0, 1.0, 1.0, &mut m);
+    assert_eq!((band.b, band.r), (20.000_000_9, 20.0));
+    assert_eq!(gain, 1.000_000_1, "gain {gain}");
+}
