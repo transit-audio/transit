@@ -383,8 +383,9 @@ mod tests {
                 .collect();
             let m = Matrix::new(rows.iter().copied());
             let mut v = [0.0f32; NSRC];
-            for (s, x) in v.iter_mut().enumerate() {
-                let [lo, hi] = source_range(s);
+            for (s, x) in v.iter_mut().enumerate().skip(1) {
+                // The ranges the voices feed (written out here, not read from `source_range`).
+                let [lo, hi] = if [src::LFO1, src::LFO2, src::KEY, src::PITCH_BEND, src::RANDOM].contains(&s) { [-1.0, 1.0] } else { [0.0, 1.0] };
                 // The ends themselves as often as the inside.
                 let t = match next() % 4 {
                     0 => 0.0,
