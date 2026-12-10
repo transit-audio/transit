@@ -269,3 +269,14 @@ bullets = [
   "MIDI controllers: a Start, Stop or Continue pressed on one controller is no longer lost when another MIDI device is plugged in, unplugged or replugged at that moment (#733).",
   "MIDI clock: while transit is stopped, the clock it sends now follows the audio interface's clock, keeps its beat when the audio device is changed or reconnected, and no longer faults if the audio stream pauses (#733).",
 ]
+
+[[entries]]
+id = "landing-aaad7f5f"
+kind = "landing"
+date = 2026-12-10T00:40:00Z
+url = "https://github.com/transit-audio/transit/compare/6b6f4932...aaad7f5f"
+bullets = [
+  "Piano roll: the editor stays on the clip you are editing while the song plays elsewhere, and double-clicking a clip always brings it into view (#785).",
+  "Tempo: a tempo change is now refused while recording or during a real-time render, with a message saying why (#784). This is the first step toward tempo changes that keep the beat during play.",
+  "Design record: ADR 0066, a tempo change during play keeps the bar and beat (accepted by the maintainer). Not built yet beyond the refusal above.",
+]
