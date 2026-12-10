@@ -1,6 +1,7 @@
 //! The Texture insert's panel (#241), driven the way a user drives it: it is in the insert picker,
 //! its fixed window lists every parameter with the credit under it, Freeze latches on a click and
-//! Seed holds only while the pointer holds it down, wherever the pointer goes meanwhile.
+//! Seed holds only while the pointer holds it down, wherever the pointer goes meanwhile; a Seed
+//! held on from elsewhere is left alone.
 
 use crate::{Services, StudioApp};
 use serde_json::json;
@@ -83,19 +84,27 @@ impl T {
     }
 }
 
+impl T {
+    /// An audio track with the Texture in its first insert slot and the Texture's panel open.
+    fn open_texture(&mut self) -> TrackId {
+        let r = self.app.run("track.new", json!({"kind": "audio"})).unwrap();
+        let tr = TrackId(r["tracks"][0].as_u64().unwrap());
+        self.app.focus(tr);
+        self.frames(4);
+        self.app.add_device(tr, "texture").unwrap();
+        self.frames(4);
+        let at = self.app.mixer.devices.cards[0].editor_button;
+        self.click(((at[0] + at[2]) / 2.0, (at[1] + at[3]) / 2.0));
+        tr
+    }
+}
+
 #[test]
 fn the_texture_panel_lists_every_control_credits_the_original_and_plays_freeze_and_seed() {
     let mut t = T::new();
     let picker = t.app.builtin_plugins();
     assert!(picker.iter().any(|p| p.id == "texture" && p.name == "Texture" && !p.instrument), "the Texture is an insert effect");
-    let r = t.app.run("track.new", json!({"kind": "audio"})).unwrap();
-    let tr = TrackId(r["tracks"][0].as_u64().unwrap());
-    t.app.focus(tr);
-    t.frames(4);
-    t.app.add_device(tr, "texture").unwrap();
-    t.frames(4);
-    let at = t.app.mixer.devices.cards[0].editor_button;
-    t.click(((at[0] + at[2]) / 2.0, (at[1] + at[3]) / 2.0));
+    let tr = t.open_texture();
     let w = t.window(tr);
     assert_eq!(w.title.rsplit(" · ").next(), Some("Texture"));
     assert_eq!(w.credit, crate::texture_panel::CREDIT);
@@ -129,6 +138,32 @@ fn the_texture_panel_lists_every_control_credits_the_original_and_plays_freeze_a
     assert_eq!(t.param(tr, "seed"), 1.0, "still held off the button");
     t.pointer(away, false);
     assert_eq!(t.param(tr, "seed"), 0.0, "let go off the button");
+}
+
+/// #778: a Seed held on from elsewhere (automation, MIDI Learn, the control protocol) stays on
+/// while the panel is open and idle: the button writes only on its own press and release, never
+/// because the pointer and the parameter disagree. The panel's own press and release still work
+/// after it.
+#[test]
+fn an_externally_held_seed_survives_idle_frames_with_the_panel_open() {
+    let mut t = T::new();
+    let tr = t.open_texture();
+    t.app.run("mix.insert_param", json!({"track": tr.0, "slot": 0, "param": "seed", "value": 1.0})).unwrap();
+    t.frames(12);
+    assert_eq!(t.param(tr, "seed"), 1.0, "held from elsewhere, the idle panel leaves it on");
+    // The pointer moving over the button without a press writes nothing either.
+    let seed = t.control(tr, "seed");
+    t.frames_with(6, vec![egui::Event::PointerMoved(egui::pos2(seed.0, seed.1))]);
+    assert_eq!(t.param(tr, "seed"), 1.0, "a hover leaves it on");
+    // Released from elsewhere, it stays off.
+    t.app.run("mix.insert_param", json!({"track": tr.0, "slot": 0, "param": "seed", "value": 0.0})).unwrap();
+    t.frames(6);
+    assert_eq!(t.param(tr, "seed"), 0.0);
+    // The panel's own press and release.
+    t.pointer(seed, true);
+    assert_eq!(t.param(tr, "seed"), 1.0, "held down");
+    t.pointer(seed, false);
+    assert_eq!(t.param(tr, "seed"), 0.0, "let go");
 }
 
 /// Every factory preset sounds on a fresh instance fed with input (recalled before the first

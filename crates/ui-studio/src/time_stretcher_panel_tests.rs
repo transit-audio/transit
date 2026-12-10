@@ -1,7 +1,7 @@
 //! The Time Stretcher insert's panel (#199), driven the way a user drives it: it is in the insert
 //! picker, its fixed window lists every parameter with the credit under it, Freeze latches on a
 //! click and Trigger holds only while the pointer holds it down, wherever the pointer goes
-//! meanwhile.
+//! meanwhile; a Trigger held on from elsewhere is left alone.
 
 use crate::{Services, StudioApp};
 use serde_json::json;
@@ -130,6 +130,11 @@ fn the_time_stretcher_panel_lists_every_control_credits_the_original_and_plays_f
     assert_eq!(t.param(tr, "trigger"), 1.0, "still held off the button");
     t.pointer(away, false);
     assert_eq!(t.param(tr, "trigger"), 0.0, "let go off the button");
+    // A Trigger held on from elsewhere (automation, MIDI Learn) stays on while the panel is idle
+    // (#778: the button writes only on its own press and release).
+    t.app.run("mix.insert_param", json!({"track": tr.0, "slot": 0, "param": "trigger", "value": 1.0})).unwrap();
+    t.frames(12);
+    assert_eq!(t.param(tr, "trigger"), 1.0, "held from elsewhere, the idle panel leaves it on");
 }
 
 /// Every factory preset sounds on a fresh instance fed with input (recalled before the first

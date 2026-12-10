@@ -318,10 +318,18 @@ fn draw(app: &mut StudioApp, ui: &mut Ui, key: (TrackId, usize), ins: &Insert, i
         Item::Hold(..) => {
             // On while the pointer holds it down, off when it lets go (wherever it is then). It
             // senses drags as well: a click-only widget loses the press once the pointer moves
-            // off it with the button still down.
+            // off it with the button still down. It writes only on its own press and release
+            // (#778): a value held on by automation or MIDI shows lit and is left alone.
             let r = crate::chrome_pick::option_label(ui, v >= 0.5, label).interact(egui::Sense::click_and_drag());
+            let held = egui::Id::new(("panel_hold", ins.uid.get(), id));
+            let was = ui.data(|d| d.get_temp::<bool>(held)).unwrap_or(false);
             let down = r.is_pointer_button_down_on();
-            let changed = (down != (v >= 0.5)).then_some(if down { 1.0 } else { 0.0 });
+            ui.data_mut(|d| d.insert_temp(held, down));
+            let changed = match (was, down) {
+                (false, true) => Some(1.0),
+                (true, false) => Some(0.0),
+                _ => None,
+            };
             (r, changed, crate::middle_c::param_text(p, v, mc))
         }
         Menu(..) => choice(ui, ins, p, label, v, MENU_W, None, mc),

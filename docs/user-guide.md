@@ -1649,7 +1649,8 @@ Gillet's open-source texture synthesizer firmware (MIT), checked bit for bit aga
   recording, **Dry/Wet** balances the input and the grains, **Reverb** adds the module's reverb.
 - **Play**: **Freeze** stops recording, so the grains keep playing what the buffer holds.
   **Seed** starts a grain while you press it (one per press with Density at the center) and keeps
-  them coming while you hold it; **Latch** holds it down for you, so grains flow at the rate
+  them coming while you hold it (automation or MIDI can hold it on too, and the open panel leaves
+  that alone); **Latch** holds it down for you, so grains flow at the rate
   Density sets (on by default). **Trigger** is the seed input's gate for automation, heard when
   **Trig In** is on: its rises start grains, or with Latch on clock them and the delay.
 - **The delay mode**: Size at the very top fades the grains out and a tape delay in. Time sets the
