@@ -131,3 +131,29 @@ fn a_loop_record_while_an_unaligned_song_position_start_is_unsent_keeps_its_sixt
         }
     }
 }
+
+/// Amendment 2026-12-10, point 5 (judging round 1 of the M1 code, note): the exception to "the
+/// device misses no Clock" every Pattern Start has. The waiting clock sends no crossing more than
+/// one millisecond after the Start's deadline and the Start's run begins at the bar line's crossing,
+/// so a crossing between the two is not sent: at 1000 BPM (a period of 2.5 ms, 120 frames; the lead
+/// is the 5 ms minimum) the crossing 2.5 ms before the bar line is left out, and only that one; at
+/// 600 BPM (a period of 4.17 ms, 200 frames) every crossing is sent, the one before the bar line at
+/// the Start's deadline, just before it.
+#[test]
+fn a_crossing_inside_the_start_lead_is_left_out_only_above_625_bpm() {
+    for (bpm, period) in [(1000.0, 120u64), (600.0, 200)] {
+        let mut rig = Rig::new(PortConfig { clock: true, ..pattern() });
+        rig.map = Arc::new(TempoMap::new(bpm, 4, 4).unwrap());
+        // Mid-bar, on a crossing: bar 2 lies half a bar (48 periods) after the start position.
+        let bar_frame = 48_000 + 48 * period;
+        rig.feed(record(0, AppliedKind::Start, (48 * period) as i64, true, 48_000), H0);
+        let wires = rig.run_all(H0, at(bar_frame + 2 * period) + 2);
+        let start = wires.iter().find(|w| w.message == Message::Start).unwrap().deadline_ns;
+        assert!(start.abs_diff(at(bar_frame) - 5_000_000) <= 1, "{bpm} BPM: the Start 5 ms before the bar line");
+        let ticks: Vec<u64> = wires.iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
+        let left_out: Vec<u64> = if bpm > 625.0 { vec![bar_frame - period] } else { Vec::new() };
+        let expected: Vec<u64> =
+            (0..=50).map(|k| 48_000 + k * period).filter(|f| !left_out.contains(f)).map(|f| if f < bar_frame { at(f).min(start) } else { at(f) }).collect();
+        assert_eq!(ticks, expected, "{bpm} BPM");
+    }
+}
