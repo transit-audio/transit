@@ -206,6 +206,10 @@ pub struct InstrumentLayout {
     pub hints: Vec<CaptionRecord>,
     /// Lines of text in the hero (the Resonator's strums and rate) and where they sit.
     pub notes: Vec<(String, [f32; 4])>,
+    /// The live modulation the panel read this frame for its knob markers (#653): the newest
+    /// sounding voice's matrix sums; `None` with no voice, no route, a bypassed device or an
+    /// inactive track, and on a panel that does not show markers yet.
+    pub live: Option<transit_mix::LiveReading>,
 }
 
 impl InstrumentLayout {
@@ -249,6 +253,16 @@ pub(crate) fn ring_depth(app: &StudioApp, dev: Dev, dest: usize) -> Option<f32> 
         }
     }
     depth
+}
+
+/// The device's live modulation for its knob markers (#653), read from its scope tap once a frame
+/// (the read ends the span the markers sweep). `None` while the device is bypassed or its track is
+/// inactive, so a bypassed device shows no moving marker, as it shows no moving meter.
+pub(crate) fn live_reading(app: &StudioApp, dev: Dev) -> Option<transit_mix::LiveReading> {
+    let hub = app.scope_hub()?;
+    let reading = hub.take_live(dev.key.0, crate::scope_strip::hub_uid(dev.key, dev.ins));
+    let inactive = app.engine.session().track(dev.key.0).is_none_or(|t| t.inactive);
+    reading.filter(|_| !dev.ins.bypass && !inactive)
 }
 
 /// Writes parameters together into the gesture in progress under one merge key (the pad's Timbre
@@ -425,17 +439,21 @@ pub(crate) fn knob_at_shown(
     let entry = shown_text.map_or_else(|| crate::device_editor::entry_text(p, v, app.ui.middle_c), |_| exact_entry(p, v));
     let dest = (family(dev.info.id).destination_of)(id);
     let synced = division_param(id);
+    let value = if synced { division_norm(v) } else { p.to_normalized(v) };
+    // The marker (#653): the newest voice's sum for this knob's destination, around its value.
+    let live = dest.zip(out.live.as_ref()).and_then(|(d, r)| r.get(d)).map(|(now, lo, hi)| knob::Live::from_sums(value, now, lo, hi));
     let k = knob::Knob {
         size,
         label,
         value_text: &text,
         edit_text: Some(&entry),
-        value: if synced { division_norm(v) } else { p.to_normalized(v) },
+        value,
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),
         modulation: dest.and_then(|d| ring_depth(app, dev, d)),
         disabled: false,
         sub,
+        live,
     };
     let mut c = child(ui, cell);
     let shown = knob::show(&mut c, egui::Id::new(("macro_osc_knob", dev.uid(), p.id)), &k);

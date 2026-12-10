@@ -188,6 +188,9 @@ pub mod alpha {
     pub const VOICE_RELEASING: f32 = 0.45;
     /// A partial's bar in a strike well (`signal`, #778, the mockup's 65 percent).
     pub const PARTIAL_BAR: f32 = 0.65;
+    /// The span a knob's live modulation marker swept since the last frame (`text` along the
+    /// modulation ring, #653).
+    pub const MOD_SWEEP: f32 = 0.6;
     pub const ALL: &[(&str, f32)] = &[
         ("curveFill", CURVE_FILL),
         ("scopeFill", SCOPE_FILL),
@@ -201,6 +204,7 @@ pub mod alpha {
         ("padHalo", PAD_HALO),
         ("voiceReleasing", VOICE_RELEASING),
         ("partialBar", PARTIAL_BAR),
+        ("modSweep", MOD_SWEEP),
     ];
 }
 
@@ -415,6 +419,15 @@ pub mod knob {
     pub const MARK_FROM: f32 = 45.0;
     pub const MARK_TO: f32 = 50.0;
     pub const MARK_STROKE: f32 = 2.5;
+    /// The live modulation marker (#653, `knob.modMarker`): a `text` dot centered on the
+    /// modulation ring (radius [`MOD_RING_RADIUS`]) at the modulated value now, `MOD_MARKER_SIZE`
+    /// box units across but never under `MOD_MARKER_MIN` points, ringed `MOD_MARKER_RING` points
+    /// wide in `surface.panel`; the span swept since the last frame along the ring, the ring's
+    /// stroke, in `text` at `alpha::MOD_SWEEP`.
+    pub const MOD_MARKER_SIZE: f32 = 7.0;
+    pub const MOD_MARKER_MIN: f32 = 4.0;
+    pub const MOD_MARKER_RING: f32 = 1.0;
+    pub const MOD_MARKER_SWEEP_STROKE: f32 = 3.5;
 }
 
 /// The range map (`rangeMap` in tokens.json): an inset strip naming a control's ranges, with a

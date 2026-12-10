@@ -34,6 +34,8 @@ mod fader_tests;
 #[cfg(test)]
 mod hatch_tests;
 #[cfg(test)]
+mod knob_live_tests;
+#[cfg(test)]
 mod knob_tests;
 #[cfg(test)]
 mod level_meter_tests;

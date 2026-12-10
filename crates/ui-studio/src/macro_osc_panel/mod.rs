@@ -23,6 +23,8 @@ pub mod window;
 #[cfg(test)]
 mod hero_tests;
 #[cfg(test)]
+mod live_marker_tests;
+#[cfg(test)]
 mod modulation_tests;
 #[cfg(test)]
 mod sections_tests;
@@ -199,6 +201,9 @@ pub(crate) fn body(app: &mut StudioApp, ui: &mut Ui, dev: Dev, lay: &mut EditorL
     let w = width - 2.0 * space::WINDOW_PADDING;
     let mut y = origin.y + space::WINDOW_PADDING;
     let x = origin.x + space::WINDOW_PADDING;
+    // The knob markers' reading (#653): once a frame, before any knob draws. The Macro Oscillator
+    // is the first panel to show them.
+    out.live = crate::instrument_editor::live_reading(app, dev);
     let hero_h = hero::height(w);
     let left_w = (w - space::PANEL_GAP) * 2.0 / 3.0;
     hero::show(app, ui, dev, Rect::from_min_size(pos2(x, y), vec2(left_w, hero_h)), lay, out);

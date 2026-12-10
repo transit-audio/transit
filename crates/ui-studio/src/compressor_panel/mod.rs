@@ -258,6 +258,7 @@ pub(crate) fn knob_at(
         modulation: None,
         disabled: false,
         sub: None,
+        live: None,
     };
     let mut c = child(ui, cell);
     let shown = knob::show(&mut c, knob_id(dev.uid(), p.id), &k);

@@ -4,6 +4,14 @@
 //! depth, a `knob.cap` face with a `line.strong` rim and a `text` pointer; the label below in
 //! `label.control` (`label.hero` at size L) and the value below that in mono.
 //!
+//! The live modulation marker (#653; README, Knob: Live modulation marker): automation moves the
+//! control, modulation moves a marker. Given where the modulated value is now ([`Live`]), the dial
+//! draws a `text` dot ringed in `surface.panel` on the modulation ring at that value, and the span
+//! the value swept since the last frame along the ring in `text` at `alpha.modSweep`; the pointer
+//! keeps showing the set (or automated) value. No marker without a drawn ring (no route, a depth of
+//! 0, a disabled knob) or without a reading (no voice sounding, a bypassed device). The knob asks
+//! for a repaint only while the reading changes between frames.
+//!
 //! Interaction: vertical drag (Shift for fine; a drag accumulates from where it started, so a stepped
 //! parameter follows the pointer and the dial shows the stored value), double-click to reset, click
 //! the value to type (Enter or a click elsewhere commits, Escape cancels: `value_typing`; a commit
@@ -24,6 +32,9 @@ pub const DRAG_PX: f32 = 200.0;
 pub const FINE: f32 = 10.0;
 /// One Ctrl+wheel notch (or 40 px of smooth scroll) moves this much; Shift a tenth of it.
 pub const NUDGE: f32 = 0.01;
+/// While the live marker moves, the knob asks to be drawn again this soon (about 30 times a second,
+/// the open device windows' own rate).
+pub const LIVE_REPAINT: std::time::Duration = std::time::Duration::from_millis(33);
 /// Rows under the dial: the label and the value.
 pub const LABEL_H: f32 = 16.0;
 pub const VALUE_H: f32 = 15.0;
@@ -86,12 +97,57 @@ pub struct Knob<'a> {
     /// The context sub-label under the label (`label.caption`): what the knob does for the
     /// current model; `None` leaves the row out.
     pub sub: Option<&'a str>,
+    /// Where the modulated value is now (#653); `None` draws no marker (no voice sounds, the device
+    /// is bypassed, or the panel publishes none). Drawn only with the modulation ring.
+    pub live: Option<Live>,
 }
 
 impl<'a> Knob<'a> {
     pub fn new(label: &'a str, value_text: &'a str, value: f32) -> Knob<'a> {
-        Knob { size: Size::M, label, value_text, edit_text: None, value, default: 0.0, bipolar: false, modulation: None, disabled: false, sub: None }
+        Knob {
+            size: Size::M,
+            label,
+            value_text,
+            edit_text: None,
+            value,
+            default: 0.0,
+            bipolar: false,
+            modulation: None,
+            disabled: false,
+            sub: None,
+            live: None,
+        }
     }
+}
+
+/// The modulated value (#653) in the knob's normalized positions, unclamped: where it is now and
+/// the lowest and highest it reached since the last frame. The dial clamps it to the travel; a
+/// value past either end rests the marker at that stop (the modulation clips there).
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct Live {
+    pub now: f32,
+    pub lo: f32,
+    pub hi: f32,
+}
+
+impl Live {
+    /// The marker of a knob at `base` (normalized) whose modulation sums to `now` and swept `lo` to
+    /// `hi` (in the matrix's units, 1.0 the knob's whole travel, as its ring is drawn).
+    #[must_use]
+    pub fn from_sums(base: f32, now: f32, lo: f32, hi: f32) -> Live {
+        Live { now: base + now, lo: base + lo.min(now), hi: base + hi.max(now) }
+    }
+}
+
+/// The live marker as drawn: its angle, center and diameter in points, the swept span along the
+/// ring (`None` under a tenth of a degree) and whether the value clipped at a stop.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct MarkerPaint {
+    pub deg: f32,
+    pub center: [f32; 2],
+    pub diameter: f32,
+    pub sweep_deg: Option<[f32; 2]>,
+    pub clipped: bool,
 }
 
 /// Where everything was drawn, and with which tokens (for tests and `ui.inspect`).
@@ -112,6 +168,8 @@ pub struct KnobLayout {
     pub arc_deg: [f32; 2],
     /// The modulation ring, when drawn.
     pub mod_deg: Option<[f32; 2]>,
+    /// The live modulation marker, when drawn (#653).
+    pub marker: Option<MarkerPaint>,
     /// Radii in points: track and value arc, ring, cap.
     pub radii: [f32; 3],
     #[serde(skip)]
@@ -302,7 +360,8 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
     } else {
         State::Default
     };
-    let dial_paint = paint_dial(ui.painter(), dial, shown, k.bipolar, k.modulation, state);
+    let dial_paint = paint_dial_live(ui.painter(), dial, shown, k.bipolar, k.modulation, k.live, state);
+    live_repaint(ui, id.with("live"), dial_paint.marker.and(k.live));
     let p = ui.painter();
     let label_role = if k.size == Size::L { tokens::LABEL_HERO } else { tokens::LABEL_CONTROL };
     let label_ink = if k.disabled { t.text_faint } else { label_role.color() };
@@ -325,6 +384,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
         pointer_deg: dial_paint.pointer_deg,
         arc_deg: dial_paint.arc_deg,
         mod_deg: dial_paint.mod_deg,
+        marker: dial_paint.marker,
         radii: dial_paint.radii,
         cap: dial_paint.cap,
         arc: dial_paint.arc,
@@ -343,6 +403,7 @@ pub struct DialPaint {
     pub pointer_deg: f32,
     pub arc_deg: [f32; 2],
     pub mod_deg: Option<[f32; 2]>,
+    pub marker: Option<MarkerPaint>,
     pub radii: [f32; 3],
     #[serde(skip)]
     pub cap: Color32,
@@ -352,10 +413,43 @@ pub struct DialPaint {
     pub pointer: Color32,
 }
 
+/// Asks for the next frame while the drawn reading `live` differs from the one this knob drew last
+/// frame (kept under `id`), so a moving marker keeps moving and a still or absent one costs no
+/// repaint.
+fn live_repaint(ui: &Ui, id: egui::Id, live: Option<Live>) {
+    let last = ui.data(|d| d.get_temp::<Live>(id));
+    match live {
+        Some(l) => {
+            if last != Some(l) {
+                ui.ctx().request_repaint_after(LIVE_REPAINT);
+            }
+            ui.data_mut(|d| d.insert_temp(id, l));
+        }
+        None => {
+            if last.is_some() {
+                ui.data_mut(|d| d.remove::<Live>(id));
+            }
+        }
+    }
+}
+
 /// Paints the dial alone in `dial` (track, value arc, modulation ring, cap, pointer) at the
 /// normalized `value`, without a label, a value row or any input: [`show`] draws its dial with
 /// it, and a caller that owns its own gestures (the mixer's pan knob) uses it directly.
 pub fn paint_dial(p: &egui::Painter, dial: Rect, value: f32, bipolar: bool, modulation: Option<f32>, state: State) -> DialPaint {
+    paint_dial_live(p, dial, value, bipolar, modulation, None, state)
+}
+
+/// [`paint_dial`] with the live modulation marker (#653) when `live` is given and the ring is drawn.
+pub fn paint_dial_live(
+    p: &egui::Painter,
+    dial: Rect,
+    value: f32,
+    bipolar: bool,
+    modulation: Option<f32>,
+    live: Option<Live>,
+    state: State,
+) -> DialPaint {
     let t = &TOKENS;
     let s = dial.width() / geo::BOX;
     let c = dial.center();
@@ -371,13 +465,51 @@ pub fn paint_dial(p: &egui::Painter, dial: Rect, value: f32, bipolar: bool, modu
         p.add(Shape::line(arc(c, track_r, span[0], span[1]), Stroke::new(geo::TRACK_STROKE * s, arc_c)));
     }
     let mod_deg = modulation.filter(|_| state != State::Disabled).map(|depth| mod_span(value, depth));
-    if let Some([a, b]) = mod_deg
-        && b - a > 0.1
-    {
+    let ring = mod_deg.filter(|[a, b]| b - a > 0.1);
+    if let Some([a, b]) = ring {
         p.add(Shape::line(arc(c, ring_r, a, b), Stroke::new(geo::MOD_RING_STROKE * s, t.modulation)));
+    }
+    // The live marker rides the drawn ring only: no ring (no route, a depth of 0, disabled), no marker.
+    let marker = live.filter(|_| ring.is_some()).map(|l| marker_paint(c, ring_r, s, l));
+    if let Some([a, b]) = marker.and_then(|m| m.sweep_deg) {
+        let ink = t.text.gamma_multiply(crate::tokens::alpha::MOD_SWEEP);
+        p.add(Shape::line(arc(c, ring_r, a, b), Stroke::new(geo::MOD_MARKER_SWEEP_STROKE * s, ink)));
     }
     p.circle(c, cap_r, cap, Stroke::new(geo::CAP_RIM_STROKE * s, t.line_strong));
     let a = angle(value);
     p.line_segment([polar(c, geo::POINTER_FROM * s, a), polar(c, geo::POINTER_TO * s, a)], Stroke::new(geo::POINTER_STROKE * s, pointer_c));
-    DialPaint { dial: r4(dial), state, pointer_deg: a, arc_deg: span, mod_deg, radii: [track_r, ring_r, cap_r], cap, arc: arc_c, pointer: pointer_c }
+    if let Some(m) = marker {
+        // Over everything: the dot, ringed in the panel's ground so it parts from the amber ring.
+        let at = pos2(m.center[0], m.center[1]);
+        p.circle_filled(at, m.diameter / 2.0 + geo::MOD_MARKER_RING, t.surface_panel);
+        p.circle_filled(at, m.diameter / 2.0, t.text);
+    }
+    DialPaint {
+        dial: r4(dial),
+        state,
+        pointer_deg: a,
+        arc_deg: span,
+        mod_deg,
+        marker,
+        radii: [track_r, ring_r, cap_r],
+        cap,
+        arc: arc_c,
+        pointer: pointer_c,
+    }
+}
+
+/// Where the live marker of `live` sits on a ring of radius `ring_r` around `c` at scale `s` (points
+/// per box unit): the clamped value's angle, the dot's center and diameter (`knob.modMarker.size`
+/// box units, never under `minSize` points), the swept span and whether the value clipped.
+pub fn marker_paint(c: Pos2, ring_r: f32, s: f32, live: Live) -> MarkerPaint {
+    let deg = angle(live.now);
+    let at = polar(c, ring_r, deg);
+    let (lo, hi) = (angle(live.lo.min(live.now)), angle(live.hi.max(live.now)));
+    MarkerPaint {
+        deg,
+        center: [at.x, at.y],
+        diameter: (geo::MOD_MARKER_SIZE * s).max(geo::MOD_MARKER_MIN),
+        sweep_deg: (hi - lo > 0.1).then_some([lo, hi]),
+        clipped: !(0.0..=1.0).contains(&live.now),
+    }
 }
