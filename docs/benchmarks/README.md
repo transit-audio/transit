@@ -10,6 +10,7 @@ hardware (see `../contributing/evidence/hardware-and-ci.md`). The fake mode runs
 
 - [2026-11-15: Macro Oscillator sound-quality audit](2026-11-15-macro-oscillator-sound-quality-audit.md) — first and second passes: classified fold/shift components, engine references with clamp limits, isolated truncation and control/envelope measurements; no decision.
 - [2026-11-16: band-limited reader cost by rate ratio](2026-11-16-resampling-reader-cost-by-rate-ratio.md) — reader alone and clip path at q 0.5 to 32 against the ADR 0056 budget; over budget above about q 1.06 (#726).
+- [2026-12-10: Macro Oscillator live modulation cost](2026-12-10-macro-oscillator-live-modulation-cost.md) — the knob markers' per-block fold and copy, before and after #653, interleaved; not measurable above the noise.
 
 ## What each record decided
 
@@ -41,6 +42,7 @@ A benchmark is only worth keeping if something followed from it. Each row names 
 | 2026-11-27 | No hardware (a design decision) | How does a hosted VST3 or CLAP plug-in's note output reach an instrument? | Not a measurement. A plug-in qualifies by capability (any note output transit can read), whatever its category; the scan probes each class in a child process of its own, so a probe that fails never removes a listing; a hosted stage runs in the MIDI effect chain under ADR 0057's host guarantees. Groundwork shipped in v0.7.6 with no menu. | [ADR 0064](../adr/0064-hosted-midi-plug-ins-in-the-midi-effect-chain.md); #671 |
 | 2026-11-27 | No hardware (a design decision) | How does one track's MIDI drive instruments on other tracks? | Not a measurement. A destination instrument track takes its MIDI from one source track, after the source's MIDI effect chain; one source feeds any number of destinations; a routed destination sounds while armed or while its saved Listen switch is on. External ports follow in their own record. The model and commands shipped in v0.7.6 with no menu. | [ADR 0065](../adr/0065-midi-routing-between-tracks.md); #671 |
 | 2026-12-07 | Ryzen 9 5900X, no audio device | What does the Resonator's shaper per voice add to one instance's cost per host block? | Not a decision: the cost the amendment accepted. A median 6% to 13% more per 256-frame block at 48 and 44.1 kHz, shaper off or on (up to 1.45 times and 68 us in the worst cell); at four voices with the shaper on and sixteen rows, 3.7% of one core's block at 48 kHz and 4.0% at 44.1 kHz; no model exceeds 4.9%. Measured on a loaded machine, so single cells under about 10% are noise. | [ADR 0033](../adr/0033-built-in-instruments-mutable-instruments-port.md) amendment 2026-12-07 (decision 8), #780 |
+| 2026-12-10 | Ryzen 9 5900X, no audio device | What do the knob markers' live modulation (#653) cost the Macro Oscillator per host block? | Not a decision: the cost the feature adds. Not measurable above the noise at four voices, sixteen rows and the shaper on (best minimum 103.21 us before, 101.38 us after, 102.32 us with the per-block copy, about 1.9% of one core at 48 kHz); nothing allocates or locks. | [record](2026-12-10-macro-oscillator-live-modulation-cost.md); #653 |
 
 ## Method
 
