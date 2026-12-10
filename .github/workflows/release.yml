@@ -188,7 +188,7 @@ jobs:
           https://github.com/transit-audio/transit/issues/new/choose
           EOF
           tar -czf "$d.tar.gz" "$d"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.ver.outputs.name }}
           path: |
@@ -224,7 +224,7 @@ jobs:
           chmod +x packaging/linux/package.sh
           DIST="$PWD/dist-linux" packaging/linux/package.sh --skip-build --formats "appimage deb rpm"
           cp dist-linux/transit-*-linux-*.AppImage dist-linux/transit-*-linux-*.AppImage.zsync dist-linux/transit-*-linux-*.deb dist-linux/transit-*-linux-*.rpm .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: runner.os == 'Linux'
         with:
           name: ${{ steps.ver.outputs.name }}-packages
@@ -253,7 +253,7 @@ jobs:
         shell: bash
         run: bash packaging/macos/icon-job.sh "$RUNNER_TEMP/app-icon"
       # Not named transit-*: the publish job downloads only those, so this never reaches the release.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-app-icon
           path: |
@@ -281,7 +281,7 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: macos-arm64-dmg
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: macos-app-icon
           path: ${{ runner.temp }}/app-icon
@@ -328,7 +328,7 @@ jobs:
           chmod +x packaging/macos/package.sh
           TRANSIT_ICON_CAR="$RUNNER_TEMP/app-icon/Assets.car" DIST="$PWD/dist-dmg" packaging/macos/package.sh --arch aarch64
           cp dist-dmg/transit-v*-macos-arm64.dmg .
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: transit-macos-arm64-dmg
           path: transit-v*-macos-arm64.dmg
@@ -351,7 +351,7 @@ jobs:
         with:
           path: src
       # Only the release files (every one is named transit-*), not the macos-app-icon artifact.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           pattern: transit-*
