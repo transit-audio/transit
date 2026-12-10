@@ -75,9 +75,9 @@ pub(super) struct Readout {
     pub(super) draw: Rect,
     pub(super) hit: Rect,
     pub(super) text: String,
-    /// What the field starts as when editing opens: the exact value (`fine::edit_text_db`,
-    /// `fine::edit_text_pan`), not the rounded `text`.
-    pub(super) edit_text: String,
+    /// The value the field's exact text is built from when it opens (never on a frame without a
+    /// field: the pan's shortest-text search is not free), not the rounded `text`.
+    pub(super) exact: Exact,
     pub(super) font: FontId,
     pub(super) color: Color32,
     pub(super) align: Align2,
@@ -85,6 +85,24 @@ pub(super) struct Readout {
     pub(super) drag: bool,
     /// A plain click opens the field (the gain field, a knob's value); otherwise a double-click.
     pub(super) click_to_type: bool,
+}
+
+/// The value a readout's field writes exactly when it opens: a level in dB or a balance with the
+/// number of panners that hold it.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Exact {
+    Db(f32),
+    Pan { b: f32, panners: usize },
+}
+
+impl Exact {
+    /// The exact text (`fine::edit_text_db`, `fine::edit_text_pan`).
+    pub(super) fn text(self) -> String {
+        match self {
+            Exact::Db(db) => fine::edit_text_db(db),
+            Exact::Pan { b, panners } => fine::edit_text_pan(b, panners),
+        }
+    }
 }
 
 pub(super) fn readout(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, ro: Readout) {
@@ -113,7 +131,7 @@ pub(super) fn readout(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip:
     control(app, ui, &resp, ro.target, 1.0, ro.drag, false);
     let plain = ui.input(|i| !(i.modifiers.alt || i.modifiers.ctrl || i.modifiers.command));
     if resp.double_clicked() || (ro.click_to_type && resp.clicked() && plain) {
-        app.mixer.edit = Some(fine::ReadoutEdit::open(ro.target, ro.salt, ro.edit_text));
+        app.mixer.edit = Some(fine::ReadoutEdit::open(ro.target, ro.salt, ro.exact.text()));
     }
 }
 

@@ -199,6 +199,8 @@ pub fn exact_text(v: f32) -> String {
 /// back as 0.13999999. The field opens on the shortest text that stores the same panners, `R14`, so what
 /// was typed is what the field shows again.
 pub fn edit_text_pan(b: f32, panners: usize) -> String {
+    #[cfg(test)]
+    PAN_TEXTS.with(|n| n.set(n.get() + 1));
     if b == 0.0 {
         return "C".to_string();
     }
@@ -210,6 +212,13 @@ pub fn edit_text_pan(b: f32, panners: usize) -> String {
         .find(|t| parse_pan(t).is_some_and(same))
         // The shortest f64 text of the percentage always reads back (it is divided in f64).
         .unwrap_or_else(|| format!("{side}{pct}"))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`edit_text_pan`] ran on this thread: its search runs when a field opens,
+    /// never every frame for every strip.
+    pub static PAN_TEXTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// A wheel nudge of `value` by `notches` (+1 up, -1 down) of `step`, rounded to a thousandth so

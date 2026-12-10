@@ -47,7 +47,7 @@ mod short;
 mod strip;
 
 use channel::strip;
-use controls::{Readout, control, readout};
+use controls::{Exact, Readout, control, readout};
 pub use controls::{balance_of, db_to_k, k_to_db, pans_for, stored_balance};
 pub use hue::{CHROMA_FLOOR, chroma_hue, hues, nearest};
 #[cfg(test)]

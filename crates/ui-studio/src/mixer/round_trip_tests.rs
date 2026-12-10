@@ -211,3 +211,28 @@ fn every_stereo_balance_opens_on_text_that_stores_it_again() {
     // Mono keeps the balance itself.
     assert_eq!((stored_balance(0.14, 1).to_bits(), fine::edit_text_pan(0.14, 1)), (0.14f32.to_bits(), "R14".to_string()));
 }
+
+/// The pan field's opening text is searched for when a field opens, not every frame for every strip
+/// (review note on #778: the search ran on every frame for every pan readout).
+#[test]
+fn the_pan_fields_opening_text_is_built_only_when_a_field_opens() {
+    let (mut app, ctx, mut time, t) = track("stereo");
+    for _ in 0..3 {
+        app.run("track.new", json!({"kind": "audio", "format": "stereo"})).unwrap();
+    }
+    app.set_balance(t, 0.123_456_79).unwrap();
+    app.focus(t);
+    app.ui.show_devices = true;
+    frames(&mut app, &ctx, 4, &mut time);
+    let count = || fine::PAN_TEXTS.with(std::cell::Cell::get);
+    let before = count();
+    frames(&mut app, &ctx, 30, &mut time);
+    assert_eq!(count(), before, "no field open: no opening text built");
+    let here = mid(strip(&app, t).pan_readout_rect);
+    open(&mut app, &ctx, &mut time, here);
+    let opened = count();
+    assert!(opened > before, "opening the field builds its text");
+    frames(&mut app, &ctx, 30, &mut time);
+    assert_eq!(count(), opened, "an open field does not build it again");
+    escape(&mut app, &ctx, &mut time);
+}
