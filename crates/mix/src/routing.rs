@@ -144,7 +144,7 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     for (i, ((snd, &hand), state)) in t.mixer.sends.iter().zip(live.send_block.iter()).zip(ramps.sends.iter_mut()).enumerate() {
         // The send's hand gate as the strip's render started it (it counts every rendered sample).
         let Some(snd) = snd else {
-            *state = crate::hand::SendRamps::default();
+            state.empty();
             continue;
         };
         let state = state.to(crate::gate::route_key(&snd.target));

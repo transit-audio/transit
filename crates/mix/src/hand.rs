@@ -310,9 +310,12 @@ impl RowRamp {
         self.ramp = self.ramp.after(frames);
     }
 
-    /// Forgets the state: the next block applies its target at once.
+    /// Forgets the state: the next block applies its target at once (a state never begun is left as
+    /// it is, so a row that stays unused costs nothing per block).
     pub(crate) fn clear(&mut self) {
-        *self = RowRamp::default();
+        if self.nc != 0 {
+            *self = RowRamp::default();
+        }
     }
 
     /// Where detection evaluates the new row: the last rendered position, whether it was stopped, the
@@ -373,7 +376,16 @@ impl SendRamps {
     /// Forgets the send's state for a block in which it reaches no destination: when it does again,
     /// its first block applies its targets at once.
     pub(crate) fn forget(&mut self) {
-        *self = SendRamps { route: self.route, ..SendRamps::default() };
+        if self.level.nc != 0 || self.rows.iter().any(|r| r.nc != 0) {
+            *self = SendRamps { route: self.route, ..SendRamps::default() };
+        }
+    }
+
+    /// Forgets the send's state for an empty slot (a slot that never held one is left as it is).
+    pub(crate) fn empty(&mut self) {
+        if self.route != 0 {
+            *self = SendRamps::default();
+        }
     }
 }
 
