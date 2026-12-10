@@ -34,7 +34,7 @@ fn every_message_class_decodes() {
         (ev(Dir::In, 0xF2, 0x10, 0x01), Class::RealTime, "Song Position 144"),
         (ev(Dir::In, 0xF3, 4, 0), Class::RealTime, "Song Select 4"),
         (ev(Dir::In, 0xF6, 0, 0), Class::RealTime, "Tune Request"),
-        (ev(Dir::In, 0xF8, 0, 0), Class::RealTime, "Clock"),
+        (ev(Dir::In, 0xF8, 0, 0), Class::Clock, "Clock"),
         (ev(Dir::In, 0xFA, 0, 0), Class::RealTime, "Start"),
         (ev(Dir::In, 0xFB, 0, 0), Class::RealTime, "Continue"),
         (ev(Dir::In, 0xFC, 0, 0), Class::RealTime, "Stop"),
@@ -93,7 +93,7 @@ fn sample() -> State {
 }
 
 fn texts(s: &State, f: &Filters) -> Vec<String> {
-    s.rows.iter().filter(|r| passes(f, r)).map(|r| r.text.clone()).collect()
+    s.rows.iter().filter(|r| passes(f, false, r)).map(|r| r.text.clone()).collect()
 }
 
 #[test]
@@ -167,7 +167,7 @@ fn pause_counts_the_events_behind_the_view() {
     s.push(&ev(Dir::In, 0x90, 71, 100));
     assert_eq!(s.behind(), 2);
     assert_eq!(s.rows.len(), 9, "the ring keeps capturing while the view is frozen");
-    let shown = copy_text(&s.rows, &Filters::default(), s.paused_at, 100);
+    let shown = s.copy_lines(&Prefs::default());
     assert_eq!(shown.lines().count(), 7);
 }
 
@@ -223,7 +223,7 @@ fn copy_text_is_plain_aligned_lines_of_the_last_hundred_visible_rows() {
         })
         .collect();
     let s = state_with(&events);
-    let text = copy_text(&s.rows, &Filters::default(), None, COPY_LINES);
+    let text = s.copy_lines(&Prefs::default());
     let lines: Vec<&str> = text.lines().collect();
     assert_eq!(lines.len(), 100);
     let sp = |n: usize| " ".repeat(n);
@@ -237,7 +237,7 @@ fn copy_text_is_plain_aligned_lines_of_the_last_hundred_visible_rows() {
     );
     assert!(!text.ends_with('\n'));
     let s = state_with(&[ev(Dir::Out, 0x90, 60, 1), ev(Dir::In, 0xFA, 0, 0), ev(Dir::In, 0xFC, 0, 0)]);
-    let all = copy_text(&s.rows, &Filters::default(), None, 100);
+    let all = s.copy_lines(&Prefs::default());
     assert_eq!(
         all,
         format!(
@@ -247,22 +247,26 @@ fn copy_text_is_plain_aligned_lines_of_the_last_hundred_visible_rows() {
             sp(16)
         )
     );
-    assert_eq!(copy_text(&s.rows, &Filters::default(), Some(1), 100).lines().count(), 2, "rows after the pause are not copied");
-    assert_eq!(copy_text(&s.rows, &Filters { real_time: false, ..Filters::default() }, None, 100).lines().count(), 1);
-    assert_eq!(copy_text(&s.rows, &Filters::default(), None, 1), format!("  0:05.000  In   Keys{}--  Stop", sp(16)));
+    let mut paused = s;
+    paused.paused_at = Some(1);
+    assert_eq!(paused.copy_lines(&Prefs::default()).lines().count(), 2, "rows after the pause are not copied");
+    paused.paused_at = None;
+    let no_real_time = Prefs { filters: Filters { real_time: false, ..Filters::default() }, ..Prefs::default() };
+    assert_eq!(paused.copy_lines(&no_real_time).lines().count(), 1);
+    assert_eq!(copy_text(&paused.shown(&Prefs::default()), 1), format!("  0:05.000  In   Keys{}--  Stop", sp(16)));
 }
 
 #[test]
 fn the_report_lists_ports_drops_and_the_last_lines_with_hex() {
     let s = sample();
     let lines = vec!["Keys (In) · open".to_string(), "Synth OUT (Out) · open".to_string()];
-    let report = report_text(&lines, (3, 1), &s.rows);
+    let report = report_text(&lines, (3, 1), &s.shown(&Prefs::default()));
     assert!(report.starts_with("transit MIDI Monitor report\n\nPorts:\n  Keys (In) · open\n  Synth OUT (Out) · open\n"), "{report}");
     assert!(report.contains("\nDropped events: 3 in, 1 out\n"));
-    assert!(report.contains("Last 200 lines:\n"));
+    assert!(report.contains("Last 200 lines listed in the window:\n"));
     assert!(report.contains("Note On C3 (60) vel 100  [90 3C 64]"), "{report}");
     assert_eq!(report.lines().filter(|l| l.contains('[')).count(), 7);
-    assert!(report_text(&[], (0, 0), &VecDeque::new()).contains("(none open)"));
+    assert!(report_text(&[], (0, 0), &[]).contains("(none open)"));
     // Only the newest 200.
     let mut many = State::default();
     for n in 0..300u64 {
@@ -270,7 +274,7 @@ fn the_report_lists_ports_drops_and_the_last_lines_with_hex() {
         e.host_ns = n * 1_000_000;
         many.push(&e);
     }
-    assert_eq!(report_text(&[], (0, 0), &many.rows).lines().filter(|l| l.contains('[')).count(), REPORT_LINES);
+    assert_eq!(many.report(&Prefs::default()).lines().filter(|l| l.contains('[')).count(), REPORT_LINES);
 }
 
 #[test]
@@ -507,8 +511,8 @@ fn time_uses_transport_during_playback_and_retains_each_rows_timestamp() {
     assert_eq!(s.rows[2].time, "12:34:56.789Z");
     assert_eq!(wall_time(86_400_001), "00:00:00.001Z");
     assert!(line(&s.rows[0]).contains("1:01.250"));
-    assert!(report_text(&[], (0, 0), &s.rows).contains("-0:02.000"));
-    assert!(report_text(&[], (0, 0), &s.rows).contains("host_ns=5000000000"));
+    assert!(s.report(&Prefs::default()).contains("-0:02.000"));
+    assert!(s.report(&Prefs::default()).contains("host_ns=5000000000"));
 }
 
 #[test]
@@ -527,8 +531,8 @@ fn sysex_rows_and_reports_show_the_bounded_prefix_and_search_it() {
     assert!(row.hex().starts_with("F0 31"));
     assert!(row.hex().ends_with("31 42"));
     assert_eq!(row.hex().split_whitespace().count(), 64);
-    assert!(passes(&Filters { text: "31 42".into(), ..Filters::default() }, row));
-    assert!(report_text(&[], (0, 0), &s.rows).contains(&format!("[{}]", row.hex())));
+    assert!(passes(&Filters { text: "31 42".into(), ..Filters::default() }, false, row));
+    assert!(s.report(&Prefs::default()).contains(&format!("[{}]", row.hex())));
     payload.dir = Dir::Out;
     s.push_captured(&event, None, Some(&payload));
     assert_eq!(s.rows[1].raw_len, 1, "an unrelated direction must never attach its payload");
@@ -645,4 +649,75 @@ fn the_monitor_window_keeps_its_buttons_whole_with_the_longest_content() {
         assert!(matches!(app.midi_monitor.learn, Learn::Caught(_)), "the Dismiss button is drawn");
         crate::layout_gate::assert_clean(&ctx, layer);
     }
+}
+
+/// What the window lists, as the report's plain lines would read.
+fn listed_lines(s: &State, prefs: &Prefs) -> Vec<String> {
+    s.shown(prefs).into_iter().map(line).collect()
+}
+
+/// The lines of a report's row section (each carries its hex in brackets), without the hex and
+/// host time.
+fn report_rows(report: &str) -> Vec<String> {
+    report.lines().filter(|l| l.contains("  [")).map(|l| l.split("  [").next().unwrap_or_default().to_string()).collect()
+}
+
+/// A sync session's tail: the useful rows, then more sent Clock pulses than the report holds.
+fn sync_session() -> State {
+    let mut events = vec![
+        ev(Dir::Out, 0xF2, 0x10, 0x01),
+        ev(Dir::Out, 0xFB, 0, 0),
+        MonitorEvent::sysex(Dir::In, 1, 5_000_000_000, 12),
+        ev(Dir::In, 0x90, 60, 100),
+        ev(Dir::In, 0x80, 60, 0),
+    ];
+    events.extend((0..300).map(|n| ev(if n % 3 == 0 { Dir::In } else { Dir::Out }, 0xF8, 0, 0)));
+    state_with(&events)
+}
+
+/// "Copy report" holds what the window lists (issue #733, from a hardware sync session): with
+/// "Show clock pulses" off the window hid the Clock pulses, but the report took the last 200 rows
+/// as captured, so it was all Clock and the Song Position, Continue, SysEx and notes on screen
+/// were missing from it. Pause too: the report holds the frozen view, not what arrived after it.
+#[test]
+fn the_report_and_copy_hold_what_the_window_lists() {
+    let mut s = sync_session();
+    let prefs = Prefs::default();
+    assert!(!prefs.show_clock && prefs.filters.real_time, "the defaults: clock pulses hidden, Real-time on");
+    let listed = listed_lines(&s, &prefs);
+    let report = s.report(&prefs);
+    assert_eq!(report_rows(&report), listed, "{report}");
+    for want in ["Song Position 144", "Continue", "SysEx 12 bytes", "Note On C3 (60) vel 100", "Note Off C3 (60) vel 0"] {
+        assert!(report.contains(want), "{want} is listed, so it is in the report: {report}");
+    }
+    assert!(!report.contains("Clock\n") && !report.lines().any(|l| l.contains("  Clock  [")), "{report}");
+    assert_eq!(s.copy_lines(&prefs), listed.join("\n"), "Copy last 100 lines holds the listed rows too");
+    // Paused: the newer rows are behind the view and in neither.
+    s.paused_at = Some(s.next_seq - 1);
+    s.push(&ev(Dir::In, 0x90, 62, 100));
+    let frozen = s.report(&prefs);
+    assert_eq!(report_rows(&frozen), listed, "the paused report is the frozen view");
+    // Shown, the Clock rows are listed and reported; the report keeps the newest 200 listed.
+    s.paused_at = None;
+    let shown = Prefs { show_clock: true, ..Prefs::default() };
+    let listed = listed_lines(&s, &shown);
+    assert_eq!(report_rows(&s.report(&shown)), listed[listed.len() - REPORT_LINES..]);
+}
+
+/// "Show clock pulses" decides alone whether Clock rows are listed, in both directions and
+/// whatever "Real-time" says; "Real-time" covers the other system messages (issue #733: with
+/// Real-time on, the checkbox made no difference). Rows captured while the option was on follow
+/// it when it is turned off.
+#[test]
+fn show_clock_pulses_works_with_real_time_on_and_off() {
+    let s = state_with(&[ev(Dir::In, 0xFA, 0, 0), ev(Dir::In, 0xF8, 0, 0), ev(Dir::Out, 0xF8, 0, 0), ev(Dir::In, 0x90, 60, 100)]);
+    let texts = |real_time: bool, show_clock: bool| -> Vec<String> {
+        let prefs = Prefs { show_clock, filters: Filters { real_time, ..Filters::default() }, ..Prefs::default() };
+        s.shown(&prefs).iter().map(|r| r.text.clone()).collect()
+    };
+    let note = "Note On C3 (60) vel 100";
+    assert_eq!(texts(true, false), ["Start", note]);
+    assert_eq!(texts(true, true), ["Start", "Clock", "Clock", note]);
+    assert_eq!(texts(false, true), ["Clock", "Clock", note]);
+    assert_eq!(texts(false, false), [note]);
 }

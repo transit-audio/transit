@@ -309,6 +309,9 @@ ids! {
     MidiMonitorDropped => "midi_monitor.dropped",
     MidiMonitorTruncated => "midi_monitor.truncated",
     MidiMonitorTime => "midi_monitor.time",
+    MidiMonitorRealTime => "midi_monitor.real_time",
+    MidiMonitorShowClock => "midi_monitor.show_clock",
+    MidiMonitorCopyReport => "midi_monitor.copy_report",
     // help\mixer-strip.toml
     MixerStripName => "mixer_strip.name",
     MixerStripRack => "mixer_strip.rack",

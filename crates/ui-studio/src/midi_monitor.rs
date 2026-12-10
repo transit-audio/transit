@@ -5,8 +5,9 @@
 //! Fed by `Player::take_midi_monitor` (two fixed-size rings behind the ingress worker and the
 //! output thread; contract in `docs/contributing/knowledge/midi-monitor.md`). This module only
 //! runs on the UI thread: it decodes ring elements to text, keeps the last [`MAX_ROWS`] rows,
-//! filters, highlights and copies. System Real-Time Clock never reaches the list unless "Show
-//! clock pulses" is on; it is a per-port tempo readout instead.
+//! filters, highlights and copies. System Real-Time Clock, received or sent, is listed only while
+//! "Show clock pulses" is on (the taps skip it otherwise, and rows kept from while it was on are
+//! hidden); it is a per-port tempo readout instead. The copies hold exactly what the list shows.
 
 use crate::StudioApp;
 use crate::theme::{RADIUS, SPACE, TOKENS};
@@ -39,9 +40,11 @@ pub enum Class {
     Touch,
     Program,
     SysEx,
-    /// Clock, Start, Continue, Stop, Song Position, Active Sensing, Reset, MTC and the rest of
-    /// the system messages.
+    /// Start, Continue, Stop, Song Position, Active Sensing, Reset, MTC and the rest of the
+    /// system messages, Clock excepted.
     RealTime,
+    /// Clock pulses: listed only with "Show clock pulses", whatever the Real-time chip says.
+    Clock,
 }
 
 /// Which directions are listed.
@@ -69,6 +72,7 @@ pub struct Filters {
     pub touch: bool,
     pub program: bool,
     pub sysex: bool,
+    /// The system messages other than Clock ([`Class::RealTime`]).
     pub real_time: bool,
     /// Matches the decoded text and the hex bytes, case-insensitively ("CC 74", "C3", "Start").
     pub text: String,
@@ -97,7 +101,8 @@ impl Default for Filters {
 pub struct Prefs {
     pub open: bool,
     pub filters: Filters,
-    /// List Clock pulses as rows (they are always counted into the tempo readout).
+    /// List Clock pulses as rows, received and sent (they are always counted into the tempo
+    /// readout). Clock follows this alone, not the Real-time chip.
     pub show_clock: bool,
     /// Follow: keep the view on the newest row.
     pub autoscroll: bool,
@@ -275,7 +280,7 @@ pub fn describe(e: &MonitorEvent, middle_c: transit_midi::MiddleC) -> (Class, St
         0xF2 => (Class::RealTime, format!("Song Position {}", i32::from(d1) | (i32::from(d2) << 7))),
         0xF3 => (Class::RealTime, format!("Song Select {d1}")),
         0xF6 => (Class::RealTime, "Tune Request".into()),
-        0xF8 => (Class::RealTime, "Clock".into()),
+        0xF8 => (Class::Clock, "Clock".into()),
         0xFA => (Class::RealTime, "Start".into()),
         0xFB => (Class::RealTime, "Continue".into()),
         0xFC => (Class::RealTime, "Stop".into()),
@@ -317,8 +322,8 @@ pub fn line(r: &Row) -> String {
     format!("{:>10}  {:<3}  {}  {:>2}  {}", r.time, dir_text(r.dir), clip(&r.port), channel_text(r.channel), r.text)
 }
 
-/// Whether `r` passes `f`.
-pub fn passes(f: &Filters, r: &Row) -> bool {
+/// Whether `r` passes `f`, Clock rows listed only with `show_clock`.
+pub fn passes(f: &Filters, show_clock: bool, r: &Row) -> bool {
     let class = match r.class {
         Class::Note => f.notes,
         Class::Cc => f.cc,
@@ -326,6 +331,7 @@ pub fn passes(f: &Filters, r: &Row) -> bool {
         Class::Program => f.program,
         Class::SysEx => f.sysex,
         Class::RealTime => f.real_time,
+        Class::Clock => show_clock,
     };
     let dir = match f.dir {
         DirFilter::Both => true,
@@ -337,12 +343,9 @@ pub fn passes(f: &Filters, r: &Row) -> bool {
     class && dir && channel && !f.hidden_ports.contains(&r.port) && (text.is_empty() || r.search.contains(&text.to_lowercase()))
 }
 
-/// The plain-text copy of the last `n` rows that pass `f` (and that a pause does not hide),
-/// oldest first.
-pub fn copy_text(rows: &VecDeque<Row>, f: &Filters, upto: Option<u64>, n: usize) -> String {
-    let mut shown: Vec<&Row> = rows.iter().rev().filter(|r| upto.is_none_or(|u| r.seq <= u) && passes(f, r)).take(n).collect();
-    shown.reverse();
-    shown.iter().map(|r| line(r)).collect::<Vec<_>>().join("\n")
+/// The plain-text copy of the last `n` of `shown` (the rows the window lists, oldest first).
+pub fn copy_text(shown: &[&Row], n: usize) -> String {
+    shown[shown.len().saturating_sub(n)..].iter().map(|r| line(r)).collect::<Vec<_>>().join("\n")
 }
 
 /// One port's header line: state, tracks, message rate, Clock tempo, Active Sensing, silence.
@@ -383,8 +386,9 @@ pub fn port_severity(p: &PortReport, line: &str) -> Option<crate::chrome::Severi
     }
 }
 
-/// The text of "Copy report": ports, drop counts and the last [`REPORT_LINES`] lines.
-pub fn report_text(port_lines: &[String], dropped: (u64, u64), rows: &VecDeque<Row>) -> String {
+/// The text of "Copy report": ports, drop counts and the last [`REPORT_LINES`] of `shown` (the
+/// rows the window lists, oldest first), each with its hex and host time.
+pub fn report_text(port_lines: &[String], dropped: (u64, u64), shown: &[&Row]) -> String {
     let mut out = String::from("transit MIDI Monitor report\n\nPorts:\n");
     if port_lines.is_empty() {
         out.push_str("  (none open)\n");
@@ -392,9 +396,8 @@ pub fn report_text(port_lines: &[String], dropped: (u64, u64), rows: &VecDeque<R
     for l in port_lines {
         out.push_str(&format!("  {l}\n"));
     }
-    out.push_str(&format!("\nDropped events: {} in, {} out\n\nLast {REPORT_LINES} lines:\n", dropped.0, dropped.1));
-    let skip = rows.len().saturating_sub(REPORT_LINES);
-    for r in rows.iter().skip(skip) {
+    out.push_str(&format!("\nDropped events: {} in, {} out\n\nLast {REPORT_LINES} lines listed in the window:\n", dropped.0, dropped.1));
+    for r in &shown[shown.len().saturating_sub(REPORT_LINES)..] {
         out.push_str(&format!("{}  [{}]  host_ns={}\n", line(r), r.hex(), r.host_ns));
     }
     out
@@ -509,10 +512,10 @@ impl State {
 
     /// Whether the window lists `r` under `prefs`: the row MIDI Learn caught always (it bypasses
     /// the filters and Pause so it stays inspectable), any other row when Pause does not hold it
-    /// back and it passes the filters.
+    /// back and it passes the filters and "Show clock pulses".
     pub fn listed(&self, prefs: &Prefs, r: &Row) -> bool {
         let caught = matches!(&self.learn, Learn::Caught(row) if row.seq == r.seq);
-        caught || (self.paused_at.is_none_or(|u| r.seq <= u) && passes(&prefs.filters, r))
+        caught || (self.paused_at.is_none_or(|u| r.seq <= u) && passes(&prefs.filters, prefs.show_clock, r))
     }
 
     /// The rows the window lists under `prefs`, oldest first.
@@ -520,14 +523,15 @@ impl State {
         self.rows.iter().filter(|r| self.listed(prefs, r)).collect()
     }
 
-    /// The text of "Copy last 100 lines".
+    /// The text of "Copy last 100 lines": the newest of the rows the window lists.
     pub fn copy_lines(&self, prefs: &Prefs) -> String {
-        copy_text(&self.rows, &prefs.filters, self.paused_at, COPY_LINES)
+        copy_text(&self.shown(prefs), COPY_LINES)
     }
 
-    /// The text of "Copy report".
-    pub fn report(&self, _prefs: &Prefs) -> String {
-        report_text(&self.port_lines, self.dropped, &self.rows)
+    /// The text of "Copy report": its rows are the newest of the rows the window lists, so it
+    /// holds what the window shows under the current filters, "Show clock pulses" and Pause.
+    pub fn report(&self, prefs: &Prefs) -> String {
+        report_text(&self.port_lines, self.dropped, &self.shown(prefs))
     }
 
     /// The convention the rows are in.
@@ -822,6 +826,9 @@ fn filter_bar(ui: &mut egui::Ui, prefs: &mut Prefs, s: &State) -> FilterBar {
             if out.toggled {
                 *flag = !*flag;
             }
+            if label == "Real-time" {
+                crate::help::hover(ui, &out.response, crate::help::Id::MidiMonitorRealTime);
+            }
             types.push(out.layout);
         }
         crate::chrome::text_field(ui, egui::TextEdit::singleline(&mut f.text).hint_text("Filter text: CC 74, C3, Start").desired_width(170.0));
@@ -846,7 +853,7 @@ fn row_ui(ui: &mut egui::Ui, r: &Row, s: &State, mono: &egui::FontId, cw: f32, h
         p.rect_filled(rect, 0.0, TOKENS.button_hover);
     }
     let y = rect.center().y;
-    let ink = if r.class == Class::RealTime { TOKENS.accent } else { TOKENS.text };
+    let ink = if matches!(r.class, Class::RealTime | Class::Clock) { TOKENS.accent } else { TOKENS.text };
     let mut x = rect.min.x + 4.0;
     p.text(pos2(x, y), Align2::LEFT_CENTER, format!("{:>13}", r.time), mono.clone(), TOKENS.text_dim);
     x += cw * 15.0;
@@ -941,8 +948,12 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                 let learn_toggle = crate::chrome_pick::option_toggle(ui, &mut learn, "Learn").on_hover_text("Press a button on your controller: the next message is shown here in large type.");
                 crate::help::hover(ui, &learn_toggle, crate::help::Id::MidiMonitorLearn);
                 copy = ui.button("Copy last 100 lines").clicked();
-                copy_report = ui.button("Copy report").clicked();
-                crate::chrome::checkbox(ui, &mut prefs.show_clock, "Show clock pulses");
+                let report = ui.button("Copy report").on_hover_text("Ports, drop counts and the last 200 lines listed here, with their bytes.");
+                crate::help::hover(ui, &report, crate::help::Id::MidiMonitorCopyReport);
+                copy_report = report.clicked();
+                let clock = crate::chrome::checkbox(ui, &mut prefs.show_clock, "Show clock pulses")
+                    .on_hover_text("List MIDI Clock pulses, received and sent. The Real-time chip covers the other system messages.");
+                crate::help::hover(ui, &clock, crate::help::Id::MidiMonitorShowClock);
                 let (din, dout) = s.dropped;
                 if din + dout > 0 {
                     let dropped = ui.label(egui::RichText::new(format!("Dropped events: {din} in, {dout} out")).color(TOKENS.record))

@@ -5,7 +5,7 @@
 //! their rigs.
 
 use crate::middle_c_tests::{Rig, minus};
-use crate::midi_monitor::{Filters, Learn, copy_text, passes, report_text};
+use crate::midi_monitor::{Filters, Learn, Prefs, passes};
 use serde_json::json;
 use transit_midi::MiddleC::{self, C3, C4};
 use transit_midi::note_name;
@@ -83,13 +83,13 @@ fn the_midi_monitor_re_derives_note_rows_on_a_flip_and_leaves_the_rest() {
     assert!(!gone.is_empty() && gone.iter().all(|t| was.iter().any(|w| t.contains(w))), "{gone:?}");
     assert!(!new.is_empty() && new.iter().all(|t| now.iter().any(|w| t.contains(w))), "{new:?}");
     // Copy and the report come out in one convention, and the filter matches the new names.
-    let copied = copy_text(&r.app.midi_monitor.rows, &Filters::default(), None, 100);
+    let copied = r.app.midi_monitor.copy_lines(&Prefs::default());
     assert!(copied.contains("Note On C4 (60)") && !copied.contains("C3 (60)") && copied.contains("Note On C3 (48)"), "{copied}");
-    let report = report_text(&[], (0, 0), &r.app.midi_monitor.rows);
+    let report = r.app.midi_monitor.report(&Prefs::default());
     assert!(report.contains("Note On C4 (60) vel 100  [90 3C 64]") && !report.contains("C3 (60)"), "{report}");
     let by = |text: &str| Filters { text: text.into(), ..Filters::default() };
     let first = &r.app.midi_monitor.rows[0];
-    assert!(passes(&by("C4 (60)"), first) && !passes(&by("C3 (60)"), first));
+    assert!(passes(&by("C4 (60)"), false, first) && !passes(&by("C3 (60)"), false, first));
     // A row captured after the flip is in the new convention from the start.
     r.app.midi_monitor.push(&ev(0x90, 60, 1));
     assert_eq!(r.app.midi_monitor.rows.back().unwrap().text, "Note On C4 (60) vel 1");

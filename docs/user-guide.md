@@ -165,6 +165,16 @@ four bars from the bar holding the playhead, in one undo step with the switch. C
 the region. To move the region to the current selection, use Transport > Set Cycle to Selection
 (Ctrl+L, Cmd+L on macOS), which does not toggle Cycle.
 
+## MIDI Monitor
+
+Window > MIDI Monitor lists every MIDI message arriving on or leaving the open ports. The chips
+choose which kinds are listed; **Real-time** covers the system messages (Start, Stop, Continue,
+Song Position and the rest). MIDI Clock pulses, received or sent, have their own switch, **Show
+clock pulses**, which works whatever Real-time says: off (the default), they stay out of the list
+so the other messages do not scroll away, and the port line still shows the incoming Clock tempo.
+**Copy last 100 lines** and **Copy report** copy what the list shows, with the same filters, clock
+setting and Pause; the report adds the port lines, the dropped-event counts and each line's bytes.
+
 ## MIDI Mappings
 
 Window > MIDI Mappings lists every controller mapping: the session's, and this computer's

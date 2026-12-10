@@ -16,7 +16,7 @@ text = "Press a button or move a knob on your controller: the next message is sh
 [[entry]]
 id = "midi_monitor.dropped"
 name = "Dropped events"
-text = "Events the monitor skipped because its buffer was full. They were skipped, not delayed. Healthy is none; filter out clock pulses or active sensing if a busy device fills it."
+text = "Events the monitor skipped because its buffer was full. They were skipped, not delayed. Healthy is none; turn off Show clock pulses if a busy clock fills it."
 
 [[entry]]
 id = "midi_monitor.truncated"
@@ -27,3 +27,18 @@ text = "System-exclusive messages longer than 64 bytes are shown with their tota
 id = "midi_monitor.time"
 name = "Time column"
 text = "The transport position while playing, or the UTC wall clock (marked Z) while stopped. Times are sampled as rows arrive."
+
+[[entry]]
+id = "midi_monitor.real_time"
+name = "Real-time"
+text = "Lists the system messages: Start, Stop, Continue, Song Position, MIDI Time Code, Reset and the rest. Clock pulses are not among them: Show clock pulses lists those, whether this is on or off."
+
+[[entry]]
+id = "midi_monitor.show_clock"
+name = "Show clock pulses"
+text = "Lists MIDI Clock pulses, received and sent (24 to a beat). Off, they are left out of the list and the copies, and only the port line's Clock tempo shows them, so the other messages do not scroll away. It works the same whether Real-time is on or off."
+
+[[entry]]
+id = "midi_monitor.copy_report"
+name = "Copy report"
+text = "Copies the port lines, the dropped-event counts and the last 200 lines listed here, each with its bytes and host time, as plain text for a bug report. It holds what the list shows: the filters, Show clock pulses and Pause apply."

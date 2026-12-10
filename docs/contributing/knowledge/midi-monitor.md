@@ -9,7 +9,7 @@ bar. Input side: `midi.md`; output side: `midi-output.md`; thread rules: `audio-
 | Piece | Where | Thread |
 |---|---|---|
 | Input tap | `Mon::tap` in `crates/playback/src/player/ingress.rs` | ingress worker (never the OS callback) |
-| Output tap | `Worker::send` in `player/midi_out.rs`, right after a successful send | output thread |
+| Output tap | `Worker::send` in `player/midi_out/worker.rs`, right after a successful send | output thread |
 | Rings, element, clock estimator, activity counter | `player/monitor.rs` | both producers; the UI reads |
 | Player API | `Player::set_midi_monitor`, `take_midi_monitor`, `midi_activity` | UI |
 | Window, decoder, filters, copy, LED | `crates/ui-studio/src/midi_monitor.rs` | UI |
@@ -45,7 +45,9 @@ Routing, delivery and echo are unchanged (tests: `monitor_shows_an_unrouted_port
 
 - **Clock (0xF8)** feeds `ClockRate` (exponential average of the pulse interval, BPM = 60e9 /
   (interval x 24)) and is published in a per-input slot of atomics; it becomes an event only with
-  "Show clock pulses". No pulse for 1 s: no rate.
+  "Show clock pulses". No pulse for 1 s: no rate. A sent Clock follows the same option: both taps
+  ask `Tap::admits`, so a sync output's 24 pulses a beat are not captured while it is off (test
+  `the_monitor_lists_a_sent_clock_only_with_clock_pulses_shown`).
 - **Active Sensing (0xFE)** is filtered by the backend and counted; the worker turns the counter
   moving into "Active Sensing present" (2 s window).
 - **SysEx** never enters the playable input ring. A separate 64-message ring stores the first
@@ -75,8 +77,12 @@ message, hex. Hovering a note or CC row highlights the same number. Pause freeze
 rows keep arriving (the count is shown); Follow pins to the newest; Learn catches the next input
 message in large type, scrolls to its row once and flashes it for 1.5 seconds using the UI frame
 clock. The caught row temporarily bypasses filters and Pause so it remains inspectable; Follow
-waits until the spotlight is dismissed. Copy last 100 lines and Copy report put plain text on the
-clipboard. Closed header lines distinguish failed opens from disappeared ports; disappeared ports
+waits until the spotlight is dismissed. Clock rows are their own class (`Class::Clock`), listed
+only with "Show clock pulses" and not by the Real-time chip, which covers the other system
+messages; rows captured while the option was on are hidden when it goes off. `State::shown` is
+the one list the window draws, and Copy last 100 lines and Copy report take their rows from it,
+so a copy holds what the window shows under the filters, the clock option and Pause (test
+`the_report_and_copy_hold_what_the_window_lists`). Both put plain text on the clipboard. Closed header lines distinguish failed opens from disappeared ports; disappeared ports
 remain visible and a reopening replaces their closed line. Direction uses the existing Lucide
 ChevronDown and OpenEditor icons beside the In/Out text, honoring the glyph guard.
 Bounded to 5000 rows.
