@@ -73,7 +73,7 @@ fn a_tick_inside_a_host_call_is_deferred_to_the_next_one() {
     let editor: Box<dyn PluginEditor> = Box::new(Counting(Arc::clone(&idles)));
     ctx.entries.insert(
         0,
-        Local { editor: Some(editor), state: None, shared: Arc::new(EditorShared::default()), name: Arc::from("Guitar Rig 7"), offline: None },
+        Local { editor: Some(editor), state: None, shared: Arc::new(EditorShared::default()), name: Arc::from("Fake Tape Echo"), offline: None },
     );
     let deferred = transit_dsp::host_call::deferred();
     {
@@ -84,7 +84,7 @@ fn a_tick_inside_a_host_call_is_deferred_to_the_next_one() {
     }
     tick(&config, &mut ctx);
     assert_eq!((serviced.load(Ordering::SeqCst), idles.load(Ordering::SeqCst)), (1, 1), "the next tick runs both");
-    assert_eq!(&*ctx.open_editors, "Guitar Rig 7", "a dispatch now names the open editor");
+    assert_eq!(&*ctx.open_editors, "Fake Tape Echo", "a dispatch now names the open editor");
 }
 
 /// Issue #56 (c), the race the review found, in a fixed order: the check sees a section past
