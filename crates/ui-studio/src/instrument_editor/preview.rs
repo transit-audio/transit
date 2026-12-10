@@ -18,13 +18,13 @@
 //!   The panel does not wait for a render to finish. It locks the completed-results map to collect results, then draws the last result available.
 //! - **Following a drag:** a render is stored even when a newer request for its editor arrived
 //!   while it rendered (#778: a drag posts one during every render, and discarding them froze the
-//!   picture until the pointer paused). The newer request renders next and replaces it, so the
-//!   picture trails the pointer by one render and lands on the newest request: renders of one
-//!   editor finish in the order they were posted, and a stored result always comes from a request
-//!   newer than the one shown before it. The readouts that describe the picture are read from the
-//!   result (the Macro Oscillator's note and kind from the rendered request, the Resonator's window
-//!   from the rendered strike), so they match the picture while it trails; the model and chord
-//!   names follow the controls, as before.
+//!   picture until the pointer paused). The newer request renders on that editor's next turn and
+//!   replaces it, so the picture trails the pointer by one render and lands on the newest request:
+//!   renders of one editor finish in the order they were posted, and a stored result always comes
+//!   from a request newer than the one shown before it. The readouts that describe the picture are
+//!   read from the result (the Macro Oscillator's note and kind from the rendered request, the
+//!   Resonator's window from the rendered strike), so they match the picture while it trails; the
+//!   model and chord names follow the controls, as before.
 //! - **Only whole renders are shown:** a render overtaken by a newer request runs to its end. A
 //!   picture cut short is not the request's picture (a strike cut at 0.4 s drew a ring that stopped
 //!   dead under a four-second window while a pad was dragged), so the picture during a drag is
@@ -179,9 +179,9 @@ impl<R> Inbox<R> {
     }
 
     /// Whether a render of `uid` that just finished is stored: yes while its editor is open, even
-    /// when a newer request for it arrived during the render (that one renders next and replaces
-    /// it, so a drag shows a picture one render behind the pointer instead of none); not when its
-    /// editor closed or the owner is gone.
+    /// when a newer request for it arrived during the render (that one renders on that editor's next
+    /// turn and replaces it, so a drag shows a picture one render behind the pointer instead of
+    /// none); not when its editor closed or the owner is gone.
     #[must_use]
     pub fn keep(&self, uid: u64) -> bool {
         !self.closed && self.wanted.contains(&uid)

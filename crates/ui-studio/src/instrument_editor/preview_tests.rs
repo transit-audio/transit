@@ -5,7 +5,7 @@
 //! - A newer request for an instance replaces the waiting one: dragging posts many, the mailbox
 //!   holds one per instance, and only the newest renders.
 //! - A render overtaken by a newer request for its instance is still stored, and the newer one
-//!   renders next: during a drag (posts while a render is in hand, on the real worker thread) the
+//!   renders on that editor's next turn: during a drag (posts while a render is in hand, on the real worker thread) the
 //!   picture trails the pointer by one render, never goes back, and lands on the newest request.
 //! - A render that runs in steps runs whole even when a newer request for its instance waits
 //!   (only whole renders are shown); it ends at its next step only when its editor closed, and is
