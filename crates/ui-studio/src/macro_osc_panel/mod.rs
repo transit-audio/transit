@@ -27,6 +27,8 @@ mod live_marker_tests;
 #[cfg(test)]
 mod modulation_tests;
 #[cfg(test)]
+mod ring_reach_tests;
+#[cfg(test)]
 mod sections_tests;
 #[cfg(test)]
 mod shaper_tests;

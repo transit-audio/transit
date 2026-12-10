@@ -115,14 +115,16 @@ fn voices_is_segmented_and_its_caption_follows_the_count() {
 }
 
 #[test]
-fn a_routed_macro_shows_its_ring_from_the_base_value() {
+fn a_routed_macro_shows_its_ring_around_the_base_value() {
     let (mut t, tr) = T::open();
     t.set(tr, "mod1_source", 1.0);
     t.set(tr, "mod1_dest", 5.0);
     t.set(tr, "mod1_amount", 25.0);
     let k = t.panel(tr).knob("position").unwrap().knob.clone();
     let m = k.mod_deg.expect("Position draws a ring");
-    assert!((m[0] - k.pointer_deg).abs() < 0.01 && m[1] > m[0], "from the base value up: {m:?}");
+    // LFO 1 swings both ways (#653): a quarter of the travel below the value and above it.
+    let want = [(k.pointer_deg - 67.5).max(-135.0), (k.pointer_deg + 67.5).min(135.0)];
+    assert!((m[0] - want[0]).abs() < 0.01 && (m[1] - want[1]).abs() < 0.01, "both sides of the base value: {m:?}, want {want:?}");
     // Spread has no destination: no ring however many routes.
     assert!(t.panel(tr).knob("spread").unwrap().knob.mod_deg.is_none());
 }

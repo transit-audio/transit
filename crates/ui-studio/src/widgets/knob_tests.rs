@@ -21,9 +21,11 @@ fn the_sweep_is_270_degrees_from_7_oclock_and_bipolar_arcs_start_at_12() {
     assert_eq!(knob::arc_span(0.25, false), [-135.0, -67.5], "unipolar from 7 o'clock");
     assert_eq!(knob::arc_span(0.25, true), [-67.5, 0.0], "bipolar from 12 o'clock, toward the value");
     assert_eq!(knob::arc_span(0.75, true), [0.0, 67.5]);
-    assert_eq!(knob::mod_span(0.5, 0.25), [0.0, 67.5], "base to base plus depth");
-    assert_eq!(knob::mod_span(0.5, -0.25), [-67.5, 0.0], "negative depth runs backward");
-    assert_eq!(knob::mod_span(0.9, 0.5), [108.0, 135.0], "clamped at the stop");
+    assert_eq!(knob::mod_span(0.5, knob::one_sided(0.25)), [0.0, 67.5], "base to base plus depth");
+    assert_eq!(knob::mod_span(0.5, knob::one_sided(-0.25)), [-67.5, 0.0], "negative depth runs backward");
+    assert_eq!(knob::mod_span(0.9, knob::one_sided(0.5)), [108.0, 135.0], "clamped at the stop");
+    assert_eq!(knob::mod_span(0.5, [-0.25, 0.25]), [-67.5, 67.5], "a reach both ways spans both sides of the value");
+    assert_eq!(knob::mod_span(0.25, [-0.5, 0.5]), [-135.0, 67.5], "an end past a stop clamped there");
 }
 
 #[test]
@@ -54,10 +56,11 @@ fn each_state_paints_its_tokens_in_both_themes() {
         let l = rig.idle(|ui| draw(ui, &Knob::new("Cutoff", "1.20 kHz", 0.3))).layout;
         assert_eq!((l.state, l.cap, l.arc, l.pointer), (State::Default, t.knob_cap, t.signal, t.text), "{theme:?}");
         assert_eq!(l.mod_deg, None, "no ring without modulation");
-        let l = rig.idle(|ui| draw(ui, &Knob { modulation: Some(0.2), ..Knob::new("Cutoff", "1.20 kHz", 0.3) })).layout;
+        let ring = Some(knob::one_sided(0.2));
+        let l = rig.idle(|ui| draw(ui, &Knob { modulation: ring, ..Knob::new("Cutoff", "1.20 kHz", 0.3) })).layout;
         assert_eq!(l.state, State::Modulated);
-        assert_eq!(l.mod_deg, Some(knob::mod_span(0.3, 0.2)));
-        let l = rig.idle(|ui| draw(ui, &Knob { disabled: true, modulation: Some(0.2), ..Knob::new("Cutoff", "1.20 kHz", 0.3) })).layout;
+        assert_eq!(l.mod_deg, Some(knob::mod_span(0.3, knob::one_sided(0.2))));
+        let l = rig.idle(|ui| draw(ui, &Knob { disabled: true, modulation: ring, ..Knob::new("Cutoff", "1.20 kHz", 0.3) })).layout;
         assert_eq!((l.state, l.arc, l.pointer), (State::Disabled, t.ink_ghost, t.ink_arrow), "{theme:?}");
         assert_eq!(l.mod_deg, None, "a disabled knob hides its ring");
         // Hovered: the cap lifts.

@@ -55,7 +55,7 @@ fn one_of_every_control_lays_out_without_overlap_in_both_themes() {
             ));
             ui.horizontal(|ui| {
                 for (i, size) in [knob::Size::L, knob::Size::M, knob::Size::S].into_iter().enumerate() {
-                    let k = knob::Knob { size, modulation: Some(0.1), ..knob::Knob::new("Cutoff", "1.20 kHz", 0.4) };
+                    let k = knob::Knob { size, modulation: Some(knob::one_sided(0.1)), ..knob::Knob::new("Cutoff", "1.20 kHz", 0.4) };
                     cells.push(("knob", knob::show(ui, id.with(("knob", i)), &k).layout.rect));
                 }
                 cells.push(("fader", fader::show(ui, id.with("fader"), fader::Variant::Compact, 120.0, -6.0, false).layout.rect));

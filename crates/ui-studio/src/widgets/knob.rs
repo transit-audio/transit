@@ -1,7 +1,7 @@
 //! The design language's knob (`docs/design/language`, Components > Knob): a 270 degree sweep in
 //! a 100-unit box scaled to its size, a `line` track, the value arc in `signal` (from 7 o'clock,
-//! or from 12 o'clock when bipolar), the modulation ring in `mod` from the base value to base plus
-//! depth, a `knob.cap` face with a `line.strong` rim and a `text` pointer; the label below in
+//! or from 12 o'clock when bipolar), the modulation ring in `mod` over the travel the modulation can
+//! reach below and above the value (#653), a `knob.cap` face with a `line.strong` rim and a `text` pointer; the label below in
 //! `label.control` (`label.hero` at size L) and the value below that in mono.
 //!
 //! The live modulation marker (#653; README, Knob: Live modulation marker): automation moves the
@@ -94,9 +94,11 @@ pub struct Knob<'a> {
     pub default: f32,
     /// The arc grows from 12 o'clock instead of 7.
     pub bipolar: bool,
-    /// Signed modulation depth (normalized); `None` hides the ring (no route, or the modulation
-    /// section is disabled).
-    pub modulation: Option<f32>,
+    /// The modulation's reach around the value (#653), normalized travel: how far it can take the
+    /// value down and up, `[below, above]` with `below <= 0 <= above` (a source that runs one way
+    /// reaches one side, [`one_sided`]); `None` hides the ring (no route, or the modulation section
+    /// is disabled).
+    pub modulation: Option<[f32; 2]>,
     pub disabled: bool,
     /// The context sub-label under the label (`label.caption`): what the knob does for the
     /// current model; `None` leaves the row out.
@@ -136,8 +138,8 @@ pub struct Live {
 }
 
 impl Live {
-    /// The marker of a knob at `base` (normalized) whose modulation sums to `now` and swept `lo` to
-    /// `hi` (in the matrix's units, 1.0 the knob's whole travel, as its ring is drawn).
+    /// The marker of a knob at `base` (normalized) whose modulation moves it by `now` and swept `lo`
+    /// to `hi` (normalized travel, on the scale its ring is drawn with).
     #[must_use]
     pub fn from_sums(base: f32, now: f32, lo: f32, hi: f32) -> Live {
         Live { now: base + now, lo: base + lo.min(now), hi: base + hi.max(now) }
@@ -221,10 +223,18 @@ pub fn arc_span(norm: f32, bipolar: bool) -> [f32; 2] {
     [origin.min(a), origin.max(a)]
 }
 
-/// The modulation ring's ends: from the base value to base plus depth, clamped to the sweep.
-pub fn mod_span(norm: f32, depth: f32) -> [f32; 2] {
-    let (a, b) = (angle(norm), angle(norm + depth));
+/// The modulation ring's ends: from the value plus the reach below to the value plus the reach
+/// above (`reach` as [`Knob::modulation`]), clamped to the sweep.
+pub fn mod_span(norm: f32, reach: [f32; 2]) -> [f32; 2] {
+    let (a, b) = (angle(norm + reach[0]), angle(norm + reach[1]));
     [a.min(b), a.max(b)]
+}
+
+/// The reach of a modulation that moves the value one way by `depth` (normalized, signed): from the
+/// value to the value plus `depth`.
+#[must_use]
+pub fn one_sided(depth: f32) -> [f32; 2] {
+    [depth.min(0.0), depth.max(0.0)]
 }
 
 /// The normalized position after dragging `dy` points (up is negative) from `norm`.
@@ -470,7 +480,7 @@ fn live_repaint(ui: &Ui, id: egui::Id, live: Option<Live>) {
 /// Paints the dial alone in `dial` (track, value arc, modulation ring, cap, pointer) at the
 /// normalized `value`, without a label, a value row or any input: [`show`] draws its dial with
 /// it, and a caller that owns its own gestures (the mixer's pan knob) uses it directly.
-pub fn paint_dial(p: &egui::Painter, dial: Rect, value: f32, bipolar: bool, modulation: Option<f32>, state: State) -> DialPaint {
+pub fn paint_dial(p: &egui::Painter, dial: Rect, value: f32, bipolar: bool, modulation: Option<[f32; 2]>, state: State) -> DialPaint {
     paint_dial_live(p, dial, value, bipolar, modulation, None, state)
 }
 
@@ -480,7 +490,7 @@ pub fn paint_dial_live(
     dial: Rect,
     value: f32,
     bipolar: bool,
-    modulation: Option<f32>,
+    modulation: Option<[f32; 2]>,
     live: Option<Live>,
     state: State,
 ) -> DialPaint {
@@ -498,7 +508,7 @@ pub fn paint_dial_live(
     if span[1] - span[0] > 0.1 {
         p.add(Shape::line(arc(c, track_r, span[0], span[1]), Stroke::new(geo::TRACK_STROKE * s, arc_c)));
     }
-    let mod_deg = modulation.filter(|_| state != State::Disabled).map(|depth| mod_span(value, depth));
+    let mod_deg = modulation.filter(|_| state != State::Disabled).map(|reach| mod_span(value, reach));
     let ring = mod_deg.filter(|[a, b]| b - a > 0.1);
     if let Some([a, b]) = ring {
         p.add(Shape::line(arc(c, ring_r, a, b), Stroke::new(geo::MOD_RING_STROKE * s, t.modulation)));

@@ -1130,7 +1130,10 @@ and off, and a disabled Shaper that is shown dims and stays editable.
 - The **matrix** has 16 rows; the Modulation section shows the rows in use, one under another,
   and **Add route** shows the next free one. Drag a source chip (LFO 1, Velocity and the others)
   onto a knob to route it there in the first free row, then drag the row's amount bar; a knob with
-  a route draws an amber ring from its value to its reach, and the x at a row's end clears it.
+  a route draws an amber ring over everything the route can reach, and the x at a row's end
+  clears it. A source that swings both ways (an LFO, Key, Pitch bend, Random) rings both sides of
+  the knob's value; one that runs one way (an envelope, Velocity, the wheel, a macro) rings the side
+  its amount points to.
   While the instrument sounds, a dot on the ring shows where the modulation has the value now
   (the most recently played voice, held or still ringing out), with a pale trail along the ring for
   how far it moved since the screen last drew; past either end of the travel the dot rests at the

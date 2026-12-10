@@ -16,7 +16,7 @@ fn id() -> egui::Id {
 
 /// A knob at `value` with a ring of `depth` and the marker at `now` (no sweep).
 fn knob(size: Size, value: f32, depth: Option<f32>, live: Option<Live>) -> Knob<'static> {
-    Knob { size, modulation: depth, live, ..Knob::new("Cutoff", "1.20 kHz", value) }
+    Knob { size, modulation: depth.map(knob::one_sided), live, ..Knob::new("Cutoff", "1.20 kHz", value) }
 }
 
 fn still(now: f32) -> Option<Live> {
@@ -179,6 +179,62 @@ fn the_knob_asks_for_a_repaint_only_while_the_reading_changes() {
     assert_eq!(repaint_after(&mut rig, &knob(Size::M, 0.4, None, still(0.9))), None, "no ring: nothing, whatever the reading");
     // Negative control: the reading coming back is a change.
     assert!(repaint_after(&mut rig, &at(0.6)).is_some_and(|d| d <= knob::LIVE_REPAINT));
+}
+
+/// Every color a path, segment or circle in `shapes` is painted with.
+fn inks(shapes: &[ClippedShape]) -> Vec<Color32> {
+    fn walk(s: &Shape, out: &mut Vec<Color32>) {
+        match s {
+            Shape::Path(p) => {
+                if let egui::epaint::ColorMode::Solid(c) = p.stroke.color {
+                    out.push(c);
+                }
+            }
+            Shape::LineSegment { stroke, .. } => out.push(stroke.color),
+            Shape::Circle(c) => out.extend([c.fill, c.stroke.color]),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    shapes.iter().for_each(|s| walk(&s.shape, &mut out));
+    out
+}
+
+/// A knob with no modulation paints as it always has (#653 changed only the ring): the track, the
+/// value arc, the cap and the pointer, nothing in `mod` and no marker, whatever reading it is
+/// handed, at 1.0 and 1.5 pixels per point, every size, both themes; the mixer's pan dial
+/// (`paint_dial`, no modulation) the same.
+#[test]
+fn a_knob_without_modulation_paints_unchanged() {
+    for (theme, t) in [(egui::Theme::Dark, &DARK), (egui::Theme::Light, &LIGHT)] {
+        for ppp in [1.0f32, 1.5] {
+            for size in [Size::S, Size::M, Size::L] {
+                let mut rig = Rig::themed(theme);
+                rig.ctx.set_pixels_per_point(ppp);
+                let at = format!("{theme:?} {ppp} {size:?}");
+                let plain = knob(size, 0.4, None, None);
+                let handed = knob(size, 0.4, None, still(0.7));
+                rig.idle(|ui| knob::show(ui, id(), &plain));
+                let (a, plain_shapes) = rig.shapes(|ui| knob::show(ui, id(), &plain));
+                let (b, handed_shapes) = rig.shapes(|ui| knob::show(ui, id(), &handed));
+                assert_eq!((a.layout.mod_deg, a.layout.marker, b.layout.mod_deg, b.layout.marker), (None, None, None, None), "{at}");
+                assert_eq!(a.layout.state, knob::State::Default, "{at}");
+                assert_eq!(inks(&plain_shapes), inks(&handed_shapes), "{at}: a reading changes nothing without a ring");
+                assert!(!inks(&plain_shapes).contains(&t.modulation), "{at}: nothing in mod");
+                // The dial alone: track, value arc, cap, pointer.
+                let dial = egui::Rect::from_min_size(pos2(10.0, 10.0), egui::vec2(size.diameter(), size.diameter()));
+                let (d, shapes) = rig.shapes(|ui| knob::paint_dial(ui.painter(), dial, 0.4, false, None, knob::State::Default));
+                let (dl, shapes_live) =
+                    rig.shapes(|ui| knob::paint_dial_live(ui.painter(), dial, 0.4, false, None, still(0.7), knob::State::Default));
+                assert_eq!(shapes.len(), 4, "{at}: track, value arc, cap, pointer");
+                assert_eq!(d, dl, "{at}");
+                assert_eq!(shapes.iter().map(|s| &s.shape).collect::<Vec<_>>(), shapes_live.iter().map(|s| &s.shape).collect::<Vec<_>>(), "{at}");
+                assert_eq!((d.mod_deg, d.marker, d.arc_deg, d.pointer_deg), (None, None, knob::arc_span(0.4, false), knob::angle(0.4)), "{at}");
+                assert_eq!(inks(&shapes), vec![t.line, t.signal, t.knob_cap, t.line_strong, t.text], "{at}: in the knob's tokens");
+            }
+        }
+    }
 }
 
 #[test]

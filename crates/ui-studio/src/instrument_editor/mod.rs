@@ -2,7 +2,7 @@
 //! records a panel keeps of what it drew ([`InstrumentLayout`] and its parts), the controls every
 //! panel draws through (a knob, a row of knobs, a panel card, a section label, the write and
 //! record of a control: [`knob_at`], [`knob_row`], [`panel`], [`section_label`], [`finish`]), the
-//! modulation matrix's reading (a [`Route`], its ring depth), the footer, the Shaper
+//! modulation matrix's reading (a [`Route`], a knob's ring and marker scale: [`reach`]), the footer, the Shaper
 //! ([`shaper`]) and Modulation ([`modulation`]) sections, the hero's pad and model picker
 //! ([`hero`]), the marks drawn on and between controls ([`marks`]: the range map, the knob scale
 //! mark, the flow arrow) and the worker that renders a hero well's picture ([`preview`]).
@@ -18,6 +18,7 @@ pub(crate) mod modulation;
 pub(crate) mod preview;
 #[cfg(test)]
 mod preview_tests;
+pub(crate) mod reach;
 pub(crate) mod shaper;
 pub(crate) mod strike_well;
 #[cfg(test)]
@@ -241,9 +242,16 @@ pub fn active(r: &Route) -> bool {
     r.source != 0 || r.dest != 0
 }
 
-/// The modulation ring of a knob whose destination is `dest`: from the base value to base plus the
-/// summed amounts of the rows that route a source to it (normalized: 100% is the knob's full
-/// travel). `None` when no row routes to it.
+/// The span of sums the rows that route a source to destination `dest` can add (the knob's
+/// modulation ring, [`reach`]): each row's reach by its source's polarity and its amount's sign,
+/// added per side. `None` when no row routes to it.
+pub(crate) fn ring_span(app: &StudioApp, dev: Dev, dest: usize) -> Option<[f32; 2]> {
+    reach::span((0..ROWS).map(|row| route(app, dev, row)), dest)
+}
+
+/// The signed sum of the amounts of the rows that route a source to destination `dest` (normalized:
+/// 100% is a full amount), for the hero wells' and the pad's one-sided route trails. `None` when no
+/// row routes to it. A knob's ring is [`ring_span`].
 pub(crate) fn ring_depth(app: &StudioApp, dev: Dev, dest: usize) -> Option<f32> {
     let mut depth = None;
     for row in 0..ROWS {
@@ -443,8 +451,14 @@ pub(crate) fn knob_at_shown(
     let dest = (family(dev.info.id).destination_of)(id);
     let synced = division_param(id);
     let value = if synced { division_norm(v) } else { p.to_normalized(v) };
-    // The marker (#653): the newest voice's sum for this knob's destination, around its value.
-    let live = dest.zip(out.live.as_ref()).and_then(|(d, r)| r.get(d)).map(|(now, lo, hi)| knob::Live::from_sums(value, now, lo, hi));
+    // The ring (#653): every value the routes can reach, both sides for a source that swings both
+    // ways; the marker: the newest voice's sum, around the value. Both on the destination's own
+    // scale (`reach::travel`).
+    let along = |d: usize, sum: f32| reach::travel(p, v, d, sum);
+    let modulation = dest.and_then(|d| ring_span(app, dev, d).map(|[lo, hi]| [along(d, lo), along(d, hi)]));
+    let live = dest
+        .zip(out.live.as_ref())
+        .and_then(|(d, r)| r.get(d).map(|(now, lo, hi)| knob::Live::from_sums(value, along(d, now), along(d, lo.min(now)), along(d, hi.max(now)))));
     let k = knob::Knob {
         size,
         label,
@@ -454,7 +468,7 @@ pub(crate) fn knob_at_shown(
         value,
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),
-        modulation: dest.and_then(|d| ring_depth(app, dev, d)),
+        modulation,
         disabled: false,
         sub,
         live,
