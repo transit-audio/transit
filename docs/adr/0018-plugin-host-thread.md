@@ -1,9 +1,9 @@
 <!-- transit-index
-title: A plug-in host thread per process owns hosted instances (create, state, editor, destroy); the UI sends requests and polls, never waiting more than a frame; 10 s timeout (120 s for a modal dialog) hands new creations to a fresh thread, and a thread that returns serves its plug-ins again; macOS stays on the UI thread; amendment 2026-12-09 (proposed; decided by the maintainer 2026-12-10, accepted after its judging round): one plug-in main thread per process for every hosted plug-in (Windows and Linux: the first host thread, never replaced; macOS: the UI thread), no takeover, handover, Retry or quarantining Give up; offline renders create, service and destroy their instances through it, stepped and cancellable, stopping on a host stall and completing with a report for missing or failed plug-ins; the format crates refuse main-thread calls on other threads
+title: A plug-in host thread per process owns hosted instances (create, state, editor, destroy); the UI sends requests and polls, never waiting more than a frame; 10 s timeout (120 s for a modal dialog) hands new creations to a fresh thread, and a thread that returns serves its plug-ins again; macOS stays on the UI thread; amendment 2026-12-09 (accepted 2026-12-10, decided by the maintainer, judged settled 2026-12-10, not built yet): one plug-in main thread per process for every hosted plug-in (Windows and Linux: the first host thread, never replaced; macOS: the UI thread), no takeover, handover, Retry or quarantining Give up; offline renders create, service and destroy their instances through it, stepped and cancellable, stopping on a host stall and completing with a report for missing or failed plug-ins; the format crates refuse main-thread calls on other threads
 -->
 # ADR 0018: A plug-in host thread owns hosted instances; the UI only sends requests
 
-- **Status:** accepted 2026-10-24 (shipped 2026-10-23, #36 #56 #66); amendments 2026-10-25, 2026-10-29 and 2026-10-30; amendment 2026-12-09 proposed (issue #781): decided by the maintainer 2026-12-10 (one plug-in main thread per process), accepted once its judging round passes
+- **Status:** accepted 2026-10-24 (shipped 2026-10-23, #36 #56 #66); amendments 2026-10-25, 2026-10-29 and 2026-10-30; amendment 2026-12-09 (issue #781): accepted 2026-12-10, decided by the maintainer (one plug-in main thread per process), judged settled 2026-12-10, not built yet (the build installments are listed in the amendment, section G)
 - **Date:** 2026-10-23
 - **Reopen when:** a reference plug-in misbehaves because its main thread is not the process main thread on Windows; macOS needs the same guarantee (that needs editors out of process, or a run-loop design); or out-of-process hosting (G-13) is taken up, which replaces the stuck-thread handling below.
 
@@ -84,7 +84,7 @@ Linux now hosts editor windows, under the same invariant: the host thread owns t
 
 ## Amendment 2026-12-09 (issue #781): one plug-in main thread per process
 
-**Status:** Proposed 2026-12-09; revised 2026-12-10 after three judging rounds. **Decided by the maintainer 2026-12-10**: one plug-in main thread for every hosted plug-in (section D), with the platform contract of section F, the offline-render contract of section E and the five follow-on choices of section D at the defaults presented to him. It becomes accepted on that decision once the next judging round passes. Section A records what was built first for #781; section G is the build plan.
+**Status:** Accepted 2026-12-10 (proposed 2026-12-09; revised 2026-12-10 after the judging rounds; judged settled 2026-12-10). **Decided by the maintainer 2026-12-10**: one plug-in main thread for every hosted plug-in (section D), with the platform contract of section F, the offline-render contract of section E and the five follow-on choices of section D at the defaults presented to him. Not built yet: the build installments are listed in section G. Section A records what was built first for #781.
 
 A session with two instances of one slow-loading third-party VST3 instrument crashed inside the plug-in twice, during or just after the second instance was created on a second host thread (the #82 handover) while the first was live. The crash reports hold no stack: that the cross-thread creation caused it is the working explanation, not proven. A device-free test reproduces the cross-thread creation itself. This record stated the thread rule per instance; what the SDKs say, and how much of transit's rule is policy, is section C.
 
@@ -235,7 +235,7 @@ Fakes and fixture plug-ins only, real host threads, waits by handshake (the crea
 
 ### K. Status
 
-Proposed 2026-12-09; revised 2026-12-10 three times. Decided by the maintainer 2026-12-10 (section D); accepted once the next judging round passes. Section A records what was built first; section G is the build plan.
+Accepted 2026-12-10 (proposed 2026-12-09; revised 2026-12-10 after the judging rounds; judged settled 2026-12-10). Decided by the maintainer 2026-12-10 (section D). Not built yet: the build installments are listed in section G. Section A records what was built first.
 
 ## Alternatives rejected
 
