@@ -166,7 +166,7 @@ text = "The LFO's output level as a matrix source, 0 to 100%. The matrix's LFO a
 [[entry]]
 id = "macro_osc.matrix"
 name = "Modulation Matrix"
-text = "Sixteen rows, each routing a source to a destination: the row adds its amount times the source, shaped by its curve and scaled by its via source, every 12 frames for every voice. A row whose source or destination is Off, or whose amount is 0%, does nothing. Older sessions' velocity and key mapping is in the first rows."
+text = "Sixteen rows, each routing a source to a destination: the row adds its amount times the source, shaped by its curve and scaled by its via source, every 12 frames for every voice; a row whose source or destination is Off, or whose amount is 0%, does nothing. A routed knob's amber ring shows its reach, and while a voice sounds a dot on the ring shows the newest voice's modulated value; the knob's pointer stays where you set it. Older sessions' velocity and key mapping is in the first rows."
 
 [[entry]]
 id = "macro_osc.matrix_source"

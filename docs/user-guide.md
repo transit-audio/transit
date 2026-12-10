@@ -1128,7 +1128,13 @@ and off, and a disabled Shaper that is shown dims and stays editable.
 - The **matrix** has 16 rows; the Modulation section shows the rows in use, one under another,
   and **Add route** shows the next free one. Drag a source chip (LFO 1, Velocity and the others)
   onto a knob to route it there in the first free row, then drag the row's amount bar; a knob with
-  a route draws an amber ring from its value to its reach, and the x at a row's end clears it. Each
+  a route draws an amber ring from its value to its reach, and the x at a row's end clears it.
+  While the instrument sounds, a dot on the ring shows where the modulation has the value now
+  (the most recently played voice, held or still ringing out), with a pale trail along the ring for
+  how far it moved since the screen last drew; past either end of the travel the dot rests at the
+  stop, where the modulation clips. The knob's own pointer stays at the value you set or the
+  automation sets: automation moves the control, modulation moves the dot. A silent or bypassed
+  instrument, or an inactive track, shows the ring and no dot. Each
   row has a **Source**, a **Destination**, a **Via**, a **Curve** and an **Amount** (-100% to +100%): every 12 frames, for every voice,
   it adds amount × curve(source) × via to its destination. Sources: LFO 1 and 2, the amp and filter
   envelopes, velocity, the key (centered on middle C, MIDI 60), release velocity, aftertouch, poly
