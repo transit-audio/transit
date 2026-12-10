@@ -35,6 +35,8 @@ mod test_rig;
 #[cfg(test)]
 mod title_bar_tests;
 #[cfg(test)]
+mod typing_tests;
+#[cfg(test)]
 mod width_tests;
 #[cfg(test)]
 mod window_tests;

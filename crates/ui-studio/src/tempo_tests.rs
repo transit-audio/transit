@@ -626,3 +626,33 @@ fn the_tooltip_names_the_tenths_modifier_for_the_platform() {
     assert!(win.contains("Ctrl for tenths") && !win.contains("Cmd"), "{win}");
     assert!(mac.contains("Cmd for tenths") && !mac.contains("Ctrl"), "{mac}");
 }
+
+/// #778 sweep: a typed tempo is stored as the field reads it (hundredths, 20..999: the field rounds
+/// on purpose, as its drag and wheel do) and the field reopens on what was stored, so typing a
+/// tempo the field can hold reopens on it.
+#[test]
+fn a_typed_tempo_reopens_on_what_was_stored() {
+    let cases: [(&str, f64, &str); 9] = [
+        ("100", 100.0, "100.00"),
+        ("93.5", 93.5, "93.50"),
+        ("140.25", 140.25, "140.25"),
+        ("87.33", 87.33, "87.33"),
+        ("60 BPM", 60.0, "60.00"),
+        ("93.456", 93.46, "93.46"),
+        ("20", 20.0, "20.00"),
+        ("999", 999.0, "999.00"),
+        ("1000", 999.0, "999.00"),
+    ];
+    let mut t = T::new();
+    let at = t.rect("tempo");
+    for (text, stored, reopened) in cases {
+        t.double(at);
+        t.typed(text);
+        t.key("Enter");
+        assert_eq!(t.bpm().to_bits(), stored.to_bits(), "{text:?} is stored as {}", t.bpm());
+        t.double(at);
+        assert_eq!(t.app.tempo_ui.edit.as_ref().map(|e| e.text.clone()).as_deref(), Some(reopened), "{text:?} reopens");
+        t.key("Escape");
+        assert!(t.app.tempo_ui.edit.is_none());
+    }
+}
