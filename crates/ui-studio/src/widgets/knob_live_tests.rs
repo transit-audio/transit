@@ -36,6 +36,9 @@ fn circles(shapes: &[ClippedShape]) -> Vec<CircleShape> {
     out
 }
 
+// The pointer lies inside the cap, so a dot outside the cap is never on it.
+const _: () = assert!(geo::POINTER_TO < geo::CAP_RADIUS);
+
 /// The point at `deg` (clockwise from 12) and `r` from `c`.
 fn polar(c: Pos2, r: f32, deg: f32) -> Pos2 {
     let a = (deg - 90.0).to_radians();
@@ -77,7 +80,6 @@ fn the_marker_sits_on_the_ring_at_the_ends_and_the_middle_at_both_scales_and_in_
                     // Told apart from the pointer by place, not color: the dot is on the outer
                     // ring, the pointer inside the cap.
                     assert!((want - dial.center()).length() - m.diameter / 2.0 - geo::MOD_MARKER_RING > geo::CAP_RADIUS * s, "{at}");
-                    assert!(geo::POINTER_TO < geo::CAP_RADIUS);
                 }
             }
         }
