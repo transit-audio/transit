@@ -364,3 +364,53 @@ fn a_strip_recovered_from_a_worker_goes_on_with_its_send_level_touch_return() {
         }
     }
 }
+
+/// ADR 0058 slice G4: hand ramps carried across a plan adoption and through a strip a worker holds.
+/// Bass's fader, static trim, output pans and send level (to a bus read by an aux) all move in the
+/// plan adopted before block 3, so each glides over 960 samples (blocks 3 to 6 of 256); Bass is held
+/// late in block 4 and recovered in block 5, mid-ramp. The output and every strip's state, the hand
+/// ramps included, equal the muted serial render's, on the graph path, the graph tail and the plain
+/// pool path (the two routing tails, `tail.rs` and `strip_pool/tail.rs`).
+#[test]
+fn hand_ramps_across_a_plan_adoption_through_a_recovered_strip_match_the_muted_serial_render() {
+    for (what, keyed, tail) in [("graph", true, false), ("graph tail", true, true), ("plain pool", false, false)] {
+        let _on = graph_on();
+        transit_mix::MixEngine::force_tail(tail);
+        let mut s = chain_with(false);
+        if !keyed {
+            for t in &mut s.tracks {
+                for ins in t.mixer.inserts.iter_mut().flatten() {
+                    ins.key = None;
+                }
+            }
+        }
+        let bus = s.add_bus("Send", transit_model::ChannelFormat::Stereo);
+        let aux = s.add_track(transit_model::TrackKind::Aux, transit_model::ChannelFormat::Stereo, Some("Return"));
+        s.track_mut(aux).unwrap().mixer.input = transit_model::Route::Bus(bus);
+        let bass_id = track(&s, "Bass");
+        let mut snd = transit_model::SendSlot::new(transit_model::Route::Bus(bus));
+        snd.level_db = 0.0;
+        s.track_mut(bass_id).unwrap().mixer.sends[0] = Some(snd);
+        let top = Topology::new(&format!("hand ramps through a recovered strip, {what}"), s, vec![]);
+        let mut moved = top.session.clone();
+        let t = moved.track_mut(bass_id).unwrap();
+        t.mixer.volume_db = -12.0;
+        t.mixer.trim_db = -3.0;
+        t.mixer.pan.iter_mut().for_each(|p| *p *= 0.5);
+        t.mixer.sends[0].as_mut().unwrap().level_db = -6.0;
+        let change = Change { at: 3, session: moved };
+        let bass = top.rig().mix.strip_index(bass_id).unwrap();
+        let (_, names) = shape(&top, 2);
+        let schedule = Schedule::new(&[(bass, 4, 1)]);
+        let g = graph_run(&top, 2, &schedule, Some(&change), false).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(g.causes[4].iter().find(|c| c.0 == bass).map(|c| c.1), Some(OverrunCause::Late), "{what}: Bass is late in block 4");
+        assert!(g.causes[5].iter().all(|c| c.0 != bass), "{what}: and rendered in block 5");
+        let m = muted_run(&top, &g.mutes, Some(&change), false);
+        let result = compare(&top, &names, &g, &m);
+        transit_mix::MixEngine::force_tail(false);
+        if let Err(e) = result {
+            let e = report(&top, 2, &names, &schedule, Some(&change), e);
+            panic!("{what}: {e}");
+        }
+    }
+}

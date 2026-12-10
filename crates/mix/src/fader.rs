@@ -512,7 +512,9 @@ impl<'a> Level<'a> {
     /// `stopped`), the level smoothed by the hand ramp `ramp` (decision 7): once, when the stage is
     /// constant over the block; else in chunks of the curves' length, with the per-sample level and
     /// gate written into `level` and `gate`. Returns the unrounded target at the block's last sample
-    /// and whether it was evaluated per sample there (what the hand state keeps).
+    /// and whether the per-sample rule was forced there (stopped, a Touch return or a hand ramp
+    /// running), a function of the live state alone, not of the partition: the hand state keeps it,
+    /// and detection evaluates the target at that sample the same way.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render(
         &mut self,
@@ -533,13 +535,18 @@ impl<'a> Level<'a> {
         if fixed.is_some() && level_fixed {
             let h = db_to_gain_f64_unrounded(self.db(&mut cursors, pos, 0), FADER_CAP_DB);
             out(Gain::Constant((h * fixed.unwrap_or(0.0)) as f32));
-            return (h, true);
+            return (h, stopped);
         }
         if fixed == Some(0.0) {
             // The gate is closed throughout, so the gain is 0 whatever the level; the hand state still
-            // keeps the level's target at the block's last sample (evaluated per sample).
+            // keeps the level's target at the block's last sample, evaluated as the per-sample loop
+            // below would evaluate it there (per sample while a Touch return or a hand ramp runs, or
+            // stopped; else the stepping where the interval allows it), so the state does not depend
+            // on whether the block's partition left the gate closed for the whole block.
             out(Gain::Constant(0.0));
-            return (self.target_at(last, li, true), true);
+            let returning = self.terms.iter().map(Term::returning_for).max().unwrap_or(0);
+            let forced = stopped || li < returning.max(ramp.ramp.running_for());
+            return (self.target_at(last, li, forced), forced);
         }
         if level_fixed {
             // A constant level under a moving gate: the level once, the gate per sample (decision 5's
@@ -557,7 +564,7 @@ impl<'a> Level<'a> {
                 out(Gain::Moving { start, level: l, gate: g });
                 start += n;
             }
-            return (h, true);
+            return (h, stopped);
         }
         // Chunks of the curves' length: the values do not depend on where a chunk starts.
         let mut stack = ([0.0f64; 64], [0.0f64; 64]);
@@ -591,7 +598,7 @@ impl<'a> Level<'a> {
                 } else {
                     db_to_gain_f64_unrounded(self.db(&mut cursors, p, i), FADER_CAP_DB)
                 };
-                end = (t, !stepped);
+                end = (t, i < exact_until);
                 *h = ramp.at(i, t);
                 *m = self.gate.next();
             }

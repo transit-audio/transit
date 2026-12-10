@@ -147,7 +147,8 @@ pub(crate) struct HandRamp {
     nc: u32,
     /// The timeline position of the last sample it rendered (the parked position when stopped).
     p: Samples,
-    /// The unrounded target it computed there, and whether that was evaluated per sample.
+    /// The unrounded target it computed there, and whether the per-sample rule was forced there
+    /// (stopped, a Touch return or a hand ramp running; otherwise the stepping where eligible).
     t_last: f64,
     exact: bool,
     /// The smoothed value it used there.
@@ -178,7 +179,7 @@ impl HandRamp {
     }
 
     /// After the block: the stage rendered `frames` samples with the snapshot `snapshot`, the last at
-    /// `p` with the target `t` there, evaluated per sample when `exact` (a running ramp makes it so),
+    /// `p` with the target `t` there, the per-sample rule forced there when `exact` (a running ramp makes it so),
     /// and its terms' Touch states there.
     pub(crate) fn rendered(&mut self, snapshot: u64, frames: usize, p: Samples, t: f64, exact: bool, touch: [TouchAt; 2]) {
         if frames == 0 {

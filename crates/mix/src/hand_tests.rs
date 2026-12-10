@@ -493,3 +493,153 @@ fn a_rebuilt_strip_applies_its_target_at_once() {
     let settled = out[0][8_191];
     assert!(settled < 0.6 && out[0][4_096..].iter().all(|x| x.to_bits() == settled.to_bits()), "at its target at once");
 }
+
+/// A monitored stereo track (the live input is 1.0) on a Volume lane whose piece runs from -2^20 to
+/// +2^20 dB over 2^40 - 1 samples (decision 17's stepping, at the edge of the amendment's bound, where
+/// the anchored chain and the per-sample rule differ most), in Touch, read around 2^39.
+fn chained_lane_scene() -> (Session, TrackId) {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let m = (1u64 << 20) as f32;
+    let tr = s.track_mut(t).unwrap();
+    tr.mixer.input_monitor = true;
+    tr.mixer.automation_mode = AutomationMode::Touch;
+    tr.mixer.volume_db = -6.0;
+    tr.automation.push(lane(AutoParam::Volume, &[(0, -m), ((1i64 << 40) - 1, m)]));
+    (s, t)
+}
+
+#[test]
+fn a_block_with_the_gate_closed_throughout_keeps_the_target_the_open_render_would_keep() {
+    // Muted at 4,096 (the gate closes over 240 samples), then pressed in Touch and unmuted together
+    // at 8,192: the fader ramps from its smoothed value at 8,191. With blocks of 4,096 that sample
+    // ends a block in which the gate closed (the anchored chain's value); with blocks of 1,024 it ends
+    // a block closed throughout, which must keep the same value and the same evaluator, not the
+    // per-sample one (the chain and the per-sample rule differ there by about 5e-15 relative, below
+    // what the output shows except at a rare sample, so the state is compared as well).
+    let (s, t) = chained_lane_scene();
+    let muted = with(&s, |x| x.track_mut(t).unwrap().mixer.mute = true);
+    let pressed = with(&s, |x| x.track_mut(t).unwrap().mixer.touched = vec![AutoParam::Volume]);
+    for k in 0..4i64 {
+        let start = (1i64 << 39) + k * 997;
+        let mut first: Option<(String, Vec<Vec<u32>>)> = None;
+        for sizes in PARTITIONS {
+            let mut rig = PlanRig::at_rate(4096, 48_000);
+            rig.eng.serial = true;
+            rig.publish(&s);
+            rig.eng.input = vec![vec![1.0f32; 4096]; 2];
+            let mut buf = vec![vec![0.0f32; 4096]; 2];
+            let mut out = vec![Vec::new(); 2];
+            let (mut done, mut j, mut state) = (0usize, 0usize, String::new());
+            while done < 9_216 {
+                match done {
+                    4_096 => rig.publish(&muted),
+                    8_192 => {
+                        let i = rig.eng.strip_index(t).unwrap();
+                        state = format!("{:?}", rig.eng.plan.as_deref().unwrap().tables.strips[i].ramps.fader);
+                        rig.publish(&pressed);
+                    }
+                    _ => {}
+                }
+                let next = if done < 4_096 { 4_096 } else if done < 8_192 { 8_192 } else { 9_216 };
+                let n = sizes[j % sizes.len()].min(next - done);
+                j += 1;
+                rig.eng.render_active(start + done as i64, n, &mut buf);
+                for (o, b) in out.iter_mut().zip(&buf) {
+                    o.extend_from_slice(&b[..n]);
+                }
+                done += n;
+            }
+            let got = (state, bits(&out));
+            match &first {
+                None => first = Some(got),
+                Some(f) => {
+                    assert_eq!(got.0, f.0, "offset {k}: blocks {sizes:?} keep the hand state blocks {:?} keep", PARTITIONS[0]);
+                    assert_eq!(got.1, f.1, "offset {k}: blocks {sizes:?} render as blocks {:?}", PARTITIONS[0]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_vca_released_in_touch_glides_its_members_to_the_vca_lane() {
+    // A VCA held in Touch at -6 dB over its flat -12 dB lane, released at 4,096: the member has no
+    // return for the VCA's term (decision 4), so the release reaches it as a target change and the
+    // member's hand ramp glides from -6 to -12 dB over 20 ms (pass 1's decision 1).
+    let (mut s, t) = dc(48_000);
+    let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.vca = Some(v.0);
+    let tv = s.track_mut(v).unwrap();
+    (tv.mixer.automation_mode, tv.mixer.volume_db, tv.mixer.touched) = (AutomationMode::Touch, -6.0, vec![AutoParam::Volume]);
+    tv.automation.push(lane(AutoParam::Volume, &[(0, -12.0)]));
+    let released = with(&s, |x| x.track_mut(v).unwrap().mixer.touched.clear());
+    let out = every_partition("VCA release", &s, 48_000, 8_192, &[(4_096, Act::Publish(released))]);
+    let (g6, g12) = (db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB), db_to_gain_f64_unrounded(-12.0, FADER_CAP_DB));
+    for (n, &x) in out[0].iter().enumerate() {
+        let want = if n < 4_096 { g6 as f32 } else { ramp(g6, g12, n - 4_095, 960) as f32 };
+        assert_eq!(x.to_bits(), want.to_bits(), "sample {n}");
+    }
+    assert_eq!(out[0][4_096 + 959].to_bits(), db_to_gain_f64(-12.0, FADER_CAP_DB).to_bits(), "on the VCA lane at the 960th sample");
+}
+
+#[test]
+fn a_fader_move_at_44_1_khz_glides_over_882_samples() {
+    let (s, t) = dc(44_100);
+    let moved = with(&s, |x| x.track_mut(t).unwrap().mixer.volume_db = -6.0);
+    let out = every_partition("44.1 kHz fader", &s, 44_100, 8_192, &[(4_096, Act::Publish(moved))]);
+    let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+    for (n, &x) in out[0].iter().enumerate() {
+        let want = if n < 4_096 { 1.0 } else { ramp(1.0, g, n - 4_095, 882) as f32 };
+        assert_eq!(x.to_bits(), want.to_bits(), "sample {n}");
+    }
+    assert_ne!(out[0][4_096 + 880], out[0][4_096 + 881], "still moving on the 881st sample");
+    assert_eq!(out[0][4_096 + 881].to_bits(), db_to_gain_f64(-6.0, FADER_CAP_DB).to_bits(), "the 882nd sample is the target");
+}
+
+#[test]
+fn a_strip_mute_closes_a_pre_fader_send_during_its_level_ramp() {
+    // Send 0 pre-fader at 0 dB; its level moved to -6 dB at 4,096, the strip muted 100 samples later:
+    // the send's gain is `(H · sendgate) · g_strip`, the strip gate reaching exactly 0 on its 240th
+    // sample whatever the level ramp does.
+    let (s, t) = crate::send_tests::send_scene(48_000, false, true, Vec::new());
+    let level = with(&s, |x| x.track_mut(t).unwrap().mixer.sends[0].as_mut().unwrap().level_db = -6.0);
+    let muted = with(&level, |x| x.track_mut(t).unwrap().mixer.mute = true);
+    let out = every_partition("pre-fader send", &s, 48_000, 8_192, &[(4_096, Act::Publish(level)), (4_196, Act::Publish(muted))]);
+    let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+    for (n, &x) in out[0].iter().enumerate() {
+        let want = match n {
+            0..4_096 => 1.0,
+            4_096..4_196 => ramp(1.0, g, n - 4_095, 960) as f32,
+            _ => (ramp(1.0, g, n - 4_095, 960) * (239u32.saturating_sub((n - 4_196) as u32) as f64 / 240.0)) as f32,
+        };
+        assert_eq!(x.to_bits(), want.to_bits(), "sample {n}");
+    }
+    assert!(out[0][4_196 + 239..].iter().all(|x| x.to_bits() == 0), "exactly 0 from the strip gate's 240th sample");
+}
+
+#[test]
+fn an_output_rerouted_mid_ramp_applies_its_new_rows_at_once() {
+    // A mono track playing 1.0 at pan 0 into the main mix; panned hard left at 4,096 (a 960-sample
+    // row ramp), then, 300 samples in, its output rerouted to a bus read by an aux that passes it bit
+    // for bit: the output's state counts for its destination (pass 1's decision 2), so the rerouted
+    // rows are the law of the new pan at once.
+    let (mut s, t) = pan_scene(ChannelFormat::Mono, false);
+    let bus = s.add_bus("Reroute", ChannelFormat::Stereo);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return"));
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let left = with(&s, |x| x.track_mut(t).unwrap().mixer.pan = vec![-1.0]);
+    let rerouted = with(&left, |x| x.track_mut(t).unwrap().mixer.output = Route::Bus(bus));
+    let out = every_partition("reroute", &s, 48_000, 8_192, &[(4_096, Act::Publish(left)), (4_396, Act::Publish(rerouted))]);
+    let (a, b) = (gains(0.0, PanLaw::Minus3), gains(-1.0, PanLaw::Minus3));
+    for (d, (from, to)) in [(a.0, b.0), (a.1, b.1)].into_iter().enumerate() {
+        for (n, &x) in out[d].iter().enumerate() {
+            let want = match n {
+                0..4_096 => from,
+                4_096..4_396 => ramp(f64::from(from), f64::from(to), n - 4_095, 960) as f32,
+                _ => to,
+            };
+            assert_eq!(x.to_bits(), want.to_bits(), "channel {d}, sample {n}");
+        }
+    }
+}

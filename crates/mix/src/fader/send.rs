@@ -184,7 +184,7 @@ impl LevelRun<'_> {
         } else {
             db_to_gain_f64_unrounded(term.value(&mut self.cursor, p, i), FADER_CAP_DB)
         };
-        self.end = (t, !stepped);
+        self.end = (t, self.exact || i < self.exact_until);
         self.ramp.at(i, t)
     }
 
@@ -193,7 +193,7 @@ impl LevelRun<'_> {
     /// render sample by sample, evaluated there.
     pub(crate) fn end(&self, frames: usize) -> (f64, bool) {
         if let Some(v) = self.fixed {
-            return (v, true);
+            return (v, self.exact);
         }
         if self.i >= frames {
             return self.end;
