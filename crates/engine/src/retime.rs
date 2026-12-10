@@ -7,10 +7,15 @@
 //!   point follow too (its notes are already in ticks). Audio clips keep their length,
 //!   file offset, fades and gain envelope: the audio is not stretched.
 //! - Markers and memory locations, except a track-lane marker on a samples-timebase track; key
-//!   changes; the edit and timeline selections (the loop range).
+//!   changes; the edit and timeline selections (the loop range); the stopped playhead
+//!   (`edit.playhead`).
+//!
+//! The playhead keeps its beat (ADR 0066): the stopped playhead moves here with the selections, and
+//! while the transport plays the callback re-anchors its position when it adopts the plan with the
+//! new map, so the bar and beat under it stay where they were and only the rate changes.
 //!
 //! What stays: samples-timebase tracks, time-locked clips (locked to their sample position, like
-//! Logic's Lock SMPTE Position), the playhead, the song start, and pre- and post-roll.
+//! Logic's Lock SMPTE Position), the song start, and pre- and post-roll.
 //!
 //! The playlist rule (sorted, no overlap except an existing crossfade) still holds afterward: a
 //! clip that would now run under the clip after it is trimmed at that clip, and a clip that a
@@ -138,6 +143,8 @@ pub fn move_material(s: &mut Session, at: &dyn Fn(Samples) -> Samples) -> Result
     for r in [&mut s.edit.selection, &mut s.edit.timeline_selection, &mut s.edit.loop_range] {
         *r = Range::new(at(r.start), at(r.end));
     }
+    // The stopped playhead keeps its beat (ADR 0066 rule 1.9).
+    s.edit.playhead = at(s.edit.playhead);
     Ok(())
 }
 
@@ -235,6 +242,7 @@ pub fn restore_material(s: &mut Session, base: &Session) {
     s.edit.selection = base.edit.selection;
     s.edit.timeline_selection = base.edit.timeline_selection;
     s.edit.loop_range = base.edit.loop_range;
+    s.edit.playhead = base.edit.playhead;
 }
 
 /// Whether two documents hold the same tempo map and the same material a retime moves, so a
@@ -246,6 +254,7 @@ pub fn same_material(a: &Session, b: &Session) -> bool {
         && a.edit.selection == b.edit.selection
         && a.edit.timeline_selection == b.edit.timeline_selection
         && a.edit.loop_range == b.edit.loop_range
+        && a.edit.playhead == b.edit.playhead
         && a.tracks.len() == b.tracks.len()
         && a.tracks.iter().zip(&b.tracks).all(|(x, y)| {
             x.id == y.id
@@ -302,9 +311,16 @@ mod tests {
                 };
                 assert_eq!(conv.at(x), reference(&old, &new, sr, x), "round {round}, sample {x}");
                 assert_eq!(conv.old.ticks_at(x).to_bits(), old.samples_to_ticks_f(x, sr).to_bits(), "ticks at {x}");
+                // The callback's allocation-free conversions (ADR 0066 rule 1.2) agree bit for bit.
+                let tick = old.samples_f_to_ticks_f(x as f64, sr);
+                assert_eq!(tick.to_bits(), conv.old.ticks_at(x).to_bits(), "fractional ticks at {x}");
+                assert_eq!(new.ticks_f_to_samples_f(tick, sr).to_bits(), conv.new.samples_at(tick).to_bits(), "samples at tick {tick}");
+                assert_eq!(to_samples(new.ticks_f_to_samples_f(old.samples_f_to_ticks_f(x as f64, sr), sr)), conv.at(x), "re-anchor of {x}");
             }
             for e in new.tempos() {
                 assert_eq!(to_samples(conv.new.samples_at(e.tick as f64)), new.tick_to_samples(e.tick, sr));
+                let t = e.tick as f64;
+                assert_eq!(new.ticks_f_to_samples_f(t, sr).to_bits(), conv.new.samples_at(t).to_bits(), "on event tick {t}");
             }
         }
     }
