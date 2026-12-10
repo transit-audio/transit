@@ -41,6 +41,15 @@ fn transport_bytes(trace: &Trace) -> Vec<(Message, u64, bool)> {
     trace.sent.iter().filter(|s| s.message != Message::Clock).map(|s| (s.message, s.deadline, s.late)).collect()
 }
 
+/// The Clock-off variant of a behavior test (ADR 0043 amendment 2026-12-09 (2), item 9): `script`
+/// run with Clock off sends the same transport bytes as `trace` (messages, deadlines, lateness) and
+/// no Clock.
+fn assert_clock_off_same(trace: &Trace, delay_ms: f64, script: &[(u64, Action)], frames: u64, what: &str) {
+    let plain = run(pattern(false, delay_ms), script, frames);
+    assert_eq!(transport_bytes(&plain), transport_bytes(trace), "{what}: Clock off, the same transport bytes");
+    assert!(plain.sent.iter().all(|s| s.message != Message::Clock), "{what}: Clock off, no Clock");
+}
+
 /// The Clocks sent at or after `t`.
 fn clocks_from(trace: &Trace, t: u64) -> Vec<Sent> {
     trace.sent.iter().filter(|s| s.message == Message::Clock && s.at >= t).copied().collect()
@@ -180,7 +189,7 @@ fn pattern_cycle_without_a_bar_line_never_starts_and_sends_clock() {
 /// crossing, on that bar line. (b) A cycle from bar 33 beat 3 to bar 34 beat 2, Play inside it after
 /// bar 34: the wrap goes to a cycle start before the bar line, and the Start goes one lead before bar
 /// 34 in the next lap, on time. Either way one Start, the running clock continuous across the wrap,
-/// and the receivers in step from that bar line.
+/// and the receivers in step from that bar line. Clock off: the same transport bytes.
 #[test]
 fn pattern_start_waiting_then_wrap_to_a_bar_line_starts_there() {
     let cases = [
@@ -188,7 +197,8 @@ fn pattern_start_waiting_then_wrap_to_a_bar_line_starts_there() {
         ("wrap to a cycle start before the bar line", Range { start: BAR_34 - 24_000, end: BAR_34 + 24_000 }, BAR_34 + 12_000, false),
     ];
     for (what, cycle, from, late) in cases {
-        let trace = run(pattern(true, 0.0), &[(0, Action::Play { from, looped: Some(cycle) })], 3 * 48_000);
+        let script = [(0, Action::Play { from, looped: Some(cycle) })];
+        let trace = run(pattern(true, 0.0), &script, 3 * 48_000);
         assert_eq!(messages(&trace), [Message::Start], "{what}");
         let wrap = records(&trace, AppliedKind::Wrap)[0];
         let bar = wrap.0 + ns(BAR_34 - cycle.start);
@@ -206,12 +216,14 @@ fn pattern_start_waiting_then_wrap_to_a_bar_line_starts_there() {
             assert!((gap as f64 - PULSE).abs() <= 2.0, "{what}: the clock runs on through the wrap: {gap}");
         }
         assert_steps_on_the_grid(&trace, bar, 12, what);
+        assert_clock_off_same(&trace, 0.0, &script, 3 * 48_000, what);
     }
 }
 
 /// A playing locate while the Start waits replans it from the located position: the Start goes one
 /// lead before the first bar line after the target (bar 42), never at bar 35, and nothing else; the
-/// running clock continues across the locate, never closer than half a period.
+/// running clock continues across the locate, never closer than half a period. Clock off: the same
+/// transport bytes.
 #[test]
 fn pattern_locate_while_waiting_replans() {
     let target = 40 * BAR + 30_000;
@@ -226,6 +238,7 @@ fn pattern_locate_while_waiting_replans() {
     let running = clocks_from(&trace, trace.origin_ns - 1);
     assert!(intervals(&running).iter().all(|&gap| gap as f64 >= PULSE / 2.0 - 1.0 && (gap as f64) < 2.0 * PULSE), "{:?}", intervals(&running));
     assert_steps_on_the_grid(&trace, bar, 12, "after the locate");
+    assert_clock_off_same(&trace, 0.0, &script, 4 * 48_000, "locate while waiting");
 }
 
 /// Stop while the Start waits: the Start is canceled and no Stop goes to the device, which was never
@@ -247,10 +260,12 @@ fn pattern_stop_while_waiting_sends_nothing() {
 /// Clock is bar 34's crossing (from bar 34 itself that Clock is late and the run catches up with at
 /// most six compressed Clocks; from 25 ms before it there is still time for it), and every Clock
 /// after is on its deadline; the pattern receiver counts every crossing from the bar line in order.
+/// Clock off: the same transport bytes.
 #[test]
 fn pattern_start_on_a_bar_line_late_catches_up_on_that_bar() {
     for from in [BAR_34, BAR_34 - 1_200] {
-        let trace = run(pattern(true, -20.0), &[(0, Action::Play { from, looped: None })], 2 * 48_000);
+        let script = [(0, Action::Play { from, looped: None })];
+        let trace = run(pattern(true, -20.0), &script, 2 * 48_000);
         assert_eq!(messages(&trace), [Message::Start], "from {from}");
         let start = trace.sent.iter().find(|s| s.message == Message::Start).unwrap();
         assert!(start.late && start.at == trace.origin_ns - LATENCY, "from {from}: at once, late: {start:?}");
@@ -264,6 +279,7 @@ fn pattern_start_on_a_bar_line_late_catches_up_on_that_bar() {
         let bound = if from == BAR_34 { 1..=6 } else { 0..=0 };
         assert!(bound.contains(&compressed), "from {from}: {compressed} compressed Clocks");
         assert!(run_clocks[10..40].iter().all(|c| c.at == c.deadline), "from {from}: caught up");
+        assert_clock_off_same(&trace, -20.0, &script, 2 * 48_000, &format!("from {from}"));
     }
 }
 
@@ -325,12 +341,15 @@ fn pattern_receiver_runs_straight_through_a_wrap_its_pattern_does_not_divide() {
 /// the same every lap) and one interval of Δ periods at each wrap in place of one period, with Δ =
 /// (b - last crossing) + (first crossing - a). Bar 34 + 300 to bar 38 + 700: N = 384, Δ = 1.4. Bar 34
 /// + 900 to bar 38 + 200: N = 384, Δ = 0.3 < 1/2, so half a period then Δ + 1/2 = 0.8 of one.
+///
+/// Clock off: the same transport bytes.
 #[test]
 fn pattern_wrap_off_a_crossing_receiver_sees_n_clocks_and_one_interval_of_delta() {
     for (a, b, short) in [(300, 700, vec![1.4]), (900, 200, vec![0.5, 0.8])] {
         let cycle = Range { start: BAR_34 + a, end: BAR_34 + 4 * BAR + b };
         let what = format!("cycle {a}..{b}");
-        let trace = run(pattern(true, 0.0), &[(0, Action::Play { from: BAR_34 + BAR, looped: Some(cycle) })], 12 * BAR as u64 + 48_000);
+        let script = [(0, Action::Play { from: BAR_34 + BAR, looped: Some(cycle) })];
+        let trace = run(pattern(true, 0.0), &script, 12 * BAR as u64 + 48_000);
         assert_eq!(messages(&trace), [Message::Start], "{what}");
         let start = trace.sent.iter().find(|s| s.message == Message::Start).unwrap();
         let running = clocks_from(&trace, start.at);
@@ -347,6 +366,7 @@ fn pattern_wrap_off_a_crossing_receiver_sees_n_clocks_and_one_interval_of_delta(
         for (got, want) in odd.iter().zip(&expected) {
             assert!((got - want).abs() * PULSE <= 2.0, "{what}: an interval of {got} periods, not {want}");
         }
+        assert_clock_off_same(&trace, 0.0, &script, 12 * BAR as u64 + 48_000, &what);
     }
 }
 
@@ -355,11 +375,12 @@ fn pattern_wrap_off_a_crossing_receiver_sees_n_clocks_and_one_interval_of_delta(
 /// already past when its record is observed, so the run's constant lateness grows to 30 ms once
 /// (one longer interval, counted as a late run); every Clock after it goes exactly that late,
 /// spaced one period (no compressed Clock at any wrap); no transport byte at any wrap, and the
-/// receivers count on.
+/// receivers count on. Clock off: the same transport bytes.
 #[test]
 fn pattern_wrap_with_negative_delay_beyond_the_lead_keeps_one_constant_lateness_and_sends_no_compressed_tick() {
     let cycle = Range { start: BAR_34, end: BAR_34 + 4 * BAR };
-    let trace = run(pattern(true, -40.0), &[(0, Action::Play { from: BAR_34, looped: Some(cycle) })], 12 * BAR as u64 + 48_000);
+    let script = [(0, Action::Play { from: BAR_34, looped: Some(cycle) })];
+    let trace = run(pattern(true, -40.0), &script, 12 * BAR as u64 + 48_000);
     assert_eq!(messages(&trace), [Message::Start]);
     let start = trace.sent.iter().find(|s| s.message == Message::Start).unwrap();
     let running = clocks_from(&trace, start.at);
@@ -377,6 +398,7 @@ fn pattern_wrap_with_negative_delay_beyond_the_lead_keeps_one_constant_lateness_
         let (played, _) = receive(&trace.sent, pattern_model);
         assert!(played.iter().enumerate().all(|(k, s)| s.sixteenth == k as i64), "the receivers count on");
     }
+    assert_clock_off_same(&trace, -40.0, &script, 12 * BAR as u64 + 48_000, "Delay -40 ms");
 }
 
 /// A playing locate (to bar 41 + 12 345, between crossings) after the device started: nothing is
@@ -458,15 +480,17 @@ fn pattern_tempo_edit_before_the_playhead_keeps_its_whole_clock_offset_across_a_
 
 /// Play in the zone before bar 1 (bar 0 beat 3... at sample -120 000): the device starts at the first
 /// bar line playback reaches there, bar 0 (sample -96 000), and playing on into bar 1 sends it
-/// nothing more.
+/// nothing more. Clock off: the same transport bytes.
 #[test]
 fn pattern_start_before_bar_one_at_the_first_bar_line_playback_reaches() {
-    let trace = run(pattern(true, 0.0), &[(0, Action::Play { from: -120_000, looped: None })], 3 * 48_000);
+    let script = [(0, Action::Play { from: -120_000, looped: None })];
+    let trace = run(pattern(true, 0.0), &script, 3 * 48_000);
     assert_eq!(messages(&trace), [Message::Start]);
     let bar = trace.origin_ns + ns(24_000);
     let start = trace.sent.iter().find(|s| s.message == Message::Start).unwrap();
     assert!(start.at == start.deadline && near(start.deadline, bar - LEAD), "{start:?}");
     assert_steps_on_the_grid(&trace, bar, 16, "zone");
+    assert_clock_off_same(&trace, 0.0, &script, 3 * 48_000, "zone");
 }
 
 /// A Clock-only port (Transport off) is unaffected by the switch: the same Clocks, at the same times,
