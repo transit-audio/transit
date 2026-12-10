@@ -712,8 +712,14 @@ mod move_tests {
         e.execute("midi.map", &json!({"source": src("K", 8), "target": "strip:2:pan", "scope": "profile"})).unwrap();
         e.execute("midi.map", &json!({"source": src("P", 20), "target": "transport:play", "scope": "profile"})).unwrap();
         let moves = [
-            ("session to transport", json!({"source": src("P", 7), "target": "transport:stop", "scope": "profile", "from": {"target": vol, "scope": "session"}})),
-            ("transport to session", json!({"source": src("P", 20), "target": vol, "from": {"target": "transport:play", "scope": "profile", "port": "P"}})),
+            (
+                "session to transport",
+                json!({"source": src("P", 7), "target": "transport:stop", "scope": "profile", "from": {"target": vol, "scope": "session"}}),
+            ),
+            (
+                "transport to session",
+                json!({"source": src("P", 20), "target": vol, "from": {"target": "transport:play", "scope": "profile", "port": "P"}}),
+            ),
             (
                 "controller strip to transport",
                 json!({"source": src("P", 8), "target": "transport:stop", "scope": "profile", "from": {"target": "strip:2:pan", "scope": "profile"}}),
@@ -729,7 +735,9 @@ mod move_tests {
         let (pushes, rev, profile_rev, dirty) = (e.undo_pushes(), e.revision, e.midi_profile_revision(), e.is_dirty());
         for (what, m) in moves {
             match e.execute("midi.map", &m) {
-                Err(crate::EngineError::BadParams(_, why)) => assert_eq!(why, "A transport button can only move to another transport button.", "{what}"),
+                Err(crate::EngineError::BadParams(_, why)) => {
+                    assert_eq!(why, "A transport button can only move to another transport button.", "{what}")
+                }
                 other => panic!("{what}: {other:?}"),
             }
             assert_eq!(e.session().midi_mappings, session, "{what}: the session is unchanged");
