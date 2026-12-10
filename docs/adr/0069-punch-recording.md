@@ -3,7 +3,7 @@ title: Punch recording: Record during a take punches out and playback continues;
 -->
 # ADR 0069: Punch recording: punch out on the fly, and Autopunch over a range
 
-- **Status:** proposed 2026-12-10 (issue #745, milestone v0.8.0; the punch range's shape decided by the maintainer on 2026-11-17: its own range on the ruler beside the cycle range, Logic as the reference for recording workflow). Amends ADR 0062 (one added phase, section 9) and asks one wording change of ADR 0039 (section 8.3).
+- **Status:** proposed 2026-12-10, revision 2 after one judging round (issue #745, milestone v0.8.0; the punch range's shape decided by the maintainer on 2026-11-17: its own range on the ruler beside the cycle range, Logic as the reference for recording workflow). Amends ADR 0062 (one added phase, section 9) and asks one wording change of ADR 0039 (section 8.3).
 - **Date:** 2026-12-10
 - **Implementation:** not started. Installments in the Installments section. Most of the capture side exists: the plan's `punch` field (`crates/engine/src/io/recording.rs:97`), its use in placement coverage (`:845-870`), the MIDI cut (`crates/engine/src/midi_take.rs:217-222`), the live preview (`live_span`, `recording.rs:1234`) and their tests; only a production writer is missing (`Recording::new` sets `None`, `:140`; the host sets `self.punch = None` on every branch of `pass_plan`, `crates/ui-studio/src/host/recording.rs:151-183`).
 - **Reopen when:** users ask for a punch that stops the transport at its end (a post-roll stop); users ask to hear their input during the lead-in by default; a hardware sync mode (ADR 0043) needs a punch state of its own; ADR 0039's recording-over-a-comp integration (its slice 2.5) changes how a pass's range is preflighted.
@@ -36,7 +36,7 @@ Facts read at `main` 5a6a13af; paths are under `crates/` unless named. *Observed
 2. **Stop** still ends the take and stops playback, as today.
 3. **Punching in again** is Record while playing, as today: a new pass with its own pass identity and take number (ADR 0039 amendment 2026-12-06).
 4. **MMC Record Exit** follows the Record button: it punches out and playback continues.
-5. **The pass's end** is the latch-relative position of the record-off's applied frame, on the recording clock the lap limit already uses (`Player::samples_since(latch)`), stored in `plan.end`; audio and MIDI are cut through that one end (#567's rule).
+5. **The pass's end** is the latch-relative position, in session samples, of the output frame at which the audio thread applied the record-off, stored in `plan.end`; the audio cut and the MIDI cut both use that one end (#567's rule). *Observed:* that frame cannot be recovered today: `Player::samples_since(latch)` reads the current consumed-frame counter (`playback/src/player/device.rs`), so read three 256-frame blocks after an application at frame 96,000 it reports 96,768; and the record-off's receipt carries only its outcome (`Outcome::Applied`, `playback/src/action_lane.rs:39-64`). **Prerequisite (an engine change, installment U1):** the record-off's receipt returns its applied output frame, qualified by the pass's record-start ticket (through the receipt's result), and the host converts it to the latch-relative end with the same conversion `samples_since` uses. A receipt for another pass's ticket never sets this pass's end.
 6. **Changed behavior,** named in the release notes with the warning triangle: "Record during a take now punches out and playback continues; Stop ends the take and stops."
 
 ### 2. The punch range
@@ -60,10 +60,14 @@ With Autopunch on and a range `P = [p0, p1)`:
 1. **Capture runs for the whole pass**, from the latch (and the count-in, ADR 0052 decision 18.7) to the record-off or Stop, as today. Nothing is discarded at capture.
 2. **Audio:** each piece is placed intersected with `P` (ADR 0052 decision 18.5: `[max(at, p0), min(at + len, p1))`, its offset advanced by `max(0, p0 − at)`; a piece left empty makes no clip). The lead-in, the count-in and anything after `p1` stay in the take file, hidden past the clip's edges, and a trim reveals them up to the file's ends and a neighbor's edge (ADR 0052 decision 18.1).
 3. **MIDI:** the existing range rule (`midi_take.rs:217-260`): a note whose note-on lies in `P` is placed; a note held past `p1` ends at `p1`; a note whose note-on lies before `p0` is not placed, also when it is still held inside the range; controllers inside `P` are placed, those outside are not; no pickups (ADR 0052 decision 6). Overlap with existing MIDI clips follows today's rules on the placed range (one clip merges, several keep the old ones as the previous take; ADR 0052 decision 8).
+   **Pedals at the edges.** For each channel and each switch pedal (sustain CC 64, sostenuto CC 66, soft CC 67; down means a value of 64 or more):
+   - **At `p0`:** if the played pedal is down at `p0` (pressed before the range and still held), the take gets a pedal-down at `p0`, so notes played inside the range sound as they were heard.
+   - **At `p1`:** if the take's pedal is down at `p1`, the take gets a pedal-up at `p1`. When the take merges into an existing clip, the destination clip's own pedal state is then restored at `p1`: if the destination's own events (those it held before the merge) leave that pedal down at `p1`, a pedal-down follows the take's pedal-up at `p1`, in that order on the same tick.
+   - So a punched note cannot be sustained past `p1` by a pedal whose release fell outside the range, independently of where the destination clip ends. Example (the judging round's): an existing clip `[0, 192000)`, punch `[48000, 96000)`, the player presses the pedal at 60,000, plays a note at 72,000 and releases the pedal at 100,000. The pedal-down at 60,000 and the note are placed; the pedal-up at 100,000 is outside the range and not placed; the take gets a pedal-up at 96,000, so the note's sustain ends at 96,000. If the existing clip's own pedal was down at 96,000 (its own down before, its own up after), a pedal-down at 96,000 restores it after the take's pedal-up.
 4. **Cycle:** every lap's piece is intersected with `P`; each lap whose intersection is not empty is a take of the pass, numbered by lap index as ADR 0039's amendment 2026-12-06 says (a punch does not renumber laps); the lap limit applies (ADR 0026).
 5. **Nothing inside the range:** a pass that places nothing says "Nothing was recorded inside the punch range" and leaves the session unchanged.
 6. **Latency placement** is today's: audio pieces are placed from the latch through the take writer's input alignment, and the intersection is taken on those timeline positions, so the placed edges are exactly `p0` and `p1`. MIDI events are stamped on the device-frame clock against the latch, as today.
-7. **The edges are hard.** No fade is added at `p0` or `p1` (no unasked processing). Over an existing take the edges are hard comp boundaries (section 8).
+7. **The edges are hard, and may click.** No fade is added at `p0` or `p1` (no unasked processing). A hard edge cuts the waveform where it is, so an edge that falls on sound may click; a fade or a comp crossfade is the user's to add. The user guide says this in those words. Over an existing take the edges are hard comp boundaries (section 8).
 
 ### 5. Ending an Autopunch pass
 
@@ -86,7 +90,7 @@ With Autopunch on and a range `P = [p0, p1)`:
 - **The ruler's punch strip:** a thin strip under the loop strip. A range shows as a red band when Autopunch is on and a dim band when off. Drag in the empty strip to make a range; drag an edge to move it; drag the band to move the range; snapping as the loop strip snaps. Right-click: Set Punch Range to Selection, Set Punch Range to Cycle, Clear Punch Range.
 - **The transport bar:** an Autopunch toggle glyph beside Cycle (no text), lit when on; its tip names the range ("Autopunch 9.1.1 to 11.1.1"). The Record button: during an Autopunch pass it pulses while the playhead is outside the range and is lit inside it; outside a pass, unchanged.
 - **The Transport menu:** Autopunch (toggle), Set Punch Range to Selection, Set Punch Range to Cycle. No default shortcut (the command audit, #734, assigns keys).
-- **The user guide's** "Punching in while playing" section grows to cover sections 1 to 6.
+- **The user guide's** "Punching in while playing" section grows to cover sections 1 to 6, including: "A punch edge is a hard cut and may click if it falls on sound; add a fade at the edge if it does."
 
 ### 8. Takes, comping, undo
 
@@ -102,24 +106,25 @@ Written under ADR 0062 section 14's checklist for added states. On acceptance, i
 2. **Tracked requests.** Entering it submits the record-off (an existing fact kind, section 4 of ADR 0062) and tracks it; the record-off's receipt retires it as today. A record-off submission that fails without a fault is handled as R8 below. No start group is opened.
 3. **Capabilities.** `record_engaged` true (RecordEnding joins `record_engaged`'s phase list in ADR 0062 section 8, so tempo edits stay refused until the take is placed, ADR 0066 section 1, rule 10); `finalizing` true (the record-off is tracked); `work_outstanding` true; `exclusive_ok` false.
 4. **State text:** none; the Record button is off from entry; the status outcome after placement is "Playing".
-5. **Held and deferred work.** Commands that would start, record or locate are **deferred** under ADR 0062's 32-entry bound and released once when the phase leaves; a held start is not used.
+5. **Held and deferred work: one rule.** Every command that starts, records or moves playback arriving in RecordEnding (C1 Play, C2 PlayExact, C3 PlaySelection, C7 Record, C8 Locate, C13 a ruler click) is **deferred**, in arrival order, under ADR 0062's 32-entry bound (the 33rd is refused with that bound's text); nothing is ignored and nothing is held. The deferred commands are released once, in order, in the phase RecordEnding leaves to, and each then has that phase's cell: after R7 into Playing, Play has no effect, PlayExact and PlaySelection start a new group there, Record punches in on the fly, Locate locates; after O6 (playback ended by itself) into Stopped, they act as from a stop (PlayExact starts there, Record starts a pass from a stop with its count-in, Locate moves the cursor). Every exit that stops the transport by command or trouble (C4 to C6, R8, V1, V2, V5) or replaces the session (C12) discards them, as a Stop does everywhere in ADR 0062; a fault or a Player retirement (R13, V3, V4b) discards them with every other fact. A musician who presses Play-from-here or clicks the ruler right after punching out is therefore honored, a moment later.
 6. **The new cells.** Column **RE** (RecordEnding) for every existing event, and the changed **R** cell of C7:
 
 | Event | R (changed) | RE |
 |---|---|---|
-| C1 Play, C2 PlayExact, C3 PlaySelection | unchanged | — |
+| C1 Play, C2 PlayExact, C3 PlaySelection | unchanged | def (9.5) |
 | C4 TogglePlay, C5 Stop, C6 Pause | unchanged | STp!, deferred discarded (the record-off already tracked is not submitted again) |
-| C7 Record | **RE**; record-off submitted and tracked (was STp!, deferred discarded) | def (released in Playing, where it punches in on the fly) |
-| C8 Locate(at), C13 ruler click | unchanged | def (released in Playing as a Player Locate) |
+| C7 Record | **RE**; record-off submitted and tracked (was STp!, deferred discarded) | def (9.5) |
+| C8 Locate(at), C13 ruler click | unchanged | def (9.5) |
 | C9 HalfSpeed | unchanged | Th |
 | C10 Scrub, C11 AllNotesOff | unchanged | as every column |
 | C12 ResetSession | unchanged | STz! |
 | R1 to R6, R9 to R12 | unchanged | as the R column |
-| R7 record-off applied | unchanged | `!` without a Stop (the take is placed with the pass's end of 1.5); then Playing when fresh playback is observed, else Stopped; deferred released once |
+| R7 record-off applied (its receipt carries the applied frame, 1.5) | unchanged | `!` without a Stop (the take is placed with the pass's end of 1.5); then Playing when fresh playback is observed, else Stopped; deferred released once, in order, in that phase (9.5) |
 | R8 record-off refused | unchanged | STp!, Tp; deferred discarded |
-| R13, V3, V4b | unchanged | as the R column (every fact retired; the pass finalized) |
+| R13, V3, V4b | unchanged | as the R column (every fact retired; the pass finalized; deferred discarded) |
+| V4a Player replacement requested | unchanged (Td) | Td: refused with `REFUSED_RECORDING`, phase and facts kept, as in the R column; the user can retry once the take is placed |
 | O1 to O5 (older tickets only in RE) | unchanged | — |
-| O6 Player stopped by itself | unchanged | S!; retained := the observed position |
+| O6 Player stopped by itself | unchanged | S!; retained := the observed position; the pass's end is the record-off's applied frame if its receipt has arrived, else the observed stop position as today; deferred released once, in order, in Stopped (9.5) |
 | O7 | unchanged | — |
 | E1 render start | unchanged | Tx |
 | E2 to E5, W1, H2 | unchanged | — |
@@ -146,13 +151,11 @@ Each lands alone with the full local gates. Device-free tests use the fake input
 
 | # | What | A user can test | Tests |
 |---|---|---|---|
-| U1 | **Punch out on the fly** (section 1, section 9 for C7 and the RE column; R7 placement while playing; MMC Record Exit; the simulated transport; the user guide; the release-note line) | Press Record while playing, then Record again: the take ends, playback carries on; press Record again for a second take | the matrix's RE column cell by cell; the take's end equals the record-off's applied position at buffer sizes 32, 256, 2048 (audio and MIDI through one end); deferred Record and Locate released in Playing; Stop during RE places the take and stops; a fault during RE finalizes; tempo edits refused until placed |
-| U2 | **The punch range and its commands** (section 2), the ruler's punch strip and the Autopunch glyph (after its mockup), Transport menu entries | Draw a range, toggle Autopunch, undo it | `transport.punch` mirrors `transport.loop`'s cases; undo steps; the floor at the session start; turning Autopunch on with no range follows 2.3 |
-| U3 | **Autopunch passes, Cycle off** (sections 3, 4, 5, the P1 row; ADR 0052 decision 18.5's intersection if not landed before) | Play a four-bar lead-in and record two bars only; playback carries on after | placed audio edges exactly `p0` and `p1` at buffer sizes 32 to 2048, with input latency; the lead-in and tail in the file and revealed by trim; MIDI notes across both edges per 4.3; refusals of 3.3; P1 never fires before capture covers `p1` (a slow-writer fake); nothing inside the range |
-| U4 | **Monitoring** (section 6): the range-limited input with the in-block switch | Hear the old take in the lead-in, yourself inside the range, the old take after | the switch's first ramp sample is the `p0` sample at every block size; Input Monitoring and Monitor Armed Tracks off cases; after a punch-out on the fly |
-| U5 | **Autopunch with Cycle** (3.2, 4.4) and the ADR 0039 wording (8.3) once its owner rules | Loop four bars, record the middle two each lap, comp the laps | one take per non-empty lap intersection; the lap limit; a lead-in over a comp crossfade does not refuse the pass (after 8.3) |
+| U1 | **Punch out on the fly** (section 1, section 9 for C7 and the RE column; R7 placement while playing; MMC Record Exit; the simulated transport; the user guide; the release-note line). **Prerequisite engine change:** the record-off receipt returns its applied output frame qualified by the pass (1.5) | Press Record while playing, then Record again: the take ends, playback carries on; press Record again for a second take | the matrix's RE column cell by cell, V4a included; the take's end equals the record-off's applied frame at buffer sizes 32, 256, 2048 when the receipt is collected three blocks late (audio and MIDI through one end; a stale receipt of another pass ignored); PlayExact and a ruler click arriving in RE are applied in order after placement; deferred work released in Stopped after a natural end and discarded after Stop; a fault during RE finalizes; tempo edits refused until placed |
+| U2 | **Autopunch, Cycle off, complete:** the punch range and its commands (section 2), the ruler's punch strip and the Autopunch glyph (after their mockup), the Transport menu entries, the passes (sections 3, 4, 5, the P1 row, the pedal rule, ADR 0052 decision 18.5's intersection if not landed before), and the monitoring (section 6). The Autopunch control first becomes usable in this landing, with placement and monitoring both working. Autopunch with Cycle on is refused at Record with "Autopunch with Cycle is not available yet: turn one of them off." until U3 | Play a four-bar lead-in, record two bars only, hear the old take before and after and yourself inside; playback carries on after | `transport.punch` mirrors `transport.loop`'s cases; undo steps; the floor at the session start; 2.3; placed audio edges exactly `p0` and `p1` at buffer sizes 32 to 2048, with input latency; the lead-in and tail in the file and revealed by trim; MIDI notes and the pedal example of 4.3; refusals of 3.3 and the Cycle refusal; P1 never fires before capture covers `p1` (a slow-writer fake); nothing inside the range; the monitoring switch's first ramp sample is the `p0` sample at every block size; Input Monitoring and Monitor Armed Tracks off cases; after a punch-out on the fly |
+| U3 | **Autopunch with Cycle** (3.2, 4.4): the refusal of U2 removed; the ADR 0039 wording (8.3) once its owner rules | Loop four bars, record the middle two each lap, comp the laps | one take per non-empty lap intersection; the pedal rule per lap; the lap limit; a lead-in over a comp crossfade does not refuse the pass (after 8.3) |
 
-U1 is small and needs no new surface. U3 depends on ADR 0052 decision 18.5's placement rule (slice 10 of that amendment), which it may carry if that slice has not landed. Conflicts: #733 M1 (the lifecycle matrix and tables: U1 waits for it), #784 T2 (punch during tempo changes: a recording latch clears the continuation, ADR 0066 section 5, and tempo edits are refused while engaged), ADR 0052's slices 8 to 11 (`recording.rs` placement).
+U1 is small and needs no new surface beyond its engine prerequisite. U2 depends on ADR 0052 decision 18.5's placement rule (slice 10 of that amendment), which it carries if that slice has not landed, and on the mockup of the ruler's punch strip. Conflicts: #733 M1 (the lifecycle matrix and tables: U1 waits for it), #784 T2 (punch during tempo changes: a recording latch clears the continuation, ADR 0066 section 5, and tempo edits are refused while engaged), ADR 0052's slices 8 to 11 (`recording.rs` placement).
 
 ## Out of scope
 
@@ -190,6 +193,8 @@ Each was made where nothing settled it; the alternative is named.
 7. **The Record button pulses outside the range during an Autopunch pass** (section 7). Alternative: lit for the whole pass.
 8. **No default shortcut** for Autopunch (section 7). Alternative: assign one now.
 9. **A MIDI note started before `p0` and held into the range is not placed** (4.3, today's code). Alternative: place it starting at `p0`.
+10. **The pedals the edge rule covers** are sustain, sostenuto and soft (CC 64, 66, 67), down at 64 or more (4.3). Alternative: sustain only.
+11. **Commands during RecordEnding are deferred and replayed in order** (9.5), never dropped. Alternative: refuse them with "Finishing the take".
 
 ## Open questions
 
@@ -197,6 +202,16 @@ Each was made where nothing settled it; the alternative is named.
 2. **MIDI across the edges** (the issue's second point). Recommended default: section 4.3, today's take builder: notes started inside the range only; a held note ends at `p1`.
 3. **The unused `punch` field** (the issue's third point). Recommended default: reuse it as the plan's punch range (3.4); it already drives placement, the MIDI cut, the live preview and recovery.
 4. **Autopunch passes keep their lead-in and tail hidden in the take file.** Recommended default: yes (section 4.2, ADR 0052's capture model), so a late entry or an early exit can be recovered by a trim. Alternative: discard what lies outside the range at placement, saving disk.
+
+## Revision 2 responses (first judging round, 2026-12-10, REVISE with four criticals)
+
+Each finding was checked against the code and ADR 0062's tables first and confirmed.
+
+1. **RecordEnding against the full table** (confirmed: V4a had no RE cell; 9.5 said deferred while C1 to C3 said no effect). V4a is Td as in the R column. One rule (9.5): every command that starts, records or moves playback is deferred in order and released in the phase RecordEnding leaves to (Playing after R7, Stopped after a natural end), discarded on a Stop, a session replacement or a fault.
+2. **The applied endpoint** (confirmed: `samples_since` reads the current counter; the receipt carries only `Outcome::Applied`). The record-off receipt returns its applied frame, qualified by the pass's ticket, used by both cuts (1.5); a named prerequisite engine change of U1.
+3. **Sustain with MIDI overdub** (confirmed: a pedal-up outside the range is dropped and a merged clip ends where the destination ends). Pedal state is written at both edges and the destination's own pedal state restored at `p1` (4.3), with the round's example worked.
+4. **Half-built installments.** Range, commands, placement and monitoring land together in U2, the first landing where Autopunch is usable; Autopunch with Cycle is refused with a message until U3.
+5. **Clicks.** 4.7 and the user guide's text say a hard edge may click and a fade is the user's to add.
 
 ## Related
 
