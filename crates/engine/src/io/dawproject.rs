@@ -720,6 +720,23 @@ fn notes(cx: &mut Cx, ns: Node, out: &mut Content) -> Result<()> {
 thread_local! {
     /// The steps [`own_timbre`] took on this thread: notes coming in, notes ending, points checked.
     pub(super) static TIMBRE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// A bound a test sets on the counters below: a count past it panics, so a pass that went
+    /// quadratic fails at once instead of running to the end.
+    pub(super) static WORK_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
+    /// The notes [`pass`] visited on this thread, counted in place of a wall clock.
+    pub(super) static PASS_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The events [`visible`] copied into clip parts on this thread, counted in place of a wall clock.
+    pub(super) static PARTS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Adds `by` to a test's work counter, and stops at once past the test's [`WORK_CAP`].
+#[cfg(test)]
+fn tally(counter: &'static std::thread::LocalKey<std::cell::Cell<usize>>, by: usize) {
+    let total = counter.with(|c| {
+        c.set(c.get() + by);
+        c.get()
+    });
+    assert!(total <= WORK_CAP.with(std::cell::Cell::get), "{total} units of work, past the bound the test set");
 }
 
 /// Keeps the timbre points their notes own: a point is owned unless a note that started later (or
@@ -731,7 +748,7 @@ fn own_timbre(timbre: &mut Vec<Timbre>, mut spans: Vec<(i64, u8, i64, u8)>) {
     /// scans calls it for every element it scans, or the test's bound means nothing.
     fn step() {
         #[cfg(test)]
-        TIMBRE_STEPS.with(|s| s.set(s.get() + 1));
+        tally(&TIMBRE_STEPS, 1);
     }
     timbre.sort_by_key(|t| t.tick);
     spans.sort_unstable();
@@ -844,6 +861,8 @@ fn window(cx: &mut Cx, mut content: Sequence, play: i64, len: i64, lp: Option<(i
 fn pass(cx: &mut Cx, content: &Sequence, out: &mut Sequence, (from, to): (i64, i64), at: i64, len: i64) -> Result<()> {
     let first = content.notes.partition_point(|n| n.start < from);
     for n in content.notes.get(first..).unwrap_or_default().iter().take_while(|n| n.start < to) {
+        #[cfg(test)]
+        tally(&PASS_VISITED, 1);
         let start = at + (n.start - from);
         if start < len {
             cx.count(1)?;
@@ -962,6 +981,8 @@ fn visible(cs: Vec<ClipIn>) -> Vec<ClipIn> {
                 c.seq.notes.get(c.seq.notes.partition_point(|n| n.start < lo)..c.seq.notes.partition_point(|n| n.start < hi)).unwrap_or_default();
             let ctrls =
                 c.seq.ctrls.get(c.seq.ctrls.partition_point(|e| e.tick < lo)..c.seq.ctrls.partition_point(|e| e.tick < hi)).unwrap_or_default();
+            #[cfg(test)]
+            tally(&PARTS_COPIED, notes.len() + ctrls.len());
             let seq = Sequence {
                 notes: notes.iter().map(|n| Note { start: n.start - lo, ..*n }).collect(),
                 ctrls: ctrls.iter().map(|e| CtrlEvent { tick: e.tick - lo, ..*e }).collect(),

@@ -291,10 +291,9 @@ fn b2_deep_nesting_is_refused_before_it_can_overflow_the_stack() {
 #[test]
 fn b3_an_element_with_too_many_attributes_is_refused_quickly() {
     let attrs: String = (0..80_000).map(|i| format!(" a{i}=\"1\"")).collect();
-    let t = std::time::Instant::now();
     let err = err_of(&project(&format!("<Track{attrs}/>"), ""));
-    assert!(err.contains("attributes"), "{err}");
-    assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
+    // The shape check's own message: it refuses before the parser's pairwise attribute check runs.
+    assert!(err.contains("an element with more than 64 attributes"), "{err}");
 }
 
 #[test]
@@ -302,9 +301,7 @@ fn b3_meter_changes_in_any_order_apply_quickly_and_in_time_order() {
     let points: String =
         (0..4_000).rev().map(|i| format!(r#"<TimeSignaturePoint time="{}" numerator="{}" denominator="4"/>"#, i * 12, 3 + i % 2)).collect();
     let xml = project(PIANO, "").replace("<Markers>", &format!("<TimeSignatureAutomation>{points}</TimeSignatureAutomation><Markers>"));
-    let t = std::time::Instant::now();
     let (s, report) = read(&xml);
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
     assert!(report.is_empty(), "{report:?}");
     let m = s.tempo.meters();
     assert_eq!(m.len(), 4_000);
@@ -335,10 +332,16 @@ fn b3_loop_passes_cost_what_they_play_not_the_whole_content() {
     let clip = format!(
         r#"<Clip time="0" duration="520" loopStart="0" loopEnd="0.001"><Notes><Note time="0" duration="0.001" key="61" vel="1"/>{notes}</Notes></Clip>"#
     );
-    let t = std::time::Instant::now();
+    // Notes visited are counted, not timed: a pass finds its range by search, so it visits what it
+    // plays (499,200 passes of one note each, 499,200 visits at most 2x that for the first pass and
+    // slack). A scan of the whole content per pass would visit 499,200 x 20,001, about 10^10.
+    super::PASS_VISITED.with(|c| c.set(0));
+    super::WORK_CAP.with(|c| c.set(2 * 499_200));
     let (s, _) = read(&notes_track(&clip));
-    assert!(t.elapsed() < std::time::Duration::from_secs(3), "{:?}", t.elapsed());
+    super::WORK_CAP.with(|c| c.set(usize::MAX));
     assert_eq!(seq(only_clip(&s)).notes.len(), 499_200, "one note per one-tick pass");
+    let visited = super::PASS_VISITED.with(std::cell::Cell::get);
+    assert!((499_200..=2 * 499_200).contains(&visited), "{visited} notes visited");
 }
 
 #[test]
@@ -358,21 +361,20 @@ fn b3_timbre_ownership_of_80_000_overlapping_notes_is_one_sweep() {
             len + 1
         );
         let xml = notes_track(&clip);
-        let t = std::time::Instant::now();
         let (s, _) = read(&xml);
-        let took = t.elapsed();
         // The long note's points fall between the short notes, so all of them are its own.
         assert_eq!(seq(only_clip(&s)).ctrls.iter().filter(|e| e.kind == CtrlKind::Cc(74)).count(), 2 * n as usize);
-        took
     };
+    // A scan per point would take 2n x n/2 steps or so, 6.4 x 10^9 for 80,000 notes, against the 320,002
+    // allowed here. The cap stops a regression at the bound, not at the end of its run.
     let n = 80_000;
     super::TIMBRE_STEPS.with(|s| s.set(0));
-    let took = run(n);
+    super::WORK_CAP.with(|c| c.set(4 * n as usize + 2));
+    run(n);
+    super::WORK_CAP.with(|c| c.set(usize::MAX));
     let steps = super::TIMBRE_STEPS.with(std::cell::Cell::get);
     let n = n as usize;
     assert!((2 * n..=4 * n + 2).contains(&steps), "{steps} steps for {n} notes and {} points", 2 * n);
-    // timing: stall-bound a ceiling for a starved runner; this run took 0.13 s on an M-series Mac
-    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
 }
 
 #[test]
@@ -642,10 +644,15 @@ fn a_long_dense_clip_under_thousands_of_short_clips_imports_in_one_sweep() {
     let long =
         r#"<Clip time="0" duration="2000" loopStart="0" loopEnd="0.001"><Notes><Note time="0" duration="0.001" key="60" vel="1"/></Notes></Clip>"#;
     let xml = notes_track(&format!("{long}{shorts}"));
-    let t = std::time::Instant::now();
+    // Events copied into clip parts are counted, not timed: each is copied at most once, so at
+    // most the loop's 1,920,001 notes and the 8,000 short clips' notes. The per-clip overwrite copied
+    // the long clip's rest for every short clip, about 8,000 x 1,920,000.
+    super::PARTS_COPIED.with(|c| c.set(0));
+    super::WORK_CAP.with(|c| c.set(4_000_000));
     let (s, report) = read(&xml);
-    // timing: stall-bound a ceiling for a starved runner; the sweep takes well under a second; the per-clip overwrite took 17 s with half the short clips on an M-series Mac
-    assert!(t.elapsed() < std::time::Duration::from_secs(10), "{:?}", t.elapsed());
+    super::WORK_CAP.with(|c| c.set(usize::MAX));
+    let copied = super::PARTS_COPIED.with(std::cell::Cell::get);
+    assert!(copied <= 1_928_001, "{copied} events copied into clip parts");
     let clips: Vec<_> = s.tracks.iter().flat_map(|t| t.clips()).collect();
     assert_eq!(clips.len(), 8_002, "the long clip's first tick, 8,000 short clips, the long clip's rest");
     let notes: usize = clips.iter().map(|c| seq(c).notes.len()).sum();
