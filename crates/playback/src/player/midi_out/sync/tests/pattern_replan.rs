@@ -111,16 +111,17 @@ fn a_tempo_edit_during_an_unsettled_hold_never_sends_a_bar_line_already_played()
 /// Point 9 (judging round 2 of amendment 2026-12-10): the bar-line search counts its 64 bars from
 /// the position bar lines are counted from (the replanning record's), not from the record the start
 /// was planned from. Play from sample 48 000 with the Start record unsettled, so the start is held
-/// (bar 2 at 96 000 its planned bar line), with no cycle; the settling Basis record comes 70 bars
-/// later (sample 6 720 000). (a) It brings 200 BPM from the top: the planned bar line is no bar line
+/// (bar 2 at 96 000 its planned bar line), with no cycle; the settling Basis record comes 70.5 bars
+/// later, mid-bar (sample 6 768 000). (a) It brings 200 BPM from the top: the planned bar line is no bar line
 /// any more, every bar line before the record was played before it was one, and the Start goes one
-/// lead before the new map's first bar line after the record (bar 118, 6 739 200), on time; it is
+/// lead before the new map's first bar line after the record (bar 119, 6 796 800), on time; it is
 /// never lost because more than 63 bars lie between the two records. (b) The map is unchanged: the
 /// planned bar line, 70 bars back, is checked on its own and kept, so the Start goes at once and
-/// late on bar 2, as a held start whose settlement changes nothing does. Clock on and off.
+/// late on bar 2, as a held start whose settlement changes nothing does, never on time on the next
+/// bar line after the record (bar 72). Clock on and off.
 #[test]
 fn a_replan_more_than_64_bars_after_the_start_record_still_finds_its_bar_line() {
-    const SETTLED_AT: u64 = 6_720_000;
+    const SETTLED_AT: u64 = 6_768_000;
     for clock in [true, false] {
         for tempo_edit in [true, false] {
             let what = format!("clock {clock}, tempo edit {tempo_edit}");
@@ -135,10 +136,10 @@ fn a_replan_more_than_64_bars_after_the_start_record_still_finds_its_bar_line() 
             }
             rig.feed(record(1, AppliedKind::Basis, SETTLED_AT as i64, true, SETTLED_AT), now);
             wires.extend(rig.run_all(now, host(SETTLED_AT + 192_000)));
-            let expected = if tempo_edit { (Message::Start, host(6_739_200) - LEAD_200, false) } else { (Message::Start, now, true) };
+            let expected = if tempo_edit { (Message::Start, host(6_796_800) - LEAD_200, false) } else { (Message::Start, now, true) };
             assert_eq!(transport(&wires), [expected], "{what}");
             if clock && tempo_edit {
-                assert_eq!(first_clock_after_start(&wires, 0), host(6_739_200), "{what}: its first Clock on bar 118");
+                assert_eq!(first_clock_after_start(&wires, 0), host(6_796_800), "{what}: its first Clock on bar 119");
             }
         }
     }
