@@ -255,7 +255,8 @@ under **Send sync to MIDI devices**, each MIDI output has:
   cycle. If a cycle holds no bar line, a device started inside it stays stopped.
 - **Idle clock** (on by default, acts only with Clock): keeps sending clock while transit is
   stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
-  locate the device. If the device has a sync or clock source setting, set it to its external
+  locate the device. A pattern device waiting for the next bar line after Play gets transit's
+  clock for up to a bar even with Idle clock off, since transit is already playing. If the device has a sync or clock source setting, set it to its external
   MIDI input rather than automatic: a device set to choose automatically may keep its own clock
   until a Start arrives and ignore idle clock, while one set to external follows transit's tempo
   while stopped (on the device tested, within about a second). Idle clock follows your audio
