@@ -1,0 +1,578 @@
+<!--
+transit-index
+title: Step sequencer clips: a MIDI clip holds either notes or a step pattern (rows keyed by pitch, per-step velocity, chance, repeat, nudge and length, per-row length, rate, mute and solo); the engine expands the pattern to ordinary notes off the audio thread with one pure function, chance is drawn per loop pass from a seed stored with the clip, conversion each way is one undo step that never drops a note, and the clip editor's Step Sequencer view is laid out on the arrangement grid
+-->
+# ADR 0070: Step sequencer clips
+
+- **Status:** proposed 2026-12-10 (issue #443). The mockup was approved by the maintainer on 2026-12-10, along with its six decisions (listed at the end).
+- **Date:** 2026-12-10
+- **Amends:** nothing in another record. It adds two fields to `transit_midi::Note` and two fields to `ClipContent::Midi`, `steps` and `chance_seed` (section 1). Both are skipped in the file at their defaults, so note clips save as before. It renames the piano roll's Step button (section 7).
+- **Implementation:** not started. The installments are in section 10 and will be kept as a checklist in #443.
+- **Mockup:** [`docs/design/step-sequencer-mockup.html`](../design/step-sequencer-mockup.html). Where the mockup and this text differ, this text wins.
+- **Reopen when:**
+  - a user needs to split, start-trim, join or comp-cut a step clip without converting it first (section 5.9);
+  - a capture shows that seeded chance gives audibly patterned results;
+  - the expansion cap (section 2.6) is reached by a real session;
+  - per-row direction or swing is asked for.
+
+## Why a new record
+
+The repository was searched before writing: `docs/adr` on `main` 5a6a13af, and every `docs/adr-*` and `adr/*` branch. No record covers the step sequencer, a clip "format", or chance. The related records are:
+
+- **ADR 0019, clip internal loops.** It defines the loop that every row restarts with.
+- **ADR 0039, takes and comping.** It governs MIDI overdub and take placement.
+- **ADR 0041, Sampler: one instrument, three views.** It names the pads and slices that become rows.
+- **ADR 0051, one note namer.** It supplies the pitch row names.
+- **ADR 0052, pre-count zone.** Its decision 17 is the hidden left edge of an unlooped MIDI clip.
+- **ADRs 0057 and 0064, MIDI effects.** These are downstream of the clip, and this record does not change them.
+
+The step format is session content, so it needs a record (issue #443: "Needs a decision record first").
+
+## Context
+
+These facts were read at `main` 5a6a13af. Paths are under `crates/`.
+
+- **Clip content.** A MIDI clip's content is `ClipContent::Midi { sequence: Sequence }` (`model/src/clip.rs:86-99`). The enum is serialized with serde's default external tagging (`{"Midi": {...}}`).
+  - `Sequence` holds `notes: Vec<Note>` and `ctrls: Vec<CtrlEvent>` (`midi/src/sequence.rs:53-58`).
+  - `Note` holds `pitch`, `velocity` (1..=127), `release_velocity`, `channel`, `start` and `length`. `start` and `length` are in ticks from the clip start, and `length > 0` (`:5-18`).
+  - There are 960 ticks per quarter (`time/src/tempo.rs:6`).
+- **Clip timing.** `Clip.length`, `Clip.start` and `Clip.looping` are in samples (`model/src/clip.rs:150-200`).
+  - A looped clip plays `0..end` once, then cycles `start..end` until its length runs out (ADR 0019, `ClipLoop` doc at `:101-108`).
+  - `scale_mode` is a per-clip editing aid "that does not change the performed MIDI stream" (`:159-160`).
+- **Playback reads notes on the audio thread.** It reads `sequence.notes` straight from the published session (`mix/src/midi.rs`: `notes_across`, and the block walker from `:384`). Loop cycles come from `note_spans` (`:284-320`).
+  - The first play is emitted directly. Repeat cycles are numbered `k >= 1` ("1 is the first repeat", `cycle_at`, `:751-755`).
+  - The walker allocates nothing and takes no lock.
+- **Copy-on-write session.** The engine owns the session behind an `Arc`, copy-on-write (`engine/src/lib.rs:5`). The audio side adopts whole published sessions (plans), never partial edits.
+- **MIDI overdub.** It merges into the one MIDI clip covering the recorded range. With several clips in the way, it duplicates the playlist (`engine/src/midi_take.rs:8-15`).
+- **Piano roll layout** (`ui-studio/src/keys.rs:56-68`, `keys/view.rs`):
+  - keyboard column `KEY_W` 52, header band `HEADER_BAND_H` 33 (controls 24, centered), ruler `RULER_H` 20, velocity lane `VEL_H` 52, minimum pane `MIN_H` 160;
+  - tabs `Piano Roll · Mixer · Devices` (`switcher`, `keys/view.rs:275-300`);
+  - a `Step` button for MIDI-keyboard step entry (`keys/view.rs:440-517`), with its own shortcut scope `Scope::Step` (`shortcuts.rs:25-26`).
+- **Fold to scale.** Folding hides empty rows, never rows that hold notes (`keys/scale.rs:150-152`).
+- **Shortcuts are scoped** (`shortcuts.rs:18-45`). A new scope can reuse keys bound elsewhere.
+- **Design tokens.** A test mirrors `docs/design/language/tokens.json` in `ui-studio/src/tokens.rs`, in both directions (ADR 0045). A token can therefore land only together with its code.
+
+## Decision
+
+### 1. The model
+
+**1.1 Types.** These are new types in `transit-midi` (`midi/src/steps.rs`). They are pure data with no session dependency, so another host can use them.
+
+```rust
+pub struct StepPattern {
+    pub steps: u16,          // clip step count, 1..=128, default 16
+    pub rate: StepRate,      // clip rate, default S16
+    pub rows: Vec<StepRow>,  // sorted by pitch ascending, unique pitch
+}
+pub struct StepRow {
+    pub pitch: u8,                 // the row's key: 0..=127
+    pub length: Option<u16>,       // None follows StepPattern::steps; else 1..=128
+    pub rate: Option<StepRate>,    // None follows StepPattern::rate
+    pub mute: bool,                // default false
+    pub solo: bool,                // default false
+    pub cells: Vec<StepCell>,      // index = step index; len <= 128; missing = default cell
+}
+pub struct StepCell {
+    pub on: bool,        // default false
+    pub velocity: u8,    // 1..=127, default 100
+    pub chance: u8,      // 1..=100 percent, default 100
+    pub repeat: u8,      // 1..=8, default 1
+    pub nudge: i16,      // -3840..=3840 in 1/3840 of a step (±100 %), default 0
+    pub length: u32,     // 1..=128*3840 in 1/3840 of a step, default 3840 (1.00 step)
+}
+pub enum StepRate { S32, S16, S8, S4, S2, S1, T16, T8, T4, T2 }
+// ticks: S32 120, S16 240, S8 480, S4 960, S2 1920, S1 3840, T16 160, T8 320, T4 640, T2 1280
+```
+
+- Rates are note values, not fractions of a bar. In 3/4, a 16-step row at `S16` lasts 4/3 bars. The row is drawn against the bar grid like everything else (section 6.3).
+- **Nudge and length** are stored in units of 1/3840 of a step. Every rate's tick length divides 3840, so the conversion between ticks and these units is exact in both directions (section 4.1).
+- **Display:**
+  - nudge prints as a signed integer percent of a step (`+8%`, `−12%`, `0%`), rounded half away from zero;
+  - length prints as steps with two decimals (`1.00`);
+  - typing takes these same units.
+- **Step clip.** `ClipContent::Midi` gains `steps: Option<StepPattern>` and `chance_seed: u32`.
+  - A clip whose `steps` is `Some` is a step clip.
+  - A clip whose `steps` is `None` is a note clip, exactly as today.
+  - `chance_seed` belongs to the content, not to the pattern, so a note clip made from a step clip keeps it (section 4.3).
+- **Notes gain two fields.**
+  - `chance: u8` (1..=100, default 100).
+  - `draw: u32` (default 0). This is the note's key for the chance draw (section 3).
+  - A note with `chance == 100` plays exactly as today, whatever its `draw`.
+
+**1.2 Storage.** Alpha rule: no migration shims.
+
+- **Serialization:**
+  - `steps` is skipped when `None`; `chance_seed` is skipped when 0;
+  - `Note.chance` is skipped when 100; `Note.draw` is skipped when 0;
+  - in a `StepRow`, `length`/`rate` are skipped when `None`, `mute`/`solo` when false, and trailing default cells are not written;
+  - a cell is written as an object with only its non-default fields (`{}` for a default cell inside the run). `StepRate` is written as its display name (`"1/16"`, `"1/2T"`).
+- A note clip therefore saves byte-identically to today.
+- **Notes of a step clip are derived and not saved.** For a step clip, `sequence.notes` is written as an empty array. On load, any notes stored for a step clip are discarded and replaced by the expansion (section 2.5).
+  - `sequence.ctrls` of a step clip are saved and played as today. The step view does not show them in the first version.
+- **Loading clamps.** Every out-of-range value is clamped to its range on load (`Clip::sanitize`):
+  - a row pitch repeated in a pattern keeps the first row only;
+  - rows are re-sorted by pitch;
+  - cells past index 127 are dropped (a hand-edited file only).
+- **Example:**
+
+```json
+"content": {"Midi": {"sequence": {"notes": [], "ctrls": []}, "chance_seed": 2861330101,
+  "steps": {"steps": 16, "rate": "1/16", "rows": [
+    {"pitch": 36, "cells": [{"on": true, "velocity": 118}, {}, {}, {"on": true, "velocity": 70}]},
+    {"pitch": 42, "length": 12, "cells": [{"on": true, "chance": 50, "repeat": 3}]}]}}}
+```
+
+**1.3 Which rows exist.** A row is stored only if it has at least one cell that is on, or any non-default row setting. A command that leaves a row with neither removes the row.
+
+The rows the view shows are derived and never stored:
+
+- **Kit track.** The track's first instrument is a Sampler with at least one pad or slice loaded (ADR 0041). The view shows one row per loaded pad or slice, keyed by its trigger note and named from the kit. It also shows every stored row whose pitch has no pad, named `<note name> · no pad`.
+- **Other tracks.** One row per pitch 0..=127, named by the note namer (ADR 0051). With the clip's scale mode on and Fold on, only in-scale pitches show, plus every stored row with a cell on (the piano roll's fold rule, `keys/scale.rs:150-152`).
+- **Order.** Lowest pitch at the bottom (maintainer, decision 3).
+- **Kit changes.** Changing the kit never changes the pattern. Rows are keyed by pitch, and names and the `no pad` mark follow the kit as it is now.
+
+**1.4 Commands.** These are engine commands on the control protocol. Each user gesture is one undo step, with the piano roll's merge-key rule.
+
+| Command | Arguments | Effect |
+|---|---|---|
+| `step.cells_set` | `clip`, `cells: [{pitch, index, on?, velocity?, chance?, repeat?, nudge?, length?}]` | Sets the fields given; creates the row if needed; refuses an index ≥ the row's length |
+| `step.row_set` | `clip`, `pitch`, `length?: n\|null`, `rate?: name\|null`, `mute?`, `solo?` | `null` returns the value to following the clip |
+| `step.row_clear` | `clip`, `pitch` | Removes the row's cells and settings |
+| `step.clip_set` | `clip`, `steps?`, `rate?` | Changes the clip defaults |
+| `clip.to_steps_preview` | `clip` | Read-only: the counts of section 4.1 |
+| `clip.to_steps` | `clip` | Converts notes to steps (section 4.1) |
+| `clip.to_notes` | `clip` | Converts steps to notes (section 4.3) |
+
+- `step.*` on a note clip is refused with "Not a step clip".
+- `clip.to_steps` on a step clip is refused with "Already a step clip", and `clip.to_notes` on a note clip with "Already notes".
+- **Shortening.** Shortening a row's length (or the clip steps a row follows) keeps the cells at indexes ≥ the new length in the session and in the saved file, so lengthening it again brings them back. They are not expanded while out of range and cannot be edited; `step.cells_set` refuses them.
+
+### 2. Expansion: steps to notes, one pure function
+
+**2.1 Signature.** `transit_midi::steps::expand(pattern: &StepPattern, span: i64) -> Result<Vec<Note>, TooDense>`. `span` is the content span in ticks (2.2). The function reads nothing else: no session, no clock, no random state.
+
+**2.2 The span.**
+
+- `E` is the clip's loop end for a validly looped clip, and the clip length for an unlooped clip, both in samples from the clip start.
+- `span = ticks(clip.start + E) − ticks(clip.start)`, using the session tempo map.
+- The expansion covers content ticks `[0, span)`. Playback then maps time to content exactly as for every MIDI clip (ADR 0019).
+- **Restarts.** Every row restarts at content tick 0. A loop whose start is 0 (the default) therefore restarts every row at each pass. A loop whose start `S > 0` replays content `S..E` like any MIDI clip does: rows then resume from their positions at `S`, not from their first step. This record makes no special case for it, and the view shows it truthfully.
+
+**2.3 The algorithm.** For each stored row `r`, in pitch order:
+
+1. **Skip silent rows.** Skip `r` if `r.mute`, or if any row of the pattern has `solo` and `r.solo` is false.
+2. **Row values.** Let:
+   - `L = r.length.unwrap_or(pattern.steps)`, `R = ticks(r.rate.unwrap_or(pattern.rate))`;
+   - `k` run over occurrences `0, 1, 2, …` while `k·R < span`;
+   - `i = k mod L`, and `c` = cell `i` (the default cell if missing). Skip if `!c.on`.
+3. **The step.** Let:
+   - `base = k·R + round(c.nudge · R / 3840)`;
+   - `n = c.repeat`, `slot = R / n` (real division);
+   - `D = round(c.length · R / 3840)` ticks.
+4. **One hit.** If `n == 1`: one note at `base` lasting `max(1, D)`.
+5. **Repeats.** If `n > 1`: `n` notes at `base + round(j · slot)` for `j = 0..n`. Each lasts `max(1, round(min(c.length, 3840) · slot / 3840))`. A repeated step's length is capped at one slot: repeats never tie.
+6. **Note fields.** Every note gets `pitch = r.pitch`, `velocity = c.velocity` (the same for every repeat hit: no ramp), `release_velocity = 64`, `channel = 0`, `chance = c.chance` and `draw = (r.pitch as u32) << 16 | (k as u32 & 0xFFFF)`. All hits of one step therefore share one draw. Occurrences 65,536 apart in one row share a key; that needs a row over 2,700 bars long at 1/32 and is accepted.
+7. **Clamp to the span.** A start below 0 becomes 0 and the end is kept. An end above `span` becomes `span`. A note whose start is then ≥ `span`, or whose length is < 1, is not emitted.
+8. **Resolve overlaps in the row.** Sort the row's notes by start. When two starts are equal, keep only the note from the larger `k`; for equal `k` (repeats) this cannot happen. Each note's end is clamped to the next note's start, so a pitch never overlaps itself. A length over 1 step thus "ties into following steps" until the next hit of the row.
+
+Rounding is half away from zero throughout. The result is then sorted with `Sequence::sort`.
+
+**2.4 Worked example (these are test vectors for installment 1).**
+
+- Pattern: steps 16, rate 1/16 (R = 240), span 3840. One row, pitch 42.
+- Cell 14: on, velocity 84, repeat 3, length 3840, nudge 0.
+- Expected: three notes at 3360, 3440 and 3520, each 80 ticks long, all velocity 84, draw `42 << 16 | 14`.
+- With nudge +480 (+12.5 %), the starts become 3390, 3470 and 3550.
+
+Installment 1 adds vectors for each rule in 2.3, including a 1/2T row and a 5-step row.
+
+**2.5 Where it runs: never on the audio thread.**
+
+- The engine keeps one invariant after every committed document change: **for every step clip, `sequence.notes == expand(steps, span)` under the session's current tempo map and sample rate.**
+- The engine restores it inside the command that changes any input of the expansion, before the new session is published:
+  - the pattern;
+  - the clip's length or loop;
+  - the tempo map (including `retime_after_tempo`);
+  - the sample rate;
+  - load.
+- The audio thread reads `sequence.notes` as it does today and never calls `expand`.
+- A debug assertion in the engine's command commit checks the invariant. An installment-1 property test runs random command sequences and asserts it.
+
+**2.6 Cap.**
+
+- A command whose result would give a step clip more than 65,536 expanded notes is refused with "Too many steps for this clip length: loop the clip or shorten it". The session is unchanged.
+- This applies to every input change in 2.5, including a length or tempo edit.
+- Load never refuses. A loaded session over the cap keeps the pattern, expands to the first 65,536 notes in start order, and shows a warning in the status line naming the clip.
+
+### 3. Chance
+
+**3.1 The draw.** A note with `chance < 100` plays in pass `p` if and only if `chance_draw(seed, draw, p) % 100 < chance`, where:
+
+```text
+splitmix64(x): x += 0x9E3779B97F4A7C15; z = x;
+               z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9;
+               z = (z ^ (z >> 27)) * 0x94D049BB133111EB;
+               return z ^ (z >> 31)                       (wrapping u64 arithmetic)
+chance_draw(seed, draw, p) = (splitmix64(seed as u64 ^ splitmix64((draw as u64) << 32 | (p as u32) as u64)) >> 32) as u32
+```
+
+- `seed` is the clip's `chance_seed`.
+- The draw is keyed by the seed, the row (its pitch), the step occurrence `k` and the pass. Two occurrences of one cell inside one span (a 12-step row in a 16-step span) therefore draw independently, and all repeat hits of a step play or skip together.
+- Installment 1 pins at least eight vectors of `chance_draw`.
+
+**3.2 The pass.**
+
+- `p = 0` for the clip's first play through its content.
+- `p = k` for loop repeat cycle `k` (1 is the first repeat), the numbering `note_spans` and `LoopFrame::cycle_at` already use (`mix/src/midi.rs:751-770`).
+- An unlooped clip has only pass 0.
+- The pass depends only on the position inside the clip, so locating anywhere plays the same thing as playing from the clip's start.
+- **Transport Cycle.** It does not advance the pass. Each time the transport cycles over the same clip region, the same draws are heard (open question 1).
+- **On the audio thread.** The walker computes `chance_draw` for each note with `chance < 100` as it emits that note's span for a pass. It costs two hashes, with no allocation and no state.
+- **Note-offs.** A note-off is sent only for a note-on that was sent.
+
+**3.3 The seed** (choice C1).
+
+- The seed is stored per clip in `chance_seed`, and it is not shown in the first version.
+- It is set when content first gets a chance value: when `clip.to_steps` runs, or when `step.cells_set` first makes a step clip non-empty, if the seed is 0.
+- The seed is `(splitmix64(clip id) >> 32) as u32`, or 1 if that is 0. Clip ids are unique in a session, so two new clips get different seeds deterministically, with no new session field.
+- Copy, duplicate, `clip.loop` copies and paste keep the seed, so a copy plays the same draws as its original (open question 4).
+- A "Reseed" command that gives a clip a new seed is a named follow-up, not in this record's installments.
+
+**3.4 Renders and exports.** Every consumer that turns the clip into fixed sound or fixed notes applies 3.1 with the pass each note falls in. This includes bounce in place, freeze, real-time render, offline export, standard MIDI file export and project interchange export. The result is therefore the same as playback from the clip's start, on every run.
+
+**3.5 Downstream.** Chance is decided before MIDI effects. Humanize, arpeggiator, chord and hosted MIDI plug-ins (ADRs 0057, 0064) see only the notes that play.
+
+### 4. Conversion: one undo step each way
+
+**4.1 Notes to steps** (`clip.to_steps`).
+
+- **Refusal: notes outside the span.** It is refused when the clip stores any note outside content ticks `[0, span)`: one hidden by ADR 0052's left edge, or past the loop end or clip length. The refusal reads "The clip holds n notes outside its visible range. Trim or loop it to include them first." Nothing is dropped.
+- **Rate.**
+  - The clip rate becomes 1/16 if `ceil(span / 240) ≤ 128`.
+  - Otherwise it becomes the first of 1/8, 1/4, 1/2 or 1/1 whose step count fits in 128.
+  - If none fits (span over 128 whole notes), conversion is refused: "Too long to convert: shorten the clip to 128 whole notes or less."
+  - Clip steps become `ceil(span / R)`.
+- **Mapping each note.** For each note:
+  - row = its pitch (a row is created for every pitch present, with or without a pad);
+  - `k = min(floor(start / R + 1/2), steps − 1)`;
+  - `nudge = (start − k·R) · 3840 / R` (exact; within ±1920 except on the last step, where a note in its second half gets up to +3839);
+  - `length = min(note.length · 3840 / R, 128·3840)`;
+  - `velocity` and `chance` copied, `repeat = 1`, `on = true`.
+- **Merges.** When several notes land on one `(pitch, k)`, they merge into one step:
+  - the earliest note's nudge;
+  - the highest velocity;
+  - the lowest chance;
+  - the length spanning from the earliest start to the latest end, capped.
+- **What the preview counts** (`clip.to_steps_preview`, the warning card):
+  - (a) `merged`: notes absorbed by merges;
+  - (b) `shortened`: notes longer than 128 steps;
+  - (c) `release_or_channel`: notes whose release velocity is not 64 or whose channel is not 1;
+  - (d) `new_rows`: pitches with no pad on a kit track;
+  - (e) the rate, when it is not 1/16.
+- **When the card shows.** If (a), (b) and (c) are all zero, the switch converts at once and reports (d) and (e) in the notice. Otherwise the warning card of section 6.10 opens, and conversion happens only on its default action.
+- **Per-row rates** are never recovered: every row follows the clip rate after conversion.
+- **Controllers** stay in `sequence.ctrls` unchanged.
+- **Chance keys change.** A converted note's `draw` is replaced by the step key of 2.3, so a note that had chance draws differently afterward. The notice says "chance draws are new" when any converted note had `chance < 100`.
+
+**4.2 Undo.** Each conversion is one undo step named "Convert to Steps" or "Convert to Notes". Undo restores the previous content exactly, including the seed.
+
+**4.3 Steps to notes** (`clip.to_notes`).
+
+- The new `sequence.notes` is the expansion itself, with `chance` and `draw` preserved, and `chance_seed` stays on the content. What plays is therefore identical before and after, in every pass. This is never lossy for what plays.
+- What does not survive is named in the notice, and the counts are exact:
+  - row lengths and rates;
+  - the cells of muted rows, or of rows silenced by solo ("n muted rows were left out");
+  - the values of off cells;
+  - repeats, now baked into notes ("n repeats became m notes").
+- No card opens before this conversion. The notice with Undo follows it.
+
+**4.4 The piano roll and a step clip.**
+
+- A double-click on a step clip opens the clip editor in the Step Sequencer view. The format switch then shows Step Sequencer; choosing Piano Roll runs 4.3.
+- When several clips are opened together (#329), step clips are left out. The status line reports "n step clips left out", the way it reports clips beyond 16.
+- The arrangement draws a step clip's body from `sequence.notes`, which is the expansion. Chance notes are drawn as if they always play. A 10 pt step-format glyph precedes the clip name (6.11).
+
+### 5. Playback path and interactions
+
+- **5.1 One path.** A step clip plays through the normal note path from its expansion. There is no second playback path and no new real-time code, apart from the chance test of 3.2.
+- **5.2 Edits during playback.** These follow the rule for any MIDI clip edit during playback. A changed note that is sounding receives its note-off by the existing edited-clip handling. A pattern edit is heard from the next published session.
+- **5.3 Quantize and swing are refused on step clips** (choice C2), with "Quantize does not apply to step clips; set Nudge instead". This covers the piano roll's Quantize, its swing, and any arrangement-level quantize of selected clips. Steps already sit on the grid, and a nudge-scaling quantize is a possible follow-up.
+- **5.4 Scale mode and Fold.** These change the rows shown (1.3) and the degree column (6.5), never the output.
+- **5.5 MIDI effects and real-time properties** (transpose, delay, MIDI Track Offset) apply unchanged, after expansion and chance.
+- **5.6 Recording never writes into a step clip** (choice C3). Where MIDI overdub would merge into the one clip covering the range (`midi_take.rs:8-9`), a step clip counts as "a clip in the way". The playlist is duplicated, the take is a new note clip, and the step clip stays as the previous take (ADR 0039). Step entry from a MIDI keyboard (Step Input) is unavailable in the step view.
+- **5.7 Takes and comping.** A step clip can be a take in a stack and can be chosen as a whole. A comp that would cut a step clip at a range boundary is refused under 5.9.
+- **5.8 Clip loop and length.** End trim, loop on or off, loop end changes and clip length changes are allowed. They change `span`, and the expansion follows (2.5), subject to the cap (2.6).
+- **5.9 Edits that move the content origin or cut the content are refused on step clips** (choice C4): split, start trim, join or glue, MIDI consolidate, and comp cuts. The refusal reads "Convert the clip to notes first", and nothing changes. Moving, copying, duplicating, deleting, muting, `clip.loop` and bounce in place work.
+- **5.10 MIDI file import** makes note clips, as today.
+
+### 6. The surface
+
+All sizes are in points. The reference case is 1.5 pixels per point, and every size below is checked there.
+
+**6.1 Place.** The clip editor occupies the bottom pane as the piano roll does.
+
+- **Tabs.** The pane tabs are `Clip · Mixer · Devices` (the first tab was "Piano Roll"; maintainer, decision 1).
+- **The header band (33).** From left to right it holds:
+  - the tabs and a separator;
+  - the clip swatch and name;
+  - the format switch `Piano Roll · Step Sequencer` (the design language's view-switch variant, Sans 500 12);
+  - a flexible gap;
+  - the value-mode control `VEL · CHANCE · REPEAT · NUDGE · LENGTH` (segmented, Mono 500 11);
+  - `Steps` with its field (the clip step count);
+  - `Rate` with its dropdown (clip rate, straight and triplet: maintainer, decision 6);
+  - `Audition` (an option toggle).
+- **Header controls** are 24 high and centered, the dense control height.
+- **Narrow panes.** At widths where the header does not fit, it wraps to the piano roll's two-row narrow form (`keys/view.rs:82`).
+
+**6.2 Regions below the header.**
+
+- **Ruler** (20), with its left corner over the row-header column.
+- **Row-header column** (252 wide) beside the step grid.
+- **Value lane** (64) at the foot, 1 pt `line` above it.
+- **Rows** are 28 high at every pane height. The pane scrolls vertically when the rows do not fit.
+
+**6.3 The grid.**
+
+- **Time.** Steps are laid out in time: x = content tick × points per tick, one zoom for all rows. The horizontal zoom and scroll are the piano roll's, and the view initially fits the span.
+- **Grid lines.** Bar (`grid.bar`), beat and sub-beat (`grid.sub`) lines from the arrangement grid run through every row, under the cells, including meter changes.
+- **Lanes.** The lane under row `n` alternates `lane` / `lane.alt`. An out-of-scale row that holds a cell is the loop hue at 12 percent (the piano roll's rule).
+- **Cells.** A cell covers `[k·R, (k+1)·R)` clamped to the span, inset 1.5 on each side and 3 top and bottom, radius 3.
+
+**6.4 Cell states.** Every state has a non-color cue.
+
+| State | Look | Non-color cue |
+|---|---|---|
+| Off | `surface.raised`, 1 px `line` | — |
+| Off, on a beat | fill `#262A30`, 1 px `line.strong` | Stronger edge |
+| On | `signal` at 22 % body, 1 px `signal` at 55 %. A solid `signal` 90 % fill from the bottom, its height = the mode value, with a 2 px `signal` top | Fill height. The value printed (Mono 500 9, `text`) when the cell is ≥ 28 wide |
+| Chance < 100 | Top edge 2 px dotted `text` | Dotted edge |
+| Repeat n > 1 | The fill splits into n columns with 2 gaps (VEL mode); a 4 high split strip at the foot in other modes | Columns |
+| Nudge ≠ 0 | An 8 pt `▸` (later) or `◂` (earlier) in `text` at the foot; NUDGE mode draws a 2 px `text` line at the hit's position in the cell | Glyph |
+| Length > 1 (LENGTH mode) | Horizontal bar, with `→` after the value | Arrow |
+| Ghost (cycles after the first) | `signal` 16 % fill, 50 % edge (on), or a `line.inset` edge (off). No value printed | Lower contrast and no label, plus the restart marker |
+| Selected | 2 px `selection.outline` ring | Ring |
+| Row muted or silenced by solo | Cells at 45 % opacity, fill `ink.ghost` (the fader's muted fill) | Lit M toggle, or the solo state; the name at 40 % |
+| Past the span | Hatch (`hatch` token), behind a 2 px `text` span-end line | Hatch |
+
+**6.5 Row header** (252 × 28, `header` fill; `header.selected` for the row holding the selection).
+
+- From left to right:
+  - pad tag in Mono 500 9, `text.faint`, 22 wide (`A1` for a kit pad; the scale degree `1`, `b3`, `♮7` for pitch rows; `—` for no pad);
+  - name in Sans 500 12 with ellipsis and a full-name tooltip;
+  - M and S toggles, 24 square (mute inverts, solo fills `signal`);
+  - length (30 wide);
+  - rate (44 wide).
+- **Following vs set.** A value that follows the clip prints bare in `text.faint`. A set value is a field: `surface.inset`, 1 px `line`, `text`. Shape and color, never color alone.
+- **Out-of-scale rows** print the name in the loop hue and `♮` before the degree.
+
+**6.6 Restart marker.** At each cycle start after a row's first: a 2 pt `text.muted` bar the row's height minus 4, with a 6 × 8 flag at its top. Its tooltip reads "\<row\> starts cycle n here (L steps of R)".
+
+**6.7 Playhead.**
+
+- One 1 pt `cursor` line in time across the ruler and the rows, with the ruler's head.
+- Under each row, a 3 pt `cursor` bar under the cell of that row's first cycle that is sounding now (cell `floor(p/R) mod L`). These are the per-row positions.
+
+**6.8 Line-up readout** (ruler corner, `readout.axis`).
+
+- `LCM` = the least common multiple of `L·R` over the rows that sound (not muted, solo respected).
+- With `B` the bar length in ticks at the clip's start meter and `b = 3840 / denominator`, the corner prints:
+  - `Rows line up every bar` if `LCM == B`;
+  - `every N bars` if `B` divides `LCM`;
+  - `every N beats` if `b` divides `LCM`;
+  - otherwise `every N.NN beats`.
+- If `LCM > span`, it appends ` · the clip loop restarts them first`.
+- It prints `Rows line up after more than 999 bars` above that.
+- When the pane scrolls, the corner prints `Rows a–b of n · ` before the readout.
+
+**6.9 Value lane** (maintainer, decision 2).
+
+- The lane shows the selected row's occurrences in the span as stems in the header's mode:
+  - velocity 1..127;
+  - chance 1..100 %;
+  - repeat as 8 discrete stops;
+  - nudge bipolar from a center line, ±100 %;
+  - length 0..4 steps, with longer lengths pinned at the top and their value printed.
+- Ghost occurrences are stems in `ink.ghost` and do not take input.
+- **Lane header (252):** `label.section` "\<MODE\> · \<row\>"; then "Step n" and a field with the selected cell's value. Click the field to type; Enter applies, Escape cancels.
+- **Folding.** The lane folds when the pane is under 220 tall, and returns at 220 or more unless the user folded it with the corner chevron. The fold is a per-user view setting, never in the session.
+
+**6.10 Warning card** (the design language's warning: triangle-alert in `text`, `surface.raised`, 1 px `line.strong`, radius 5). It opens under the header band of the piano roll when `clip.to_steps_preview` counts (a), (b) or (c).
+
+- **Message.** One sentence per nonzero count, in this order:
+  - "Converting to steps merges n notes into a step they share with another hit on the same row."
+  - "n notes longer than 128 steps are shortened."
+  - "n notes lose their release velocity or MIDI channel."
+  - "n notes on pitches with no pad get their own rows."
+  - "Steps follow the clip rate of R."
+- **Actions.** `Convert to Steps` (the default button) and `Keep Piano Roll`.
+- **Marking.** The notes in (a) are ringed in the roll with a 1.5 px dashed `text` ring. Red is never used: red edges mean errors.
+- **Dismissal.** The card goes on either action, on Escape, or on any edit.
+
+**6.11 Notice after conversion.** The design language's Notice (info glyph, `text`, one `Undo`), with the counts of 4.1 or 4.3. It goes at the next edit. In the arrangement, the step-format glyph is a 10 pt 2 × 2 grid of squares (two filled, two outlined) in the clip's name ink, before the name.
+
+**6.12 Compact.** At the minimum pane height of 160 (the piano roll's):
+
+- rows stay 28 high and every control keeps its size;
+- the lane is folded (6.9);
+- the corner prints the visible row range;
+- in-cell drag still edits the mode's value.
+
+**6.13 Default scroll.** On opening, the view scrolls so that the lowest row holding an on cell sits at the bottom. If there is none:
+
+- a kit track shows its lowest pad at the bottom;
+- other tracks show middle C (60) in the lower third.
+
+Large kits (up to 128 rows) scroll; the scrollbar is 6 wide in `line.strong`.
+
+**6.14 Gestures.** Every gesture has a keyboard alternative in the new shortcut scope `StepSequencer`, which is active while the step view has focus. Each binding is added to `shortcuts.rs` and `docs/shortcuts.md`.
+
+| Gesture | Pointer | Keyboard | Command |
+|---|---|---|---|
+| Toggle a step | Click a first-cycle cell | Enter on the step cursor | `step.cells_set` |
+| Move the step cursor | — | Arrow keys | — |
+| Select without toggling | Shift-click (adds) | Shift+Arrow extends | — |
+| Paint on or off along a row | Horizontal drag from a cell (the first cell's new state, applied to each cell crossed) | — (Enter per step) | One `step.cells_set` per gesture |
+| Change the shown value | Vertical drag on an on cell (Shift: fine) | Ctrl+Up/Down one unit; Ctrl+Shift+Up/Down ten units (length: 0.25 / 1.00 step) | `step.cells_set` |
+| Reset the shown value | Double-click a cell | Ctrl+0 | `step.cells_set` |
+| Turn selected steps off | — | Delete | `step.cells_set` |
+| Next or previous value mode | Click a mode | `]` / `[` | View state |
+| Ghost cell | Click selects its source cell, which flashes for 600 ms | — | — |
+| Mute or solo a row | Click M or S | Tab to the toggle, Enter | `step.row_set` |
+| Row length or rate | Drag or type; double-click returns to following the clip | Tab, type, Enter | `step.row_set` |
+| Audition a row | Click its name | Ctrl+Enter on the step cursor's row | Audition path |
+| Lane value | Drag across stems; click a height | The lane field: type, Enter | `step.cells_set` |
+| Switch format | Click the switch | Tab, Enter | `clip.to_steps` / `clip.to_notes` |
+
+- **Gesture rules.**
+  - A drag decides between paint and value by its first 4 points of movement: more horizontal is paint, otherwise value.
+  - A new cell turned on gets velocity 100 and the other cell defaults, unless the cell already holds stored values: an off cell keeps its values (choice C5).
+  - With Audition on, turning a step on plays its row once.
+- **Accessible names** (egui's widget info, read by screen readers):
+  - a cell: "\<row\>, step i of L, on|off, velocity v, chance c percent, repeat n, nudge ±x percent, length y steps";
+  - a ghost cell: "\<row\>, step i of L, cycle m, repeat of step i";
+  - row fields: "\<row\> length, L steps, follows clip|set" and "\<row\> rate, R, follows clip|set";
+  - the switch: "Clip format, Piano Roll|Step Sequencer";
+  - the lane field: "\<mode\> of \<row\> step i".
+
+### 7. Names
+
+- **Nudge, not offset.** The per-step timing value is **Nudge**, a signed share of the step from −100 % to +100 %. The range is ±100 % rather than ±50 % so that a note played in the second half of a clip's last step converts without loss (4.1).
+- **Clip.** The first pane tab is **Clip**.
+- **Step Input.** The piano roll's existing **Step** button becomes **Step Input**, along with its tooltip and Help text. The shortcut scope `Scope::Step` is renamed `Scope::StepInput`, so the new `Scope::StepSequencer` cannot be mistaken for it.
+- **Step Sequencer** is the view.
+
+### 8. Chance in the piano roll
+
+**First version.**
+
+- Notes keep `chance` and `draw` through every piano roll edit: move, copy, paste, resize, transpose and quantize of note clips.
+- New notes get 100 and 0.
+- A note with `chance < 100` draws the same 2 px dotted `text` top edge as a step.
+- Its hover tooltip adds "Chance c%".
+- Chance cannot be edited in the piano roll.
+
+**Follow-up.** A chance lane in the piano roll's switchable controller lane (`keys/cc.rs`), scoped as a named follow-up issue that is filed when installment 5 lands. It edits `Note.chance`, and gives a note `draw` = its index-stable key `pitch << 16 | (start / 240) & 0xFFFF` the first time its chance drops below 100.
+
+### 9. Design language additions
+
+These land in `docs/design/language/README.md` and `tokens.json` with the installment that draws them, never before. The tokens test requires the code and the file to change together.
+
+- **Components:**
+  - step cell (6.4);
+  - step row header (6.5);
+  - cycle restart marker (6.6);
+  - per-row now-bar (6.7);
+  - line-up readout (6.8);
+  - value lane, as a generalization of the velocity lane (6.9);
+  - scale-degree column and the `♮` mark (6.5);
+  - step-format glyph (6.11);
+  - dashed conversion ring (6.10).
+- **The format switch** is the view-switch variant's second use.
+- **Tokens:**
+  - `stepSeq.rowHeight` 28, `stepSeq.headerWidth` 252, `stepSeq.laneHeight` 64, `stepSeq.laneFoldBelow` 220;
+  - `stepSeq.cell.inset` 1.5, `stepSeq.cell.radius` 3, `stepSeq.cell.onBodyAlpha` 0.22, `stepSeq.cell.fillAlpha` 0.9;
+  - `stepSeq.cell.ghostFillAlpha` 0.16 and `stepSeq.cell.ghostLineAlpha` 0.5 (the piano roll's ghost alphas, `keys.rs:414-415`, named once);
+  - `stepSeq.cell.valueLabelMinWidth` 28, `stepSeq.nowBar` 3, `stepSeq.restartBar` 2, `stepSeq.restartFlag` [6, 8], `stepSeq.spanEnd` 2.
+
+### 10. Installments
+
+Each installment lands on its own and is testable by a user or a test.
+
+1. **Model and expansion, no UI.**
+   - Scope: the `transit-midi` types; `expand`; `chance_draw`; the `Note` fields; `ClipContent::Midi.steps` and `chance_seed`; save and load (1.2); the engine invariant (2.5) and cap (2.6); the `step.*` commands; the chance test in the playback walker and in every render and export (3.4).
+   - Tests: the vectors of 2.4 and 3.1, the property test of 2.5, a save and load round trip, and "a note clip saves byte-identically".
+   - User-testable through the control protocol: create a pattern with `step.cells_set` on a clip and hear it.
+2. **Read-only step view.**
+   - Scope: the Clip tab and format switch (switch disabled except to show the format); the step view drawing every element of section 6 except editing and the lane; the arrangement glyph; refusals 5.3, 5.6 and 5.9; the "step clips left out" status; the Step Input rename.
+3. **Editing.** Every gesture of 6.14 except the lane, with keyboard and accessible names; row headers editable; header `Steps` and `Rate`; Audition.
+4. **Conversion.** `clip.to_steps_preview`, `clip.to_steps` and `clip.to_notes`; the warning card; the notices; the switch enabled; chance shown read-only in the piano roll (section 8).
+5. **Value lane.** The lane with its typed field and fold rule, plus the design language README and token entries for everything drawn. File the chance-lane and Reseed follow-ups.
+
+### 11. Housekeeping this record owes
+
+- **The generated ADR index is not regenerated by this branch.** Regenerating it is owed at landing (ADR 0050).
+- **`docs/shortcuts.md`, the Help entries and the user guide** change with installments 2 to 5, each in its own installment.
+- **#443's body** is updated to match sections 3, 4 and 7. The coordinator has the replacement text.
+
+## Options considered
+
+- **Store notes and steps both, with steps as an overlay.** This was rejected: two sources of truth for what plays, which drift on any edit outside the step view.
+- **Expand on the audio thread or in the plan compiler.** This was rejected: it would be a second playback path, and allocation where none is allowed.
+- **Unroll every pass on the control side, so chance is resolved without a hash on the audio thread.** This was rejected:
+  - the note count scales with clip length times passes;
+  - it makes a looped step clip's content no longer cycle like every other MIDI clip;
+  - the hash costs two multiplications per chance note per pass.
+- **Key the draw by the note index.** This was rejected: indexes shift after each edit (plan 06, section 1). Pitch and occurrence are stable.
+- **Count transport Cycle passes.** This was rejected for the first version: it is hidden state, so a bounce would no longer match what was heard from the clip start (open question 1).
+- **Nudge in integer percent.** This was rejected: it is lossy at 1/16, a 2.4-tick resolution. Units of 1/3840 of a step are exact for every rate.
+- **Nudge limited to ±50 %.** This was rejected: a note in the second half of the clip's last step has no following step to belong to, so it could not convert without moving.
+- **A folded pattern layout** (each row drawn once at its own width, with its own moving playhead). This is deferred: the grid is the arrangement's backbone, and the time layout keeps that.
+
+## Consequences
+
+- **Every playback, render and export path** that reads MIDI notes gains the chance test. A note clip with no chance notes behaves exactly as today.
+- **Step clips refuse** split, start trim, join, consolidate, comp cuts, quantize and recording merges until converted.
+- **Saved files** of step clips hold no notes. External readers of the session file see the pattern, not the expansion.
+- **Re-expansion** runs on every tempo map change for every step clip, bounded by the cap.
+
+## Decided (maintainer, 2026-12-10)
+
+1. The first pane tab becomes **Clip**, with the `Piano Roll · Step Sequencer` switch after the clip name.
+2. The detail surface is the **value lane** with a typed field. In-cell vertical drag works in every mode.
+3. Rows are ordered **lowest note at the bottom**, as in the piano roll.
+4. **Ghost cycles are display only.** A click on a ghost selects its source step.
+5. **Row mute and solo are clip data**, separate from the Sampler pad's own mute and solo.
+6. Row rates in the first version are **straight and triplet only**: 1/32 to 1/1, and 1/16T, 1/8T, 1/4T and 1/2T.
+
+## Choices (delegated; the maintainer may overturn)
+
+- **C1. The seed.** It is stored per clip, not shown in the first version, and derived once from the clip id. Copies keep it. Reseed is a follow-up.
+- **C2. Quantize and swing are refused** on step clips.
+- **C3. Recording never merges into a step clip.** It takes the "clip in the way" path.
+- **C4. Origin-moving or cutting edits are refused** on step clips (split, start trim, join, consolidate, comp cuts).
+- **C5. An off cell keeps its stored values**, and turning it on restores them.
+- **C6. Numbers chosen without a source:**
+  - 128 as the maximum steps per row and maximum rows;
+  - repeat 1 to 8;
+  - nudge ±100 %;
+  - length up to 128 steps;
+  - the 65,536-note cap;
+  - new-step velocity 100;
+  - the 4-point drag threshold;
+  - the 220-point lane fold;
+  - the 600 ms ghost flash.
+- **C7. Expansion details:**
+  - repeated steps cap each hit at one slot;
+  - equal starts in a row keep the later occurrence;
+  - notes are clamped to the span;
+  - every expanded note is on MIDI channel 1 with release velocity 64.
+- **C8. Notes-to-steps rate.** 1/16 unless the span needs more than 128 steps; then the first coarser straight rate that fits.
+- **C9. Step clips are left out** of a multi-clip piano roll session.
+- **C10. Loops not starting at 0.** A loop whose start is not 0 replays rows from their positions at the loop start (2.2).
+
+## Open questions (true product decisions, each with a default)
+
+1. **Should transport Cycle passes vary chance?** Default: no. The same region plays the same draws on every Cycle pass, and only clip loop passes vary. The record stays deterministic, and a bounce matches the clip-start playback.
+2. **What format does a new MIDI clip get?** Default (the issue's proposal): Piano Roll. On a track whose instrument is a Sampler kit, a new clip opens as a step clip, with a preference to turn that off. Which clips can switch is not open: every MIDI clip can.
+3. **Should step clips refuse split and start trim in the first version** (C4)? Default: yes. Making them work needs a pattern origin field and is a follow-up.
+4. **Should copies keep the seed**, so a copied clip repeats its original's chance outcomes? Default: yes, until Reseed lands.

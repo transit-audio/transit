@@ -1,0 +1,510 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Step Sequencer mockup</title>
+<style>
+:root{
+  --bg-window:#131518; --bg-titlebar:#16181B; --panel:#1A1D21; --raised:#22262B; --inset:#0D0F11;
+  --selected:#2A2F35; --cap-active:#2E333A; --line:#2B3036; --line-inset:#23272C; --line-strong:#383E46;
+  --grid:#1C1F23; --text:#E7E9EC; --muted:#A7ADB6; --faint:#8C939D; --ghost:#4A5260; --arrow:#585F69;
+  --signal:#4C9EFF; --mod:#F0A73A; --ok:#5FCB8E; --hot:#FF6B5B; --loop:#D05DAD;
+  --lane:#171A1D; --lane-alt:#1A1E22; --ruler:#23282D; --header:#23262C;
+  --grid-bar:#323537; --grid-beat:#242729; --grid-sub:#1C1F21;
+  --cursor:#E1E1E3; --sel-outline:#EDEDF0; --ink-dark:#131518; --opt-fill:#1E2A38; --hover:#2E333A;
+  --sans:"IBM Plex Sans",system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg-window);color:var(--text);font:400 13px/1.5 var(--sans)}
+.page{max-width:1280px;margin:0 auto;padding:24px 16px 64px}
+h1{font:600 20px/1.3 var(--sans);margin:0 0 4px}
+h2{font:600 15px/1.3 var(--sans);margin:40px 0 6px;padding-top:16px;border-top:1px solid var(--line)}
+h3{font:600 13px/1.3 var(--sans);margin:18px 0 6px;color:var(--text)}
+p,li{color:var(--muted);max-width:980px}
+p b,li b{color:var(--text);font-weight:600}
+code,.m{font-family:var(--mono);font-size:12px;color:var(--text)}
+.lede{color:var(--muted);max-width:980px}
+.toolbar{display:flex;gap:12px;align-items:center;margin:12px 0 4px;flex-wrap:wrap}
+.toolbar .lab{font:600 11px var(--sans);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.frame{overflow-x:auto;padding:8px 0 4px}
+.zoomable{transform-origin:0 0}
+.notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 24px;margin:8px 0 0;padding:0;list-style:none}
+.notes li{position:relative;padding-left:26px;font-size:12.5px}
+.notes li .n{position:absolute;left:0;top:1px}
+.n{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:9px;background:var(--text);color:var(--ink-dark);font:600 10px var(--mono)}
+.co{position:absolute;z-index:20;pointer-events:none;box-shadow:0 0 0 1.5px var(--bg-window);width:16px;height:16px;font-size:9px}
+.side{display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start}
+.side>div{flex:0 0 auto}
+.cap{font:600 11px var(--sans);text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:0 0 6px}
+.rec{display:inline-block;font:500 10px var(--mono);letter-spacing:.06em;border:1px solid var(--signal);color:var(--signal);padding:0 5px;border-radius:3px;margin-left:6px}
+.decide{counter-reset:d;list-style:none;padding:0}
+.decide li{counter-increment:d;position:relative;padding:8px 12px 8px 40px;margin:0 0 8px;background:var(--panel);border:1px solid var(--line);border-radius:8px;max-width:none}
+.decide li::before{content:counter(d);position:absolute;left:12px;top:9px;width:18px;height:18px;border-radius:9px;background:var(--text);color:var(--ink-dark);font:600 10px/18px var(--mono);text-align:center}
+.decide .def{display:block;color:var(--text);margin-top:2px}
+.decide .def::before{content:"Decided: ";color:var(--faint)}
+.cols2{display:grid;grid-template-columns:1fr 1fr;gap:24px}
+@media (max-width:900px){.notes,.cols2{grid-template-columns:1fr}}
+
+/* ---------- pane ---------- */
+.pane{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:2px;overflow:hidden;user-select:none}
+.hdr{position:absolute;left:0;top:0;right:0;height:33px;display:flex;align-items:center;gap:6px;padding:0 8px;border-bottom:1px solid var(--line);background:var(--panel);white-space:nowrap;overflow:hidden}
+.tab{font:400 12px var(--sans);color:var(--muted);padding:0 8px;height:22px;line-height:22px;position:relative;border-radius:5px}
+.tab.on{color:var(--text)}
+.tab.on::after{content:"";position:absolute;left:6px;right:6px;bottom:-3px;height:2px;background:var(--signal)}
+.vsep{width:1px;height:19px;background:var(--line);margin:0 4px 0 6px}
+.swatch{width:8px;height:8px;border-radius:2px;flex:0 0 auto}
+.clipname{font:500 12px var(--sans);color:var(--text);margin-right:6px}
+.seg{display:inline-flex;height:24px;padding:2px;background:var(--inset);border:1px solid var(--line);border-radius:6px;gap:0}
+.seg span{display:inline-flex;align-items:center;padding:0 10px;border-radius:4px;font:500 11px var(--mono);color:var(--faint);cursor:pointer}
+.seg span.on{background:var(--selected);color:var(--text)}
+.seg.view span{font:500 12px var(--sans);padding:0 12px}
+.spacer{flex:1 1 auto}
+.btn{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:4px;background:var(--raised);color:var(--muted);font:600 11px var(--sans);border:1px solid var(--line)}
+.btn.lit{background:var(--opt-fill);color:var(--signal);border-color:var(--signal)}
+.btn.plain{font:400 11.5px var(--sans);color:var(--text)}
+.flab{font:400 12px var(--sans);color:var(--muted)}
+.fld{display:inline-flex;align-items:center;height:24px;padding:0 8px;border-radius:5px;background:var(--inset);border:1px solid var(--line);font:500 11px var(--mono);color:var(--text)}
+.chev{color:var(--faint);margin-left:6px;font-size:9px}
+.corner{position:absolute;left:0;background:var(--ruler);border-right:1px solid var(--line);border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 8px;gap:8px;font:400 10px var(--mono);color:var(--faint);white-space:nowrap;overflow:hidden}
+.ruler{position:absolute;background:var(--ruler);border-bottom:1px solid var(--line);overflow:hidden}
+.rtick{position:absolute;bottom:0;width:1px;background:var(--line-strong)}
+.rlab{position:absolute;top:2px;font:400 10px var(--mono);color:var(--faint)}
+.rlab.bar{color:var(--text)}
+.rows{position:absolute;overflow:hidden}
+.rh{position:absolute;left:0;display:flex;align-items:center;gap:6px;padding:0 6px 0 8px;background:var(--header);border-right:1px solid var(--line);border-bottom:1px solid var(--bg-window)}
+.rh.selrow{background:#333840}
+.ptag{width:22px;font:500 9px var(--mono);color:var(--faint);flex:0 0 auto}
+.rname{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:500 12px var(--sans);color:var(--text);cursor:pointer}
+.rh.muted .rname,.rh.muted .ptag{opacity:.4}
+.tg{flex:0 0 24px;height:24px;border-radius:4px;background:var(--raised);border:1px solid var(--line);color:var(--muted);font:600 11px/22px var(--sans);text-align:center;cursor:pointer}
+.tg.m.on{background:var(--text);color:var(--ink-dark);border-color:var(--text)}
+.tg.s.on{background:var(--signal);color:var(--inset);border-color:var(--signal)}
+.rf{flex:0 0 auto;height:24px;display:inline-flex;align-items:center;justify-content:center;border-radius:5px;font:500 11px var(--mono);cursor:pointer}
+.rf.len{width:30px}.rf.rate{width:44px}
+.rf.set{background:var(--inset);border:1px solid var(--line);color:var(--text)}
+.rf.inh{background:transparent;border:1px solid transparent;color:var(--faint)}
+.lanebg{position:absolute;left:0;right:0}
+.vline{position:absolute;top:0;bottom:0;width:1px}
+.cell{position:absolute;border-radius:3px;overflow:hidden;cursor:pointer}
+.cell.off{background:var(--raised);border:1px solid var(--line)}
+.cell.off.down{background:#262A30;border-color:var(--line-strong)}
+.cell.on{background:rgba(76,158,255,.22);border:1px solid rgba(76,158,255,.55)}
+.cell.gon{background:rgba(76,158,255,.10);border:1px solid rgba(76,158,255,.45)}
+.cell.goff{background:transparent;border:1px solid var(--line-inset)}
+.cell .fill{position:absolute;left:0;right:0;bottom:0;display:flex;gap:2px}
+.cell .fill i{flex:1 1 0;background:rgba(76,158,255,.9);border-top:2px solid var(--signal)}
+.cell.gon .fill i{background:rgba(76,158,255,.28);border-top-color:rgba(76,158,255,.6)}
+.cell.chance{border-top:2px dotted var(--text)}
+.cell.gon.chance{border-top-color:var(--faint)}
+.cell .val{position:absolute;left:3px;top:1px;font:500 9px/12px var(--mono);color:var(--text);z-index:2;text-shadow:0 0 2px rgba(13,15,17,.9)}
+.cell .ndg{position:absolute;bottom:1px;font:700 8px/8px var(--sans);color:var(--text);z-index:3}
+.cell .nline{position:absolute;top:2px;bottom:2px;width:2px;background:var(--text)}
+.cell .lbar{position:absolute;left:0;bottom:3px;height:8px;background:rgba(76,158,255,.9)}
+.cell.sel{box-shadow:0 0 0 2px var(--sel-outline);z-index:4}
+.cell.dim{opacity:.45}
+.cell.dim.on{background:rgba(74,82,96,.25);border-color:var(--ghost)}
+.cell.dim .fill i{background:var(--ghost);border-top-color:var(--arrow)}
+.now{position:absolute;height:3px;background:var(--cursor);border-radius:1px;z-index:5}
+.restart{position:absolute;width:2px;background:var(--muted);z-index:6}
+.restart::before{content:"";position:absolute;left:0;top:0;border-left:6px solid var(--muted);border-top:4px solid transparent;border-bottom:4px solid transparent;transform:translateY(-1px)}
+.clipend{position:absolute;width:2px;background:var(--text);z-index:6}
+.hatch{position:absolute;background-image:repeating-linear-gradient(-45deg,rgba(231,233,236,.07) 0 1.5px,transparent 1.5px 8px);z-index:1}
+.playhead{position:absolute;width:1px;background:var(--cursor);z-index:8}
+.phead{position:absolute;width:0;height:0;border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid var(--cursor);z-index:9}
+.scroll{position:absolute;width:6px;border-radius:3px;background:var(--line-strong);z-index:9}
+.lane{position:absolute;background:var(--lane);border-top:1px solid var(--line)}
+.lanehdr{position:absolute;left:0;background:var(--header);border-right:1px solid var(--line);border-top:1px solid var(--line);padding:6px 8px;display:flex;flex-direction:column;gap:4px}
+.lsec{font:600 11px var(--sans);text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+.lrow{display:flex;gap:6px;align-items:center;font:400 12px var(--sans);color:var(--muted)}
+.stem{position:absolute;width:2px;background:var(--signal)}
+.stem.g{background:var(--ghost)}
+.head{position:absolute;width:8px;height:8px;border-radius:4px;background:var(--signal);border:1.5px solid var(--signal)}
+.head.g{background:var(--ghost);border-color:var(--ghost)}
+.head.sel{background:transparent;border:2px solid var(--sel-outline);width:10px;height:10px;border-radius:5px}
+.axis{position:absolute;font:400 10px var(--mono);color:var(--faint)}
+.insp{position:absolute;left:0;right:0;background:var(--header);border-top:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:0 10px;white-space:nowrap;overflow:hidden}
+.insp .k{font:400 12px var(--sans);color:var(--muted)}
+.tip{position:fixed;z-index:100;pointer-events:none;background:var(--raised);border:1px solid var(--line-strong);border-radius:5px;padding:5px 8px;font:400 12px var(--sans);color:var(--text);max-width:320px;display:none;box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.tip .t{font-weight:600}
+.tip .mm{font:400 11px var(--mono);color:var(--faint)}
+.card{display:flex;gap:10px;align-items:flex-start;background:var(--raised);border:1px solid var(--line-strong);border-radius:5px;padding:6px 8px 6px 10px;font:400 12px var(--sans);color:var(--text)}
+.card .acts{display:flex;gap:6px;margin-left:auto;flex:0 0 auto}
+.card .act{height:24px;padding:0 10px;border-radius:4px;background:var(--hover);color:var(--text);font:500 12px/24px var(--sans);white-space:nowrap}
+.card .act.dflt{background:var(--text);color:var(--ink-dark)}
+.glyph{flex:0 0 auto;margin-top:2px}
+.mini{position:relative;background:var(--lane);overflow:hidden}
+.note{position:absolute;height:9px;border-radius:2px;background:#039E7A;border:1px solid #3FC59C}
+.ring{position:absolute;border:1.5px dashed var(--text);border-radius:4px;z-index:3}
+.keycol{position:absolute;left:0;top:0;bottom:0;width:52px;background:var(--header);border-right:1px solid var(--line)}
+.clipA{position:relative;border-radius:4px;overflow:hidden;background:#037559}
+.clipA .strip{height:18px;background:#005F47;display:flex;align-items:center;gap:6px;padding:0 6px;font:400 11px var(--sans);color:#F6F6F8}
+.legend{display:flex;flex-wrap:wrap;gap:14px 22px;margin:10px 0 0}
+.legend div{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+.sw{position:relative;width:34px;height:22px;flex:0 0 auto}
+</style>
+</head>
+<body>
+<div class="page">
+<h1>Step Sequencer for MIDI clips</h1>
+<p class="lede">Design mockup for issue #443, drawn in transit's device design language (dark graphite set, the tokens in <code>docs/design/language/tokens.json</code>). Static panels with light interaction: click a step to toggle it, Shift-click to select it without toggling, click the value modes in a header, hover anything for its tooltip. Measurements are in points; the toggle below previews the pane at 1.5 pixels per point (150 percent display scaling, the reference case). A mockup is a picture, not a specification: ADR 0070 wins where they differ (it widens Nudge to ±100 percent of a step, so the value lane's nudge axis reads ±100%).</p>
+<div class="toolbar"><span class="lab">Scale</span><div class="seg" id="zoomseg"><span class="on" data-z="1">1.0 px/pt</span><span data-z="1.5">1.5 px/pt</span></div><span class="lab" style="margin-left:12px">Legend</span></div>
+<div class="legend" id="legend"></div>
+
+<!-- ================= 1 ================= -->
+<h2>1 · The step view in the bottom pane</h2>
+<p>The clip editor's bottom pane at a typical height (338 pt), a Sampler kit on the track, so one row per loaded pad named from the kit. Same anatomy as the piano roll: the 33 pt header band with the pane tabs, the clip swatch and name; the 20 pt ruler on the arrangement grid; the editor body; a value lane at the foot where the piano roll has its velocity lane. The keyboard column becomes a 252 pt row-header column because rows carry names and per-row controls.</p>
+<div class="frame"><div class="zoomable" id="p1"></div></div>
+<ul class="notes" id="n1"></ul>
+
+<h3>1b · Pitch rows (no kit on the track): a bass line, folded to the clip's scale</h3>
+<p>Without named rows the rows are pitches. The step view reads the clip's existing scale mode (the piano roll's <b>Pitch</b> menu: Scale, key, Fold to scale) rather than adding its own: folded, only in-scale rows show, plus any row that holds notes. An out-of-scale row that holds a note keeps the piano roll's look, the row at 12 percent of the loop hue and its name in the hue, and also carries a <code>♮</code> mark in its degree column so it does not depend on the hue. The degree column (1, 2, b3 ...) is there for finding progressions by ear and by number.</p>
+<div class="frame"><div class="zoomable" id="p1b"></div></div>
+
+<!-- ================= 2 ================= -->
+<h2>2 · Polymeter and polyrhythm against the bar grid</h2>
+<p>Every row is laid out in time on the one arrangement grid (bar, beat and sub-beat lines run through every row). A row's first cycle is its editable pattern; each later cycle inside the clip is drawn as a ghost of it (the piano roll's loop-ghost alphas, 16 percent fill, 50 percent edge), and every restart is marked by a 2 pt bar with a flag. The ruler corner prints when the rows next line up, which is the thing a polymeter user wants to know and cannot see by counting.</p>
+<h3>2a · Polymeter: rows of 16, 12 and 5 steps at 1/16, in a two-bar clip</h3>
+<div class="frame"><div class="zoomable" id="p2a"></div></div>
+<h3>2b · Polyrhythm: 3 over 4 (a 3-step row at 1/2T against a 4-step row at 1/4), a 1/16 row for reference</h3>
+<div class="frame"><div class="zoomable" id="p2b"></div></div>
+<ul class="notes" id="n2"></ul>
+
+<!-- ================= 3 ================= -->
+<h2>3 · Compact: the pane at its minimum height (160 pt)</h2>
+<p>The piano roll's minimum, 160 pt. Rows keep their 28 pt height and every control keeps its size; the pane shows fewer rows and scrolls (the corner says which). The value lane folds away below 220 pt (its chevron sits in the corner); the value mode stays on the steps, so a vertical drag on a step still edits the shown value.</p>
+<div class="frame"><div class="zoomable" id="p3"></div></div>
+
+<!-- ================= 4 ================= -->
+<h2>4 · Editing one step's detail without a modal</h2>
+<p>Three ways to change velocity, chance, repeat, nudge and length, none modal. <b>In-cell drag</b> works in both alternatives: a vertical drag on a step changes the value the header's mode shows (Shift for fine, double-click resets that value), the way Alt-drag on a note sets velocity in the piano roll. The open question is the second surface. Shift-click a step in either pane to select it.</p>
+<div class="side">
+  <div><div class="cap">A · Value lane <span class="rec">RECOMMENDED</span></div><div class="zoomable" id="p4a"></div></div>
+  <div><div class="cap">B · Step inspector strip</div><div class="zoomable" id="p4b"></div></div>
+</div>
+<div class="cols2">
+<div><p><b>A, the value lane</b>, is the piano roll's velocity lane generalized: it shows the selected row's steps as stems for whatever the header's mode shows (velocity, chance, repeat as discrete stops 1 to 8, nudge as a bipolar stem from the center line, length in steps). Drag across stems to draw a ramp over many steps, click a height to set one. Its header prints the selected step's exact value as a field you can click to type. One mode switch drives both the steps and the lane, so there is one place to look.</p></div>
+<div><p><b>B, the inspector strip</b>, shows all five values of the selection as typed fields at once (mixed selections print <code>mixed</code>). Exact, and it shows everything, but it is one step at a time: no gesture over many steps, and it adds a second set of controls for the same values the steps already show.</p></div>
+</div>
+<p><b>Recommendation: A.</b> The lane keeps the piano roll's convention (a user who knows one editor knows the other), edits many steps in one gesture, which is how pattern players shape accents and ratchet rolls, and its typed field covers B's exactness for the one selected step. B is the better answer only if editing several values of one step at a time turns out to be the common case; it can come later as a pop-out of the lane header without changing the format.</p>
+
+<!-- ================= 5 ================= -->
+<h2>5 · Switching between step view and piano roll</h2>
+<p>The issue makes the switch change the clip's format, not only the view: a clip is in notes or in steps, flipping converts it as one undo step, and the mode is stored per clip. Either way the clip stays an ordinary MIDI clip: the arrangement draws its notes, it plays through the normal note path, and the piano roll can open it (by converting it back).</p>
+<h3>5a · The switch, in the header beside the clip name</h3>
+<div id="p5a"></div>
+<p>The first pane tab becomes <b>Clip</b> (it names the place, not the format) and the format is the segmented view switch right after the clip name: <code>Piano Roll · Step Sequencer</code>, Sans 500 12 like the Sampler's view bar, so it does not read as a playback mode. The piano roll's existing <b>Step</b> button (step entry from a MIDI keyboard) is a different feature with a colliding name; it stays in the piano roll header only and should be renamed <b>Step Input</b> when the sequencer lands.</p>
+<h3>5b · A clip the step view cannot represent exactly</h3>
+<p>Played timing is representable (each step keeps a nudge and a length), so a free-timed take converts without loss. What cannot be represented: two hits of one row inside one step, and per-row rates when going back from notes. Clicking <b>Step Sequencer</b> on such a clip does not convert yet: a warning card (triangle glyph, no color, as the design language's warnings) opens under the header, counting what would change, and the notes involved are ringed in the roll. Nothing is dropped: a note on a pitch with no pad gets its own row.</p>
+<div class="frame"><div id="p5b"></div></div>
+<h3>5c · After converting: played timing kept as nudge</h3>
+<div class="frame"><div class="zoomable" id="p5c"></div></div>
+<ul class="notes"><li><span class="n">1</span>The note on D#2, where the kit has no pad, kept a row of its own, named by its pitch, pad tag <code>—</code>. Nothing was dropped.</li><li><span class="n">2</span>NUDGE mode: the line shows where inside the step the hit falls, and the number prints it (+17% is 17 percent of a step late). In the other modes only the small direction triangle shows. The two merged pairs are single steps now, as the card said.</li></ul>
+<h3>5d · In the arrangement, and back to notes</h3>
+<div class="side" id="p5d"></div>
+
+<!-- ================= 6 ================= -->
+<h2>6 · Decided by the maintainer (2026-12-10), at these defaults</h2>
+<ol class="decide">
+<li><b>Where the format switch lives.</b> Rename the first pane tab from <code>Piano Roll</code> to <code>Clip</code> and put <code>Piano Roll · Step Sequencer</code> after the clip name, so the header never says "Piano Roll" twice.<span class="def">Yes, as drawn in 5a.</span></li>
+<li><b>The detail surface.</b> Value lane (A) or inspector strip (B), with in-cell vertical drag in both.<span class="def">A, the value lane, with a typed field for the selected step.</span></li>
+<li><b>Row order.</b> Lowest note at the bottom, as the piano roll, so pad 1 (the kick, usually) sits at the bottom; or the kit's pad order top-down as many drum sequencers list it.<span class="def">Bottom-up, one rule for both editors.</span></li>
+<li><b>Ghost cycles.</b> Cycles after a row's first are drawn but not edited directly; a click on a ghost selects (and flashes) its source step in the first cycle.<span class="def">Display only, click selects the source.</span></li>
+<li><b>Row mute and solo.</b> Clip data (saved with the clip's steps; expansion skips muted rows and, while any row is soloed, the others), separate from the Sampler pad's own mute and solo, so they work with any instrument.<span class="def">Clip data, separate from the pad's M and S.</span></li>
+<li><b>Row rates offered.</b> Straight 1/32 to 1/1 plus triplets (1/16T, 1/8T, 1/4T, 1/2T) in the first version; dotted values and "n steps in a span" later.<span class="def">Straight and triplet only.</span></li>
+</ol>
+
+<h2>What this does not do in the first version</h2>
+<ul>
+<li>Per-row playback direction and per-row swing (left out by the issue).</li>
+<li>A folded "pattern" layout where each row is drawn once at its own step width with its own moving playhead; the first version draws time against the bar grid only.</li>
+<li>Step entry from a MIDI keyboard into the step grid; the piano roll keeps its Step Input.</li>
+<li>Per-step device parameter values (parameter locks); automation stays in automation lanes, where it moves the control.</li>
+<li>Trig conditions beyond chance (every nth pass, first pass only, fills) and pattern generators (randomize, Euclidean fill); good exploration tools for a later slice.</li>
+<li>Several patterns per clip, pattern chaining, a row-height zoom, and the light theme (v0.7.0 ships dark only).</li>
+</ul>
+</div>
+<div class="tip" id="tip"></div>
+
+<script>
+(function(){
+"use strict";
+const PPQ=960, BAR=4*PPQ;
+const R={"1/32":120,"1/16":240,"1/8":480,"1/4":960,"1/2":1920,"1/1":3840,"1/16T":160,"1/8T":320,"1/4T":640,"1/2T":1280};
+const RN=Object.fromEntries(Object.entries(R).map(([k,v])=>[v,k]));
+const LEFT=252, HDR=33, RUL=20;
+const MODES=[["vel","VEL"],["chance","CHANCE"],["rep","REPEAT"],["nudge","NUDGE"],["len","LENGTH"]];
+const MODE_NAME={vel:"Velocity",chance:"Chance",rep:"Repeat",nudge:"Nudge",len:"Length"};
+const tip=document.getElementById("tip");
+
+function S(pat,ov){ov=ov||{};return [...pat].map((c,i)=>Object.assign({on:c!=="."&&c!==" ",vel:c==="X"?118:c==="x"?92:c==="o"?60:100,chance:100,rep:1,nudge:0,len:1},ov[i]||{}));}
+function row(name,tag,note,pat,o){return Object.assign({name,tag,note,steps:S(pat,o&&o.ov),len:null,rate:null,mute:false,solo:false},o||{});}
+function gcd(a,b){return b?gcd(b,a%b):a} function lcm(a,b){return a/gcd(a,b)*b}
+function esc(s){return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;")}
+function stepVal(s,mode){
+  switch(mode){case"vel":return [s.vel/127,String(s.vel)];case"chance":return [s.chance/100,s.chance+"%"];
+  case"rep":return [s.rep/8,"×"+s.rep];case"nudge":return [s.nudge,(s.nudge>0?"+":s.nudge<0?"−":"")+Math.abs(Math.round(s.nudge*100))+"%"];
+  case"len":return [s.len,s.len.toFixed(2)];}
+}
+function stepTip(r,i,s,cyc,len){
+  const head=r.name+" · step "+(i+1)+" of "+len+(cyc>0?" · cycle "+(cyc+1)+" (ghost of step "+(i+1)+")":"");
+  if(!s.on) return [head,cyc>0?"Off. Click selects the source step.":"Off. Click to turn on; Shift-click selects."];
+  return [head,"vel "+s.vel+" · chance "+s.chance+"% · repeat ×"+s.rep+" · nudge "+stepVal(s,"nudge")[1]+" · length "+s.len.toFixed(2)+" step"];
+}
+
+function header(st){
+  const h=st.hdr||{};
+  let x='<div class="hdr">';
+  if(!h.short){x+='<span class="tab on" data-tip="Clip|The open clip in its editor. The tab was Piano Roll; it now names the place, the switch beside the clip names the format.">Clip</span><span class="tab" data-tip="Mixer|Opens the mixer pane.">Mixer</span><span class="tab" data-tip="Devices|Opens the device chain.">Devices</span><span class="vsep"></span>';}
+  x+='<span class="swatch" style="background:'+(h.swatch||"#3FC59C")+'"></span><span class="clipname">'+esc(h.clip||"Drums · Beat A")+'</span>';
+  x+='<div class="seg view" data-tip="Clip format|Piano Roll or Step Sequencer. Switching converts the clip as one undo step; the format is stored per clip."><span>Piano Roll</span><span class="on">Step Sequencer</span></div>';
+  x+='<span class="spacer"></span>';
+  if(h.scale) x+='<span class="btn plain" data-tip="Pitch|The clip\'s scale mode, shared with the piano roll.">C minor<span class="chev">▼</span></span><span class="btn lit" data-tip="Fold to scale|Shows in-scale rows and rows holding notes (F).">Fold</span>';
+  x+='<div class="seg mode" data-tip="Value shown on the steps|One value at a time on the steps and in the value lane. A vertical drag on a step edits it.">';
+  for(const [k,l] of MODES) x+='<span data-mode="'+k+'"'+(st.mode===k?' class="on"':'')+'>'+l+'</span>';
+  x+='</div>';
+  if(!h.short){x+='<span class="flab">Steps</span><span class="fld" data-tip="Clip steps|The step count every row inherits unless it sets its own.">16</span><span class="flab">Rate</span><span class="fld" data-tip="Clip rate|The step rate every row inherits unless it sets its own.">1/16<span class="chev">▼</span></span><span class="btn" data-tip="Audition|Plays a row\'s pad or pitch when its step is turned on.">Audition</span>';}
+  return x+'</div>';
+}
+
+function render(st){
+  const host=document.getElementById(st.id);
+  const W=st.w, gridW=W-LEFT, ppt=gridW/st.view, rowH=28;
+  const vis=st.visRows||st.rows.length, off=st.scroll||0;
+  const rowsH=vis*rowH, laneH=st.lane==="value"?64:st.lane==="insp"?40:0;
+  const H=HDR+RUL+rowsH+(laneH?laneH+1:0);
+  const anySolo=st.rows.some(r=>r.solo);
+  let x='<div class="pane" style="width:'+W+'px;height:'+H+'px">'+header(st);
+  // corner
+  const cyc=st.rows.filter(r=>!r.mute).map(r=>(r.len||st.steps)*(r.rate||st.rate));
+  const al=cyc.reduce(lcm,1)/BAR;
+  const realign=st.cornerText||("Rows line up every "+(al===1?"bar":(Number.isInteger(al)?al+" bars":(al*4)+" beats")));
+  x+='<div class="corner" style="top:'+HDR+'px;width:'+LEFT+'px;height:'+RUL+'px" data-tip="When the rows line up|The least common multiple of the rows\' cycles. Every row also restarts when the clip loops.">'+(st.compactNote?'<span style="color:var(--text)">▾</span>':'')+esc(realign)+'</div>';
+  // ruler
+  x+='<div class="ruler" style="left:'+LEFT+'px;top:'+HDR+'px;width:'+gridW+'px;height:'+RUL+'px">';
+  for(let t=0;t<=st.view;t+=240){const isBar=t%BAR===0,isBeat=t%PPQ===0;const px=t*ppt;
+    x+='<div class="rtick" style="left:'+px+'px;height:'+(isBar?20:isBeat?7:3)+'px"></div>';
+    if(isBar) x+='<div class="rlab bar" style="left:'+(px+4)+'px">'+(t/BAR+1)+'</div>';
+    else if(isBeat&&ppt*PPQ>40) x+='<div class="rlab" style="left:'+(px+4)+'px">'+(Math.floor(t/BAR)+1)+'.'+((t%BAR)/PPQ+1)+'</div>';}
+  x+='</div>';
+  // rows
+  x+='<div class="rows" style="left:0;top:'+(HDR+RUL)+'px;width:'+W+'px;height:'+rowsH+'px">';
+  x+='<div style="position:absolute;left:0;top:'+(-off*rowH)+'px;width:'+W+'px;height:'+(st.rows.length*rowH)+'px">';
+  // lanes background and grid
+  st.rows.forEach((r,ri)=>{const bg=r.oos?"rgba(208,93,173,.12)":(ri%2?"var(--lane-alt)":"var(--lane)");x+='<div class="lanebg" style="left:'+LEFT+'px;top:'+(ri*rowH)+'px;height:'+rowH+'px;background:'+bg+'"></div>';});
+  for(let t=0;t<=st.view;t+=240){const c=t%BAR===0?"var(--grid-bar)":t%PPQ===0?"#2C3033":"var(--grid-sub)";x+='<div class="vline" style="left:'+(LEFT+t*ppt)+'px;background:'+c+';z-index:0"></div>';}
+  st.rows.forEach((r,ri)=>{
+    const len=r.len||st.steps, rate=r.rate||st.rate, top=ri*rowH;
+    const dim=r.mute||(anySolo&&!r.solo);
+    // header
+    x+='<div class="rh'+(r.mute?' muted':'')+(st.sel&&st.sel.row===ri?' selrow':'')+'" style="top:'+top+'px;width:'+LEFT+'px;height:'+rowH+'px">';
+    x+='<span class="ptag" data-tip="'+(r.degree!==undefined?"Scale degree|":"Pad|")+esc(r.tagTip||((r.degree!==undefined?"Degree in C minor":"Kit pad ")+" "+r.tag+(r.note?" · note "+r.note:"")))+'"'+(r.oos?' style="color:var(--loop)"':'')+'>'+esc(r.tag)+'</span>';
+    x+='<span class="rname" data-tip="'+esc(r.name)+'|Click to audition'+(r.note?' · '+r.note:'')+'. Long names end in an ellipsis."'+(r.oos?' style="color:var(--loop)"':'')+'>'+esc(r.name)+'</span>';
+    x+='<span class="tg m'+(r.mute?' on':'')+'" data-act="mute" data-r="'+ri+'" data-tip="Row mute|Saved with the clip; the row\'s steps make no notes.">M</span>';
+    x+='<span class="tg s'+(r.solo?' on':'')+'" data-act="solo" data-r="'+ri+'" data-tip="Row solo|Only soloed rows make notes.">S</span>';
+    x+='<span class="rf len '+(r.len?'set':'inh')+'" data-tip="Row length|'+(r.len?'Set for this row: '+r.len+' steps. Double-click to follow the clip again.':'Follows the clip: '+st.steps+' steps. Drag or type to set.')+'">'+len+'</span>';
+    x+='<span class="rf rate '+(r.rate?'set':'inh')+'" data-tip="Row rate|'+(r.rate?'Set for this row: '+RN[rate]+'. Double-click to follow the clip again.':'Follows the clip: '+RN[rate]+'.')+'">'+RN[rate]+'</span>';
+    x+='</div>';
+    // cells
+    let k=0;
+    for(let t=0;t<st.view;t+=rate,k++){
+      const i=k%len, cy=Math.floor(k/len), s=r.steps[i]||{on:false};
+      const inClip=t<st.clip; if(!inClip) break;
+      const ghost=cy>0, cx=LEFT+t*ppt+1.5, cw=Math.max(4,Math.min(rate,st.clip-t)*ppt-3);
+      let cls="cell "+(s.on?(ghost?"gon":"on"):(ghost?"goff":"off"));
+      if(!s.on&&!ghost&&t%PPQ===0) cls+=" down";
+      if(s.on&&s.chance<100) cls+=" chance";
+      if(dim) cls+=" dim";
+      if(st.sel&&st.sel.row===ri&&st.sel.step===i&&!ghost) cls+=" sel";
+      let inner="";
+      if(s.on){
+        const [v,lab]=stepVal(s,st.mode);
+        if(st.mode==="nudge"){inner+='<div class="nline" style="left:calc('+(50+s.nudge*100)+'% - 1px)"></div>';}
+        else if(st.mode==="len"){inner+='<div class="lbar" style="width:'+Math.min(100,s.len*100)+'%"></div>';}
+        else{const n=st.mode==="vel"?s.rep:1;inner+='<div class="fill" style="height:'+Math.max(8,v*100)+'%">'+'<i></i>'.repeat(n)+'</div>';}
+        if(cw>=28&&!ghost) inner+='<span class="val">'+lab+(st.mode==="len"&&s.len>1?" →":"")+'</span>';
+        if(s.rep>1&&st.mode!=="vel") inner+='<div class="fill" style="height:4px;opacity:.9">'+'<i style="border:0"></i>'.repeat(s.rep)+'</div>';
+        if(s.nudge&&st.mode!=="nudge") inner+='<span class="ndg" style="left:'+(s.nudge>0?"auto":"2px")+';right:'+(s.nudge>0?"2px":"auto")+'">'+(s.nudge>0?"▸":"◂")+'</span>';
+      }
+      const [t1,t2]=stepTip(r,i,s,cy,len);
+      x+='<div class="'+cls+'" data-st="'+st.id+'" data-r="'+ri+'" data-i="'+i+'" data-g="'+(ghost?1:0)+'" data-tip="'+esc(t1)+'|'+esc(t2)+'" style="left:'+cx+'px;top:'+(top+3)+'px;width:'+cw+'px;height:'+(rowH-6)+'px">'+inner+'</div>';
+      if(ghost&&i===0) x+='<div class="restart" style="left:'+(LEFT+t*ppt-1)+'px;top:'+(top+2)+'px;height:'+(rowH-4)+'px" data-tip="Cycle restart|'+esc(r.name)+' starts cycle '+(cy+1)+' here ('+len+' steps of '+RN[rate]+').'+'"></div>';
+    }
+    // now-playing source step for this row
+    if(st.play!==undefined&&st.play<st.clip){const kk=Math.floor(st.play/rate),si=kk%len;const sx=LEFT+si*rate*ppt+3;
+      x+='<div class="now" style="left:'+sx+'px;top:'+(top+rowH-3)+'px;width:'+(rate*ppt-6)+'px" data-tip="Now playing|'+esc(r.name)+' is on its step '+(si+1)+' of '+len+'."></div>';}
+  });
+  // clip end and beyond
+  if(st.view>st.clip){const ex=LEFT+st.clip*ppt;
+    x+='<div class="clipend" style="left:'+(ex-1)+'px;top:0;height:'+(st.rows.length*rowH)+'px" data-tip="Clip end|Every row restarts when the clip loops."></div>';
+    x+='<div class="hatch" style="left:'+(ex+1)+'px;top:0;width:'+(W-ex)+'px;height:'+(st.rows.length*rowH)+'px" data-tip="Past the clip end|Hatch: takes no input. Drag the clip end in the ruler to lengthen."></div>';}
+  x+='</div>';
+  if(vis<st.rows.length){const th=rowsH*vis/st.rows.length;x+='<div class="scroll" style="right:2px;top:'+(off/st.rows.length*rowsH)+'px;height:'+th+'px"></div>';}
+  x+='</div>';
+  // playhead
+  if(st.play!==undefined){const px=LEFT+st.play*ppt;x+='<div class="playhead" style="left:'+px+'px;top:'+HDR+'px;height:'+(RUL+rowsH)+'px"></div><div class="phead" style="left:'+(px-5)+'px;top:'+HDR+'px"></div>';}
+  // lane
+  if(st.lane==="value") x+=laneHTML(st,W,ppt,HDR+RUL+rowsH+1,laneH);
+  if(st.lane==="insp") x+=inspHTML(st,HDR+RUL+rowsH+1,laneH);
+  // callouts
+  (st.callouts||[]).forEach(c=>{x+='<span class="n co" style="left:'+(c[1]-8)+'px;top:'+(c[2]-8)+'px">'+c[0]+'</span>';});
+  x+='</div>';
+  host.innerHTML=x;
+  host._st=st;
+}
+
+function laneHTML(st,W,ppt,top,h){
+  const sel=st.sel||{row:0,step:0}, r=st.rows[sel.row], len=r.len||st.steps, rate=r.rate||st.rate, s=r.steps[sel.step];
+  const [,lab]=stepVal(s,st.mode);
+  let x='<div class="lanehdr" style="top:'+top+'px;width:'+LEFT+'px;height:'+h+'px"><span class="lsec">'+MODE_NAME[st.mode]+' · '+esc(r.name)+'</span>';
+  x+='<span class="lrow">Step '+(sel.step+1)+'<span class="fld" data-tip="Selected step|Click to type an exact value.">'+(s.on?lab:"off")+'</span><span style="color:var(--faint);font:400 11px var(--sans)">drag stems or click a height</span></span></div>';
+  x+='<div class="lane" data-lane="'+st.id+'" style="left:'+LEFT+'px;top:'+(top-1)+'px;width:'+(W-LEFT)+'px;height:'+(h+1)+'px">';
+  const pad=8, inner=h-2*pad; const bip=st.mode==="nudge";
+  const ax=bip?[["+100%",0],["0",.5],["−100%",1]]:st.mode==="rep"?[["×8",0],["×1",1]]:st.mode==="len"?[["4",0],["0",1]]:st.mode==="chance"?[["100%",0],["50%",.5]]:[["127",0],["64",.5]];
+  ax.forEach(([l,f])=>{x+='<div class="axis" style="left:4px;top:'+(pad+f*inner-7)+'px">'+l+'</div><div style="position:absolute;left:40px;right:0;top:'+(pad+f*inner)+'px;height:1px;background:var(--grid-beat)"></div>';});
+  let k=0;
+  for(let t=0;t<st.clip&&t<st.view;t+=rate,k++){
+    const i=k%len, g=k>=len, sx=t*ppt+rate*ppt/2, sp=r.steps[i];
+    if(!sp.on) continue;
+    let v=stepVal(sp,st.mode)[0]; if(st.mode==="len") v=sp.len/4;
+    if(bip){const y0=pad+inner/2, y1=pad+inner/2-sp.nudge*inner/2; const yt=Math.min(y0,y1);
+      x+='<div class="stem'+(g?' g':'')+'" style="left:'+(sx-1)+'px;top:'+yt+'px;height:'+Math.max(1,Math.abs(y1-y0))+'px"></div>';
+      x+='<div class="head'+(g?' g':'')+(!g&&i===sel.step?' sel':'')+'" data-li="'+i+'" style="left:'+(sx-(!g&&i===sel.step?5:4))+'px;top:'+(y1-(!g&&i===sel.step?5:4))+'px"></div>';}
+    else{const y=pad+(1-v)*inner;
+      x+='<div class="stem'+(g?' g':'')+'" style="left:'+(sx-1)+'px;top:'+y+'px;height:'+(h-y)+'px"></div>';
+      x+='<div class="head'+(g?' g':'')+(!g&&i===sel.step?' sel':'')+'" style="left:'+(sx-(!g&&i===sel.step?5:4))+'px;top:'+(y-(!g&&i===sel.step?5:4))+'px"></div>';}
+  }
+  return x+'</div>';
+}
+function inspHTML(st,top,h){
+  const sel=st.sel||{row:0,step:0}, r=st.rows[sel.row], s=r.steps[sel.step];
+  const f=(k,v,t)=>'<span class="k">'+k+'</span><span class="fld" data-tip="'+k+'|'+t+'">'+v+'</span>';
+  return '<div class="insp" style="top:'+top+'px;height:'+h+'px"><span class="lsec">Step</span><span style="font:500 12px var(--sans)">'+esc(r.name)+' · '+(sel.step+1)+'</span>'+
+   (s.on?f("Vel",s.vel,"Click to type, drag to change.")+f("Chance",s.chance+"%","Chance the step plays on a pass.")+f("Repeat","×"+s.rep,"Hits inside the step, evenly spaced.")+f("Nudge",stepVal(s,"nudge")[1],"Offset as a share of the step.")+f("Length",s.len.toFixed(2),"Note length in steps; over 1 ties into the next step."):'<span class="k">Off. Turn the step on to edit it.</span>')+'</div>';
+}
+
+/* ---------- interaction ---------- */
+document.addEventListener("click",e=>{
+  const z=e.target.closest("#zoomseg span"); if(z){document.querySelectorAll("#zoomseg span").forEach(s=>s.classList.toggle("on",s===z));const f=+z.dataset.z;document.querySelectorAll(".zoomable").forEach(el=>{el.style.transform="scale("+f+")";el.style.height=f===1?"":(el.firstElementChild.offsetHeight*f)+"px";el.style.width=f===1?"":(el.firstElementChild.offsetWidth*f)+"px";});return;}
+  const host=e.target.closest("[id]"); const st=host&&host._st; if(!st) return;
+  const m=e.target.closest(".seg.mode span"); if(m){st.mode=m.dataset.mode;render(st);return;}
+  const tg=e.target.closest(".tg"); if(tg){const r=st.rows[+tg.dataset.r];r[tg.dataset.act]=!r[tg.dataset.act];render(st);return;}
+  const c=e.target.closest(".cell"); if(c){const ri=+c.dataset.r,i=+c.dataset.i,s=st.rows[ri].steps[i];
+    if(c.dataset.g==="1"||e.shiftKey){st.sel={row:ri,step:i};}
+    else{s.on=!s.on;if(s.on) st.sel={row:ri,step:i};}
+    render(st);
+    if(c.dataset.g==="1"){const src=host.querySelector('.cell[data-r="'+ri+'"][data-i="'+i+'"][data-g="0"]');if(src){src.animate([{boxShadow:"0 0 0 3px #EDEDF0"},{boxShadow:"0 0 0 0 transparent"}],{duration:600});}}
+    return;}
+  const ln=e.target.closest(".lane"); if(ln&&st.sel){const rr=ln.getBoundingClientRect();const sc=rr.height/ln.offsetHeight;const y=(e.clientY-rr.top)/sc;const f=Math.max(0,Math.min(1,1-(y-8)/(ln.offsetHeight-16)));const s=st.rows[st.sel.row].steps[st.sel.step];
+    if(s.on){if(st.mode==="vel")s.vel=Math.max(1,Math.round(f*127));else if(st.mode==="chance")s.chance=Math.round(f*100);else if(st.mode==="rep")s.rep=Math.max(1,Math.round(f*8));else if(st.mode==="nudge")s.nudge=Math.round((f-.5)*200)/100;else s.len=Math.round(f*16)/4||0.25;render(st);}}
+});
+document.addEventListener("mousemove",e=>{
+  const t=e.target.closest("[data-tip]");
+  if(!t){tip.style.display="none";return;}
+  const [a,b]=t.dataset.tip.split("|");
+  tip.innerHTML='<div class="t">'+a+'</div>'+(b?'<div>'+b+'</div>':'');
+  tip.style.display="block";
+  const w=tip.offsetWidth;tip.style.left=Math.min(e.clientX+14,innerWidth-w-8)+"px";tip.style.top=(e.clientY+16)+"px";
+});
+
+/* ---------- data ---------- */
+function kit(){return [
+  row("Rim Click","A8","D1","....x.......x..x",{ov:{4:{chance:50,vel:70},12:{chance:25,vel:60},15:{chance:75,vel:80}}}),
+  row("Shaker Loop 02","A7","C#1","xoxxoxxoxxox",{len:12,ov:{0:{vel:100},3:{vel:96},6:{vel:100},9:{vel:96}}}),
+  row("Tom Low","A6","A1","..........x..x..",{mute:true}),
+  row("Open Hat","A5","A#1","..x...x...x...x.",{ov:{14:{len:1.5}}}),
+  row("Closed Hat","A4","F#1","xoxoxoxoxoxoxoxo",{ov:{0:{vel:110},4:{vel:110},8:{vel:110},12:{vel:110},14:{rep:3,vel:84},15:{rep:2,vel:70}}}),
+  row("Clap","A3","D#1","....x.......x...",{ov:{12:{nudge:.08}}}),
+  row("Snare","A2","D1","....X.......X..o",{ov:{15:{chance:50}}}),
+  row("Kick","A1","C1","X..x..X...x.X...",{ov:{3:{vel:70},10:{vel:84,nudge:-.06}}})
+];}
+const L={display:[]};
+
+// Panel 1
+render({id:"p1",w:1200,rows:kit(),steps:16,rate:240,clip:BAR,view:BAR*1.25,mode:"vel",lane:"value",sel:{row:4,step:14},play:2880+150,
+  callouts:[[1,9,9],[2,497,16],[3,686,9],[4,236,43],[5,199,81],[6,133,109],[7,92,263],[12,300,109],[9,809,81],[10,480,55],[11,866,43],[8,1110,100],[13,968,193],[14,497,221],[15,876,221],[16,236,292],[17,1016,300]]});
+const n1=[
+ "Pane tabs. The first tab now reads Clip (decision 1).","Clip swatch and name, then the format switch Piano Roll · Step Sequencer.","Value mode: the one value the steps (and the value lane) show. Mono segments, because these are values.",
+ "Ruler corner: when the rows line up again (a 12-step row against 16 lines up every 3 bars).","Row length and rate. A row that follows the clip prints its value bare in text.faint; a row that sets its own gets a field (inset, edge, text). Shape and color, never color alone.","Row mute and solo: the design language's toggles (mute inverts, solo fills signal). Tom Low is muted: its name and steps drop to 40 percent.","Pad tag and name from the kit. Click the name to audition. Rows run lowest note at the bottom (decision 3).",
+ "Past the clip end: hatched (takes no input), behind a 2 pt clip-end line.","Shaker Loop 02 is 12 steps: its restart bar and flag at step 13; steps 13 to 16 are ghosts of its first four.","A dotted top edge means chance below 100 percent; shape, not color. Rim Click carries three.",
+ "Playhead: one line in time across every row, as everywhere in transit.","Under each row, a 3 pt bar marks the step of that row's own pattern that is sounding now (Shaker Loop 02 is on its step 1, restarted, while the 16-step rows are on step 13): the per-row playhead.","Repeat (ratchet): an on step splits into that many bars. Closed Hat step 15 repeats three times and is selected (2 pt selection outline).",
+ "Velocity: the fill height, with its number printed when the step is 28 pt or wider.","Nudge: a small triangle shows the direction a step is pushed; NUDGE mode shows how far.","The value lane: the selected row's steps as stems for the current mode; drag to draw over many steps, click a height to set one.","Clip loops at bar 2: every row restarts there, whatever its length (the issue's pure-function rule)."];
+document.getElementById("n1").innerHTML=n1.map((t,i)=>'<li><span class="n">'+(i+1)+'</span>'+t+'</li>').join("");
+
+// Panel 1b
+const deg=(name,d,pat,o)=>Object.assign(row(name,d,name,pat,o),{degree:d});
+render({id:"p1b",w:1200,steps:16,rate:240,clip:BAR,view:BAR*1.25,mode:"vel",lane:null,hdr:{clip:"Bass · Line 3",swatch:"#9DA0FB",scale:true},
+  rows:[deg("C3","1","..........x.....",{}),Object.assign(deg("B2","♮7","..............x.",{oos:true}),{tagTip:"B is outside C minor; the row is kept because it holds a note."}),deg("Bb2","b7","........x.......",{}),deg("Ab2","b6","......x.........",{}),deg("G2","5","...x.........x..",{ov:{13:{rep:2}}}),deg("F2","4",".....x..........",{}),deg("Eb2","b3","................",{}),deg("D2","2","................",{}),deg("C2","1","x.x.........x...",{ov:{2:{vel:70},12:{len:2}}})]});
+
+// Panel 2a
+render({id:"p2a",w:1200,steps:16,rate:240,clip:2*BAR,view:2*BAR,mode:"vel",lane:null,play:BAR+1500,hdr:{clip:"Perc · Poly 16-12-5",swatch:"#E99454"},
+  rows:[row("Perc Wood","A3","D#1","x.xx.",{len:5,ov:{1:{},3:{vel:60}}}),row("Hat Tick","A2","F#1","x.ox.ox.xoxo",{len:12}),row("Kick","A1","C1","x...x...x...x..o")],
+  callouts:[[1,236,43],[2,252+5*29.6,53],[3,252+12*29.6,81],[4,252+16*29.6+10,109],[5,252+(BAR+1500)*948/(2*BAR)+12,43]]});
+// Panel 2b
+render({id:"p2b",w:1200,steps:16,rate:240,clip:2*BAR,view:2*BAR,mode:"vel",lane:null,play:2600,hdr:{clip:"Perc · 3 over 4",swatch:"#E99454"},
+  rows:[row("Hat Tick","A3","F#1","xoxoxoxoxoxoxoxo"),row("Clave","A2","D#1","xxx",{len:3,rate:1280,ov:{1:{vel:80},2:{vel:80}}}),row("Kick","A1","C1","Xxxx",{len:4,rate:960})],
+  callouts:[[6,252+1280*948/(2*BAR),81],[7,199,109],[8,252+3840*948/(2*BAR)+12,43]]});
+const n2=["The corner computes the line-up from the rows' cycles: 16, 12 and 5 sixteenths meet after 240 sixteenths, 15 bars. The clip is 2 bars, so in this clip they never meet: every row restarts at the clip loop instead. Saying so in numbers is what keeps polymeter readable.",
+ "The 5-step row restarts every 5 sixteenths, so its flags walk across the beat lines: you can see it drift against the bar.","The 12-step row restarts on beat 4 of bar 1, then on beat 3 of bar 2.","The 16-step row restarts on the bar line, so its restart bar sits on the bar line.","In playback every row's own sounding step is marked under it (3 pt bar), so the three positions read at once even though the playhead is one line.",
+ "Clave at 1/2T: three cells per bar, each 1 1/3 beats wide. Its edges miss the beat lines on purpose: that visible miss is the polyrhythm, and it is the same grid every other editor draws.","Rates a row sets are fields; 1/2T reads as a triplet half note, the grid's own naming.","Both cycles end on the bar line, so the corner says they line up every bar."];
+document.getElementById("n2").innerHTML=n2.map((t,i)=>'<li><span class="n">'+(i+1)+'</span>'+t+'</li>').join("");
+
+// Panel 3
+render({id:"p3",w:1200,rows:kit(),steps:16,rate:240,clip:BAR,view:BAR*1.25,mode:"vel",lane:null,visRows:3.85,scroll:4.15,play:2880+150,compactNote:true,cornerText:"Rows 5–8 of 8 · line up every 3 bars"});
+
+// Panel 4
+const small=()=>[row("Closed Hat","A4","F#1","xoxoxoxoxoxoxoxo",{ov:{0:{vel:110},4:{vel:110},6:{rep:3,vel:84},7:{rep:2,vel:70,chance:50}}}),row("Snare","A2","D1","....X..o........",{ov:{7:{nudge:.12,vel:60}}}),row("Kick","A1","C1","X..x..X.........")];
+render({id:"p4a",w:600,rows:small(),steps:16,rate:240,clip:BAR,view:BAR/2,mode:"vel",lane:"value",sel:{row:0,step:6},hdr:{short:true,clip:"Drums · Beat A"}});
+render({id:"p4b",w:600,rows:small(),steps:16,rate:240,clip:BAR,view:BAR/2,mode:"vel",lane:"insp",sel:{row:0,step:6},hdr:{short:true,clip:"Drums · Beat A"}});
+
+// Panel 5a: static headers
+(function(){
+  const roll='<div class="pane" style="width:1200px;height:34px;margin-bottom:8px"><div class="hdr"><span class="tab on">Clip</span><span class="tab">Mixer</span><span class="tab">Devices</span><span class="vsep"></span><span class="swatch" style="background:#3FC59C"></span><span class="clipname">Drums · Take 4</span><div class="seg view" data-tip="Clip format|Click Step Sequencer to convert this clip to steps (one undo step)."><span class="on">Piano Roll</span><span>Step Sequencer</span></div><span class="spacer"></span><span class="btn plain">Grid 1/16<span class="chev">▼</span></span><span class="btn plain">Pitch</span><span class="btn plain">Quantize</span><span class="btn">Audition</span><span class="btn" data-tip="Step Input|Today labeled Step: notes played on a MIDI keyboard go in at a cursor. A different feature; rename to Step Input.">Step Input</span><span class="btn plain">Vel 100</span></div></div>';
+  const step='<div class="pane" style="width:1200px;height:34px">'+header({mode:"vel",hdr:{clip:"Drums · Beat A"}})+'</div>';
+  document.getElementById("p5a").innerHTML='<div class="cap">Piano roll format</div>'+roll+'<div class="cap">Step format</div>'+step;
+})();
+
+// Panel 5b: piano roll with a warning card
+(function(){
+  const W=1200, gx=52, gw=W-52, ppt=gw/BAR, rh=12;
+  const rows=["D#2","D1","D#1","F#1","C#1","C1"]; // top to bottom
+  const notes=[[5,0,180],[5,1440,160],[5,1530,150],[5,2900,170],[1,960,120],[1,2880,140],[2,975,100],[2,2860,110],[3,0,90],[3,470,80],[3,965,90],[3,1460,85],[3,1925,90],[3,2410,80],[3,2890,95],[3,3370,80],[0,3400,120],[2,2905,100],[4,3600,120]];
+  let x='<div class="pane" style="width:'+W+'px;height:'+(34+60+rows.length*rh*2+20)+'px"><div class="hdr"><span class="tab on">Clip</span><span class="tab">Mixer</span><span class="tab">Devices</span><span class="vsep"></span><span class="swatch" style="background:#3FC59C"></span><span class="clipname">Drums · Take 4</span><div class="seg view"><span class="on">Piano Roll</span><span style="box-shadow:inset 0 0 0 1px var(--line-strong)">Step Sequencer</span></div><span class="spacer"></span><span class="btn plain">Grid 1/16<span class="chev">▼</span></span><span class="btn plain">Quantize</span><span class="btn">Audition</span></div>';
+  x+='<div style="position:absolute;left:8px;right:8px;top:39px"><div class="card" data-tip="Before converting|A warning: triangle glyph, no color, line.strong edge. Converting is still one undo step either way."><svg class="glyph" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#E7E9EC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg><div>Converting to steps merges <b>2 notes</b> into the step they share with another hit on the same row (ringed). <b>1 note</b> is on a pitch with no pad (D#2): it gets its own row. Played timing is kept as nudge and length.</div><div class="acts"><span class="act dflt">Convert to Steps</span><span class="act">Keep Piano Roll</span></div></div></div>';
+  const top=34+60+20;
+  x+='<div style="position:absolute;left:0;top:'+(top-20)+'px;width:'+W+'px;height:20px;background:var(--ruler);border-bottom:1px solid var(--line)"><span class="rlab bar" style="left:'+(gx+4)+'px">1</span><span class="rlab" style="left:'+(gx+PPQ*ppt+4)+'px">1.2</span><span class="rlab" style="left:'+(gx+2*PPQ*ppt+4)+'px">1.3</span><span class="rlab" style="left:'+(gx+3*PPQ*ppt+4)+'px">1.4</span></div>';
+  x+='<div class="mini" style="position:absolute;left:0;top:'+top+'px;width:'+W+'px;height:'+(rows.length*rh*2)+'px">';
+  for(let t=0;t<=BAR;t+=240) x+='<div class="vline" style="left:'+(gx+t*ppt)+'px;background:'+(t%PPQ===0?"#2C3033":"var(--grid-sub)")+'"></div>';
+  x+='<div class="keycol">'+rows.map((r,i)=>'<div style="position:absolute;left:6px;top:'+(i*rh*2+5)+'px;font:400 10px var(--mono);color:var(--faint)">'+r+'</div>').join("")+'</div>';
+  notes.forEach(([r,t,l])=>{x+='<div class="note" style="left:'+(gx+t*ppt)+'px;top:'+(r*rh*2+7)+'px;width:'+(l*ppt)+'px"></div>';});
+  [[5,1440,240],[2,2860,240]].forEach(([r,t,l],k)=>{x+='<div class="ring" data-tip="Shares a step|Two hits of this row inside one 1/16 step: they would become one step." style="left:'+(gx+t*ppt-3)+'px;top:'+(r*rh*2+3)+'px;width:'+(l*ppt+6)+'px;height:18px"></div><span class="n co" style="left:'+(gx+(t+l)*ppt+6)+'px;top:'+(r*rh*2+3)+'px">'+(k+1)+'</span>';});
+  x+='</div></div>';
+  document.getElementById("p5b").innerHTML=x;
+})();
+
+// Panel 5c: converted take with nudges
+render({id:"p5c",w:1200,steps:16,rate:240,clip:BAR,view:BAR*1.25,mode:"nudge",lane:null,hdr:{clip:"Drums · Take 4"},
+  rows:[row("D#2","—","D#2","..............x.",{tagTip:"No pad on D#2: the note kept its own row instead of being dropped.",ov:{14:{nudge:.17}}}),row("Shaker Loop 02","A7","C#1","...............x",{}),row("Clap","A3","D#1","....x.......x...",{ov:{4:{nudge:.06},12:{nudge:.18,vel:100}}}),row("Closed Hat","A4","F#1","xxxxxxxxxxxxxxxx",{ov:{1:{nudge:-.04},2:{nudge:.02},4:{nudge:.02},5:{nudge:-.08},6:{nudge:-.12},7:{nudge:.04},8:{nudge:.03},9:{nudge:.17},10:{nudge:.04},11:{nudge:.1},12:{nudge:.02},13:{nudge:.04},14:{nudge:-.02},15:{nudge:.1}}}),row("Kick","A1","C1","X.....x.....X...",{ov:{6:{nudge:0},12:{nudge:.08}}})],
+  callouts:[[1,92,67],[2,252+14*47.4+24,53]]});
+
+// Panel 5d
+(function(){
+  const clip=(w,title,glyph,notes)=>{let n='';notes.forEach(([y,x0,len])=>{n+='<div style="position:absolute;left:'+x0+'px;top:'+(22+y*5)+'px;width:'+len+'px;height:3px;background:#F6F6F8;opacity:.85;border-radius:1px"></div>';});
+    return '<div class="clipA" style="width:'+w+'px;height:64px">'+'<div class="strip">'+(glyph?'<svg width="10" height="10" viewBox="0 0 10 10" data-tip="Step format|This clip\'s content is steps. Its notes are drawn from the steps\' expansion."><rect x="0" y="0" width="4" height="4" fill="#F6F6F8"/><rect x="6" y="0" width="4" height="4" fill="none" stroke="#F6F6F8"/><rect x="0" y="6" width="4" height="4" fill="none" stroke="#F6F6F8"/><rect x="6" y="6" width="4" height="4" fill="#F6F6F8"/></svg>':'')+title+'</div>'+n+'</div>';};
+  const nts=[];for(let i=0;i<16;i++){if(i%4===0)nts.push([7,6+i*14,6]);if(i%2===0)nts.push([3,6+i*14,4]);if(i===4||i===12)nts.push([5,6+i*14,6]);}
+  const el=document.getElementById("p5d");
+  el.innerHTML='<div><div class="cap">Arrangement clip in step format</div>'+clip(240,"Beat A",true,nts)+'<p style="font-size:12px;max-width:260px">An ordinary MIDI clip: the body draws the notes the steps expand to (repeats as their several hits; chance steps drawn, since they may play). A 10 pt step glyph before the name says the format; nothing else changes.</p></div>'+
+  '<div style="max-width:560px"><div class="cap">Switching a step clip back to Piano Roll</div><div class="card" style="margin-bottom:8px"><svg class="glyph" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="#E7E9EC" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/></svg><div>Converted to notes · 3 repeats became 7 notes · 4 notes keep their chance · row rates are not kept</div><div class="acts"><span class="act">Undo</span></div></div><p style="font-size:12px">Steps to notes is never lossy for what plays, so it needs no warning before; it reports after, as the design language\'s Notice (info glyph, no color, one Undo action), and the notice goes at the next edit. What does not survive the round trip, per-row rate and length, is named in it.</p></div>';
+})();
+
+// legend
+(function(){
+  const sw=(cls,inner,extra)=>'<span class="sw"><span class="cell '+cls+'" style="left:0;top:0;width:34px;height:22px;'+(extra||'')+'">'+(inner||'')+'</span></span>';
+  const items=[[sw("off"),"Off step"],[sw("off down"),"Off, on a beat"],[sw("on",'<div class="fill" style="height:70%"><i></i></div>'),"On (fill = velocity)"],[sw("on chance",'<div class="fill" style="height:70%"><i></i></div>'),"Chance under 100% (dotted top)"],[sw("on",'<div class="fill" style="height:70%"><i></i><i></i><i></i></div>'),"Repeat ×3"],[sw("on",'<div class="fill" style="height:70%"><i></i></div><span class="ndg" style="right:2px">▸</span>'),"Nudged later"],[sw("gon",'<div class="fill" style="height:70%"><i></i></div>'),"Ghost (later cycle)"],[sw("on sel",'<div class="fill" style="height:70%"><i></i></div>'),"Selected"]];
+  document.getElementById("legend").innerHTML=items.map(([a,b])=>'<div>'+a+b+'</div>').join("");
+})();
+})();
+</script>
+</body>
+</html>
