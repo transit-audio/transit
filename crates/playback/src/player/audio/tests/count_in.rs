@@ -276,7 +276,7 @@ fn a_loop_set_during_the_count_in_is_the_one_the_recording_starts_with() {
     for _ in 0..10 {
         fill(&mut audio, &mut out);
     }
-    control.send_action(Command::SetLoop(Some(Range { start: 0, end: 4_800 })), true).unwrap();
+    control.send_action(Command::SetLoop(Some(Range { start: 0, end: 4_800 }), crate::player::audio::next_loop_revision()), true).unwrap();
     for call in 0..300 {
         let now = audio.transport.timeline.next_output();
         track_clock(&mut audio, 48_000, now);

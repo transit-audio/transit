@@ -196,6 +196,30 @@ impl Timeline {
         self.loop_active = engaged && loop_range.is_some_and(|(_, end)| self.position <= i128::from(end) * i128::from(self.rate.denominator));
         Ok(())
     }
+    /// Re-anchor at a tempo change (ADR 0066 rule 1.4): the position becomes `sample` (the same
+    /// musical position under the adopted plan's tempo map) under a newer transport identity, with
+    /// `loop_range` engaged as `engaged` says. Unlike a seek it keeps the loop iteration, the rate
+    /// and the play state: the musical position is continuous, only its session sample moves.
+    pub fn re_anchor(&mut self, transport: u64, sample: i64, loop_range: Option<(i64, i64)>, engaged: bool) -> Result<(), MapError> {
+        if transport <= self.transport {
+            return Err(MapError::WrongGeneration);
+        }
+        if let Some((start, end)) = loop_range
+            && (start >= end || start < -MAX_POSITION || end > MAX_POSITION)
+        {
+            return Err(MapError::Invalid);
+        }
+        if !(-MAX_POSITION..=MAX_POSITION).contains(&sample) {
+            return Err(MapError::Invalid);
+        }
+        let position = i128::from(sample) * i128::from(self.rate.denominator);
+        Position::from_parts(position, self.rate.denominator)?;
+        self.transport = transport;
+        self.position = position;
+        self.loop_range = loop_range;
+        self.loop_active = engaged && loop_range.is_some_and(|(_, end)| position <= i128::from(end) * i128::from(self.rate.denominator));
+        Ok(())
+    }
     /// Start a playing timeline `frames` output frames before its position, so it reaches the
     /// position on the `frames`-th output frame after the next consumed one (a count-in latch at a
     /// converted rate, #724: the frames before it still present what was rendered earlier).

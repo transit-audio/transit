@@ -45,6 +45,7 @@ impl Audio {
             state.change(None, state.playing, state.looped)?;
             self.plans.processing().set_transport_epoch(transit_mix::TransportEpoch(state.epoch));
             state.render_position = range.start;
+            state.remainder = 0.0;
             let next = state.timeline.next_output();
             state.publish(applied::AppliedKind::Wrap, None, None, next);
         }
@@ -282,7 +283,7 @@ impl Audio {
         if self.faulted {
             return Ok(());
         }
-        self.plans.service(plans, self.pending == 0);
+        self.service_plans(plans, self.pending == 0);
         self.service_actions(actions);
         if self.faulted {
             return Ok(());
@@ -306,7 +307,7 @@ impl Audio {
                 self.history.keep(self.plans.output(), self.pending, tail);
                 self.read.remove(self.pending)?;
                 self.pending = 0;
-                self.plans.service(plans, true);
+                self.service_plans(plans, true);
                 self.service_actions(actions);
                 if self.faulted {
                     break 'frames;

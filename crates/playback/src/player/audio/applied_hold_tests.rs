@@ -176,7 +176,7 @@ fn a_changed_speed_while_a_start_is_held_replaces_its_anchor() {
 #[test]
 fn changed_loop_bounds_while_a_start_is_held_replace_its_anchor() {
     let mut h = held_from(1_000);
-    apply(&mut h.control, &mut h.audio, Command::SetLoop(Some(transit_time::Range::new(0, 4_000))));
+    apply(&mut h.control, &mut h.audio, Command::SetLoop(Some(transit_time::Range::new(0, 4_000)), crate::player::audio::next_loop_revision()));
     let looped = drained(&mut h.consumer);
     assert_eq!(looped.iter().map(|e| (e.kind, e.looped.is_some(), e.settled)).collect::<Vec<_>>(), [(AppliedKind::Loop, true, false)], "{looped:?}");
     assert_eq!(looped[0].position.sample, 1_000);

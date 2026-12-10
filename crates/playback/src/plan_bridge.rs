@@ -14,7 +14,7 @@ use transit_mix::{
     PlanGeneration, PlanLimits, PlanStatus, RenderTarget, SlotBinding, SlotGen, StripMeter, main_channels,
 };
 use transit_model::{IoMap, MAX_DEVICE_CHANNELS, Session, TrackId, TrackKind};
-use transit_time::Samples;
+use transit_time::{Range, Samples};
 
 /// Playback-owned sample/meter storage cap per publication, in addition to PlanLimits.
 const PLAYBACK_BYTES: usize = 16 << 20;
@@ -226,6 +226,29 @@ fn main_destination(io: &IoMap, main: usize, device: usize) -> Vec<u16> {
 struct Envelope {
     plan: PlanEnvelope,
     buffers: Buffers,
+    /// The loop the plan carries (ADR 0066 section 4), when the control side set one.
+    looped: Option<PlanLoop>,
+}
+
+/// The loop a plan carries (ADR 0066 section 4, "Loop revisions"): the host's wanted loop of the
+/// plan's document (after a tempo edit's retime) and the loop revision current when the plan was
+/// prepared. The callback takes it only when its revision is newer than the loop it holds, so the
+/// newest loop intention wins whichever lane delivers it first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlanLoop {
+    pub looped: Option<Range>,
+    pub revision: u64,
+}
+
+/// What the callback sees of an adoption, inside it (ADR 0066 rule 1.2: both plans are held there,
+/// so no tempo map is cloned and nothing of the old plan is dropped on the audio thread): the
+/// Session the plan displaced, the adopted one, the loop the adopted plan carries, and the engine
+/// (already holding the adopted plan).
+pub struct Adopted<'a> {
+    pub old: &'a Session,
+    pub new: &'a Session,
+    pub looped: Option<PlanLoop>,
+    pub mix: &'a mut MixEngine,
 }
 
 struct Request {
@@ -378,6 +401,8 @@ pub struct Control {
     /// ([`MapBook`]; ADR 0043 section 5): the transport sender schedules a record with its own
     /// plan's map.
     map_book: Option<Arc<MapBook>>,
+    /// The loop every plan prepared from now on carries ([`PlanLoop`]; ADR 0066 section 4).
+    plan_loop: Option<PlanLoop>,
     meters: Arc<MeterBank>,
     pending_meters: Option<Arc<MeterBank>>,
     status_rx: rtrb::Consumer<StatusReport>,
@@ -448,6 +473,7 @@ pub fn pair(target: RenderTarget, limits: PlanLimits) -> (Control, Audio) {
             monitor_armed: true,
             issued: PlanGeneration::EMPTY,
             map_book: None,
+            plan_loop: None,
             meters,
             pending_meters: None,
             status_rx,
@@ -565,7 +591,7 @@ impl Control {
         self.pending_meters = Some(Arc::clone(&buffers.meters));
         let previous = self.counters.published.load(Ordering::Relaxed);
         self.counters.published.store(next.get(), Ordering::Release);
-        if let Err(env) = self.port.try_publish(Envelope { plan, buffers }) {
+        if let Err(env) = self.port.try_publish(Envelope { plan, buffers, looped: self.plan_loop }) {
             // Defensive invariant failure: ownership remains on control; no overflow queue.
             self.pending_meters.take();
             self.compiler.reclaim(env.plan);
@@ -582,6 +608,17 @@ impl Control {
     /// From the next issued plan on, write each plan's tempo map into `book` before publishing it.
     pub fn set_map_book(&mut self, book: Arc<MapBook>) {
         self.map_book = Some(book);
+    }
+
+    /// Every plan prepared from now on carries `looped` (ADR 0066 section 4): the host sets it
+    /// before it requests a session.
+    pub fn set_plan_loop(&mut self, looped: PlanLoop) {
+        self.plan_loop = Some(looped);
+    }
+
+    /// The loop the next prepared plan carries.
+    pub fn plan_loop(&self) -> Option<PlanLoop> {
+        self.plan_loop
     }
     /// Whether a plan for `spec` would not call the factory for it (see [`PlanCompiler::reuses`]).
     pub(super) fn reuses(&self, spec: &InstanceSpec) -> bool {
@@ -781,6 +818,12 @@ impl Audio {
     /// Attempt at most one publication per device callback, only at a drained boundary.
     /// `ready` is false while old render-ahead samples still need their old layout/fold.
     pub fn service(&mut self, budget: &mut CallbackBudget, ready: bool) -> publication::Service {
+        self.service_with(budget, ready, &mut |_| {})
+    }
+
+    /// [`Self::service`], calling `adopted` inside an adoption, once the engine holds the new plan
+    /// and before anything renders under it (ADR 0066: the transport re-anchors there).
+    pub fn service_with(&mut self, budget: &mut CallbackBudget, ready: bool, adopted: &mut dyn FnMut(Adopted<'_>)) -> publication::Service {
         if self.faulted() {
             return self.return_pending(budget);
         }
@@ -794,6 +837,9 @@ impl Audio {
         let Self { port, mix, buffers, counters, .. } = self;
         let result = port.service_one(|env| {
             counters.admitted.store(env.plan.plan().id().generation.get(), Ordering::Release);
+            // The plan's Session, taken before the adoption swaps it for the displaced one (not
+            // through `MixEngine::session`, whose fallback is a lazily built Session).
+            let new = Arc::clone(env.plan.plan().session());
             if mix.adopt_plan(&mut env.plan) == Adoption::Adopted {
                 std::mem::swap(buffers, &mut env.buffers);
                 // A live input this plan attaches (not the one the displaced plan already read)
@@ -807,6 +853,11 @@ impl Audio {
                 std::mem::swap(&mut mix.input, &mut buffers.input_storage);
                 // input_storage belongs to the displaced plan and travels back in the envelope.
                 std::mem::swap(&mut buffers.input_storage, &mut env.buffers.input_storage);
+                // The envelope now holds the displaced Session; the engine holds the adopted one.
+                let old = Arc::clone(env.plan.plan().session());
+                adopted(Adopted { old: &old, new: &new, looped: env.looped, mix });
+                // Both Arcs are also held elsewhere (the envelope and the engine): dropping these
+                // clones only decrements, never frees, on the audio thread.
             }
         });
         if result == publication::Service::Empty {

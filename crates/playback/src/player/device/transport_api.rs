@@ -3,7 +3,15 @@ use super::*;
 
 impl Player {
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) -> Result<action_lane::Sequence, PlayerError> {
-        self.owner()?.send_action(Command::Play { from, end, looped }, true)
+        let mut owner = self.owner()?;
+        owner.note_loop(looped);
+        owner.send_action(Command::Play { from, end, looped }, true)
+    }
+    /// A tempo edit's retime moved the loop the document wants while playing (ADR 0066 section 4):
+    /// the next plan carries it with a new loop revision, and the callback takes it at that plan's
+    /// re-anchor; no SetLoop is sent for it. Returns the revision the plans carry.
+    pub fn plan_loop(&self, looped: Option<Range>) -> Result<u64, PlayerError> {
+        Ok(self.owner()?.plan_loop(looped))
     }
     /// Retarget (or clear) the loop of a running transport without moving the playhead (#81). The
     /// callback adopts it at its next block boundary: a playhead before the new end wraps there,
@@ -14,7 +22,9 @@ impl Player {
     pub fn set_loop(&self, looped: Option<Range>) -> Result<action_lane::Sequence, PlayerError> {
         #[cfg(feature = "test-hooks")]
         self.test_refusal(drain::TestRefusal::SetLoop)?;
-        self.owner()?.send_action(Command::SetLoop(looped), false)
+        let mut owner = self.owner()?;
+        let revision = owner.note_loop(looped);
+        owner.send_action(Command::SetLoop(looped, revision), false)
     }
     pub fn locate(&self, at: Samples) -> Result<action_lane::Sequence, PlayerError> {
         self.cancel_record_start()?;

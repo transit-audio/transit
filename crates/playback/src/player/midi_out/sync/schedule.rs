@@ -71,7 +71,9 @@ impl Sender {
                 }
                 self.start(i, event, map, earliest, now_ns, !running && event.kind == AppliedKind::Start, false);
             }
-            AppliedKind::Rate | AppliedKind::Loop | AppliedKind::Basis => {
+            // ADR 0066: until the sender takes the Tempo rule (its own step), a Tempo record is
+            // continued as a Basis record is.
+            AppliedKind::Rate | AppliedKind::Loop | AppliedKind::Basis | AppliedKind::Tempo => {
                 // An unsent recovery (or a hold) was planned against the previous basis: keep the
                 // boundary Stop, cancel the rest and plan again against this record, never before
                 // the kept Stop. Without a presentation mapping only the Stop stays.

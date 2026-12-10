@@ -21,15 +21,41 @@ pub struct Control<T: Copy, R: Copy> {
     waiting: VecDeque<Waiting>,
     target: Option<(SessionRequestId, RequestState)>,
     prefer_session: bool,
+    /// The newest loop revision given out (ADR 0066 section 4): every SetLoop, Play and Record
+    /// sent, and every loop a tempo edit's retime moved, takes the next one.
+    loop_revision: u64,
 }
 
 pub fn endpoints<T: Copy, R: Copy>(target: RenderTarget, limits: PlanLimits) -> (Control<T, R>, plan_bridge::Audio, action_lane::Audio<T, R>) {
     let (sessions, plans) = session_pair(target, limits);
     let (actions, audio) = sessions.actions();
-    (Control { sessions, actions, waiting: VecDeque::with_capacity(action_lane::CAPACITY), target: None, prefer_session: false }, plans, audio)
+    (
+        Control { sessions, actions, waiting: VecDeque::with_capacity(action_lane::CAPACITY), target: None, prefer_session: false, loop_revision: 0 },
+        plans,
+        audio,
+    )
 }
 
 impl<T: Copy, R: Copy> Control<T, R> {
+    /// A new loop intention (ADR 0066 section 4, "Loop revisions"): it takes the next revision, and
+    /// every plan prepared from now on carries it, so a plan the callback adopts after the command
+    /// that sent it holds the same intention or a newer one. Returns the revision.
+    pub fn note_loop(&mut self, looped: Option<transit_time::Range>) -> u64 {
+        self.loop_revision = self.loop_revision.saturating_add(1);
+        self.sessions.set_plan_loop(plan_bridge::PlanLoop { looped, revision: self.loop_revision });
+        self.loop_revision
+    }
+
+    /// The loop the plans carry moved without a command (a tempo edit's retime moved the cycle while
+    /// playing): the next plan carries it under a new revision and no SetLoop is sent for it. Same
+    /// as the loop carried already: nothing changes. Returns the revision the plans now carry.
+    pub fn plan_loop(&mut self, looped: Option<transit_time::Range>) -> u64 {
+        match self.sessions.plan_loop() {
+            Some(current) if current.looped == looped => current.revision,
+            _ => self.note_loop(looped),
+        }
+    }
+
     pub fn request(&mut self, session: Arc<Session>, input: Option<Arc<InputRing>>) -> Result<SessionRequestId, PlayerError> {
         let id = self.sessions.request(session, input)?;
         self.target = Some((id, RequestState::Preparing));

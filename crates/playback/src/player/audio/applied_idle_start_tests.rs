@@ -317,7 +317,9 @@ fn a_record_count_in_loop_or_speed_change_while_a_start_is_prepared_keeps_the_by
                     .unwrap();
             }
             Then::SetLoop => {
-                rig.control.send_action(Command::SetLoop(Some(transit_time::Range::new(0, 96_000))), true).unwrap();
+                rig.control
+                    .send_action(Command::SetLoop(Some(transit_time::Range::new(0, 96_000)), crate::player::audio::next_loop_revision()), true)
+                    .unwrap();
             }
             Then::HalfSpeed => rig.shared.speed.store(500, Ordering::Relaxed),
         }

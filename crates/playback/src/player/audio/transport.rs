@@ -242,6 +242,7 @@ impl Transport {
         if let Some(from) = from {
             self.timeline = timeline;
             self.epoch = epoch;
+            self.remainder = 0.0;
             self.playing = true;
             self.render_position = from;
             self.end = end;
@@ -340,6 +341,8 @@ impl Transport {
         // frames may reach the loop end before the frame that presents the start).
         if seek.is_some() || !playing {
             self.hold = None;
+            // A jump or a stop clears a re-anchor's remainder (ADR 0066 rule 1.3).
+            self.remainder = 0.0;
         }
         Ok(())
     }
@@ -425,30 +428,17 @@ impl Transport {
                     self.publish(applied::AppliedKind::Locate, self.cause, None, next);
                 })
             }
-            action_lane::Event::Action { payload: Command::SetLoop(looped), .. } => {
+            action_lane::Event::Action { payload: Command::SetLoop(looped, revision), .. } => {
                 if looped.is_some_and(|r| r.start >= r.end || r.start < -MAX_POSITION || r.end > MAX_POSITION) {
                     return ActionResult::InvalidPosition;
                 }
-                // After the last block of a pass the renderer sits exactly at the loop end until
-                // the next render wraps it. An engaged loop there is pre-wrap, so retargeting it
-                // (a start-only edit keeps the end) must stay engaged; a loop that was not engaged
-                // never wraps to a region behind the playhead.
-                let engaged = looped.is_some_and(|r| self.render_position < r.end || (self.render_position == r.end && self.loop_engaged));
-                self.epoch.checked_add(1).ok_or(timeline_map::MapError::Arithmetic).and_then(|epoch| {
-                    self.timeline.set_loop(epoch, looped.map(|r| (r.start, r.end)), engaged)?;
-                    self.epoch = epoch;
-                    self.looped = looped;
-                    if let Some(counting) = &mut self.count_in {
-                        // The loop in force when the count-in ends is the latest one, not the one
-                        // the Record command carried.
-                        counting.looped = looped;
-                    }
-                    self.loop_engaged = engaged;
-                    live.set_transport_epoch(transit_mix::TransportEpoch(epoch));
-                    let next = self.timeline.next_output();
-                    self.publish(applied::AppliedKind::Loop, self.cause, None, next);
-                    Ok(())
-                })
+                // ADR 0066 section 4: the newest loop intention wins in any delivery order; an
+                // equal or older revision changes nothing and publishes nothing.
+                if revision <= self.loop_revision {
+                    return ActionResult::Applied;
+                }
+                self.loop_revision = revision;
+                self.retarget_loop(looped).map(|epoch| live.set_transport_epoch(transit_mix::TransportEpoch(epoch)))
             }
             action_lane::Event::Action { payload: Command::Recording(on), .. } => {
                 self.recording = on;
@@ -486,6 +476,30 @@ impl Transport {
             live.fault();
         }
         result.map_or_else(ActionResult::Timeline, |()| ActionResult::Applied)
+    }
+
+    /// Retarget (or clear) the loop without moving the playhead, publishing a Loop record; returns
+    /// the new transport epoch for the mix. A SetLoop and a newer loop on an adopted plan that does
+    /// not re-anchor both come here (ADR 0066 section 4).
+    pub(super) fn retarget_loop(&mut self, looped: Option<Range>) -> Result<u64, timeline_map::MapError> {
+        // After the last block of a pass the renderer sits exactly at the loop end until the next
+        // render wraps it. An engaged loop there is pre-wrap, so retargeting it (a start-only edit
+        // keeps the end) must stay engaged; a loop that was not engaged never wraps to a region
+        // behind the playhead.
+        let engaged = looped.is_some_and(|r| self.render_position < r.end || (self.render_position == r.end && self.loop_engaged));
+        let epoch = self.epoch.checked_add(1).ok_or(timeline_map::MapError::Arithmetic)?;
+        self.timeline.set_loop(epoch, looped.map(|r| (r.start, r.end)), engaged)?;
+        self.epoch = epoch;
+        self.looped = looped;
+        if let Some(counting) = &mut self.count_in {
+            // The loop in force when the count-in ends is the latest one, not the one the Record
+            // command carried.
+            counting.looped = looped;
+        }
+        self.loop_engaged = engaged;
+        let next = self.timeline.next_output();
+        self.publish(applied::AppliedKind::Loop, self.cause, None, next);
+        Ok(epoch)
     }
 
     pub(super) fn consumed(&mut self, frames: usize, shared: &Shared) -> Result<(), timeline_map::MapError> {

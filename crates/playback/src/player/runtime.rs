@@ -327,6 +327,14 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
         self.control.sessions.bridge.fault();
         self.sources.fault();
     }
+    /// See [`Control::note_loop`] (ADR 0066 section 4).
+    pub fn note_loop(&mut self, looped: Option<transit_time::Range>) -> u64 {
+        self.control.note_loop(looped)
+    }
+    /// See [`Control::plan_loop`] (ADR 0066 section 4).
+    pub fn plan_loop(&mut self, looped: Option<transit_time::Range>) -> u64 {
+        self.control.plan_loop(looped)
+    }
     pub fn send_action(&mut self, payload: T, needs_session: bool) -> Result<Sequence, PlayerError> {
         if self.faulted() {
             return Err(PlayerError::Faulted);
