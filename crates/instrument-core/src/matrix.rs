@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn a_rows_reach_follows_its_sources_polarity_and_its_amounts_sign() {
         let bipolar = [src::LFO1, src::LFO2, src::KEY, src::PITCH_BEND, src::RANDOM];
-        for s in 1..NSRC {
+        for (s, name) in SOURCES.iter().enumerate().skip(1) {
             for amount in [0.4f32, -0.4] {
                 let r = Row { source: s, dest: dst::CUTOFF, amount, ..Row::default() };
                 let want = if bipolar.contains(&s) {
@@ -342,10 +342,10 @@ mod tests {
                 } else {
                     [-0.4, 0.0]
                 };
-                assert_eq!(r.reach(), want, "{} at {amount}", SOURCES[s]);
+                assert_eq!(r.reach(), want, "{name} at {amount}");
                 // A via that runs one way keeps the side; one that swings both ways opens both.
-                assert_eq!(Row { via: src::VELOCITY, ..r }.reach(), want, "{} via Velocity", SOURCES[s]);
-                assert_eq!(Row { via: src::LFO1, ..r }.reach(), [-0.4, 0.4], "{} via LFO 1", SOURCES[s]);
+                assert_eq!(Row { via: src::VELOCITY, ..r }.reach(), want, "{name} via Velocity");
+                assert_eq!(Row { via: src::LFO1, ..r }.reach(), [-0.4, 0.4], "{name} via LFO 1");
             }
         }
         assert_eq!(Row { source: src::LFO1, dest: dst::OFF, amount: 1.0, ..Row::default() }.reach(), [0.0, 0.0]);
@@ -395,12 +395,12 @@ mod tests {
                 *x = lo + (hi - lo) * t;
             }
             let out = m.evaluate(&v);
-            for d in 0..4 {
+            for (d, sum) in out.iter().enumerate().take(4) {
                 let [lo, hi] = rows.iter().filter(|r| r.dest == d).fold([0.0f32, 0.0], |[lo, hi], r| {
                     let [a, b] = r.reach();
                     [lo + a, hi + b]
                 });
-                assert!(out[d] >= lo - 1e-5 && out[d] <= hi + 1e-5, "case {case}, destination {d}: {} outside {lo}..{hi}", out[d]);
+                assert!(*sum >= lo - 1e-5 && *sum <= hi + 1e-5, "case {case}, destination {d}: {sum} outside {lo}..{hi}");
             }
         }
     }

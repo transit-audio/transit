@@ -51,7 +51,7 @@ fn degs(lo: f32, hi: f32) -> [f32; 2] {
 fn every_source_rings_both_sides_or_the_side_of_its_amounts_sign() {
     let (mut t, tr) = T::open();
     t.set(tr, "harmonics", 50.0);
-    for s in 1..NSRC {
+    for (s, name) in SOURCES.iter().enumerate().skip(1) {
         for amount in [40.0f32, -40.0] {
             route(&mut t, tr, 1, (s, 0, dst::HARMONICS, amount, 0));
             let want = if BIPOLAR.contains(&s) {
@@ -62,7 +62,7 @@ fn every_source_rings_both_sides_or_the_side_of_its_amounts_sign() {
                 degs(0.1, 0.5)
             };
             let got = ring(&t, tr, "harmonics");
-            assert!(near(got, want), "{} at {amount}%: ring {got:?}, want {want:?}", SOURCES[s]);
+            assert!(near(got, want), "{name} at {amount}%: ring {got:?}, want {want:?}");
         }
     }
 }
