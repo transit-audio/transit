@@ -267,7 +267,7 @@ fn a_hung_destruction_does_not_revoke_a_finished_render() {
     assert!(host.shutdown(STALL));
 }
 
-/// H.13: on an inline host, a thread that drains the main-thread queue (the UI frame) is the
+/// H.13: on an inline host, the thread that adopted the main-thread role (the UI thread) is the
 /// plug-in main thread. A creation, an offline service and a drop submitted on another thread are
 /// queued and run there, never on the submitting thread.
 #[test]
@@ -279,7 +279,7 @@ fn an_inline_host_runs_other_threads_jobs_drops_and_services_on_the_draining_thr
     let (h, s) = (host.clone(), Arc::clone(&stop));
     // The "UI thread": drains every "frame" until told to stop.
     let ui = std::thread::spawn(move || {
-        let _ = h.run_main_thread_jobs();
+        assert!(h.adopt_main_thread(), "the first to adopt it is the plug-in main thread");
         claimed_tx.send(std::thread::current().id()).unwrap();
         while !s.load(Ordering::SeqCst) {
             let _ = h.run_main_thread_jobs();
@@ -288,6 +288,7 @@ fn an_inline_host_runs_other_threads_jobs_drops_and_services_on_the_draining_thr
     });
     let ui_thread = claimed.recv_timeout(STALL).unwrap();
     let me = std::thread::current().id();
+    assert!(!host.adopt_main_thread(), "designated once");
     assert_eq!(host.run_main_thread_jobs(), 0, "another thread runs nothing once the main thread is set");
     let log = Arc::new(Log::default());
     let (mut plugin, inst) = ready(&make_offline(&host, &log));

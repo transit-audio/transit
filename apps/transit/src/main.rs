@@ -536,6 +536,9 @@ fn main() -> eframe::Result {
             if logger.mirrors_stderr() { "on" } else { "off (--log-stderr turns it on)" },
         );
     }
+    // ADR 0018 F.2 (macOS): this thread, the process main thread, runs the window and is the plug-in
+    // main thread; other threads' plug-in jobs wait for its frames. Nothing elsewhere.
+    transit_playback::adopt_plugin_main_thread();
     let engine = if demo { transit_engine::demo::demo_engine() } else { Engine::default() };
     let loaded = load_prefs();
     // First launch (no preferences yet) opens maximized.

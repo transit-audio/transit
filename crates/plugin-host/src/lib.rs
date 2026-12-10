@@ -42,7 +42,8 @@
 //! the editor and the instance on one thread) the plug-in main thread is the UI thread (ADR 0018,
 //! amendment section F.2): a job submitted there runs at once, and a job, a drop or an offline
 //! service submitted on any other thread is queued and run by the UI thread at its next frame
-//! ([`Host::run_main_thread_jobs`], module `main_thread`), never on the submitting thread.
+//! ([`Host::adopt_main_thread`], [`Host::run_main_thread_jobs`], module `main_thread`), never on
+//! the submitting thread.
 //! [`Ctx::adopt`] wraps the instance in this mode too (section F.3), so every drop goes back to
 //! the main thread.
 //!
@@ -78,7 +79,7 @@ use transit_rt::gui_thread::{MessageQueue, QueueWaker};
 
 pub use give_up::{GaveUp, Quarantined};
 use hosted::EditorShared;
-pub use main_thread::run_main_thread_jobs;
+pub use main_thread::{adopt_main_thread, run_main_thread_jobs};
 pub use offline::{OfflineInstance, OfflineServicing, RenderId};
 pub use phases::{Clock, LoadPhase, PhaseLog, loading_text, log_lines, open_log_line, report_phase, scope as phase_scope, seconds_text};
 #[cfg(feature = "testing")]
@@ -786,8 +787,7 @@ struct Inner {
     main_worker: OnceLock<Arc<Worker>>,
     main_rx: Mutex<Option<mpsc::Receiver<Msg>>>,
     main_stash: Mutex<Vec<Msg>>,
-    /// Inline mode: the plug-in main thread, the first to drain the queue
-    /// ([`Host::run_main_thread_jobs`], called by the UI frame).
+    /// Inline mode: the plug-in main thread ([`Host::adopt_main_thread`]).
     main_thread: OnceLock<std::thread::ThreadId>,
     closed: AtomicBool,
     wedged: AtomicUsize,

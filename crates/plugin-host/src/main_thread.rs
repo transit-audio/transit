@@ -10,28 +10,45 @@
 //! - A job the main thread submits from inside another job (an instance dropped in a creation, say)
 //!   is queued and runs right after that job, when its context is free again.
 //!
-//! The main thread is the first thread that drains the queue, the UI frame's
-//! [`Host::run_main_thread_jobs`]. Until one has, nothing is designated, and every submission runs
-//! at once on its own thread, as the inline host did before; the studio's UI thread drains every
-//! frame from its first, and the host serves only that thread then.
+//! The main thread is designated by [`Host::adopt_main_thread`]: the studio calls
+//! [`adopt_main_thread`] on the process main thread before its first frame. Until a thread is
+//! designated (a test, the command-line tool), every submission runs at once on its own thread, as
+//! the inline host did before section F.2, and any thread's [`Host::run_main_thread_jobs`] runs
+//! what is queued.
 
 use crate::*;
 
 impl Host {
-    /// Runs what other threads queued for the plug-in main thread of an inline host (macOS): the
-    /// offline servicing entries, then the jobs and drops, oldest first. The UI calls it every
-    /// frame; the first thread to call it becomes the plug-in main thread, and a call on any other
-    /// thread runs nothing. Does nothing for a host with its own thread (Windows, Linux). Returns
-    /// how many entries and jobs it ran.
-    pub fn run_main_thread_jobs(&self) -> usize {
+    /// Makes the calling thread the plug-in main thread of an inline host (macOS: the process main
+    /// thread, which is the UI thread): from now on a submission on any other thread is queued for
+    /// it. Once; a later call, or a call on a host with its own thread, does nothing. True when
+    /// the calling thread is the plug-in main thread afterwards.
+    pub fn adopt_main_thread(&self) -> bool {
         if self.inner.main_worker.get().is_none() {
-            return 0;
+            return false;
         }
         let me = std::thread::current().id();
-        if *self.inner.main_thread.get_or_init(|| me) != me {
+        *self.inner.main_thread.get_or_init(|| me) == me
+    }
+
+    /// Runs what other threads queued for the plug-in main thread of an inline host (macOS): the
+    /// offline servicing entries, then the jobs and drops, oldest first. The UI calls it every
+    /// frame. On a thread other than the designated main thread it runs nothing. Does nothing for
+    /// a host with its own thread (Windows, Linux). Returns how many entries and jobs it ran.
+    pub fn run_main_thread_jobs(&self) -> usize {
+        if self.inner.main_worker.get().is_none() || !may_run_here(&self.inner) {
             return 0;
         }
         drain(&self.inner)
+    }
+}
+
+/// [`Host::adopt_main_thread`] for the process's plug-in host when it runs inline (macOS),
+/// starting it there: the studio calls it on the process main thread before its first frame. Does
+/// nothing where the host has its own thread.
+pub fn adopt_main_thread() {
+    if INLINE_BY_DEFAULT {
+        let _ = shared().adopt_main_thread();
     }
 }
 
