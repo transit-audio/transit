@@ -290,3 +290,14 @@ bullets = [
   "Saving: a session no longer asks about changes right after it was saved when a hosted plug-in's saved state differs slightly on every read. A real change still asks (#786).",
   "Saving: Save right after an edit now waits a moment for the audio engine instead of refusing with \"still updating; try saving again\" (#786).",
 ]
+
+[[entries]]
+id = "landing-f9c7cc61"
+kind = "landing"
+date = 2026-12-10T07:36:40Z
+url = "https://github.com/transit-audio/transit/compare/a8f5233b2a46cdc316fe97be89cba4d571318d14...f9c7cc611e74aed4421f01a2461ace274fee6f5e"
+bullets = [
+  "Track headers: the automation mode (Off, Read, Touch, Latch, Write) now shows on the track header, left of the A button, and a click on it changes the mode. A mode that writes automation shows filled red, and stays visible at every track height (#516).",
+  "Track headers: the header column can be dragged wider by its right edge and back again. It never goes narrower than its default width, where every control stays readable (#516).",
+  "Keyboard: Shift+F10 opens the context menu of the focused control and is listed in Help > Keyboard Shortcuts.",
+]
