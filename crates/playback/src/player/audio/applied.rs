@@ -527,6 +527,10 @@ mod loop_trace_tests;
 mod pattern_trace_tests;
 
 #[cfg(test)]
+#[path = "applied_pattern_bar_tests.rs"]
+mod pattern_bar_tests;
+
+#[cfg(test)]
 #[path = "applied_observation_tests.rs"]
 mod observation_tests;
 

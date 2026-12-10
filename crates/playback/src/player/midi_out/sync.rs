@@ -320,7 +320,8 @@ enum Plan {
     /// held from, its anchor, kept across later records that do not move the progression (an
     /// unsettled Basis, such as a second adoption; a Loop record lends it its plan, compensation and
     /// loop); a Start, Locate or Wrap supersedes it, and an unsettled Rate becomes the anchor as a
-    /// non-initial recovery.
+    /// non-initial recovery (for a Pattern start, as the same kind of start: ADR 0043 amendment
+    /// 2026-12-10, point 2).
     Unsettled {
         initial: bool,
         recovery: bool,
@@ -361,8 +362,9 @@ struct Port {
     /// running clock the waiting device receives sends no crossing after it, so no Clock falls
     /// between that Start and the first Clock of the run it starts.
     bar_start: Option<u64>,
-    /// The session position of the bar line the latest Pattern start was planned for, under the map
-    /// it was planned with: a replan under another map keeps it when it is still a bar line.
+    /// The session position of the bar line the latest Pattern start was planned (or held) for,
+    /// under the map it was planned with: a replan under another map keeps it when it is still a
+    /// bar line. `None` when the start's lap holds no bar line.
     bar_target: Option<f64>,
     /// Set while an unsent start is replanned (or held) from the record it was planned from (that
     /// record's publication) because of later Basis or Loop records: the latest of their positions.
@@ -392,6 +394,17 @@ impl Port {
             bar_target: None,
             reach: None,
         }
+    }
+
+    /// A Pattern start (planned, [`Plan::WaitingForBar`], or held, [`Plan::Unsettled`]) waits
+    /// for a bar line after its start position, or for a lap that holds one: the device stays
+    /// stopped past the place transit started, so the port shows **Waiting for the next bar line**.
+    /// A start on a bar line (from the top, or a start position on one: [`timing::on_or_after`])
+    /// only waits out its lead and shows nothing (ADR 0043 amendment 2026-12-10, point 6).
+    fn waits_for_a_later_bar(&self) -> bool {
+        let pattern = self.config.transport && !self.config.song_position;
+        let from = self.start_from.map(|(_, _, from)| timing::position_f(&from));
+        pattern && self.bar_target.zip(from).is_none_or(|(bar, from)| !timing::on_or_after(from, bar))
     }
 
     /// Transport sending is on, or still discharging an owed Stop after it was switched off.
@@ -970,8 +983,8 @@ impl Sender {
             Plan::Outside => Status::OutsideSppRange,
             Plan::Waiting { reentry: Some(at) } if i128::from(now_ns) < i128::from(at) => Status::OutsideSppRange,
             Plan::Waiting { .. } => Status::WaitingForSixteenth,
-            Plan::WaitingForBar => Status::WaitingForBar,
-            Plan::Queued | Plan::Unsettled { .. } => Status::Starting,
+            Plan::WaitingForBar | Plan::Unsettled { .. } if p.waits_for_a_later_bar() => Status::WaitingForBar,
+            Plan::Queued | Plan::WaitingForBar | Plan::Unsettled { .. } => Status::Starting,
             Plan::Running => Status::Running,
             Plan::Idle => Status::Stopped,
         }

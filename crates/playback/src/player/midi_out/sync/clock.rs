@@ -85,7 +85,7 @@
 //! reference to its tempo map.
 
 use super::grid::Observation;
-use super::timing::{FX, MIN_LEAD_NS, Progression, Shift};
+use super::timing::{FX, HALF_SAMPLE, MIN_LEAD_NS, Progression, Shift, on_or_after};
 use super::{Message, Outcome, Plan, Sender, Wire};
 use crate::player::applied::{AppliedEvent, AppliedKind};
 use std::sync::Arc;
@@ -169,8 +169,10 @@ pub(super) struct Run {
 
 impl Run {
     fn new(anchor: AppliedEvent, map: Arc<TempoMap>, k: i64, continuous: bool) -> Self {
+        // A crossing on the loop end (within half a sample before it: the end is a whole sample)
+        // is the next lap's first, never this lap's last ([`super::timing::on_or_after`]).
         let end = match anchor.looped {
-            Some(range) if anchor.position.sample < range.end => range.end as f64,
+            Some(range) if anchor.position.sample < range.end => range.end as f64 - HALF_SAMPLE,
             _ => f64::INFINITY,
         };
         Self {
@@ -1020,13 +1022,13 @@ impl Sender {
         let floor = p.clock.floor(delay);
         let prog = Progression::new(event, map, delay)?;
         let lap_end = prog.lap_end();
-        let natural = prog.first_crossing_at_or_after(prog.origin());
+        let natural = prog.first_crossing_on_or_after(prog.origin());
         // From the crossing before the position presented at `earliest` (a Resync's record may be
         // seconds old), never before the record's own.
         let near = prog.position_at(earliest).map_or(natural, |p| prog.first_crossing_at_or_after(p).saturating_sub(1));
         for k in (natural.max(near)..).take(64) {
             let s = prog.crossing(k);
-            if lap_end != Samples::MAX && s >= lap_end as f64 {
+            if lap_end != Samples::MAX && on_or_after(s, lap_end as f64) {
                 return Some(false);
             }
             let deadline = prog.deadline_f(s)?;
@@ -1082,7 +1084,7 @@ impl Sender {
         };
         let lateness = p.clock.lateness();
         let Some(prog) = Progression::new(&anchor, map, p.config.delay_ns()) else { return };
-        let k = prog.first_crossing_at_or_after(prog.origin());
+        let k = prog.first_crossing_on_or_after(prog.origin());
         let grow = prog.deadline_f(prog.crossing(k)).is_some_and(|d| i128::from(d) + i128::from(lateness) < i128::from(now_ns));
         let mut run = Run::new(anchor, Arc::clone(map), k, false);
         run.carried = true;

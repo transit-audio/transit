@@ -19,17 +19,21 @@
 //!   ([`Sender::clock_carry`]).
 //! * **A Stop** (an end, a session change) before the Start goes cancels it: no Stop goes to a
 //!   device that was never started. A started device gets its Stop at the stop boundary.
-//! * **A recovery** (a Resync while playing, a speed replan) starts the device at the first bar line
-//!   playback reaches whose full lead fits after the present; its sticky Stop goes first.
+//! * **A recovery** (a Resync while playing) starts the device at the first bar line playback
+//!   reaches whose full lead fits after the present; its sticky Stop goes first.
+//! * **A tempo or meter edit, a speed change or a loop change while the Start waits** (planned, or
+//!   held while its record's compensation is unmeasured) replans it as the same kind of start; bar
+//!   lines before the replanning record's position count only as the bar line already planned, by
+//!   its session position (ADR 0043 amendment 2026-12-10, points 2 and 3).
+//! * **On a bar line** means within half a sample ([`super::timing::on_or_after`]): positions are
+//!   whole samples, bar lines and crossings exact, so a bar-snapped cycle starts on its bar line and
+//!   holds exactly its clocks per lap (amendment 2026-12-10, point 7).
 
-use super::timing::Progression;
+use super::timing::{BAR_SEARCH, Progression, on_or_after};
 use super::{Message, Plan, Sender};
 use crate::player::applied::{AppliedEvent, AppliedKind};
 use std::sync::Arc;
 use transit_time::{Samples, TempoMap};
-
-/// The most bar lines a start looks through for one whose lead fits.
-const BARS: usize = 64;
 
 impl Sender {
     /// Whether `event` (a wrap or playing locate) continues the clock of Pattern port `i` instead of
@@ -99,9 +103,12 @@ impl Sender {
         let ready = (!initial).then_some(earliest.max(now_ns as i64));
         let fresh = !self.clock_live(i);
         self.set_plan(i, Plan::WaitingForBar);
-        let reached = |s: f64| reach.is_none_or(|r| s >= r) || target.is_some_and(|t| (s - t).abs() < 1e-6);
+        let reached = |s: f64| reach.is_none_or(|r| on_or_after(s, r)) || target.is_some_and(|t| (s - t).abs() < 1e-6);
         let Some((s, k, at, skipped)) = bar_line(&prog, ready, reached) else {
             // No bar line in this lap: stopped, with running clock, until a wrap or locate replans.
+            if let Some(p) = self.ports.get_mut(i) {
+                p.bar_target = None;
+            }
             if clock && fresh {
                 let _ = self.clock_run_from(i, event, map, earliest, false, initial, None);
             }
@@ -130,26 +137,46 @@ impl Sender {
             self.clock_begin(i, event, map, k, at, true, initial);
         }
     }
+
+    /// A Pattern start held afresh ([`super::Plan::Unsettled`], its record's compensation not yet
+    /// measured): the first bar line on or after its position before its lap ends, under the map it
+    /// is held with, becomes its planned bar line ([`super::Port::bar_target`]), so a tempo or
+    /// meter edit during the hold replans it as one made while a planned Start waits (amendment
+    /// 2026-12-10, point 2; review r1 of M1, N5), and the caption shows while that bar line lies
+    /// after the start position (point 6). None when the lap holds no bar line.
+    pub(super) fn pattern_hold(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>) {
+        let target = Progression::new(event, map, 0).and_then(|prog| {
+            let s = prog.bar_position(prog.first_bar_on_or_after(prog.origin())?);
+            let lap_end = prog.lap_end();
+            (lap_end == Samples::MAX || !on_or_after(s, lap_end as f64)).then_some(s)
+        });
+        if let Some(p) = self.ports.get_mut(i) {
+            p.bar_target = target;
+        }
+    }
 }
 
-/// The bar line a Pattern start goes at under `prog` (rule 1a): the first bar line at or after the
+/// The bar line a Pattern start goes at under `prog` (rule 1a): the first bar line on or after the
 /// record's position that playback reaches (`reached`) before its lap ends, or with `ready` (a
 /// recovery) the first whose Start deadline (one lead before its crossing) is at or after `ready`.
-/// Its position, its crossing, that deadline, and whether an earlier bar line was passed over for
-/// its lead; `None` when the lap holds none.
+/// "On or after" and "before the lap ends" are judged at sample resolution ([`on_or_after`]): a
+/// bar line within half a sample before the position is on it, and one within half a sample before
+/// the loop end is the next lap's. Its position, its crossing, that deadline, and whether an earlier
+/// bar line was passed over for its lead; `None` when the lap holds none (within [`BAR_SEARCH`]
+/// bars).
 fn bar_line(prog: &Progression<'_>, ready: Option<i64>, reached: impl Fn(f64) -> bool) -> Option<(f64, i64, i64, bool)> {
     let lap_end = prog.lap_end();
-    let first = prog.first_bar_at_or_after(prog.origin());
+    let first = prog.first_bar_on_or_after(prog.origin())?;
     let mut passed = false;
-    for bar in (first..).take(BARS) {
+    for bar in (0..BAR_SEARCH as i64).map(|j| first.saturating_add(j)) {
         let s = prog.bar_position(bar);
-        if lap_end != Samples::MAX && s >= lap_end as f64 {
+        if lap_end != Samples::MAX && on_or_after(s, lap_end as f64) {
             return None;
         }
         if !reached(s) {
             continue;
         }
-        let k = prog.first_crossing_at_or_after(s);
+        let k = prog.first_crossing_on_or_after(s);
         let at = prog.deadline_f(prog.crossing(k))? - prog.lead_at_crossing(k);
         if ready.is_none_or(|r| at >= r) {
             return Some((s, k, at, passed));

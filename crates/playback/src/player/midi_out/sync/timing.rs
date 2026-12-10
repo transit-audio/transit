@@ -39,6 +39,12 @@ pub(super) fn aligned_sixteenth(map: &TempoMap, rate: SampleRate, position: Samp
     (sample(n) == position).then_some(n)
 }
 
+/// A record's position, fractional part included.
+pub(super) fn position_f(event: &AppliedEvent) -> f64 {
+    let p = event.position;
+    p.sample as f64 + if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 }
+}
+
 /// One record's progression, under the tempo map of its plan.
 pub(super) struct Progression<'a> {
     event: &'a AppliedEvent,
@@ -96,8 +102,7 @@ impl<'a> Progression<'a> {
 
     /// The anchor's position, fractional part included.
     pub(super) fn origin(&self) -> f64 {
-        let p = self.event.position;
-        p.sample as f64 + if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 }
+        position_f(self.event)
     }
 
     /// The sample of sixteenth `n`.
@@ -243,15 +248,24 @@ impl<'a> Progression<'a> {
         self.map.tick_to_samples_f(self.map.bar_start_tick(bar), self.rate)
     }
 
-    /// The first bar whose first beat is at or after the session position `p` (the session's meter,
-    /// bars before 1 included).
-    pub(super) fn first_bar_at_or_after(&self, p: f64) -> i64 {
+    /// The first bar whose line is on or after the session position `p` ([`on_or_after`]: a line
+    /// within half a sample before `p` is on it), in the session's meter, bars before 1 included.
+    /// `None` when it lies more than [`BAR_SEARCH`] bars past the bar holding `p` (only a position
+    /// near the limits of the arithmetic, where the bar number or its position saturates).
+    pub(super) fn first_bar_on_or_after(&self, p: f64) -> Option<i64> {
         let tick = self.map.samples_to_ticks_f(p.floor() as Samples, self.rate).floor() as i64;
-        let mut bar = self.map.bar_beat_at_tick(tick).bar;
-        while self.bar_position(bar) < p {
-            bar = bar.saturating_add(1);
-        }
-        bar
+        self.first_bar_from(self.map.bar_beat_at_tick(tick).bar, p)
+    }
+
+    /// The first bar from `bar` on whose line is on or after `p`, looking through at most
+    /// [`BAR_SEARCH`] bars after `bar` (`bar` itself and the next 64).
+    pub(super) fn first_bar_from(&self, bar: i64, p: f64) -> Option<i64> {
+        (0..=BAR_SEARCH as i64).map(|j| bar.saturating_add(j)).find(|&b| on_or_after(self.bar_position(b), p))
+    }
+
+    /// The first clock crossing on or after the session position `p` ([`on_or_after`]).
+    pub(super) fn first_crossing_on_or_after(&self, p: f64) -> i64 {
+        self.first_crossing_at_or_after(p - HALF_SAMPLE)
     }
 
     /// The first clock crossing at or after the session position `p`.
@@ -325,6 +339,26 @@ impl<'a> Progression<'a> {
         let frames = (i128::from(frame) - i128::from(self.event.output_frame)) as f64;
         self.origin() + frames * self.rate_milli() as f64 / (f64::from(self.event.device_rate) * 1000.0)
     }
+}
+
+/// How far a bar line or clock crossing may lie before a session position and still be on it:
+/// half a sample. Positions transit produces (a cycle's ends, a ruler click, a record's position) are
+/// whole samples, rounded to the nearest; bar lines and crossings are exact fractional positions
+/// (at 130 BPM and 48 kHz bar 3's line is 177 230.77 and a cycle snapped to it starts at 177 231).
+/// Judged at sample resolution, as the sixteenth path judges its rounded samples, a bar-snapped
+/// cycle starts on its bar line and holds exactly its own clocks per lap (review r1 of modes
+/// installment M1, B1).
+pub(super) const HALF_SAMPLE: f64 = 0.5;
+
+/// The most bars a bar-line search looks through: past the first bar at or after a position, and
+/// for one whose lead fits.
+pub(super) const BAR_SEARCH: usize = 64;
+
+/// Whether the exact position `s` (a bar line or clock crossing) is on or after the session position
+/// `p`: at most half a sample before `p` counts as on it ([`HALF_SAMPLE`]). The same rule decides
+/// which side of a cycle's end a crossing falls on: a crossing on the end belongs to the next lap.
+pub(super) fn on_or_after(s: f64, p: f64) -> bool {
+    s >= p - HALF_SAMPLE
 }
 
 /// Model ticks per MIDI clock (24 per quarter).

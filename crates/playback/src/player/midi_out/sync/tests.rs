@@ -408,6 +408,8 @@ mod clock_restart;
 mod clock_review;
 mod faults;
 mod pattern;
+mod pattern_bars;
+mod pattern_replan;
 mod recovery;
 mod slots;
 mod stopped;

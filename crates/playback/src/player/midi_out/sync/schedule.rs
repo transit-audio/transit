@@ -2,7 +2,7 @@
 //! section 5): the per-port reaction ([`Sender::react`]) and the start sequence ([`Sender::start`]),
 //! with the clock run each start sequence begins (slice 2, [`super::clock`]).
 
-use super::timing::{MAX_SPP, Progression};
+use super::timing::{MAX_SPP, Progression, position_f};
 use super::{Message, Plan, Sender};
 use crate::player::applied::{AppliedEvent, AppliedKind};
 use std::sync::Arc;
@@ -85,18 +85,18 @@ impl Sender {
                     // replanned from that record under this record's basis (and loop), so its
                     // position (a Pattern start's bar line, a Song Position start's sixteenth) is
                     // the jump's own, not this record's later one, and it keeps its kind (review of
-                    // the loop-start fix, N1).
+                    // the loop-start fix, N1). A Rate record while a Pattern start waits replans it
+                    // too, keeping its kind, but from the Rate record itself (the progression changes
+                    // speed there): ADR 0043 amendment 2026-12-10, point 2.
+                    let rate = pattern && event.kind == AppliedKind::Rate && event.host_ns.is_some();
                     let planned = match p.plan {
                         Plan::Queued | Plan::Waiting { .. } | Plan::WaitingForBar
-                            if matches!(event.kind, AppliedKind::Basis | AppliedKind::Loop) && event.host_ns.is_some() =>
+                            if (rate || matches!(event.kind, AppliedKind::Basis | AppliedKind::Loop)) && event.host_ns.is_some() =>
                         {
                             p.start_from
                         }
                         _ => None,
                     };
-                    // A start already planned (not a held one) was planned under the record it came
-                    // from, whose map this record may have changed.
-                    let replanned = planned.is_some();
                     let held = match p.plan {
                         Plan::Unsettled { initial, recovery, from } => Some((initial, recovery, from)),
                         _ => planned.filter(|(_, _, from)| from.host_ns.is_some()),
@@ -119,17 +119,16 @@ impl Sender {
                         Some((initial, recovery, from))
                             if event.kind == AppliedKind::Basis && event.settled && from.host_ns.is_some() && event.host_ns.is_some() =>
                         {
+                            // Planned or held, the start was planned (or held) under an earlier
+                            // record's map, which this one may have changed (amendment 2026-12-10,
+                            // point 2; a hold too: review r1 of M1, N5).
                             let settled = AppliedEvent { plan: event.plan, compensation: event.compensation, settled: true, ..from };
-                            if replanned {
-                                self.reach(i, &from, event);
-                            }
+                            self.reach(i, &from, event);
                             self.start(i, &settled, map, earliest, now_ns, initial, recovery);
                         }
                         // An unsettled Basis keeps holding from the same record.
                         Some((initial, recovery, from)) if event.kind == AppliedKind::Basis && !event.settled => {
-                            if replanned {
-                                self.reach(i, &from, event);
-                            }
+                            self.reach(i, &from, event);
                             self.set_plan(i, Plan::Unsettled { initial, recovery, from });
                         }
                         // A Loop record: the start is replanned (or, unsettled, held) from the record
@@ -146,13 +145,19 @@ impl Sender {
                                 ..from
                             };
                             let anchor = if lap_end(&looped) == lap_end(event) { looped } else { *event };
-                            if replanned {
-                                self.reach(i, &from, event);
-                            }
+                            self.reach(i, &from, event);
                             self.start(i, &anchor, map, earliest, now_ns, initial, recovery);
                         }
-                        // A Rate (or a settled Basis with no presentation, or a Loop with none) replans
-                        // from itself as a recovery; unsettled, it is held from itself.
+                        // A Rate record while a Pattern start waits (planned or held): replanned (or
+                        // held) from the Rate record as the same kind of start, bar lines before its
+                        // position counting only as the bar line already planned, as under a Basis
+                        // record (amendment 2026-12-10, point 2; review r1 of M1, N6).
+                        Some((initial, recovery, _)) if rate => {
+                            self.reach(i, event, event);
+                            self.start(i, event, map, earliest, now_ns, initial, recovery);
+                        }
+                        // A song port's Rate (or a settled Basis with no presentation, or a Loop with
+                        // none) replans from itself as a recovery; unsettled, it is held from itself.
                         _ => self.start(i, event, map, earliest, now_ns, false, true),
                     }
                 } else {
@@ -164,12 +169,12 @@ impl Sender {
         }
     }
 
-    /// Port `i`'s unsent start is replanned (or held) from `from`, the record it was planned from,
-    /// because of `event`: bar lines before `event`'s position count only as the bar line already
-    /// planned when a Pattern start is planned from `from` ([`super::Port::reach`]).
+    /// Port `i`'s unsent start is replanned (or held) from `from`, the record it was planned from
+    /// (or, for a Rate record, from `event` itself), because of `event`: bar lines before `event`'s
+    /// position count only as the bar line already planned when a Pattern start is planned from
+    /// `from` ([`super::Port::reach`]).
     fn reach(&mut self, i: usize, from: &AppliedEvent, event: &AppliedEvent) {
-        let p = event.position;
-        let origin = p.sample as f64 + if p.denominator == 0 { 0.0 } else { p.fraction as f64 / p.denominator as f64 };
+        let origin = position_f(event);
         if let Some(port) = self.ports.get_mut(i) {
             let earlier = port.reach.filter(|(of, _)| *of == from.publication).map_or(origin, |(_, at)| at.max(origin));
             port.reach = Some((from.publication, earlier));
@@ -185,8 +190,8 @@ impl Sender {
     /// Schedule the start sequence for `event`'s position: no message before `earliest`; `initial`
     /// (a fresh applied start with the receiver stopped, or a start replanned before it went) may
     /// send late at the position itself (a Pattern start: on its bar line); otherwise a Pattern
-    /// start (a recovery: a Resync or a replan while playing, from a record that may be up to a span
-    /// interval old) goes at the first bar line whose full lead fits after the present (ADR 0043
+    /// start (a recovery: a Resync while playing, or a replan of one, from a record that may be up
+    /// to a span interval old) goes at the first bar line whose full lead fits after the present (ADR 0043
     /// amendment 2026-12-09 (2), item 4, rule 1a, which replaces installment 2b's interim rule of the
     /// first crossing at least 5 ms out). `recovery` is kept with the start for a later replan.
     #[allow(clippy::too_many_arguments)]
@@ -195,7 +200,13 @@ impl Sender {
         p.start_from = Some((initial, recovery, *event));
         if !event.settled {
             // No deadline may be derived from an unmeasured compensation: hold the start until a
-            // settled record (installment 1d, review finding 4).
+            // settled record (installment 1d, review finding 4). A Pattern start held afresh keeps
+            // the bar line it waits for as its planned one; one replanned into a hold keeps the
+            // bar line it was planned for.
+            let fresh = !p.reach.is_some_and(|(from, _)| from == event.publication);
+            if fresh && p.config.transport && !p.config.song_position {
+                self.pattern_hold(i, event, map);
+            }
             return self.set_plan(i, Plan::Unsettled { initial, recovery, from: *event });
         }
         let reach = p.reach.take().filter(|(from, _)| *from == event.publication).map(|(_, at)| at);
