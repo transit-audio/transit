@@ -1020,8 +1020,10 @@ fn t19_held_aux_chain_adoption_uses_fresh_input_and_latency() {
         new.latency_value.store(31, Ordering::Relaxed);
         let fresh = Arc::clone(&new);
         s.track_mut(aux).unwrap().mixer.inserts[0].as_mut().unwrap().uid = Default::default();
-        // Change the source fader too; mono bus routing retains the centered -3 dB pan law.
-        s.track_mut(feed).unwrap().mixer.volume_db = 6.0206;
+        // Change the source's clip gain too (a clip gain edit applies at the next block, ADR 0058
+        // decided item 4, where a fader move glides over 20 ms); mono bus routing retains the
+        // centered -3 dB pan law.
+        s.track_mut(feed).unwrap().playlist_mut().unwrap().clips[0].gain_db = 6.0206;
         let mut make = move |spec: &InstanceSpec, _: SlotGen| {
             if spec.track == aux {
                 Some(NewInstance { plugin: Box::new(echo(&fresh)), refused_state: false })
@@ -1059,7 +1061,7 @@ fn t19_held_aux_chain_adoption_uses_fresh_input_and_latency() {
         rig.issued = 3;
         let mut s = rig.eng.plan.as_deref().unwrap().session.as_ref().clone();
         s.track_mut(aux).unwrap().mixer.inserts[0].as_mut().unwrap().uid = Default::default();
-        s.track_mut(feed).unwrap().mixer.volume_db = 6.0206;
+        s.track_mut(feed).unwrap().playlist_mut().unwrap().clips[0].gain_db = 6.0206;
         rig.fakes.push((aux, 0, Box::new(echo(&new))));
         rig.publish(&s);
         assert_ne!(old_graph, rig.eng.plan.as_deref().unwrap().tables.graph.tail.graph.generation());

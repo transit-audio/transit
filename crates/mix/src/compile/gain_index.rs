@@ -69,6 +69,10 @@ pub(crate) struct GainIndexes {
     pub(crate) data: Box<[u32]>,
     pub(crate) entries: Box<[IndexEntry]>,
     pub(crate) tracks: Box<[TrackGain]>,
+    /// The generation of the plan the table belongs to (0 before the first plan): a strip's hand ramps
+    /// (ADR 0058, decision 7) look for a changed target only when it differs from the one they last
+    /// rendered with, since every published snapshot is compiled into a plan of its own.
+    pub(crate) snapshot: u64,
 }
 
 impl GainIndexes {
@@ -203,7 +207,7 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             sends,
         });
     }
-    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice() }
+    GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice(), snapshot: 0 }
 }
 
 #[cfg(test)]

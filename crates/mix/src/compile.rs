@@ -712,7 +712,7 @@ impl PlanCompiler {
             self.hints.clear();
         }
         // Admitted by `measure` above (ADR 0058 G1a, G1): the fader stage reads it from the active plan.
-        let gain_indexes = Arc::new(gain_index::build(&session));
+        let gain_indexes = Arc::new(GainIndexes { snapshot: next.get(), ..gain_index::build(&session) });
 
         let id = PlanIdentity { generation: next, base, target: self.target };
         let mut description = self.describe(&session, need, mode);

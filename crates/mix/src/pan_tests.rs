@@ -197,7 +197,15 @@ fn pan_returns_run_per_parameter_and_row() {
             for (r, (row, lane_pts, hold, release)) in [(&r0, &p0[..], 0usize, 2_048usize), (&r1, &p1[..], 1_024, 3_072)].into_iter().enumerate() {
                 let k = knot_row(lane_pts, n as i64, &balance);
                 let h = balance(held[r]).map(f64::from);
-                let want: [f32; 2] = if n < hold && r == 1 {
+                // Pan(1)'s press at 1,024 is a hand move (ADR 0058, decision 8): the row glides from
+                // its knot row there to the held row over 20 ms (960 samples).
+                let glide = (r == 1 && n >= hold && n < hold + 960).then(|| {
+                    let (from, x) = (knot_row(lane_pts, hold as i64 - 1, &balance), (n - hold + 1) as f64 / 960.0);
+                    [(from[0] + (h[0] - from[0]) * x) as f32, (from[1] + (h[1] - from[1]) * x) as f32]
+                });
+                let want: [f32; 2] = if let Some(g) = glide {
+                    g
+                } else if n < hold && r == 1 {
                     k.map(|c| c as f32)
                 } else if n < release {
                     balance(held[r])
@@ -218,11 +226,19 @@ fn pan_returns_run_per_parameter_and_row() {
         let [_, n1] = touch_render(b, total, &none);
         let [_, x1] = touch_render(b, total, &only0);
         assert_eq!(x1, n1, "block {b}: row 1 bit-identical to the render without Pan(0)'s hold");
-        // A hand move of one row (Pan(0)'s static value, mid-return) leaves the other bit-identical.
+        // A move of Pan(0)'s static value mid-return leaves both rows bit-identical: the return
+        // blends from the held row captured at the release (ADR 0058, decision 8; slice G4), and the
+        // other row never sees it.
         let mut moved = both.clone();
         moved.push((4_096, vec![], [0.25, 0.8]));
         let [m0, m1] = touch_render(b, total, &moved);
         assert_eq!(m1, r1, "block {b}: row 1 unchanged by a move of Pan(0)");
-        assert_ne!(m0, r0, "block {b}: the move reached row 0");
+        assert_eq!(m0, r0, "block {b}: row 0 returns from the row captured at the release");
+        // Before the release the same move is a hand move of row 0 alone: it glides, row 1 is unchanged.
+        let mut early = both.clone();
+        early.iter_mut().skip(1).for_each(|e| e.2 = [0.25, 0.8]);
+        let [e0, e1] = touch_render(b, total, &early);
+        assert_eq!(e1, r1, "block {b}: row 1 unchanged by a held move of Pan(0)");
+        assert_ne!(e0, r0, "block {b}: the held move reached row 0");
     }
 }

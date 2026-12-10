@@ -276,8 +276,8 @@ fn stage_send(t: &Track, src: &[Vec<f32>], fill: f32, pos: Samples, frames: usiz
         );
         let mute = crate::gate::step_lane(t, crate::fader::mixer_lane(t, &gains, 0, crate::fader::MixerLane::SendMute(0)), &AutoParam::SendMute(0));
         let hand = crate::gate::HandRun { h0: n_s, target: n_s };
-        let gain = crate::summing::StageGain::Send {
-            level: level.run(at, n, false),
+        let mut gain = crate::summing::StageGain::Send {
+            level: level.run(at, n, false, crate::hand::RampRun::NONE),
             gate: crate::gate::GateRun::new(hand, mute, n_s, at, n, false),
             strip: crate::gate::GateRun::fixed(1.0),
         };
@@ -300,7 +300,9 @@ fn stage_send(t: &Track, src: &[Vec<f32>], fill: f32, pos: Samples, frames: usiz
             pans,
             rows: usize::from(src.len() == 1),
         };
-        crate::summing::sum_into(stage, gain, at, n, false, &mut chunk);
+        let mut rows = Default::default();
+        let hand = crate::summing::Hand { rows: &mut rows, snapshot: 0, nc: 960, key: 0 };
+        crate::summing::sum_into(stage, &mut gain, at, n, false, &mut chunk, hand);
         for (d, o) in dst.iter_mut().zip(&out) {
             d[done..done + n].copy_from_slice(o);
         }

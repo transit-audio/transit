@@ -109,8 +109,8 @@ fn a_release_returns_to_the_lane_over_the_ramp_measured_in_samples() {
 }
 
 #[test]
-fn holding_again_during_the_return_holds_at_once() {
-    let (mut s, t) = session(AutomationMode::Touch, -6.0, -20.0, -20.0);
+fn holding_again_during_the_return_glides_to_the_held_value_and_holds_it() {
+    let (mut s, t) = session(AutomationMode::Touch, -6.0, -20.0, -30.0);
     hold(&mut s, t, &[AutoParam::Volume]);
     let mut rig = PlanRig::new(BLOCK);
     rig.publish(&s);
@@ -118,11 +118,20 @@ fn holding_again_during_the_return_holds_at_once() {
     hold(&mut s, t, &[]);
     rig.publish(&s);
     rig.render(BLOCK as i64);
-    rig.render(2 * BLOCK as i64);
+    let before = *rig.render(2 * BLOCK as i64)[0].last().unwrap();
     hold(&mut s, t, &[AutoParam::Volume]);
     rig.publish(&s);
-    let out = rig.render(3 * BLOCK as i64);
-    assert!(out[0].iter().all(|x| close(*x, level(-6.0))), "held again: the static value from the block's first sample");
+    // A press is a hand move (ADR 0058, decision 8): from the block's first sample the lane is not
+    // read, and the level glides from where the return was to the held value over 20 ms (960
+    // samples), then holds it, the point ahead on the lane (-30 dB at 4,800) included.
+    let mut out = Vec::new();
+    for b in 3..12 {
+        out.extend_from_slice(&rig.render((b * BLOCK) as i64)[0]);
+    }
+    let held = level(-6.0);
+    assert!(before < out[0] && out[0] < held, "the first sample moves toward the held value: {before} {} {held}", out[0]);
+    assert!(out[..960].windows(2).all(|w| w[0] < w[1]), "a monotonic glide");
+    assert!(out[959..].iter().all(|x| close(*x, held)), "held from the glide's end");
 }
 
 #[test]

@@ -81,8 +81,11 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     for h in &strip.hw {
         h.flush(sinks, frames);
     }
-    let Strip { buf, pre, tap, tap_pre, outbuf, gains: live, chunk, pdc_out, pdc_pos, edges, sink_routes, touch, track, .. } = strip;
+    let Strip { buf, pre, tap, tap_pre, outbuf, gains: live, ramps, chunk, pdc_out, pdc_pos, edges, sink_routes, touch, track, .. } = strip;
     let touch = *touch;
+    // The hand ramps of the sends and the output matrix (ADR 0058, decision 7).
+    let ramps = &mut **ramps;
+    let (snapshot, n_c) = (gains.snapshot, live.nc);
     let (o, at, track) = (*pdc_out, *pdc_pos, usize::from(*track));
     // This block's gate as the strip's render left it (ADR 0058, decision 6), read by pre-fader sends.
     let (n_s, stopped, strip_hand) = (live.n, live.stopped, live.block);
@@ -138,17 +141,32 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     };
     let src_fmt = strip_format(t, buf.len());
     use crate::fader::{MixerLane, mixer_lane};
-    for (i, (snd, &hand)) in t.mixer.sends.iter().zip(live.send_block.iter()).enumerate() {
+    for (i, ((snd, &hand), state)) in t.mixer.sends.iter().zip(live.send_block.iter()).zip(ramps.sends.iter_mut()).enumerate() {
         // The send's hand gate as the strip's render started it (it counts every rendered sample).
-        let Some(snd) = snd else { continue };
+        let Some(snd) = snd else {
+            *state = crate::hand::SendRamps::default();
+            continue;
+        };
+        let state = state.to(crate::gate::route_key(&snd.target));
         if !matches!(snd.target, Route::Bus(_) | Route::Hardware(_)) {
+            state.forget();
             continue;
         }
-        let Some(d) = delay_of(busses, sinks, i + 1, &snd.target) else { continue };
+        let Some(d) = delay_of(busses, sinks, i + 1, &snd.target) else {
+            state.forget();
+            continue;
+        };
         let read = plan(i + 1, d, snd.pre_fader);
-        // The send's gain per sample (decision 11): its level, its own gate and, pre-fader, the
-        // strip's gate, rounded once; a whole block is skipped only when it is exactly 0 throughout.
+        // The send's gain per sample (decision 11): its level smoothed by its hand ramp (decision 7),
+        // its own gate and, pre-fader, the strip's gate, rounded once; nothing is summed in a block
+        // where it is exactly 0 throughout.
         let level = crate::fader::send::SendLevel::new(t, mixer_lane(t, gains, track, MixerLane::SendLevel(i)), i, snd.level_db, &touch);
+        let run = state.level.begin(snapshot, n_c, |st| {
+            let (p, at, exact) = st.at();
+            (level.with_touch(at).target_at(p, 0, exact), n_c)
+        });
+        let li = frames.saturating_sub(1);
+        let (level_touch, last) = (level.touch_at(li), if stopped { pos } else { pos.saturating_add(li as i64) });
         let param = AutoParam::SendMute(u8::try_from(i).unwrap_or(u8::MAX));
         let mute = crate::gate::step_lane(t, mixer_lane(t, gains, track, MixerLane::SendMute(i)), &param);
         let strip_gate = if snd.pre_fader {
@@ -157,15 +175,15 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         } else {
             crate::gate::GateRun::fixed(1.0)
         };
-        let gain = crate::summing::StageGain::Send {
-            level: level.run(pos, frames, stopped),
+        let mut gain = crate::summing::StageGain::Send {
+            level: level.run(pos, frames, stopped, run),
             gate: crate::gate::GateRun::new(hand, mute, n_s, pos, frames, stopped),
             strip: strip_gate,
         };
-        if gain.is_zero() {
-            continue;
-        }
+        // Exactly 0 throughout: no audio is read, but the hand state still advances (the source's
+        // channel count is all the stage reads of it).
         let src: &[Vec<f32>] = match (read, snd.pre_fader) {
+            _ if gain.is_zero() => buf,
             (None, true) => pre,
             (None, false) => buf,
             (Some((from, to, done)), pre_fader) => {
@@ -180,13 +198,22 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         let (dst_buf, dst_fmt): (&mut Vec<Vec<f32>>, ChannelFormat) = match &snd.target {
             Route::Bus(b) => match busses.bus_mut(*b) {
                 Some(d) => (&mut d.buf, d.fmt),
-                None => continue,
+                None => {
+                    state.forget();
+                    continue;
+                }
             },
             Route::Hardware(_) => match sink_routes.get(i + 1).copied().flatten().and_then(|k| sinks.get_mut(k)) {
                 Some(d) => (&mut d.buf, d.fmt),
-                None => continue,
+                None => {
+                    state.forget();
+                    continue;
+                }
             },
-            _ => continue,
+            _ => {
+                state.forget();
+                continue;
+            }
         };
         // Mono sends use the send's own pan, its SendPan lane read per row (decision 10); stereo
         // sends go straight to L/R.
@@ -199,9 +226,17 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         };
         let surround = snd.surround.as_ref().or(if snd.follow_main_pan { t.mixer.surround.as_ref() } else { None });
         let stage = crate::summing::Stage { src, src_fmt, dst: dst_buf, dst_fmt, law, surround, pans, rows };
-        crate::summing::sum_into(stage, gain, pos, frames, stopped, chunk);
+        let hand = crate::summing::Hand { rows: &mut state.rows, snapshot, nc: n_c, key: 0 };
+        crate::summing::sum_into(stage, &mut gain, pos, frames, stopped, chunk, hand);
+        if let crate::summing::StageGain::Send { level, .. } = &gain {
+            let (t_end, exact) = level.end(frames);
+            state.level.rendered(snapshot, frames, last, t_end, exact, level_touch);
+        }
     }
-    let Some(d) = delay_of(busses, sinks, 0, &t.mixer.output) else { return clamped };
+    let Some(d) = delay_of(busses, sinks, 0, &t.mixer.output) else {
+        crate::summing::forget(&mut ramps.out);
+        return clamped;
+    };
     let src: &[Vec<f32>] = match plan(0, d, false) {
         None => buf,
         Some((from, to, done)) => {
@@ -213,13 +248,22 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
         Route::Main => (main, main_fmt),
         Route::Bus(b) => match busses.bus_mut(*b) {
             Some(d) => (&mut d.buf, d.fmt),
-            None => return clamped,
+            None => {
+                crate::summing::forget(&mut ramps.out);
+                return clamped;
+            }
         },
         Route::Hardware(_) => match sink_routes.first().copied().flatten().and_then(|k| sinks.get_mut(k)) {
             Some(d) => (&mut d.buf, d.fmt),
-            None => return clamped,
+            None => {
+                crate::summing::forget(&mut ramps.out);
+                return clamped;
+            }
         },
-        _ => return clamped,
+        _ => {
+            crate::summing::forget(&mut ramps.out);
+            return clamped;
+        }
     };
     // The output matrix: each pan row at its knots per sample (decision 10), gain 1.
     use crate::fader::pan::PanTerm;
@@ -231,7 +275,8 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     // Rows a pan lane drives: those of a mono or stereo source (a wider source pans by its layout).
     let rows = if src.len() <= 2 { src.len() } else { 0 };
     let stage = crate::summing::Stage { src, src_fmt, dst, dst_fmt, law, surround: t.mixer.surround.as_ref(), pans: [pan(0), pan(1)], rows };
-    crate::summing::sum_into(stage, crate::summing::StageGain::One, pos, frames, stopped, chunk);
+    let hand = crate::summing::Hand { rows: &mut ramps.out, snapshot, nc: n_c, key: crate::gate::route_key(&t.mixer.output) };
+    crate::summing::sum_into(stage, &mut crate::summing::StageGain::One, pos, frames, stopped, chunk, hand);
     clamped
 }
 

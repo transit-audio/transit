@@ -274,8 +274,12 @@ fn a_plan_refused_for_its_send_storage_allocates_nothing_and_leaves_the_active_p
     use crate::compile::strip_bytes;
     assert_eq!(
         strip_bytes(1, 256, 0, 0, 0).unwrap(),
-        256 * (5 * size_of::<f32>() + 2 * size_of::<f64>()) + size_of::<crate::matrix::Chunk>() + size_of::<Strip>() + StripMeter::CHANNEL_BYTES,
-        "four f32 buffers, the scratch, two f64 curves, the summing chunk and the strip itself"
+        256 * (5 * size_of::<f32>() + 2 * size_of::<f64>())
+            + size_of::<crate::matrix::Chunk>()
+            + size_of::<crate::hand::HandRamps>()
+            + size_of::<Strip>()
+            + StripMeter::CHANNEL_BYTES,
+        "four f32 buffers, the scratch, two f64 curves, the summing chunk, the hand ramps (G4) and the strip itself"
     );
     let (base, a, _) = audio_session();
     let mut more = base.clone();

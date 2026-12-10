@@ -308,6 +308,8 @@ pub(crate) struct StripGains {
     pub(crate) stopped: bool,
     /// The block's switch ramp length `N_s` (decision 9).
     pub(crate) n: u32,
+    /// The block's continuous-control ramp length `N_c` (decision 9), for the routing's hand ramps.
+    pub(crate) nc: u32,
 }
 
 /// One send's hand gate and the destination it counts for: a send whose destination changes starts

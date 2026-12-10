@@ -12,8 +12,13 @@
 //! hard-panned row keeps its coefficients bit for bit. Stopped, every knot is the parked position.
 //! The law is called once per knot (plus once for a group whose two values differ and once per block
 //! for the knot before its first sample); the per-sample work is one interpolation per coefficient.
+//!
+//! A hand move that changes a row's target glides each coefficient to it over 20 ms (decision 7,
+//! slice G4, [`crate::hand`]); `H` during a return is the row at the static value captured at the
+//! parameter's release (decision 8).
 
 use super::*;
+use crate::hand::{Row64, RowRampRun, TouchAt, smooth};
 use crate::matrix::CHUNK;
 use transit_model::AutomationPoint;
 
@@ -31,6 +36,8 @@ pub(crate) struct PanTerm<'a> {
     lane: Option<(&'a [AutomationPoint], Option<&'a [u32]>)>,
     base: f32,
     ret: Option<(u32, u32)>,
+    /// The parameter is held in Touch.
+    held: bool,
 }
 
 impl<'a> PanTerm<'a> {
@@ -38,17 +45,37 @@ impl<'a> PanTerm<'a> {
     /// automation, the lane has points and the control is not held in Touch, with its return from
     /// `ramps`; else the stored value.
     pub(crate) fn new(t: &'a Track, lane: Option<(&'a AutomationLane, Option<&'a [u32]>)>, param: &AutoParam, base: f32, ramps: &TouchRamps) -> Self {
+        let held = touch::held(t, |p| p == param);
         match lane {
-            Some((l, index)) if t.mixer.automation_mode.reads() && !l.points.is_empty() && !touch::held(t, |p| p == param) => {
-                PanTerm { lane: Some((&l.points, index)), base, ret: ramps.returning(touch::param_key(param)) }
+            Some((l, index)) if t.mixer.automation_mode.reads() && !l.points.is_empty() && !held => {
+                PanTerm { lane: Some((&l.points, index)), base, ret: ramps.returning(touch::param_key(param)), held }
             }
-            _ => PanTerm { lane: None, base, ret: None },
+            _ => PanTerm { lane: None, base, ret: None, held },
         }
     }
 
     /// A term holding `base` (a row no lane drives).
     pub(crate) fn fixed(base: f32) -> Self {
-        PanTerm { lane: None, base, ret: None }
+        PanTerm { lane: None, base, ret: None, held: false }
+    }
+
+    /// True while the parameter returns to its lane (decision 8).
+    pub(crate) fn returning(&self) -> bool {
+        self.ret.is_some()
+    }
+
+    /// The parameter's Touch state `offset` samples into the block.
+    pub(crate) fn touch_at(&self, offset: usize) -> TouchAt {
+        TouchAt::of(self.held, self.ret, offset)
+    }
+
+    /// The term under this snapshot with the parameter's Touch state held fixed at `at` (decision 7's
+    /// detection): held there gives the static row, returning blends with that return.
+    pub(crate) fn with_touch(self, at: TouchAt) -> Self {
+        match at {
+            TouchAt::Held => PanTerm { lane: None, ..self },
+            at => PanTerm { ret: self.lane.and(at.ret()), ..self },
+        }
     }
 
     /// The static pan value.
@@ -56,25 +83,32 @@ impl<'a> PanTerm<'a> {
         self.base
     }
 
-    /// True when a lane drives the row (else the row is the law of the static value throughout).
-    pub(crate) fn driven(&self) -> bool {
-        self.lane.is_some()
-    }
-
     /// The row over the block of `frames` from `pos` (every sample at `pos` when `stopped`), with
-    /// `law` giving the row for a pan position.
-    pub(crate) fn run<F: Fn(f32) -> Row>(&self, law: F, pos: Samples, frames: usize, stopped: bool) -> RowRun<'a, F> {
+    /// `law` giving the row for a pan position, `held` the row at the static value captured at the
+    /// release of a running return (decision 8), and the hand ramp `ramp` (decision 7). `fixed` is the
+    /// row when no lane drives it (the stage's matrix row), so the law is not called for it.
+    pub(crate) fn run<F: Fn(f32) -> Row>(
+        &self,
+        law: F,
+        pos: Samples,
+        frames: usize,
+        stopped: bool,
+        held: Option<Row>,
+        fixed: Option<Row>,
+        ramp: RowRampRun,
+    ) -> RowRun<'a, F> {
         // `H` is read only while a return runs.
-        let held = if self.ret.is_some() { widen(&law(self.base)) } else { [0.0; MAX_CHANNELS] };
+        let held = if self.ret.is_some() { widen(&held.unwrap_or_else(|| law(self.base))) } else { [0.0; MAX_CHANNELS] };
         let last = if stopped { pos } else { pos.saturating_add(Samples::try_from(frames.saturating_sub(1)).unwrap_or(Samples::MAX)) };
         let fixed = match self.lane {
-            None => Some(law(self.base)),
+            None => Some(fixed.unwrap_or_else(|| law(self.base))),
             Some((points, index)) => {
                 let term = Term::Lane { points, index, ret: self.ret, base: f64::from(self.base) };
                 term.constant(pos, last).then(|| law(lane_at(points, pos)))
             }
         };
         RowRun {
+            ramp,
             term: *self,
             law,
             held,
@@ -104,6 +138,8 @@ fn widen(r: &Row) -> [f64; MAX_CHANNELS] {
 
 /// One row over one block, sample by sample.
 pub(crate) struct RowRun<'a, F> {
+    /// The hand ramp (decision 7).
+    ramp: RowRampRun,
     term: PanTerm<'a>,
     law: F,
     /// `H`: the row at the static value (a held row; a return blends from it).
@@ -125,9 +161,55 @@ pub(crate) struct RowRun<'a, F> {
 }
 
 impl<F: Fn(f32) -> Row> RowRun<'_, F> {
-    /// `Some(row)` when the row is one value over the whole block.
+    /// `Some(row)` when the row is one value over the whole block (no hand ramp runs).
     pub(crate) fn constant(&self) -> Option<&Row> {
-        self.fixed.as_ref()
+        self.fixed.as_ref().filter(|_| self.ramp.ramp.idle())
+    }
+
+    /// The row's unrounded target at sample `offset` of the block (at or after every sample this run
+    /// has evaluated): the row at its knots there, blended while it returns. For decision 7's detection
+    /// (a run of one sample) and for a block whose samples were not rendered one by one.
+    pub(crate) fn target_at(&mut self, offset: usize) -> Row64 {
+        let (Some((points, index)), None) = (self.term.lane, self.fixed) else {
+            return widen(&self.fixed.unwrap_or([0.0; MAX_CHANNELS]));
+        };
+        let p = if self.stopped { self.pos } else { self.pos.saturating_add(offset as i64) };
+        if self.stopped {
+            self.cin_a = (self.law)(lane_at(points, p));
+            self.a = p;
+        } else if p >= self.b || p < self.a {
+            self.interval(points, index, p);
+        }
+        self.knot_target(p, offset)
+    }
+
+    /// The target at `p`, `offset` samples into the block, from the current knot interval.
+    fn knot_target(&self, p: Samples, offset: usize) -> Row64 {
+        let ret = self.term.ret;
+        let mut out = [0.0; MAX_CHANNELS];
+        if self.stopped || p == self.a {
+            for (o, (&c, &h)) in out.iter_mut().zip(self.cin_a.iter().zip(&self.held)) {
+                *o = touch::blend(h, f64::from(c), ret, offset);
+            }
+            return out;
+        }
+        let f = (p - self.a) as f64 / (self.b - self.a) as f64;
+        for (o, ((&lo, &hi), &h)) in out.iter_mut().zip(self.cout_a.iter().zip(&self.cin_b).zip(&self.held)) {
+            *o = touch::blend(h, lo + (hi - lo) * f, ret, offset);
+        }
+        out
+    }
+
+    /// The target at the block's last sample (of `frames`), as the hand state keeps it.
+    pub(crate) fn end(&mut self, frames: usize) -> Row64 {
+        let li = frames.saturating_sub(1);
+        match (self.term.lane, self.fixed) {
+            (Some(_), None) if self.i >= frames => {
+                let p = if self.stopped { self.pos } else { self.pos.saturating_add(li as i64) };
+                self.knot_target(p, li)
+            }
+            _ => self.target_at(li),
+        }
     }
 
     /// Moves to the knot interval holding `p` (`p` at or after the previous one).
@@ -168,12 +250,19 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
         let nd = nd.min(MAX_CHANNELS);
         let (Some((points, index)), None) = (self.term.lane, self.fixed) else {
             let row = self.fixed.unwrap_or([0.0; MAX_CHANNELS]);
-            for (o, c) in out.iter_mut().zip(row).take(nd) {
-                o.iter_mut().take(n).for_each(|x| *x = c);
+            let (i0, ramp) = (self.i, self.ramp);
+            for ((o, c), &from) in out.iter_mut().zip(row).zip(&ramp.from).take(nd) {
+                if ramp.ramp.idle() {
+                    o.iter_mut().take(n).for_each(|x| *x = c);
+                } else {
+                    o.iter_mut().take(n).enumerate().for_each(|(k, x)| *x = smooth(from, f64::from(c), ramp.ramp.frac(i0 + k)) as f32);
+                }
             }
+            self.i += n;
             return;
         };
         let ret = self.term.ret;
+        let ramp = self.ramp;
         let mut k = 0;
         while k < n {
             let i = self.i;
@@ -189,9 +278,10 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
                 self.interval(points, index, p);
             }
             if self.stopped || p == self.a {
-                for (o, (&c, &h)) in out.iter_mut().zip(self.cin_a.iter().zip(&self.held)).take(nd) {
+                let f = ramp.ramp.frac(i);
+                for ((o, (&c, &h)), &from) in out.iter_mut().zip(self.cin_a.iter().zip(&self.held)).zip(&ramp.from).take(nd) {
                     if let Some(x) = o.get_mut(k) {
-                        *x = touch::blend(h, f64::from(c), ret, i) as f32;
+                        *x = smooth(from, touch::blend(h, f64::from(c), ret, i), f) as f32;
                     }
                 }
                 self.i += 1;
@@ -211,18 +301,18 @@ impl<F: Fn(f32) -> Row> RowRun<'_, F> {
             for (f, &t) in frac.iter_mut().zip(IOTA.iter()) {
                 *f = (from + t) / span;
             }
-            for (o, ((&lo, &hi), &h)) in out.iter_mut().zip(self.cout_a.iter().zip(&self.cin_b).zip(&self.held)).take(nd) {
+            for (o, (((&lo, &hi), &h), &from)) in out.iter_mut().zip(self.cout_a.iter().zip(&self.cin_b).zip(&self.held).zip(&ramp.from)).take(nd) {
                 let diff = hi - lo;
                 let dst = o.get_mut(k..k + run).unwrap_or_default();
-                match ret {
-                    None => {
+                match (ret, ramp.ramp.idle()) {
+                    (None, true) => {
                         for (x, &f) in dst.iter_mut().zip(frac.iter()) {
                             *x = (lo + diff * f) as f32;
                         }
                     }
-                    Some(_) => {
+                    _ => {
                         for (t, (x, &f)) in dst.iter_mut().zip(frac.iter()).enumerate() {
-                            *x = touch::blend(h, lo + diff * f, ret, i + t) as f32;
+                            *x = smooth(from, touch::blend(h, lo + diff * f, ret, i + t), ramp.ramp.frac(i + t)) as f32;
                         }
                     }
                 }

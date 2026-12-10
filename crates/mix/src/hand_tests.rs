@@ -1,0 +1,488 @@
+//! Hand moves of continuous controls (ADR 0058, decision 7, slice G4, #526): a fader, the master, a
+//! VCA, the static trim and its phase invert, a send level and a pan row changed by a new snapshot
+//! glide to their target over 20 ms (the phase invert over 5 ms) instead of stepping at the next block;
+//! the ramp sits before the gates, follows a moving target, restarts from the smoothed value, survives
+//! Stop, a seek and a reused plan, and is gone in a rebuilt strip and in a bounce (record tests 3, 3a,
+//! 4 and 6). Expected values come from the record's formulas evaluated here, with the stages' targets
+//! through `transit_math`'s conversion and the pan law's `f32` outputs (decision 1's intentional inputs).
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+use super::*;
+use crate::fader_tests::{bits, faithful, lane, stereo_dc_at};
+use crate::gate_tests::rounded_ratio;
+use crate::tests::PlanRig;
+use transit_audio_io::AudioBuffer;
+use transit_dsp::pan::{PanLaw, gains};
+use transit_math::gain::{FADER_CAP_DB, TRIM_CAP_DB, db_to_gain_f64, db_to_gain_f64_unrounded};
+use transit_model::{AutomationMode, SendSlot, SourceAudio, SourceId};
+
+#[test]
+fn control_ramp_lengths_follow_decision_9() {
+    for (rate, n) in
+        [(44_100, 882), (48_000, 960), (88_200, 1_764), (96_000, 1_920), (176_400, 3_528), (192_000, 3_840), (352_800, 7_056), (384_000, 7_680)]
+    {
+        assert_eq!(control_samples(rate), n, "{rate} Hz");
+    }
+}
+
+/// What happens before a block (at an output sample).
+#[derive(Clone)]
+#[allow(clippy::large_enum_variant)]
+enum Act {
+    Publish(Session),
+    Locate(Samples),
+    Stop,
+    Play,
+}
+
+/// The partitions every scene is rendered at (the brief's sizes and a mixed one); blocks are cut at
+/// each scripted act, so every act lands on a block edge in every partition.
+const PARTITIONS: [&[usize]; 6] = [&[1], &[32], &[512], &[4096], &[3, 250, 64], &[1024]];
+
+/// Renders `s` on one engine at `rate` (largest block 4096) for `total` output samples from timeline
+/// position 0, in blocks cycling through `sizes`, applying `acts` before the output samples they name;
+/// the live input is 1.0 on two channels. Channel-major main mix.
+fn script(s: &Session, rate: u32, total: usize, sizes: &[usize], acts: &[(usize, Act)]) -> Vec<Vec<f32>> {
+    let max = 4096;
+    let mut rig = PlanRig::at_rate(max, rate);
+    rig.eng.serial = true;
+    rig.publish(s);
+    rig.eng.input = vec![vec![1.0f32; max]; 2];
+    let ch = rig.eng.main_channels().max(2);
+    let mut out = vec![Vec::new(); ch];
+    let mut buf = vec![vec![0.0f32; max]; ch];
+    let (mut done, mut pos, mut k) = (0usize, 0i64, 0usize);
+    while done < total {
+        for (_, a) in acts.iter().filter(|(at, _)| *at == done) {
+            match a {
+                Act::Publish(x) => rig.publish(x),
+                Act::Locate(p) => pos = *p,
+                Act::Stop => rig.eng.monitor_only = true,
+                Act::Play => rig.eng.monitor_only = false,
+            }
+        }
+        let next = acts.iter().map(|(at, _)| *at).filter(|&at| at > done).min().unwrap_or(total).min(total);
+        let n = sizes[k % sizes.len()].min(next - done).min(max);
+        k += 1;
+        rig.eng.render_active(pos, n, &mut buf);
+        for (o, b) in out.iter_mut().zip(&buf) {
+            o.extend_from_slice(&b[..n]);
+        }
+        done += n;
+        if !rig.eng.monitor_only {
+            pos += n as i64;
+        }
+    }
+    out
+}
+
+/// Renders `s` with `acts` at every partition, asserts the renders are bit-identical, returns one.
+fn every_partition(what: &str, s: &Session, rate: u32, total: usize, acts: &[(usize, Act)]) -> Vec<Vec<f32>> {
+    let mut first: Option<(Vec<Vec<u32>>, Vec<Vec<f32>>)> = None;
+    for sizes in PARTITIONS {
+        let out = script(s, rate, total, sizes, acts);
+        match &first {
+            None => first = Some((bits(&out), out)),
+            Some((b, _)) => assert_eq!(&bits(&out), b, "{what}: blocks {sizes:?} render as blocks {:?}", PARTITIONS[0]),
+        }
+    }
+    first.unwrap().1
+}
+
+/// A session at `rate` with one stereo audio track playing 1.0 (both channels) into the main mix.
+fn dc(rate: u32) -> (Session, TrackId) {
+    let mut s = Session { sample_rate: transit_time::SampleRate::new(rate).unwrap(), ..Session::default() };
+    let t = stereo_dc_at(&mut s, rate, 1.0, 96_000, 970);
+    (s, t)
+}
+
+fn with(s: &Session, f: impl FnOnce(&mut Session)) -> Session {
+    let mut x = s.clone();
+    f(&mut x);
+    x
+}
+
+/// Decision 7's ramp from `from` toward `to` (a fixed target) at its `k`-th sample of `n`.
+fn ramp(from: f64, to: f64, k: usize, n: usize) -> f64 {
+    if k >= n { to } else { from + (to - from) * (k as f64 / n as f64) }
+}
+
+#[test]
+fn a_hand_fader_move_glides_over_20_ms_onto_its_exact_target_at_every_partition() {
+    let (s, t) = dc(48_000);
+    let at = 4_096;
+    let moved = with(&s, |x| x.track_mut(t).unwrap().mixer.volume_db = -6.0);
+    let out = every_partition("fader", &s, 48_000, 8_192, &[(at, Act::Publish(moved))]);
+    let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+    for c in &out {
+        for (n, &x) in c.iter().enumerate() {
+            let want = if n < at { 1.0 } else { ramp(1.0, g, n - at + 1, 960) as f32 };
+            assert_eq!(x.to_bits(), want.to_bits(), "sample {n}");
+        }
+        // The record's figures: the first sample, the 480th, the 959th, then exactly the target.
+        for (k, fig) in [(1usize, 0.999_480_426f64), (480, 0.750_593_603), (959, 0.501_706_839)] {
+            assert!((f64::from(c[at + k - 1]) - fig).abs() < 1e-9, "ramp sample {k}: {}", c[at + k - 1]);
+        }
+        assert_eq!(c[at + 959].to_bits(), db_to_gain_f64(-6.0, FADER_CAP_DB).to_bits(), "the 960th sample is the target");
+        assert!(c[at - 1..at + 960].windows(2).all(|w| w[1] < w[0]), "strictly monotonic");
+        // No step larger than the ramp allows: at most |target - start| / 960 per sample (plus rounding).
+        let most = c.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+        assert!(f64::from(most) <= (1.0 - g) / 960.0 + 1e-7, "largest step {most}");
+    }
+}
+
+#[test]
+fn a_move_mid_ramp_restarts_from_the_smoothed_value_and_a_mute_is_not_stretched_by_it() {
+    let (s, t) = dc(48_000);
+    let at = 4_096;
+    let six = with(&s, |x| x.track_mut(t).unwrap().mixer.volume_db = -6.0);
+    let twelve = with(&s, |x| x.track_mut(t).unwrap().mixer.volume_db = -12.0);
+    let (g6, g12) = (db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB), db_to_gain_f64_unrounded(-12.0, FADER_CAP_DB));
+    // -6 dB at 4,096, -12 dB 480 samples later: the second ramp starts from the first's value there.
+    let out = every_partition("restart", &s, 48_000, 8_192, &[(at, Act::Publish(six.clone())), (at + 480, Act::Publish(twelve))]);
+    let from = ramp(1.0, g6, 480, 960);
+    for (n, &x) in out[0].iter().enumerate().skip(at) {
+        let want = if n < at + 480 { ramp(1.0, g6, n - at + 1, 960) } else { ramp(from, g12, n - at - 480 + 1, 960) };
+        assert_eq!(x.to_bits(), (want as f32).to_bits(), "sample {n}");
+    }
+    // A mute 100 samples into the level ramp: the gate reaches exactly 0 on its 240th sample.
+    let muted = with(&six, |x| x.track_mut(t).unwrap().mixer.mute = true);
+    let out = every_partition("mute in a ramp", &s, 48_000, 8_192, &[(at, Act::Publish(six)), (at + 100, Act::Publish(muted))]);
+    for j in 0..240usize {
+        let n = at + 100 + j;
+        let want = (ramp(1.0, g6, n - at + 1, 960) * ((239 - j) as f64 / 240.0)) as f32;
+        assert_eq!(out[0][n].to_bits(), want.to_bits(), "mute sample {j}");
+    }
+    assert!(out[0][at + 100 + 239..].iter().all(|x| x.to_bits() == 0), "exactly 0 from the gate's 240th sample");
+}
+
+/// A scene with moving lanes on every continuous control: a stepped Volume lane, a trim lane, a VCA
+/// lane, a mono track's pan and send-level lanes, and a master lane.
+fn moving_scene() -> (Session, [TrackId; 2]) {
+    let (mut s, t) = dc(48_000);
+    let mono = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let buf = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 96_000]] };
+    s.pool.insert(SourceId(971), Arc::new(SourceAudio::new(buf)));
+    let id = s.new_clip_id();
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return"));
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let vca = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+    let master = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+    let tm = s.track_mut(mono).unwrap();
+    tm.playlist_mut().unwrap().clips.push(Clip::audio(id, "dc", SourceId(971), 0, 0, 96_000));
+    tm.mixer.automation_mode = AutomationMode::Read;
+    tm.automation.push(lane(AutoParam::Pan(0), &[(0, -1.0), (16_384, 1.0)]));
+    tm.automation.push(lane(AutoParam::SendLevel(0), &[(0, 0.0), (16_384, -30.0)]));
+    tm.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+    let tr = s.track_mut(t).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Read;
+    tr.mixer.vca = Some(vca.0);
+    tr.automation.push(lane(AutoParam::Volume, &[(0, 0.0), (16_384, -24.0)]));
+    tr.automation.push(lane(AutoParam::Plugin { slot: u8::MAX, param: "trim".into() }, &[(0, -3.0), (9_000, 2.0)]));
+    let tv = s.track_mut(vca).unwrap();
+    tv.mixer.automation_mode = AutomationMode::Read;
+    tv.automation.push(lane(AutoParam::Volume, &[(0, 0.0), (12_000, -9.0)]));
+    let tmst = s.track_mut(master).unwrap();
+    tmst.mixer.automation_mode = AutomationMode::Read;
+    tmst.automation.push(lane(AutoParam::Volume, &[(0, -1.0), (16_384, -7.0)]));
+    (s, [t, mono])
+}
+
+#[test]
+fn a_publish_that_changes_no_target_changes_no_bit() {
+    let (s, [t, _]) = moving_scene();
+    let plain = script(&s, 48_000, 12_288, &[256], &[]);
+    // The same snapshot again, and one with a change no stage reads (a track's name), mid-lane.
+    let renamed = with(&s, |x| x.track_mut(t).unwrap().name = "Renamed".into());
+    let scripts =
+        [("same", vec![(4_096, Act::Publish(s.clone()))]), ("renamed", vec![(4_096, Act::Publish(renamed)), (6_000, Act::Publish(s.clone()))])];
+    for (what, acts) in &scripts {
+        for sizes in [&[256usize][..], &[1], &[3, 250, 64]] {
+            assert_eq!(bits(&script(&s, 48_000, 12_288, sizes, acts)), bits(&plain), "{what}, blocks {sizes:?}");
+        }
+    }
+}
+
+#[test]
+fn a_move_during_an_automated_ramp_glides_from_where_the_lane_was_and_follows_a_moving_target() {
+    let (s, t) = dc(48_000);
+    let lane_db = |n: usize| -24.0 * (n as f64 / 16_384.0);
+    let s = with(&s, |x| {
+        let tr = x.track_mut(t).unwrap();
+        tr.mixer.automation_mode = AutomationMode::Read;
+        tr.automation.push(lane(AutoParam::Volume, &[(0, 0.0), (16_384, -24.0)]));
+    });
+    let at = 4_096;
+    // Pressed in Touch: the lane stops ruling and the held value (-30 dB) takes over over 20 ms.
+    let pressed = with(&s, |x| {
+        let tr = x.track_mut(t).unwrap();
+        (tr.mixer.automation_mode, tr.mixer.volume_db, tr.mixer.touched) = (AutomationMode::Touch, -30.0, vec![AutoParam::Volume]);
+    });
+    let out = every_partition("press", &s, 48_000, 8_192, &[(at, Act::Publish(pressed))]);
+    let from = 10f64.powf(lane_db(at - 1) / 20.0);
+    let held = db_to_gain_f64_unrounded(-30.0, FADER_CAP_DB);
+    for (n, &x) in out[0].iter().enumerate().skip(at).take(959) {
+        assert!(faithful(x, ramp(from, held, n - at + 1, 960)), "press, sample {n}: {x:e}");
+    }
+    assert!(out[0][at + 959..].iter().all(|x| x.to_bits() == (held as f32).to_bits()), "the held value from the ramp's end");
+    // A trim lane offset of -6 dB under the moving Volume lane: the target moves during the ramp.
+    let trim = AutoParam::Plugin { slot: u8::MAX, param: "trim".into() };
+    let trimmed = with(&s, |x| x.track_mut(t).unwrap().automation.push(lane(trim, &[(0, -6.0)])));
+    let out = every_partition("moving target", &s, 48_000, 8_192, &[(at, Act::Publish(trimmed))]);
+    for (n, &x) in out[0].iter().enumerate().skip(at).take(959) {
+        let target = 10f64.powf((lane_db(n) - 6.0) / 20.0);
+        assert!(faithful(x, ramp(from, target, n - at + 1, 960)), "moving target, sample {n}: {x:e}");
+    }
+}
+
+#[test]
+fn a_touch_release_returns_without_a_hand_ramp() {
+    let (s, t) = dc(48_000);
+    let held = with(&s, |x| {
+        let tr = x.track_mut(t).unwrap();
+        (tr.mixer.automation_mode, tr.mixer.volume_db, tr.mixer.touched) = (AutomationMode::Touch, -6.0, vec![AutoParam::Volume]);
+        tr.automation.push(lane(AutoParam::Volume, &[(0, -20.0)]));
+    });
+    let released = with(&held, |x| x.track_mut(t).unwrap().mixer.touched.clear());
+    let at = 4_096;
+    let out = every_partition("release", &held, 48_000, 8_192, &[(at, Act::Publish(released))]);
+    let len = crate::touch::return_samples(48_000) as f64;
+    for (n, &x) in out[0].iter().enumerate().skip(at).take(2_000) {
+        let left = len - (n - at) as f64;
+        let want = db_to_gain_f64(-6.0 + (-20.0 - -6.0) * (1.0 - left / len), FADER_CAP_DB);
+        assert_eq!(x.to_bits(), want.to_bits(), "the return alone, sample {n}");
+    }
+}
+
+#[test]
+fn stopped_monitoring_carries_a_ramp_and_playback_starts_on_the_target() {
+    // An input-monitoring track (the live input is 1.0): heard stopped and playing alike.
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().mixer.input_monitor = true;
+    let moved = with(&s, |x| x.track_mut(t).unwrap().mixer.volume_db = -6.0);
+    let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+    // Stopped from the start; moved at 1,024; 1,024 stopped samples later the transport plays.
+    let acts = [(0, Act::Stop), (1_024, Act::Publish(moved)), (2_048, Act::Play)];
+    let out = every_partition("stopped", &s, 48_000, 4_096, &acts);
+    for (n, &x) in out[0].iter().enumerate().skip(1_024) {
+        let want = ramp(1.0, g, n - 1_023, 960) as f32;
+        assert_eq!(x.to_bits(), want.to_bits(), "sample {n}");
+    }
+    assert_eq!(out[0][2_048].to_bits(), (g as f32).to_bits(), "playback starts on the target");
+}
+
+#[test]
+fn the_phase_invert_crosses_zero_over_5_ms_by_the_linear_law() {
+    for (rate, ns) in [(48_000u32, 240usize), (44_100, 221)] {
+        let (s, t) = dc(rate);
+        let at = 4_096;
+        let flipped = with(&s, |x| x.track_mut(t).unwrap().mixer.phase_invert = true);
+        let out = every_partition("phase", &s, rate, 8_192, &[(at, Act::Publish(flipped.clone()))]);
+        for (n, &x) in out[0].iter().enumerate().skip(at) {
+            assert_eq!(x.to_bits(), (ramp(1.0, -1.0, n - at + 1, ns) as f32).to_bits(), "{rate} Hz, sample {n}");
+        }
+        if ns % 2 == 0 {
+            assert_eq!(out[0][at + ns / 2 - 1].to_bits(), 0, "{rate} Hz: exactly 0 halfway");
+        } else {
+            let r = rounded_ratio(1, 221);
+            assert_eq!((out[0][at + 109], out[0][at + 110]), (r, -r), "{rate} Hz: plus and minus 1/221 around the middle");
+            assert!(out[0].iter().all(|x| *x != 0.0), "{rate} Hz: no sample is 0");
+        }
+        // Reversed 100 samples in: a full N_s ramp from the smoothed value (not back at the same slope).
+        let out = every_partition("phase back", &s, rate, 8_192, &[(at, Act::Publish(flipped)), (at + 100, Act::Publish(s.clone()))]);
+        let from = ramp(1.0, -1.0, 100, ns);
+        for (n, &x) in out[0].iter().enumerate().skip(at + 100) {
+            assert_eq!(x.to_bits(), (ramp(from, 1.0, n - at - 99, ns) as f32).to_bits(), "{rate} Hz back, sample {n}");
+        }
+    }
+}
+
+#[test]
+fn a_static_trim_glides_toward_its_unrounded_target() {
+    let (s, t) = dc(48_000);
+    let at = 4_096;
+    let trimmed = with(&s, |x| x.track_mut(t).unwrap().mixer.trim_db = -6.0);
+    let out = every_partition("trim", &s, 48_000, 8_192, &[(at, Act::Publish(trimmed))]);
+    let g = db_to_gain_f64_unrounded(-6.0, TRIM_CAP_DB);
+    for (n, &x) in out[0].iter().enumerate().skip(at) {
+        assert_eq!(x.to_bits(), (ramp(1.0, g, n - at + 1, 960) as f32).to_bits(), "sample {n}");
+    }
+    assert_eq!(f64::from(out[0][at + 60]), 0.968_304_634_094_238_3, "the record's sample 61");
+}
+
+#[test]
+fn a_send_level_glides_onto_its_exact_target() {
+    let (s, t) = crate::send_tests::send_scene(48_000, false, false, Vec::new());
+    let at = 4_096;
+    let moved = with(&s, |x| x.track_mut(t).unwrap().mixer.sends[0].as_mut().unwrap().level_db = -6.0);
+    let out = every_partition("send level", &s, 48_000, 8_192, &[(at, Act::Publish(moved))]);
+    let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+    for (n, &x) in out[0].iter().enumerate() {
+        let want = if n < at { 1.0 } else { ramp(1.0, g, n - at + 1, 960) as f32 };
+        assert_eq!(x.to_bits(), want.to_bits(), "sample {n}");
+    }
+    assert_eq!(out[0][at + 959].to_bits(), db_to_gain_f64(-6.0, FADER_CAP_DB).to_bits());
+}
+
+#[test]
+fn a_master_and_a_vca_move_glide() {
+    for vca_move in [false, true] {
+        let (mut s, t) = dc(48_000);
+        let m = s.add_track(TrackKind::Master, ChannelFormat::Stereo, None);
+        let v = s.add_track(TrackKind::Vca, ChannelFormat::Stereo, None);
+        s.track_mut(t).unwrap().mixer.vca = Some(v.0);
+        let moved = with(&s, |x| x.track_mut(if vca_move { v } else { m }).unwrap().mixer.volume_db = -6.0);
+        let out = every_partition("master or VCA", &s, 48_000, 8_192, &[(4_096, Act::Publish(moved))]);
+        let g = db_to_gain_f64_unrounded(-6.0, FADER_CAP_DB);
+        for (n, &x) in out[0].iter().enumerate().skip(4_096) {
+            assert_eq!(x.to_bits(), (ramp(1.0, g, n - 4_095, 960) as f32).to_bits(), "VCA {vca_move}, sample {n}");
+        }
+    }
+}
+
+/// A mono track playing 1.0 into the main mix at pan 0 (the -3 dB law), or a stereo track playing 1.0
+/// on its left or its right channel alone (each of its rows on the balance law).
+fn pan_scene(fmt: ChannelFormat, right: bool) -> (Session, TrackId) {
+    let mut s = Session::default();
+    let chans = match fmt {
+        ChannelFormat::Mono => vec![vec![1.0; 96_000]],
+        _ if right => vec![vec![0.0; 96_000], vec![1.0; 96_000]],
+        _ => vec![vec![1.0; 96_000], vec![0.0; 96_000]],
+    };
+    let t = s.add_track(TrackKind::Audio, fmt, None);
+    s.pool.insert(SourceId(972), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: chans })));
+    let id = s.new_clip_id();
+    s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "dc", SourceId(972), 0, 0, 96_000));
+    (s, t)
+}
+
+/// Asserts each destination channel `d` of `out` holds `from[d]` before `at` and ramps to `to[d]`
+/// from it (a row's coefficients times a source of 1.0).
+fn assert_row(what: &str, out: &[Vec<f32>], at: usize, from: (f32, f32), to: (f32, f32)) {
+    for (d, (a, b)) in [(from.0, to.0), (from.1, to.1)].into_iter().enumerate() {
+        for (n, &x) in out[d].iter().enumerate() {
+            let want = if n < at { a } else { ramp(f64::from(a), f64::from(b), n - at + 1, 960) as f32 };
+            assert_eq!(x.to_bits(), want.to_bits(), "{what}, channel {d}, sample {n}");
+        }
+    }
+}
+
+#[test]
+fn a_pan_move_glides_each_coefficient_of_its_own_row() {
+    let at = 4_096;
+    // Mono: center to hard left, each destination channel's coefficient from law(0) to law(-1).
+    let (s, t) = pan_scene(ChannelFormat::Mono, false);
+    let left = with(&s, |x| x.track_mut(t).unwrap().mixer.pan = vec![-1.0]);
+    let out = every_partition("mono pan", &s, 48_000, 8_192, &[(at, Act::Publish(left))]);
+    assert_row("mono pan", &out, at, gains(0.0, PanLaw::Minus3), gains(-1.0, PanLaw::Minus3));
+    // Stereo: a move of Pan(1) ramps row 1 (the right channel's), and leaves row 0 untouched.
+    let move_right = |s: &Session, t: TrackId| {
+        let base = s.track(t).unwrap().mixer.pan.clone();
+        (with(s, |x| x.track_mut(t).unwrap().mixer.pan = vec![base[0], 0.0]), base)
+    };
+    let (s, t) = pan_scene(ChannelFormat::Stereo, true);
+    let (moved, base) = move_right(&s, t);
+    let out = every_partition("stereo pan", &s, 48_000, 8_192, &[(at, Act::Publish(moved))]);
+    assert_row("stereo pan row 1", &out, at, gains(base[1], PanLaw::Zero), gains(0.0, PanLaw::Zero));
+    let (s, t) = pan_scene(ChannelFormat::Stereo, false);
+    let (moved, _) = move_right(&s, t);
+    let still = script(&s, 48_000, 8_192, &[256], &[]);
+    let row0 = script(&s, 48_000, 8_192, &[256], &[(at, Act::Publish(moved))]);
+    assert_eq!(bits(&row0), bits(&still), "row 0 is untouched by a move of Pan(1)");
+}
+
+#[test]
+fn a_send_pan_move_glides() {
+    let (s, t) = crate::send_tests::send_scene(48_000, true, false, Vec::new());
+    let at = 4_096;
+    let moved = with(&s, |x| x.track_mut(t).unwrap().mixer.sends[0].as_mut().unwrap().pan = 1.0);
+    let out = every_partition("send pan", &s, 48_000, 8_192, &[(at, Act::Publish(moved))]);
+    let base = s.track(t).unwrap().mixer.sends[0].as_ref().unwrap().pan;
+    assert_row("send pan", &out, at, gains(base, PanLaw::Minus3), gains(1.0, PanLaw::Minus3));
+}
+
+#[test]
+fn a_pan_return_blends_from_the_row_captured_at_its_release() {
+    // Pan(0) of a mono track held at -1 over a lane, released at 4,096; 1,000 samples into the return
+    // the stored pan is edited (as an undo would): the return goes on from the row it captured.
+    let (s, t) = pan_scene(ChannelFormat::Mono, false);
+    let held = with(&s, |x| {
+        let tr = x.track_mut(t).unwrap();
+        (tr.mixer.automation_mode, tr.mixer.pan, tr.mixer.touched) = (AutomationMode::Touch, vec![-1.0], vec![AutoParam::Pan(0)]);
+        tr.automation.push(lane(AutoParam::Pan(0), &[(0, 1.0)]));
+    });
+    let released = with(&held, |x| x.track_mut(t).unwrap().mixer.touched.clear());
+    let edited = with(&released, |x| x.track_mut(t).unwrap().mixer.pan = vec![0.5]);
+    let plain = every_partition("return", &held, 48_000, 12_288, &[(4_096, Act::Publish(released.clone()))]);
+    let edit = every_partition("return, edited", &held, 48_000, 12_288, &[(4_096, Act::Publish(released)), (5_096, Act::Publish(edited))]);
+    assert_eq!(bits(&edit), bits(&plain), "the held row is the one captured at the release");
+}
+
+#[test]
+fn live_state_is_partition_invariant_for_one_event_sequence_and_follows_decision_15() {
+    // Events at multiples of 4,096: a fader move; a mute; a send move with a seek; a move with a Stop
+    // (input monitoring hears the ramp through the stopped blocks); a move with Play; a reused-plan
+    // adoption mid-ramp; a rebuilt strip mid-ramp.
+    let (s, [t, mono]) = moving_scene();
+    let s = with(&s, |x| x.track_mut(t).unwrap().mixer.input_monitor = true);
+    let step = |from: &Session, f: &dyn Fn(&mut Track)| with(from, |x| f(x.track_mut(t).unwrap()));
+    let a = step(&s, &|tr| tr.mixer.volume_db = -6.0);
+    let b = step(&a, &|tr| tr.mixer.mute = true);
+    let c = with(&step(&b, &|tr| tr.mixer.mute = false), |x| x.track_mut(mono).unwrap().mixer.sends[0].as_mut().unwrap().level_db = -12.0);
+    let d = step(&c, &|tr| tr.mixer.volume_db = 3.0);
+    let e = step(&d, &|tr| tr.mixer.volume_db = -20.0);
+    let f_plain = step(&e, &|tr| tr.mixer.volume_db = -3.0);
+    let mut f = f_plain.clone();
+    f.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let g = with(&step(&f, &|tr| tr.mixer.volume_db = -9.0), |x| x.track_mut(mono).unwrap().format = ChannelFormat::Stereo);
+    let acts = vec![
+        (4_096, Act::Publish(a)),
+        (8_192, Act::Publish(b)),
+        (12_288, Act::Publish(c)),
+        (12_288, Act::Locate(2_000)),
+        (16_384, Act::Publish(d)),
+        (16_384, Act::Stop),
+        (20_480, Act::Publish(e)),
+        (20_480, Act::Play),
+        (24_576, Act::Publish(f)),
+        (28_672, Act::Publish(g)),
+    ];
+    let out = every_partition("live state", &s, 48_000, 32_768, &acts);
+    // The reused-plan adoption kept the running ramp: the same as the move published without it.
+    let mut plain = acts[..8].to_vec();
+    plain.push((24_576, Act::Publish(f_plain)));
+    let without = script(&s, 48_000, 28_672, &[256], &plain);
+    for (c, w) in out.iter().zip(&without) {
+        assert_eq!(bits(&[c[..28_672].to_vec()]), bits(std::slice::from_ref(w)), "kept through the adoption");
+    }
+}
+
+#[test]
+fn a_bounce_renders_as_if_no_control_were_held() {
+    let (s, t) = dc(48_000);
+    let read = with(&s, |x| {
+        let tr = x.track_mut(t).unwrap();
+        (tr.mixer.automation_mode, tr.mixer.volume_db) = (AutomationMode::Touch, -6.0);
+        tr.automation.push(lane(AutoParam::Volume, &[(0, 0.0), (4_096, -24.0)]));
+    });
+    let held = with(&read, |x| x.track_mut(t).unwrap().mixer.touched = vec![AutoParam::Volume]);
+    let bounce = render_range(&held, Range::new(0, 4_096), 1024);
+    assert_eq!(bits(&bounce), bits(&render_range(&read, Range::new(0, 4_096), 1024)), "the bounce reads the lane");
+    assert_eq!(bits(&bounce), bits(&script(&read, 48_000, 4_096, &[256], &[])), "and equals playback of the unheld session");
+    assert_ne!(bits(&bounce), bits(&script(&held, 48_000, 4_096, &[256], &[])), "live, the held control rules");
+}
+
+#[test]
+fn a_rebuilt_strip_applies_its_target_at_once() {
+    let (s, t) = dc(48_000);
+    let rebuilt = with(&s, |x| {
+        let tr = x.track_mut(t).unwrap();
+        (tr.mixer.volume_db, tr.format) = (-6.0, ChannelFormat::Mono);
+    });
+    let out = script(&s, 48_000, 8_192, &[256], &[(4_096, Act::Publish(rebuilt))]);
+    let settled = out[0][8_191];
+    assert!(settled < 0.6 && out[0][4_096..].iter().all(|x| x.to_bits() == settled.to_bits()), "at its target at once");
+}

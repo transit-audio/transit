@@ -28,7 +28,9 @@ pub(crate) fn strip_bytes(ch: usize, block: usize, cap: usize, inserts: usize, c
     let slots = mul(inserts, size_of::<Option<PluginSlot>>() + size_of::<bool>())?;
     let entries = mul(clips, size_of::<(u64, ClipFx)>())?;
     let meter = mul(ch, StripMeter::CHANNEL_BYTES)?;
-    [scratch, curves, delays, slots, entries, meter, size_of::<Strip>()].into_iter().try_fold(bufs, add)
+    // The strip's hand ramps (ADR 0058 G4), allocated with it.
+    let ramps = size_of::<crate::hand::HandRamps>();
+    [scratch, curves, delays, slots, entries, meter, ramps, size_of::<Strip>()].into_iter().try_fold(bufs, add)
 }
 
 /// Checks every limit and the prepared bytes, with each strip's delay capacity from `cap_of`

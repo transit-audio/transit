@@ -397,8 +397,8 @@ fn summed(lanes: Vec<transit_model::AutomationLane>, mono: bool, src: f32, frame
         &ramps,
     );
     let mute = crate::gate::step_lane(tr, crate::fader::mixer_lane(tr, &gains, 0, crate::fader::MixerLane::SendMute(0)), &AutoParam::SendMute(0));
-    let gain = crate::summing::StageGain::Send {
-        level: level.run(0, frames, false),
+    let mut gain = crate::summing::StageGain::Send {
+        level: level.run(0, frames, false, crate::hand::RampRun::NONE),
         gate: crate::gate::GateRun::new(crate::gate::HandRun { h0: 240, target: 240 }, mute, 240, 0, frames, false),
         strip: crate::gate::GateRun::fixed(1.0),
     };
@@ -422,7 +422,9 @@ fn summed(lanes: Vec<transit_model::AutomationLane>, mono: bool, src: f32, frame
         pans,
         rows: usize::from(mono),
     };
-    crate::summing::sum_into(stage, gain, 0, frames, false, &mut crate::matrix::Chunk::new());
+    let mut rows = Default::default();
+    let hand = crate::summing::Hand { rows: &mut rows, snapshot: 0, nc: 960, key: 0 };
+    crate::summing::sum_into(stage, &mut gain, 0, frames, false, &mut crate::matrix::Chunk::new(), hand);
     dst
 }
 

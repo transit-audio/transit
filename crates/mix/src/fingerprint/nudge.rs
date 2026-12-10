@@ -27,6 +27,8 @@ pub enum Nudge {
     TouchRamp,
     /// The strip's monitoring gate (#730): its counter one sample further.
     MonitorGate,
+    /// The strip's fader hand ramp (ADR 0058 G4): mid-flight, or one sample further into it.
+    HandRamp,
     /// The strip's retained `latency`.
     Latency,
     /// A key keyed at the strip with early-key frames pending (`pending > 0`).
@@ -73,6 +75,10 @@ impl MixEngine {
             }
             Nudge::MonitorGate => {
                 st.monitor.nudge();
+                true
+            }
+            Nudge::HandRamp => {
+                st.ramps.nudge();
                 true
             }
             Nudge::Latency => {

@@ -61,6 +61,9 @@ fn move_strip(old: &mut Strip, new: &mut Strip) {
     // The hand gates go on: a mute, a solo or a send mute in the same publish ramps from where the
     // old strip's counters were (ADR 0058, decision 15).
     new.gains = old.gains;
+    // The hand ramps go on too (decision 15), by swapping their allocations: the shell's fresh one
+    // goes back with the old strip.
+    std::mem::swap(&mut new.ramps, &mut old.ramps);
     new.gr = old.gr;
     new.latency = old.latency;
     new.failures = old.failures;
@@ -694,7 +697,7 @@ impl MixEngine {
         for st in others.iter_mut() {
             let Some(t) = track(st).filter(|t| t.kind == TrackKind::Master && !t.inactive) else { continue };
             mark(Phase::Masters, Some(u32::from(st.track)));
-            process_master(t, st, main, pos, frames, &transport, &live_in);
+            process_master(t, st, main, pos, frames, &transport, &live_in, s.sample_rate.hz());
             for h in &st.hw {
                 h.flush(sinks, frames);
             }

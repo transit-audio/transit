@@ -39,11 +39,16 @@
 //!   sample (so a locate, a loop wrap or a stop needs nothing more) and walks forward, crossing each
 //!   group of breakpoints sharing a time in one step through the lane's group index.
 //!
+//! - **Hand ramps** (decision 7, slice G4): a stage whose target a new snapshot changed glides to it
+//!   ([`crate::hand`]); the smoothed level `H` multiplies the gate, so a level ramp never stretches a
+//!   mute. While a ramp runs the target is evaluated per sample, as during a Touch return.
+//!
 //! Allocation-free; per sample at most one conversion per moving stage and one group crossing per lane;
 //! on a stepped interval one conversion per anchor and one multiply per sample.
 
 use super::*;
 use crate::compile::{GainIndexes, LaneIx, TrackGain};
+use crate::hand::{RampRun, TouchAt};
 use transit_math::consts::DB_TO_LOG2_F64;
 use transit_math::gain::{FADER_CAP_DB, MIN_DB, db_to_gain_f64_unrounded};
 use transit_model::gain_lane::{GainCursor, GainPiece};
@@ -192,6 +197,25 @@ impl Term<'_> {
         }
     }
 
+    /// The term's Touch state `offset` samples into the block, `held` saying whether its control is
+    /// held (a static term that is not held reads no lane).
+    fn touch_at(&self, held: bool, offset: usize) -> TouchAt {
+        match *self {
+            Term::Lane { ret, .. } => TouchAt::of(held, ret, offset),
+            Term::Static(_) => TouchAt::of(held, None, offset),
+        }
+    }
+
+    /// The term with a Touch state held fixed (decision 7's detection): a lane term held then gives its
+    /// static value, returning blends with that return, reading takes the lane as it is.
+    fn with_touch(self, at: TouchAt) -> Self {
+        match (self, at) {
+            (Term::Lane { base, .. }, TouchAt::Held) => Term::Static(base),
+            (Term::Lane { points, index, base, .. }, at) => Term::Lane { points, index, ret: at.ret(), base },
+            (t, _) => t,
+        }
+    }
+
     /// The samples of the block from its first on during which this term's Touch return runs.
     fn returning_for(&self) -> usize {
         match *self {
@@ -266,8 +290,11 @@ fn trim_term<'a>(t: &'a Track, gains: &'a GainIndexes, entry: Option<&'a TrackGa
 }
 
 /// A level stage's terms and gate for one block, and what it needs to evaluate them.
+#[derive(Clone, Copy)]
 pub(crate) struct Level<'a> {
     terms: [Term<'a>; 3],
+    /// Whether the Volume and the trim lane controls are held in Touch (the terms that can return).
+    held: [bool; 2],
     gate: crate::gate::GateRun<'a>,
 }
 
@@ -336,15 +363,48 @@ impl<'a> Level<'a> {
             let ve = entry.and_then(|e| e.vca).and_then(|i| gains.track(i));
             volume_term(v, gains, ve, None)
         });
-        Level { terms: [volume_term(t, gains, entry, Some(ramps)), trim_term(t, gains, entry, ramps), vca_term], gate }
+        let held = [touch::held(t, |p| *p == AutoParam::Volume), touch::held(t, AutoParam::is_trim_lane)];
+        Level { terms: [volume_term(t, gains, entry, Some(ramps)), trim_term(t, gains, entry, ramps), vca_term], held, gate }
     }
 
     /// The master's level stage (decision 12): its Volume term with its own return, no gate.
     pub(crate) fn master(t: &'a Track, gains: &'a GainIndexes, track: usize, ramps: &TouchRamps) -> Self {
         Level {
             terms: [volume_term(t, gains, gains.track(track), Some(ramps)), Term::Static(0.0), Term::Static(0.0)],
+            held: [touch::held(t, |p| *p == AutoParam::Volume), false],
             gate: crate::gate::GateRun::fixed(1.0),
         }
+    }
+
+    /// The Touch states `offset` samples into the block of the terms that can return (the VCA's term
+    /// returns on its own strip, not here).
+    pub(crate) fn touch_at(&self, offset: usize) -> [TouchAt; 2] {
+        let [a, b, _] = &self.terms;
+        [a.touch_at(self.held[0], offset), b.touch_at(self.held[1], offset)]
+    }
+
+    /// The stage under this snapshot with its terms' Touch states held fixed at `at` (decision 7's
+    /// detection: a term held there and released now gives its static value).
+    pub(crate) fn with_touch(mut self, at: [TouchAt; 2]) -> Self {
+        for (t, a) in self.terms.iter_mut().zip(at) {
+            *t = t.with_touch(a);
+        }
+        self
+    }
+
+    /// The stage's unrounded target at position `n`, `offset` samples into the block: per sample when
+    /// `exact`, else by the stepping where the interval allows it, as [`Self::render`] decides there.
+    pub(crate) fn target_at(&self, n: Samples, offset: usize, exact: bool) -> f64 {
+        #[cfg(test)]
+        let exact = exact || PER_SAMPLE.with(std::cell::Cell::get);
+        let mut cursors = [self.terms[0].seek(n), self.terms[1].seek(n), self.terms[2].seek(n)];
+        if !exact {
+            let c = self.chain(&mut cursors, n);
+            if c.stepped {
+                return c.y;
+            }
+        }
+        db_to_gain_f64_unrounded(self.db(&mut cursors, n, offset), FADER_CAP_DB)
     }
 
     /// `D(n)` (decision 4), summed in `f64` in the terms' order.
@@ -449,17 +509,37 @@ impl<'a> Level<'a> {
     }
 
     /// Hands `out` the stage's gain over the block of `frames` at `pos` (every sample at `pos` when
-    /// `stopped`): once, when the stage is constant over the block; else in chunks of the curves'
-    /// length, with the per-sample level and gate written into `level` and `gate`.
-    pub(crate) fn render(&mut self, pos: Samples, frames: usize, stopped: bool, level: &mut [f64], gate: &mut [f64], mut out: impl FnMut(Gain<'_>)) {
+    /// `stopped`), the level smoothed by the hand ramp `ramp` (decision 7): once, when the stage is
+    /// constant over the block; else in chunks of the curves' length, with the per-sample level and
+    /// gate written into `level` and `gate`. Returns the unrounded target at the block's last sample
+    /// and whether it was evaluated per sample there (what the hand state keeps).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render(
+        &mut self,
+        pos: Samples,
+        frames: usize,
+        stopped: bool,
+        ramp: RampRun,
+        level: &mut [f64],
+        gate: &mut [f64],
+        mut out: impl FnMut(Gain<'_>),
+    ) -> (f64, bool) {
         let at = |i: usize| if stopped { pos } else { pos.saturating_add(i as i64) };
-        let last = at(frames.saturating_sub(1));
+        let li = frames.saturating_sub(1);
+        let last = at(li);
         let mut cursors = [self.terms[0].seek(pos), self.terms[1].seek(pos), self.terms[2].seek(pos)];
         let fixed = self.gate.constant();
-        let level_fixed = fixed != Some(0.0) && self.terms.iter().all(|t| t.constant(pos, last));
-        if fixed == Some(0.0) || fixed.is_some() && level_fixed {
+        let level_fixed = ramp.ramp.idle() && fixed != Some(0.0) && self.terms.iter().all(|t| t.constant(pos, last));
+        if fixed.is_some() && level_fixed {
             let h = db_to_gain_f64_unrounded(self.db(&mut cursors, pos, 0), FADER_CAP_DB);
-            return out(Gain::Constant((h * fixed.unwrap_or(0.0)) as f32));
+            out(Gain::Constant((h * fixed.unwrap_or(0.0)) as f32));
+            return (h, true);
+        }
+        if fixed == Some(0.0) {
+            // The gate is closed throughout, so the gain is 0 whatever the level; the hand state still
+            // keeps the level's target at the block's last sample (evaluated per sample).
+            out(Gain::Constant(0.0));
+            return (self.target_at(last, li, true), true);
         }
         if level_fixed {
             // A constant level under a moving gate: the level once, the gate per sample (decision 5's
@@ -477,18 +557,19 @@ impl<'a> Level<'a> {
                 out(Gain::Moving { start, level: l, gate: g });
                 start += n;
             }
-            return;
+            return (h, true);
         }
         // Chunks of the curves' length: the values do not depend on where a chunk starts.
         let mut stack = ([0.0f64; 64], [0.0f64; 64]);
         let (level, gate) = if level.is_empty() || gate.is_empty() { (&mut stack.0[..], &mut stack.1[..]) } else { (level, gate) };
         let chunk = level.len().min(gate.len());
-        // Per sample while a Touch return runs (it starts at the block's first sample) and when
-        // stopped; else the stepping where an interval allows it.
+        // Per sample while a Touch return or a hand ramp runs (each starts at the block's first sample)
+        // and when stopped; else the stepping where an interval allows it.
         #[cfg(test)]
         let stopped = stopped || PER_SAMPLE.with(std::cell::Cell::get);
-        let exact_until = if stopped { frames } else { self.terms.iter().map(Term::returning_for).max().unwrap_or(0) };
+        let exact_until = if stopped { frames } else { self.terms.iter().map(Term::returning_for).max().unwrap_or(0).max(ramp.ramp.running_for()) };
         let mut chain = Chain { end: Samples::MIN, y: 0.0, r: 1.0, stepped: false };
+        let mut end = (0.0, true);
         let mut start = 0;
         while start < frames {
             let n = chunk.min(frames - start);
@@ -502,18 +583,22 @@ impl<'a> Level<'a> {
                         chain.y *= chain.r;
                     }
                 }
-                *h = if chain.stepped && i >= exact_until {
+                let stepped = chain.stepped && i >= exact_until;
+                let t = if stepped {
                     #[cfg(test)]
                     STEPPED.with(|c| c.set(c.get() + 1));
                     chain.y
                 } else {
                     db_to_gain_f64_unrounded(self.db(&mut cursors, p, i), FADER_CAP_DB)
                 };
+                end = (t, !stepped);
+                *h = ramp.at(i, t);
                 *m = self.gate.next();
             }
             out(Gain::Moving { start, level: level.get(..n).unwrap_or_default(), gate: gate.get(..n).unwrap_or_default() });
             start += n;
         }
+        end
     }
 }
 

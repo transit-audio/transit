@@ -169,7 +169,11 @@ impl RangeRender {
             compiler.set_io(Arc::new(m.clone()));
         }
         let next = compiler.active().checked_next().ok_or(CompileError::GenerationExhausted)?;
-        let mut env = compiler.compile(Arc::new(s.clone()), compiler.active(), next, make)?;
+        // A bounce renders as if no control were held (ADR 0058, decision 15): the copy carries the
+        // runtime `Mixer::touched` lists, which a fresh renderer would never release.
+        let mut copy = s.clone();
+        copy.tracks.iter_mut().for_each(|t| t.mixer.touched.clear());
+        let mut env = compiler.compile(Arc::new(copy), compiler.active(), next, make)?;
         let adoption = eng.adopt_plan(&mut env);
         compiler.reclaim(env);
         if adoption != Adoption::Adopted {

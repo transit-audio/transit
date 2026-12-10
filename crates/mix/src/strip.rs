@@ -309,9 +309,23 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     let StripRender { live, pos, frames, keys, .. } = *block;
     // The static trim (ADR 0058, decisions 3 and 5): the exact conversion with its +24 dB cap, the
     // phase invert as its sign, rounded once and applied by the in-place rule (exactly 1.0 leaves
-    // the input's bits; any other gain, however close to 1, is applied).
+    // the input's bits; any other gain, however close to 1, is applied). A hand change glides
+    // (decision 7): over 20 ms, or 5 ms when the sign changes, through zero by the same linear law.
     let trim = db_to_gain_f64_unrounded(f64::from(t.mixer.trim_db), TRIM_CAP_DB);
-    crate::fader::apply_constant(&mut strip.buf, frames, (if t.mixer.phase_invert { -trim } else { trim }) as f32);
+    let trim = if t.mixer.phase_invert { -trim } else { trim };
+    let rate = block.s.sample_rate.hz();
+    let (nc, ns) = (crate::hand::control_samples(rate), switch_samples(rate));
+    let snapshot = live.gains.snapshot;
+    let run = strip.ramps.trim.begin(snapshot, nc, |st| (trim, if trim.is_sign_negative() == st.last_target().is_sign_negative() { nc } else { ns }));
+    if run.ramp.idle() {
+        crate::fader::apply_constant(&mut strip.buf, frames, trim as f32);
+    } else {
+        for c in strip.buf.iter_mut() {
+            c.iter_mut().take(frames).enumerate().for_each(|(i, x)| *x = crate::fader::apply(*x, run.at(i, trim) as f32));
+        }
+    }
+    let last = if live.monitor_only { pos } else { pos.saturating_add(frames.saturating_sub(1) as i64) };
+    strip.ramps.trim.rendered(snapshot, frames, last, trim, true, [crate::hand::TouchAt::Read; 2]);
     let mut gr = 0.0f32;
     // A latent instrument delays its track like an insert does (G8), and so does an External
     // Instrument that plays (ADR 0020 decision 6).
@@ -416,12 +430,37 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let n = switch_samples(s.sample_rate.hz());
     let open = !(t.mixer.mute || soloed_out || vca.is_some_and(|v| v.mixer.mute));
     let hand = strip.gains.begin(t, open, n, frames, live.monitor_only);
+    strip.gains.nc = crate::hand::control_samples(s.sample_rate.hz());
     let lane = crate::gate::step_lane(t, crate::fader::mixer_lane(t, gains, track, crate::fader::MixerLane::Mute), &AutoParam::Mute);
     let gate = crate::gate::GateRun::new(hand, lane, n, pos, frames, live.monitor_only);
-    // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain.
-    let mut level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate);
+    // The fader stage per sample (ADR 0058, decisions 4 and 5): constant blocks take one gain; a hand
+    // change of its target glides over 20 ms before the gate (decision 7).
+    let level = crate::fader::Level::track(s, t, gains, track, &strip.touch, gate);
+    render_level(level, strip, pos, frames, live, s.sample_rate.hz(), |g, buf| g.apply_in_place(buf, frames));
+}
+
+/// Renders a level stage (a track's fader or the master's) with its hand ramp, writing through
+/// `apply`, and keeps the hand state (ADR 0058, decision 7).
+fn render_level(
+    mut level: crate::fader::Level<'_>,
+    strip: &mut Strip,
+    pos: Samples,
+    frames: usize,
+    live: &LiveInput<'_>,
+    rate: u32,
+    mut apply: impl FnMut(crate::fader::Gain<'_>, &mut [Vec<f32>]),
+) {
+    let (snapshot, nc) = (live.gains.snapshot, crate::hand::control_samples(rate));
+    let run = strip.ramps.fader.begin(snapshot, nc, |st| {
+        let (p, touch, exact) = st.at();
+        (level.with_touch(touch).target_at(p, 0, exact), nc)
+    });
+    let li = frames.saturating_sub(1);
+    let touch = level.touch_at(li);
     let Strip { buf, level: curve, gate, .. } = &mut *strip;
-    level.render(pos, frames, live.monitor_only, curve, gate, |g| g.apply_in_place(buf, frames));
+    let (t, exact) = level.render(pos, frames, live.monitor_only, run, curve, gate, |g| apply(g, buf));
+    let last = if live.monitor_only { pos } else { pos.saturating_add(li as i64) };
+    strip.ramps.fader.rendered(snapshot, frames, last, t, exact, touch);
     strip.touch.rendered(frames);
 }
 
@@ -435,6 +474,7 @@ pub(crate) fn process_master(
     frames: usize,
     transport: &Transport,
     live: &LiveInput<'_>,
+    rate: u32,
 ) {
     strip.touch.settle();
     for (dst, src) in strip.buf.iter_mut().zip(main.iter()) {
@@ -472,11 +512,9 @@ pub(crate) fn process_master(
         }
     }
     // The master's level stage per sample (ADR 0058, decision 12): its Volume term with its +12 dB
-    // cap and the in-place rule, written into the main mix.
-    let mut level = crate::fader::Level::master(t, live.gains, usize::from(strip.track), &strip.touch);
-    let Strip { buf, level: curve, gate, .. } = &mut *strip;
-    level.render(pos, frames, live.monitor_only, curve, gate, |g| g.apply_into(buf, main, frames));
-    strip.touch.rendered(frames);
+    // cap and the in-place rule, written into the main mix, with its hand ramp (decision 7).
+    let level = crate::fader::Level::master(t, live.gains, usize::from(strip.track), &strip.touch);
+    render_level(level, strip, pos, frames, live, rate, |g, buf| g.apply_into(buf, main, frames));
 }
 
 /// Below this magnitude (about -120 dBFS) a sample counts as silence for insert suspension.

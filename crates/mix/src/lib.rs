@@ -102,6 +102,7 @@ mod gate_tests;
 mod graph;
 #[cfg(test)]
 mod grid_end_tests;
+mod hand;
 mod hardware;
 mod input_meter;
 #[cfg(test)]
@@ -647,6 +648,9 @@ struct Strip {
     /// The gate's and the sends' live state (ADR 0058 G2: the hand gate counters, kept with the
     /// strip and moved with it), and this block's strip gate for its routing.
     gains: gate::StripGains,
+    /// The hand ramps' live state (ADR 0058 G4, decision 7): one allocation made with the strip on the
+    /// control thread (counted in `strip_bytes`), swapped into the strip that reuses this one.
+    ramps: Box<hand::HandRamps>,
     /// Scratch for the summing stages' per-sample gains and pan rows (one chunk, allocated by the
     /// compiler and counted in `strip_bytes`; empty in a strip shell). Nothing in it carries over.
     chunk: Vec<matrix::Chunk>,
@@ -938,6 +942,7 @@ impl Strip {
             chase: true,
             edited: false,
             gains: gate::StripGains::default(),
+            ramps: Box::default(),
             chunk: Vec::new(),
             gr: 0.0,
             clip_fx: ClipFxTable::default(),
