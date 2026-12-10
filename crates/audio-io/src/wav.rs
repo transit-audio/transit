@@ -2,7 +2,7 @@
 //! specification, `bext` per EBU Tech 3285, `ds64` per EBU Tech 3306).
 
 use crate::pcm::{PcmKind, Quantizer, deinterleave, le_u16, le_u32, le_u64, sample_format, tag, validate_buffer, validate_layout, write_interleaved};
-use crate::{AudioBuffer, AudioError, AudioInfo, BitDepth, BwfInfo, FileFormat, Result, SampleFormat};
+use crate::{AudioBuffer, AudioError, AudioInfo, BitDepth, BwfInfo, Codec, FileFormat, Result, SampleFormat};
 use std::io::{Cursor, Seek, SeekFrom, Write};
 
 const WAVE_FORMAT_PCM: u16 = 1;
@@ -37,6 +37,9 @@ struct Fmt {
     block_align: u16,
     bits: u16,
     valid_bits: u16,
+    /// The depth the header declares: the bits per sample, or `WAVE_FORMAT_EXTENSIBLE`'s valid
+    /// bits when it gives them; `None` when the valid bits exceed the container (contradictory).
+    declared_bits: Option<u16>,
 }
 
 fn parse_fmt(c: &[u8]) -> Result<Fmt> {
@@ -48,13 +51,16 @@ fn parse_fmt(c: &[u8]) -> Result<Fmt> {
         block_align: le_u16(c, 12).ok_or_else(short)?,
         bits: le_u16(c, 14).unwrap_or(0),
         valid_bits: 0,
+        declared_bits: None,
     };
     fmt.valid_bits = fmt.bits;
+    fmt.declared_bits = Some(fmt.bits).filter(|&b| b > 0);
     if fmt.tag == WAVE_FORMAT_EXTENSIBLE {
         // cbSize(2) validBits(2) channelMask(4) subFormat GUID(16)
         if let (Some(valid), Some(sub)) = (le_u16(c, 18), le_u16(c, 24)) {
             if valid != 0 {
                 fmt.valid_bits = valid;
+                fmt.declared_bits = (valid <= fmt.bits).then_some(valid);
             }
             fmt.tag = sub;
         } else {
@@ -211,7 +217,7 @@ pub(crate) fn parse_sized(b: &[u8], total: usize) -> Result<WavParse> {
         return Err(AudioError::Malformed("WAV declares a zero sample rate".into()));
     }
     let channels = usize::from(fmt.channels);
-    let (kind, sample_format) = match (fmt.tag, fmt.bits) {
+    let (kind, sample_format, codec) = match (fmt.tag, fmt.bits) {
         (WAVE_FORMAT_PCM, bits @ 1..=32) => {
             let bytes = usize::from(bits.div_ceil(8));
             let sf = match fmt.valid_bits.min(bits) {
@@ -220,10 +226,10 @@ pub(crate) fn parse_sized(b: &[u8], total: usize) -> Result<WavParse> {
                 17..=24 => SampleFormat::Int24,
                 _ => SampleFormat::Int32,
             };
-            (PcmKind::Int { bytes, big_endian: false, unsigned: bytes == 1 }, sf)
+            (PcmKind::Int { bytes, big_endian: false, unsigned: bytes == 1 }, sf, Codec::Pcm)
         }
-        (WAVE_FORMAT_IEEE_FLOAT, 32) => (PcmKind::Float { bytes: 4, big_endian: false }, SampleFormat::Float32),
-        (WAVE_FORMAT_IEEE_FLOAT, 64) => (PcmKind::Float { bytes: 8, big_endian: false }, SampleFormat::Float64),
+        (WAVE_FORMAT_IEEE_FLOAT, 32) => (PcmKind::Float { bytes: 4, big_endian: false }, SampleFormat::Float32, Codec::Float),
+        (WAVE_FORMAT_IEEE_FLOAT, 64) => (PcmKind::Float { bytes: 8, big_endian: false }, SampleFormat::Float64, Codec::Float),
         (WAVE_FORMAT_PCM | WAVE_FORMAT_IEEE_FLOAT, bits) => {
             return Err(AudioError::Unsupported(format!("WAV format {} with {bits} bits per sample", fmt.tag)));
         }
@@ -236,7 +242,16 @@ pub(crate) fn parse_sized(b: &[u8], total: usize) -> Result<WavParse> {
     let (data_start, data_len) = data.ok_or_else(|| AudioError::Malformed("WAV has no data chunk".into()))?;
     let frames = (data_len / block) as u64;
     Ok(WavParse::Native(WavLayout {
-        info: AudioInfo { format: FileFormat::Wav, sample_format, sample_rate: fmt.sample_rate, channels: fmt.channels, frames, bwf },
+        info: AudioInfo {
+            format: FileFormat::Wav,
+            sample_format,
+            sample_rate: fmt.sample_rate,
+            channels: fmt.channels,
+            frames,
+            bwf,
+            codec,
+            bits: if codec == Codec::Float { Some(fmt.bits) } else { fmt.declared_bits },
+        },
         kind,
         data_start,
         data_len,

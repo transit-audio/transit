@@ -301,6 +301,8 @@ fn info(head: &Head, frames: u64) -> AudioInfo {
         channels: head.channels as u16,
         frames,
         bwf: None,
+        codec: crate::Codec::Opus,
+        bits: None,
     }
 }
 

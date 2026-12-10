@@ -2,7 +2,7 @@
 //! AIFF-C draft: big-endian IFF chunks, 80-bit IEEE extended sample rate).
 
 use crate::pcm::{PcmKind, Quantizer, be_u16, be_u32, deinterleave, sample_format, tag, validate_buffer, validate_layout, write_interleaved};
-use crate::{AudioBuffer, AudioError, AudioInfo, BitDepth, FileFormat, Result, SampleFormat};
+use crate::{AudioBuffer, AudioError, AudioInfo, BitDepth, Codec, FileFormat, Result, SampleFormat};
 use std::io::{Cursor, Seek, SeekFrom, Write};
 
 /// AIFF-C version 1 timestamp for the FVER chunk.
@@ -133,18 +133,29 @@ pub(crate) fn parse_sized(b: &[u8], total: usize) -> Result<AiffParse> {
         };
         Ok((PcmKind::Int { bytes, big_endian, unsigned: false }, sf))
     };
-    let (kind, sample_format) = match &compression {
-        b"NONE" | b"twos" => int_kind(true)?,
-        b"sowt" => int_kind(false)?,
-        b"fl32" | b"FL32" => (PcmKind::Float { bytes: 4, big_endian: true }, SampleFormat::Float32),
-        b"fl64" | b"FL64" => (PcmKind::Float { bytes: 8, big_endian: true }, SampleFormat::Float64),
+    // The COMM sample size is the declared depth of integer data (1 to 32, checked above); a float
+    // type declares its own.
+    let (kind, sample_format, codec, depth) = match &compression {
+        b"NONE" | b"twos" => int_kind(true).map(|(k, sf)| (k, sf, Codec::Pcm, bits as u16))?,
+        b"sowt" => int_kind(false).map(|(k, sf)| (k, sf, Codec::Pcm, bits as u16))?,
+        b"fl32" | b"FL32" => (PcmKind::Float { bytes: 4, big_endian: true }, SampleFormat::Float32, Codec::Float, 32),
+        b"fl64" | b"FL64" => (PcmKind::Float { bytes: 8, big_endian: true }, SampleFormat::Float64, Codec::Float, 64),
         _ => return Ok(AiffParse::Foreign),
     };
     let (data_start, data_len) = ssnd.unwrap_or((total, 0));
     let block = kind.bytes().saturating_mul(channels as usize).max(1);
     let frames = u64::from(frames).min((data_len / block) as u64);
     Ok(AiffParse::Native(AiffLayout {
-        info: AudioInfo { format: FileFormat::Aiff, sample_format, sample_rate, channels: channels as u16, frames, bwf: None },
+        info: AudioInfo {
+            format: FileFormat::Aiff,
+            sample_format,
+            sample_rate,
+            channels: channels as u16,
+            frames,
+            bwf: None,
+            codec,
+            bits: Some(depth),
+        },
         kind,
         data_start,
         data_len,

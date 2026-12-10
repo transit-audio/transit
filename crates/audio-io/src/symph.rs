@@ -7,8 +7,14 @@ use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{
     CODEC_TYPE_AAC, CODEC_TYPE_ADPCM_G722, CODEC_TYPE_ADPCM_G726, CODEC_TYPE_ADPCM_G726LE, CODEC_TYPE_ADPCM_IMA_QT, CODEC_TYPE_ADPCM_IMA_WAV,
     CODEC_TYPE_ADPCM_MS, CODEC_TYPE_ALAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP1, CODEC_TYPE_MP2, CODEC_TYPE_MP3, CODEC_TYPE_NULL, CODEC_TYPE_OPUS,
-    CODEC_TYPE_PCM_ALAW, CODEC_TYPE_PCM_F32BE, CODEC_TYPE_PCM_F32LE, CODEC_TYPE_PCM_F64BE, CODEC_TYPE_PCM_F64LE, CODEC_TYPE_PCM_MULAW,
-    CODEC_TYPE_VORBIS, CodecParameters, CodecType, Decoder, DecoderOptions,
+    CODEC_TYPE_PCM_ALAW, CODEC_TYPE_PCM_F32BE, CODEC_TYPE_PCM_F32BE_PLANAR, CODEC_TYPE_PCM_F32LE, CODEC_TYPE_PCM_F32LE_PLANAR, CODEC_TYPE_PCM_F64BE,
+    CODEC_TYPE_PCM_F64BE_PLANAR, CODEC_TYPE_PCM_F64LE, CODEC_TYPE_PCM_F64LE_PLANAR, CODEC_TYPE_PCM_MULAW, CODEC_TYPE_PCM_S8,
+    CODEC_TYPE_PCM_S8_PLANAR, CODEC_TYPE_PCM_S16BE, CODEC_TYPE_PCM_S16BE_PLANAR, CODEC_TYPE_PCM_S16LE, CODEC_TYPE_PCM_S16LE_PLANAR,
+    CODEC_TYPE_PCM_S24BE, CODEC_TYPE_PCM_S24BE_PLANAR, CODEC_TYPE_PCM_S24LE, CODEC_TYPE_PCM_S24LE_PLANAR, CODEC_TYPE_PCM_S32BE,
+    CODEC_TYPE_PCM_S32BE_PLANAR, CODEC_TYPE_PCM_S32LE, CODEC_TYPE_PCM_S32LE_PLANAR, CODEC_TYPE_PCM_U8, CODEC_TYPE_PCM_U8_PLANAR,
+    CODEC_TYPE_PCM_U16BE, CODEC_TYPE_PCM_U16BE_PLANAR, CODEC_TYPE_PCM_U16LE, CODEC_TYPE_PCM_U16LE_PLANAR, CODEC_TYPE_PCM_U24BE,
+    CODEC_TYPE_PCM_U24BE_PLANAR, CODEC_TYPE_PCM_U24LE, CODEC_TYPE_PCM_U24LE_PLANAR, CODEC_TYPE_PCM_U32BE, CODEC_TYPE_PCM_U32BE_PLANAR,
+    CODEC_TYPE_PCM_U32LE, CODEC_TYPE_PCM_U32LE_PLANAR, CODEC_TYPE_VORBIS, CodecParameters, CodecType, Decoder, DecoderOptions,
 };
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::{FormatOptions, FormatReader};
@@ -17,7 +23,7 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Instantiate;
 
 use crate::pcm::{MAX_DECODE_SAMPLES, be_u32};
-use crate::{AudioBuffer, AudioError, AudioInfo, FileFormat, Result, SampleFormat};
+use crate::{AudioBuffer, AudioError, AudioInfo, Codec, FileFormat, Result, SampleFormat};
 
 /// The most frames a packet may declare: decoders allocate a packet's frames up front, and ALAC
 /// takes its frame length from the file (encoders use 4096).
@@ -122,6 +128,74 @@ fn sample_format_of(p: &CodecParameters) -> SampleFormat {
     }
 }
 
+/// The codec's identity (PCM's many layouts as one, float apart).
+fn codec_of(c: CodecType) -> Codec {
+    const PCM: [CodecType; 28] = [
+        CODEC_TYPE_PCM_S32LE,
+        CODEC_TYPE_PCM_S32LE_PLANAR,
+        CODEC_TYPE_PCM_S32BE,
+        CODEC_TYPE_PCM_S32BE_PLANAR,
+        CODEC_TYPE_PCM_S24LE,
+        CODEC_TYPE_PCM_S24LE_PLANAR,
+        CODEC_TYPE_PCM_S24BE,
+        CODEC_TYPE_PCM_S24BE_PLANAR,
+        CODEC_TYPE_PCM_S16LE,
+        CODEC_TYPE_PCM_S16LE_PLANAR,
+        CODEC_TYPE_PCM_S16BE,
+        CODEC_TYPE_PCM_S16BE_PLANAR,
+        CODEC_TYPE_PCM_S8,
+        CODEC_TYPE_PCM_S8_PLANAR,
+        CODEC_TYPE_PCM_U32LE,
+        CODEC_TYPE_PCM_U32LE_PLANAR,
+        CODEC_TYPE_PCM_U32BE,
+        CODEC_TYPE_PCM_U32BE_PLANAR,
+        CODEC_TYPE_PCM_U24LE,
+        CODEC_TYPE_PCM_U24LE_PLANAR,
+        CODEC_TYPE_PCM_U24BE,
+        CODEC_TYPE_PCM_U24BE_PLANAR,
+        CODEC_TYPE_PCM_U16LE,
+        CODEC_TYPE_PCM_U16LE_PLANAR,
+        CODEC_TYPE_PCM_U16BE,
+        CODEC_TYPE_PCM_U16BE_PLANAR,
+        CODEC_TYPE_PCM_U8,
+        CODEC_TYPE_PCM_U8_PLANAR,
+    ];
+    const FLOAT: [CodecType; 8] = [
+        CODEC_TYPE_PCM_F32LE,
+        CODEC_TYPE_PCM_F32LE_PLANAR,
+        CODEC_TYPE_PCM_F32BE,
+        CODEC_TYPE_PCM_F32BE_PLANAR,
+        CODEC_TYPE_PCM_F64LE,
+        CODEC_TYPE_PCM_F64LE_PLANAR,
+        CODEC_TYPE_PCM_F64BE,
+        CODEC_TYPE_PCM_F64BE_PLANAR,
+    ];
+    const ADPCM: [CodecType; 6] = [
+        CODEC_TYPE_ADPCM_G722,
+        CODEC_TYPE_ADPCM_G726,
+        CODEC_TYPE_ADPCM_G726LE,
+        CODEC_TYPE_ADPCM_MS,
+        CODEC_TYPE_ADPCM_IMA_WAV,
+        CODEC_TYPE_ADPCM_IMA_QT,
+    ];
+    match c {
+        c if PCM.contains(&c) => Codec::Pcm,
+        c if FLOAT.contains(&c) => Codec::Float,
+        c if ADPCM.contains(&c) => Codec::Adpcm,
+        c if c == CODEC_TYPE_PCM_ALAW => Codec::ALaw,
+        c if c == CODEC_TYPE_PCM_MULAW => Codec::MuLaw,
+        c if c == CODEC_TYPE_FLAC => Codec::Flac,
+        c if c == CODEC_TYPE_ALAC => Codec::Alac,
+        c if c == CODEC_TYPE_OPUS => Codec::Opus,
+        c if c == CODEC_TYPE_VORBIS => Codec::Vorbis,
+        c if c == CODEC_TYPE_MP1 => Codec::Mp1,
+        c if c == CODEC_TYPE_MP2 => Codec::Mp2,
+        c if c == CODEC_TYPE_MP3 => Codec::Mp3,
+        c if c == CODEC_TYPE_AAC => Codec::Aac,
+        _ => Codec::Other,
+    }
+}
+
 fn info_of(reader: &dyn FormatReader, detected: FileFormat) -> Result<(u32, AudioInfo)> {
     let track = reader
         .tracks()
@@ -132,6 +206,10 @@ fn info_of(reader: &dyn FormatReader, detected: FileFormat) -> Result<(u32, Audi
     let sample_rate = p.sample_rate.filter(|&r| r > 0).ok_or_else(|| AudioError::Malformed("unknown sample rate".into()))?;
     let channels = p.channels.map(|c| c.count()).unwrap_or(0);
     let channels = u16::try_from(channels).map_err(|_| AudioError::Unsupported("too many channels".into()))?;
+    let codec = codec_of(p.codec);
+    // The container's declared depth, for a codec that has one (never for a lossy or unnamed one).
+    let bits =
+        if codec.is_lossy() || codec == Codec::Other { None } else { p.bits_per_sample.and_then(|b| u16::try_from(b).ok()).filter(|&b| b > 0) };
     Ok((
         track.id,
         AudioInfo {
@@ -141,6 +219,8 @@ fn info_of(reader: &dyn FormatReader, detected: FileFormat) -> Result<(u32, Audi
             channels,
             frames: p.n_frames.unwrap_or(0),
             bwf: None,
+            codec,
+            bits,
         },
     ))
 }

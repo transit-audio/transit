@@ -11,6 +11,8 @@
 //!   transit's only lossy export. Ogg Opus also reads back through the same libopus decoder.
 //! * [`wav_float_header`] heads a float WAV written while it grows (recording).
 //! * [`wav_cues`] / [`wav_tempo`] read a WAV's cue points with labels and its `acid` tempo.
+//! * [`probe_format`] reads a file's own rate, exact declared bit depth and codec without decoding;
+//!   [`FormatProbes`] does it off the calling thread and keeps each answer in memory per key.
 //! * [`peaks`] builds multi-resolution min/max overviews for waveform drawing.
 //! * [`FileEncoder`] writes the same formats block by block into any `Write + Seek`, so a file
 //!   of any length never has to fit in memory.
@@ -23,6 +25,9 @@ mod blocks;
 mod buffer;
 mod caf;
 mod flac;
+mod format_probe;
+#[cfg(test)]
+mod format_probe_tests;
 mod metadata;
 mod mp4;
 mod ogg;
@@ -36,6 +41,7 @@ mod wav_cues;
 
 pub use blocks::{BlockReader, MAX_HELD_BYTES, ReadSeek};
 pub use buffer::AudioBuffer;
+pub use format_probe::{FormatProbes, FormatState, Opener, PROBE_PREFIX_BYTES, probe_format};
 pub use metadata::probe_metadata;
 pub use opus::{
     DEFAULT_OPUS_KBPS, DEFAULT_OPUS_MONO_KBPS, OPUS_BITRATES_KBPS, OPUS_MONO_BITRATES_KBPS, default_opus_kbps, opus_bitrates_kbps, opus_granules,
@@ -97,6 +103,43 @@ pub enum SampleFormat {
     Compressed,
 }
 
+/// The codec a file's audio is stored in: its identity, beside the container family of
+/// [`FileFormat`] (a WAV may hold PCM, float or A-law).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Codec {
+    /// Integer PCM, either byte order.
+    Pcm,
+    /// IEEE float PCM.
+    Float,
+    Flac,
+    Alac,
+    Opus,
+    Vorbis,
+    /// MPEG-1/2 audio layer I.
+    Mp1,
+    /// MPEG-1/2 audio layer II.
+    Mp2,
+    /// MPEG-1/2 audio layer III.
+    Mp3,
+    Aac,
+    /// G.711 A-law.
+    ALaw,
+    /// G.711 µ-law.
+    MuLaw,
+    /// Any ADPCM variant.
+    Adpcm,
+    /// A codec this crate does not name.
+    #[default]
+    Other,
+}
+
+impl Codec {
+    /// A lossy codec has no bit depth to show; its name is shown instead (ADR 0056 decision 2.9).
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Self::Opus | Self::Vorbis | Self::Mp1 | Self::Mp2 | Self::Mp3 | Self::Aac | Self::ALaw | Self::MuLaw | Self::Adpcm)
+    }
+}
+
 /// Broadcast Wave (`bext`) metadata.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BwfInfo {
@@ -120,6 +163,15 @@ pub struct AudioInfo {
     pub channels: u16,
     pub frames: u64,
     pub bwf: Option<BwfInfo>,
+    /// The codec the audio is stored in.
+    #[serde(default)]
+    pub codec: Codec,
+    /// The bit depth the header declares, exactly (a 20-bit FLAC or AIFF is 20, a WAV's
+    /// `WAVE_FORMAT_EXTENSIBLE` valid bits are its depth); `None` for a lossy codec or a header that
+    /// declares none consistently. Never inferred from `sample_format`, whose integer variants
+    /// bucket depths (ADR 0056 decision 2.9).
+    #[serde(default)]
+    pub bits: Option<u16>,
 }
 
 impl AudioInfo {

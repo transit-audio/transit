@@ -1,6 +1,6 @@
 //! Header-only probing for folder admission. Never constructs an audio decoder.
 
-use crate::{AudioError, AudioInfo, FileFormat, Result, SampleFormat, aiff, wav};
+use crate::{AudioError, AudioInfo, Codec, FileFormat, Result, SampleFormat, aiff, wav};
 use std::io::{Read, Seek, SeekFrom};
 
 /// Probe WAV, AIFF or FLAC without reading sample bodies. Chunk payloads unrelated to the
@@ -105,5 +105,14 @@ fn flac_info(input: &mut impl Read) -> Result<AudioInfo> {
         17..=24 => SampleFormat::Int24,
         _ => SampleFormat::Int32,
     };
-    Ok(AudioInfo { format: FileFormat::Flac, sample_format, sample_rate: rate, channels, frames, bwf: None })
+    Ok(AudioInfo {
+        format: FileFormat::Flac,
+        sample_format,
+        sample_rate: rate,
+        channels,
+        frames,
+        bwf: None,
+        codec: Codec::Flac,
+        bits: Some(u16::from(bits)),
+    })
 }
