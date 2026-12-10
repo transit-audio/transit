@@ -183,7 +183,9 @@ if [ -n "${TRANSIT_ICON_CAR:-}" ]; then
   # A prebuilt catalog was listed where it was compiled. This host's assetutil may be too old to
   # read a catalog from Xcode 26; when it can read it, the icon's name must be in it.
   if assetutil --info "$APP/Contents/Resources/Assets.car" >"$WORK/assetutil.json" 2>/dev/null; then
-    grep -q '"transit"' "$WORK/assetutil.json" ||
+    # The property: the catalog holds an entry whose Name is the icon's name (assetutil prints
+    # `"Name" : "transit",`; the pattern tolerates its spacing).
+    grep -Eq '"Name"[[:space:]]*:[[:space:]]*"transit"' "$WORK/assetutil.json" ||
       { cat "$WORK/assetutil.json" >&2; echo "error: assetutil lists nothing named 'transit' in Contents/Resources/Assets.car (listing above)" >&2; exit 1; }
     echo "==> app icon: assetutil on this host lists 'transit' in Contents/Resources/Assets.car"
   else
