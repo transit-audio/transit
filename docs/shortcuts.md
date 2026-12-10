@@ -103,6 +103,30 @@ and 440 points); 24 points is the smallest track height, where Decrease leaves a
 Preset sizes and the current value are in **View > Appearance > Interface zoom**.
 See the [user guide](user-guide.md) for display scaling and plug-in editor behavior.
 
+## Audio editor
+
+| Scope | Action | Keys |
+|---|---|---|
+| Global | Editor | Ctrl+Alt+K |
+| Audio editor | Zoom In | +, =, Shift+Plus |
+| Audio editor | Zoom Out | - |
+| Audio editor | Zoom to Clip | Z |
+| Audio editor | Zoom Back | X |
+| Audio editor | Scroll Earlier a Page | PageUp |
+| Audio editor | Scroll Later a Page | PageDown |
+| Audio editor | Taller Pane | Alt+Shift+Up |
+| Audio editor | Shorter Pane | Alt+Shift+Down |
+| Audio editor | Return to the Arrangement | Escape |
+
+Ctrl+Alt+K shows or hides the Editor tab for the selected clip: the piano roll for MIDI, the audio
+editor for audio. The audio editor's keys apply while it has the keyboard (after a click in it) and
+no text field does; they run before the arrangement's, so + and − zoom the editor there. + and −
+zoom about the playhead when it is in view, else about the view's center. Z fits the clip (Ableton
+Live's Z, which zooms to the selection; the editor has no range yet) and X returns to the view
+before it. Alt+Shift+Up and Down resize the pane by 20 points, from 160 up to the window's limit;
+the piano roll shares the height. Escape gives the keyboard back to the arrangement without closing
+the editor.
+
 ## Piano roll
 
 | Scope | Action | Keys |

@@ -31,9 +31,11 @@ anywhere else applies it too and hands the keyboard back at once (so the browser
 and every shortcut work again), and **Escape** gives the typing up. Text the field cannot take
 changes nothing and the reason shows; after Enter it stays in the field to fix.
 
-## Lower panes: Piano Roll, Mixer, Devices
+## Lower panes: Editor, Mixer, Devices
 
-The tabs under the arrangement toggle: click the **Mixer** or **Devices** tab to show its pane,
+The tabs under the arrangement toggle: click the **Editor** tab (or press Ctrl+Alt+K) to edit the
+selected clip, MIDI in the piano roll and audio in the audio editor; with nothing selected or open
+it shows an empty Editor that a click on a clip fills. Click the **Mixer** or **Devices** tab to show its pane,
 and click it again to hide it. The two panes are independent and can both be open at once, the
 Devices pane at the bottom and the Mixer above it; **View > Mixer**, **View > Devices** and their
 shortcuts (Ctrl+Alt+M, Ctrl+Alt+L; Cmd+Alt on macOS) toggle them the same way. The tab strip
@@ -112,6 +114,37 @@ Clicking empty grid clears the selection and marks where step entry begins; it n
 - A new note goes to the clip whose span you draw it in, the foreground first. Outside every open clip it is refused, and a status line says so.
 - N toggles Focus Mode, or hold N for momentary focus: the other clips' notes dim, and only the foreground clip is edited. Double-click a note to focus its clip without deleting it. With one clip open, double-click still deletes the note.
 - Step entry, the controller lane and the clip-end handle work on the foreground clip.
+
+## Audio clip editor
+
+Double-click an audio clip (or select it and press Ctrl+Alt+K) and the Editor tab shows it, in
+the same place and at the same height as the piano roll. While the Editor is open, a click that
+selects one clip shows that clip, switching between the piano roll and the audio editor by the
+clip's kind; selecting several clips leaves it where it is. The clip being edited carries a thin
+blue bar along its bottom in the arrangement. This first version shows the clip; editing it in
+the editor comes in the next steps.
+
+- **The header** shows the clip's color and name, then the file: its name, the file's own sample
+  rate, bit depth and channels as its header declares them (`44.1 kHz · 24 bit · stereo, played
+  at 48 kHz` when the file's rate differs from the session's), and its length. While the file is
+  read, or when it is missing or unreadable, only the channels and the length show; a recording
+  not yet saved says `not saved yet`. In a narrow window the file line gives way first, then the
+  name shortens; the whole text is in the tooltip.
+- **The waveform** lies on the session's timeline under the bar ruler: the part of the file the
+  clip plays is bright, the rest of the file before and after it is dim, also past the end of a
+  looped clip. A looped clip shows its loop brace above the ruler and its repeats. Each channel
+  has its own lane up to eight, labeled L and R or by number while the lanes are tall enough.
+- **The rulers:** bars and beats above, the position in the file below. Click either to place the
+  playhead there, snapped to the arrangement's grid (Shift: not snapped); drag the bar ruler up or
+  down to zoom.
+- **Zoom and scroll:** the wheel scrolls time, Ctrl+wheel or a pinch zooms about the pointer, +
+  and − zoom about the playhead, **Z** (or the Zoom to Clip button) fits the clip and **X** goes
+  back, Page Up and Page Down move a screen. Alt+Shift+Up and Alt+Shift+Down make the pane taller
+  or shorter, and Escape gives the keyboard back to the arrangement.
+- **While playing,** the editor scrolls along only while the playhead is inside the clip, as the
+  piano roll does; a muted clip or an inactive track shows no moving playhead.
+- **Tags** at the top right of the waveform say what applies: `frozen`, `edit-locked`, `track
+  inactive`, `muted`. A missing file is hatched with a card naming it.
 
 ## Trimming a MIDI clip
 

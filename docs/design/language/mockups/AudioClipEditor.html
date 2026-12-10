@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The audio clip editor's approved mockup (#515), added with step 3a as the repository keeps approved
+     mockups (#778). A picture: ADR 0067 governs where they differ. No external resources. -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Audio Clip Editor</title>
+<style>
+:root{
+  --bg-window:#131518; --bg-titlebar:#16181B; --panel:#1A1D21; --raised:#22262B; --inset:#0D0F11; --selected:#2A2F35;
+  --line:#2B3036; --line-inset:#23272C; --line-strong:#383E46; --grid:#1C1F23;
+  --text:#E7E9EC; --muted:#A7ADB6; --faint:#8C939D; --ghost:#4A5260; --arrow:#585F69;
+  --signal:#4C9EFF; --hot:#FF6B5B; --loop:#D05DAD; --ruler:#23282D; --lane:#171A1D; --lane-alt:#1A1E22;
+  --cursor:#E1E1E3; --ink-dark:#131518; --hover:#2E333A; --option:#1E2A38; --unavail:#1E2125;
+  --sans:"IBM Plex Sans","Segoe UI",system-ui,-apple-system,sans-serif;
+  --mono:"IBM Plex Mono",Consolas,"SF Mono",Menlo,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg-window);color:var(--text);font-family:var(--sans);font-size:12px}
+.page{max-width:1400px;margin:0 auto;padding:16px}
+h1{font-size:15px;font-weight:600;margin:0 0 4px}
+h2{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:20px 0 8px}
+p.lead{color:var(--muted);margin:0 0 12px;max-width:900px;line-height:1.5}
+.controls{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0 12px}
+.controls .grp{display:flex;gap:4px;align-items:center;padding-right:10px;margin-right:4px;border-right:1px solid var(--line)}
+.controls .grp:last-child{border-right:0}
+.controls label.cap{color:var(--faint);font-size:11px;margin-right:2px}
+button.t{height:24px;border-radius:4px;border:1px solid var(--line);background:var(--raised);color:var(--muted);font:600 11px var(--sans);padding:0 8px;cursor:pointer}
+button.t.on{background:var(--option);border-color:var(--signal);color:var(--signal)}
+button.t:focus-visible{outline:1.5px solid var(--signal);outline-offset:2px}
+select.dd{height:24px;background:var(--inset);border:1px solid var(--line);color:var(--text);border-radius:5px;font:400 12px var(--sans);padding:0 4px}
+.frame{border:1px solid var(--line-strong);border-radius:8px;overflow:hidden;background:var(--bg-window)}
+.frame-cap{color:var(--faint);font-size:11px;margin:6px 0 2px}
+.scalewrap{overflow-x:auto}
+/* Pane */
+.pane{display:flex;flex-direction:column;background:var(--panel);border-top:1px solid var(--line-strong)}
+.hdr{height:33px;flex:none;display:flex;align-items:center;background:var(--bg-titlebar);border-bottom:1px solid var(--line);padding:0 8px;gap:10px;white-space:nowrap;overflow:hidden}
+.tab{font:500 12px var(--sans);color:var(--faint);height:33px;display:flex;align-items:center;padding:0 6px;position:relative}
+.tab.on{color:var(--text)}
+.tab.on::after{content:"";position:absolute;left:6px;right:6px;bottom:0;height:2px;background:var(--signal)}
+.div{width:1px;height:18px;background:var(--line)}
+.chip{width:10px;height:10px;border-radius:2px;flex:none}
+.cname{font:500 13px var(--sans);color:var(--text)}
+.fline{font:400 11px var(--mono);color:var(--faint);overflow:hidden;text-overflow:ellipsis;min-width:0;flex:1}
+.hright{display:flex;gap:6px;align-items:center;flex:none}
+.snap{height:24px;display:flex;align-items:center;gap:4px;background:var(--inset);border:1px solid var(--line);border-radius:5px;padding:0 6px;font:500 11px var(--mono);color:var(--text)}
+.ibtn{width:26px;height:26px;display:flex;align-items:center;justify-content:center;border-radius:5px;color:var(--muted)}
+.body{flex:1;display:flex;min-height:0}
+.col{width:272px;flex:none;background:var(--panel);border-right:1px solid var(--line);overflow-y:auto;padding:6px 12px 8px;position:relative;scrollbar-width:thin;scrollbar-color:var(--ghost) transparent}
+.sec{height:18px;display:flex;align-items:center;justify-content:space-between;font:600 11px var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.sec .chev{color:var(--faint);margin-right:4px;font-size:9px}
+.row{height:28px;display:flex;align-items:center;gap:8px}
+.lbl{font:400 12px var(--sans);color:var(--muted);width:56px;flex:none}
+.lbl.auto{width:auto}
+.fld{height:24px;background:var(--inset);border:1px solid var(--line);border-radius:5px;font:500 11px var(--mono);color:var(--text);display:flex;align-items:center;justify-content:flex-end;padding:0 8px;gap:3px}
+.fld .u{color:var(--faint)}
+.fld.unavail{background:var(--unavail);border-color:var(--line-inset);color:var(--arrow)}
+.fld.unavail .u{color:var(--arrow)}
+.fld.dash{justify-content:center;color:var(--faint)}
+.tg{height:24px;border-radius:4px;border:1px solid var(--line);background:var(--raised);color:var(--muted);font:600 11px var(--sans);padding:0 10px;display:flex;align-items:center}
+.tg.on.opt{background:var(--option);border-color:var(--signal);color:var(--signal)}
+.tg.on.mute{background:var(--text);border-color:var(--text);color:var(--bg-window)}
+.tg.unavail{background:var(--unavail);color:var(--arrow);border-color:var(--line)}
+.sw{width:34px;height:20px;border-radius:10px;background:var(--line-strong);position:relative;flex:none}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:14px;height:14px;border-radius:7px;background:var(--muted)}
+.sw.on{background:var(--signal)}
+.sw.on::after{left:17px;background:#fff}
+.drift{font:400 11px var(--mono);color:var(--faint);white-space:nowrap}
+select.shape{height:24px;width:96px;background:var(--inset);border:1px solid var(--line);color:var(--text);border-radius:5px;font:400 12px var(--sans)}
+.stack{flex:1;position:relative;min-width:0}
+.stack canvas{display:block;width:100%;height:100%}
+.status{height:22px;background:var(--bg-titlebar);border-top:1px solid var(--line);display:flex;align-items:center;gap:6px;padding:0 10px;font:400 12px var(--sans);color:var(--text)}
+.status .ok{color:var(--faint)}
+.empty{flex:1;display:flex;align-items:center;justify-content:center;color:var(--faint);font:400 11px var(--sans)}
+/* lists */
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:820px){.cols{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line-strong);border-radius:8px;padding:12px 16px}
+.card ol,.card ul{margin:0;padding-left:20px;line-height:1.55;color:var(--text)}
+.card li{margin-bottom:6px}
+.card .def{color:var(--signal);font-weight:600}
+.card .alt{color:var(--faint)}
+.legend{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:6px 16px;color:var(--muted);font-size:12px;line-height:1.45}
+.legend b{color:var(--text);font-weight:500}
+code{font-family:var(--mono);font-size:11px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Audio clip editor (#515): a picture of the approved design; ADR 0067 governs</h1>
+  <p class="lead">transit's Editor tab with an audio clip open, drawn in the design language's dark set (IBM Plex faces approximated by system fonts; colors from <code>tokens.json</code>). This page is a picture, not a specification: the accepted record, ADR 0067 (the design hand-off of ADR 0056), governs wherever the two differ, and each part is built in the installment the record names. Sizes are points; the 1.5 button shows the reference scaling. Everything here is a setting on the clip: no audio file changes.</p>
+
+  <div class="controls" id="controls">
+    <div class="grp"><label class="cap">Clip</label>
+      <button class="t on" data-k="ch" data-v="2">Stereo</button><button class="t" data-k="ch" data-v="1">Mono</button></div>
+    <div class="grp"><label class="cap">Scale</label>
+      <button class="t on" data-k="scale" data-v="1">1.0</button><button class="t" data-k="scale" data-v="1.5">1.5</button></div>
+    <div class="grp"><label class="cap">State</label>
+      <button class="t" data-x="trim">Trim drag</button>
+      <button class="t on" data-x="fades">Fades</button>
+      <button class="t" data-x="env">Gain envelope</button>
+      <button class="t" data-x="rev">Reverse</button>
+      <button class="t" data-x="pitch">Speed · Pitch −3 st</button>
+      <button class="t" data-x="loop">Loop</button>
+      <button class="t" data-x="range">Range</button>
+      <button class="t" data-x="muted">Muted</button>
+      <button class="t" data-x="missing">Missing file</button>
+      <button class="t" data-x="shared">Shared with a Sampler</button>
+      <button class="t" data-x="playing">Playing</button>
+    </div>
+    <div class="grp"><label class="cap">Fade shape</label>
+      <select class="dd" id="shapeSel"><option>Linear</option><option selected>Equal Power</option><option>S-Curve</option><option>Exponential</option><option>Logarithmic</option></select></div>
+  </div>
+
+  <div class="frame-cap">Typical: the arrangement above (it keeps its zoom and scroll; the open clip keeps its selection outline and carries the open mark, the blue bar inside its bottom edge), the Editor pane at its default 340 points below.</div>
+  <div class="scalewrap"><div class="frame" id="frameMain">
+    <div id="arr" style="height:190px;position:relative"><canvas id="arrCanvas" style="width:100%;height:100%;display:block"></canvas></div>
+    <div class="pane" id="paneMain" style="height:340px"></div>
+    <div class="status" id="statusMain"></div>
+  </div></div>
+
+  <div class="frame-cap" style="margin-top:14px">Minimum height (160 points): the stack keeps every part, the well shrinks, the property column scrolls.</div>
+  <div class="scalewrap"><div class="frame"><div class="pane" id="paneMin" style="height:160px"></div></div></div>
+
+  <div class="frame-cap" style="margin-top:14px">No clip open.</div>
+  <div class="scalewrap"><div class="frame"><div class="pane" style="height:120px">
+    <div class="hdr"><span class="tab on">Editor</span><span class="tab">Mixer</span><span class="tab">Devices</span></div>
+    <div class="empty">Double-click a clip, or select one, to edit it here.</div>
+  </div></div></div>
+
+  <h2>Reading the well</h2>
+  <div class="legend">
+    <div><b>Brace strip</b> (14): the clip's loop brace in the loop hue, empty when the clip does not loop.</div>
+    <div><b>Bar ruler</b> (20): the session's bars and beats; click locates, drag up or down zooms.</div>
+    <div><b>Region strip</b> (12): blue band between the region edges; edges trim, the body slips (arrives in slice 5).</div>
+    <div><b>Well</b>: the arrangement's grid continued; the part that plays bright, the rest of the file dim, one lane per channel.</div>
+    <div><b>Fades</b>: blue curves with the arrangement's round handles; drag the curve's middle to bend it.</div>
+    <div><b>Gain line</b>: blue, on the fader taper, value at its right end; an envelope shows read-only with a lock.</div>
+    <div><b>Source ruler</b> (16): position in the file; it moves with a slip and runs backward when reversed.</div>
+    <div><b>Open mark</b>: the 2-point blue bar inside the bottom of the open clip in the arrangement.</div>
+  </div>
+
+  <h2>For the maintainer</h2>
+  <div class="cols">
+    <div class="card"><div class="sec" style="margin-bottom:8px">Decided (maintainer, 2026-12-10)</div>
+      <ol>
+        <li>The audio editor and the piano roll share one pane height.</li>
+        <li>While playing, the editor scrolls along only when the playhead is inside the clip being edited (the piano roll's rule since #785).</li>
+        <li>The gain line can be dragged from the third editor step, before Normalize.</li>
+        <li>The gain line sits where a mixer fader would put that gain; above +6 dB it stays at the top with the real value printed.</li>
+        <li>The clip being edited shows a thin blue bar along its bottom in the arrangement.</li>
+        <li>The editor ships as a format-probe step and three small steps: look, property column, handles on the wave.</li>
+        <li>Z with no range selected zooms to the whole clip.</li>
+        <li>When the Tempo group arrives, the sections collapse to make room rather than the column widening.</li>
+        <li>The unsnapped copy on macOS stays Cmd+Shift drag. <span class="alt">A check on a Mac is still owed before slice 5.</span></li>
+        <li>Past a looped clip's end the rest of the file stays drawn dim.</li>
+      </ol></div>
+    <div class="card"><div class="sec" style="margin-bottom:8px">Not in the first version</div>
+      <ul>
+        <li>Warping, stretch markers and the Tempo group (Follow Tempo comes with its own record's surface slice).</li>
+        <li>Pitch without a length change (comes with warping).</li>
+        <li>Editing the gain envelope (shown read-only).</li>
+        <li>Editing several audio clips at once; other clips of the same file outlined.</li>
+        <li>Comping in the editor.</li>
+        <li>Scrub audio and a separate audition path.</li>
+        <li>Transients, cue flags and snapping to them or to zero crossings.</li>
+        <li>Normalize.</li>
+        <li>Reverse for long recordings played from disk; deep zoom on them.</li>
+        <li>A Render menu over the offline tools.</li>
+      </ul></div>
+  </div>
+</div>
+
+<script>
+(function(){
+const C = {
+  bgTitle:'#16181B', panel:'#1A1D21', raised:'#22262B', inset:'#0D0F11', line:'#2B3036', lineInset:'#23272C', lineStrong:'#383E46',
+  text:'#E7E9EC', muted:'#A7ADB6', faint:'#8C939D', ghost:'#4A5260', arrow:'#585F69', signal:'#4C9EFF', hot:'#FF6B5B',
+  loop:'#D05DAD', ruler:'#23282D', lane:'#171A1D', laneAlt:'#1A1E22', cursor:'#E1E1E3', inkDark:'#131518',
+  gBar:'#323537', gBeat:'#242729', gSub:'#1C1F21', header:'#23262C', body:'#586C25', bar:'#9BB856', strip:'#465818',
+  body2:'#3a4f7a', bar2:'#7aa3e8', strip2:'#2f4166'
+};
+const MONO = '"IBM Plex Mono",Consolas,"SF Mono",Menlo,monospace';
+const SANS = '"IBM Plex Sans","Segoe UI",system-ui,sans-serif';
+const S = { ch:2, scale:1, fades:true, trim:false, env:false, rev:false, pitch:false, loop:false, range:false,
+            muted:false, missing:false, shared:false, playing:false, shape:'Equal Power' };
+
+// Session: 120 bpm, 4/4, so a bar is 2 s. Source file 8 s.
+const BAR = 2.0, FILE = 8.0;
+const CLIP = { start: 8.0, len: 4.0, offset: 1.0 };   // bar 5, two bars, source from 1.0 s
+const NEXT = 12.5;                                      // next clip on the track (bar 7.25)
+const VIEW = { t0: 5.0, t1: 15.0 };                     // bars 3.5 to 8.5
+
+function q(){ return S.pitch ? Math.pow(2, -3/12) : 1; }
+function clipLen(){ if(S.pitch){ const u = CLIP.len / q(); return Math.min(u, NEXT - CLIP.start); } return CLIP.len; }
+function uncutLen(){ return S.pitch ? CLIP.len / q() : CLIP.len; }
+function region(){ // trim drag state: end trimmed back by half a beat
+  return S.trim ? { len: clipLen() - 0.75 } : { len: clipLen() };
+}
+const LOOP = { ls: 0, le: 2.0 }; // clip time, one bar
+// clip time -> source seconds, extended past the region (mapping, ADR 0056 5.3)
+function srcAt(c, inClip){
+  let cc = c;
+  if (S.loop && inClip && cc >= LOOP.le) cc = LOOP.ls + ((cc - LOOP.ls) % (LOOP.le - LOOP.ls));
+  const r = q();
+  if (S.rev) { const span = CLIP.len; return CLIP.offset + span - r * cc; }
+  return CLIP.offset + r * cc;
+}
+// deterministic test signal: a drum loop
+function hash(n){ n = (n ^ 61) ^ (n >>> 16); n = n + (n << 3); n = n ^ (n >>> 4); n = Math.imul(n, 0x27d4eb2d); n = n ^ (n >>> 15); return (n >>> 0) / 4294967295; }
+function amp(s, ch){
+  if (s < 0 || s >= FILE) return 0;
+  const beat = 0.5, eighth = 0.25;
+  const tb = s % beat, te = s % eighth, bi = Math.floor(s / beat);
+  let a = 0;
+  const kick = (bi % 2 === 0) ? 1 : 0.0, snare = (bi % 2 === 1) ? 0.85 : 0;
+  a += kick * Math.exp(-tb * 9) * 0.95;
+  a += snare * Math.exp(-tb * 14) * (0.6 + 0.4 * hash(Math.floor(s * 900) + ch * 7));
+  a += 0.22 * Math.exp(-te * 40) * (0.5 + 0.5 * hash(Math.floor(s * 2000) + 11 + ch * 3));
+  a += 0.05 * hash(Math.floor(s * 3000) + ch);
+  return Math.min(1, a * (ch === 1 ? 0.92 : 1));
+}
+function fadeShape(name, t){
+  t = Math.max(0, Math.min(1, t));
+  switch(name){
+    case 'Linear': return t;
+    case 'S-Curve': return (1 - Math.cos(Math.PI * t)) / 2;
+    case 'Exponential': return t * t * t;
+    case 'Logarithmic': return 1 - Math.pow(1 - t, 3);
+    default: return Math.sin(t * Math.PI / 2);
+  }
+}
+const FADE_IN = 0.35, FADE_OUT = 0.6, GAIN_DB = -3.0;
+function envDb(c){ // read-only envelope: two breakpoints
+  const pts = [[0, 0], [1.5, 0], [2.5, -6], [3.4, -6]];
+  if (c <= pts[0][0]) return pts[0][1];
+  for (let i = 1; i < pts.length; i++) if (c <= pts[i][0]) { const [a, va] = pts[i-1], [b, vb] = pts[i]; return va + (vb - va) * (c - a) / (b - a); }
+  return pts[pts.length - 1][1];
+}
+function gainAt(c, L){
+  let db = GAIN_DB + (S.env ? envDb(c) : 0);
+  let g = Math.pow(10, db / 20);
+  if (S.fades){ if (c < FADE_IN) g *= fadeShape(S.shape, c / FADE_IN); if (c > L - FADE_OUT) g *= fadeShape(S.shape, (L - c) / FADE_OUT); }
+  return g;
+}
+// fader taper (tokens fader.taper): dB -> fraction from top
+const TAPER = [[6,0],[0,0.14],[-6,0.28],[-12,0.42],[-24,0.6],[-36,0.74],[-48,0.86],[-60,0.94]];
+function taperY(db){
+  if (db >= 6) return 0; if (db <= -60) return 0.94;
+  for (let i = 1; i < TAPER.length; i++) if (db >= TAPER[i][0]) { const [d0, f0] = TAPER[i-1], [d1, f1] = TAPER[i]; return f0 + (f1 - f0) * (d0 - db) / (d0 - d1); }
+  return 0.94;
+}
+function fmtSrc(s){ const m = Math.floor(s / 60), r = s - m * 60; return m + ':' + r.toFixed(1).padStart(4, '0'); }
+
+function setupCanvas(cv){
+  const r = cv.getBoundingClientRect(); const dpr = (window.devicePixelRatio || 1);
+  const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
+  if (cv.width !== w || cv.height !== h){ cv.width = w; cv.height = h; }
+  const g = cv.getContext('2d'); const k = w / (r.width / S.scale) ; // points to device px
+  g.setTransform(k, 0, 0, k, 0, 0);
+  return { g, W: r.width / S.scale, H: r.height / S.scale, k };
+}
+function hatch(g, x, y, w, h){
+  g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip();
+  g.strokeStyle = 'rgba(231,233,236,0.07)'; g.lineWidth = 1.5;
+  for (let i = -h; i < w + h; i += 8){ g.beginPath(); g.moveTo(x + i, y); g.lineTo(x + i + h, y + h); g.stroke(); }
+  g.restore();
+}
+function tag(g, text, xr, y){
+  g.font = '500 10px ' + MONO; const w = g.measureText(text).width + 8;
+  g.fillStyle = C.inset; g.strokeStyle = C.lineStrong; g.lineWidth = 1;
+  rr(g, xr - w, y, w, 16, 3); g.fill(); g.stroke();
+  g.fillStyle = C.muted; g.textBaseline = 'middle'; g.fillText(text, xr - w + 4, y + 8.5);
+  return w;
+}
+function rr(g, x, y, w, h, r){ g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+
+function drawStack(cv, ch, opts){
+  const { g, W, H } = setupCanvas(cv);
+  const BR = 14, RU = 20, RS = 12, SR = 16;
+  const wellY = BR + RU + RS, wellH = H - wellY - SR;
+  const tx = t => (t - VIEW.t0) / (VIEW.t1 - VIEW.t0) * W;
+  const reg = region(), L = reg.len, Lfull = clipLen();
+  const cs = CLIP.start, ce = cs + L;
+  g.clearRect(0, 0, W, H);
+  // brace strip + ruler
+  g.fillStyle = C.ruler; g.fillRect(0, 0, W, BR + RU);
+  g.fillStyle = C.line; g.fillRect(0, BR + RU - 1, W, 1);
+  g.font = '400 10px ' + MONO; g.textBaseline = 'middle';
+  for (let b = Math.floor(VIEW.t0 / BAR); b * BAR <= VIEW.t1; b++){
+    const x = tx(b * BAR);
+    g.fillStyle = C.faint; g.fillRect(x, BR + 6, 1, RU - 6); g.fillText(String(b + 1), x + 3, BR + 8);
+    for (let k = 1; k < 4; k++){ const xb = tx(b * BAR + k * BAR / 4); g.fillStyle = C.gBar; g.fillRect(xb, BR + RU - 5, 1, 4); }
+  }
+  if (S.loop){
+    const x0 = tx(cs + LOOP.ls), x1 = tx(cs + LOOP.le);
+    g.fillStyle = C.loop; rr(g, x0, 1, x1 - x0, BR - 2, 2); g.fill();
+    g.fillStyle = C.inkDark; g.font = '500 9px ' + MONO; g.fillText('5.1 – 6.1 · 1 bar', x0 + 5, BR / 2 + 0.5);
+  }
+  // region strip
+  g.fillStyle = C.panel; g.fillRect(0, BR + RU, W, RS);
+  { const x0 = tx(cs), x1 = tx(ce); g.fillStyle = 'rgba(76,158,255,0.22)'; rr(g, x0, BR + RU + 1, x1 - x0, RS - 2, 2); g.fill();
+    g.fillStyle = C.signal; g.fillRect(x0, BR + RU + 1, 2, RS - 2); g.fillRect(x1 - 2, BR + RU + 1, 2, RS - 2);
+    if (S.shared){ g.fillStyle = 'rgba(19,21,24,0.35)'; g.fillRect(x0 + 2, BR + RU + 1, x1 - x0 - 4, RS - 2); } }
+  // well
+  g.fillStyle = C.inset; g.fillRect(0, wellY, W, wellH);
+  // grid continued from the arrangement
+  for (let s16 = Math.floor(VIEW.t0 / (BAR / 16)); s16 * BAR / 16 <= VIEW.t1; s16++){
+    const x = Math.round(tx(s16 * BAR / 16));
+    g.fillStyle = (s16 % 16 === 0) ? C.gBar : (s16 % 4 === 0 ? C.gBeat : C.gSub);
+    if (s16 % 4 !== 0 && wellH < 90) continue;
+    g.fillRect(x, wellY, 1, wellH);
+  }
+  // loop band
+  if (S.loop){
+    g.fillStyle = 'rgba(208,93,173,0.10)'; g.fillRect(tx(cs + LOOP.ls), wellY, tx(cs + LOOP.le) - tx(cs + LOOP.ls), wellH);
+    g.fillStyle = 'rgba(208,93,173,0.75)';
+    for (let c = LOOP.le; c < L; c += LOOP.le - LOOP.ls) g.fillRect(tx(cs + c), wellY, 1, wellH);
+  }
+  // lanes
+  const lanes = Math.min(ch, 8), laneH = wellH / lanes;
+  for (let l = 0; l < lanes; l++){
+    const ly = wellY + l * laneH, mid = ly + laneH / 2, half = laneH / 2 - 3;
+    if (l > 0){ g.fillStyle = C.lineInset; g.fillRect(0, ly, W, 1); }
+    g.fillStyle = C.lineInset; g.fillRect(0, Math.round(mid), W, 1);
+    if (S.missing) continue;
+    const step = 1 / 1.0; // one column per point (physical px in the product)
+    for (let x = 0; x < W; x += step){
+      const t0 = VIEW.t0 + x / W * (VIEW.t1 - VIEW.t0), t1 = VIEW.t0 + (x + step) / W * (VIEW.t1 - VIEW.t0);
+      const c0 = t0 - cs, c1 = t1 - cs;
+      const inClip = c0 >= 0 && c0 < L;
+      const cutPart = S.pitch && c0 >= L && c0 < uncutLen() && !S.loop;
+      // past a looped clip's end the source continues dim through the unwrapped mapping (ADR 0056 2.1)
+      let peak = 0;
+      for (let k = 0; k < 6; k++){ const c = c0 + (c1 - c0) * k / 6; peak = Math.max(peak, amp(srcAt(c, inClip), l)); }
+      if (peak <= 0.001) continue;
+      let a = peak;
+      if (inClip) a *= Math.min(1.6, gainAt(c0, L));
+      const hgt = Math.max(0.5, Math.min(half, a * half));
+      if (inClip){ g.fillStyle = S.muted ? 'rgba(167,173,182,0.4)' : C.muted; }
+      else g.fillStyle = C.ghost;
+      if (cutPart) g.fillStyle = C.ghost;
+      g.fillRect(x, mid - hgt, step, hgt * 2);
+    }
+    if (ch > 1 || true){ if (ch > 1){ g.fillStyle = C.faint; g.font = '500 10px ' + MONO; g.textBaseline = 'top'; g.fillText(ch === 2 ? (l ? 'R' : 'L') : String(l + 1), 6, ly + 5); } }
+  }
+  if (S.missing){
+    hatch(g, 0, wellY, W, wellH);
+    const cw = 300, chh = 46, cx = W / 2 - cw / 2, cy = wellY + Math.max(4, wellH / 2 - chh / 2);
+    g.fillStyle = C.raised; g.strokeStyle = C.lineStrong; rr(g, cx, cy, cw, chh, 5); g.fill(); g.stroke();
+    g.fillStyle = C.text; g.font = '500 12px ' + SANS; g.textBaseline = 'top';
+    g.fillText(opts.file + ' is missing', cx + 12, cy + 8);
+    g.fillStyle = C.muted; g.font = '400 12px ' + SANS; g.fillText('Normalize needs the file to measure it.', cx + 12, cy + 25);
+  }
+  // region edges
+  g.fillStyle = 'rgba(76,158,255,0.6)'; g.fillRect(tx(cs), wellY, 1, wellH); g.fillRect(tx(ce), wellY, 1, wellH);
+  // range
+  if (S.range){ const x0 = tx(cs + 1.0), x1 = tx(cs + 2.0);
+    g.fillStyle = 'rgba(76,158,255,0.12)'; g.fillRect(x0, wellY, x1 - x0, wellH);
+    g.fillStyle = 'rgba(76,158,255,0.18)'; g.fillRect(x0, BR, x1 - x0, RU); }
+  // fades
+  if (S.fades && !S.missing || S.fades && S.missing){
+    g.strokeStyle = C.signal; g.lineWidth = 1.5; g.beginPath();
+    for (let i = 0; i <= 40; i++){ const c = FADE_IN * i / 40; const y = wellY + wellH - fadeShape(S.shape, c / FADE_IN) * wellH; const x = tx(cs + c); i ? g.lineTo(x, y) : g.moveTo(x, y); }
+    g.stroke(); g.beginPath();
+    for (let i = 0; i <= 40; i++){ const c = L - FADE_OUT + FADE_OUT * i / 40; const y = wellY + wellH - fadeShape(S.shape, (L - c) / FADE_OUT) * wellH; const x = tx(cs + c); i ? g.lineTo(x, y) : g.moveTo(x, y); }
+    g.stroke();
+    // arrangement's handles: round dot r4 in text with a bg rim (shown on hover; drawn here)
+    for (const c of [FADE_IN, L - FADE_OUT]){ const x = tx(cs + c); g.beginPath(); g.arc(x, wellY + 5, 4, 0, Math.PI * 2); g.fillStyle = C.text; g.fill(); g.lineWidth = 1.5; g.strokeStyle = C.inkDark; g.stroke(); }
+  }
+  // gain line
+  { const y = wellY + taperY(GAIN_DB) * wellH; const x0 = tx(cs), x1 = tx(ce); // across the whole region, through the fades
+    g.strokeStyle = C.signal; g.lineWidth = 1.5; g.beginPath(); g.moveTo(x0, y); g.lineTo(x1, y); g.stroke();
+    g.fillStyle = C.signal; g.font = '500 10px ' + MONO; g.textBaseline = 'bottom'; const t = (GAIN_DB > 0 ? '+' : '') + GAIN_DB.toFixed(1) + ' dB';
+    g.fillText(t, x1 - g.measureText(t).width - 2, y - 3);
+    if (S.env){
+      g.strokeStyle = C.muted; g.lineWidth = 1; g.beginPath();
+      for (let i = 0; i <= 80; i++){ const c = L * i / 80; const yy = wellY + taperY(GAIN_DB + envDb(c)) * wellH; const x = tx(cs + c); i ? g.lineTo(x, yy) : g.moveTo(x, yy); }
+      g.stroke();
+      for (const [c, d] of [[0,0],[1.5,0],[2.5,-6],[3.4,-6]]){ if (c > L) continue; const x = tx(cs + c), yy = wellY + taperY(GAIN_DB + d) * wellH; g.beginPath(); g.arc(x, yy, 3, 0, Math.PI * 2); g.fillStyle = C.inset; g.fill(); g.strokeStyle = C.muted; g.stroke(); }
+      // lock glyph
+      const lx = tx(cs) + 6, ly = wellY + taperY(GAIN_DB) * wellH + 6;
+      g.strokeStyle = C.faint; g.lineWidth = 1.2; g.strokeRect(lx, ly + 4, 8, 6); g.beginPath(); g.arc(lx + 4, ly + 4, 2.6, Math.PI, 0); g.stroke();
+    }
+  }
+  // trim drag readout
+  if (S.trim){
+    const x = tx(ce); const txt = 'end 6.4.3 · −3 beats';
+    g.font = '500 10px ' + MONO; const w = g.measureText(txt).width + 10;
+    g.fillStyle = C.raised; g.strokeStyle = C.lineStrong; rr(g, x + 6, BR + RU + RS + 6, w, 18, 3); g.fill(); g.stroke();
+    g.fillStyle = C.text; g.textBaseline = 'middle'; g.fillText(txt, x + 11, BR + RU + RS + 15.5);
+    g.fillStyle = C.signal; g.fillRect(x - 1, BR + RU, 2, RS + wellH);
+  }
+  // tags
+  { let xr = W - 6; const ty = wellY + 6; const tags = [];
+    // priority (ADR 0067 6.2): highest rightmost; at most three in half the well, the rest fold into +n
+    if (S.shared) tags.push('shared with a Sampler');
+    if (S.muted) tags.push('muted');
+    if (S.pitch && clipLen() < uncutLen()) tags.push('cut at next clip');
+    if (S.pitch) tags.push('−3 st · 0.84× speed');
+    if (S.rev) tags.push('reversed');
+    if (ch > 8) tags.push(ch + ' ch');
+    g.font = '500 10px ' + MONO;
+    let shown = 0, used = 0;
+    for (const t of tags){ const w = g.measureText(t).width + 12; if (shown < 3 && used + w <= W / 2) { shown++; used += w; } else break; }
+    for (const t of tags.slice(0, shown)) xr -= tag(g, t, xr, ty) + 4;
+    if (tags.length > shown) tag(g, '+' + (tags.length - shown), xr, ty); }
+  // source ruler
+  g.fillStyle = C.bgTitle; g.fillRect(0, H - SR, W, SR); g.fillStyle = C.line; g.fillRect(0, H - SR, W, 1);
+  g.font = '400 10px ' + MONO; g.textBaseline = 'middle';
+  for (let s = 0; s <= FILE; s += 0.5){
+    // find the timeline position where the mapping reads source second s
+    const r = q(); let c = S.rev ? (CLIP.offset + CLIP.len - s) / r : (s - CLIP.offset) / r;
+    if (S.loop) { if (c >= LOOP.le) continue; }
+    const x = tx(cs + c); if (x < 40 || x > W - 4) continue;
+    g.fillStyle = C.lineStrong; g.fillRect(x, H - SR, 1, 5);
+    if (Math.abs(s - Math.round(s)) < 1e-9){ g.fillStyle = C.faint; g.fillText(fmtSrc(s), x + 3, H - SR / 2 + 1); }
+  }
+  g.fillStyle = C.bgTitle; g.fillRect(0, H - SR + 1, 40, SR - 1); g.fillStyle = C.faint; g.fillText('source', 5, H - SR / 2 + 1);
+  // playhead
+  if (S.playing && !S.muted){ const x = tx(cs + 1.6); g.fillStyle = C.cursor; g.fillRect(x, BR, 1, H - BR - SR); }
+}
+
+function drawArr(){
+  const cv = document.getElementById('arrCanvas'); const { g, W, H } = setupCanvas(cv);
+  const HW = 236, RU = 20, LH = 52;
+  g.clearRect(0, 0, W, H); g.fillStyle = C.bgTitle; g.fillRect(0, 0, W, H);
+  const tw = W - HW; const tx = t => HW + (t - 0) / 20 * tw; // bars 1 to 11
+  g.fillStyle = C.ruler; g.fillRect(HW, 0, tw, RU); g.fillStyle = C.header; g.fillRect(0, 0, HW, RU);
+  g.font = '400 10px ' + MONO; g.textBaseline = 'middle';
+  for (let b = 0; b < 10; b++){ const x = tx(b * BAR); g.fillStyle = C.faint; g.fillRect(x, 8, 1, RU - 8); g.fillText(String(b + 1), x + 3, 9); }
+  const tracks = [['Drums', 'audio'], ['Bass', 'midi'], ['Vox', 'audio']];
+  tracks.forEach(([name, kind], i) => {
+    const y = RU + i * LH;
+    g.fillStyle = i % 2 ? C.laneAlt : C.lane; g.fillRect(HW, y, tw, LH);
+    g.fillStyle = C.header; g.fillRect(0, y, HW, LH); g.fillStyle = C.line; g.fillRect(0, y + LH - 1, W, 1);
+    g.fillStyle = i === 1 ? C.bar2 : C.bar; g.fillRect(0, y, 4, LH - 1);
+    g.fillStyle = C.text; g.font = '500 12px ' + SANS; g.textBaseline = 'top'; g.fillText(name, 14, y + 8);
+    for (let b = 0; b <= 10; b++){ g.fillStyle = C.gBar; g.fillRect(Math.round(tx(b * BAR)), y, 1, LH - 1); }
+  });
+  function clip(t0, t1, ti, nm, open, sel, midi){
+    const y = RU + ti * LH + 2, h = LH - 5, x0 = tx(t0), x1 = tx(t1);
+    g.fillStyle = midi ? C.body2 : C.body; rr(g, x0, y, x1 - x0, h, 3); g.fill();
+    g.fillStyle = midi ? C.strip2 : C.strip; g.fillRect(x0, y, x1 - x0, 13);
+    g.fillStyle = '#F6F6F8'; g.font = '400 10px ' + SANS; g.textBaseline = 'middle'; g.fillText(nm, x0 + 4, y + 7);
+    if (!midi){ g.fillStyle = 'rgba(246,246,248,0.55)';
+      for (let x = x0 + 1; x < x1 - 1; x++){ const t = (x - x0) / (x1 - x0) * (t1 - t0); const a = amp(1 + t * (open ? q() : 1), 0) * (h - 18) / 2; g.fillRect(x, y + 13 + (h - 13) / 2 - a, 1, a * 2); } }
+    else { g.fillStyle = 'rgba(246,246,248,0.7)'; for (let k = 0; k < 8; k++) g.fillRect(x0 + 4 + k * (x1 - x0 - 8) / 8, y + 18 + (k * 7 % 22), (x1 - x0) / 10, 3); }
+    if (sel){ g.strokeStyle = '#EDEDF0'; g.lineWidth = 1.5; rr(g, x0, y, x1 - x0, h, 3); g.stroke(); }
+    if (open){ g.fillStyle = C.signal; g.fillRect(x0 + 2, y + h - 4, x1 - x0 - 4, 2); }
+  }
+  clip(CLIP.start, CLIP.start + region().len, 0, 'breaks_120', true, true, false);
+  clip(NEXT, NEXT + 3, 0, 'fill_02', false, false, false);
+  clip(6, 14, 1, 'Bass line', false, false, true);
+  clip(2, 7, 2, 'vox_take3', false, false, false);
+  if (S.range){ g.fillStyle = 'rgba(76,158,255,0.12)'; g.fillRect(tx(CLIP.start + 1), RU, tx(CLIP.start + 2) - tx(CLIP.start + 1), LH); }
+  if (S.playing){ g.fillStyle = C.cursor; g.fillRect(tx(CLIP.start + 1.6), 0, 1, H); }
+}
+
+function paneHTML(ch, compact){
+  const file = ch === 2 ? 'breaks_120.wav' : 'vox_take3.wav';
+  const fmt = ch === 2 ? '44.1 kHz · 24 bit · stereo, played at 48 kHz' : '48 kHz · 24 bit · mono';
+  const fline = S.missing ? (file + ' · ' + (ch === 2 ? 'stereo' : 'mono') + ' · 0:08.000') : (file + ' · ' + fmt + ' · 0:08.000');
+  const unav = S.shared;
+  const revCls = unav ? 'tg unavail' : ('tg' + (S.rev ? ' on opt' : ''));
+  const muteCls = 'tg' + (S.muted ? ' on mute' : '');
+  const fu = unav ? ' unavail' : '';
+  const shapeOpts = ['Linear','Equal Power','S-Curve','Exponential','Logarithmic'].map(s => '<option' + (s === S.shape ? ' selected' : '') + '>' + s + '</option>').join('');
+  return `
+  <div class="hdr">
+    <span class="tab on">Editor</span><span class="tab">Mixer</span><span class="tab">Devices</span>
+    <span class="div"></span>
+    <span class="chip" style="background:${ch === 2 ? C.bar : '#3FC59C'}"></span>
+    <span class="cname" title="Double-click to rename">${ch === 2 ? 'breaks_120' : 'vox_take3'}</span>
+    <span class="fline" title="${fline}">${fline}</span>
+    <span class="hright">
+      <span class="snap" title="Snap: follows the arrangement's grid (Ctrl+4)">Auto 1/16
+        <svg width="10" height="10" viewBox="0 0 10 10"><path d="M2 3.5l3 3 3-3" stroke="${C.faint}" fill="none" stroke-width="1.4"/></svg></span>
+      <span class="ibtn" title="Zoom to Clip (Z)"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="${C.muted}" stroke-width="1.4"><path d="M1.5 4.5v-3h3M9.5 1.5h3v3M12.5 9.5v3h-3M4.5 12.5h-3v-3"/><path d="M4 7h6"/></svg></span>
+    </span>
+  </div>
+  <div class="body">
+    <div class="col">
+      <div class="sec"><span><span class="chev">▾</span>Clip</span></div>
+      <div class="row"><span class="lbl">Gain</span><span class="fld" style="width:88px" title="Gain, minus 3.0 dB">−3.0<span class="u">dB</span></span></div>
+      <div class="row"><span class="${muteCls}" title="Mute">Mute</span><span class="${revCls}" title="${unav ? 'A file shared with a Sampler cannot be reversed yet' : 'Reverse: plays the clip backward; the file is unchanged'}">Reverse</span></div>
+      <div class="sec" title="Changes speed and pitch together, like tape. The clip gets longer or shorter. Pitch without a length change comes with warping."><span><span class="chev">▾</span>Speed · Pitch</span></div>
+      <div class="row" title="Changes speed and pitch together, like tape. The clip gets longer or shorter. Pitch without a length change comes with warping.">
+        <span class="lbl auto">Transpose</span><span class="fld${fu}" style="width:64px">${S.pitch ? '−3' : '0'}<span class="u">st</span></span>
+        <span class="lbl auto" style="margin-left:4px">Fine</span><span class="fld${fu}" style="width:64px">0<span class="u">ct</span></span></div>
+      <div class="sec"><span><span class="chev">▾</span>Fades</span></div>
+      <div class="row"><span class="lbl">In</span><span class="fld" style="width:88px">${S.fades ? '0.0.3.000' : '0.0.0.000'}</span><select class="shape" data-shape>${shapeOpts}</select></div>
+      <div class="row"><span class="lbl">Out</span><span class="fld" style="width:88px">${S.fades ? '0.1.0.960' : '0.0.0.000'}</span><select class="shape" data-shape>${shapeOpts}</select></div>
+      <div class="row"><span class="lbl">Crossfade</span><span class="fld dash" style="width:88px" title="This clip overlaps no other clip">—</span></div>
+      <div class="sec"><span><span class="chev">▾</span>Loop</span><span class="sw${S.loop ? ' on' : ''}" title="Loop ${S.loop ? 'on' : 'off'}"></span></div>
+      <div class="row"><span class="lbl">Start</span><span class="fld${S.loop ? '' : ' unavail'}" style="width:88px">1.1.1.000</span><select class="shape" style="width:72px" title="Format of the loop fields" aria-label="Loop field format, bars"><option>bars</option><option>samples</option><option>min:sec</option></select></div>
+      <div class="row"><span class="lbl">Length</span><span class="fld${S.loop ? '' : ' unavail'}" style="width:88px">1.0.0.000</span>${S.loop && ch === 2 ? '<span class="drift" title="+0.24 samples a cycle against the grid">+0.24 smp/cyc</span>' : ''}</div>
+    </div>
+    <div class="stack"><canvas></canvas></div>
+  </div>`;
+}
+
+function statusLine(){
+  const el = document.getElementById('statusMain');
+  if (S.shared && S.rev) { el.innerHTML = '<svg width="13" height="13" viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.6" fill="none" stroke="#FF6B5B" stroke-width="1.4"/><path d="M7 4v3.6M7 9.6v.2" stroke="#FF6B5B" stroke-width="1.6" stroke-linecap="round"/></svg> Reverse refused: the file is shared with a Sampler.'; return; }
+  if (S.pitch) { el.innerHTML = '<span class="ok">Speed · Pitch −3 st: the clip is longer and its end was cut at the next clip (fill_02). Trim it back out after moving the neighbor.</span>'; return; }
+  el.innerHTML = '<span class="ok">Status line: refusals and results appear here, as everywhere in transit.</span>';
+}
+
+function render(){
+  const mainPane = document.getElementById('paneMain'), minPane = document.getElementById('paneMin');
+  mainPane.innerHTML = paneHTML(S.ch, false);
+  minPane.innerHTML = paneHTML(1, true);
+  document.querySelectorAll('.frame').forEach(f => { f.style.zoom = S.scale; });
+  document.querySelectorAll('select[data-shape]').forEach(sel => sel.addEventListener('change', e => { S.shape = e.target.value; document.getElementById('shapeSel').value = S.shape; render(); }));
+  requestAnimationFrame(() => {
+    drawArr();
+    drawStack(mainPane.querySelector('canvas'), S.ch, { file: S.ch === 2 ? 'breaks_120.wav' : 'vox_take3.wav' });
+    drawStack(minPane.querySelector('canvas'), 1, { file: 'vox_take3.wav' });
+    statusLine();
+  });
+}
+document.getElementById('controls').addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.k){ S[b.dataset.k] = parseFloat(b.dataset.v); b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b)); }
+  else if (b.dataset.x){ const k = b.dataset.x; S[k] = !S[k]; b.classList.toggle('on', S[k]);
+    if (k === 'missing' && S.missing && S.shared){ S.shared = false; document.querySelector('[data-x=shared]').classList.remove('on'); } }
+  render();
+});
+document.getElementById('shapeSel').addEventListener('change', e => { S.shape = e.target.value; render(); });
+window.addEventListener('resize', render);
+render();
+})();
+</script>
+</body>
+</html>
