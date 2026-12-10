@@ -542,3 +542,7 @@ mod observation_tests;
 #[cfg(test)]
 #[path = "applied_idle_start_tests.rs"]
 mod idle_start_tests;
+
+#[cfg(test)]
+#[path = "applied_tempo_clock_tests.rs"]
+mod tempo_clock_tests;

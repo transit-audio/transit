@@ -441,13 +441,12 @@ fn pattern_note_sounding_across_a_wrap_is_not_cut() {
 }
 
 /// A tempo edit before the playhead (120 to 122 BPM at about sample 510 000 of an eight-bar cycle,
-/// the cycle kept on its bars) moves transit's position by about eight and a half clocks while the
-/// device keeps counting. Until the next wrap the receiver is that far off; at the wrap the clock
-/// comes back onto transit's crossing grid (the half clock is dropped as that lap's one interval),
-/// and the pattern receiver stays exactly eight clocks off transit's bar lines for the whole next
-/// lap (the known limit: nothing realigns it at a wrap); after Stop and Play it is in step again.
+/// the cycle kept on its bars) keeps transit's musical position (ADR 0066), and the run numbers on by
+/// beat with the new period: the pattern receiver is on transit's bar lines after the edit, after the
+/// wrap and after Stop and Play, and nothing is sent at the wrap (ADR 0066 section 9: it replaces
+/// the modes amendment's test of the whole-clock offset, the known limit it removes).
 #[test]
-fn pattern_tempo_edit_before_the_playhead_keeps_its_whole_clock_offset_across_a_wrap() {
+fn pattern_tempo_edit_before_the_playhead_keeps_the_receiver_on_transits_bar_lines_across_a_wrap() {
     let script = [
         (0, Action::Play { from: 0, looped: Some(Range { start: 0, end: 8 * BAR }) }),
         (509_952, Action::Tempo { bpm: 122.0, cycle_bars: Some((0, 8)) }),
@@ -457,25 +456,18 @@ fn pattern_tempo_edit_before_the_playhead_keeps_its_whole_clock_offset_across_a_
     let trace = run(pattern(true, 0.0), &script, 1_500_000);
     let lap = 8.0 * 96.0;
     let steps = in_step(&trace, 0.0, Some(lap));
-    let edit = records(&trace, AppliedKind::Basis).iter().find(|b| b.1 > 400_000.0).copied().unwrap();
+    let edit = records(&trace, AppliedKind::Tempo)[0];
     let wrap = records(&trace, AppliedKind::Wrap)[0];
     let restart = records(&trace, AppliedKind::Start)[1];
-    let before: Vec<f64> = steps.iter().filter(|s| s.0 > edit.0 + 100_000_000 && s.0 < wrap.0).map(|s| s.3).collect();
+    let before: Vec<f64> = steps.iter().filter(|s| s.0 > edit.0 && s.0 < wrap.0).map(|s| s.3).collect();
     let after: Vec<f64> = steps.iter().filter(|s| s.0 > wrap.0 && s.0 < restart.0).map(|s| s.3).collect();
     let again: Vec<f64> = steps.iter().filter(|s| s.0 > restart.0).map(|s| s.3).collect();
     assert!(!before.is_empty() && !after.is_empty() && !again.is_empty(), "{steps:?}");
-    assert!(before.iter().all(|off| (off + 8.5).abs() < 0.05), "about eight and a half clocks off after the edit: {before:?}");
-    assert!(after.iter().all(|off| (off + 8.0).abs() < 0.01), "eight whole clocks off after the wrap: {after:?}");
+    assert!(before.iter().all(|off| off.abs() < 0.01), "in step after the edit: {before:?}");
+    assert!(after.iter().all(|off| off.abs() < 0.01), "in step after the wrap: {after:?}");
     assert!(again.iter().all(|off| off.abs() < 0.01), "in step after Stop and Play: {again:?}");
-    // Back on the grid: every Clock of the lap after the wrap is presented on one of transit's
-    // crossings, but for the wrap's first when it is held half a period after the lap's last (the
-    // dropped half clock leaves an interval under half a period: item 3's Δ < 1/2 case).
-    let stop = records(&trace, AppliedKind::Stop)[0];
-    for c in trace.sent.iter().filter(|c| c.message == Message::Clock && c.at > wrap.0 + 5_000_000 && c.at < stop.0) {
-        let q = super::loop_trace_tests::transit_pulse(&trace, c.at).unwrap();
-        assert!((q - q.round()).abs() < 0.01, "a Clock at transit pulse {q}");
-    }
-    assert_eq!(messages(&trace), [Message::Start, Message::Stop, Message::Start], "nothing at the wrap");
+    assert_eq!(trace.counts.faults, 0);
+    assert_eq!(messages(&trace), [Message::Start, Message::Stop, Message::Start], "nothing at the edit or the wrap");
 }
 
 /// Play in the zone before bar 1 (bar 0 beat 3... at sample -120 000): the device starts at the first
