@@ -370,3 +370,101 @@ fn the_check_finds_crowding_when_the_window_is_too_narrow() {
     t.set(tr, "polyphony", 2.0);
     assert!(!faults(&t, tr).is_empty(), "at {narrow}");
 }
+
+/// The title bar's faults at a width: rects that meet or leave the bar (the Macro Oscillator's
+/// title bar test's list), a preset field outside its range, a device title cut.
+fn title_faults(t: &T, b: &crate::device_editor::title_bar::TitleLayout) -> Vec<String> {
+    use crate::device_editor::title_bar::{FIELD_MIN, FIELD_W};
+    let r = [
+        ("track", b.track_rect),
+        ("device", b.device_rect),
+        ("prev", b.prev),
+        ("field", b.field),
+        ("next", b.next),
+        ("save", b.save),
+        ("meter", b.meter),
+        ("readout", b.readout_rect),
+        ("follow", b.follow),
+        ("bypass", b.bypass),
+        ("menu", b.menu),
+        ("close", b.close),
+    ];
+    let meet = |a: [f32; 4], c: [f32; 4]| a[0] < c[2] && c[0] < a[2] && a[1] < c[3] && c[1] < a[3];
+    let mut out = Vec::new();
+    for (i, (n, a)) in r.iter().enumerate() {
+        if a[0] < b.bar[0] || a[2] > b.bar[2] || a[1] < b.bar[1] || a[3] > b.bar[3] {
+            out.push(format!("{n} outside the bar"));
+        }
+        for (m, c) in &r[i + 1..] {
+            if meet(*a, *c) {
+                out.push(format!("{n} meets {m}"));
+            }
+        }
+    }
+    let field = b.field[2] - b.field[0];
+    if !(FIELD_MIN - 0.01..=FIELD_W + 0.01).contains(&field) {
+        out.push(format!("the preset field is {field} wide"));
+    }
+    let full = text_w(&painter(t), &tokens::TITLE_DEVICE, &b.device);
+    if (b.device_rect[2] - b.device_rect[0] - full).abs() >= 0.01 {
+        out.push(format!("the device title is cut: {:?}", b.device_rect));
+    }
+    out
+}
+
+#[test]
+fn the_title_bar_holds_at_the_design_width_and_the_minimum_at_both_scales() {
+    for ppp in [1.0, 1.5] {
+        for width in [super::DESIGN_WIDTH, super::MIN_WIDTH] {
+            let (t, tr) = open_at(width, ppp, None);
+            let b = t.panel(tr).title;
+            assert_eq!(b.device, "Resonator");
+            assert_eq!(title_faults(&t, &b), Vec::<String>::new(), "at {width} @{ppp}");
+        }
+    }
+    // Negative control: a bar whose save button is moved onto the preset field fails.
+    let (t, tr) = open_at(super::MIN_WIDTH, 1.0, None);
+    let mut b = t.panel(tr).title;
+    b.save = b.field;
+    assert!(!title_faults(&t, &b).is_empty());
+}
+
+#[test]
+fn the_minimum_is_a_multiple_of_8_and_the_window_opens_at_it_at_both_scales() {
+    let min = super::MIN_WIDTH;
+    assert_eq!(min % 8.0, 0.0);
+    for ppp in [1.0, 1.5] {
+        // A screen just wide enough for the minimum and its margins opens the window at it.
+        let (t, tr) = open_at(min, ppp, None);
+        let w = t.panel(tr).window;
+        assert_eq!(w[2] - w[0], min, "@{ppp}");
+    }
+}
+
+/// The Macro Oscillator's floor case at 150% scaling: each knob at its floor dragged up by one
+/// physical pixel and back (2/3 pt each way, coarse and fine, through the knob's own drag and the
+/// parameter's taper) reads as the floor does.
+#[test]
+fn a_drag_up_and_back_by_a_pixel_leaves_every_knobs_floor_readout() {
+    use crate::device_editor::value_at;
+    use crate::widgets::knob::dragged;
+    let (t, tr) = open_at(super::DESIGN_WIDTH, 1.5, None);
+    let info = super::test_rig::info();
+    let round_trip = |param: &transit_dsp::ParamInfo, fine: bool| {
+        let up = value_at(param, dragged(param.to_normalized(param.min), -2.0 / 3.0, fine));
+        value_at(param, dragged(param.to_normalized(up), 2.0 / 3.0, fine))
+    };
+    let knobs = t.panel(tr).knobs;
+    assert!(knobs.len() > 20, "{} knobs", knobs.len());
+    let mut bad = Vec::new();
+    for k in &knobs {
+        let param = info.param(&k.param).unwrap();
+        for fine in [false, true] {
+            let v = round_trip(param, fine);
+            if param.format(v) != param.format(param.min) {
+                bad.push(format!("{} fine {fine}: {v} reads {}", k.param, param.format(v)));
+            }
+        }
+    }
+    assert_eq!(bad, Vec::<String>::new());
+}
