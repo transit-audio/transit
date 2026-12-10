@@ -4,7 +4,7 @@ title: Step sequencer clips: a MIDI clip holds either notes or a step pattern (r
 -->
 # ADR 0070: Step sequencer clips
 
-- **Status:** accepted 2026-12-10 (issue #443); surface design and its six decisions (listed at the end) approved by the maintainer 2026-12-10; judged settled 2026-12-10; the four open questions stand at their stated defaults and remain open to the maintainer; not built yet. Revision 2 (2026-12-10) answers judging round 1. It adds compatibility markers, the retained-values rule, a rule for every command that writes notes, a complete steps-to-notes count, and safe installments. Revision 3 (2026-12-10) answers judging round 2. It withdraws the loop-edge wrap: a hit nudged outside the clip does not play and is shown as such. It counts that case at conversion, and adds an explicit history policy for undo, redo and squash (2.7). Revision 4 (2026-12-10) answers judging round 3. It makes span changes and tempo gestures re-expand inside the command, and gives the guard a per-clip rule that accepts them (2.5). It adds the collision cause and an enumeration that makes the conversion count exact by construction (4.3).
+- **Status:** accepted 2026-12-10 (issue #443); surface design and its six decisions (listed at the end) approved by the maintainer 2026-12-10; judged settled 2026-12-10; the maintainer answered the four open questions on 2026-12-10 (their defaults, for the first implementation; section "Decided (maintainer, 2026-12-10): the open questions"); not built yet. Revision 2 (2026-12-10) answers judging round 1. It adds compatibility markers, the retained-values rule, a rule for every command that writes notes, a complete steps-to-notes count, and safe installments. Revision 3 (2026-12-10) answers judging round 2. It withdraws the loop-edge wrap: a hit nudged outside the clip does not play and is shown as such. It counts that case at conversion, and adds an explicit history policy for undo, redo and squash (2.7). Revision 4 (2026-12-10) answers judging round 3. It makes span changes and tempo gestures re-expand inside the command, and gives the guard a per-clip rule that accepts them (2.5). It adds the collision cause and an enumeration that makes the conversion count exact by construction (4.3). Revision 5 (2026-12-10) records the maintainer's answers and the requirement that the sequencer not be coupled to the Sampler: row names come from one key query, and only that query names the Sampler (1.3).
 - **Date:** 2026-12-10
 - **Amends:** nothing in another record. It adds two fields to `transit_midi::Note` and two fields to `ClipContent::Midi`, `steps` and `chance_seed` (section 1). Both are skipped in the file at their defaults. A session that uses neither steps nor chance saves byte-identically to today. It adds two compatibility markers under ADR 0023 (section 1.2). It renames the piano roll's Step button (section 7).
 - **Implementation:** not started. The installments are in section 10 and will be kept as a checklist in #443.
@@ -21,7 +21,7 @@ The repository was searched before writing: `docs/adr` on `main` 5a6a13af, and e
 
 - **ADR 0019, clip internal loops.** It defines the loop that every row restarts with.
 - **ADR 0039, takes and comping.** It governs MIDI overdub and take placement.
-- **ADR 0041, Sampler: one instrument, three views.** It names the pads and slices that become rows.
+- **ADR 0041, Sampler: one instrument, three views.** Its pads and slices name the rows on a Sampler kit track, through the key query of 1.3.
 - **ADR 0051, one note namer.** It supplies the pitch row names.
 - **ADR 0052, pre-count zone.** Its decision 17 is the hidden left edge of an unlooped MIDI clip.
 - **ADRs 0057 and 0064, MIDI effects.** These are downstream of the clip, and this record does not change them.
@@ -142,8 +142,25 @@ pub enum StepRate { S32, S16, S8, S4, S2, S1, T16, T8, T4, T2 }
 
 The rows the view shows are derived and never stored:
 
-- **Kit track.** The track's first instrument is a Sampler with at least one pad or slice loaded (ADR 0041). The view shows one row per loaded pad or slice, keyed by its trigger note and named from the kit. It also shows every stored row whose pitch has no pad, named `<note name> · no pad`.
-- **Other tracks.** One row per pitch 0..=127, named by the note namer (ADR 0051). With the clip's scale mode on and Fold on, only in-scale pitches show, plus every stored row with a cell on (the piano roll's fold rule, `keys/scale.rs:150-152`).
+- **One key query, not the Sampler** (the maintainer, 2026-12-10: "Ensure the sequencer isn't unnecessarily coupled to the Sampler and can be used with other MIDI and instrument tracks"). A step clip is a MIDI clip format whose rows are pitches. Row names and tags come from one query, `transit_model::keys::track_keys(session, track) -> TrackKeys`: a new module in `transit-model` (layer 2), giving `drum_kit: bool` and, per pitch, an optional name and an optional tag. Its sources, in order:
+  - a Sampler kit (the track's instrument, `Track::instrument`, `model/src/track.rs:278`, is a Sampler with at least one pad or slice loaded, ADR 0041): `drum_kit` is true, and each loaded pad's or slice's trigger note gets the pad's name in ADR 0041's naming order (today `pad_name`, `ui-studio/src/sampler_panel/behavior.rs:37`, which moves to the query's module to be shared rather than copied) and its label as the tag (`A1`, `pad_label`, `model/src/pad_notes.rs:32`);
+  - any other track: `drum_kit` is false and there are no names. A hosted plug-in's own note names, where its format offers them, would be a later source of this same query; they are not in this record.
+- **The query is the only code that names the Sampler.** The pattern model and `expand` (`transit-midi`), the step commands, the refresh and guard of 2.5, playback and the step view call the query or nothing. Layering (`xtask/src/main.rs:59-119`): transit-model already holds the Sampler's patch data (`Insert::sampler_patch`, `model/src/mixer.rs:581`) and the note namer it needs from transit-midi (L0); the engine (L4) and ui-studio (L6) already depend on transit-model. No crate gains a dependency, and transit-midi stays standalone.
+- **Drum-kit track** (`drum_kit` true). One row per named key, keyed by its pitch and named from the query. Also every stored row whose pitch has no name, named `<note name> · no pad`.
+- **Other tracks:** another built-in instrument, a hosted plug-in instrument, an External Instrument (hardware over MIDI), or a MIDI track with no instrument. One row per pitch 0..=127, named by the note namer (ADR 0051). With the clip's scale mode on and Fold on, only in-scale pitches show, plus every stored row with a cell on (the piano roll's fold rule, `keys/scale.rs:150-152`). This is the default row set for a track that is not a drum kit because it is the simplest: nothing is stored and nothing is guessed from the notes present or the last-played note; it is the piano roll's own row set and fold rule, and every pitch is reachable on an empty clip. A General-MIDI-style drum set would name rows that a melodic instrument does not play.
+- **What each kind of track gets.** Every place where this record touched a kit:
+
+| Place | Drum-kit track | Any other track |
+|---|---|---|
+| Rows shown (1.3) | One per named key, plus stored rows without one | 128 pitch rows, with the fold rule |
+| Row names and tags (1.3, 6.5) | The kit's names, pad labels, `· no pad` | Note names, scale degrees |
+| Rows created (`step.cells_set`, `clip.to_steps`, 1.4, 4.1) | By pitch; the instrument is not asked | The same |
+| Model fields and commands (1.1, 1.4) | None names an instrument | The same |
+| Expansion, chance, playback (2, 3, 5.1) | `expand` reads only the pattern and span; notes play on channel 1 through the normal note path, to a built-in, hosted or external destination | The same |
+| The conversion count `new_rows` (4.1 d) | Pitches with no named key | Always 0 |
+| Default scroll (6.13) | Lowest named key | Middle C |
+| New-clip default (decided question 2) | A step clip, unless the preference is off | A note clip |
+| Row mute and solo (decided 5) | Clip data, apart from the pad's own mute and solo | Clip data |
 - **Order.** Lowest pitch at the bottom (maintainer, decision 3).
 - **Kit changes.** Changing the kit never changes the pattern. Rows are keyed by pitch, and names and the `no pad` mark follow the kit as it is now.
 
@@ -291,7 +308,7 @@ chance_draw(seed, draw, p) = (splitmix64(seed as u64 ^ splitmix64((draw as u64) 
 - `p = k` for loop repeat cycle `k` (1 is the first repeat), the numbering `note_spans` and `LoopFrame::cycle_at` already use (`mix/src/midi.rs:751-770`).
 - An unlooped clip has only pass 0.
 - The pass depends only on the position inside the clip, so locating anywhere plays the same thing as playing from the clip's start.
-- **Transport Cycle.** It does not advance the pass. Each time the transport cycles over the same clip region, the same draws are heard (open question 1).
+- **Transport Cycle.** It does not advance the pass. Each time the transport cycles over the same clip region, the same draws are heard (decided question 1; a setting for it is a follow-up).
 - **On the audio thread.** The walker computes `chance_draw` for each note with `chance < 100` as it emits that note's span for a pass. It costs two hashes, with no allocation and no state.
 - **Note-offs.** A note-off is sent only for a note-on that was sent.
 
@@ -300,8 +317,8 @@ chance_draw(seed, draw, p) = (splitmix64(seed as u64 ^ splitmix64((draw as u64) 
 - The seed is stored per clip in `chance_seed`, and it is not shown in the first version.
 - It is set when a clip becomes a step clip (`step.clip_new`, `clip.to_steps`) if the seed is 0. A note clip keeps a seed of 0, and its notes all have chance 100, until a conversion gives it one.
 - The seed is `(splitmix64(clip id) >> 32) as u32`, or 1 if that is 0. Clip ids are unique in a session, so two new clips get different seeds deterministically, with no new session field.
-- Copy, duplicate, `clip.loop` copies and paste keep the seed, so a copy plays the same draws as its original (open question 4).
-- A "Reseed" command that gives a clip a new seed is a named follow-up, not in this record's installments.
+- Copy, duplicate, `clip.loop` copies and paste keep the seed, so a copy plays the same draws as its original (decided question 4).
+- A "Reseed" command that gives a clip a new seed is a follow-up tracked on #443, not in this record's installments.
 
 **3.4 Renders and exports.**
 
@@ -339,7 +356,7 @@ chance_draw(seed, draw, p) = (splitmix64(seed as u64 ^ splitmix64((draw as u64) 
   - (a) `merged`: notes absorbed by merges;
   - (b) `shortened`: notes whose expansion would end earlier than the note does: longer than 128 steps, ending past the span, or overlapping the next note of the same pitch (2.3 rule 8 ends it at that note's start). The preview computes this by expanding the converted pattern and comparing, so a note counted nowhere plays exactly as before;
   - (c) `release_or_channel`: notes whose release velocity is not 64 or whose channel is not 1;
-  - (d) `new_rows`: pitches with no pad on a kit track;
+  - (d) `new_rows`: pitches with no named key on a drum-kit track (1.3);
   - (e) the rate, when it is not 1/16.
 - **When the card shows.** If (a), (b) and (c) are all zero, the switch converts at once and reports (d) and (e) in the notice. Otherwise the warning card of section 6.10 opens, and conversion happens only on its default action.
 - **Per-row rates** are never recovered: every row follows the clip rate after conversion.
@@ -469,7 +486,7 @@ All sizes are in points. The reference case is 1.5 pixels per point, and every s
 **6.5 Row header** (252 × 28, `header` fill; `header.selected` for the row holding the selection).
 
 - From left to right:
-  - pad tag in Mono 500 9, `text.faint`, 22 wide (`A1` for a kit pad; the scale degree `1`, `b3`, `♮7` for pitch rows; `—` for no pad);
+  - pad tag in Mono 500 9, `text.faint`, 22 wide (the key query's tag, 1.3: `A1` for a kit pad; the scale degree `1`, `b3`, `♮7` for pitch rows; `—` for no pad);
   - name in Sans 500 12 with ellipsis and a full-name tooltip;
   - M and S toggles, 24 square (mute inverts, solo fills `signal`);
   - length (30 wide);
@@ -532,7 +549,7 @@ All sizes are in points. The reference case is 1.5 pixels per point, and every s
 
 **6.13 Default scroll.** On opening, the view scrolls so that the lowest row holding an on cell sits at the bottom. If there is none:
 
-- a kit track shows its lowest pad at the bottom;
+- a drum-kit track (1.3) shows its lowest named key at the bottom;
 - other tracks show middle C (60) in the lower third.
 
 Large kits (up to 128 rows) scroll; the scrollbar is 6 wide in `line.strong`.
@@ -623,11 +640,15 @@ Each installment lands on its own and passes the full gate alone. No installment
      - the engine invariant (2.5), the guard (2.5) and the cap (2.6);
      - every rule of 5.11, the refusals of 5.3 and 5.9, and the overdub path of 5.6;
      - the chance test in the playback walker and in every render, and the unrolled exports of 3.4;
-     - the commands of 1.4, including `step.clip_new` and the three conversion commands as listed scripting-only commands.
+     - the commands of 1.4, including `step.clip_new` and the three conversion commands as listed scripting-only commands;
+     - the key query of 1.3 (`clip.to_steps_preview` counts `new_rows` through it).
    - Tests:
      - the vectors of 2.4 (including the edge vectors) and 3.1;
      - the property test of 2.5, and a test per row of 5.11;
-     - save and load round trips, the marker tests of ADR 0023, and "a session with neither feature saves byte-identically".
+     - save and load round trips, the marker tests of ADR 0023, and "a session with neither feature saves byte-identically";
+     - `a_step_clip_expands_to_the_same_midi_on_every_track_kind`: one pattern on a track with no instrument, with a built-in instrument that is not a kit, with a hosted plug-in instrument (a fake), with an External Instrument and on a Sampler kit track gives identical `sequence.notes`, and the playback walker sends the same note events on each (the instrument path and `external_midi_events` alike, the channel resolved by the destination);
+     - `track_keys_on_every_track_kind`: the query gives the kit's names and tags and `drum_kit` on a Sampler kit track, and no names and `drum_kit` false on each other kind, a Sampler whose pads and slices are all empty included;
+     - `step_modules_name_no_sampler_item`: a layering assertion in `cargo xtask layers`, beside its source check of unsafe modules (`xtask/src/main.rs:256-285`): `crates/midi/src/steps.rs`, the engine's step command and refresh modules and the step view's modules contain no `sampler` identifier or path, so the key query is the only route to kit data. The crate rule already keeps transit-midi standalone (`xtask/src/main.rs:99-116`); this assertion covers the modules inside crates that depend on the Sampler's crates for other reasons.
    - Until installment 2, the arrangement draws a step clip as an ordinary MIDI clip. Opening it shows its expansion in the piano roll, where every edit is refused by the guard with its message.
    - User-testable through the control protocol: `step.clip_new`, `step.cells_set`, play, `clip.to_notes`.
 2. **Read-only step view.**
@@ -640,9 +661,11 @@ Each installment lands on its own and passes the full gate alone. No installment
    - Design language entries and tokens for what it draws:
      - the step cell, row header, restart marker, now-bar, line-up readout, scale-degree column and step-format glyph;
      - `stepSeq.rowHeight`, `stepSeq.headerWidth`, all `stepSeq.cell.*`, `stepSeq.nowBar`, `stepSeq.restartBar`, `stepSeq.restartFlag` and `stepSeq.spanEnd`.
+   - Tests: `step_view_rows_and_names_on_every_track_kind` (a Sampler kit track shows its named keys with their names and pad tags and its stored rows without a key as `· no pad`; a track with no instrument, with a built-in instrument that is not a kit, with a hosted plug-in instrument and with an External Instrument each show the 128 pitch rows with note names and the fold rule; the default scroll of 6.13 on each).
 3. **Editing.**
    - Every gesture of 6.14 except the lane, with keyboard bindings, accessible names and `docs/shortcuts.md`.
    - The row headers become editable, along with the header `Steps` and `Rate` and Audition.
+   - The new-clip default of decided question 2 and its preference, with a test that a new clip is a step clip on a drum-kit track with the preference on, and a note clip with it off and on every other track kind.
    - It draws nothing new, so it adds no tokens.
 4. **Conversion surfaced.**
    - The switch converts, with the warning card (6.10) and the notices (6.11).
@@ -651,7 +674,7 @@ Each installment lands on its own and passes the full gate alone. No installment
 5. **Value lane.**
    - The lane with its typed field and fold rule.
    - Its design language entry and the tokens `stepSeq.laneHeight` and `stepSeq.laneFoldBelow`.
-   - File the chance-lane and Reseed follow-ups.
+   - File the chance-lane follow-up (Reseed is already tracked on #443).
 
 ### 11. Housekeeping this record owes
 
@@ -668,7 +691,7 @@ Each installment lands on its own and passes the full gate alone. No installment
   - it makes a looped step clip's content no longer cycle like every other MIDI clip;
   - the hash costs two multiplications per chance note per pass.
 - **Key the draw by the note index.** This was rejected: indexes shift after each edit (plan 06, section 1). Pitch and occurrence are stable.
-- **Count transport Cycle passes.** This was rejected for the first version: it is hidden state, so a bounce would no longer match what was heard from the clip start (open question 1).
+- **Count transport Cycle passes.** This was rejected for the first version: it is hidden state, so a bounce would no longer match what was heard from the clip start (decided question 1).
 - **Nudge in integer percent.** This was rejected: it is lossy at 1/16, a 2.4-tick resolution. Units of 1/3840 of a step are exact for every rate.
 - **Wrap a hit nudged outside the span to the other side of the loop** (revision 2). This was withdrawn in revision 3:
   - it made the expansion depend on the loop state, which `expand(pattern, span)` cannot see;
@@ -719,9 +742,19 @@ Each choice below changes what a player hears, can edit, or keeps. None is force
 - **C10.** If a clip loops from somewhere other than its start, its rows pick up where they were at the loop start instead of starting again from step 1.
 - **C11.** A hit nudged outside the clip (late past its end, or early before its start) does not play and does not wrap to the other side of the loop. Its step is drawn as "does not play", with a tooltip saying why.
 
-## Open questions (true product decisions, each with a default)
+## Decided (maintainer, 2026-12-10): the open questions
 
-1. **Should transport Cycle passes vary chance?** Default: no. The same region plays the same draws on every Cycle pass, and only clip loop passes vary. The record stays deterministic, and a bounce matches the clip-start playback.
-2. **What format does a new MIDI clip get?** Default (the issue's proposal): Piano Roll. On a track whose instrument is a Sampler kit, a new clip opens as a step clip, with a preference to turn that off. Which clips can switch is not open: every MIDI clip can.
-3. **Should step clips refuse split and start trim in the first version** (C4)? Default: yes. Making them work needs a pattern origin field and is a follow-up.
-4. **Should copies keep the seed**, so a copied clip repeats its original's chance outcomes? Default: yes, until Reseed lands.
+The maintainer: "Step sequencer: all defaults for the initial implementation. Track configurable chance variation across transport cycles, Reseed, and split/start-trim support as future enhancements. Ensure the sequencer isn't unnecessarily coupled to the Sampler and can be used with other MIDI and instrument tracks." Each question is decided as its default for the first implementation; the coupling requirement is 1.3.
+
+1. **Transport Cycle passes do not vary chance.** The same region plays the same draws on every Cycle pass, and only clip loop passes vary. The record stays deterministic, and a bounce matches the clip-start playback.
+2. **A new MIDI clip is a note clip (Piano Roll)**, as the issue proposed. On a track whose instrument declares itself a drum kit (`drum_kit` of the key query, 1.3; in the first version only a Sampler kit does), the surface's new-clip gestures make a step clip (`step.clip_new`) instead of a note clip (`midi.new_clip`), unless the per-user preference "New clips on drum kit tracks are step clips" (on by default) is off. The commands never look at the instrument: the surface chooses. Keyed on the query's general property, this needs no machinery beyond the query, and no code names the Sampler for it. It lands in installment 3, when the step view can edit: a new clip opening in a view that cannot edit it would be an interim surface. Which clips can switch was not open: every MIDI clip can.
+3. **Step clips refuse split and start trim in the first version** (C4). Making them work needs a pattern origin field (a follow-up).
+4. **Copies keep the seed**, so a copied clip repeats its original's chance outcomes, until Reseed lands.
+
+## Follow-ups (tracked on #443)
+
+Future enhancements the maintainer named on 2026-12-10, tracked as lines on #443, not open questions of this record:
+
+1. **Chance variation across transport Cycle passes**, as a setting (decided question 1 stays the default).
+2. **Reseed:** a command that gives a clip a new chance seed (3.3).
+3. **Split and start trim of a step clip**, with a pattern origin (5.9, decided question 3).
