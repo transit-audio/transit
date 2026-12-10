@@ -4393,6 +4393,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "transit-multiband-dynamics"
+version = "0.7.6"
+dependencies = [
+ "transit-math",
+ "transit-state-record",
+]
+
+[[package]]
 name = "transit-opus"
 version = "0.7.6"
 dependencies = [

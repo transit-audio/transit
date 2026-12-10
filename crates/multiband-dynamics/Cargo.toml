@@ -1,0 +1,31 @@
+[package]
+name = "transit-multiband-dynamics"
+description = "transit's Multiband Dynamics core: a zero-latency Linkwitz-Riley three-way split on trapezoidal state-variable sections, per band a stereo-linked peak detector with downward and upward compression, the smoothing and ramps, and the per-block meter values (ADR 0053)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["std"]
+# Off, the crate is `no_std` + `alloc` (ADR 0037 Tier B; CI checks that configuration for
+# thumbv7em-none-eabihf). The arithmetic is the same either way: every transcendental function comes
+# from the portable math seam on every build (ADR 0055, 2.6).
+std = []
+# Test seams (the state fingerprint for dsp's `Plugin::fingerprint`); never enabled by the app.
+testing = ["dep:transit-state-record"]
+
+[dependencies]
+# The portable math seam (ADR 0055): the only source of transcendental functions.
+transit-math.workspace = true
+# The lossless state record of the testing seams (ADR 0029, #742): enabled only through `testing`.
+transit-state-record = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The crate's own tests write the state fingerprint (`cfg(test)`) without the `testing` feature.
+transit-state-record.workspace = true
+
+[lints]
+workspace = true

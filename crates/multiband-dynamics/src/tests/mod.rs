@@ -1,0 +1,77 @@
+//! The core's tests (ADR 0053 decision 14, slice 1). Deterministic: no wall clock, no device; time is
+//! counted in samples. Audio renders through the split or the gain are compared in process (against an
+//! f64 reference or a second render), never against a pinned hash.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod blocks;
+mod clicks;
+mod curves;
+mod flat_sum;
+mod hostile;
+mod meters;
+mod params;
+mod timing;
+
+use crate::{Control, MultibandDynamics};
+use alloc::vec::Vec;
+
+/// A processor prepared at `sr` for `ch` channels, at the defaults.
+pub(crate) fn prepared(sr: f32, ch: usize) -> MultibandDynamics {
+    let mut p = MultibandDynamics::new();
+    p.prepare(sr, ch);
+    p
+}
+
+/// Processes `io` in place in blocks of `block` frames.
+pub(crate) fn run(p: &mut MultibandDynamics, io: &mut [Vec<f32>], block: usize) {
+    let frames = io.first().map_or(0, Vec::len);
+    let mut at = 0;
+    while at < frames {
+        let n = block.min(frames - at);
+        let mut views: Vec<&mut [f32]> = io.iter_mut().map(|c| &mut c[at..at + n]).collect();
+        p.process(&mut views, n);
+        at += n;
+    }
+}
+
+/// The processor's state record, every word kept.
+pub(crate) fn fingerprint(p: &MultibandDynamics) -> Vec<u64> {
+    #[derive(Default)]
+    struct Words(Vec<u64>);
+    impl core::hash::Hasher for Words {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend(bytes.iter().map(|&b| u64::from(b)));
+        }
+        fn write_u64(&mut self, w: u64) {
+            self.0.push(w);
+        }
+        fn finish(&self) -> u64 {
+            0
+        }
+    }
+    let mut h = Words::default();
+    p.fingerprint(&mut transit_state_record::Writer::new(&mut h));
+    h.0
+}
+
+/// A deterministic integer noise source in [-1, 1) (a 32-bit LCG's top bits, scaled by a power of two).
+pub(crate) fn noise(seed: u32, n: usize, amp: f32) -> Vec<f32> {
+    let mut s = seed;
+    (0..n)
+        .map(|_| {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((s >> 8) as i32 - (1 << 23)) as f32 / (1 << 23) as f32 * amp
+        })
+        .collect()
+}
+
+/// A sine of `freq` hertz at amplitude `amp`, `n` samples at `sr` (computed in f64 for the tests).
+pub(crate) fn sine(freq: f64, amp: f32, sr: f64, n: usize) -> Vec<f32> {
+    (0..n).map(|i| (amp as f64 * (core::f64::consts::TAU * freq * i as f64 / sr).sin()) as f32).collect()
+}
+
+/// Sets Depth to 0: the device is the bare split (decision 2.2).
+pub(crate) fn depth_zero(p: &mut MultibandDynamics) {
+    p.set(Control::Depth, 0.0);
+    p.reset();
+}
