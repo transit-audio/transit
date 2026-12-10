@@ -241,14 +241,15 @@ fn pattern_stop_while_waiting_sends_nothing() {
     assert!(plain.sent.is_empty(), "Clock off: nothing: {:?}", plain.sent);
 }
 
-/// Play on bar 34 itself, and 300 samples (6.25 ms) before it, with Delay -20 ms: the bar line is too
-/// close for the lead, so the Start goes at once, in order and late, and the device starts on bar 34,
-/// not bar 35: its first Clock is bar 34's crossing (late), then the run catches up (at most six
-/// compressed Clocks) and every Clock after is on its deadline; the pattern receiver counts every
-/// crossing from the bar line in order.
+/// Play on bar 34 itself, and 1200 samples (25 ms, with a clock crossing between) before it, with
+/// Delay -20 ms: the bar line is too close for the lead, so the Start goes at once, in order and
+/// late, and the device starts on bar 34, neither at the crossing before it nor at bar 35: its first
+/// Clock is bar 34's crossing (from bar 34 itself that Clock is late and the run catches up with at
+/// most six compressed Clocks; from 25 ms before it there is still time for it), and every Clock
+/// after is on its deadline; the pattern receiver counts every crossing from the bar line in order.
 #[test]
 fn pattern_start_on_a_bar_line_late_catches_up_on_that_bar() {
-    for from in [BAR_34, BAR_34 - 300] {
+    for from in [BAR_34, BAR_34 - 1_200] {
         let trace = run(pattern(true, -20.0), &[(0, Action::Play { from, looped: None })], 2 * 48_000);
         assert_eq!(messages(&trace), [Message::Start], "from {from}");
         let start = trace.sent.iter().find(|s| s.message == Message::Start).unwrap();
@@ -260,7 +261,8 @@ fn pattern_start_on_a_bar_line_late_catches_up_on_that_bar() {
             assert!(near(c.deadline, bar + (k as f64 * PULSE).round() as u64), "from {from}: crossing {k} in order: {c:?}");
         }
         let compressed = intervals(&run_clocks).iter().filter(|&&gap| (gap as f64) < PULSE - 2.0).count();
-        assert!((1..=6).contains(&compressed), "from {from}: {compressed} compressed Clocks");
+        let bound = if from == BAR_34 { 1..=6 } else { 0..=0 };
+        assert!(bound.contains(&compressed), "from {from}: {compressed} compressed Clocks");
         assert!(run_clocks[10..40].iter().all(|c| c.at == c.deadline), "from {from}: caught up");
     }
 }
