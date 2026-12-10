@@ -60,7 +60,11 @@ impl Player {
         looped: Option<Range>,
         count_in: Option<CountIn>,
     ) -> Result<action_lane::Sequence, PlayerError> {
-        let result = self.owner()?.send_action(Command::Record { ticket, from, end, looped, count_in }, true);
+        let result = {
+            let mut owner = self.owner()?;
+            owner.note_loop(looped);
+            owner.send_action(Command::Record { ticket, from, end, looped, count_in }, true)
+        };
         if result.is_err() {
             self.cancel_record_start()?;
         }

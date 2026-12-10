@@ -312,7 +312,9 @@ impl TempoMap {
     /// contains `tick` (and no other event at or before it), so positions up to `tick` convert
     /// identically under both (ADR 0066 rule 1.5). Allocation-free.
     pub fn same_tempo_through(&self, other: &TempoMap, tick: f64) -> bool {
-        let upto = |m: &TempoMap| m.tempos.partition_point(|e| e.tick as f64 <= tick);
+        // The segment holding `tick` starts at the last event at or before it, or at the first event
+        // for a position before it (the pre-count zone: one linear segment through tick 0).
+        let upto = |m: &TempoMap| m.tempos.partition_point(|e| e.tick as f64 <= tick).max(1);
         let (a, b) = (upto(self), upto(other));
         a == b && self.tempos.get(..a) == other.tempos.get(..b)
     }
@@ -483,6 +485,7 @@ mod tests {
         assert!(!a.same_tempo_through(&b, (TICKS_PER_QUARTER * 16) as f64), "an event exactly at the position");
         b.set_tempo(0, 100.0).unwrap();
         assert!(!a.same_tempo_through(&b, 10.0), "an edit before the position");
+        assert!(!a.same_tempo_through(&b, -2_000.0), "a position in the pre-count zone is in the first segment");
         // The fractional conversions are inverse up to rounding, and linear through tick 0.
         let sr = SampleRate::HZ_48000;
         for s in [-48_000.5, 0.0, 12_345.25, 400_000.75] {

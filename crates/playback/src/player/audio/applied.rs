@@ -106,6 +106,11 @@ pub enum AppliedKind {
     End,
     /// The transport's speed changed.
     Rate,
+    /// While playing, the callback adopted a plan with another tempo map and re-anchored the
+    /// transport at its boundary (ADR 0066 rule 1.7), in place of the Basis record that adoption
+    /// publishes otherwise: the musical position is continuous at this frame, the session sample is
+    /// not. It names the new plan; the anchor is the re-anchored position.
+    Tempo,
     /// While playing, the scheduling basis changed with no transport change: the plan generation,
     /// Main's delay compensation A, or whether the presentation mapping is valid.
     Basis,

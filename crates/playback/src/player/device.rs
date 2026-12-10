@@ -201,6 +201,11 @@ impl Player {
     pub fn replace_session(&self, session: Arc<Session>) -> Result<SessionRequestId, PlayerError> {
         self.owner()?.replace_session(session)
     }
+    /// Whether the session last requested holds the same tempo events as `tempo` (ADR 0066 section
+    /// 4: a loop the document moved with a tempo edit not yet requested travels with that plan).
+    pub fn requested_tempo_is(&self, tempo: &transit_time::TempoMap) -> bool {
+        self.owner().is_ok_and(|owner| owner.requested_session().tempo.tempos() == tempo.tempos())
+    }
     /// Includes view-only copy-on-write changes that do not advance Engine::revision.
     pub fn has_requested_session(&self, session: &Arc<Session>) -> bool {
         self.owner().is_ok_and(|owner| Arc::ptr_eq(owner.requested_session(), session))

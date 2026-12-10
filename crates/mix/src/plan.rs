@@ -293,6 +293,13 @@ impl PreparedPlan {
         &self.id
     }
 
+    /// The plan's Session; after its adoption, the Session it displaced (ADR 0066: the callback
+    /// compares the two tempo maps inside the adoption, where both are held).
+    #[must_use]
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
     /// True when the plan carries new tables (a structural edit), false for a Session-only plan.
     #[must_use]
     pub fn is_structural(&self) -> bool {
