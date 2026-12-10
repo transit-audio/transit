@@ -328,6 +328,21 @@ fn hold(host: &Host) -> (mpsc::Sender<()>, transit_plugin_host::Pending<()>) {
     (release, held)
 }
 
+/// The recording once it holds `n` jobs: a job's step is recorded after its result is delivered,
+/// so the last one can still be on its way when the test has every result.
+// timing: stall-bound the real host thread records its last step; STALL (30 s) guard
+fn steps_with_jobs(steps: &Mutex<Vec<&'static str>>, n: usize) -> Vec<&'static str> {
+    let deadline = Instant::now() + STALL;
+    loop {
+        let now = steps.lock().unwrap().clone();
+        if now.iter().filter(|s| **s == "job").count() >= n {
+            return now;
+        }
+        assert!(Instant::now() < deadline, "the host thread recorded {now:?}");
+        std::thread::yield_now();
+    }
+}
+
 /// The steps between the `n`-th and the `n+1`-th job, from a recording.
 fn between_jobs(steps: &[&'static str], n: usize) -> Vec<&'static str> {
     let jobs: Vec<usize> = steps.iter().enumerate().filter(|(_, s)| **s == "job").map(|(i, _)| i).collect();
@@ -357,7 +372,7 @@ fn queued_jobs_take_one_turn_each_and_let_messages_ticks_and_offline_entries_thr
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    let steps = steps.lock().unwrap().clone();
+    let steps = steps_with_jobs(&steps, 5);
     // The held job's own turn ends first; then each queued job takes one turn.
     let first = between_jobs(&steps, 0);
     assert!(first.contains(&"offline"), "the entry ran right after the held job, before the next job: {steps:?}");
@@ -395,7 +410,7 @@ fn a_render_with_entries_waiting_gets_one_per_turn_and_jobs_run_between() {
             std::thread::yield_now();
         }
     }
-    let steps = steps.lock().unwrap().clone();
+    let steps = steps_with_jobs(&steps, 4);
     let order: Vec<&str> = steps.iter().copied().filter(|s| *s == "job" || *s == "offline").collect();
     assert_eq!(order, ["job", "offline", "job", "offline", "job", "offline", "job"], "one entry of the render per turn, a job after each: {steps:?}");
     assert!(host.shutdown(STALL));
