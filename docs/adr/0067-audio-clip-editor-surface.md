@@ -4,7 +4,7 @@ title: Audio clip editor surface: the design hand-off ADR 0056 decision 16.2 wai
 # ADR 0067: Audio clip editor surface
 
 - **Status:** proposed 2026-12-10 (issue #515, milestone v0.8.0); revised after judging round 1 (Revision 2, below); design approved by the maintainer 2026-12-10 with the ten decisions at their defaults (Decided, below; Revision 3); stays proposed until the next judging round passes.
-- **Amends:** [ADR 0056](0056-audio-clip-editor.md) decision 2.5 (when the view follows the playhead), decision 16.2 (the design hand-off, settled here), decision 16.3 (the Tab order completed with the stops its own text names, decision 7.3), its slice 3 (split into 3a0, 3a, 3b and 3c), the scheduling of the loop fields (slice 5 to 3b) and of ruler locating (slice 8 to 3a), and its minimum cut accordingly; the design language's Hatch rule (narrowed, decision 5.13). Each takes effect when this record is accepted; the maintainer's decisions on them are recorded under Decided (maintainer, 2026-12-10).
+- **Amends:** [ADR 0056](0056-audio-clip-editor.md) decision 2.5 (when the view follows the playhead), decision 2.4 (channel lane labels may be hidden on short lanes, decision 4.6), decision 16.2 (the design hand-off, settled here), decision 16.3 (the Tab order completed with the stops its own text names, decision 7.3), its slice 3 (split into 3a0, 3a, 3b and 3c), the scheduling of the loop fields (slice 5 to 3b) and of ruler locating (slice 8 to 3a), and its minimum cut accordingly; the design language's Hatch rule (narrowed, decision 5.13). Each takes effect when this record is accepted; the maintainer's decisions on them are recorded under Decided (maintainer, 2026-12-10).
 - **Date:** 2026-12-10
 - **Implementation:** not started. The installments are in decision 12.
 - **Reopen when:** ADR 0056, ADR 0058 or ADR 0063 changes a control, a state or an order this record restates; the bottom pane height work (#516 step 3) gives each view its own height and the shared Editor height of decision 4.1 no longer fits; the property column cannot hold ADR 0063's Tempo group within the rule of decision 4.4; a test at 1.5 scaling shows a row, label or tag clipped at the minimum height; the incumbent DAWs are found to agree on a behavior this record chose differently.
@@ -83,7 +83,7 @@ An edit in the editor changes one clip and no file; another clip on the same sou
    - **CLIP:** Gain (field, `0.0 dB`; Normalize at the row's right when slice 10 lands); Mute and Reverse toggles on one row (Reverse from slice 6b).
    - **SPEED · PITCH** (from slice 7b): one row, `Transpose` with its field (`−3 st`) and `Fine` with its field (`+12 ct`), each field 64 wide. The section title and both fields carry ADR 0056 decision 7.9's tooltip.
    - **FADES:** In (length field 88, shape menu 96), Out (the same), Crossfade (length field; `—` with its refusal reason on hover when the clip overlaps nothing, the custom marker when the partners differ, as the inspector strip shows them). Lengths are typed in the main counter's format (ADR 0056 decision 1.5).
-   - **LOOP:** the Loop switch rides the section label's row at the right; Start and Length fields in the format the field menu picks (bars and beats by default; samples; Min:Secs; bars and beats only on a following clip). The drift (ADR 0056 decision 10.2) shows only while it applies, as a compact readout right of the Length field (`+0.24 smp/cyc` in `readout.display`), its full sentence (`+0.24 samples a cycle against the grid`) in the tooltip and the accessible value.
+   - **LOOP:** the Loop switch rides the section label's row at the right; Start and Length fields, and right of the Start field a compact Format menu (the dense dropdown, 72 wide, reading `bars`, `samples` or `min:sec`) that sets the format of both fields (bars and beats by default; on a following clip it reads `bars` and is unavailable, its reason on hover). The drift (ADR 0056 decision 10.2) shows only while it applies, as a compact readout right of the Length field (`+0.24 smp/cyc` in `readout.display`), its full sentence (`+0.24 samples a cycle against the grid`) in the tooltip and the accessible value.
    - At the default 340, with every section open, the four sections fit without scrolling (6 above, 74, 46, 102 and 74 tall: 302 of the 307 under the header). Below that the column scrolls with the floating scroll bar and a 12 point overflow fade. Each section label is a compact disclosure (the Section bar's chevron and collapse behavior at the 18 point label height, no switch except Loop's) whose collapsed state is kept per machine. ADR 0063's Tempo group joins as a fifth section; the sections collapse to make room, the Tempo section starting collapsed when it would not fit (Decided 8).
 5. **The waveform stack,** top to bottom:
    - **Brace strip,** 14 (`arrangement.loopStripHeight`), on `arrangement.ruler`: empty unless the clip loops, then the arrangement's loop brace (solid `loop`, Mono 9 `ink.dark` label `3.1 – 4.1 · 1 bar`). Always reserved, so the layout never jumps when a loop is set.
@@ -92,10 +92,22 @@ An edit in the editor changes one clip and no file; another clip on the same sou
    - **Region strip,** 12, always reserved. From 3a to slice 5 it is a display only: the region as a `signal` band at 22 percent, no edges, no hover, no cursor, no hit target. From slice 5 it gains 2 point `signal` edges that trim and a body that slips (the move cursor), with a readout during the drag.
    - **The well:** `surface.inset`, one lane per channel up to 8 (a 1 px `line.inset` between lanes, a `line.inset` midline per lane, a lane label `L`, `R` or the channel number in Mono 500 10 `text.faint`, 6 in from the lane's top left, under the rule of item 6; a mono source has one lane and no label); above 8 channels one overlaid lane and an `N ch` status tag. Lanes are never overlaid to save height and the well never scrolls vertically.
    - **Source ruler,** 16, on `bg.titlebar` with a 1 px `line` above: the source position in Min:Secs (`readout.axis`), the word `source` in `text.faint` at its left. It is drawn through the mapping: it moves with a slip, runs right to left on a reversed clip and is scaled on a transposed one.
-6. **Heights and channels.** The well is the pane height minus 33 (header), 14, 20, 12 and 16, minus 16 more while the cue strip shows: at 340 it is 245 points (367.5 px at 1.5), at 160 it is 65 points (97.5 px). Lanes share the well equally, with these rules (points; pixels at 1.5 in brackets):
+6. **Heights and channels.** The well is the pane height minus 33 (header), 14, 20, 12 and 16, minus 16 more while the cue strip shows: at 340 it is 245 points (367.5 px at 1.5), at 160 it is 65 points (97.5 px). Lanes share the well equally: each lane's allocation is the well height divided by the number of lanes, and the 1 px separator between lanes and each lane's midline are painted inside those allocations, so they take no height of their own (with seven separators added on top, eight lanes at 160 would be 7.25 points, under the minimum). The rules (points; pixels at 1.5 in brackets):
    - **A lane is at least 8 points** [12 px]. Eight channels fit the 65 point minimum well at 8.1 points [12.2 px] a lane, so no pane height at or above 160 needs scrolling or overlay.
-   - **Lane labels show only while a lane is at least 22 points** [33 px] tall (the 10 point label, its 6 point inset and 6 points of wave below it). Below that the labels are not drawn; each lane's channel name is in its hover tooltip and in its accessible name (`Channel 3 of 8`). At 160: mono and stereo lanes (65 and 32.5) are labeled where they have labels; 3 to 8 channels (21.7 down to 8.1) are not. At 340: lanes are labeled up to 8 channels (30.6).
+   - **Lane labels show only while a lane is at least 22 points** [33 px] tall (the 10 point label, its 6 point inset and 6 points of wave below it). Below that the labels are not drawn; each lane's channel name is in its hover tooltip and in its accessible name (`Channel 3 of 8`). **This amends ADR 0056 decision 2.4**, which has every lane labeled: its first sentence gains "a lane shorter than 22 points draws no label, and its channel name is in the lane's tooltip and accessible name (ADR 0067 decision 4.6)". Everything else in 0056's decision 2.4 stands.
    - **The cue strip shows only while the well keeps at least `max(24, 8 × lanes)` points after it.** At 160 that admits up to 6 channels (49 points left); with 7 or 8 channels at 160 the strip is hidden, the cue points stay snap targets, and the Snap menu carries the line "Cue flags hidden: the pane is too short".
+   - **Worked numbers** (points; at 1.5 multiply every figure by 1.5 for pixels; the cue columns assume the source has cue points; the cue threshold is `max(24, 8 × lanes)`: 24, 24, 48 and 64 for 1, 2, 6 and 8 channels):
+
+     | Pane | Channels | Lane without cue strip | Cue strip shown? | Lane with the cue rule | Labels |
+     |---:|---:|---:|:---:|---:|:---|
+     | 160 | 1 | 65 | yes | 49 | none for mono |
+     | 160 | 2 | 32.50 | yes | 24.50 | yes |
+     | 160 | 6 | 10.83 | yes | 8.17 | no |
+     | 160 | 8 | 8.13 | no | 8.13 | no |
+     | 340 | 1 | 245 | yes | 229 | none for mono |
+     | 340 | 2 | 122.50 | yes | 114.50 | yes |
+     | 340 | 6 | 40.83 | yes | 38.17 | yes |
+     | 340 | 8 | 30.63 | yes | 28.63 | yes |
 
 ### 5. Layers in the well
 
@@ -167,7 +179,9 @@ Every gesture is one command at release and one undo step; Escape during a drag 
 | Fade length | drag the fade handle (shown on hover and focus) | focus Fade-in or Fade-out, Left and Right by the grid, Alt by one sample; or the length field |
 | Fade curve | drag the curve's middle vertically (the arrangement's bend, curvature −1 to 1); double-click resets shape and bend | focus Fade-in or Fade-out, Up and Down change the curvature by 0.05, Alt by 0.01, within −1 to 1; Backspace resets shape and bend; the shape menu sets the shape and keeps the curvature (`fades::set_shape`) |
 | Clip gain | drag the gain line vertically (decision 7.2); double-click resets to 0 dB | focus the Gain line, Up and Down by 0.5 dB, Alt by 0.1 dB; or the Gain field |
-| Loop edges (slice 5) | drag the brace's edges; drag its body to move the loop | focus Loop start or Loop end, arrows by the grid, Alt by one sample; or the fields (from 3b) |
+| Loop edges (slice 5) | drag the brace's edges; drag its body to move the loop (on a following clip each edge lands on a whole tick, ADR 0063 decision 1.6) | focus Loop start or Loop end; on a fixed-rate clip arrows move by the grid and Alt+arrows by one sample; on a following clip arrows move by the grid and Alt+arrows by one tick (1/960 of a quarter note; 25 samples at 48 kHz and 120 BPM), never by a sample; or the fields (from 3b) |
+| Loop field format (3b) | the Format menu right of Loop Start | focus the Format menu (a Tab stop after Start), Enter, Space or Alt+Down opens it, Up and Down move, Enter picks, Escape closes without a change |
+| Fade shape (3b) | the In and Out shape menus | focus the menu (a Tab stop after its length field), Enter, Space or Alt+Down opens its list with the current shape checked, Up and Down move, Enter picks (the curvature is kept), Escape closes without a change; Up and Down on a closed menu change nothing |
 | Loop on or off (3b) | the Loop switch | Space on the focused switch |
 | Range (slice 5) | plain drag in the well | Shift+arrows from the edit point of item 3 |
 | Range actions (slice 5) | the well's context menu: Set Loop, Crop, Fade In, Fade Out, Split at Range, Zoom to Range | Shift+F10 opens the same menu |
@@ -180,7 +194,7 @@ Every gesture is one command at release and one undo step; Escape during a drag 
 
 2. **The gain drag is relative.** It starts from the stored gain, never from the pointer's position, so a gain of +24 dB stays +24 dB until the pointer moves. While the line is below +6 dB the change follows the fader taper for the pointer's movement; at or above +6 dB, where the line holds the top edge, each point of movement is 0.25 dB. Shift scales the movement to one tenth. The result clamps to −144 (off) and +36 dB, as `clip.gain` does.
 3. **Anchors.** Keyboard zoom keeps the playhead's position fixed when the playhead is in view, otherwise the view's center. The edit point for Shift+arrows is the transport position when it lies inside the open clip, otherwise the clip's start; the first Shift+arrow sets the range from there by one grid step (Alt one sample). Page Up and Page Down belong to the waveform stack whenever the editor has focus and no text field is focused; a focused text field keeps them (ADR 0056 decision 16.3's precedence).
-4. **The Tab order,** complete (it completes ADR 0056 decision 16.3, which lists the property fields and the handles and also names the region as an arrow target): the header's color chip, clip name, Snap button and Zoom to Clip; then the property column top to bottom, each section's label (its disclosure) before its controls; then the handles: Region start, Region end, Region body, Loop start, Loop end, Fade-in, Fade-out, Gain line. A control or handle whose installment has not landed is not a stop; a handle that is not a target in the current state (decision 6) is not a stop. Precedence is ADR 0056 decision 16.3's: a focused text field takes its keys first.
+4. **The Tab order,** complete (it completes ADR 0056 decision 16.3, which lists the property fields and the handles and also names the region as an arrow target): the header's color chip, clip name, Snap button and Zoom to Clip; then the property column top to bottom, each section's label (its disclosure) before its controls, in row order (Gain; Mute, Reverse; Transpose, Fine; Fade In length, In shape, Fade Out length, Out shape, Crossfade; the Loop switch on the label row; Loop Start, Format, Length); then the handles: Region start, Region end, Region body, Loop start, Loop end, Fade-in, Fade-out, Gain line. A control or handle whose installment has not landed is not a stop; a handle that is not a target in the current state (decision 6) is not a stop; the controls of a collapsed section are not stops (its label stays one); a header control hidden by the narrow-header rule of decision 4.2 is not a stop; an unavailable control is a stop, read-only, announcing its value and reason (decision 6); a control scrolled out of the property column's view is a stop and scrolls into view when focused. Precedence is ADR 0056 decision 16.3's: a focused text field takes its keys first.
 
 ### 8. The arrangement while editing
 
@@ -206,7 +220,17 @@ Each lands on its own and passes the gates; a control whose installment has not 
 1. **3a, look (S, the first visible step).** The Editor tab's name; double-click on an audio body and Ctrl+Alt+K open it; follow the selection; the header with the chip, name and the file's own format from 3a0; the waveform on the timeline through the mapping, region bright and the source dim before and after; the brace strip with the loop shown read-only; the region strip as a display; both rulers, with ruler-click locating (moved here from ADR 0056 slice 8; Play Region and Loop Range stay in slice 8); zoom, scroll and Zoom to Clip; channel lanes by decision 4.6; the playhead with decision 9's rule; the empty, pending, missing, frozen and edit-locked, muted and inactive states; the pane-resize keys; focus return; the open mark. No property column and no editing control. User test: open clips of several files and rates, read the header, play from elsewhere in the song.
 2. **3b, the property column (M).** CLIP (Gain, Mute), FADES (lengths, shapes, Crossfade), LOOP's switch and fields (moved here from ADR 0056 slice 5; the brace's drag stays in slice 5), the section disclosures, name and color in the header; the keyboard of decision 7 for these; help entries. Opens ADR 0056 slice 4's parity check and lets ADR 0063 slice 4 add its group.
 3. **3c, on the wave (S).** Fade handles with length and bend by pointer and keyboard, the gain line drag (moved here from ADR 0056 slice 10, Decided 3), focus rings, the drag readouts.
-4. Then ADR 0056's slices otherwise unchanged: 5 (region strip editing, slip, loop brace editing, range), 6a and 6b (Reverse), 7a and 7b (`Speed · Pitch`), 8 (Play Region, Loop Range), 4 (inspector retired), and 6c, 9 and 10 as the burn allows. **Minimum cut for v0.8.0:** 2, 3a0, 3a, 3b, 3c, 5, 6a, 6b, 7a, 7b and 8.
+4. Then ADR 0056's other slices, their scope unchanged except the moves above. **Every edge that named the unsplit slice 3 is replaced** as follows (the edges that did not name it stand as ADR 0056 records them: 6a and 7a after 1; 6c after 6a and 7a):
+   - **3a0** after nothing (audio-io only); **3a** after 2 and 3a0; **3b** after 3a; **3c** after 3b.
+   - **4** (inspector retired): after 3b, where ADR 0056 had 3, and the maintainer's parity confirmation of 3b.
+   - **5** (region strip editing, slip, loop brace editing, range): after 1 and 3c, where ADR 0056 had 1 and 3.
+   - **6b** (Reverse toggle): after 6a and 3b, where ADR 0056 had 6a and 3.
+   - **7b** (`Speed · Pitch` fields): after 7a and 3b, where ADR 0056 had 7a and 3.
+   - **8** (Play Region, Loop Range; ruler locating moved to 3a): after 3a, where ADR 0056 had 3; Loop Range still after 5.
+   - **9** (transients, cues, snap toggles): after 3a, where ADR 0056 had 3; its snapping applies to whichever handles have landed.
+   - **10** (Normalize; the gain line drag moved to 3c): after 1 and 3b, where ADR 0056 had 1 and 3.
+   - **ADR 0063 slice 4** (the Tempo group), whose dependency names "ADR 0056 slice 3 (the editor shell)": read as 3b, where the property column it joins arrives.
+   **Minimum cut for v0.8.0:** 2, 3a0, 3a, 3b, 3c, 5, 6a, 6b, 7a, 7b and 8.
 
 ### 13. Delegated design details
 
@@ -271,6 +295,14 @@ The maintainer reviewed the revised mockup and the decisions below and approved 
 
 - The ten Decisions for the maintainer are decided at their defaults and stated under Decided (maintainer, 2026-12-10); the open question (drawing nothing past a looped clip's end) is closed by Decided 10, keeping ADR 0056 decision 2.1. Wording that left these pending is replaced throughout. The status stays proposed until the next judging round passes.
 - The approved mockup joins `docs/design/language/mockups` with the first build slice (3a), as the repository's convention for approved mockups is (#778), not with this record.
+
+## Revision 4 (after judging round 2, 2026-12-10)
+
+- Following-loop keyboard nudges by one tick (Alt+arrows), never by a sample; fixed-rate loops keep one sample (decision 7.1).
+- The amendment to ADR 0056 decision 2.4 written out: short lanes may hide their labels (decision 4.6).
+- Lane separators and midlines painted inside the lane allocations, taking no height; the worked numbers for 160 and 340 points and 1, 2, 6 and 8 channels (decision 4.6).
+- Keyboard: the Loop Format menu and the fade shape menus get Tab stops and opening and selection keys; collapsed sections' controls and hidden header controls leave the Tab order (decisions 4.4, 7.1, 7.4).
+- Installments: every edge that named the unsplit slice 3 replaced explicitly, ADR 0063 slice 4 included (decision 12).
 
 ## Related
 
