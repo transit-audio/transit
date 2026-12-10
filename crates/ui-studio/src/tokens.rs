@@ -1168,3 +1168,7 @@ pub mod device_chain;
 /// The arrangement's track header column (#516): the width range, the automation mode chip and
 /// the column resize edge. Checked both ways by the drift test.
 pub mod track_header;
+
+/// The audio clip editor's stack (`clipEditor` in tokens.json, ADR 0067): the strips, the lane
+/// minimums, the region's alphas, the open mark. Checked both ways by the drift test.
+pub mod clip_editor;

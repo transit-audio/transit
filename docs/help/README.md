@@ -15,6 +15,7 @@ optional `key` (spelled as the shortcut table spells it) and an optional `link` 
 | [`device.toml`](device.toml) | Adopted Low Latency bypass on insert chips and device cards. |
 | [`diagnostics.toml`](diagnostics.toml) | Shared/Main path latency. |
 | [`arrange-header.toml`](arrange-header.toml) | The track header in the arrangement. |
+| [`clip-editor.toml`](clip-editor.toml) | The audio clip editor: header, rulers, waveform, lanes. |
 | [`mixer-strip.toml`](mixer-strip.toml) | A mixer channel strip. |
 | [`device-chain.toml`](device-chain.toml) | The device chain: instrument, effects, sidechain keys. |
 | [`filter.toml`](filter.toml) | The Filter insert's panel. |

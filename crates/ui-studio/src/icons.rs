@@ -60,10 +60,12 @@ pub enum Icon {
     Link,
     /// Lucide unlink: a MIDI mapping whose device is gone from its slot (#142).
     Unlink,
+    /// Lucide scan: the audio editor's Zoom to Clip (ADR 0067 decision 4.2).
+    Scan,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 32] = [
+    pub const ALL: [Icon; 33] = [
         Icon::Rewind,
         Icon::Stop,
         Icon::Play,
@@ -96,6 +98,7 @@ impl Icon {
         Icon::Dices,
         Icon::Link,
         Icon::Unlink,
+        Icon::Scan,
     ];
 
     /// The Lucide name (the file under `assets/icons/`), plus `-filled` for filled variants.
@@ -133,6 +136,7 @@ impl Icon {
             Icon::Dices => "dices",
             Icon::Link => "link",
             Icon::Unlink => "unlink",
+            Icon::Scan => "scan",
         }
     }
 
@@ -169,6 +173,7 @@ impl Icon {
             Icon::Dices => include_bytes!("../assets/icons/dices.svg"),
             Icon::Link => include_bytes!("../assets/icons/link.svg"),
             Icon::Unlink => include_bytes!("../assets/icons/unlink.svg"),
+            Icon::Scan => include_bytes!("../assets/icons/scan.svg"),
         }
     }
 

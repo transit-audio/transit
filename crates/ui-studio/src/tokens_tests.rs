@@ -797,6 +797,27 @@ fn the_device_chain_matches_tokens_json_both_ways() {
     assert!(16.0 + (dc::MAX_ROWS - 1.0) * dc::ROW_PITCH + 22.0 <= body, "five rows fit the body ({body})");
 }
 
+/// The audio clip editor (`clipEditor` in tokens.json, ADR 0067): every number equals its constant
+/// and neither side has a path the other lacks; the brace strip is the arrangement's loop strip;
+/// eight lanes at the 160 point minimum pane keep the lane minimum (decision 4.6).
+#[test]
+fn the_clip_editor_matches_tokens_json_both_ways() {
+    use tokens::clip_editor as ce;
+    let v = json();
+    let d = at(&v, "clipEditor");
+    let mut leaves = Vec::new();
+    number_leaves(d, "", &mut leaves);
+    let in_json: BTreeSet<&str> = leaves.iter().map(|(p, _)| p.as_str()).collect();
+    let in_rust: BTreeSet<&str> = ce::METRICS.iter().map(|(p, _)| *p).collect();
+    assert_eq!(in_json, in_rust, "clipEditor paths differ between tokens.json and Rust");
+    for (path, x) in ce::METRICS {
+        assert_eq!(num(d, path), *x, "clipEditor/{path}");
+    }
+    assert_eq!(num(&v, "arrangement/loopStripHeight"), ce::BRACE_STRIP_HEIGHT, "the brace strip is the arrangement's loop strip");
+    let well = 160.0 - 33.0 - ce::BRACE_STRIP_HEIGHT - ce::BAR_RULER_HEIGHT - ce::REGION_STRIP_HEIGHT - ce::SOURCE_RULER_HEIGHT;
+    assert!(well / 8.0 >= ce::LANE_MIN_HEIGHT, "eight lanes fit the minimum pane ({well})");
+}
+
 /// The track header column (#516): `arrangement/headerWidth`, `arrangement/trackHeight`, `modeChip`
 /// and `resizeEdge`, every number and string both ways; the colors they name are tokens; the
 /// writing chip's ink is the one `theme::text_on` picks on the Record fill in each set.

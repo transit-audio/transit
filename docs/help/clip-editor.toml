@@ -1,0 +1,53 @@
+# The audio clip editor: the Editor tab with an audio clip open (ADR 0056, ADR 0067). The first
+# step shows the clip; editing arrives in the later steps.
+area = "clip-editor"
+title = "Audio editor"
+link = "user-guide.md#audio-clip-editor"
+
+[[entry]]
+id = "clip_editor.header"
+name = "Clip"
+text = "The clip shown in the editor: its color and its name. Double-click an audio clip in the arrangement to show it here; while the Editor is open, a click that selects one clip shows that clip."
+key = "Ctrl+Alt+K"
+
+[[entry]]
+id = "clip_editor.format"
+name = "File and format"
+text = "The clip's file, the file's own sample rate, bit depth and channels as its header declares them, and its length; a file at another rate than the session's says it is played at the session's rate. While the file is being read, or when it is missing or unreadable, only the channels and the length show. A compressed file shows its codec in place of a bit depth, and a depth the file does not declare is left out."
+
+[[entry]]
+id = "clip_editor.snap"
+name = "Snap"
+text = "Shows and sets the arrangement's grid, which a click on a ruler snaps to. Hold Shift while clicking to place the playhead without snapping."
+key = "Ctrl+4"
+
+[[entry]]
+id = "clip_editor.zoom_to_clip"
+name = "Zoom to Clip"
+text = "Fits the whole clip in the editor with a margin each side. X goes back to the view before it."
+key = "Z"
+
+[[entry]]
+id = "clip_editor.loop_brace"
+name = "Loop brace"
+text = "Where the clip's loop runs, in bars and beats, when the clip loops. Its band and the lines at each repeat run down through the waveform."
+
+[[entry]]
+id = "clip_editor.bar_ruler"
+name = "Bar ruler"
+text = "The session's bars and beats over the waveform. Click to place the playhead there, snapped to the grid; drag up or down to zoom about the pointer."
+
+[[entry]]
+id = "clip_editor.well"
+name = "Waveform"
+text = "The clip's file laid out on the session's timeline: the part that plays is bright, the rest of the file before and after it is dim, also past the end of a looped clip. The wave is scaled by the clip's gain and fades, as the arrangement draws it. Tags at the top right name what applies: frozen, edit-locked, track inactive, muted."
+
+[[entry]]
+id = "clip_editor.lane"
+name = "Channel lanes"
+text = "One lane per channel up to eight, labeled L and R for stereo or by number; a source with more channels draws one overlaid lane. Short lanes hide their labels; hover a lane for its channel."
+
+[[entry]]
+id = "clip_editor.source_ruler"
+name = "Source ruler"
+text = "The position in the file, in minutes and seconds, where the clip reads it: it moves with the content and scales with the clip's speed. Click to place the playhead there."

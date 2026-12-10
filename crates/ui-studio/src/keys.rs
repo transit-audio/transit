@@ -22,7 +22,7 @@
 //! foreground's. N toggles Focus Mode (hold for momentary): the other clips dim and only the
 //! foreground is edited.
 
-mod view;
+pub(crate) mod view;
 pub use view::{pane, switcher_panel};
 
 mod cc;
@@ -307,7 +307,7 @@ pub struct KeysState {
     /// The last click on the grid (time, position), for double-clicks.
     last_click: Option<(f64, Pos2)>,
     pub layout: KeysLayout,
-    /// The Piano Roll / Mixer / Devices switcher as last drawn above the mixer or device panes.
+    /// The Editor / Mixer / Devices switcher as last drawn above the mixer or device panes.
     pub switcher: [R4; 3],
 }
 
@@ -729,8 +729,8 @@ pub fn shortcuts(app: &mut StudioApp, ctx: &egui::Context) {
         app.keys_focus_cancel();
         return;
     }
-    if pressed(ctx, A::TogglePianoRoll) {
-        app.toggle_keys();
+    if pressed(ctx, A::ToggleEditor) {
+        app.toggle_clip_editor();
     }
     if !app.keys_shown() || !app.keys.active {
         app.keys_focus_cancel();

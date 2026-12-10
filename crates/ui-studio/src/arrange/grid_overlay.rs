@@ -7,7 +7,7 @@
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     /// A bar line; `labeled` when the ruler numbers it (the lane draws it stronger).
     Bar {
         labeled: bool,
@@ -18,7 +18,7 @@ pub(super) enum Kind {
 }
 
 /// The stroke color of a line of `kind`.
-pub(super) fn color(kind: Kind) -> Color32 {
+pub(crate) fn color(kind: Kind) -> Color32 {
     match kind {
         Kind::Bar { labeled: true } => TOKENS.grid_bar,
         Kind::Bar { labeled: false } | Kind::Beat => TOKENS.grid_beat,
@@ -50,7 +50,7 @@ pub(super) fn overlay_color(kind: Kind) -> Color32 {
 /// `token` over `lane` as an extreme (white or black) at an alpha: the direction is the sign of
 /// the luma difference, the alpha is the mean per-channel distance from the lane as a fraction of
 /// the mean distance from the lane to that extreme, times `gain` (clamped to opaque).
-pub(super) fn translucent(token: Color32, lane: Color32, gain: f32) -> Color32 {
+pub(crate) fn translucent(token: Color32, lane: Color32, gain: f32) -> Color32 {
     let ch = |c: Color32| [c.r(), c.g(), c.b()].map(f32::from);
     let (t, l) = (ch(token), ch(lane));
     let toward_white = crate::theme::luminance(token) >= crate::theme::luminance(lane);
@@ -64,7 +64,7 @@ pub(super) fn translucent(token: Color32, lane: Color32, gain: f32) -> Color32 {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Line {
+pub(crate) struct Line {
     pub x: f32,
     pub kind: Kind,
     pub bar: i64,
@@ -74,7 +74,7 @@ pub(super) struct Line {
 /// lines, then the bar line). Beat lines are skipped where they would be closer than 10 points,
 /// bar lines between labels where bars are closer than 6, and sub-beat lines where they would be
 /// denser than `MIN_DRAW_PX` (the snap still uses the step).
-pub(super) fn lines(s: &Session, map: Map, x_min: f32, x_max: f32) -> Vec<Line> {
+pub(crate) fn lines(s: &Session, map: Map, x_min: f32, x_max: f32) -> Vec<Line> {
     let mut out = Vec::new();
     // From the bar holding the session start: bar 1 without a pre-count zone, bar 0, -1, ... in
     // one (ADR 0052 decisions 1.4 and 4).

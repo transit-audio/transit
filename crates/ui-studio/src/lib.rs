@@ -20,6 +20,7 @@ pub mod browser;
 pub mod builtin_editor;
 pub mod chrome;
 pub mod chrome_pick;
+pub mod clip_editor;
 pub mod clip_inspector;
 pub mod compressor_panel;
 pub mod control;
@@ -417,6 +418,8 @@ pub struct StudioApp {
     pub inspector: clip_inspector::State,
     /// The piano roll (slice 3): open clip, selection, gesture, scroll, last frame's layout.
     pub keys: keys::KeysState,
+    /// The audio clip editor (ADR 0067): open clip, view, format answers, last frame's layout.
+    pub clip_editor: clip_editor::ClipEditorState,
     /// The browser (slice 4): listings, selection, drag, last frame's layout.
     pub browser: browser::BrowserState,
     /// Audio imports in flight (L30): prepared by the engine's workers, committed in order.
@@ -578,6 +581,7 @@ impl StudioApp {
             tempo_ui: tempo_edit::TempoUi::default(),
             inspector: clip_inspector::State::default(),
             keys: keys::KeysState::default(),
+            clip_editor: clip_editor::ClipEditorState::default(),
             browser: browser::BrowserState::default(),
             imports: import::ImportQueue::default(),
             shortcuts_window: menus::ShortcutsLayout::default(),
@@ -812,6 +816,7 @@ impl StudioApp {
         v["recording_pass"] = self.recording_pass_inspect();
         v["monitor"] = self.monitor_state();
         v["middle_c"] = json!(self.ui.middle_c);
+        v["clip_editor"] = json!(self.clip_editor.layout);
         v
     }
 }

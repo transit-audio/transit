@@ -270,18 +270,19 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     app.keys.layout = layout;
 }
 
-/// The Piano Roll / Mixer / Devices tabs, left to right from `r`'s left edge, `on` marking the
-/// views shown. Returns where the tabs end, their rectangles and the tab clicked.
-fn switcher(ui: &mut Ui, r: Rect, on: [bool; 3]) -> (f32, [R4; 3], Option<usize>) {
+/// The Editor / Mixer / Devices tabs, left to right from `r`'s left edge, `on` marking the
+/// views shown, each sensing `sense` (the audio editor's tabs are no Tab stops, ADR 0067
+/// decision 7.4). Returns where the tabs end, their rectangles and the tab clicked.
+pub(crate) fn switcher(ui: &mut Ui, r: Rect, on: [bool; 3], sense: Sense) -> (f32, [R4; 3], Option<usize>) {
     let mut x = r.min.x + 8.0;
     let font = FontId::proportional(12.0);
     let mut rects = [R4::default(); 3];
     let mut clicked = None;
-    for (which, label) in ["Piano Roll", "Mixer", "Devices"].into_iter().enumerate() {
+    for (which, label) in ["Editor", "Mixer", "Devices"].into_iter().enumerate() {
         let w = ui.painter().layout_no_wrap(label.into(), font.clone(), TOKENS.text).size().x + 16.0;
         let b = Rect::from_min_size(pos2(x, r.min.y + 3.0), vec2(w, r.height() - 6.0));
         x += w + 2.0;
-        let resp = ui.interact(b, ui.id().with(("keys_tab", which)), Sense::click());
+        let resp = ui.interact(b, ui.id().with(("keys_tab", which)), sense);
         let on = on[which];
         let p = ui.painter();
         if resp.hovered() {
@@ -305,17 +306,17 @@ pub fn switcher_panel(app: &mut StudioApp, ui: &mut Ui) {
     app.keys.switcher = Default::default();
     // The strip stays when nothing is shown, so the panes are one click away; the full mixer and
     // the piano roll bring their own.
-    if app.ui.mixer_full || app.keys_shown() {
+    if app.ui.mixer_full || app.editor_shown() {
         return;
     }
     egui::Panel::bottom("bottom_switcher").exact_size(HEADER_H).frame(egui::Frame::NONE.fill(TOKENS.panel)).show(ui, |ui| {
         let r = ui.max_rect();
         let p = ui.painter();
         p.line_segment([pos2(r.min.x, r.min.y + 0.5), pos2(r.max.x, r.min.y + 0.5)], Stroke::new(1.0, TOKENS.line));
-        let (_, rects, clicked) = switcher(ui, r, [false, app.ui.show_mixer, app.ui.show_devices]);
+        let (_, rects, clicked) = switcher(ui, r, [false, app.ui.show_mixer, app.ui.show_devices], Sense::click());
         app.keys.switcher = rects;
         match clicked {
-            Some(0) => app.toggle_keys(),
+            Some(0) => app.toggle_clip_editor(),
             // Each tab toggles its own pane; the Mixer and Devices panes are independent and may
             // both be shown.
             Some(1) => crate::menus::toggle_mixer(&mut app.ui),
@@ -392,17 +393,17 @@ fn header_field(ui: &mut Ui, band: Rect, enabled: bool, add: impl FnOnce(&mut Ui
     resp
 }
 
-/// Tabs (Piano Roll, Mixer, Devices), the clip's name, grid, Quantize and the audition switch.
+/// Tabs (Editor, Mixer, Devices), the clip's name, grid, Quantize and the audition switch.
 fn header_row(app: &mut StudioApp, ui: &mut Ui, r: Rect, cv: &ClipView, all: &Composite, layout: &mut KeysLayout) {
     let p = ui.painter();
     p.rect_filled(r, 0.0, TOKENS.panel);
     p.line_segment([pos2(r.min.x, r.max.y - 0.5), pos2(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, TOKENS.line));
-    let (x, rects, clicked) = switcher(ui, Rect::from_center_size(r.center(), vec2(r.width(), HEADER_H)), [true, false, false]);
+    let (x, rects, clicked) = switcher(ui, Rect::from_center_size(r.center(), vec2(r.width(), HEADER_H)), [true, false, false], Sense::click());
     layout.tab_keys = rects[0];
     layout.tab_mixer = rects[1];
     layout.tab_devices = rects[2];
     match clicked {
-        // The active Piano Roll tab closes the piano roll, back to the pane under it.
+        // The active Editor tab closes the piano roll, back to the pane under it.
         Some(0) => app.close_keys(),
         Some(which) => {
             app.close_keys();

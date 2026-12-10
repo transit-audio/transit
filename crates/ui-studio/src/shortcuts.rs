@@ -48,14 +48,17 @@ pub enum Scope {
     /// Window > MIDI Mappings while a mapping is being added or edited: the target search, a
     /// typed source.
     MidiMappings,
+    /// The audio clip editor (the Editor tab's audio half), while it has the keyboard (ADR 0067).
+    ClipEditor,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 14] = [
+    pub const ALL: [Scope; 15] = [
         Scope::Global,
         Scope::Arrangement,
         Scope::PianoRoll,
         Scope::Step,
+        Scope::ClipEditor,
         Scope::Automation,
         Scope::Browser,
         Scope::Mixer,
@@ -84,6 +87,7 @@ impl Scope {
             Scope::SamplerSlices => "Sampler slices",
             Scope::SamplerInstrument => "Sampler instrument",
             Scope::MidiMappings => "MIDI Mappings",
+            Scope::ClipEditor => "Audio editor",
         }
     }
 }
@@ -115,7 +119,16 @@ pub enum Action {
     ToggleDevices,
     FullMixer,
     ToggleBrowser,
-    TogglePianoRoll,
+    ToggleEditor,
+    ClipEditorZoomIn,
+    ClipEditorZoomOut,
+    ClipEditorZoomToClip,
+    ClipEditorZoomBack,
+    ClipEditorPageEarlier,
+    ClipEditorPageLater,
+    ClipEditorTaller,
+    ClipEditorShorter,
+    ClipEditorLeave,
     ClearClipIndicators,
     Copy,
     Cut,
@@ -407,14 +420,7 @@ pub const TABLE: &[Shortcut] = &[
     row(A::ToggleMixer, "Mixer", CMD_ALT, Key::M, S::Global, "Ableton (mixer section). Cubase's F3 opens the full mixer below."),
     row(A::ToggleDevices, "Devices", CMD_ALT, Key::L, S::Global, "Ableton (detail view)."),
     row(A::FullMixer, "Full Mixer Window", NONE, Key::F3, S::Global, "Cubase (MixConsole); Ableton has no key for it."),
-    row(
-        A::TogglePianoRoll,
-        "Piano Roll",
-        CMD_ALT,
-        Key::K,
-        S::Global,
-        "Ours; Ableton toggles its clip view with Shift+Tab, which egui keeps for focus.",
-    ),
+    row(A::ToggleEditor, "Editor", CMD_ALT, Key::K, S::Global, "Ours; Ableton toggles its clip view with Shift+Tab, which egui keeps for focus."),
     row(A::ClearClipIndicators, "Clear Clip Indicators", ALT, Key::C, S::Global, "SoundCraft's. Checked before Cycle (C)."),
     // Arrangement editing.
     row(A::Copy, "Copy", CMD, Key::C, S::Arrangement, "All DAWs."),
@@ -545,6 +551,18 @@ pub const TABLE: &[Shortcut] = &[
         S::Mixer,
         "While a readout is being typed, or a mixer control waits for a controller (#97; a readout being typed keeps it).",
     ),
+    // Audio editor (ADR 0067 decision 7.1).
+    row(A::ClipEditorZoomIn, "Zoom In", NONE, Key::Plus, S::ClipEditor, "The arrangement's key; about the playhead when it is in view."),
+    row(A::ClipEditorZoomIn, "Zoom In", NONE, Key::Equals, S::ClipEditor, "The unshifted + key."),
+    row(A::ClipEditorZoomIn, "Zoom In", SHIFT, Key::Plus, S::ClipEditor, "The + key where it takes Shift."),
+    row(A::ClipEditorZoomOut, "Zoom Out", NONE, Key::Minus, S::ClipEditor, "The arrangement's key; about the playhead when it is in view."),
+    row(A::ClipEditorZoomToClip, "Zoom to Clip", NONE, Key::Z, S::ClipEditor, "Ableton (Z zooms to the selection; with none, to the clip)."),
+    row(A::ClipEditorZoomBack, "Zoom Back", NONE, Key::X, S::ClipEditor, "Ableton: back to the view before Z."),
+    row(A::ClipEditorPageEarlier, "Scroll Earlier a Page", NONE, Key::PageUp, S::ClipEditor, "One view width; a focused text field keeps the key."),
+    row(A::ClipEditorPageLater, "Scroll Later a Page", NONE, Key::PageDown, S::ClipEditor, "One view width; a focused text field keeps the key."),
+    row(A::ClipEditorTaller, "Taller Pane", ALT_SHIFT, Key::ArrowUp, S::ClipEditor, "Ours; 20 points, up to the window's limit."),
+    row(A::ClipEditorShorter, "Shorter Pane", ALT_SHIFT, Key::ArrowDown, S::ClipEditor, "Ours; 20 points, down to 160."),
+    row(A::ClipEditorLeave, "Return to the Arrangement", NONE, Key::Escape, S::ClipEditor, "Ours; the keyboard goes back to the arrangement."),
     // Piano roll.
     row(A::NotesFocus, "Focus Mode", NONE, Key::N, S::PianoRoll, "Ableton Live. Only the foreground clip is edited."),
     row(A::NotesClose, "Close Piano Roll", NONE, Key::Escape, S::PianoRoll, "Ours; first cancels a gesture."),

@@ -23,6 +23,7 @@ const FILES: &[&str] = &[
     include_str!("../../../../docs/help/device.toml"),
     include_str!("../../../../docs/help/diagnostics.toml"),
     include_str!("../../../../docs/help/arrange-header.toml"),
+    include_str!("../../../../docs/help/clip-editor.toml"),
     include_str!("../../../../docs/help/mixer-strip.toml"),
     include_str!("../../../../docs/help/device-chain.toml"),
     include_str!("../../../../docs/help/filter.toml"),

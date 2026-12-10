@@ -7,7 +7,7 @@ mod clips;
 mod copy_drag;
 mod drag_ghosts;
 mod geometry;
-mod grid_overlay;
+pub(crate) mod grid_overlay;
 mod header_edge;
 pub use geometry::TAKE_H;
 use geometry::shown;
@@ -289,6 +289,8 @@ pub struct Layout {
     pub drop: Option<R4>,
     /// The clips a move/copy drag in progress would land, as painted (#218).
     pub drag_ghosts: Vec<drag_ghosts::DragGhost>,
+    /// The open mark on the clip the audio editor shows (ADR 0067 decision 8), as drawn.
+    pub open_mark: Option<R4>,
     /// Every fade and crossfade as painted: area, curve, dimming, hover dot (#182).
     pub fades: Vec<crate::fades::Paint>,
     /// The edge between the track headers and the timeline: its hit band, and its line while it
@@ -799,8 +801,8 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
     {
         let _ = app.new_midi_clip(Some(track));
     }
-    // Slice 3: double-click a MIDI clip to edit it in the piano roll; slice 6: double-click its
-    // name strip to rename it.
+    // Double-click a clip to edit it in the Editor (MIDI: the piano roll; audio: the audio editor,
+    // ADR 0056 decision 1.2); slice 6: double-click its name strip to rename it.
     if resp.double_clicked()
         && on_fade.is_none()
         && let Some(pos) = resp.interact_pointer_pos()
@@ -820,7 +822,7 @@ fn timeline_input(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl: R
                 if let Some((several, _)) = app.keys.reopen.take().filter(|(c, _)| midi(&clip) && c.contains(&clip) && several_midi(c)) {
                     let _ = app.run("edit.select", serde_json::json!({"clips": several.iter().map(|c| c.0).collect::<Vec<_>>()}));
                 }
-                app.open_keys(clip);
+                app.open_clip(clip);
             }
         }
     }

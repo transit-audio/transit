@@ -539,7 +539,11 @@ fn two_group_headers_are_refused_and_grouping_keeps_every_group_contiguous() {
     // A member of Group 1 and Group 2's member go into a new group: Group 1 keeps its other
     // member right after it, and nothing ends up in the middle of another block.
     t.click(t.header(t.b, 0.5), json!({}));
-    t.click(t.header(t.c, 0.5), json!({"cmd": true}));
+    // C's row runs under the bottom tab strip at this height: click the part of its header the
+    // arrangement shows (its middle is under the strip, where a click hits a tab).
+    let c = t.header(t.c, 0.1);
+    assert!(c.1 < t.app.arrange.layout.timeline[3], "the click lands on C's visible header");
+    t.click(c, json!({"cmd": true}));
     t.key("G", json!({"cmd": true}));
     assert_eq!(t.groups().len(), 3, "{:?} {}", t.order(), t.app.status);
     assert!(

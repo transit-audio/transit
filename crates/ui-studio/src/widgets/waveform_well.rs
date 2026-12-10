@@ -96,6 +96,79 @@ pub fn columns(audio: Option<&SourceAudio>, from: f64, to: f64, cols: usize) -> 
     Some(out)
 }
 
+/// One channel's `cols` columns over the frames from `from`, `step` frames a column (the audio clip
+/// editor's lanes draw each channel on its own lane, never overlaid), or `None` while the source's
+/// peaks are not there. A column outside the file has no data.
+pub fn channel_columns(audio: &SourceAudio, ch: usize, from: f64, step: f64, cols: usize) -> Option<Vec<Span>> {
+    if let Some(disk) = &audio.disk {
+        let peaks = disk.peaks()?;
+        return Some((0..cols).map(|c| peaks.minmax(ch, from + step * c as f64, from + step * (c + 1) as f64)).collect());
+    }
+    let peaks = audio.peaks.get(ch)?;
+    Some(peaks.spans(audio.channel(ch)?, from, step, 0.0, cols))
+}
+
+/// `cols` columns of one channel across the session timeline (ADR 0067 decision 5.3): column `c`
+/// covers the timeline positions from `pos0 + c·step`, and the frames under them are the ones
+/// `axis` (a clip's mapping) reads there.
+pub(crate) fn timeline_columns(
+    audio: &SourceAudio,
+    ch: usize,
+    axis: crate::waveform::SourceAxis,
+    pos0: f64,
+    step: f64,
+    cols: usize,
+) -> Option<Vec<Span>> {
+    channel_columns(audio, ch, axis.frame_at(pos0), axis.frames(step), cols)
+}
+
+/// A lane's label: Mono 500 10 in `text.faint`.
+pub const LANE_LABEL: crate::tokens::TypeRole = crate::tokens::TypeRole {
+    family: crate::tokens::Family::Mono,
+    weight: 500,
+    size: 10.0,
+    tracking: 0.0,
+    uppercase: false,
+    ink: Some(crate::tokens::Ink::TextFaint),
+};
+
+/// A lane of the well (ADR 0067 decision 4.5): its allocation, and its label when drawn.
+pub struct LaneMarks<'a> {
+    pub rect: Rect,
+    pub first: bool,
+    pub label: Option<&'a str>,
+}
+
+/// The lanes' marks over the well's inside: a 1 px `line.inset` separator along the top of every
+/// lane but the first and a `line.inset` midline through each, both painted inside the lane's
+/// allocation (they take no height of their own); each drawn label in Mono 500 10 `text.faint`,
+/// 6 in from the lane's top left.
+pub fn paint_lanes(p: &Painter, ppp: f32, lanes: &[LaneMarks<'_>]) {
+    let t = &TOKENS;
+    let px = 1.0 / ppp;
+    let snap = |y: f32| ((y * ppp).floor() + 0.5) / ppp;
+    for l in lanes {
+        let r = l.rect;
+        if !l.first {
+            let y = snap(r.min.y);
+            p.line_segment([pos2(r.min.x, y), pos2(r.max.x, y)], Stroke::new(px, t.line_inset));
+        }
+        let mid = snap(r.center().y);
+        p.line_segment([pos2(r.min.x, mid), pos2(r.max.x, mid)], Stroke::new(px, t.line_inset));
+        if let Some(label) = l.label {
+            crate::widgets::role_text(p, &LANE_LABEL, label, t.text_faint, egui::Align2::LEFT_TOP, pos2(r.min.x + 6.0, r.min.y + 6.0));
+        }
+    }
+}
+
+/// The waveform at sample zoom (one source frame a column or fewer, ADR 0056 decision 2.3): a
+/// one-pixel line through the samples at `points`, in `ink`.
+pub fn polyline(p: &Painter, ppp: f32, points: Vec<egui::Pos2>, ink: Color32) {
+    if points.len() > 1 {
+        p.add(egui::Shape::line(points, Stroke::new(1.0 / ppp, ink)));
+    }
+}
+
 /// Paints `spans` across `body`, column `c` on the `c`-th physical pixel from its left edge, about
 /// its vertical center, each value clamped to ±1. `ink` gives each drawn column's color (it is
 /// called once per column that has data, in order, so a use can count what it drew).

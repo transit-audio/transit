@@ -86,6 +86,7 @@ fn every_handler_takes_its_keys_from_the_table() {
         include_str!("sampler_panel/instrument/keyboard.rs"),
         include_str!("compressor_panel/mod.rs"),
         include_str!("compressor_panel/sections.rs"),
+        include_str!("clip_editor/keys.rs"),
         // Shift+F10 opens the focused control's context menu (`ContextMenu::keyboard`, #516).
         include_str!("chrome.rs"),
     ];
@@ -162,6 +163,7 @@ fn help_keyboard_shortcuts_opens_groups_by_scope_and_filters() {
             "Arrangement",
             "Piano roll",
             "Step entry",
+            "Audio editor",
             "Automation",
             "Browser",
             "Mixer",
@@ -197,6 +199,12 @@ fn help_keyboard_shortcuts_opens_groups_by_scope_and_filters() {
             "Arrangement · Zoom In · =",
             "Arrangement · Zoom In · Shift+Plus",
             "Arrangement · Zoom Out · -",
+            "Audio editor · Zoom In · +",
+            "Audio editor · Zoom In · =",
+            "Audio editor · Zoom In · Shift+Plus",
+            "Audio editor · Zoom Out · -",
+            "Audio editor · Zoom to Clip · Z",
+            "Audio editor · Zoom Back · X",
         ]
     );
     t.app.ui.shortcuts_filter.clear();

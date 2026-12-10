@@ -16,6 +16,7 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
         looping.as_ref().is_some_and(|l| l.clip.0 == id) || hover.is_some_and(|pos| rect.contains(pos) && zone(r4(rect), pos, true) == DragKind::Loop)
     };
     let row_height = |t: TrackId| rows.iter().position(|r| r.id == t).map_or(46.0, |i| geo.main[i]);
+    let open_audio = app.clip_editor.clip.filter(|_| app.audio_editor_shown());
     let row_y = |t: TrackId| rows.iter().position(|r| r.id == t).map(|i| tl.min.y + geo.tops[i] - app.arrange.vscroll);
     for t in rows {
         let Some(y0) = row_y(t.id) else { continue };
@@ -65,6 +66,17 @@ pub(super) fn clips(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, r
                         crate::fades::overlay(&p, layout, c, map, rect, hot_fade);
                     }
                 }
+            }
+            // The open mark (ADR 0067 decision 8): a 2 point `signal` bar along the inside of the bottom
+            // edge of the clip the audio editor shows, whatever the selection.
+            if open_audio == Some(c.id) {
+                let h = crate::tokens::clip_editor::OPEN_MARK_HEIGHT;
+                let mark = Rect::from_min_max(
+                    pos2(rect.min.x + 2.0, rect.max.y - 2.0 - h),
+                    pos2((rect.max.x - 2.0).max(rect.min.x + 3.0), rect.max.y - 2.0),
+                );
+                p.rect_filled(mark, 0.0, TOKENS.signal);
+                layout.open_mark = Some(r4(mark.intersect(tl)));
             }
         }
     }

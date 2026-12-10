@@ -133,6 +133,16 @@ ids! {
     DeviceChainMidiTranspose => "device_chain.midi_transpose",
     DeviceChainMidiVelocity => "device_chain.midi_velocity",
     DeviceChainSidechain => "device_chain.sidechain",
+    // help\clip-editor.toml
+    ClipEditorHeader => "clip_editor.header",
+    ClipEditorFormat => "clip_editor.format",
+    ClipEditorSnap => "clip_editor.snap",
+    ClipEditorZoomToClip => "clip_editor.zoom_to_clip",
+    ClipEditorLoopBrace => "clip_editor.loop_brace",
+    ClipEditorBarRuler => "clip_editor.bar_ruler",
+    ClipEditorWell => "clip_editor.well",
+    ClipEditorLane => "clip_editor.lane",
+    ClipEditorSourceRuler => "clip_editor.source_ruler",
     // help\compressor.toml
     CompressorHistory => "compressor.history",
     // help\filter.toml

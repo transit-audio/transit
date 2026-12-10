@@ -135,6 +135,10 @@ impl StudioApp {
         } else {
             let _ = self.run("edit.select", json!({"clips": clips}));
         }
+        // The open Editor follows a click that selects exactly one clip (ADR 0056 decision 1.4).
+        if !additive {
+            self.editor_follow(clip);
+        }
     }
 
     /// Ctrl+A in the arrangement: every clip. Tracks stay unselected, so Delete takes clips only.

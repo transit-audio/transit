@@ -511,7 +511,7 @@ impl StudioApp {
 
     fn background_keys(&mut self, ctx: &egui::Context) {
         type Keys = fn(&mut StudioApp, &egui::Context);
-        let handlers: [Keys; 16] = [
+        let handlers: [Keys; 17] = [
             midi_learn::keys,     // an armed MIDI Learn takes Escape first
             finish::rename_keys,  // slice 6: a name being typed owns Escape and Enter
             tempo_edit::keys,     // the tempo and meter fields own Escape and Enter
@@ -524,8 +524,9 @@ impl StudioApp {
             crate::sampler_panel::pad_actions::drag_keys,
             crate::device_editor::window::keys, // 326-M: Escape closes the focused device editor
             crate::sampler_panel::pad_actions::keys,
-            keys::shortcuts,       // slice 3: before the arrangement's keys
-            automation::shortcuts, // slice 7: selected points take Delete before clips
+            keys::shortcuts,               // slice 3: before the arrangement's keys
+            crate::clip_editor::shortcuts, // the audio editor's, before the arrangement's too
+            automation::shortcuts,         // slice 7: selected points take Delete before clips
             groups::shortcuts,
             browser::shortcuts,
             finish::shortcuts,
@@ -578,6 +579,8 @@ impl StudioApp {
         browser::panel(self, ui); // slice 4: left of the panes and the arrangement
         // Slice 3: the piano roll replaces the mixer and device chain panes while it is open.
         let roll = keys::pane(self, ui);
+        // The Editor tab's audio half takes the same place (ADR 0067 decision 4.1).
+        let roll = roll || crate::clip_editor::pane(self, ui);
         if !roll {
             mixer::panes(self, ui);
         }

@@ -231,6 +231,20 @@ impl StudioApp {
         self.keys.clip = Some(clip);
     }
 
+    /// A click selected exactly the MIDI clip `clip` while the piano roll is shown (ADR 0056
+    /// decision 1.4): one of the open clips comes to the front and the group stays; any other
+    /// clip opens alone.
+    pub(crate) fn keys_follow(&mut self, clip: ClipId) {
+        if self.keys.clip == Some(clip) {
+            return;
+        }
+        if self.keys.others.contains(&clip) {
+            self.keys_foreground(clip);
+        } else {
+            self.open_keys(clip);
+        }
+    }
+
     /// Add new notes as one undo step, each to the clip [`Composite::target`] gives (with one clip
     /// open, always that clip); returns them as stored (the new selection). Outside every open clip
     /// the whole add is refused.
