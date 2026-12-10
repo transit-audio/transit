@@ -1693,7 +1693,7 @@ Each installment also keeps the inherited callback allocation and send gates, ru
 3. Stop at bar 5 and Play: the device resumes at bar 5.
 4. Click bar 9 in the ruler while stopped, then Play: the device starts at bar 9.
 5. Loop bars 1 to 3 for three laps: the device jumps back with transit every lap.
-6. While stopped, turn Song Position on locate off; then Play and click another bar while playing: the device restarts its pattern, and the row says "Restarts the device's pattern; does not send song position."
+6. While stopped, set Mode to Pattern (until the Mode menu, installment M4 of the 2026-12-09 (2) amendment: turn Song Position on locate off); then Play from the middle of a bar: the device starts on the next bar line, and the row says "Waiting for the next bar line" until then; click another bar while playing and loop bars 1 to 3: the device's pattern runs on with no stop or restart.
 7. Set Delay to +100 ms: the device starts audibly later; back to 0.
 8. While playing, the sync rows are disabled and their hover gives the reason.
 9. If the device's own transport buttons reach transit through its MIDI input: while sending Transport to it, they do nothing and its input row says "Transport buttons suspended: sending transport to this device".

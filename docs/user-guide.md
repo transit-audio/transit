@@ -242,10 +242,17 @@ under **Send sync to MIDI devices**, each MIDI output has:
   LFOs or arpeggiator follow the tempo without being started or stopped.
 - **Transport**: sends Start, Stop and Continue to that device. Off by default. Clock or Transport
   can be on for up to 16 outputs.
-- **Song Position on locate**: sends where transit starts, so the device starts there too. MIDI
-  song position counts in sixteenth notes: from a position between two of them, the device starts
-  at the next one. Turn it off for a device that restarts its pattern instead; the row then says
-  "Restarts the device's pattern; does not send song position."
+- **Song Position on locate**: sends song position when transit starts away from the top and at
+  cycle jumps or locates while playing, so a device with a song or arranger mode starts where
+  transit starts. MIDI song position counts in sixteenth notes: from a position between two of
+  them, the device starts at the next one. Turn it off for a pattern device (a drum machine,
+  groovebox or step sequencer, and for live playing): transit then starts it, stops it and gives it
+  tempo, and never moves it. Press Play at the top and it starts with transit; press Play (or
+  resume) anywhere else and transit plays at once while the device waits, stopped, for the next
+  bar line, where its pattern starts at step 1; the row says "Waiting for the next bar line" until
+  then, and with Clock on the device gets transit's clock meanwhile. At cycle jumps and locates
+  while playing it gets nothing: its pattern plays straight on, whether or not its length fits the
+  cycle. If a cycle holds no bar line, a device started inside it stays stopped.
 - **Idle clock** (on by default, acts only with Clock): keeps sending clock while transit is
   stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
   locate the device. If the device has a sync or clock source setting, set it to its external
@@ -262,15 +269,17 @@ under **Send sync to MIDI devices**, each MIDI output has:
   delay transit adds to line up plug-ins) is not reached in full yet: when you press Play, the
   device's clock starts late and catches up within a sixteenth. With more than that plus about
   three clock pulses (60 ms at 120 BPM), the rest stays late. A device that follows song position is back in place from the next locate
-  or loop. A device that restarts its pattern starts late again, the same way, at every locate and
-  every loop pass.
+  or loop. A pattern device (Song Position on locate off) keeps that lateness through locates and
+  loop passes, since nothing restarts it, until the next Play.
 
 The rows apply at once, without Apply, and only while the transport is stopped with nothing
 pending; while it runs they are disabled and their hover says why. They are saved on this machine,
 not in the session. A device you unplug keeps its settings and shows "(disconnected)"; when it
 returns it stays stopped (and gets no idle clock) until transit starts. Before bar 1, or past the
 range MIDI song position can name, a device with Song Position on locate is held stopped and gets
-no clock; with Clock alone it keeps getting clock there.
+no clock; with Clock alone it keeps getting clock there. A pattern device started before bar 1
+starts at the first bar line playback reaches there, and playing into or out of that zone sends
+it nothing.
 
 When transit sends transport to a device whose own transport buttons reach transit through its
 MIDI input, those buttons are suspended, so the device cannot start transit with its own echo; its
@@ -278,16 +287,19 @@ input row says "Transport buttons suspended: sending transport to this device".
 
 If the timing behind a device's sync changes while it plays (or its clock would come late or
 bunched), transit stops that device's clock and transport and shows **MIDI sync fault: resync
-required** with a **Resync** button. Resync sends the device transit's position again. While
+required** with a **Resync** button. Resync starts the device again with transit: with Song
+Position on locate, at transit's position; off, at the next bar line it can still prepare for. While
 transit is stopped it does not start the device (idle clock resumes); the device starts with
 transit's next start. Pressing Play also clears the fault. For a device getting Clock alone the
 card adds "The device's song position must be reset on the device itself."
 
 A tempo edit while transit plays takes effect at the device's next clock pulse: that pulse comes
 on time and the new tempo follows from it, with no fault or burst. An edit before the playhead
-moves the beat under it while the device keeps counting from where it was, so the device (one that
-follows song position or one that restarts its pattern) is out of step by that move until the next
-locate, loop or start puts it back in place. Many edits in a burst, such as dragging the tempo, can
+moves the beat under it while the device keeps counting from where it was, so the device is out of
+step by that move. A device that follows song position is back in place at the next locate, loop
+or start. A pattern device (Song Position on locate off) stays out of step by the whole clock
+pulses of that move until the next Stop and Play, since nothing restarts it at loops or locates (a
+1 BPM nudge 20 seconds into playback is a third of a beat). Many edits in a burst, such as dragging the tempo, can
 drop a few pulses, which also leaves the device out of step until then.
 
 Tempo is fixed while a take records (from Record through the count-in to Stop) and while a

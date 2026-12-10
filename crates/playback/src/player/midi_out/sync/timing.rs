@@ -237,6 +237,23 @@ impl<'a> Progression<'a> {
         self.map.tick_to_samples_f(self.crossing_tick(k), self.rate) + self.shift.samples
     }
 
+    /// The session position (fractional) of the first beat of `bar` (1-based; bars before 1 extend
+    /// the first meter backwards) under the record's tempo map and meter.
+    pub(super) fn bar_position(&self, bar: i64) -> f64 {
+        self.map.tick_to_samples_f(self.map.bar_start_tick(bar), self.rate)
+    }
+
+    /// The first bar whose first beat is at or after the session position `p` (the session's meter,
+    /// bars before 1 included).
+    pub(super) fn first_bar_at_or_after(&self, p: f64) -> i64 {
+        let tick = self.map.samples_to_ticks_f(p.floor() as Samples, self.rate).floor() as i64;
+        let mut bar = self.map.bar_beat_at_tick(tick).bar;
+        while self.bar_position(bar) < p {
+            bar = bar.saturating_add(1);
+        }
+        bar
+    }
+
     /// The first clock crossing at or after the session position `p`.
     pub(super) fn first_crossing_at_or_after(&self, p: f64) -> i64 {
         let ticks = self.map.samples_to_ticks_f((p - self.shift.samples).floor() as Samples, self.rate) - self.shift.ticks as f64;

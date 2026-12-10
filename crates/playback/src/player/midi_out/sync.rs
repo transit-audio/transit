@@ -20,16 +20,20 @@
 //!   automatic at the earliest sixteenth whose lead fits after the re-entry; if no qualifying
 //!   sixteenth falls before the lap ends, the receiver stays stopped for that lap;
 //! * a Stop, natural end or count-in park sends **Stop** at its boundary when the receiver runs;
-//! * with Song Position off (Pattern) an initial play sends **Start** and a locate or wrap **Stop,
-//!   Start**, labeled **Restarts the device's pattern; does not send song position.**;
+//! * with Song Position off (Pattern, ADR 0043 amendment 2026-12-09 (2), item 4, [`pattern`]) a
+//!   start from stopped sends **Start** one lead before the crossing of the first bar line playback
+//!   reaches (at once and late when that bar line is too close), the device waiting stopped
+//!   meanwhile (**Waiting for the next bar line**) with transit's running clock; a cycle wrap or a
+//!   playing locate sends nothing and the clock runs on (a continuation), a Stop sends **Stop** only
+//!   to a device that was started, and a recovery starts the device at the first bar line whose full
+//!   lead fits after the present;
 //! * with Clock on, MIDI clock (F8) goes with these sequences ([`clock`], slice 2): the first Clock
 //!   after Start or Continue is the start position's own crossing, none falls before them or
 //!   between Stop and Continue (or Stop and Start), and idle clock runs while stopped; with Clock off
 //!   no F8 at all. The transport bytes are the same either way, except that with Clock on an initial
 //!   start whose own first crossing has already passed when its record is observed (a negative
-//!   output delay beyond the output latency, a late worker) takes the recovery start at a later
-//!   sixteenth (Song Position, Continue) or crossing (Pattern), so the receiver's first counted Clock
-//!   is the right one.
+//!   output delay beyond the output latency, a late worker) is sent in order and late, and its run's
+//!   ticks catch up ([`clock`]).
 //!
 //! Deadlines are host nanoseconds of the audible Main reference plus the port's output delay
 //! ([`timing`]). A message is counted late when its deadline had passed when it was scheduled or
@@ -88,6 +92,7 @@
 mod clock;
 mod dispatch;
 mod grid;
+mod pattern;
 mod schedule;
 mod timing;
 
@@ -108,14 +113,16 @@ pub const WAITING_FOR_SIXTEENTH: &str = "Waiting for the next sixteenth-note pos
 pub const OUTSIDE_SPP_RANGE: &str = "Device held stopped: this position is before bar 1 or beyond MIDI Song Position's range.";
 /// Shown while a port's sync is faulted (the fault card's text, item 5).
 pub const SYNC_FAULT: &str = "MIDI sync fault: resync required";
-/// Shown while a Pattern-mode port runs.
-pub const PATTERN_RESTART: &str = "Restarts the device's pattern; does not send song position.";
+/// Shown while a Pattern start waits for its bar line (ADR 0043 amendment 2026-12-09 (2), item 4,
+/// rule 1b): from an admitted Pattern start until its Start is sent.
+pub const WAITING_FOR_BAR: &str = "Waiting for the next bar line";
 
 /// One output port's sync switches.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PortConfig {
     pub transport: bool,
-    /// Song Position on locate (default on); off is Pattern mode.
+    /// Song Position on locate (default on); off is Pattern mode (until the Mode menu, ADR 0043
+    /// amendment 2026-12-09 (2), item 9: off selects Pattern).
     pub song_position: bool,
     /// MIDI clock (F8, 24 per quarter) while transit plays.
     pub clock: bool,
@@ -228,6 +235,8 @@ pub enum Status {
     Starting,
     Running,
     WaitingForSixteenth,
+    /// A Pattern start waits for the first bar line playback reaches (its Start not sent yet).
+    WaitingForBar,
     OutsideSppRange,
     /// The latest record has no valid presentation mapping: timing is unavailable, nothing but
     /// Stops is scheduled and any unsent recovery was canceled.
@@ -298,15 +307,20 @@ enum Plan {
     Waiting {
         reentry: Option<i64>,
     },
+    /// A Pattern start waits for the first bar line playback reaches: its Start is queued one lead
+    /// before that bar line's crossing (`Port::bar_start`), or, when the lap holds no bar line, not
+    /// yet (the next wrap or locate replans it). ADR 0043 amendment 2026-12-09 (2), item 4, rule 1b.
+    WaitingForBar,
     Outside,
     NoPresentation,
     /// A start (or a recovery) is owed, but the latest record's compensation was not measured under
     /// its plan: nothing but Stops is scheduled until a settled record arrives. `initial`: the held
     /// start is a fresh applied start with the receiver stopped. `recovery`: it is a recovery (a
-    /// Resync, or a Rate or Loop replan), never a Start, Locate or Wrap. `from`: the record the start
-    /// is held from, its anchor, kept across later records that do not move the progression (an
-    /// unsettled Basis, such as a second adoption); a Start, Locate or Wrap supersedes it, and an
-    /// unsettled Rate or Loop becomes the anchor as a non-initial recovery.
+    /// Resync, or a Rate replan), never a Start, Locate or Wrap. `from`: the record the start is
+    /// held from, its anchor, kept across later records that do not move the progression (an
+    /// unsettled Basis, such as a second adoption; a Loop record lends it its plan, compensation and
+    /// loop); a Start, Locate or Wrap supersedes it, and an unsettled Rate becomes the anchor as a
+    /// non-initial recovery.
     Unsettled {
         initial: bool,
         recovery: bool,
@@ -343,6 +357,19 @@ struct Port {
     /// own later position, and as the same kind of start (a Wrap or Locate restart stays one, never
     /// a recovery that could skip its first crossing).
     start_from: Option<(bool, bool, AppliedEvent)>,
+    /// A Pattern start's queued Start deadline while it is unsent ([`Plan::WaitingForBar`]): the
+    /// running clock the waiting device receives sends no crossing after it, so no Clock falls
+    /// between that Start and the first Clock of the run it starts.
+    bar_start: Option<u64>,
+    /// The session position of the bar line the latest Pattern start was planned for, under the map
+    /// it was planned with: a replan under another map keeps it when it is still a bar line.
+    bar_target: Option<f64>,
+    /// Set while an unsent start is replanned (or held) from the record it was planned from (that
+    /// record's publication) because of later Basis or Loop records: the latest of their positions.
+    /// Bar lines of the new map before it were played under the earlier map, so they are not reached
+    /// as bar lines (only the planned one, `bar_target`, still counts). Read only by a Pattern start
+    /// from that same record.
+    reach: Option<(u64, f64)>,
 }
 
 impl Port {
@@ -361,6 +388,9 @@ impl Port {
             last_sent: None,
             clock: clock::PortClock::default(),
             start_from: None,
+            bar_start: None,
+            bar_target: None,
+            reach: None,
         }
     }
 
@@ -940,6 +970,7 @@ impl Sender {
             Plan::Outside => Status::OutsideSppRange,
             Plan::Waiting { reentry: Some(at) } if i128::from(now_ns) < i128::from(at) => Status::OutsideSppRange,
             Plan::Waiting { .. } => Status::WaitingForSixteenth,
+            Plan::WaitingForBar => Status::WaitingForBar,
             Plan::Queued | Plan::Unsettled { .. } => Status::Starting,
             Plan::Running => Status::Running,
             Plan::Idle => Status::Stopped,
@@ -949,12 +980,11 @@ impl Sender {
     /// The text a port shows at `now_ns`, if any.
     #[must_use]
     pub fn label(&self, port: usize, now_ns: u64) -> Option<&'static str> {
-        let pattern = self.ports.get(port).is_some_and(|p| p.config.transport && !p.config.song_position);
         match self.status(port, now_ns) {
             Status::Fault => Some(SYNC_FAULT),
             Status::OutsideSppRange => Some(OUTSIDE_SPP_RANGE),
             Status::WaitingForSixteenth => Some(WAITING_FOR_SIXTEENTH),
-            Status::Starting | Status::Running if pattern => Some(PATTERN_RESTART),
+            Status::WaitingForBar => Some(WAITING_FOR_BAR),
             _ => None,
         }
     }
@@ -1038,6 +1068,7 @@ impl Sender {
         if let Some(p) = self.ports.get_mut(port) {
             p.counts.canceled += canceled;
             p.generation += 1;
+            p.bar_start = None;
             p.clock.cancel();
         }
     }
@@ -1051,6 +1082,7 @@ impl Sender {
         let Some(p) = self.ports.get_mut(port) else { return };
         p.counts.canceled += canceled;
         p.generation += 1;
+        p.bar_start = None;
         let generation = p.generation;
         for e in self.queue.iter_mut().filter(|e| e.wire.port == port) {
             e.wire.generation = generation;

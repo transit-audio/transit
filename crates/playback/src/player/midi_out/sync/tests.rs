@@ -263,21 +263,25 @@ fn a_lap_too_short_for_a_prepared_sixteenth_leaves_the_receiver_stopped() {
     assert_eq!(rig.sender.label(0, 10 * H0), Some(WAITING_FOR_SIXTEENTH));
 }
 
-/// Pattern mode: Start on an initial play (a lead ahead, any position, the zone included), Stop then
-/// Start on a playing locate, never SPP or Continue.
+/// Pattern mode (ADR 0043 amendment 2026-12-09 (2), item 4): Start a lead before the first bar line
+/// playback reaches (the device waits, **Waiting for the next bar line**), nothing at a playing
+/// locate, never SPP or Continue; before bar 1, at its first bar line (here bar 1 itself).
 #[test]
-fn pattern_mode_starts_and_restarts_without_song_position() {
+fn pattern_mode_starts_on_a_bar_line_and_sends_nothing_at_a_locate() {
     let pattern = PortConfig { song_position: false, ..song() };
     let mut rig = Rig::new(pattern);
-    rig.feed(record(0, AppliedKind::Start, SIXTEENTH + 1, true, 48_000), H0);
-    assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::Start, host(48_000) - LEAD)]);
-    assert_eq!(rig.sender.label(0, 3 * H0), Some(PATTERN_RESTART));
-    rig.feed(record(1, AppliedKind::Locate, 5 * SIXTEENTH, true, 96_000), 2 * H0);
-    assert_eq!(sent(&rig.run(2 * H0, 4 * H0)), [(Message::Stop, host(96_000)), (Message::Start, host(96_000))]);
+    rig.feed(record(0, AppliedKind::Start, SIXTEENTH, true, 48_000), H0);
+    assert_eq!(rig.sender.label(0, H0), Some(WAITING_FOR_BAR));
+    // Bar 2 (sample 96 000) is 90 000 frames after the start position.
+    assert_eq!(sent(&rig.run(H0, 4 * H0)), [(Message::Start, host(138_000) - LEAD)]);
+    assert_eq!(rig.sender.label(0, 4 * H0), None);
+    rig.feed(record(1, AppliedKind::Locate, 5 * SIXTEENTH, true, 240_000), 4 * H0);
+    assert!(rig.run(4 * H0, 8 * H0).is_empty(), "nothing at a playing locate");
+    assert_eq!(rig.sender.status(0, 8 * H0), Status::Running);
 
     let mut rig = Rig::new(pattern);
     rig.feed(record(0, AppliedKind::Start, -2 * SIXTEENTH, true, 48_000), H0);
-    assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::Start, host(48_000) - LEAD)], "Pattern starts in the zone");
+    assert_eq!(sent(&rig.run(H0, 3 * H0)), [(Message::Start, host(60_000) - LEAD)], "Pattern starts on bar 1 from the zone");
 }
 
 /// Clock adds Timing Clock (F8) ticks and changes no transport byte (ADR 0043 section 5, slice 2):
@@ -403,6 +407,7 @@ mod clock_refit;
 mod clock_restart;
 mod clock_review;
 mod faults;
+mod pattern;
 mod recovery;
 mod slots;
 mod stopped;

@@ -112,6 +112,11 @@ impl Sender {
         match message {
             Message::Start | Message::Continue => {
                 p.running = true;
+                if p.bar_start.take().is_some() {
+                    // A Pattern start's Start: the running clock its device waited with ends here;
+                    // the run it starts takes over.
+                    p.clock.end_waiting();
+                }
                 if !matches!(p.plan, Plan::Fault { .. }) {
                     p.plan = Plan::Running;
                 }

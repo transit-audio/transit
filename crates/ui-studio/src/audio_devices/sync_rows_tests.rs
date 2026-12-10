@@ -73,7 +73,7 @@ fn sending(entries: &[(&str, bool)]) -> serde_json::Value {
 fn the_output_rows_show_their_switches_captions_and_nothing_of_following() {
     let facts = world(
         &["Drum Machine", "Sequencer", "Unused"],
-        vec![hosted("Drum Machine", Status::Stopped), hosted("Sequencer", Status::GuardPending)],
+        vec![hosted("Drum Machine", Status::WaitingForBar), hosted("Sequencer", Status::GuardPending)],
         vec![],
     );
     let mut stored = sending(&[("Drum Machine", false), ("Sequencer", true)]);
@@ -84,7 +84,7 @@ fn the_output_rows_show_their_switches_captions_and_nothing_of_following() {
     let captions: Vec<String> = all(&t, "sync_caption").into_iter().map(|(l, _)| l).collect();
     assert_eq!(
         captions,
-        [crate::midi_sync::CAPTION_PATTERN, crate::midi_sync::CAPTION_DISCONNECTED, crate::midi_sync::CAPTION_PREPARING],
+        [crate::midi_sync::CAPTION_BAR, crate::midi_sync::CAPTION_DISCONNECTED, crate::midi_sync::CAPTION_PREPARING],
         "the unused port (Transport off) shows nothing"
     );
     assert_eq!(all(&t, "sync_clock").len(), 4, "Clock in every row (slice 2)");
@@ -226,7 +226,7 @@ fn the_sync_rows_lay_out_cleanly_at_each_scale() {
         let record = SyncRecord { port: out("Faulty Long Named Output"), faults: 1, unresolved: true, last_resync: None, last_sent: None };
         let facts = world(
             &["Faulty Long Named Output", "Pattern Box", "Waiting"],
-            vec![hosted("Faulty Long Named Output", Status::Fault), hosted("Pattern Box", Status::Stopped)],
+            vec![hosted("Faulty Long Named Output", Status::Fault), hosted("Pattern Box", Status::WaitingForBar)],
             vec![record],
         );
         let mut t = T::new();
@@ -268,7 +268,7 @@ fn the_sync_rows_lay_out_cleanly_at_each_scale() {
         assert!(rows("sync_fault_card").len() == 1 && rows("sync_caption").len() == 2, "{zoom} ppp");
         assert_eq!(
             rows("sync_caption").into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
-            [crate::midi_sync::CAPTION_PATTERN, crate::midi_sync::CAPTION_WAITING]
+            [crate::midi_sync::CAPTION_BAR, crate::midi_sync::CAPTION_WAITING]
         );
     }
 }
@@ -327,7 +327,7 @@ fn disabled_rows_hover_the_not_exclusive_reason_by_cause() {
 }
 
 /// Slice 2: Clock and Idle clock run `midi.sync_output` at once; a Clock-only port is configured
-/// sending (its row shows its caption and card, never the Pattern caption), Idle clock is enabled
+/// sending (its row shows its caption and card, never a Pattern caption), Idle clock is enabled
 /// only with Clock, and a Clock-only fault card adds that the device's song position must be reset
 /// on the device itself.
 #[test]
@@ -341,10 +341,10 @@ fn clock_and_idle_clock_apply_at_once_and_a_clock_only_card_says_to_reset_the_de
     assert!(t.app.ui.midi_sync.output(&port("Box")).unwrap().clock, "applied at once, without Apply");
     t.frames(2);
     let captions: Vec<String> = all(&t, "sync_caption").into_iter().map(|(l, _)| l).collect();
-    assert_eq!(captions, [crate::midi_sync::CAPTION_WAITING], "configured sending by its Clock; no Pattern caption without Transport");
+    assert_eq!(captions, [crate::midi_sync::CAPTION_WAITING], "configured sending by its Clock");
     t.click(mid(all(&t, "sync_idle_clock")[0].1));
     assert!(!t.app.ui.midi_sync.output(&port("Box")).unwrap().idle_clock, "enabled with Clock on");
-    // Hosted and stopped, Song Position off but Transport off: no Pattern caption (it needs Transport).
+    // Hosted and stopped, Song Position off but Transport off: no caption.
     t.app.midi_sync.world = Some(world(&["Box"], vec![hosted("Box", Status::Stopped)], vec![]));
     t.frames(3);
     assert!(all(&t, "sync_caption").is_empty(), "{:?}", all(&t, "sync_caption"));

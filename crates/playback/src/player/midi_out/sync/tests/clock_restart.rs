@@ -1,9 +1,9 @@
 //! A loop wrap with Clock on (review round 3, ruling 3): the transport bytes at each wrap are those
-//! of Clock off (Pattern: Stop and Start at the boundary; Song Position: Stop at the boundary, then
-//! Song Position and Continue a lead before the earliest sixteenth that leaves room), every crossing
-//! of the old lap goes before the Stop, and the new lap's first Clock goes at its own crossing but at
-//! least 5 ms after the Start or Continue. A pattern-style receiver's first Clock is the lap's first
-//! crossing on every lap. 133 BPM at 44.1 kHz: crossing `k` is at session sample `k * 2646000 /
+//! of Clock off (Song Position: Stop at the boundary, then Song Position and Continue a lead before
+//! the earliest sixteenth that leaves room; Pattern: nothing, ADR 0043 amendment 2026-12-09 (2),
+//! item 4), every crossing of the old lap goes before the Stop, and the new lap's first Clock goes at
+//! its own crossing but at least 5 ms after the Continue. A pattern-style receiver counts on through
+//! every wrap, each lap's crossings on that lap's own deadlines. 133 BPM at 44.1 kHz: crossing `k` is at session sample `k * 2646000 /
 //! 3192`, so crossings 0, 19, 38 ... fall on whole samples and the rest between them.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::clock::clocked;
@@ -69,11 +69,17 @@ fn laps(config: PortConfig, range: Range) -> (Rig, Vec<(u64, Wire)>, u64) {
 
 /// Ruling 3: a loop whose wrap lands on a crossing ([0, 78750): crossing 0 starts each lap, crossing
 /// 95 is the loop end) and one whose wrap lands between crossings ([415, 79165)), four wraps each, on
-/// a Pattern port (pattern-style receiver) and a Song Position port (song-style receiver).
+/// a Song Position port (song-style receiver), and the first on a Pattern port (pattern-style
+/// receiver; the second holds no bar line, so a Pattern device never starts there: the cycle case of
+/// `audio/applied_pattern_trace_tests.rs`). This test asserted the Pattern restart at every wrap
+/// that the sync output modes replace with a continuation.
 #[test]
 fn a_loop_wrap_with_clock_on_sends_the_clock_off_bytes_and_each_laps_first_clock_at_its_own_crossing() {
     for range in [Range::new(0, 78_750), Range::new(415, 79_165)] {
         for song in [false, true] {
+            if !song && range.start != 0 {
+                continue;
+            }
             let what = format!("loop {}..{}, song {song}", range.start, range.end);
             let config = PortConfig { song_position: song, ..clocked() };
             let (rig, stamped, until) = laps(config, range);
@@ -82,7 +88,8 @@ fn a_loop_wrap_with_clock_on_sends_the_clock_off_bytes_and_each_laps_first_clock
                 s.iter().filter(|(_, w)| w.message != Message::Clock).map(|(_, w)| (w.message, w.deadline_ns, w.late)).collect()
             };
             assert_eq!(transport(&stamped), transport(&plain), "{what}: the transport bytes of Clock off");
-            assert_eq!(transport(&plain).iter().filter(|(m, ..)| *m == Message::Stop).count() as u64, WRAPS, "{what}");
+            let stops = if song { WRAPS } else { 0 };
+            assert_eq!(transport(&plain).iter().filter(|(m, ..)| *m == Message::Stop).count() as u64, stops, "{what}");
 
             // Each Start or Continue: its next Clock at least 5 ms after it by send stamp.
             for (i, (sent, w)) in stamped.iter().enumerate() {
@@ -93,6 +100,9 @@ fn a_loop_wrap_with_clock_on_sends_the_clock_off_bytes_and_each_laps_first_clock
             }
             // No lap cut short: the Clock before each wrap's Stop is the old lap's last crossing.
             let last = first_crossing(range.end) - 1;
+            if !song {
+                assert_eq!(transport(&plain).iter().map(|t| t.0).collect::<Vec<_>>(), [Message::Start], "{what}: nothing at a wrap");
+            }
             let stops: Vec<usize> = stamped.iter().enumerate().filter(|(_, (_, w))| w.message == Message::Stop).map(|(i, _)| i).collect();
             for (n, &stop) in (1..=WRAPS).zip(&stops) {
                 let clock = stamped[..stop].iter().rfind(|(_, w)| w.message == Message::Clock).unwrap();
@@ -109,11 +119,14 @@ fn a_loop_wrap_with_clock_on_sends_the_clock_off_bytes_and_each_laps_first_clock
                     assert_eq!(d, deadline(lap(range, lap_of(d)), range, q), "{what}: song position {q} counted at {d}");
                 }
             } else {
-                // Every lap: the count restarts at 0 on the lap's first crossing and goes through its
-                // last.
+                // Every lap's crossings, first to last, on that lap's deadlines, the count running on
+                // across the wraps.
                 let first = first_crossing(range.start);
-                let expected: Vec<(i64, u64)> =
-                    (0..=WRAPS).flat_map(|n| (first..=last).map(move |k| (k - first, deadline(lap(range, n), range, k)))).collect();
+                let expected: Vec<(i64, u64)> = (0..=WRAPS)
+                    .flat_map(|n| (first..=last).map(move |k| deadline(lap(range, n), range, k)))
+                    .enumerate()
+                    .map(|(count, d)| (count as i64, d))
+                    .collect();
                 let counted = receive_pattern(&wires);
                 assert!(counted.len() > 4 * 95, "{what}: {} counted", counted.len());
                 assert_eq!(counted[..], expected[..counted.len()], "{what}");

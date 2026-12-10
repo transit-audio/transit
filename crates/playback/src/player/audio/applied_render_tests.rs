@@ -147,3 +147,47 @@ fn a_render_canceled_before_its_prepared_sixteenth_sends_nothing() {
     assert_eq!(r.sender.status(0, r.at), Status::Stopped);
     r.control.retire(r.audio.plans, r.audio.actions);
 }
+
+/// A real-time render starting mid-bar on a Pattern port (ADR 0043 amendment 2026-12-09 (2), item 3,
+/// "Real-time render"): the render's Play from its pre-roll is a start from stopped away from the
+/// top, so the Start waits for the first bar line playback reaches (bar 2, sample 96 000), the port
+/// showing the wait; the render ends before it, and its Stop cancels the Start: the device never
+/// started, so nothing at all reaches the wire (the captured audio lacks it: the record's known cost).
+#[test]
+fn a_pattern_render_starting_mid_bar_waits_for_the_bar_line_and_its_stop_before_it_sends_nothing() {
+    let (mut control, mut audio, _shared, consumer) = player(true);
+    let mut consumer = consumer.unwrap();
+    super::super::tests::recording_clock(&mut audio, 48_000);
+    let mut sender = sender_for(&consumer);
+    sender.configure(0, crate::player::midi_out::sync::PortConfig { transport: true, song_position: false, ..Default::default() });
+    fill(&mut audio, 64);
+    let observed = drained(&mut consumer);
+    assert!(observe(&mut sender, &observed, 0, 0).is_empty());
+    let tap = Arc::new(RenderTap::with_capacity(1 << 16));
+    assert!(tap.arm(START, 9_600, 0, 2, &[]), "the render's capture is armed");
+    audio.set_render_tap(Arc::clone(&tap));
+    apply(&mut control, &mut audio, Command::Play { from: START - PREROLL, end: None, looped: None });
+    let records = drained(&mut consumer);
+    assert_eq!(records.iter().map(|e| (e.kind, e.position.sample)).collect::<Vec<_>>(), [(AppliedKind::Start, START - PREROLL)]);
+    let play = records[0];
+    let now = play.host_ns.expect("a presented start") - 1_000_000_000;
+    assert!(observe(&mut sender, &records, now, now).is_empty());
+    let at = recovery_deadline(&play, play.compensation, 96_000, LEAD);
+    assert_eq!(scheduled(&sender), [(Message::Start, at)], "Start one lead before bar 2");
+    assert_eq!(sender.status(0, now), Status::WaitingForBar);
+    for _ in 0..120 {
+        fill(&mut audio, 64);
+        let more = drained(&mut consumer);
+        assert!(observe(&mut sender, &more, now, now).is_empty(), "{more:?}");
+    }
+    control.stop().unwrap();
+    audio.service_actions(&mut action_lane::callback_scope());
+    let stop = drained(&mut consumer);
+    assert_eq!(stop.iter().map(|e| (e.kind, e.playing)).collect::<Vec<_>>(), [(AppliedKind::Stop, false)], "{stop:?}");
+    assert!(stop[0].position.sample < 96_000, "the render stopped before bar 2");
+    assert!(observe(&mut sender, &stop, now, now).is_empty());
+    assert!(sender.scheduled().is_empty(), "the Start is canceled: {:?}", scheduled(&sender));
+    assert!(dispatch(&mut sender, u64::MAX - 1).is_empty(), "no Start and no Stop, ever");
+    assert_eq!(sender.status(0, now), Status::Stopped);
+    control.retire(audio.plans, audio.actions);
+}

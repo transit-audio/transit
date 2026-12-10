@@ -39,7 +39,7 @@ pub(crate) const CAPTION_OPEN_FAILED: &str = "Not sending: could not open this p
 pub(crate) const CAPTION_PREPARING: &str = "Not sending yet: transit is preparing this output.";
 pub(crate) const CAPTION_NO_TIMING: &str = "Waiting for audio timing: the device stays stopped until transit's audio timing is available.";
 pub(crate) use transit_playback::player::midi_out::sync::{
-    OUTSIDE_SPP_RANGE as CAPTION_OUTSIDE, PATTERN_RESTART as CAPTION_PATTERN, SYNC_FAULT, WAITING_FOR_SIXTEENTH as CAPTION_SIXTEENTH,
+    OUTSIDE_SPP_RANGE as CAPTION_OUTSIDE, SYNC_FAULT, WAITING_FOR_BAR as CAPTION_BAR, WAITING_FOR_SIXTEENTH as CAPTION_SIXTEENTH,
 };
 /// The fault card's line when the last Resync for this fault was uncertain.
 pub(crate) const CARD_UNCERTAIN: &str = "Resync did not run: transit's position is not certain yet. Start the transport, or press Resync again.";
@@ -345,7 +345,7 @@ impl StudioApp {
                             Some(Status::NoPresentation) => Some(Caption::Text(CAPTION_NO_TIMING)),
                             Some(Status::OutsideSppRange) => Some(Caption::Text(CAPTION_OUTSIDE)),
                             Some(Status::WaitingForSixteenth) => Some(Caption::Text(CAPTION_SIXTEENTH)),
-                            _ if entry.transport && !entry.song_position => Some(Caption::Text(CAPTION_PATTERN)),
+                            Some(Status::WaitingForBar) => Some(Caption::Text(CAPTION_BAR)),
                             _ => None,
                         }
                     }

@@ -131,12 +131,13 @@ fn a_large_negative_delay_catches_up_at_most_a_sixteenth_and_keeps_the_rest_as_a
     }
 }
 
-/// Ruling 2 for a run that is not an initial start: a playing locate (to sixteenth 20 at frame
-/// 120000) with a negative Delay, after a start that caught up. Pattern-style (the restart's Start at
-/// the boundary as with Clock off, its first Clock the located crossing): at -50 ms the catch-up
-/// absorbs it; at -500 ms the run keeps the remainder as a constant lateness. Song-style: the
-/// recovery picks a sixteenth whose lead fits after the Stop (a counted gap), so its first tick is
-/// on time; unchanged by the rule.
+/// A playing locate (to sixteenth 20 at frame 120000) with a negative Delay, after a start that
+/// caught up. Song-style: the recovery picks a sixteenth whose lead fits after the Stop (a counted
+/// gap), so its first tick is on time; unchanged by the rule. Pattern-style (ADR 0043 amendment
+/// 2026-12-09 (2), item 3: this case asserted the restart that amendment replaces): nothing is sent
+/// at the locate; the located crossing is already past when its record is observed, so the run's
+/// constant lateness grows once there, and no compressed Clock follows; the receiver counts on from
+/// its Start, in order.
 #[test]
 fn a_playing_locate_with_a_negative_delay_catches_up_by_the_same_bound() {
     for (song, delay_ms) in [(false, -50.0), (false, -500.0), (true, -50.0), (true, -500.0)] {
@@ -162,16 +163,22 @@ fn a_playing_locate_with_a_negative_delay_catches_up_by_the_same_bound() {
             assert!(run[0].0 <= run[0].1, "{what}: the recovery's first tick on time");
             assert!(on.sender.counts(0).gaps >= 1, "{what}");
         } else {
-            let counted = receive_pattern(&wires[restart..]);
-            let located = host(120_000).saturating_add_signed((delay_ms * 1e6) as i64);
-            assert_eq!(counted[0], (0, located), "{what}: the pattern's q=0 is the located crossing");
+            assert_eq!(transport(&plain).iter().map(|t| t.0).collect::<Vec<_>>(), [Message::Start], "{what}: nothing at the locate");
+            let counted = receive_pattern(&wires);
             for (n, &(q, _)) in counted.iter().enumerate() {
-                assert_eq!(q, n as i64, "{what}");
+                assert_eq!(q, n as i64, "{what}: counted on, in order");
             }
-            let late = run[0].0 - run[0].1;
-            assert_eq!(assert_bounded(&stamped, restart, remainder(late), &what), late);
-            let runs = if delay_ms < -100.0 { 2 } else { 0 };
-            assert_eq!(on.sender.counts(0).late_runs, runs, "{what}: the start and the restart each kept a constant lateness");
+            let located = host(120_000).saturating_add_signed((delay_ms * 1e6) as i64);
+            // With a Delay beyond the record lead the old run has already sent its crossings up to the
+            // located one's deadline when the locate is observed (the old progression ran on); the
+            // located crossing of the continued run is the last tick of that deadline.
+            let at = run.iter().rposition(|&(_, d)| d == located).expect("the located crossing");
+            assert!(run[at].0 > run[at].1, "{what}: the located crossing goes late");
+            assert_eq!(compressed(&run[at..]), 0, "{what}: no compressed Clock after the locate");
+            let offset = run[at].0 - run[at].1;
+            assert!(run[at..].iter().all(|&(sent, deadline)| sent - deadline == offset), "{what}: one constant lateness from the locate on");
+            let runs = if delay_ms < -100.0 { 2 } else { 1 };
+            assert_eq!(on.sender.counts(0).late_runs, runs, "{what}: the locate's growth counted (and the start's lateness at -500 ms)");
         }
         assert_eq!(on.sender.counts(0).faults, 0, "{what}");
         assert_eq!(on.sender.status(0, until), Status::Running, "{what}");

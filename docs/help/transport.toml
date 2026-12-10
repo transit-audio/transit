@@ -36,7 +36,7 @@ text = "Sends Start, Stop and Continue to this device, so it plays and stops wit
 [[entry]]
 id = "transport.sync_out_song_position"
 name = "Song Position on locate"
-text = "Sends the song position when transit locates, so the device starts where transit starts. MIDI song position counts in sixteenth notes: from a position between two of them, the device starts at the next one. Turn it off for a device that restarts its pattern instead."
+text = "Sends song position when transit starts away from the top and at cycle jumps or locates while playing. Turn it off for a pattern device: it starts on the next bar line, and its pattern plays on through cycle jumps and locates."
 
 [[entry]]
 id = "transport.sync_out_delay"

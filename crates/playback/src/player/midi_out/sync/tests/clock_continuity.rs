@@ -226,33 +226,44 @@ fn stop_after_a_start_on_a_grid_crossing_returns_to_the_same_grid() {
     assert_eq!(wires.iter().filter(|w| w.message != Message::Clock).map(|w| w.message).collect::<Vec<_>>(), [Message::Start, Message::Stop]);
 }
 
-/// The amendment's follow-up: a Pattern Resync while playing, from a record about 90 ms old, starts
-/// the pattern at the first crossing at least 5 ms after the request (a counted preparation gap),
-/// never at a crossing already past: Start at once, its first Clock on its own deadline, nothing
-/// late, no compressed tick.
+/// A Pattern Resync while playing (ADR 0043 amendment 2026-12-09 (2), item 4, rule 1a, which
+/// replaces installment 2b's interim rule of the first crossing at least 5 ms out): from the latest
+/// record (a Basis about 90 ms old; the fault's Stop already sent), transit's running clock from the
+/// first crossing at or after the request (no Clock already past), and Start one lead
+/// before the first bar line playback reaches whose full lead fits after the present: bar 2 when the
+/// Resync comes at frame 55 000; bar 3 when it comes too close to bar 2 for the lead (a passed bar
+/// line counted as a preparation gap). The first Clock after the Start is that bar's crossing, on its
+/// deadline, and the pattern receiver counts from it.
 #[test]
-fn a_pattern_resync_while_playing_starts_at_the_first_crossing_five_ms_out() {
-    let pattern = PortConfig { song_position: false, ..clocked() };
-    let mut rig = Rig::new(pattern);
-    rig.feed(rec(0, AppliedKind::Start, 0, true, 48_000), H0);
-    rig.run_all(H0, at(50_000));
-    let mut basis = rec(1, AppliedKind::Basis, 2_502, true, 50_502);
-    basis.compensation = 480;
-    rig.feed(basis, at(50_000) + 1);
-    rig.run_all(at(50_000) + 1, at(54_800));
-    assert_eq!(rig.sender.status(0, at(54_800)), Status::Fault);
-    // The latest record is the Basis at frame 50 502: its crossings are frame 48 000 + 1000 k plus
-    // 10 ms of compensation. The Resync comes at frame 55 000's host time (about 90 ms after it).
-    let now = at(55_000);
-    let gaps = rig.sender.counts(0).gaps;
-    assert_eq!(rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, now), ResyncOutcome::Recovered);
-    let wires = stamped(&mut rig, now, now + 100_000_000);
-    let start = wires.iter().position(|(_, w)| w.message == Message::Start).unwrap();
-    let ticks: Vec<(u64, u64)> = wires[start..].iter().filter(|(_, w)| w.message == Message::Clock).map(|(t, w)| (*t, w.deadline_ns)).collect();
-    // The first crossing whose deadline is at least 5 ms after `now`: frame 55 000's, with its 10 ms
-    // of compensation, at `now` + 10 ms; frame 54 000's was due 10.8 ms before `now`.
-    assert_eq!(ticks[0].1, at(55_000) + 10_000_000, "{:?}", sent(&wires.iter().map(|(_, w)| *w).collect::<Vec<_>>()));
-    assert!(ticks.iter().all(|(t, d)| t == d), "every Clock on its deadline: {ticks:?}");
-    assert_eq!(rig.sender.counts(0).gaps, gaps + 1, "the skipped crossings are a counted preparation gap");
-    assert_eq!(receive_pattern(&wires.iter().map(|(_, w)| *w).collect::<Vec<_>>()).first().map(|c| c.0), Some(0));
+fn pattern_resync_at_the_next_reachable_bar_line() {
+    for (request, bar_frame) in [(at(55_000), 144_000), (at(144_000), 240_000)] {
+        let what = format!("Resync at {request}");
+        let pattern = PortConfig { song_position: false, ..clocked() };
+        let mut rig = Rig::new(pattern);
+        rig.feed(rec(0, AppliedKind::Start, 0, true, 48_000), H0);
+        rig.run_all(H0, at(50_000));
+        let mut basis = rec(1, AppliedKind::Basis, 2_502, true, 50_502);
+        basis.compensation = 480;
+        rig.feed(basis, at(50_000) + 1);
+        rig.run_all(at(50_000) + 1, at(54_800));
+        assert_eq!(rig.sender.status(0, at(54_800)), Status::Fault);
+        let gaps = rig.sender.counts(0).gaps;
+        assert_eq!(rig.sender.resync(0, rig.sender.counts(0).faults, &rig.map, PlanGeneration::EMPTY, request), ResyncOutcome::Recovered);
+        assert_eq!(rig.sender.status(0, request), Status::WaitingForBar, "{what}");
+        let bar = at(bar_frame) + 10_000_000;
+        let wires = stamped(&mut rig, request, bar + 100_000_000);
+        let transport: Vec<(u64, Message, u64)> =
+            wires.iter().filter(|(_, w)| w.message != Message::Clock).map(|(t, w)| (*t, w.message, w.deadline_ns)).collect();
+        // The fault's Stop already went: nothing but the Start, on its bar line.
+        assert_eq!(transport, [(bar - LEAD, Message::Start, bar - LEAD)], "{what}");
+        let ticks: Vec<(u64, u64)> = wires.iter().filter(|(_, w)| w.message == Message::Clock).map(|(t, w)| (*t, w.deadline_ns)).collect();
+        assert!(ticks.iter().all(|(t, d)| t == d && *d >= request), "{what}: every Clock on its deadline, none already past: {ticks:?}");
+        let start = wires.iter().position(|(_, w)| w.message == Message::Start).unwrap();
+        let first = wires[start..].iter().find(|(_, w)| w.message == Message::Clock).unwrap();
+        assert_eq!(first.1.deadline_ns, bar, "{what}: the first Clock after the Start is the bar's crossing");
+        let skipped = u64::from(bar_frame == 240_000);
+        assert_eq!(rig.sender.counts(0).gaps, gaps + 1 + skipped, "{what}: the running clock's skipped crossings, and the passed bar line");
+        let counted = receive_pattern(&wires.iter().map(|(_, w)| *w).collect::<Vec<_>>());
+        assert_eq!(counted.first(), Some(&(0, bar)), "{what}");
+    }
 }

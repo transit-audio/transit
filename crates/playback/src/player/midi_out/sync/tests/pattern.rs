@@ -1,0 +1,104 @@
+//! Pattern mode in the sender (ADR 0043 amendment 2026-12-09 (2), item 4), with every record, time
+//! and outcome injected (the fixture of `tests.rs`: 48 kHz, 120 BPM in 4/4, a bar is 96 000 samples):
+//! the wait for the bar line and its caption, and a Loop record arriving while a start is unsent
+//! (the loop-start review's remaining gap, N1). The end-to-end cases run through the real callback
+//! in `audio/applied_pattern_trace_tests.rs`.
+#![allow(clippy::unwrap_used, clippy::panic)]
+use super::clock::at;
+use super::*;
+
+fn pattern() -> PortConfig {
+    PortConfig { song_position: false, ..song() }
+}
+
+/// A Pattern start waits for its bar line with **Waiting for the next bar line**
+/// ([`Status::WaitingForBar`]), never the sixteenth wait's status or caption, until its Start is
+/// sent; a Song Position port's wait for a sixteenth keeps its own.
+#[test]
+fn pattern_waiting_for_the_bar_caption_is_not_the_sixteenth_wait() {
+    assert_eq!(WAITING_FOR_BAR, "Waiting for the next bar line");
+    assert_ne!(WAITING_FOR_BAR, WAITING_FOR_SIXTEENTH);
+    let mut rig = Rig::new(pattern());
+    rig.feed(record(0, AppliedKind::Start, SIXTEENTH + 1, true, 48_000), H0);
+    assert_eq!(rig.sender.status(0, H0), Status::WaitingForBar);
+    assert_eq!(rig.sender.label(0, H0), Some(WAITING_FOR_BAR));
+    let start = rig.sender.scheduled()[0];
+    assert_eq!(start.message, Message::Start);
+    assert_eq!(rig.sender.label(0, start.deadline_ns - 1), Some(WAITING_FOR_BAR), "until the Start goes");
+    assert_eq!(sent(&rig.run(H0, start.deadline_ns)), [(Message::Start, start.deadline_ns)]);
+    assert_eq!((rig.sender.status(0, start.deadline_ns), rig.sender.label(0, start.deadline_ns)), (Status::Running, None));
+
+    let mut song_rig = Rig::new(song());
+    song_rig.feed(record(0, AppliedKind::Start, SIXTEENTH + 1, true, 48_000), H0);
+    assert_eq!(song_rig.sender.status(0, H0), Status::WaitingForSixteenth);
+    assert_eq!(song_rig.sender.label(0, H0), Some(WAITING_FOR_SIXTEENTH));
+}
+
+/// A Loop record (a cycle switched on) while a Pattern start waits for bar 2, observed by a late
+/// worker after that Start's deadline passed but before it went: the start is replanned from the
+/// Start record it was planned from, with the Loop record's loop, as the same kind of start (an
+/// initial one), so it stays on bar 2, sent at once and late, its first Clock bar 2's crossing; a
+/// recovery from the Loop record's own position would have moved it to bar 3. Clock on and off.
+#[test]
+fn a_loop_record_while_a_pattern_start_waits_replans_it_from_its_start_record() {
+    for config in [pattern(), PortConfig { clock: true, ..pattern() }] {
+        let mut rig = Rig::new(config);
+        rig.feed(record(0, AppliedKind::Start, SIXTEENTH, true, 48_000), H0);
+        // Bar 2 (sample 96 000) is presented at frame 138 000.
+        let deadline = host(138_000) - LEAD;
+        assert_eq!(sent(&rig.sender.scheduled()), [(Message::Start, deadline)]);
+        // Everything due before the Start's deadline went; the Loop record is taken 1 ms after it,
+        // before the Start went (the worker woke late).
+        rig.run_all(H0, deadline - 1);
+        let now = deadline + 1_000_000;
+        let cycle = Range { start: 0, end: 4 * 96_000 };
+        rig.feed(looped(record(1, AppliedKind::Loop, 90_000, true, 132_000), cycle), now);
+        let wires = rig.run_all(now, host(240_000));
+        let transport: Vec<&Wire> = wires.iter().filter(|w| w.message != Message::Clock).collect();
+        assert_eq!(transport.len(), 1, "clock {}: {transport:?}", config.clock);
+        assert!(transport[0].message == Message::Start && transport[0].late && transport[0].deadline_ns == now, "at once, late: {:?}", transport[0]);
+        if config.clock {
+            let start = wires.iter().position(|w| w.message == Message::Start).unwrap();
+            let first = wires[start..].iter().find(|w| w.message == Message::Clock).unwrap();
+            assert_eq!(first.deadline_ns, at(138_000), "the first Clock is bar 2's crossing");
+        }
+    }
+}
+
+/// A Loop record while a Song Position start is still unsent (Play on sixteenth 8, a cycle switched on
+/// a block later): the start keeps its sixteenth and its deadline, replanned from the Start record
+/// under the Loop record's loop, instead of moving to a later sixteenth from the Loop record's own
+/// position as a recovery (with a counted gap).
+#[test]
+fn a_loop_record_while_a_song_position_start_is_unsent_keeps_its_sixteenth() {
+    let mut rig = Rig::new(song());
+    rig.feed(record(0, AppliedKind::Start, 8 * SIXTEENTH, true, 48_000), H0);
+    let at = host(48_000) - LEAD;
+    assert_eq!(sent(&rig.sender.scheduled()), [(Message::SongPosition(8), at), (Message::Continue, at)]);
+    let cycle = Range { start: 0, end: 4 * 96_000 };
+    rig.feed(looped(record(1, AppliedKind::Loop, 8 * SIXTEENTH + 384, true, 48_384), cycle), H0 + 1);
+    assert_eq!(sent(&rig.sender.scheduled()), [(Message::SongPosition(8), at), (Message::Continue, at)]);
+    assert_eq!(rig.sender.counts(0).gaps, 0);
+    assert_eq!(sent(&rig.run(H0 + 1, at)), [(Message::SongPosition(8), at), (Message::Continue, at)]);
+}
+
+/// The running clock a waiting Pattern device receives (Clock on) begins at the start position's
+/// crossing, as a Clock-only port's does, and sends no crossing after the Start: the last one before
+/// it is the bar's previous crossing, then the Start, then the bar's own crossing at least the
+/// minimum preparation lead after the Start.
+#[test]
+fn a_waiting_pattern_device_gets_running_clock_up_to_its_start() {
+    let mut rig = Rig::new(PortConfig { clock: true, ..pattern() });
+    rig.feed(record(0, AppliedKind::Start, 3 * 24_000, true, 48_000), H0);
+    let wires = rig.run_all(H0, at(48_000 + 30_000));
+    // Bar 2 (sample 96 000) is 24 000 frames after the start position, at frame 72 000.
+    let start = wires.iter().position(|w| w.message == Message::Start).unwrap();
+    let before: Vec<u64> = wires[..start].iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
+    // The bar's previous crossing lies a nanosecond after the Start's deadline (each rounded on its
+    // own): it goes at the Start's deadline, just before it.
+    let expected: Vec<u64> = (0..24).map(|k| at(48_000 + 1_000 * k).min(host(72_000) - LEAD)).collect();
+    assert_eq!(before, expected, "every crossing from the start position to the bar's previous one");
+    assert_eq!(wires[start].deadline_ns, host(72_000) - LEAD);
+    let after: Vec<u64> = wires[start..].iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).take(3).collect();
+    assert_eq!(after, [at(72_000), at(73_000), at(74_000)]);
+}

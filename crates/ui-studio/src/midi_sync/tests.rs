@@ -104,18 +104,27 @@ fn every_output_caption_row_shows_in_its_order() {
             world(&["Out"], status(vec![hosted("Out", Status::WaitingForSixteenth, Some(SyncOpenState::Open))], vec![])),
             t(CAPTION_SIXTEENTH),
         ),
+        (
+            "next bar line, after the sixteenth row",
+            world(&["Out"], status(vec![hosted("Out", Status::WaitingForBar, Some(SyncOpenState::Open))], vec![])),
+            t(CAPTION_BAR),
+        ),
         ("running with song position", world(&["Out"], status(vec![hosted("Out", Status::Running, Some(SyncOpenState::Open))], vec![])), None),
     ];
     for (what, w, expected) in cases {
         let app = with(sending(&["Out"]), w);
         assert_eq!(caption_of(&app, "Out"), expected, "{what}");
     }
-    // Song Position on locate off: the pattern caption under any other status.
+    // Song Position on locate off (Pattern): no caption of its own under any other status (the
+    // old Pattern restart row is gone, ADR 0043 amendment 2026-12-09 (2), item 6); its wait for the
+    // bar line has the row above.
     let pattern = json!({"outputs": [{"port": {"backend": "fake", "name": "Out"}, "transport": true, "song_position": false}]});
     for s in [Status::Stopped, Status::Running, Status::Starting] {
         let app = with(pattern.clone(), world(&["Out"], status(vec![hosted("Out", s, Some(SyncOpenState::Open))], vec![])));
-        assert_eq!(caption_of(&app, "Out"), t(CAPTION_PATTERN), "{s:?}");
+        assert_eq!(caption_of(&app, "Out"), None, "{s:?}");
     }
+    let app = with(pattern, world(&["Out"], status(vec![hosted("Out", Status::WaitingForBar, Some(SyncOpenState::Open))], vec![])));
+    assert_eq!(caption_of(&app, "Out"), t(CAPTION_BAR));
     // The exact texts.
     assert_eq!(
         CAPTION_DISCONNECTED,
@@ -129,7 +138,15 @@ fn every_output_caption_row_shows_in_its_order() {
     assert_eq!(CAPTION_NO_TIMING, "Waiting for audio timing: the device stays stopped until transit's audio timing is available.");
     assert_eq!(CAPTION_OUTSIDE, "Device held stopped: this position is before bar 1 or beyond MIDI Song Position's range.");
     assert_eq!(CAPTION_SIXTEENTH, "Waiting for the next sixteenth-note position");
-    assert_eq!(CAPTION_PATTERN, "Restarts the device's pattern; does not send song position.");
+    assert_eq!(CAPTION_BAR, "Waiting for the next bar line");
+    // Song Position on locate's help until the Mode menu (ADR 0043 amendment 2026-12-09 (2), item 9,
+    // M1): it says what the switch does now, on and off.
+    assert_eq!(
+        crate::help::entry(crate::help::Id::SyncOutSongPosition).map(|e| e.text.as_str()),
+        Some(
+            "Sends song position when transit starts away from the top and at cycle jumps or locates while playing. Turn it off for a pattern device: it starts on the next bar line, and its pattern plays on through cycle jumps and locates."
+        )
+    );
     assert_eq!(SYNC_FAULT, "MIDI sync fault: resync required");
     assert_eq!(CARD_UNCERTAIN, "Resync did not run: transit's position is not certain yet. Start the transport, or press Resync again.");
     assert_eq!(BUTTONS_SUSPENDED, "Transport buttons suspended: sending transport to this device");
