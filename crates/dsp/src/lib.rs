@@ -23,6 +23,7 @@ pub mod loudness;
 pub mod meter;
 pub mod midi_fx;
 pub mod offline;
+pub mod offline_service;
 mod osc;
 pub mod pan;
 mod params;
@@ -43,6 +44,7 @@ mod pages_tests;
 pub use editor_header::{EditorHeader, HeaderAction, JobPoll, LoadedValues, StateJob};
 pub use editor_scale::{EditorScale, ScaleMode, ScaleStep};
 pub use offline::FadeShape;
+pub use offline_service::{OfflineService, OfflineServiced};
 pub use osc::Waveform;
 pub use plugins::eq::{eq1_response, eq7_response};
 pub use plugins::filter::filter_response;
@@ -832,6 +834,24 @@ pub trait Plugin: Send {
     /// a MIDI effect stage turns it on, on the control thread, before `prepare` (it allocates the
     /// event buffer). The default does nothing.
     fn collect_note_output(&mut self, _on: bool) {}
+    /// Hosted plug-ins (ADR 0018, amendment section E.3): marks the instance **offline**, an
+    /// instance an offline render processes. From then on the main thread's live servicing (the
+    /// plug-in host's ticks, the live-instance walks, editor idles) never services it; the returned
+    /// handle answers its main-thread requests when the render asks, without a park handshake and
+    /// without faded silence. Called once, on the instance's main thread, in the job that made it
+    /// (the plug-in host's offline adoption); `None` off that thread. The default (built-ins,
+    /// which ask nothing of a main thread): `None`.
+    fn offline_service(&mut self) -> Option<Box<dyn offline_service::OfflineService>> {
+        None
+    }
+    /// Whether the instance has asked for main-thread work not answered yet (a CLAP restart,
+    /// callback or parameter rescan; a VST3 `restartComponent`). An offline render reads it between
+    /// two slices (ADR 0018, amendment section E.3) and, when it is set, processes nothing more
+    /// until the plug-in main thread has serviced the instance. Atomic reads only; any thread. The
+    /// default: never.
+    fn main_thread_requests_pending(&self) -> bool {
+        false
+    }
 }
 
 /// A plugin's editor (GUI), driven from the main (UI) thread. Obtained from

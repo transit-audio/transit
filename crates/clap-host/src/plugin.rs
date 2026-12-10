@@ -45,6 +45,7 @@ mod echoes;
 mod editor;
 mod live;
 mod note_out;
+mod offline;
 pub(crate) use live::service_requests;
 #[cfg(feature = "test-hooks")]
 pub(crate) use live::{destroyed_on, on_pass, while_held};
@@ -179,6 +180,11 @@ pub(crate) struct Shared {
     key_input: AtomicBool,
     /// The thread that created the instance: its main thread.
     main: ThreadId,
+    /// An offline render processes it (ADR 0018, amendment section E.3): the live servicing
+    /// ([`Shared::service`], from the ticks, the live-instance walks and editor idles) leaves it
+    /// alone, and only its offline service ([`offline`]) answers its requests. Set once, on the
+    /// main thread, never cleared.
+    offline: AtomicBool,
     host: Arc<HostState>,
     link: Arc<GuiLink>,
     info: &'static PluginInfo,
@@ -234,6 +240,11 @@ impl Shared {
     pub(crate) fn service(&self, out: &mut Serviced) {
         if std::thread::current().id() != self.main {
             out.other_thread += 1;
+            return;
+        }
+        // ADR 0018 E.3: an offline instance is serviced only by its render's offline service.
+        if self.offline.load(Ordering::Acquire) {
+            out.offline += 1;
             return;
         }
         let _t = trace::scope(Thread::Service);
@@ -505,6 +516,7 @@ impl ClapPlugin {
             latency: AtomicUsize::new(0),
             key_input: AtomicBool::new(key_input),
             main: std::thread::current().id(),
+            offline: AtomicBool::new(false),
             host: Arc::clone(&host),
             link,
             info,
@@ -1182,6 +1194,14 @@ impl Plugin for ClapPlugin {
     fn state_reader(&mut self) -> Option<Box<dyn transit_dsp::PluginStateReader>> {
         let link = lock(&self.shared.core).inst.state_link()?;
         Some(Box::new(ClapState { link, shared: Arc::downgrade(&self.shared) }))
+    }
+
+    fn offline_service(&mut self) -> Option<Box<dyn transit_dsp::OfflineService>> {
+        offline::adopt(&self.shared)
+    }
+
+    fn main_thread_requests_pending(&self) -> bool {
+        offline::pending(&self.host)
     }
 }
 

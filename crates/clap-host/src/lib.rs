@@ -129,6 +129,9 @@ pub struct Serviced {
     /// Instances left for the next call because a host call into plug-in code was on this
     /// thread's stack (issue #205, [`transit_dsp::host_call`]).
     pub deferred: usize,
+    /// Instances skipped because an offline render processes them: only its offline service
+    /// answers their requests (ADR 0018, amendment section E.3).
+    pub offline: usize,
 }
 
 /// Every plugin in the standard CLAP folders, `CLAP_PATH` and folders added with

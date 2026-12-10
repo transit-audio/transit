@@ -134,6 +134,11 @@ impl PluginEditor for ClapEditor {
         }
         let _t = trace::scope(Thread::Ui);
         let shared = self.shared.upgrade();
+        // ADR 0018 E.3: an editor idle never services an offline instance (`on_main_thread`
+        // included): its render's offline service does.
+        if shared.as_ref().is_some_and(|s| s.offline.load(Ordering::Acquire)) {
+            return Vec::new();
+        }
         if let Some(s) = &shared {
             s.service(&mut Serviced::default());
         }
