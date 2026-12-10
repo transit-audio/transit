@@ -69,9 +69,11 @@ fn a_crossover_that_breaks_the_spacing_is_refused_naming_its_limit() {
 
 #[test]
 fn the_same_parameter_values_give_the_same_state_and_render() {
-    // A host restoring a saved device sets the stored values on a fresh processor: same state, same
-    // output.
-    let values: Vec<(Control, f32)> = Control::ALL
+    // A host restoring a saved device sets the stored values on a fresh processor (at the 48 kHz it is
+    // made at) and then prepares it at the session's rate: the same state and output as a processor
+    // prepared first and set after. Mid · High at 16 kHz is above 0.49·fs at 22.05 kHz, so `prepare`
+    // must re-derive the used crossovers for its rate.
+    let mut values: Vec<(Control, f32)> = Control::ALL
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -79,21 +81,24 @@ fn the_same_parameter_values_give_the_same_state_and_render() {
             (*c, r.min + (r.max - r.min) * ((i * 7 % 11) as f32 / 10.0))
         })
         .collect();
-    let mut a = prepared(48_000.0, 2);
-    for &(c, v) in &values {
-        a.set(c, v);
+    values.push((Control::XoverHigh, 16_000.0));
+    for sr in [22_050.0f32, 44_100.0, 96_000.0] {
+        let mut a = prepared(sr, 2);
+        for &(c, v) in &values {
+            a.set(c, v);
+        }
+        a.reset();
+        let mut b = crate::MultibandDynamics::new();
+        for &(c, v) in &values {
+            b.set(c, v);
+        }
+        b.prepare(sr, 2);
+        assert_eq!(fingerprint(&a), fingerprint(&b), "{sr} Hz");
+        let mut io_a = alloc::vec![noise(1, 5_000, 0.5), noise(2, 5_000, 0.5)];
+        let mut io_b = io_a.clone();
+        run(&mut a, &mut io_a, 100);
+        run(&mut b, &mut io_b, 100);
+        assert_eq!(io_a, io_b, "{sr} Hz");
+        assert_eq!(a.latency(), 0);
     }
-    a.reset();
-    let mut b = crate::MultibandDynamics::new();
-    for &(c, v) in &values {
-        b.set(c, v);
-    }
-    b.prepare(48_000.0, 2);
-    assert_eq!(fingerprint(&a), fingerprint(&b));
-    let mut io_a = alloc::vec![noise(1, 5_000, 0.5), noise(2, 5_000, 0.5)];
-    let mut io_b = io_a.clone();
-    run(&mut a, &mut io_a, 100);
-    run(&mut b, &mut io_b, 100);
-    assert_eq!(io_a, io_b);
-    assert_eq!(a.latency(), 0);
 }

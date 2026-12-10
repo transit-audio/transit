@@ -4,8 +4,8 @@
 //! state; silence in gives exactly zero out with the full boost dialed in.
 
 use super::{fingerprint, noise, prepared, run, sine};
-use crate::MultibandDynamics;
 use crate::processor::E_FLOOR;
+use crate::{BandControl, Control, MultibandDynamics};
 use alloc::vec::Vec;
 
 /// Every recursive state of the processor.
@@ -62,12 +62,58 @@ fn non_finite_input_reads_as_zero() {
 }
 
 #[test]
-fn tiny_input_leaves_no_denormal() {
+fn tiny_input_never_reaches_the_split_states() {
+    // Normal f32 values just above the smallest normal (1.18e-38) whose products inside the split would
+    // be subnormal: the split's flush (1e-25) keeps every integrator state at exactly zero, so no
+    // subnormal arithmetic follows. Without the flush the states hold values near 1e-38 and below.
     let mut p = prepared(48_000.0, 2);
-    let mut io = alloc::vec![alloc::vec![1.0e-30f32; 48_000], alloc::vec![-1.0e-30f32; 48_000]];
+    // Magnitudes 1.2e-38 to 4.1e-37, every one a normal f32, with the noise's signs.
+    let mut io: Vec<Vec<f32>> =
+        (0..2).map(|c| noise(21 + c, 48_000, 1.0).into_iter().map(|x| (1.2e-38 + x.abs() * 4.0e-37).copysign(x)).collect()).collect();
+    assert!(io.iter().flatten().all(|x| x.is_normal()));
     run(&mut p, &mut io, 512);
-    assert_no_subnormal(&p, "after 1e-30");
-    assert!(io.iter().flatten().all(|x| !x.is_subnormal()));
+    for (c, ch) in p.split.iter().enumerate() {
+        for (k, s) in ch.s.iter().enumerate() {
+            assert!(s.ic1 == 0.0 && s.ic2 == 0.0, "channel {c} section {k}: {:e} {:e}", s.ic1, s.ic2);
+        }
+    }
+    assert_no_subnormal(&p, "after tiny input");
+}
+
+#[test]
+fn a_huge_finite_input_keeps_the_output_finite_and_the_device_recovers() {
+    // Every gain at its top (Input, the band Gains and Output +24 dB) and the boost at its cap after a
+    // second of silence; then a burst near f32::MAX. The input clamp keeps every state finite, and the
+    // device recovers without a reset: after the burst its gain reduction comes back to a fresh device's.
+    let sr = 48_000.0f32;
+    let setup = |p: &mut MultibandDynamics| {
+        p.set(Control::Input, 24.0);
+        p.set(Control::Output, 24.0);
+        for b in 0..3 {
+            p.set(Control::Band(b, BandControl::Gain), 24.0);
+        }
+        p.reset();
+    };
+    let mut p = prepared(sr, 2);
+    setup(&mut p);
+    let mut io = alloc::vec![alloc::vec![0.0f32; 48_000]; 2];
+    run(&mut p, &mut io, 512);
+    let burst: Vec<f32> = (0..2_000).map(|i| if i % 2 == 0 { f32::MAX } else { -f32::MAX }).collect();
+    let mut io = alloc::vec![burst.clone(), burst];
+    run(&mut p, &mut io, 512);
+    assert!(io.iter().flatten().all(|x| x.is_finite()), "the burst gave a non-finite output");
+    assert_no_subnormal(&p, "after the burst");
+    assert!(p.bands.iter().all(|b| b.env.is_finite() && b.r.is_finite() && b.b.is_finite()));
+    // Recovery: four seconds of a -20 dBFS tone into this device and into a fresh one.
+    let mut fresh = prepared(sr, 2);
+    setup(&mut fresh);
+    let tone = sine(1_000.0, 0.1, 48_000.0, 4 * 48_000);
+    let (mut a, mut b) = (alloc::vec![tone.clone(), tone.clone()], alloc::vec![tone.clone(), tone]);
+    run(&mut p, &mut a, 512);
+    run(&mut fresh, &mut b, 512);
+    assert!(a.iter().flatten().all(|x| x.is_finite()));
+    let (ga, gb) = (p.meters().max_reduction_db(), fresh.meters().max_reduction_db());
+    assert!((ga - gb).abs() < 0.1, "reduction after recovery {ga} dB, fresh {gb} dB");
 }
 
 #[test]
@@ -101,7 +147,8 @@ fn silence_in_gives_exactly_silence_out_with_the_full_boost() {
         let mut io = alloc::vec![alloc::vec![0.0f32; 2 * sr as usize]; 2];
         run(&mut p, &mut io, 333);
         assert!(io.iter().flatten().all(|x| x.to_bits() == 0), "{sr} Hz");
-        // The boost is at its cap (36 dB) in every band, and still nothing comes out.
-        assert!(p.bands.iter().all(|b| b.b > 35.9), "{:?}", p.bands.iter().map(|b| b.b).collect::<Vec<_>>());
+        // The boost is at its cap (36 dB) in every band and never past it (the Low band's uncapped
+        // target in silence is 69.3 dB), and still nothing comes out.
+        assert!(p.bands.iter().all(|b| b.b > 35.9 && b.b <= 36.0), "{:?}", p.bands.iter().map(|b| b.b).collect::<Vec<_>>());
     }
 }

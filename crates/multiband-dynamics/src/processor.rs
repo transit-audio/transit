@@ -20,6 +20,11 @@ pub(crate) const LEVEL_FLOOR_DB: f32 = -144.0;
 pub(crate) const MIN_TIME_MS: f32 = 0.01;
 /// The reduction and boost states are flushed to 0 at or below this (decision 8).
 pub(crate) const STATE_FLUSH: f64 = 1.0e-25;
+/// Finite input samples are clamped to this magnitude at the device's input (decision 10: the output
+/// stays finite). The largest gain any path can apply is below 2^24 (Input +24 dB, a 36 dB boost, a
+/// +24 dB band Gain, Output +24 dB and the split's own peaking), so a clamped input keeps every state
+/// and output finite; without it a sample near `f32::MAX` overflows inside the split to a NaN output.
+pub(crate) const INPUT_LIMIT: f32 = 1.0e30;
 /// Smoothing time of the levels, amounts, thresholds, ratios and gains in milliseconds (decision 5).
 pub(crate) const LEVEL_MS: f32 = 20.0;
 /// Smoothing time of the crossovers and Time, in the log2 domain, in milliseconds (decisions 2.5, 3.5).
@@ -322,7 +327,8 @@ impl MultibandDynamics {
     }
 
     /// Processes `frames` samples of each channel in place (at most the prepared channel count;
-    /// channels past it are left untouched). Non-finite input samples are read as 0 (decision 10).
+    /// channels past it are left untouched). Non-finite input samples are read as 0 and finite ones are
+    /// clamped to ±1e30 (decision 10: the output stays finite).
     /// The meter values restart with each call. Real-time safe.
     pub fn process<C: AsMut<[f32]>>(&mut self, io: &mut [C], frames: usize) {
         if !self.prepared {
@@ -347,7 +353,7 @@ impl MultibandDynamics {
             let mut d = [0.0f32; BANDS];
             for (c, ch) in io[..nch].iter_mut().enumerate() {
                 let x = ch.as_mut()[n];
-                let x = if x.is_finite() { x } else { 0.0 };
+                let x = if x.is_finite() { x.clamp(-INPUT_LIMIT, INPUT_LIMIT) } else { 0.0 };
                 let well = &mut meters.io[0][c & 1];
                 *well = well.max(x.abs());
                 let bands = self.split[c].tick(&self.c1, &self.c2, x * gin);

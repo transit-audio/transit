@@ -473,9 +473,27 @@ pub fn builtin_check_param(id: &str, params: &std::collections::BTreeMap<String,
     let (Some(low), Some(high)) = (low, high) else { return Ok(()) };
     match check_spacing(which, low, high) {
         Ok(()) => Ok(()),
-        Err(SpacingError::HighBelow(min)) => Err(format!("Mid · High must be at least {min:.0} Hz, one octave above Low · Mid")),
-        Err(SpacingError::LowAbove(max)) => Err(format!("Low · Mid must be at most {max:.0} Hz, one octave below Mid · High")),
+        Err(SpacingError::HighBelow(min)) => Err(format!("Mid · High must be at least {} Hz, one octave above Low · Mid", limit_text(min, true))),
+        Err(SpacingError::LowAbove(max)) => Err(format!("Low · Mid must be at most {} Hz, one octave below Mid · High", limit_text(max, false))),
     }
+}
+
+/// A spacing limit in hertz as the refusal prints it: one decimal, rounded up for a minimum and down for
+/// a maximum, so the printed value, typed back, is always accepted ("300.4", never "300" for a limit of
+/// 300.4 Hz); a whole number drops its ".0".
+fn limit_text(limit: f32, minimum: bool) -> String {
+    let step = if minimum { 0.1 } else { -0.1 };
+    let mut q = if minimum { (f64::from(limit) * 10.0).ceil() } else { (f64::from(limit) * 10.0).floor() } / 10.0;
+    // The printed decimal is read back as an f32: step once more if that reading lands on the wrong side.
+    for _ in 0..3 {
+        let back = format!("{q:.1}").parse::<f32>().unwrap_or(limit);
+        if (minimum && back >= limit) || (!minimum && back <= limit) {
+            break;
+        }
+        q += step;
+    }
+    let text = format!("{q:.1}");
+    text.strip_suffix(".0").map(str::to_string).unwrap_or(text)
 }
 
 /// Whether the built-in plug-in `id` reads its track's note stream ([`Plugin::reads_track_notes`]):

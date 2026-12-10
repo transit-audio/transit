@@ -224,3 +224,39 @@ fn a_crossover_write_that_breaks_the_octave_is_refused_naming_the_limit() {
     assert_eq!(builtin_check_param(id, &stored, "depth", 0.0), Ok(()));
     assert_eq!(builtin_check_param("compressor", &stored, "xover_high", 1.0), Ok(()));
 }
+
+/// The number a refusal prints, read back as typed.
+fn printed_limit(message: &str) -> f32 {
+    let word = message.split(' ').find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit())).unwrap();
+    word.parse().unwrap()
+}
+
+#[test]
+fn the_printed_limit_is_always_accepted_when_typed_back() {
+    let id = MULTIBAND_INFO.id;
+    // The reviewer's case: a limit of 300.4 Hz prints 300.4, not 300.
+    let stored = BTreeMap::from([("xover_low".to_string(), 150.2f32)]);
+    let msg = builtin_check_param(id, &stored, "xover_high", 250.0).unwrap_err();
+    assert!(msg.contains("300.4 Hz"), "{msg}");
+    // Every minimum over a grid of Low · Mid values, and every maximum over a grid of Mid · High values.
+    let mut low = 101.0f32;
+    while low < 2_000.0 {
+        let stored = BTreeMap::from([("xover_low".to_string(), low)]);
+        let msg = builtin_check_param(id, &stored, "xover_high", 200.0).unwrap_err();
+        let typed = printed_limit(&msg);
+        assert_eq!(builtin_check_param(id, &stored, "xover_high", typed), Ok(()), "low {low}: {msg}");
+        assert!(typed - 2.0 * low < 0.1 + 1e-3, "low {low}: {msg} is more than one step above the limit");
+        low += 0.37;
+    }
+    let mut high = 200.0f32;
+    while high < 4_000.0 {
+        let stored = BTreeMap::from([("xover_high".to_string(), high)]);
+        let msg = builtin_check_param(id, &stored, "xover_low", 2_000.0).unwrap_err();
+        let typed = printed_limit(&msg);
+        assert_eq!(builtin_check_param(id, &stored, "xover_low", typed), Ok(()), "high {high}: {msg}");
+        high += 0.53;
+    }
+    // A whole limit prints without a decimal.
+    let stored = BTreeMap::from([("xover_low".to_string(), 1_000.0f32)]);
+    assert!(builtin_check_param(id, &stored, "xover_high", 1_500.0).unwrap_err().contains(" 2000 Hz"));
+}
