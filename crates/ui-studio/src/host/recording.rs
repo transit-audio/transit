@@ -631,21 +631,24 @@ impl StudioApp {
         }
         // `place_pass` already makes the pass, audio and MIDI, one "Record" step (it counts as one
         // push); this only folds in a step something else pushed while it was placed.
+        // A refused squash (ADR 0028 decision 19) leaves those steps separate: the pass is then
+        // not one step, so it is not folded with an adjacent pass either.
+        let mut one_step = true;
         if let Ok(added) = usize::try_from(self.engine.undo_pushes() - pushes)
             && added > 1
         {
-            let _ = self.engine.squash_undo(added, "Record");
+            one_step = self.engine.squash_undo(added, "Record").is_ok();
         }
         // Adjacent locate-separated passes belong to the same Record operation. Never fold
         // unrelated edits made between passes into that operation.
         if self.engine.undo_pushes() > pushes {
-            if self.midi_transport.record_pass_pushes == Some(pushes) {
+            if one_step && self.midi_transport.record_pass_pushes == Some(pushes) {
                 let _ = self.engine.squash_undo(2, "Record");
             }
             // A take-safe locate (StopPending Resume) resumes the operation; anything else ends it.
             let resuming = matches!(self.lifecycle.phase, lifecycle::TransportPhase::StopPending { then: lifecycle::AfterStop::Resume(_) })
                 || self.midi_transport.sim_resume.is_some();
-            self.midi_transport.record_pass_pushes = resuming.then(|| self.engine.undo_pushes());
+            self.midi_transport.record_pass_pushes = (one_step && resuming).then(|| self.engine.undo_pushes());
         }
         if audio && approximate {
             self.telemetry.approximate_takes += 1;

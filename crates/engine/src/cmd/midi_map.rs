@@ -633,59 +633,6 @@ mod move_tests {
         assert_eq!(e.midi_profile().iter().map(|m| m.target.to_string()).collect::<Vec<_>>(), ["strip:2:volume"]);
     }
 
-    fn profile_view(e: &crate::Engine) -> Vec<(String, u8, f32, f32)> {
-        e.midi_profile().iter().map(|m| (m.target.to_string(), m.source.number, m.min, m.max)).collect()
-    }
-
-    /// Known edge, pinned as it behaves: undoing a Controller-to-Session move puts its profile
-    /// mapping back with `MappingSet::set`, which replaces a profile mapping made since on the
-    /// same source (or target); redo takes the moved mapping out again and the replaced one stays gone.
-    #[test]
-    fn undoing_a_move_to_the_session_replaces_a_profile_mapping_made_since() {
-        let mut e = demo_engine();
-        let t = e.session().tracks[0].id.0;
-        let vol = format!("track:{t}:volume");
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:1:volume", "scope": "profile", "range": [0.1, 0.9]})).unwrap();
-        e.execute(
-            "midi.map",
-            &json!({"source": src("K", 7), "target": vol, "range": [0.1, 0.9], "from": {"target": "strip:1:volume", "scope": "profile"}}),
-        )
-        .unwrap();
-        assert!(e.midi_profile().is_empty());
-        // A profile mapping made since, on the same source (no undo step of its own).
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:2:volume", "scope": "profile"})).unwrap();
-        assert_eq!(profile_view(&e), [("strip:2:volume".to_string(), 7, 0.0, 1.0)]);
-        assert!(e.undo());
-        assert!(e.session().midi_mappings.is_empty());
-        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.1, 0.9)], "the moved mapping is back and the newer one is gone");
-        assert!(e.redo());
-        assert_eq!(e.session().midi_mappings.len(), 1);
-        assert!(e.midi_profile().is_empty(), "redo does not bring the replaced mapping back");
-    }
-
-    /// Known edge, pinned as it behaves: undo of a Session-to-Controller move removes the profile
-    /// mapping by target, so a range change made on the moved row since goes with it; redo stores
-    /// the mapping as the move made it.
-    #[test]
-    fn undoing_a_move_to_the_profile_takes_a_range_change_made_since_with_it() {
-        let mut e = demo_engine();
-        let t = e.session().tracks[0].id.0;
-        let vol = format!("track:{t}:volume");
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol})).unwrap();
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol, "scope": "profile", "from": {"target": vol, "scope": "session"}}))
-            .unwrap();
-        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.0, 1.0)]);
-        // A range change since, on the moved row (no undo step of its own).
-        e.execute("midi.map", &json!({"source": src("K", 7), "target": "strip:1:volume", "scope": "profile", "range": [0.3, 0.6]})).unwrap();
-        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.3, 0.6)]);
-        assert!(e.undo());
-        assert_eq!(e.session().midi_mappings.len(), 1);
-        assert!(e.midi_profile().is_empty(), "the moved row and its newer range are gone");
-        assert!(e.redo());
-        assert!(e.session().midi_mappings.is_empty());
-        assert_eq!(profile_view(&e), [("strip:1:volume".to_string(), 7, 0.0, 1.0)], "redo stores the mapping as moved, not as edited");
-    }
-
     #[test]
     fn a_refused_move_changes_nothing() {
         let mut e = demo_engine();

@@ -10,14 +10,15 @@ use transit_model::{Clip, EditMode, Fade, FadeShape, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |e, _| {
-            // ADR 0066 rule 1.10: an undo that changes the tempo map waits for the take or render.
-            if let Some(refused) = e.history_tempo_refused(false) {
+            // ADR 0066 rule 1.10: an undo that changes the tempo map waits for the take or render;
+            // ADR 0028 decision 19: one that would delete a Controller mapping made since is refused.
+            if let Some(refused) = e.history_tempo_refused(false).or_else(|| e.history_profile_refused(false)) {
                 return Err(refused);
             }
             Ok(json!({"undone": e.undo()}))
         }),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |e, _| {
-            if let Some(refused) = e.history_tempo_refused(true) {
+            if let Some(refused) = e.history_tempo_refused(true).or_else(|| e.history_profile_refused(true)) {
                 return Err(refused);
             }
             Ok(json!({"redone": e.redo()}))

@@ -92,6 +92,9 @@ pub enum EngineError {
     /// rule 1.10). `again`: a later step of a merged gesture whose refusal was already said.
     #[error("{}", .lock.text())]
     TempoLocked { lock: TempoLock, again: bool },
+    /// A refusal whose text is the whole message, for the status line (ADR 0028 decision 19).
+    #[error("{0}")]
+    Refused(String),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -694,7 +697,7 @@ impl Engine {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.history_tempo_refused(false).is_some() {
+        if self.history_tempo_refused(false).is_some() || self.history_profile_refused(false).is_some() {
             return false;
         }
         let Some(h) = self.undo.pop() else { return false };
@@ -711,7 +714,7 @@ impl Engine {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.history_tempo_refused(true).is_some() {
+        if self.history_tempo_refused(true).is_some() || self.history_profile_refused(true).is_some() {
             return false;
         }
         let Some(h) = self.redo.pop() else { return false };
@@ -906,6 +909,8 @@ impl Engine {
         if n > self.undo.len() {
             return Err(bad(format!("n is {n} but the history holds {}", transit_model::counted(self.undo.len(), "step"))));
         }
+        // ADR 0028 decision 19: records that would conflict among themselves stay separate steps.
+        self.squash_profile_refused(n)?;
         let keep = self.undo.len() - n;
         let folded: Vec<HistoryEntry> = self.undo.drain(keep + 1..).collect();
         for h in folded {

@@ -198,7 +198,9 @@ in the table itself.
   click Port, Ch or Source to retype the source, and choose Session or Controller in Scope to
   move it. A move is all or nothing (a target the other scope cannot take leaves the mapping
   where it was) and one undo step, even between Session and Controller: Undo puts it back where
-  it came from. A transport row belongs to its port: moving or deleting it leaves the same
+  it came from. If a Controller mapping was added or changed since, and undoing (or redoing) the
+  move would delete it, the Undo or Redo stops and the status line names that mapping: keep it and
+  stop there, or remove it to go further. A transport row belongs to its port: moving or deleting it leaves the same
   button on another controller alone. Escape puts a field back; Escape on an empty new row
   discards it.
 - **A source already in use:** the row waits, with a warning glyph, and offers **Replace**

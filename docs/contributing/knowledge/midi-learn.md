@@ -126,7 +126,9 @@ mappings are also added and edited there (`midi_learn/edit.rs`, `table.rs`, `cel
 draft row is window state (`Edit::draft`) until it has a target and a source; target, port, channel, source
 and scope are editable cells. Every change is one `midi.map`; a new target, scope or port moves the mapping with
 `from` (all or nothing; a move between the session and the profile is one undo step that restores both stores,
-`engine/src/midi_undo.rs`), and a transport row names its port (`midi.unmap` and `from` take `port`, so the
+`engine/src/midi_undo.rs`; an Undo or Redo whose replay would take out a Controller mapping the step does not
+hold whole is refused before anything moves, and so is a squash whose records conflict among themselves, ADR 0028
+decision 19), and a transport row names its port (`midi.unmap` and `from` take `port`, so the
 same button on another port stays); a transport button moves only to another transport button (ADR 0028
 decision 20). A learn the window arms (`Edit::learning`, one row at a time, let go when a
 learn armed elsewhere takes over) does not replace silently: a source other mappings of the same store drive
