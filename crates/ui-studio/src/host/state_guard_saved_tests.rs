@@ -91,7 +91,10 @@ fn a_change_elsewhere_in_a_noisy_plugin_asks() {
     let (mut r, live, _dir) = noisy_saved("saved-noise-length");
     assert!(!r.app.unsaved_changes(), "the noise is learned first");
     r.frames(4);
-    live.set(&[7; NOISE_LEN + 1]);
+    // The same bytes, one longer: only the length and the learned noise differ.
+    let mut longer = b"factory".to_vec();
+    longer.resize(NOISE_LEN + 1, 0);
+    live.set(&longer);
     assert!(r.app.unsaved_changes(), "a state of another length is a change");
 }
 
