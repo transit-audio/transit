@@ -32,10 +32,16 @@ pub const LETTER_WIDTH: f32 = 19.0;
 pub const DOT: f32 = 7.0;
 /// ... ringed in the header's color so it stays clear of A.
 pub const DOT_RING: f32 = 1.5;
+/// Under 24 points a compact header has no toggles and no chip: a writing mode rings the status
+/// dot's place in `record`, this radius to the stroke's middle ...
+pub const STATUS_RING: f32 = 4.5;
+/// ... in a stroke this wide; the dot (arm, monitor or a hang) keeps its own fill inside the ring.
+pub const STATUS_RING_STROKE: f32 = 1.5;
 /// The chip's word: Sans 500 10.5.
 pub const CHIP_FONT: TypeRole = role(Family::Sans, 500, 10.5, 0.0, false, None);
 
-/// The resize edge's hit band, centered on the edge.
+/// The resize edge's hit band, on the headers' side of the edge (it ends on the line where the
+/// column meets the timeline, which stays the timeline's).
 pub const EDGE_HIT: f32 = 6.0;
 /// The line drawn along the edge on hover and while dragging (`signal`).
 pub const EDGE_LINE: f32 = 2.0;
@@ -55,6 +61,8 @@ pub const METRICS: &[(&str, f32)] = &[
     ("modeChip/letterWidth", LETTER_WIDTH),
     ("modeChip/dot", DOT),
     ("modeChip/dotRing", DOT_RING),
+    ("modeChip/statusRing/radius", STATUS_RING),
+    ("modeChip/statusRing/stroke", STATUS_RING_STROKE),
     ("modeChip/font/weight", CHIP_FONT.weight as f32),
     ("modeChip/font/size", CHIP_FONT.size),
     ("resizeEdge/hit", EDGE_HIT),
@@ -81,6 +89,7 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("modeChip/read/ink", "text.muted"),
     ("modeChip/hover", "button.hover"),
     ("modeChip/open", "surface.selected"),
+    ("modeChip/statusRing/color", "record"),
     ("modeChip/menuNote", MENU_NOTE),
     ("modeChip/note", "never a red edge (the error look); the writing modes share the Record arm fill and differ by the word"),
     ("resizeEdge/color", "signal"),

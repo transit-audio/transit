@@ -175,14 +175,18 @@ pub(super) fn track_header(
     p.rect_filled(b, crate::theme::RADIUS_SM, fill);
     p.text(b.center(), Align2::CENTER_CENTER, "A", FontId::proportional(11.0), if shown { theme::text_on(TOKENS.accent) } else { TOKENS.text });
     let mode = t.mixer.automation_mode;
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, super::mode_chip::a_name(shown, place.form, mode)));
     let resp = resp.on_hover_text(super::mode_chip::a_tooltip(shown, place.form, mode));
     if resp.clicked() {
         app.toggle_automation(t.id);
     }
-    // A's right-click menu is the mode menu: the way to it where the chip is a letter or a dot.
-    let picked = crate::chrome::context_menu(&resp, true).show(|ui| super::mode_chip::menu_rows(app, ui, mode)).and_then(|r| r.inner);
+    // A's right-click menu is the mode menu: the way to it where the chip is a letter or a dot,
+    // from the keyboard too (Shift+F10 on the focused A).
+    let menu = crate::chrome::context_menu(&resp, true).keyboard(&resp);
+    let picked = menu.show(|ui| super::mode_chip::menu_rows(app, ui, mode)).and_then(|r| r.inner);
     super::mode_chip::apply(app, t.id, mode, picked);
     row.automation = r4(b);
+    row.automation_id = Some(resp.id);
     row.automation_shown = shown;
     let stacked = t.playlists.len() > 1 && !app.takes_of(t).stacks.is_empty();
     // Volume readout: drag sideways to change, double-click for 0 dB.

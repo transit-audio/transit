@@ -18,6 +18,8 @@ struct Rig {
     time: f64,
     shapes: Vec<ClippedShape>,
     cursor: CursorIcon,
+    /// Every output event since the rig started (focus and click events carry widget info).
+    events: Vec<egui::output::OutputEvent>,
 }
 
 impl Rig {
@@ -27,7 +29,7 @@ impl Rig {
         app.ui.show_devices = false;
         app.ui.ui_zoom = zoom;
         app.ui.header_width = width;
-        Rig { app, ctx: egui::Context::default(), time: 0.0, shapes: Vec::new(), cursor: CursorIcon::Default }
+        Rig { app, ctx: egui::Context::default(), time: 0.0, shapes: Vec::new(), cursor: CursorIcon::Default, events: Vec::new() }
     }
 
     fn track(&mut self, kind: &str, name: &str) -> TrackId {
@@ -52,6 +54,7 @@ impl Rig {
         out.textures_delta.clear();
         self.shapes = out.shapes;
         self.cursor = out.platform_output.cursor_icon;
+        self.events.extend(out.platform_output.events);
     }
 
     fn frames(&mut self, n: usize) {
@@ -84,9 +87,27 @@ impl Rig {
     }
 
     fn key(&mut self, key: Key) {
-        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() }]);
-        self.frame(vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Default::default() }]);
+        self.key_with(key, Default::default());
+    }
+
+    fn key_with(&mut self, key: Key, modifiers: egui::Modifiers) {
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }]);
+        self.frame(vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers }]);
         self.frames(2);
+    }
+
+    /// The circles painted inside `r`.
+    fn circles_in(&self, r: Rect) -> Vec<egui::epaint::CircleShape> {
+        let mut out = Vec::new();
+        fn walk(r: Rect, s: &Shape, out: &mut Vec<egui::epaint::CircleShape>) {
+            match s {
+                Shape::Vec(v) => v.iter().for_each(|s| walk(r, s, out)),
+                Shape::Circle(c) if r.contains(c.center) => out.push(*c),
+                _ => {}
+            }
+        }
+        self.shapes.iter().for_each(|c| walk(r, &c.shape, &mut out));
+        out
     }
 
     /// A press at `from`, a move to `to` in steps with the button held, and the release there.
@@ -243,6 +264,7 @@ fn the_chip_and_the_name_take_their_places_at_every_width_depth_and_scale() {
                         assert_eq!(row.name_rect[2], a[0] - 6.0, "{what}: the name ends 6 before A");
                     }
                     ChipForm::None => panic!("{what}: a writing mode always shows"),
+                    ChipForm::Ring => panic!("{what}: the ring is a compact header's"),
                 }
                 // The name keeps the floor wherever the chip has a form that leaves it.
                 let name_left = h[0] + row.depth as f32 * 14.0 + 12.0;
@@ -538,46 +560,182 @@ fn a_compact_header_shows_the_letter_chip_for_a_writing_mode_only() {
 
 /// No two click targets of a header overlap, the column edge's band included, at any tested width,
 /// depth or scale, with every track and group in a writing mode (the chip in each of its forms) and
-/// the lanes open on some.
+/// the lanes open on some; on full headers and on compact ones (Mini, 24 points, with the letter
+/// chip; Micro, 16 points, with the ring).
 #[test]
 fn no_two_click_targets_of_a_header_overlap() {
     for zoom in crate::layout_gate::SCALES {
         for w in WIDTHS {
-            let (mut r, tracks, groups) = depths(zoom, w);
-            for (k, t) in tracks.iter().chain(&groups).enumerate() {
-                r.mode(*t, [AutomationMode::Touch, AutomationMode::Latch, AutomationMode::Write, AutomationMode::Read][k % 4]);
-                if k % 2 == 0 {
-                    r.app.toggle_automation(*t);
+            for height in [None, Some(TrackHeight::Mini), Some(TrackHeight::Micro)] {
+                let (mut r, tracks, groups) = depths(zoom, w);
+                for (k, t) in tracks.iter().chain(&groups).enumerate() {
+                    r.mode(*t, [AutomationMode::Touch, AutomationMode::Latch, AutomationMode::Write, AutomationMode::Read][k % 4]);
+                    if k % 2 == 0 {
+                        r.app.toggle_automation(*t);
+                    }
+                    if let Some(h) = height {
+                        r.app.engine.session_mut().track_mut(*t).unwrap().height = h;
+                    }
                 }
-            }
-            r.frames(3);
-            for t in tracks.iter().chain(&groups) {
-                let row = r.row(*t);
-                let what = format!("{zoom}x {w} {} depth {}", row.name, row.depth);
-                let chip = if matches!(row.mode_form, ChipForm::Word | ChipForm::Letter) { row.mode_chip } else { [0.0; 4] };
-                let targets = [
-                    ("disclosure", row.disclosure),
-                    ("name", row.name_rect),
-                    ("mode", chip),
-                    ("A", row.automation),
-                    ("M", row.mute),
-                    ("S", row.solo),
-                    ("R", row.arm),
-                    ("I", row.monitor),
-                    ("volume", row.volume),
-                    ("freeze", row.freeze_button),
-                    ("takes", row.takes),
-                    ("edge", [r.app.arrange.layout.header_edge[0], row.header[1], r.app.arrange.layout.header_edge[2], row.header[3]]),
-                ];
-                let drawn: Vec<(&str, Rect)> = targets.iter().filter(|(_, x)| x[2] > x[0]).map(|(n, x)| (*n, rect(*x))).collect();
-                assert!(drawn.len() >= 7, "{what}: the header's controls are drawn {drawn:?}");
-                for (i, (an, a)) in drawn.iter().enumerate() {
-                    assert!(a.max.x <= row.header[2] + 0.01 && a.min.x >= row.header[0] - 0.01, "{what}: {an} inside the header");
-                    for (bn, b) in &drawn[i + 1..] {
-                        assert!(!a.intersect(*b).is_positive(), "{what}: {an} {a:?} overlaps {bn} {b:?}");
+                r.frames(3);
+                for t in tracks.iter().chain(&groups) {
+                    let row = r.row(*t);
+                    let what = format!("{zoom}x {w} {height:?} {} depth {}", row.name, row.depth);
+                    if let Some(h) = height {
+                        assert_eq!(row.height, h.points(), "{what}: the row's height");
+                    }
+                    let chip = if matches!(row.mode_form, ChipForm::Word | ChipForm::Letter) { row.mode_chip } else { [0.0; 4] };
+                    let targets = [
+                        ("disclosure", row.disclosure),
+                        ("name", row.name_rect),
+                        ("mode", chip),
+                        ("A", row.automation),
+                        ("M", row.mute),
+                        ("S", row.solo),
+                        ("R", row.arm),
+                        ("I", row.monitor),
+                        ("volume", row.volume),
+                        ("freeze", row.freeze_button),
+                        ("takes", row.takes),
+                        ("edge", [r.app.arrange.layout.header_edge[0], row.header[1], r.app.arrange.layout.header_edge[2], row.header[3]]),
+                    ];
+                    let drawn: Vec<(&str, Rect)> = targets.iter().filter(|(_, x)| x[2] > x[0]).map(|(n, x)| (*n, rect(*x))).collect();
+                    // Full: name, A, M, S, volume, edge and more; Mini: name, M, S, edge; Micro: name, edge.
+                    let least = match height {
+                        None => 7,
+                        Some(TrackHeight::Mini) => 4,
+                        _ => 2,
+                    };
+                    assert!(drawn.len() >= least, "{what}: the header's controls are drawn {drawn:?}");
+                    for (i, (an, a)) in drawn.iter().enumerate() {
+                        assert!(a.max.x <= row.header[2] + 0.01 && a.min.x >= row.header[0] - 0.01, "{what}: {an} inside the header");
+                        for (bn, b) in &drawn[i + 1..] {
+                            assert!(!a.intersect(*b).is_positive(), "{what}: {an} {a:?} overlaps {bn} {b:?}");
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+/// Below 24 points (Micro at 16, Custom heights from 16 to 23) a compact header has no toggles and
+/// no room for the letter chip: Touch, Latch and Write ring the status dot's place in the Record
+/// color, so a track that will write never looks like a Read track. The dot keeps its own meaning
+/// inside the ring (filled Record while armed), so armed, writing, and both stay apart; Off and
+/// Read draw no ring. The hover text names the mode.
+#[test]
+fn under_24_points_a_writing_mode_rings_the_status_dot() {
+    use AutomationMode as M;
+    for zoom in crate::layout_gate::SCALES {
+        for height in [TrackHeight::Micro, TrackHeight::Custom(23)] {
+            let mut r = Rig::new(zoom, 236.0);
+            let t = r.track("audio", "Vox");
+            r.app.engine.session_mut().track_mut(t).unwrap().height = height;
+            for armed in [false, true] {
+                r.app.engine.session_mut().track_mut(t).unwrap().mixer.record_arm = armed;
+                for m in [M::Off, M::Read, M::Touch, M::Latch, M::Write] {
+                    r.mode(t, m);
+                    r.frames(3);
+                    let row = r.row(t);
+                    let what = format!("{zoom}x {height:?} {m:?} armed {armed}");
+                    assert_eq!(row.height, height.points(), "{what}: the height");
+                    assert_eq!(row.mute, [0.0; 4], "{what}: no toggles under 24 points");
+                    let header = rect(row.header);
+                    let circles = r.circles_in(header);
+                    let rings: Vec<_> = circles.iter().filter(|c| c.stroke.color == TOKENS.record && c.stroke.width > 0.0).collect();
+                    let dots: Vec<_> = circles.iter().filter(|c| c.fill == TOKENS.record).collect();
+                    let writes = matches!(m, M::Touch | M::Latch | M::Write);
+                    if writes {
+                        assert_eq!(row.mode_form, ChipForm::Ring, "{what}: the ring form");
+                        assert_eq!(row.mode_text, crate::automation::mode_label(m), "{what}");
+                        assert_eq!(rings.len(), 1, "{what}: one ring {circles:?}");
+                        let ring = rings[0];
+                        assert_eq!((ring.radius, ring.stroke.width), (th::STATUS_RING, th::STATUS_RING_STROKE), "{what}: the ring");
+                        assert_eq!(ring.fill, Color32::TRANSPARENT, "{what}: hollow");
+                        assert_eq!(rect(row.mode_chip).center(), ring.center, "{what}: the ring's rect");
+                        assert!(row.name_rect[2] <= row.mode_chip[0], "{what}: the name ends before the ring");
+                        if armed {
+                            assert_eq!(dots[0].center, ring.center, "{what}: the armed dot inside the ring");
+                        }
+                    } else {
+                        assert_eq!((row.mode_form, row.mode_chip), (ChipForm::None, [0.0; 4]), "{what}: nothing");
+                        assert!(rings.is_empty(), "{what}: no ring {circles:?}");
+                    }
+                    assert_eq!(dots.len(), usize::from(armed), "{what}: the armed dot {circles:?}");
+                }
+            }
+            // The hover text over the ring names the mode.
+            r.app.engine.session_mut().track_mut(t).unwrap().mixer.record_arm = false;
+            r.mode(t, M::Write);
+            r.frames(3);
+            r.frame(vec![Event::PointerMoved(center(r.row(t).mode_chip))]);
+            r.frames(45);
+            assert!(r.texts().iter().any(|(s, _, _)| s.contains("Automation: Write")), "{zoom}x {height:?}: the ring's hover text");
+        }
+    }
+}
+
+/// The dot form (a member four or more group levels deep at 236): A carries the mode in its
+/// accessible name and its tooltip, as the letter chip does, and Shift+F10 (the context menu key's
+/// gesture) on the focused A opens the mode menu under A, whose rows the keyboard reaches.
+#[test]
+fn in_the_dot_form_a_names_the_mode_and_the_keyboard_opens_its_menu() {
+    for zoom in crate::layout_gate::SCALES {
+        let (mut r, tracks, _) = depths(zoom, 236.0);
+        let t = tracks[3];
+        r.mode(t, AutomationMode::Latch);
+        r.frames(3);
+        let row = r.row(t);
+        assert_eq!(row.mode_form, ChipForm::Dot, "{zoom}x: the rig's form");
+        let id = row.automation_id.expect("A's widget");
+        // Reach A from the keyboard (a focus moved between frames gains no focus event): back one
+        // widget with Shift+Tab and forward to A with Tab.
+        r.ctx.memory_mut(|m| m.request_focus(id));
+        r.frames(2);
+        r.key_with(Key::Tab, egui::Modifiers::SHIFT);
+        assert_ne!(r.ctx.memory(|m| m.focused()), Some(id), "{zoom}x: Shift+Tab leaves A");
+        r.events.clear();
+        r.key(Key::Tab);
+        assert_eq!(r.ctx.memory(|m| m.focused()), Some(id), "{zoom}x: Tab comes back to A");
+        let named: Vec<String> = r
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                egui::output::OutputEvent::FocusGained(info) => info.label.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(named, ["Show automation. Automation mode: Latch"], "{zoom}x: A's accessible name in the dot form");
+        // The tooltip names the mode too.
+        r.frame(vec![Event::PointerMoved(center(row.automation))]);
+        r.frames(45);
+        assert!(r.texts().iter().any(|(s, _, _)| s.contains("Automation mode: Latch")), "{zoom}x: A's tooltip");
+        r.frame(vec![Event::PointerMoved(pos2(5.0, 5.0))]);
+        r.frames(2);
+        // Shift+F10 on the focused A: the mode menu, under A.
+        r.ctx.memory_mut(|m| m.request_focus(id));
+        r.frames(2);
+        r.key_with(Key::F10, egui::Modifiers::SHIFT);
+        assert!(egui::Popup::is_any_open(&r.ctx), "{zoom}x: Shift+F10 opens the menu");
+        assert!(!r.app.ui.auto_shown.contains(&t), "{zoom}x: and does not toggle the lanes");
+        let off = r.menu_item("Off");
+        assert!(off.min.y >= row.automation[3] - 0.5, "{zoom}x: the menu opens under A {off:?} {:?}", row.automation);
+        // The keyboard reaches the rows: Tab to Write and press Enter.
+        let write = r.menu_item("Write");
+        let mut reached = false;
+        for _ in 0..12 {
+            r.key(Key::Tab);
+            let focused = r.ctx.memory(|m| m.focused()).and_then(|f| r.ctx.read_response(f)).map(|resp| resp.rect);
+            // The row's own button (the menu's area is focusable too and holds every row).
+            if focused.is_some_and(|f| (f.center() - write.center()).length() < 1.0 && (f.height() - write.height()).abs() < 1.0) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "{zoom}x: Tab reaches the Write row");
+        r.key(Key::Enter);
+        assert_eq!(r.mode_of(t), AutomationMode::Write, "{zoom}x: picked from the keyboard");
+        assert!(!egui::Popup::is_any_open(&r.ctx), "{zoom}x: the pick closes the menu");
     }
 }

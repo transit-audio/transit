@@ -435,6 +435,29 @@ impl ContextMenu {
         Self { popup: self.popup.id(id), ..self }
     }
 
+    /// Lets the keyboard open the menu too: Shift+F10 (the context menu key's gesture on Windows
+    /// and Linux) on the focused `response` opens it under the widget's bottom-left corner, where
+    /// it stays until it closes. Call after [`Self::id`], if any.
+    pub fn keyboard(self, response: &Response) -> Self {
+        let ctx = self.popup.ctx().clone();
+        let id = self.popup.get_id();
+        let anchor = id.with("keyboard_anchor");
+        let pressed = response.has_focus() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        if pressed {
+            ctx.data_mut(|d| d.insert_temp(anchor, response.rect.left_bottom()));
+        } else if self.secondary || !egui::Popup::is_id_open(&ctx, id) {
+            // A right-click opens it at the pointer again; a closed menu forgets the keyboard.
+            ctx.data_mut(|d| d.remove::<egui::Pos2>(anchor));
+        }
+        match ctx.data(|d| d.get_temp::<egui::Pos2>(anchor)) {
+            Some(at) => {
+                let popup = self.popup.at_position(at);
+                Self { popup: if pressed { popup.open_memory(egui::SetOpenCommand::Bool(true)) } else { popup }, ..self }
+            }
+            None => self,
+        }
+    }
+
     /// Shows the menu while it is open.
     ///
     /// Seam for egui 0.36.2 (#769). `Popup::show` (egui `containers/popup.rs`, lines 513 and

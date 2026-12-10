@@ -5,8 +5,10 @@
 //! the track's lanes are shown (A on), in the off-toggle look. Where the word would leave the name
 //! less than `modeChip.nameFloor`, a writing mode takes the letter form (T, L, W), and narrower
 //! still a dot on A's top-right corner; Off and Read have no narrow form. A pick from its menu runs
-//! `mix.automation_mode` for the track (one undo step); A's right-click menu and the track menu's
-//! Automation Mode submenu carry the same list, so every form can be reached.
+//! `mix.automation_mode` for the track (one undo step); A's right-click menu (Shift+F10 on the
+//! focused A) and the track menu's Automation Mode submenu carry the same list, so every form can
+//! be reached. A compact header (no A) shows a writing mode as the letter left of its toggles from
+//! 24 points and as a ring around its status dot under 24 (`compact_header`).
 
 use super::*;
 use crate::automation::{MODES, mode_label};
@@ -26,6 +28,9 @@ pub enum ChipForm {
     Letter,
     /// A filled dot on A's top-right corner (a writing mode with no room for the letter).
     Dot,
+    /// A Record-colored ring around the status dot's place: a writing mode on a compact header
+    /// under 24 points, which has no toggles and no room for the letter.
+    Ring,
 }
 
 /// Does `m` record automation while playing?
@@ -68,7 +73,7 @@ pub(super) fn place(app: &StudioApp, t: &Track, r: Rect, a: Rect, name_x: f32) -
     let width = match form {
         ChipForm::Word => Some(th::CHIP_WIDTH),
         ChipForm::Letter => Some(th::LETTER_WIDTH),
-        ChipForm::None | ChipForm::Dot => None,
+        ChipForm::None | ChipForm::Dot | ChipForm::Ring => None,
     };
     let chip = width.map(|w| Rect::from_min_size(pos2(a.min.x - th::CHIP_GAP - w, r.min.y + th::CHIP_TOP), vec2(w, th::CHIP_HEIGHT)));
     let name_end = chip.map_or(a.min.x, |c| c.min.x) - th::NAME_GAP;
@@ -180,6 +185,12 @@ pub(super) fn submenu(app: &mut StudioApp, ui: &mut Ui, id: TrackId) {
     apply(app, id, mode, r.inner.flatten());
 }
 
+/// A's accessible name: what A does, and in the dot form the mode, as the chip names it.
+pub(super) fn a_name(shown: bool, form: ChipForm, mode: AutomationMode) -> String {
+    let base = if shown { "Hide automation" } else { "Show automation" };
+    if form == ChipForm::Dot { format!("{base}. Automation mode: {}", mode_label(mode)) } else { base.to_string() }
+}
+
 /// A's tooltip: what A does, and the mode when only the dot shows it.
 pub(super) fn a_tooltip(shown: bool, form: ChipForm, mode: AutomationMode) -> String {
     let base = if shown { "Hide automation" } else { "Show automation" };
@@ -195,6 +206,7 @@ pub(super) fn compact(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, t: &T
     }
     let b = Rect::from_min_size(pos2(right - th::LETTER_WIDTH, cy - th::CHIP_HEIGHT / 2.0), vec2(th::LETTER_WIDTH, th::CHIP_HEIGHT));
     row.mode_form = ChipForm::Letter;
+    row.mode_text = mode_label(t.mixer.automation_mode).into();
     chip(app, ui, p, t, b, true, clip, row);
     right - th::LETTER_WIDTH - th::CHIP_GAP
 }

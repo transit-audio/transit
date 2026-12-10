@@ -197,6 +197,9 @@ pub struct TrackRow {
     /// Slice 7: the A toggle (show the track's automation lanes) and whether they are shown.
     pub automation: R4,
     pub automation_shown: bool,
+    /// A's widget id (it takes keyboard focus).
+    #[serde(skip)]
+    pub automation_id: Option<egui::Id>,
     /// The take lanes button (#25), drawn while the track has stacked takes; zero otherwise.
     pub takes: R4,
     pub takes_shown: bool,
@@ -209,7 +212,8 @@ pub struct TrackRow {
     pub unresponsive: String,
     pub unresponsive_rect: R4,
     /// The track's automation mode on the header (#516): the chip's form, its rect (the dot's for
-    /// the dot form; zero when not shown), the mode's word, and the chip's widget id.
+    /// the dot form, the ring's for the ring form; zero when not shown), the mode's word, and the
+    /// chip's widget id.
     pub mode_form: ChipForm,
     pub mode_chip: R4,
     pub mode_text: String,
