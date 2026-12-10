@@ -422,11 +422,13 @@ impl Slot {
         v
     }
 
-    /// Renders the next 12 frames into `mixed`; an idle voice renders nothing.
-    pub(crate) fn render(&mut self, s: &Shared) {
+    /// Renders the next 12 frames into `mixed`; an idle voice renders nothing. Returns the
+    /// matrix's sum for each destination this block (all 0 for an idle voice or an empty matrix),
+    /// for the panel's live modulation (#653); the render never reads it back.
+    pub(crate) fn render(&mut self, s: &Shared) -> [f32; NDST] {
         self.rendered = !self.idle;
         if self.idle {
-            return;
+            return [0.0; NDST];
         }
         let sounding = self.sounding();
         let sh = s.shaper;
@@ -513,6 +515,7 @@ impl Slot {
         if self.idle {
             self.shaper.rest();
         }
+        sums
     }
 }
 

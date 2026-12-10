@@ -298,6 +298,30 @@ pub struct VoiceShape {
     pub morph: f32,
 }
 
+/// The destination slots an instrument's modulation matrix publishes ([`Plugin::live_modulation`]):
+/// the shared matrix's, Off included.
+pub const MOD_SLOTS: usize = transit_instrument_core::matrix::NDST;
+
+/// An instrument's live modulation as of the last block ([`Plugin::live_modulation`], #653): the
+/// matrix's sum for each destination of its most recently triggered voice still sounding (held, or
+/// in its release tail), in the matrix's units (1.0 is a 100% amount at full swing, which a panel
+/// draws as the knob's whole travel, as its modulation ring does), now and the lowest and highest
+/// it reached since the start of the last host block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveMod {
+    /// Bit `d`: an active matrix row has destination `d`; only these slots carry a sum.
+    pub dests: u32,
+    pub now: [f32; MOD_SLOTS],
+    pub lo: [f32; MOD_SLOTS],
+    pub hi: [f32; MOD_SLOTS],
+}
+
+impl Default for LiveMod {
+    fn default() -> Self {
+        LiveMod { dests: 0, now: [0.0; MOD_SLOTS], lo: [0.0; MOD_SLOTS], hi: [0.0; MOD_SLOTS] }
+    }
+}
+
 /// Pads a pad instrument publishes ([`Plugin::pad_activity`]): the Sampler's four banks of sixteen.
 pub const PAD_SLOTS: usize = 64;
 
@@ -557,6 +581,14 @@ pub trait Plugin: Send {
     /// The default: none.
     fn newest_voice(&self) -> Option<VoiceShape> {
         None
+    }
+    /// Instruments with a modulation matrix (the knob markers of the Macro Oscillator's panel,
+    /// #653): the matrix sums of the most recently triggered voice still sounding, as of the last
+    /// block, into `out` ([`LiveMod`]); `false` when no voice sounds or no matrix row is active.
+    /// Read after `process`, on the audio thread, so it must be cheap and allocation-free, and it
+    /// never changes what the instrument plays. The default: none.
+    fn live_modulation(&self, _out: &mut LiveMod) -> bool {
+        false
     }
     /// Pad instruments (the Sampler's core path, #326): each pad's [`PadWord`] (its admitted
     /// triggers with the last velocity, and its cuts by a choke group) into `out`, indexed by pad

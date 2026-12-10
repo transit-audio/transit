@@ -58,7 +58,7 @@ use crate::event::{CC_ALL_NOTES_OFF, CC_ALL_SOUND_OFF, CC_RESET_CONTROLLERS, CC_
 use crate::params::{Params, param_plumbing};
 use crate::plugins::instrument_queue::builtin::{self, Channels, Queue};
 use crate::util::{Smoother, frames_in, sane_channels, sane_sr};
-use crate::{Category, Plugin, PluginInfo, Transport, VoiceShape, db_to_gain};
+use crate::{Category, LiveMod, MOD_SLOTS, Plugin, PluginInfo, Transport, VoiceShape, db_to_gain};
 use transit_macro_osc::SampleRate;
 use transit_macro_osc::utils::random::Random;
 
@@ -277,6 +277,11 @@ pub struct MacroOscillator {
     /// should start at if playback runs on.
     host_pos: i64,
     next_pos: i64,
+    /// The most recently triggered sounding voice's matrix sums for the panel's knob markers
+    /// (#653): now, and the lowest and highest since the host block started ([`LiveMod`]); `dests`
+    /// is 0 while no voice sounds or no row is active. Written by the render, read only by
+    /// [`Plugin::live_modulation`]: it never changes what the instrument plays.
+    live: LiveMod,
 }
 
 impl Default for MacroOscillator {
@@ -318,6 +323,7 @@ impl MacroOscillator {
             anchor: None,
             host_pos: 0,
             next_pos: 0,
+            live: LiveMod::default(),
         };
         s.update();
         s.level.snap();
@@ -510,9 +516,16 @@ impl MacroOscillator {
             tempo: self.tempo,
             quiet_blocks: (self.rate.hz() * voice::QUIET_SECONDS / BLOCK as f32) as u32,
         };
+        // The newest voice rendered (the most recently triggered one still sounding, held or in its
+        // tail) and its matrix sums, for the panel's knob markers (#653).
+        let mut newest: Option<(u64, [f32; matrix::NDST])> = None;
         for s in &mut self.slots {
-            s.render(&shared);
+            let sums = s.render(&shared);
+            if s.rendered && newest.is_none_or(|(age, _)| s.age > age) {
+                newest = Some((s.age, sums));
+            }
         }
+        self.track_live(newest.map(|(_, sums)| sums));
         for (k, (l, r)) in self.block.iter_mut().zip(self.block_r.iter_mut()).enumerate() {
             let g = self.level.next();
             // In voice order from 0: the sum of the voices' outputs as each plays alone (an idle
@@ -532,6 +545,28 @@ impl MacroOscillator {
             *phase = p - p.floor();
         }
         self.pos = 0;
+    }
+
+    /// Folds the newest voice's matrix sums of the block just rendered into [`MacroOscillator::live`]
+    /// (#653): the current sums, and the lowest and highest since the host block started; a voice
+    /// appearing or the routes changing starts the span afresh. No voice or no active row: nothing
+    /// to show. Fixed storage, a few comparisons per destination per 12-frame block.
+    fn track_live(&mut self, sums: Option<[f32; matrix::NDST]>) {
+        let dests = (0..MOD_SLOTS).filter(|&d| self.matrix.targets(d)).fold(0u32, |m, d| m | 1 << d);
+        let Some(sums) = sums.filter(|_| dests != 0) else {
+            self.live.dests = 0;
+            return;
+        };
+        let fresh = self.live.dests != dests;
+        let l = &mut self.live;
+        for (d, x) in sums.iter().enumerate().take(MOD_SLOTS) {
+            let x = if x.is_finite() { *x } else { 0.0 };
+            if let (Some(now), Some(lo), Some(hi)) = (l.now.get_mut(d), l.lo.get_mut(d), l.hi.get_mut(d)) {
+                *now = x;
+                (*lo, *hi) = if fresh { (x, x) } else { (lo.min(x), hi.max(x)) };
+            }
+        }
+        l.dests = dests;
     }
 
     /// The song position (quarter notes) of frame `at` of this host block while the transport
@@ -607,9 +642,13 @@ impl Plugin for MacroOscillator {
         self.block_r = [0.0; BLOCK];
         self.free_phase = [0.0; 2];
         self.anchor = None;
+        self.live = LiveMod::default();
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        // The markers' span restarts at the last sums each host block (#653).
+        self.live.lo = self.live.now;
+        self.live.hi = self.live.now;
         let ch = self.ch.min(io.len());
         let frames = frames_in(io, frames, ch);
         for n in 0..frames {
@@ -687,6 +726,14 @@ impl Plugin for MacroOscillator {
 
     fn newest_voice(&self) -> Option<VoiceShape> {
         self.newest()
+    }
+
+    fn live_modulation(&self, out: &mut LiveMod) -> bool {
+        if self.live.dests == 0 {
+            return false;
+        }
+        *out = self.live;
+        true
     }
 
     #[cfg(feature = "testing")]
@@ -784,6 +831,10 @@ mod newest_tests;
 #[cfg(test)]
 #[path = "macro_osc_r1b_tests.rs"]
 mod r1b_tests;
+
+#[cfg(test)]
+#[path = "macro_osc_live_tests.rs"]
+mod live_tests;
 
 /// Test seam (feature `testing`): the semantic state the delivery log records after each call.
 #[cfg(feature = "testing")]

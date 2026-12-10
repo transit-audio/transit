@@ -240,7 +240,7 @@ use routing::{
 pub use sample_tap::{READ_MARGIN, SAMPLE_FRAMES, SampleTap};
 #[cfg(feature = "testing")]
 pub use sched_seam::Mute;
-pub use scope::{INSTRUMENT_UID, SCOPE_FRAMES, ScopeHub, ScopeTap};
+pub use scope::{INSTRUMENT_UID, LiveReading, SCOPE_FRAMES, ScopeHub, ScopeTap};
 use sink::Sink;
 pub use sink::{MAX_SINK_CHANNELS, SinkPlan, SinkSpec, plan_sinks, unresolved_routes};
 use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_master, process_strip};

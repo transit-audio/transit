@@ -14,7 +14,7 @@ use crate::sample_tap::SampleTap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use transit_dsp::{PAD_SLOTS, VOICE_SLOTS, VoiceShape};
+use transit_dsp::{LiveMod, MOD_SLOTS, PAD_SLOTS, VOICE_SLOTS, VoiceShape};
 use transit_model::TrackId;
 
 /// The hub key of an instrument (an instrument's instance has no insert uid).
@@ -50,6 +50,41 @@ pub struct ScopeTap {
     /// [`transit_dsp::VoicePos`] each, 0 for an empty slot), and how many the render last wrote.
     positions: Box<[AtomicU64]>,
     positions_len: AtomicUsize,
+    /// An instrument's live modulation (`Plugin::live_modulation`, #653): the destinations its
+    /// matrix routes to (0: no voice sounds or no row is active), published after the sums.
+    live_dests: AtomicU32,
+    /// The newest voice's sum per destination, and the lowest and highest since the panel last
+    /// read them ([`ScopeTap::take_live`]), as `f32` bits.
+    live_now: [AtomicU32; MOD_SLOTS],
+    live_lo: [AtomicU32; MOD_SLOTS],
+    live_hi: [AtomicU32; MOD_SLOTS],
+    /// Reads the panel has taken (it alone writes this), and the count the render's span started
+    /// at (the render alone writes that): when they differ the render starts a new span, so the
+    /// span is what the voice swept since the panel's last frame.
+    live_reads: AtomicU32,
+    live_span_at: AtomicU32,
+}
+
+/// What a panel reads of an instrument's live modulation ([`ScopeTap::take_live`]): the
+/// destinations routed and, per destination, the newest voice's sum now and the lowest and highest
+/// since the panel's previous read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LiveReading {
+    pub dests: u32,
+    pub now: [f32; MOD_SLOTS],
+    pub lo: [f32; MOD_SLOTS],
+    pub hi: [f32; MOD_SLOTS],
+}
+
+impl LiveReading {
+    /// Destination `d`'s sum now and its swept span (`lo`, `hi`); `None` when no row routes to it.
+    #[must_use]
+    pub fn get(&self, d: usize) -> Option<(f32, f32, f32)> {
+        if d >= MOD_SLOTS || self.dests >> d & 1 == 0 {
+            return None;
+        }
+        Some((*self.now.get(d)?, *self.lo.get(d)?, *self.hi.get(d)?))
+    }
 }
 
 /// The newest-voice note a tap holds while no key holds a voice.
@@ -80,6 +115,12 @@ impl ScopeTap {
             pads: (0..PAD_SLOTS).map(|_| AtomicU32::new(0)).collect(),
             positions: (0..VOICE_SLOTS).map(|_| AtomicU64::new(0)).collect(),
             positions_len: AtomicUsize::new(0),
+            live_dests: AtomicU32::new(0),
+            live_now: core::array::from_fn(|_| AtomicU32::new(0)),
+            live_lo: core::array::from_fn(|_| AtomicU32::new(0)),
+            live_hi: core::array::from_fn(|_| AtomicU32::new(0)),
+            live_reads: AtomicU32::new(0),
+            live_span_at: AtomicU32::new(0),
         }
     }
 
@@ -93,15 +134,17 @@ impl ScopeTap {
         self.enabled.load(Ordering::Relaxed)
     }
 
-    /// Switches the render's writes on or off. Switching on clears the detector level and the voice
-    /// positions, so a panel that opens shows only what the render publishes from then on (the
-    /// positions are cleared while the render still writes nothing, before the flag goes on).
+    /// Switches the render's writes on or off. Switching on clears the detector level, the voice
+    /// positions and the live modulation, so a panel that opens shows only what the render
+    /// publishes from then on (they are cleared while the render still writes nothing, before the
+    /// flag goes on).
     pub fn set_enabled(&self, on: bool) {
         if on && !self.enabled() {
             for a in self.positions.iter() {
                 a.store(0, Ordering::Relaxed);
             }
             self.positions_len.store(0, Ordering::Relaxed);
+            self.live_dests.store(0, Ordering::Relaxed);
         }
         let was = self.enabled.swap(on, Ordering::Relaxed);
         if on && !was {
@@ -170,6 +213,49 @@ impl ScopeTap {
             }
             None => self.newest_note.store(NO_VOICE, Ordering::Release),
         }
+    }
+
+    /// Audio thread: stores an instrument's live modulation (`Plugin::live_modulation`, #653;
+    /// `None`: no voice sounds or no row is active). The current sums replace the last; the span
+    /// widens to take this block's, or starts afresh from it when the panel has read since the span
+    /// began. The destinations are published last, so a reader that sees them sees sums at least
+    /// as new as the block before (a display: a torn block is accepted). Three relaxed stores per
+    /// destination, no allocation. Does nothing while disabled.
+    pub fn push_live(&self, live: Option<&LiveMod>) {
+        if !self.enabled() {
+            return;
+        }
+        let Some(m) = live.filter(|m| m.dests != 0) else {
+            self.live_dests.store(0, Ordering::Release);
+            return;
+        };
+        // One writer of the span: the render thread.
+        let reads = self.live_reads.load(Ordering::Acquire);
+        let fresh = self.live_dests.load(Ordering::Relaxed) != m.dests || self.live_span_at.load(Ordering::Relaxed) != reads;
+        let bits = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+        for d in 0..MOD_SLOTS {
+            let (Some(now), Some(lo), Some(hi)) = (self.live_now.get(d), self.live_lo.get(d), self.live_hi.get(d)) else { continue };
+            let (x, l, h) = (m.now.get(d).copied().unwrap_or(0.0), m.lo.get(d).copied().unwrap_or(0.0), m.hi.get(d).copied().unwrap_or(0.0));
+            let (l, h) = if fresh { (l, h) } else { (bits(lo).min(l), bits(hi).max(h)) };
+            now.store(x.to_bits(), Ordering::Relaxed);
+            lo.store(l.to_bits(), Ordering::Relaxed);
+            hi.store(h.to_bits(), Ordering::Relaxed);
+        }
+        self.live_span_at.store(reads, Ordering::Relaxed);
+        self.live_dests.store(m.dests, Ordering::Release);
+    }
+
+    /// UI thread, once per frame: the live modulation the render last stored, with the span swept
+    /// since the previous call, which this call ends (the next block starts a new span); `None`
+    /// when no voice sounds or no row is active.
+    pub fn take_live(&self) -> Option<LiveReading> {
+        let dests = self.live_dests.load(Ordering::Acquire);
+        let read = |a: &[AtomicU32; MOD_SLOTS]| -> [f32; MOD_SLOTS] {
+            core::array::from_fn(|d| a.get(d).map_or(0.0, |x| f32::from_bits(x.load(Ordering::Relaxed))))
+        };
+        let reading = (dests != 0).then(|| LiveReading { dests, now: read(&self.live_now), lo: read(&self.live_lo), hi: read(&self.live_hi) });
+        self.live_reads.fetch_add(1, Ordering::Release);
+        reading
     }
 
     /// A pad instrument's pads as the render last stored them (`Plugin::pad_activity`: a
@@ -376,6 +462,12 @@ impl ScopeHub {
     pub fn newest_voice(&self, track: TrackId, uid: u64) -> Option<VoiceShape> {
         self.get(track, uid)?.newest_voice()
     }
+
+    /// An instrument's live modulation, ending the span it swept (see [`ScopeTap::take_live`]);
+    /// `None` with no tap, no voice or no route. Once per frame per instrument.
+    pub fn take_live(&self, track: TrackId, uid: u64) -> Option<LiveReading> {
+        self.get(track, uid)?.take_live()
+    }
 }
 
 #[cfg(test)]
@@ -472,6 +564,67 @@ mod tests {
         assert_eq!(hub.newest_voice(TrackId(3), INSTRUMENT_UID), None, "another track has no tap");
         t.push_newest(None);
         assert_eq!(hub.newest_voice(TrackId(2), INSTRUMENT_UID), None, "no key holds a voice");
+    }
+
+    fn live(dests: u32, d: usize, now: f32, lo: f32, hi: f32) -> LiveMod {
+        let mut m = LiveMod { dests, ..LiveMod::default() };
+        (m.now[d], m.lo[d], m.hi[d]) = (now, lo, hi);
+        m
+    }
+
+    #[test]
+    fn live_modulation_is_stored_only_while_enabled_and_read_back_through_the_hub() {
+        let hub = ScopeHub::default();
+        let t = Arc::new(ScopeTap::new());
+        hub.register(TrackId(3), INSTRUMENT_UID, &t);
+        let m = live(1 << 3, 3, 0.25, 0.1, 0.4);
+        t.push_live(Some(&m));
+        assert_eq!(hub.take_live(TrackId(3), INSTRUMENT_UID), None, "negative control: a disabled tap stores nothing");
+        t.set_enabled(true);
+        t.push_live(Some(&m));
+        let r = hub.take_live(TrackId(3), INSTRUMENT_UID).expect("a reading");
+        assert_eq!((r.dests, r.get(3)), (1 << 3, Some((0.25, 0.1, 0.4))));
+        assert_eq!(r.get(4), None, "an unrouted destination reads none");
+        assert_eq!(hub.take_live(TrackId(4), INSTRUMENT_UID), None, "another track has no tap");
+        // No voice: nothing to show.
+        t.push_live(None);
+        assert_eq!(t.take_live(), None);
+        // Routes but no destination bit is the same as none.
+        t.push_live(Some(&LiveMod::default()));
+        assert_eq!(t.take_live(), None);
+    }
+
+    #[test]
+    fn the_span_widens_until_the_panel_reads_and_then_starts_afresh() {
+        let t = ScopeTap::new();
+        t.set_enabled(true);
+        t.push_live(Some(&live(1, 0, 0.0, -0.1, 0.0)));
+        t.push_live(Some(&live(1, 0, 0.5, 0.3, 0.5)));
+        let r = t.take_live().unwrap();
+        assert_eq!(r.get(0), Some((0.5, -0.1, 0.5)), "two blocks between frames: the span covers both");
+        t.push_live(Some(&live(1, 0, 0.2, 0.2, 0.3)));
+        assert_eq!(t.take_live().unwrap().get(0), Some((0.2, 0.2, 0.3)), "after a read the span is the new block's alone");
+        // Negative control: without the read in between, the earlier block's span would still count.
+        t.push_live(Some(&live(1, 0, 0.6, 0.6, 0.6)));
+        t.push_live(Some(&live(1, 0, 0.7, 0.7, 0.7)));
+        assert_eq!(t.take_live().unwrap().get(0), Some((0.7, 0.6, 0.7)));
+        // Other routes: a new span.
+        t.push_live(Some(&live(1, 0, 0.0, 0.0, 0.0)));
+        t.push_live(Some(&live(1 | 1 << 2, 0, 0.9, 0.9, 0.9)));
+        assert_eq!(t.take_live().unwrap().get(0), Some((0.9, 0.9, 0.9)), "the routes changed: the span starts again");
+    }
+
+    #[test]
+    fn switching_the_tap_on_clears_the_live_modulation() {
+        let t = ScopeTap::new();
+        t.set_enabled(true);
+        t.push_live(Some(&live(1, 0, 0.5, 0.5, 0.5)));
+        t.set_enabled(false);
+        t.set_enabled(true);
+        assert_eq!(t.take_live(), None, "a panel that opens shows only what the render publishes from then on");
+        t.push_live(Some(&live(1, 0, 0.5, 0.5, 0.5)));
+        t.set_enabled(true);
+        assert!(t.take_live().is_some(), "switching on while on keeps it");
     }
 
     #[test]

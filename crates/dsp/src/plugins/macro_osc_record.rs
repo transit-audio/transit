@@ -23,7 +23,11 @@
 //!   parameter set, `prepare`, `set_transport` when the bar changes), so they always equal that
 //!   function. Witness: every transplant case restores into a fresh instance whose parameters are
 //!   the defaults, after histories that set matrix rows and shaper parameters (`MidRamp`,
-//!   `ModeSwitch`, `Sustain`), so a derived value kept from the receiver would change the output.
+//!   `ModeSwitch`, `Sustain`), so a derived value kept from the receiver would change the output;
+//! - **unobservable**: `live`, the newest voice's matrix sums for the panel's knob markers (#653),
+//!   written by the render and `process` and read only by `Plugin::live_modulation`, never by the
+//!   render. Witness: [`MacroOscillator::poison_unobservable`] overwrites it with the slots'
+//!   unobservable state.
 
 use super::*;
 use transit_state_record::{Config, Reader, Writer};
@@ -66,6 +70,8 @@ impl MacroOscillator {
             anchor,
             host_pos,
             next_pos,
+            // Unobservable (see the module docs).
+            live: _,
         } = self;
         w.record(&self.config(), |w| {
             p.record_state(w);
@@ -133,6 +139,7 @@ impl MacroOscillator {
             anchor,
             host_pos,
             next_pos,
+            live: _,
         } = self;
         r.record(&config, |r| {
             p.restore_state(r)?;
@@ -274,12 +281,19 @@ pub struct Observed {
 
 impl MacroOscillator {
     /// Poison witnesses only: overwrites every slot's unobservable state ([`Slot::poison_unobservable`],
-    /// the port voice's included) from a source seeded with `seed`; returns the values written.
+    /// the port voice's included) and the instrument's own (`live`) from a source seeded with
+    /// `seed`; returns the values written.
     pub fn poison_unobservable(&mut self, seed: u32) -> u64 {
+        use transit_macro_osc::record::Record;
         let mut p = transit_macro_osc::record::Poison::new(seed);
         for s in &mut self.slots {
             s.poison_unobservable(&mut p);
         }
+        let LiveMod { dests, now, lo, hi } = &mut self.live;
+        dests.poison(&mut p);
+        now.poison(&mut p);
+        lo.poison(&mut p);
+        hi.poison(&mut p);
         p.count()
     }
 

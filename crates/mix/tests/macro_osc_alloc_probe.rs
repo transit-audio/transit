@@ -6,7 +6,8 @@
 //!
 //! With #196 the default is eight voices; a second test plays sixteen voices with chords wider
 //! than the voice count (steals of held and releasing voices), the note-to-macro mapping, the panel's
-//! voice activity tap switched on, and a plan edit down to three voices.
+//! voice activity tap switched on (with the knob markers' live modulation, #653), and a plan edit
+//! down to three voices.
 //!
 //! A third test re-strikes the same key on a six-op model (the #263 restart, with and without a
 //! gap) and switches the shaper on and off under held notes (#262) through two plan edits.
@@ -202,6 +203,7 @@ fn sixteen_voices_with_steals_the_shaper_and_a_full_matrix_allocate_nothing() {
     let mut pos = 0i64;
     let mut loudest = 0.0f32;
     let mut most_voices = 0u32;
+    let mut live_readings = 0usize;
     let ((), stats) = measure(|| {
         for round in 0..6u64 {
             let now = mix.next_frame().0;
@@ -221,6 +223,8 @@ fn sixteen_voices_with_steals_the_shaper_and_a_full_matrix_allocate_nothing() {
                 mix.render_active(pos, BLOCK, &mut out);
                 loudest = loudest.max(peak(&out));
                 most_voices = most_voices.max((hub.voice_activity(t, transit_mix::INSTRUMENT_UID) & 0xFFFF).count_ones());
+                // The knob markers' reading (#653), as the panel takes it once a frame.
+                live_readings += usize::from(hub.take_live(t, transit_mix::INSTRUMENT_UID).is_some());
                 pos += BLOCK as i64;
             }
             if round == 3 {
@@ -238,6 +242,7 @@ fn sixteen_voices_with_steals_the_shaper_and_a_full_matrix_allocate_nothing() {
     assert_eq!(stats, AllocStats::default(), "sixteen voices on the callback path");
     assert!(loudest > 0.01, "the voices play: peak {loudest}");
     assert_eq!(most_voices, 16, "every voice sounded at once, read through the tap");
+    assert!(live_readings > 0, "the newest voice's modulation reached the tap");
 }
 
 /// Same-key re-strikes on a six-op model (the #263 restart and its phase crossfade, zero gap and

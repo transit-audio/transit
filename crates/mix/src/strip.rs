@@ -269,6 +269,10 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     if tap.enabled() {
                         tap.push_voices(inst.plugin.voice_activity());
                         tap.push_newest(inst.plugin.newest_voice());
+                        // The newest voice's modulation for the knob markers (#653): a fixed
+                        // record on the stack.
+                        let mut live = transit_dsp::LiveMod::default();
+                        tap.push_live(inst.plugin.live_modulation(&mut live).then_some(&live));
                         // A pad instrument's pads (the Sampler, #326): a fixed array on the stack.
                         let mut pads = [0u32; transit_dsp::PAD_SLOTS];
                         if inst.plugin.pad_activity(&mut pads) {
