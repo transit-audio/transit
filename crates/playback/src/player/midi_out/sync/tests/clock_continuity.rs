@@ -267,3 +267,34 @@ fn pattern_resync_at_the_next_reachable_bar_line() {
         assert_eq!(counted.first(), Some(&(0, bar)), "{what}");
     }
 }
+
+/// Judging round 1 of the M1 code, finding 1 (ADR 0043 amendment 2026-12-10, point 1): a Pattern
+/// Play mid-bar from idle clock. At 120 BPM the last idle Clock went at "0 ms" (grid crossing 4) and
+/// the start position's crossing, the waiting clock's first, is 100 ms later (frame 8 800). Idle
+/// Clocks go on while the Start and its run are queued, up to one running period before that
+/// crossing (20.8, 41.7 and 62.5 ms), then the waiting clock from the 100 ms crossing, the Start one
+/// lead before bar 2 and the bar's own crossing: never a 100 ms gap. Every interval is one period
+/// but the switch from idle to running, which is 37.5 ms here (1.8 periods): at least half a period
+/// and at most one running period plus one idle period, as for every fresh start (section 5).
+#[test]
+fn a_pattern_start_waiting_for_its_bar_line_keeps_the_idle_tail_until_its_first_running_crossing() {
+    let mut rig = idle_rig(PortConfig { song_position: false, ..clocked() }, true);
+    let observed = at(4_000) + 1;
+    let mut wires = rig.run_all(H0, observed);
+    // Bar 1 beat 3 (a crossing) presented at frame 8 800: bar 2 (96 000) at frame 56 800.
+    rig.feed(rec(1, AppliedKind::Start, 48_000, true, 8_800), observed);
+    wires.extend(rig.run_all(observed, at(58_800) + 2));
+    let start = at(56_800) - LEAD;
+    let mut expected: Vec<(Message, u64)> = (1..=7).map(|j| (Message::Clock, at(1000 * j))).collect();
+    expected.extend((0..48).map(|k| (Message::Clock, at(8_800 + 1000 * k).min(start))));
+    expected.push((Message::Start, start));
+    expected.extend((0..3).map(|k| (Message::Clock, at(56_800 + 1000 * k))));
+    assert_close(&sent(&wires), &expected, "idle tail through a waiting Pattern start");
+    let ticks: Vec<u64> = wires.iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
+    let odd: Vec<f64> = ticks.windows(2).map(|w| (w[1] - w[0]) as f64).filter(|d| (d - PERIOD).abs() > 2.0).collect();
+    assert_eq!(odd.len(), 1, "one switch interval: {ticks:?}");
+    assert!(odd[0] >= PERIOD / 2.0 && odd[0] <= 2.0 * PERIOD + 2.0, "the switch interval {} ns", odd[0]);
+    assert!((odd[0] - 37_500_000.0).abs() <= 2.0, "62.5 ms to 100 ms: {} ns", odd[0]);
+    assert_eq!(receive_pattern(&wires).first().map(|c| c.0), Some(0), "the device counts from the bar's crossing");
+    assert!(receive_pattern(&wires)[0].1.abs_diff(at(56_800)) <= 1);
+}

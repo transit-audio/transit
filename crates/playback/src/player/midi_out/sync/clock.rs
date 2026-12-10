@@ -397,9 +397,15 @@ impl PortClock {
         self.start_gap = None;
     }
 
-    /// A running tick is in progress (the current run sent a tick, or one waits behind it).
+    /// A running tick is in progress: the current run sent a tick, or a run waits behind one that
+    /// follows a running receiver. Runs queued behind a fresh run that has sent nothing, with no
+    /// running tick since the receiver stopped (a Pattern start's waiting clock with its Start's run
+    /// behind it, or a continuation), are future runs: the idle tail before that fresh run's
+    /// boundary goes on (ADR 0043 amendment 2026-12-10, point 1; judging round 1 of M1, finding 1).
     pub(super) fn running(&self) -> bool {
-        self.runs.front().is_some_and(|r| r.started) || self.runs.len > 1
+        let Some(front) = self.runs.front() else { return false };
+        let fresh = !front.started && !front.continuous && !front.carried && self.last_cross.is_none();
+        front.started || (self.runs.len > 1 && !fresh)
     }
 
     /// The port's output delay changed (only while stopped): its idle position is dropped, so it
