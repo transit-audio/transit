@@ -261,7 +261,7 @@ impl Mon {
                 if let Some((shared, slot)) = &self.slot {
                     shared.publish_rate(*slot, self.clock.raw());
                 }
-                if !tap.show_clock() {
+                if !tap.admits(&raw.bytes) {
                     return;
                 }
             }

@@ -231,6 +231,14 @@ impl Tap {
         self.shared.show_clock.load(Ordering::Relaxed)
     }
 
+    /// Whether a message starting with `bytes` is an event: anything but Clock, and Clock only
+    /// while Clock pulses are shown. Both taps ask, so a sent Clock follows the option as a
+    /// received one does.
+    #[must_use]
+    pub fn admits(&self, bytes: &[u8]) -> bool {
+        bytes.first() != Some(&0xF8) || self.show_clock()
+    }
+
     /// Wait-free, no allocation. A full ring drops the event and counts it.
     pub fn push(&mut self, event: MonitorEvent) {
         if self.tx.push(event).is_err() {

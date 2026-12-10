@@ -554,7 +554,7 @@ impl Worker {
                 if let Some(clock) = &self.clock {
                     clock.record(message);
                 }
-                if let Some(tap) = self.monitor.as_mut().filter(|tap| tap.enabled()) {
+                if let Some(tap) = self.monitor.as_mut().filter(|tap| tap.enabled() && tap.admits(message)) {
                     let now = self.origin.now_ns().unwrap_or(0);
                     tap.push(MonitorEvent::message(Dir::Out, port as u16, now, message));
                 }

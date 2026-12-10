@@ -692,3 +692,28 @@ fn pending_releases_keep_the_newest_generation_per_track_without_growing() {
     assert_eq!(rig.out.shared.releases.lock().unwrap().capacity(), capacity);
     unstall(&rig);
 }
+
+/// The MIDI Monitor's output tap lists a sent Clock only with "Show clock pulses" on, as the input
+/// tap does (the monitor contract: Clock is never an event unless asked for). A sync output sends
+/// Clock 24 times a beat; listed regardless, it buried every other row and the checkbox did
+/// nothing. Start and the notes are listed either way; the port still gets every Clock.
+#[test]
+fn the_monitor_lists_a_sent_clock_only_with_clock_pulses_shown() {
+    use crate::player::monitor::Hub;
+    let mut s = Scheduler::new(|key| vec![destination(1, key, MidiOutChannel::AsRecorded, 0)]);
+    let (hub, _input_tap, output_tap) = Hub::new();
+    s.worker.monitor = Some(output_tap);
+    hub.set_enabled(true);
+    hub.set_show_clock(false);
+    for message in [&[0xFA][..], &[0xF8], &[0x90, 60, 100], &[0xF8]] {
+        assert!(s.worker.send(0, message), "{message:?}");
+    }
+    hub.set_show_clock(true);
+    assert!(s.worker.send(0, &[0xF8]));
+    let mut events = Vec::new();
+    hub.drain(&mut events, 100);
+    let statuses: Vec<u8> = events.iter().map(|e| e.status).collect();
+    assert_eq!(statuses, [0xFA, 0x90, 0xF8], "only the Clock sent with the option on is listed");
+    assert!(events.iter().all(|e| e.dir == Dir::Out));
+    assert_eq!(s.fake.sent(&s.key).iter().filter(|m| m.as_slice() == [0xF8]).count(), 3, "the port gets every Clock");
+}
