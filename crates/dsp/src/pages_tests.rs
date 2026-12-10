@@ -180,3 +180,12 @@ fn the_validation_fails_for_each_broken_rule() {
     static NINE: [PageInfo; 1] = [PageInfo { name: "Main", slots: &[PageSlot::new("knob"); 9] }];
     assert!(validate(&device(&NINE)).unwrap_err().contains("at most 8"));
 }
+
+/// Multiband Dynamics is not in the registry yet (its panel is not built), so the sweep above does
+/// not reach it: its declared pages validate here (ADR 0053 decision 5).
+#[test]
+fn multiband_dynamics_pages_validate() {
+    let info = &crate::plugins::multiband::MULTIBAND_INFO;
+    validate(info).unwrap();
+    assert_eq!(info.pages.iter().map(|p| p.name).collect::<Vec<_>>(), ["Main", "Bands", "Low", "Mid", "High"]);
+}

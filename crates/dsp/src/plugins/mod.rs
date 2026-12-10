@@ -11,6 +11,8 @@ pub use transit_instrument_core::lfo;
 pub mod macro_osc;
 pub mod modal_voice;
 pub mod modulator;
+// Multiband Dynamics (ADR 0053): built and tested, not in the registry until its panel lands.
+pub mod multiband;
 mod resample;
 pub mod resonator;
 pub mod reverb;

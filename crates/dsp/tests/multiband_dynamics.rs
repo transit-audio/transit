@@ -1,0 +1,226 @@
+//! Multiband Dynamics as a device (ADR 0053 slice 2, #448): the parameter table against the core's
+//! ranges and defaults, routing every parameter to the core at the same frame, block-size
+//! independence through the `Plugin` interface, the parameter-value round trip a saved session makes,
+//! the meter hook, the crossover spacing check and zero latency. Renders are compared in process.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+
+use transit_dsp::plugins::multiband::{MULTIBAND_INFO, MULTIBAND_PARAMS, MultibandDynamics};
+use transit_dsp::{BandMeters, Plugin, Unit, builtin_check_param};
+use transit_multiband_dynamics::{self as core, Control};
+
+fn noise(seed: u32, n: usize, amp: f32) -> Vec<f32> {
+    let mut s = seed;
+    (0..n)
+        .map(|i| {
+            s = s.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let level = [1.0f32, 0.003, 0.4, 0.0008][(i / 2_500) % 4];
+            ((s >> 8) as i32 - (1 << 23)) as f32 / (1 << 23) as f32 * amp * level
+        })
+        .collect()
+}
+
+fn stereo(n: usize) -> Vec<Vec<f32>> {
+    vec![noise(5, n, 0.9), noise(6, n, 0.9)]
+}
+
+fn run(p: &mut dyn Plugin, io: &mut [Vec<f32>], block: usize) {
+    let frames = io[0].len();
+    let mut at = 0;
+    let mut buf: Vec<Vec<f32>> = io.iter().map(|_| vec![0.0; block]).collect();
+    while at < frames {
+        let n = block.min(frames - at);
+        for (b, c) in buf.iter_mut().zip(io.iter()) {
+            b[..n].copy_from_slice(&c[at..at + n]);
+        }
+        p.process(&mut buf, n);
+        for (b, c) in buf.iter().zip(io.iter_mut()) {
+            c[at..at + n].copy_from_slice(&b[..n]);
+        }
+        at += n;
+    }
+}
+
+fn fingerprint(p: &dyn Plugin) -> Vec<u64> {
+    #[derive(Default)]
+    struct Words(Vec<u64>);
+    impl std::hash::Hasher for Words {
+        fn write(&mut self, bytes: &[u8]) {
+            self.0.extend(bytes.iter().map(|&b| u64::from(b)));
+        }
+        fn write_u64(&mut self, w: u64) {
+            self.0.push(w);
+        }
+        fn finish(&self) -> u64 {
+            0
+        }
+    }
+    let mut h = Words::default();
+    p.fingerprint(&mut transit_state_record::Writer::new(&mut h));
+    h.0
+}
+
+#[test]
+fn the_table_is_the_records_thirty_five_parameters_with_the_cores_ranges() {
+    assert_eq!(MULTIBAND_INFO.id, "multiband_dynamics");
+    assert_eq!(MULTIBAND_INFO.name, "Multiband Dynamics");
+    assert!(MULTIBAND_INFO.short_name.len() <= 8);
+    assert!(!MULTIBAND_INFO.is_instrument && MULTIBAND_INFO.audiosuite);
+    assert_eq!(MULTIBAND_PARAMS.len(), 35);
+    let mut ids = std::collections::HashSet::new();
+    for (p, c) in MULTIBAND_PARAMS.iter().zip(Control::ALL) {
+        assert!(ids.insert(p.id), "{} twice", p.id);
+        let r = c.range();
+        assert_eq!((p.min, p.max, p.default), (r.min, r.max, c.default_value()), "{}", p.id);
+    }
+    let ids: Vec<_> = MULTIBAND_PARAMS.iter().map(|p| p.id).collect();
+    assert_eq!(
+        &ids[..17],
+        &[
+            "depth",
+            "time",
+            "downward",
+            "upward",
+            "input",
+            "output",
+            "xover_low",
+            "xover_high",
+            "low_thr_down",
+            "low_thr_up",
+            "low_ratio_down",
+            "low_ratio_up",
+            "low_attack",
+            "low_release",
+            "low_gain",
+            "low_solo",
+            "low_on"
+        ]
+    );
+    assert!(ids[17..26].iter().all(|id| id.starts_with("mid_")) && ids[26..].iter().all(|id| id.starts_with("high_")));
+    let time = MULTIBAND_INFO.param("time").unwrap();
+    assert_eq!(time.unit, Unit::None);
+    assert!((time.from_normalized(0.5) - 1.0).abs() < 1e-6, "Time is x1.00 at the center");
+    // Not in the registry until its panel lands (no interim generic-editor surface).
+    assert!(transit_dsp::create("multiband_dynamics").is_none());
+    assert_eq!(MultibandDynamics::new().latency(), 0);
+}
+
+#[test]
+fn every_parameter_reaches_the_core_at_the_same_frame() {
+    let values: Vec<f32> = MULTIBAND_PARAMS.iter().enumerate().map(|(i, p)| p.from_normalized((i * 5 % 9) as f32 / 8.0)).collect();
+    let mut dev = MultibandDynamics::new();
+    let mut raw = core::MultibandDynamics::new();
+    raw.prepare(48_000.0, 2);
+    let input = stereo(12_000);
+    let (mut a, mut b) = (input.clone(), input);
+    for (k, (p, c)) in MULTIBAND_PARAMS.iter().zip(Control::ALL).enumerate() {
+        let at = k * 300;
+        assert!(dev.set_param(p.id, values[k]));
+        raw.set(c, values[k]);
+        let (mut da, mut db) =
+            (vec![a[0][at..at + 300].to_vec(), a[1][at..at + 300].to_vec()], vec![b[0][at..at + 300].to_vec(), b[1][at..at + 300].to_vec()]);
+        dev.process(&mut da, 300);
+        raw.process(&mut db, 300);
+        for ch in 0..2 {
+            a[ch][at..at + 300].copy_from_slice(&da[ch]);
+            b[ch][at..at + 300].copy_from_slice(&db[ch]);
+        }
+    }
+    assert!(a.iter().zip(&b).all(|(x, y)| x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())));
+    assert!(!dev.set_param("no_such_param", 1.0));
+    assert!(dev.set_param("depth", f32::NAN));
+    assert_eq!(dev.param("depth"), Some(100.0));
+    assert!(dev.set_param("xover_high", 1.0e9));
+    assert_eq!(dev.param("xover_high"), Some(16_000.0));
+}
+
+#[test]
+fn the_device_renders_the_same_at_every_block_size() {
+    let mut reference: Option<(Vec<Vec<f32>>, Vec<u64>)> = None;
+    for block in [1usize, 7, 32, 64, 512, 4096] {
+        let mut p = MultibandDynamics::new();
+        p.prepare(48_000.0, block, 2);
+        p.reset();
+        assert!(p.set_param("xover_low", 400.0) && p.set_param("xover_high", 6_000.0) && p.set_param("time", 4.0));
+        let mut io = stereo(20_000);
+        run(&mut p, &mut io, block);
+        let print = fingerprint(&p);
+        match &reference {
+            None => reference = Some((io, print)),
+            Some((r, rp)) => {
+                assert!(r.iter().zip(&io).all(|(x, y)| x.iter().zip(y).all(|(p, q)| p.to_bits() == q.to_bits())), "block {block}");
+                assert_eq!(rp, &print, "block {block}");
+            }
+        }
+    }
+}
+
+#[test]
+fn saved_parameter_values_restore_the_same_device() {
+    let mut a = MultibandDynamics::new();
+    for (i, p) in MULTIBAND_PARAMS.iter().enumerate() {
+        assert!(a.set_param(p.id, p.from_normalized((i * 3 % 7) as f32 / 6.0)));
+    }
+    // What a session stores for a built-in: its parameter values by id.
+    let saved: BTreeMap<String, f32> = MULTIBAND_PARAMS.iter().map(|p| (p.id.to_string(), a.param(p.id).unwrap())).collect();
+    let mut b = MultibandDynamics::new();
+    for (id, v) in &saved {
+        assert!(b.set_param(id, *v));
+    }
+    a.prepare(44_100.0, 256, 2);
+    b.prepare(44_100.0, 256, 2);
+    assert_eq!(fingerprint(&a), fingerprint(&b));
+    let (mut x, mut y) = (stereo(8_000), stereo(8_000));
+    run(&mut a, &mut x, 256);
+    run(&mut b, &mut y, 256);
+    assert_eq!(x, y);
+    assert!(a.save_state().is_none(), "a built-in's state is its parameters");
+}
+
+#[test]
+fn the_meter_hook_reports_the_cores_block_values() {
+    let mut p = MultibandDynamics::new();
+    let mut io = stereo(4_096);
+    run(&mut p, &mut io, 1_024);
+    let mut m = BandMeters::default();
+    assert!(p.band_meters(&mut m));
+    assert_eq!(m.bands, p.core().meters().bands);
+    assert_eq!(m.io, p.core().meters().io);
+    assert_eq!(p.gain_reduction_db(), m.bands.iter().map(|b| b[1]).fold(0.0, f32::max));
+    assert!(p.gain_reduction_db() > 0.0);
+    assert!(m.bands.iter().flatten().chain(m.io.iter().flatten()).all(|v| v.is_finite() && *v >= 0.0));
+    // Other devices have none.
+    let mut comp = transit_dsp::create("compressor").unwrap();
+    comp.process(&mut io, 1_024);
+    assert!(!comp.band_meters(&mut m));
+}
+
+#[test]
+fn a_crossover_write_that_breaks_the_octave_is_refused_naming_the_limit() {
+    let id = MULTIBAND_INFO.id;
+    let mut stored = BTreeMap::new();
+    // Defaults 90 Hz and 2.5 kHz: every Mid · High in range (200 Hz up) keeps the octave.
+    assert_eq!(builtin_check_param(id, &stored, "xover_high", 200.0), Ok(()));
+    stored.insert("xover_low".to_string(), 150.0);
+    assert_eq!(
+        builtin_check_param(id, &stored, "xover_high", 250.0),
+        Err("Mid · High must be at least 300 Hz, one octave above Low · Mid".to_string())
+    );
+    stored.insert("xover_low".to_string(), 1_000.0);
+    assert_eq!(
+        builtin_check_param(id, &stored, "xover_high", 1_500.0),
+        Err("Mid · High must be at least 2000 Hz, one octave above Low · Mid".to_string())
+    );
+    assert_eq!(builtin_check_param(id, &stored, "xover_high", 2_000.0), Ok(()));
+    assert_eq!(
+        builtin_check_param(id, &stored, "xover_low", 1_300.0),
+        Err("Low · Mid must be at most 1250 Hz, one octave below Mid · High".to_string())
+    );
+    assert_eq!(builtin_check_param(id, &stored, "xover_low", 1_250.0), Ok(()));
+    // Values are clamped first: a Low · Mid of 1 Hz is 30 Hz, always fine.
+    assert_eq!(builtin_check_param(id, &stored, "xover_low", 1.0), Ok(()));
+    // Other parameters and other devices are never refused.
+    assert_eq!(builtin_check_param(id, &stored, "depth", 0.0), Ok(()));
+    assert_eq!(builtin_check_param("compressor", &stored, "xover_high", 1.0), Ok(()));
+}

@@ -4224,6 +4224,7 @@ dependencies = [
  "transit-math",
  "transit-modal-voice",
  "transit-modulator",
+ "transit-multiband-dynamics",
  "transit-parametric-eq",
  "transit-random-sequencer",
  "transit-resonator",

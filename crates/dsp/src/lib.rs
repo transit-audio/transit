@@ -365,6 +365,18 @@ impl PadWord {
     }
 }
 
+/// A band dynamics device's meter values for its last block ([`Plugin::band_meters`], ADR 0053
+/// decision 6.2). Every value is finite and ≥ 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct BandMeters {
+    /// Per band (Low, Mid, High): the largest boost and the largest reduction applied in dB, the
+    /// band's input peak and its output peak (linear, linked over channels).
+    pub bands: [[f32; 4]; 3],
+    /// The device's input peaks (before its Input gain) and output peaks (after its Output gain):
+    /// `io[0]` in, `io[1]` out, each `[left, right]` (mono in both; more channels folded even/odd).
+    pub io: [[f32; 2]; 2],
+}
+
 /// Voice places an instrument publishes ([`Plugin::voice_positions`]): the Sampler's voice count,
 /// so every sounding voice has a slot.
 pub const VOICE_SLOTS: usize = 64;
@@ -439,6 +451,31 @@ fn key_part(s: &[f32], start: usize) -> impl Iterator<Item = f32> + '_ {
 /// detectors, and the Cross Modulator's second input (#200).
 pub fn builtin_takes_key(id: &str) -> bool {
     id == plugins::dynamics::COMP_INFO.id || id == plugins::dynamics::GATE_INFO.id || id == plugins::modulator::MODULATOR_INFO.id
+}
+
+/// A device-specific check of one parameter write (ADR 0053 decision 2.4, "checked when set"): `Err`
+/// with a message naming the limit when built-in `id` refuses `value` for `param` against the other
+/// stored values in `params` (a missing value reads as its default). Only Multiband Dynamics checks
+/// anything: Mid · High must stay at least one octave above Low · Mid. `Ok` for every other device and
+/// parameter. Values are clamped into their ranges before the check, as the insert commands store them.
+pub fn builtin_check_param(id: &str, params: &std::collections::BTreeMap<String, f32>, param: &str, value: f32) -> Result<(), String> {
+    use plugins::multiband::MULTIBAND_INFO as MB;
+    use transit_multiband_dynamics::{Control, SpacingError, check_spacing};
+    if id != MB.id {
+        return Ok(());
+    }
+    let stored = |key: &str| MB.param(key).map(|p| p.clamp(params.get(key).copied().unwrap_or(p.default)));
+    let (which, low, high) = match param {
+        "xover_low" => (Control::XoverLow, MB.param(param).map(|p| p.clamp(value)), stored("xover_high")),
+        "xover_high" => (Control::XoverHigh, stored("xover_low"), MB.param(param).map(|p| p.clamp(value))),
+        _ => return Ok(()),
+    };
+    let (Some(low), Some(high)) = (low, high) else { return Ok(()) };
+    match check_spacing(which, low, high) {
+        Ok(()) => Ok(()),
+        Err(SpacingError::HighBelow(min)) => Err(format!("Mid · High must be at least {min:.0} Hz, one octave above Low · Mid")),
+        Err(SpacingError::LowAbove(max)) => Err(format!("Low · Mid must be at most {max:.0} Hz, one octave below Mid · High")),
+    }
 }
 
 /// Whether the built-in plug-in `id` reads its track's note stream ([`Plugin::reads_track_notes`]):
@@ -595,6 +632,12 @@ pub trait Plugin: Send {
     /// (bank A is 0..16); `false` when the instrument has no pads. Read after `process`, on the
     /// audio thread, so it must be cheap and allocation-free. The default: no pads.
     fn pad_activity(&self, _out: &mut [u32; PAD_SLOTS]) -> bool {
+        false
+    }
+    /// Band dynamics devices (Multiband Dynamics, ADR 0053 decision 6.2): the last block's
+    /// [`BandMeters`] into `out`; `false` when the plug-in has none. Read after `process`, on the
+    /// audio thread, so it must be cheap and allocation-free. The default: none.
+    fn band_meters(&self, _out: &mut BandMeters) -> bool {
         false
     }
     /// Sample instruments (the Sampler's core path, #470): where each sounding voice reads, as a
