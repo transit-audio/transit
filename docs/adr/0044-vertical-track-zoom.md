@@ -3,7 +3,7 @@ title: Vertical track zoom: session track heights, individual and all-track resi
 -->
 # ADR 0044: Vertical track zoom: per-track heights in the session, resize gestures and lanes that follow
 
-- **Status:** proposed 2026-11-04 (#314); decision 6's take-lane sentence and its gate line amended by [ADR 0039](0039-takes-and-comping.md) on 2026-12-07: the take-lane minimum height is 44 points (amendment S.1)
+- **Status:** proposed 2026-11-04 (#314); decision 6's take-lane sentence and its gate line amended by [ADR 0039](0039-takes-and-comping.md) on 2026-12-07: the take-lane minimum height is 44 points (amendment S.1); decisions 2, 6 and 7 and their gate lines amended on 2026-12-10, decided by the maintainer and built 2026-12-10 (#516): a track's own row is never shorter than 24 points (Amendment 2026-12-10 below)
 - **Date:** 2026-11-04
 - **Reopen when:** real editing sessions need heights above 440 points, independent take-lane sizes, or a different bulk-resize rule; or saved lane proportions need to travel between machines. Treat recompilation for non-audio session edits as a separate future issue if its cost warrants changing the shared session/player path.
 
@@ -92,19 +92,19 @@ bindings differ; these are the concrete references, checked 2026-11-04:
    retiring the unused preference in alpha, not deleting stored session choices.
 
 2. **Keep the ladder and bound every read.** Presets remain Micro 16, Mini 24, Small 46, Medium 88,
-   Large 132, Jumbo 220 and Extreme 440 points. Keep `Custom(u16)` and `Fit(u16)` with their existing
-   serde spellings. `points()` clamps both payload variants to **16..440 inclusive**, including Fit;
+   Large 132, Jumbo 220 and Extreme 440 points. *(Superseded by the Amendment 2026-12-10 below: Micro is removed; the presets are Mini 24, Small 46, Medium 88, Large 132, Jumbo 220 and Extreme 440.)* Keep `Custom(u16)` and `Fit(u16)` with their existing
+   serde spellings. `points()` clamps both payload variants to **16..440 inclusive**, including Fit *(Superseded by the Amendment 2026-12-10 below: 24..440.)*;
    440 is the hard maximum of the main track row, not of its whole stack of lanes. The current
    Fit escape to 65535 points ends. A file containing `Fit(65535)` still loads and retains that
    payload on an unedited save, but draws at 440. Numeric setters clamp before rounding to the
    nearest whole point (positive halves up); exact preset points use the named variant, other
    values use Custom. Reject nonnumeric/nonfinite command inputs. No 24..200 UI clamp remains.
    `label`, case-insensitive `from_id`, and strict next-higher/next-lower `step` remain; stepping
-   at an endpoint is a no-op. The UI need not expose a seven-item preset picker in this issue.
+   at an endpoint is a no-op. The UI need not expose a seven-item preset picker in this issue. *(Superseded by the Amendment 2026-12-10 below: six presets remain.)*
 
    Keep `view.zoom_toggle {width_px?, height_px?}` and its `{"on": boolean}` response. It keeps
    its selected, non-hidden-track scope and horizontal zoom behavior; its computed Fit heights
-   now clamp to 16..440. It fits main rows only; open lanes can make the stack exceed the viewport.
+   now clamp to 16..440 *(Superseded by the Amendment 2026-12-10 below: 24..440.)*. It fits main rows only; open lanes can make the stack exceed the viewport.
    Toggling off restores the saved height variants for surviving IDs, never creates deleted tracks.
    Remove `noundo`: each toggle is now one ordinary undoable session edit because those heights
    are visible and persistent. An actual explicit height change clears the entire pending toggle
@@ -209,7 +209,7 @@ bindings differ; these are the concrete references, checked 2026-11-04:
    Thus the dragged lane follows later parent changes from the user's new proportion. Do not
    clamp that base back to 40..240: at H=16 a 240-point lane needs B=690. Validate in-memory bases
    as finite positive numbers bounded to `40*46/440 .. 240*46/16`, substituting 56 for invalid
-   nonpositive/nonfinite values. Existing 40..240 bases remain valid. Lane dragging still makes
+   nonpositive/nonfinite values. *(Superseded by the Amendment 2026-12-10 below: the parent's floor is 24, so a 240-point lane needs B=460 and the bound is `40*46/440 .. 240*46/24`, that is up to 460.)* Existing 40..240 bases remain valid. Lane dragging still makes
    no session undo entry and never invokes `track.height`. Take lanes gain no separate handle.
 
    Folder heights affect the folder's own row and lanes only; children use their own heights.
@@ -229,7 +229,7 @@ bindings differ; these are the concrete references, checked 2026-11-04:
    y by adjusting scroll as earlier rows change, except where scroll bounds prevent it.
 
    At H < 24 show the track color, clipped name, folder disclosure and resize handle; hide all
-   other header controls. At 24 <= H < 46 add mute, solo, arm and monitor where applicable in
+   other header controls. *(Superseded by the Amendment 2026-12-10 below: no track row is under 24 points, so this form, and the small automation mode tile later drawn in it, are withdrawn.)* At 24 <= H < 46 add mute, solo, arm and monitor where applicable in
    a single line; hide subtitle, routing/MIDI/rack chips, volume/pan, freeze and take buttons.
    At H >= 46 show the existing controls; extra height expands the content and meter, not fonts
    or button sizes. Hidden controls have no active hit boxes and remain available in the track
@@ -237,7 +237,7 @@ bindings differ; these are the concrete references, checked 2026-11-04:
    compact status indicator; a small row must not conceal that it is recording or unresponsive.
 
    Clip names use a strip no taller than the clip; at H < 24 draw only that name/color strip,
-   with no waveform, MIDI preview, loop glyph, fade handle or chip. At H >= 24 keep the bounded
+   with no waveform, MIDI preview, loop glyph, fade handle or chip. *(Superseded by the Amendment 2026-12-10 below: withdrawn: no main row is under 24 points.)* At H >= 24 keep the bounded
    name strip and draw content only when its body is taller than 4 points; all controls are clipped
    to the clip and viewport. The same bounds rule applies to take clips. Normal, looped, ghost
    and recording waveforms use the new body rect and redraw cached peaks at its new amplitude
@@ -349,7 +349,7 @@ Follow [gates.md](../contributing/evidence/gates.md); any fixture rendering four
   matching and the Alt+Shift nudge reservation. During automation write and a MIDI Learn sweep,
   a changed height command creates its own step, splits the existing merge group, retains the
   hold and lets the pass/sweep continue in a new group; a no-op does not split it.
-- Drag, wheel, numeric command, preset stepping and Fit reads respect 16 and 440; values beyond
+- Drag, wheel, numeric command, preset stepping and Fit reads respect 16 and 440 *(Superseded by the Amendment 2026-12-10 below: 24 and 440.)*; values beyond
   both ends clamp. No-op endpoints add no undo; malformed values and missing IDs change nothing.
   Toggle on/off restores heights, and resizing while toggled then undoing obeys rule 2.
 - At H=46, default automation/take lanes are 56/22; at H=92 they are 112/44. Test both lane clamps
@@ -363,7 +363,7 @@ Follow [gates.md](../contributing/evidence/gates.md); any fixture rendering four
   (Medium=88); test a missing height. No new `needs`, migration note or dirty flag solely for heights.
   Open the same session with/without the retired `ui.json` key: identical heights, geometry and
   session serialization. Settings saves omit the key.
-- Paint at 16, 24, 46, 88 and 440: labels/control hit boxes stay inside their rows, hidden controls
+- Paint at 16, 24, 46, 88 and 440 *(Superseded by the Amendment 2026-12-10 below: 24, 46, 88 and 440.)*: labels/control hit boxes stay inside their rows, hidden controls
   cannot fire, status remains discoverable, and waveform peak extents follow each body's height.
   Cover mono/stereo, looped/ordinary/take clips and live recording previews without audio hardware.
   Reset restores every main row to 46 while retaining lane bases and horizontal zoom.
@@ -375,7 +375,7 @@ Follow [gates.md](../contributing/evidence/gates.md); any fixture rendering four
   remain transient open-session view state with `#[serde(skip)]`; they are not saved in ui.json.
 - **One global row height.** Cannot enlarge a timing-critical track while keeping others compact.
 - **Live-style per-track fold toggle only.** Useful for overview, but cannot provide the requested
-  continuous resize or lane detail. Micro supplies compact rows without another fold state.
+  continuous resize or lane detail. Micro supplies compact rows without another fold state. *(Superseded by the Amendment 2026-12-10 below: Micro is removed; Mini, 24 points, is the most compact row.)*
 - **Renumber Medium to 46 or migrate every Medium to Small.** Preserves the common old appearance
   but reinterprets intentional stored values and command clients. Keep the ladder's meaning and
   disclose the visible change, with an undoable Reset.
@@ -402,3 +402,13 @@ Historical responses retained below; the round-3 coordinator direction supersede
 - **Merge ownership consequence — Accepted (revised).** Removed height-specific merge ownership/refusal and `execute_merged`; ordinary height commands split an active automation/MIDI undo group without ending the pass or clearing its hold. Engine merge machinery stays unchanged.
 - **M1 — Accepted (retained).** Round 2 closed the lane-persistence finding; transient bases, serde skips and close/reopen/serialization gates remain unchanged.
 - **Scope and documentation — Accepted (revised).** Removed playback work from both slices and synchronized the index and knowledge pages; non-audio edit recompilation is a separate future concern under Reopen when. All other round-2 decisions remain; there were no new minor findings.
+
+## Amendment 2026-12-10: minimum track height (#516)
+
+- **Status:** decided by the maintainer on 2026-12-10, after checking the new track headers in the dev build ("we should have a minimum height as well, currently we can collapse them down WAY too far"); built 2026-12-10 (#516).
+- **Rule.** A track's own row is never shorter than 24 points. 24 is the height where the one-row compact header (the name, M, S, R and I, and the automation mode letter) fits. The floor is one constant in the model (`TrackHeight::MIN_POINTS`) and applies to dragging the height edge, Alt and the wheel, the height keys and View > Track Height, `track.height`, and Zoom Toggle's computed Fit heights.
+- **Decision 2.** The Micro preset is removed; the ladder is Mini 24, Small 46, Medium 88, Large 132, Jumbo 220 and Extreme 440, and stepping down at Mini is a no-op. `track.height` refuses the name `micro`. `points()` clamps both payload variants to **24..440 inclusive**, including Fit, and Zoom Toggle's computed Fit heights clamp to 24..440. A stored Micro reads as Mini (one serde alias, so such a session still opens) and is saved as Mini. A stored Custom or Fit under 24 draws at 24 and keeps its payload on an unedited save until the row is resized, by this record's payload rule.
+- **Decision 6.** In-memory automation lane bases are bounded to `40*46/440 .. 240*46/24`, that is up to 460: at H=24 a 240-point lane needs B=460. Automation and take lanes keep their own heights (40..240 and 44..220).
+- **Decision 7.** The header and clip forms under 24 points are withdrawn, and with them the small filled automation mode tile that #516 had added to the under-24 header. From 24 to 45 the compact header with its toggles and the mode's letter chip applies.
+- **Gate.** The gate lines read 24 and 440: drag, wheel, numeric command, preset stepping and Fit reads respect 24 and 440; a session with Micro, or with Custom or Fit under 24, opens at 24 without dirtying and keeps a Custom or Fit payload on an unedited save; paint at 24 (including a stored Custom 16), 46, 88 and 440.
+- **ADR 0039.** Its mentions of Micro as a reachable 16-point height are historical: Micro now reads as Mini and the 16-point cases cannot occur. Its take-lane rule (44 points from the smallest height to Medium) stands.
