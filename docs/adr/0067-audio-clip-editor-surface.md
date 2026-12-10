@@ -3,7 +3,7 @@ title: Audio clip editor surface: the design hand-off ADR 0056 decision 16.2 wai
 -->
 # ADR 0067: Audio clip editor surface
 
-- **Status:** proposed 2026-12-10 (issue #515, milestone v0.8.0); revised after judging round 1 (Revision 2, below); design approved by the maintainer 2026-12-10 with the ten decisions at their defaults (Decided, below; Revision 3); stays proposed until the next judging round passes.
+- **Status:** accepted 2026-12-10 (proposed 2026-12-10, issue #515, milestone v0.8.0); revised after judging round 1 (Revision 2, below); design approved by the maintainer 2026-12-10 with the ten decisions at their defaults (Decided, below; Revision 3); judged settled 2026-12-10 after the judging rounds.
 - **Amends:** [ADR 0056](0056-audio-clip-editor.md) decision 2.5 (when the view follows the playhead), decision 2.4 (channel lane labels may be hidden on short lanes, decision 4.6), decision 16.2 (the design hand-off, settled here), decision 16.3 (the Tab order completed with the stops its own text names, decision 7.3), its slice 3 (split into 3a0, 3a, 3b and 3c), the scheduling of the loop fields (slice 5 to 3b) and of ruler locating (slice 8 to 3a), and its minimum cut accordingly, with every dependency edge that named slice 3 replaced (decision 12); reads ADR 0063 slice 4's dependency on "ADR 0056 slice 3" as 3b; the design language's Hatch rule (narrowed, decision 5.13). Each takes effect when this record is accepted; the maintainer's decisions on them are recorded under Decided (maintainer, 2026-12-10).
 - **Date:** 2026-12-10
 - **Implementation:** not started. The installments are in decision 12.
