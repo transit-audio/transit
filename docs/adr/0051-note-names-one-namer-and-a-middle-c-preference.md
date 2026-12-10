@@ -2,7 +2,7 @@
 
 - **Status:** accepted 2026-11-09 (proposed 2026-11-09; the maintainer agreed to the plan: "i agree with your preferences"; settled after two judging rounds)
 - **Date:** 2026-11-09
-- **Implementation:** not started. Order of work in decision 9; scope is v0.7.0, ahead of the Sampler's Start note field, which must not ship on the old naming.
+- **Implementation:** built: the namer and parser in `crates/midi`, the Middle C preference, every display site, the parameter labels and the Sampler's Start note field. SFZ import (#271) is not built. Order of work in decision 9.
 - **Reopen when:** a user asks for a third Middle C choice (C5, which Logic also offers); a file format we add has no stated octave convention and its reference implementations disagree; or the control channel needs a second note convention for a script that cannot change.
 
 ## Context

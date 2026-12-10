@@ -5,7 +5,7 @@ title: MIDI device layer (midir-based `transit-midi-io`; learn, transport, clock
 
 - **Status:** proposed 2026-10-18
 - **Date:** 2026-10-18
-- **Implementation:** none yet. The epic starts after the UI slices, once the gates marked "before" below pass.
+- **Implementation:** this outline was never completed as one epic. The device layer it proposes exists as `crates/midi-io` (`transit-midi-io`, midir-based), and the parts were decided in later records (ADR 0022 output, ADR 0028 learn, ADR 0043 transport and clock).
 - **Reopen when:** midir cannot deliver usable arrival timestamps on Windows (WinMM or WinRT) and a different backend is needed; or a gate below proves unmeasurable on the reference machine and must be redefined; or upstream SoundCraft lands its own MIDI device layer that we should converge with instead.
 - **Credit:** the prerequisite gates come from an independent engine foundation audit of `transit` (findings F01 to F10, section "MIDI readiness gates for ADR 0012"), verified at source level against `transit` d469e8f in a triage of the audit.
 

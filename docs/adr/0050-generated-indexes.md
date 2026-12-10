@@ -2,7 +2,7 @@
 
 - **Status:** proposed 2026-11-08 (the maintainer: "Do it. Needs to be low friction for contributors."); revised after a judging round; the pull-request and required-check decisions settled 2026-11-08
 - **Date:** 2026-11-08
-- **Implementation:** branch `docs/generated-indexes`: `xtask/src/indexes.rs` (the generator, the validator and the one-shot converter), the entry files, the three README tables between markers, `.github/workflows/indexes.yml`, the gates list and `CONTRIBUTING.md`.
+- **Implementation:** landed: `xtask/src/indexes.rs` (the generator, the validator and the one-shot converter), the entry files, the three README tables between markers, `.github/workflows/indexes.yml`, the gates list and `CONTRIBUTING.md`.
 - **Reopen when:** an entry pull request is blocked in practice by something in the generated blocks (they are not committed by contributors, so this would mean the main workflow cannot push); GitHub changes how it renders a leading HTML comment in a markdown file; a known-issue entry needs a list-valued field; entries outgrow the one-paragraph body; or the site needs the data (then it reads the entry files, not a README).
 
 ## Context

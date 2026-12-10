@@ -5,7 +5,7 @@ title: Portable math, so an offline render is bit-identical on every operating s
 
 - **Status:** accepted 2026-11-12 (proposed 2026-11-12; settled after three judging rounds with edits; the product choices decided by the maintainer on 2026-11-12: the recommendations of the earlier open list, Settled choices); amended 2026-11-12: the FFT is its own slice, 2b, written directly in `transit_math::fft` before its first consumer (Amendment 2026-11-12); amended 2026-12-08 with ADR 0058 slice G1: `f64`-input gain conversions with named caps, and slice 4b's fader item withdrawn (Amendment with ADR 0058 slice G1)
 - **Date:** 2026-11-12
-- **Implementation:** not started. Slices in the Slices section. Issues #437, #277.
+- **Implementation:** slice 2 and 2b are built (`transit-math`: the f32 and f64 surfaces, `consts`, `gain` and `fft`), and the mixer's fader and send paths use `transit_math::gain` (the amendment with ADR 0058 slice G1). Slices 1, 3, the rest of 4, 5 and 6 are not started. Slices in the Slices section. Issues #437, #277.
 - **Reopen when:** a `libm` release changes a pinned output table and the change is wanted; a pure-Rust correctly rounded library covers the v1 function list; a per-sample device misses the cost budget of decision 6 even with a fast variant; Rust gains a sound way to run code under flush-to-zero; a hosted plug-in is measured slowing down on denormals because transit sets no mode; a target without IEEE binary32 and binary64 semantics is adopted (ADR 0037); or the maintainer extends the promise to real-time playback.
 
 ## Context

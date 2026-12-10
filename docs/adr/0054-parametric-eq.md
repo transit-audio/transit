@@ -5,7 +5,7 @@ title: Parametric EQ, a transparent built-in equalizer with up to 24 bands as fi
 
 - **Status:** accepted 2026-11-12 (proposed 2026-11-11; settled after three judging rounds with edits; the product choices decided by the maintainer on 2026-11-11 and 2026-11-12: the seven design points, the decisions listed in Context, and the recommendations of the earlier open list); amended 2026-11-12, accepted, slice 1 measurements and shared FFT ownership (amendment item 6); amended 2026-11-12, retired devices' automation lanes, MIDI mappings and rack macro targets are kept (amendment item 8)
 - **Date:** 2026-11-12
-- **Implementation:** not started. Slices in the Slices section. Issue #233.
+- **Implementation:** slice 1 (the DSP core, `crates/parametric-eq`) is built; slices 2 to 7 are not started. Slices in the Slices section. Issue #233.
 - **Reopen when:** the portable math record (#437, #277) lands and changes a helper this device names; the zero-latency magnitude bounds of decision 2.5 are missed in the slice 1 measurement; a user needs a band frequency outside 20 Hz to 20 kHz, more than 24 bands, or a Q on the cuts; the linear-phase low-end resolution of decision 6.3 is reported as a problem even at Maximum, or a steep high cut needs a longer Natural correction than `D`; dynamic bands are designed (their own record); the CPU targets of decision 13 are missed; or the reference workstations' equalizers are found to agree on a behavior this record chose differently.
 
 ## Context

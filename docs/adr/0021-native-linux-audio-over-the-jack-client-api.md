@@ -3,7 +3,7 @@ title: Native Linux audio over the JACK client API, for JACK and PipeWire alike 
 -->
 # ADR 0021: Native Linux audio over the JACK client API, for JACK and PipeWire alike
 
-- **Status:** accepted 2026-10-24 (issue #55); amended 2026-10-25 (slice 2); amended 2026-11-10 (#430, decision 2: transit's own function table); amendment 2026-11-20, accepted after one judging round: the backend under PipeWire's JACK library (#760, not built)
+- **Status:** accepted 2026-10-24 (issue #55); amended 2026-10-25 (slice 2); amended 2026-11-10 (#430, decision 2: transit's own function table); amendment 2026-11-20, accepted after one judging round: the backend under PipeWire's JACK library (#760, built; a tester's sitting and the follow-ups on the issue remain)
 - **Date:** 2026-10-24
 - **Reopen when:** PipeWire's JACK library on the tester's system gives cycle times or port latencies that the loopback Measure cannot reconcile (then the native PipeWire API is the next step); the slice 2 bench shows cpal's ALSA path within the gate margin of this backend at 64 and 128 frames; a contributor needs JACK MIDI ports (decision 6); the main distributions stop shipping `pipewire-jack`; or a tester's live session through the bound table (Amendment 2026-11-10) fails on PipeWire or jackd2.
 
@@ -349,7 +349,7 @@ declarations only and stays under the crate's `#![deny(unsafe_code)]`.
 
 ## Amendment (#760, accepted 2026-11-20): the backend under PipeWire's JACK library
 
-Proposed 2026-11-20 and accepted the same day after one judging round with changes (responses at the end); not built. Issue #760, with #591 (item 3), #588, #589, #429 and #431. This amendment changes when the session takes its rate and buffer size, what a chosen buffer size means under PipeWire, what Audio Devices says about transit's own links and the path to the hardware, and how often the backend opens a probe client. It corrects several sentences of this record.
+Proposed 2026-11-20 and accepted the same day after one judging round with changes (responses at the end); built, apart from the follow-ups on the issue. Issue #760, with #591 (item 3), #588, #589, #429 and #431. This amendment changes when the session takes its rate and buffer size, what a chosen buffer size means under PipeWire, what Audio Devices says about transit's own links and the path to the hardware, and how often the backend opens a probe client. It corrects several sentences of this record.
 
 **What it supersedes.** Besides the sentences quoted under rule 7, these parts of the decisions above no longer describe the design:
 - Decision 4's `Achieved` "reports the server's rate, `jack_get_buffer_size` as period": on JACK, `Achieved` is provisional (the listing's figures); the running figures come after the start (rule 1).
