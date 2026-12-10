@@ -846,6 +846,8 @@ mod dialog_chrome_tests;
 #[cfg(test)]
 mod external_measure_tests;
 #[cfg(test)]
+mod external_typing_tests;
+#[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
 mod help_tests;

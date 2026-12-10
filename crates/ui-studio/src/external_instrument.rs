@@ -73,10 +73,19 @@ fn plain_state(report: Option<&ExternalReport>, port: Option<&str>, rate: u32) -
     }
 }
 
-/// The text of the manual latency field for `e`: the value in ms, empty when unset.
+/// The text of the manual latency field for `e`: the value in ms, written exactly (`12.34`, where
+/// one decimal would read `12.3`), empty when unset (#778).
 #[must_use]
 pub fn manual_text(e: &ExternalInstrument) -> String {
-    e.manual_ms().map_or_else(String::new, |ms| format!("{ms:.1}"))
+    e.manual_ms().map_or_else(String::new, crate::fine::exact_text)
+}
+
+/// The text of the Gain field for a gain of `db` (the drag value's own `f64`, which holds the
+/// stored `f32`): written exactly (`-12.34`, where the field's one decimal would read `-12.3` and
+/// write that back when the field was left without typing) (#778).
+#[must_use]
+pub fn gain_text(db: f64) -> String {
+    crate::fine::exact_text(db as f32)
 }
 
 /// The `manual_ms` a typed field means: empty clears it, a number in range sets it; `None` for text
@@ -337,8 +346,15 @@ pub(crate) fn card(
     } else {
         let mut fu = crate::devices_row::widget_ui(ui, id.with("field"), field);
         let mut gain = fu.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| e.gain_db());
-        let g =
-            fu.put(field, egui::DragValue::new(&mut gain).range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1).speed(0.1).fixed_decimals(1).suffix(" dB"));
+        let g = fu.put(
+            field,
+            egui::DragValue::new(&mut gain)
+                .range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1)
+                .speed(0.1)
+                .fixed_decimals(1)
+                .custom_formatter(|v, _| gain_text(v))
+                .suffix(" dB"),
+        );
         if g.changed() {
             fu.data_mut(|d| d.insert_temp(id, gain));
         }
