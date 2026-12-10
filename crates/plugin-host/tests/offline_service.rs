@@ -317,6 +317,31 @@ fn the_ticks_never_service_an_offline_clap_instance() {
     assert!(host.shutdown(STALL));
 }
 
+/// H.8 with a real plug-in (ADR 0018 E.6): an offline CLAP instance's native plug-in is destroyed
+/// by the job that destroys the instance (the call the stuck watchdog names "being destroyed"), not
+/// later by the release of its handles: the render's `OfflineInstance` still lives here, so its
+/// handles are not released yet, and the instance must be gone already.
+// timing: host-timeout every wait gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn an_offline_clap_instance_is_destroyed_by_its_destroy_job_not_its_release() {
+    let (host, _steps) = host();
+    let (p, inst) = clap_offline(&host, None);
+    // This host's thread only: the other tests' hosts destroy fixtures concurrently.
+    let main = host.submit(|_| std::thread::current().id()).wait(STALL).unwrap();
+    let here = || transit_clap_host::destroyed_on().into_iter().filter(|(id, t)| *id == REQUESTS && *t == main).count();
+    assert_eq!(here(), 0);
+    drop(p);
+    // A job behind the destruction: once it ran, the destroy job ran (the release has not been sent).
+    host.submit(|_| ()).wait(STALL).unwrap();
+    assert_eq!(here(), 1, "destroyed on its main thread by the destroy job, while its handles still live");
+    // The service of a destroyed instance fails; it does not revive it.
+    assert_eq!(serviced(&host, RenderId::new(), &inst), vec![OfflineServiced::Failed]);
+    drop(inst);
+    host.submit(|_| ()).wait(STALL).unwrap();
+    assert_eq!(here(), 1, "destroyed once");
+    assert!(host.shutdown(STALL));
+}
+
 /// A VST3 synth made and prepared on the host thread, adopted offline.
 fn vst3_offline(host: &Host) -> (Box<dyn Plugin>, OfflineInstance) {
     let id = vst3_synth();
@@ -336,6 +361,26 @@ fn vst3_block(p: &mut Box<dyn Plugin>) -> Vec<f32> {
     p.midi(10, [0xB0, 7, 64]);
     p.process(&mut io, BLOCK);
     io.swap_remove(0)
+}
+
+/// The same for an offline VST3 instance: destroyed by its destroy job, its service Failed after.
+// timing: host-timeout every wait gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn an_offline_vst3_instance_is_destroyed_by_its_destroy_job_not_its_release() {
+    let (host, _steps) = host();
+    let (p, inst) = vst3_offline(&host);
+    let id = p.info().id;
+    let main = host.submit(|_| std::thread::current().id()).wait(STALL).unwrap();
+    let here = || transit_vst3_host::destroyed_on().into_iter().filter(|(i, t)| *i == id && *t == main).count();
+    assert_eq!(here(), 0);
+    drop(p);
+    host.submit(|_| ()).wait(STALL).unwrap();
+    assert_eq!(here(), 1, "destroyed on its main thread by the destroy job, while its handles still live");
+    assert_eq!(serviced(&host, RenderId::new(), &inst), vec![OfflineServiced::Failed]);
+    drop(inst);
+    host.submit(|_| ()).wait(STALL).unwrap();
+    assert_eq!(here(), 1, "destroyed once");
+    assert!(host.shutdown(STALL));
 }
 
 /// H.2, VST3: mid-render the plug-in calls `restartComponent(kLatencyChanged)` (inside a state

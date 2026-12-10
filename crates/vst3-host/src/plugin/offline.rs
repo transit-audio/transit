@@ -24,7 +24,7 @@ pub(super) fn adopt(shared: &Arc<Shared>) -> Option<Box<dyn OfflineService>> {
         return None;
     }
     shared.offline.store(true, Ordering::Release);
-    Some(Box::new(Offline { shared: Arc::clone(shared) }))
+    Some(Box::new(Offline { shared: Arc::downgrade(shared) }))
 }
 
 /// Whether the plug-in called `restartComponent` with flags not serviced yet.
@@ -34,14 +34,18 @@ pub(super) fn pending(h: &HostContext) -> bool {
         .any(|f| f.load(Ordering::Acquire))
 }
 
-/// The main-thread side of an offline instance.
+/// The main-thread side of an offline instance. Weak: the instance lives in `Shared`, and its owner
+/// destroys it by dropping it (the plug-in host's destroy job, ADR 0018 E.6); a strong handle here
+/// would keep it until the host releases this service, later and under another label.
 struct Offline {
-    shared: Arc<Shared>,
+    shared: Weak<Shared>,
 }
 
 impl OfflineService for Offline {
     fn service(&mut self) -> OfflineServiced {
-        let s = &*self.shared;
+        // Destroyed already: nothing to service, and nothing is revived.
+        let Some(shared) = self.shared.upgrade() else { return OfflineServiced::Failed };
+        let s = &*shared;
         if std::thread::current().id() != s.main {
             log::error!("{}: an offline service off the instance's main thread was refused", s.info.id);
             return OfflineServiced::Failed;

@@ -27,8 +27,9 @@ pub enum OfflineServiced {
     Failed,
 }
 
-/// The main-thread side of an offline instance, kept on its main thread by the plug-in host. It
-/// holds the instance alive; it is dropped on that thread.
+/// The main-thread side of an offline instance, kept on its main thread by the plug-in host and
+/// dropped there. It does not keep the instance alive: the instance is destroyed when its owner drops
+/// it, and a service after that returns [`OfflineServiced::Failed`].
 pub trait OfflineService: Send {
     /// Answers every request the instance has pending, on its main thread and while its render
     /// processes nothing. Called outside any host call into plug-in code: each native call it makes
