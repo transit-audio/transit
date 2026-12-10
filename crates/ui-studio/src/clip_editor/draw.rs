@@ -489,9 +489,10 @@ fn polylines(
     let (start, end) = (c.start as f64, c.end() as f64);
     let mut before = Vec::new();
     let mut after = Vec::new();
-    for i in first.saturating_sub(1)..last {
+    let from = first.saturating_sub(1);
+    for (i, &value) in samples.iter().enumerate().take(last).skip(from) {
         let pos = axis.pos_of(i as f64);
-        let pt = pos2(v.x(x0, pos), y(samples[i]));
+        let pt = pos2(v.x(x0, pos), y(value));
         if pos < start {
             before.push(pt);
         } else if pos >= end {
