@@ -387,7 +387,13 @@ fn a_pan_move_glides_each_coefficient_of_its_own_row() {
     let (moved, base) = move_right(&s, t);
     let out = every_partition("stereo pan", &s, 48_000, 8_192, &[(at, Act::Publish(moved))]);
     assert_row("stereo pan row 1", &out, at, gains(base[1], PanLaw::Zero), gains(0.0, PanLaw::Zero));
+    // Row 0 on a moving lane (a ramp started on it by mistake would leave the lane): bit-identical.
     let (s, t) = pan_scene(ChannelFormat::Stereo, false);
+    let s = with(&s, |x| {
+        let tr = x.track_mut(t).unwrap();
+        tr.mixer.automation_mode = AutomationMode::Read;
+        tr.automation.push(lane(AutoParam::Pan(0), &[(0, -1.0), (16_384, 0.5)]));
+    });
     let (moved, _) = move_right(&s, t);
     let still = script(&s, 48_000, 8_192, &[256], &[]);
     let row0 = script(&s, 48_000, 8_192, &[256], &[(at, Act::Publish(moved))]);
