@@ -507,6 +507,29 @@ impl State {
         }
     }
 
+    /// Whether the window lists `r` under `prefs`: the row MIDI Learn caught always (it bypasses
+    /// the filters and Pause so it stays inspectable), any other row when Pause does not hold it
+    /// back and it passes the filters.
+    pub fn listed(&self, prefs: &Prefs, r: &Row) -> bool {
+        let caught = matches!(&self.learn, Learn::Caught(row) if row.seq == r.seq);
+        caught || (self.paused_at.is_none_or(|u| r.seq <= u) && passes(&prefs.filters, r))
+    }
+
+    /// The rows the window lists under `prefs`, oldest first.
+    pub fn shown(&self, prefs: &Prefs) -> Vec<&Row> {
+        self.rows.iter().filter(|r| self.listed(prefs, r)).collect()
+    }
+
+    /// The text of "Copy last 100 lines".
+    pub fn copy_lines(&self, prefs: &Prefs) -> String {
+        copy_text(&self.rows, &prefs.filters, self.paused_at, COPY_LINES)
+    }
+
+    /// The text of "Copy report".
+    pub fn report(&self, _prefs: &Prefs) -> String {
+        report_text(&self.port_lines, self.dropped, &self.rows)
+    }
+
     /// The convention the rows are in.
     pub fn convention(&self) -> transit_midi::MiddleC {
         self.convention
@@ -951,9 +974,8 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
             let head = ui.label(egui::RichText::new(head).font(mono.clone()).strong().color(TOKENS.text_dim))
                 .on_hover_text("Transport position while playing; UTC wall clock (Z) while stopped. Times are sampled as rows arrive.");
             crate::help::hover(ui, &head, crate::help::Id::MidiMonitorTime);
-            let upto = s.paused_at;
             let caught = match &s.learn { Learn::Caught(row) => Some(row.seq), _ => None };
-            let shown: Vec<&Row> = s.rows.iter().filter(|r| caught == Some(r.seq) || (upto.is_none_or(|u| r.seq <= u) && passes(&prefs.filters, r))).collect();
+            let shown = s.shown(&prefs);
             let height = ui.text_style_height(&egui::TextStyle::Monospace).max(14.0) + 3.0;
             ui.spacing_mut().item_spacing.y = 0.0;
             let mut scroll = egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(prefs.autoscroll && caught.is_none());
@@ -984,11 +1006,11 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
         s.paused_at = s.paused_at.map(|_| s.next_seq.saturating_sub(1));
     }
     if copy {
-        s.last_copied = copy_text(&s.rows, &prefs.filters, s.paused_at, COPY_LINES);
+        s.last_copied = s.copy_lines(&prefs);
         ctx.copy_text(s.last_copied.clone());
     }
     if copy_report {
-        s.last_copied = report_text(&s.port_lines, s.dropped, &s.rows);
+        s.last_copied = s.report(&prefs);
         ctx.copy_text(s.last_copied.clone());
     }
     if pause != s.paused_at.is_some() {
