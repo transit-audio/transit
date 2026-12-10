@@ -164,12 +164,16 @@ pub(crate) struct Hosted {
     token: Arc<Token>,
     has_editor: bool,
     has_state: bool,
+    /// Inline host (ADR 0018 F.2, F.3): the instance is wrapped so its drop goes to the plug-in main
+    /// thread, but its editor and state handles are the plug-in's own, as before the wrapping: the
+    /// UI thread that asks for them is the main thread.
+    direct: bool,
 }
 
 impl Hosted {
-    pub(crate) fn new(inner: Box<dyn Plugin>, token: Arc<Token>, has_editor: bool, has_state: bool) -> Hosted {
+    pub(crate) fn new(inner: Box<dyn Plugin>, token: Arc<Token>, has_editor: bool, has_state: bool, direct: bool) -> Hosted {
         let info = inner.info();
-        Hosted { inner: Some(inner), info, token, has_editor, has_state }
+        Hosted { inner: Some(inner), info, token, has_editor, has_state, direct }
     }
 }
 
@@ -313,9 +317,15 @@ impl Plugin for Hosted {
         }
     }
     fn editor(&mut self) -> Option<Box<dyn PluginEditor>> {
+        if self.direct {
+            return self.inner.as_mut().and_then(|p| p.editor());
+        }
         self.has_editor.then(|| Box::new(RemoteEditor { token: Arc::clone(&self.token), header: None }) as Box<dyn PluginEditor>)
     }
     fn state_reader(&mut self) -> Option<Box<dyn PluginStateReader>> {
+        if self.direct {
+            return self.inner.as_mut().and_then(|p| p.state_reader());
+        }
         self.has_state.then(|| Box::new(RemoteState { token: Arc::clone(&self.token) }) as Box<dyn PluginStateReader>)
     }
     /// ADR 0064, decisions 3 and 6: the wrapped instance's; with no plug-in loaded, no output and
@@ -495,8 +505,6 @@ impl PluginEditor for RemoteEditor {
     }
 
     fn idle(&mut self) -> Vec<(String, f32)> {
-        // Inline (ADR 0018 F.3): the editor is idled when the UI asks, as before it was wrapped.
-        let _ran = crate::main_thread::idle_here(&self.token.host, self.token.key, true);
         std::mem::take(&mut *lock(&self.token.shared.edits))
     }
 
@@ -647,8 +655,6 @@ impl RemoteState {
 
 impl PluginStateReader for RemoteState {
     fn take_state_changed(&mut self) -> bool {
-        // Inline (ADR 0018 F.3): the state handle is asked when the UI asks, as before.
-        let _ran = crate::main_thread::idle_here(&self.token.host, self.token.key, false);
         self.token.shared.state_changed.swap(false, Ordering::AcqRel)
     }
 

@@ -676,10 +676,14 @@ impl Ctx {
     /// (a context no host hands out).
     fn adopt_as(&mut self, mut plugin: Box<dyn Plugin>, offline: bool) -> Result<(Box<dyn Plugin>, Arc<hosted::Token>), Box<dyn Plugin>> {
         let Some(worker) = self.worker.clone() else { return Err(plugin) };
+        // Inline (F.2, F.3): the UI thread is the main thread and keeps using the plug-in's own
+        // handles (`Hosted::editor`); none is kept here, and nothing ticks them.
+        let direct = self.host.upgrade().is_some_and(|h| h.main_worker.get().is_some_and(|m| Arc::ptr_eq(m, &worker)));
         // An offline instance opens no editor (a render shows none), and an editor's idle in the
         // tick would service it (ADR 0018 E.3): it keeps only its state handle and its service.
-        let (editor, service) = if offline { (None, plugin.offline_service()) } else { (plugin.editor(), None) };
-        let state = plugin.state_reader();
+        let service = if offline { plugin.offline_service() } else { None };
+        let editor = if offline || direct { None } else { plugin.editor() };
+        let state = if direct { None } else { plugin.state_reader() };
         let shared = Arc::new(EditorShared::new(editor.as_ref().is_some_and(|e| e.has_gui())));
         let name: Arc<str> = Arc::from(plugin.info().name);
         let key = self.next_key;
@@ -688,7 +692,7 @@ impl Ctx {
         self.entries.insert(key, Local { editor, state, shared: Arc::clone(&shared), name: Arc::clone(&name), offline: service });
         self.count_hosted();
         let token = hosted::Token::new(key, worker, shared, self.timeout, self.host.clone(), Arc::clone(&self.clock), name);
-        Ok((Box::new(hosted::Hosted::new(plugin, Arc::clone(&token), has_editor, has_state)), token))
+        Ok((Box::new(hosted::Hosted::new(plugin, Arc::clone(&token), has_editor, has_state, direct && !offline)), token))
     }
 
     /// Names the plug-in the running job works for (issue #205): a creation names the plug-in it

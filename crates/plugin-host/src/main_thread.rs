@@ -128,24 +128,3 @@ fn run_queued(inner: &Inner, ctx: &mut Ctx) -> usize {
     }
     ran
 }
-
-/// Inline mode: an instance's handles are idled when the UI asks (it did so on the unwrapped
-/// instance before section F.3), on the main thread, if the context is free: its editor (`editor`,
-/// from the editor proxy's `idle`), or the state handle of an instance without an editor (from the
-/// state proxy's `take_state_changed`). True when it ran.
-pub(crate) fn idle_here(host: &Weak<Inner>, key: u64, editor: bool) -> bool {
-    let Some(inner) = host.upgrade() else { return false };
-    if inner.main_worker.get().is_none() || !may_run_here(&inner) {
-        return false;
-    }
-    let Some(mut guard) = try_lock(&inner.inline) else { return false };
-    let Some(ctx) = guard.as_mut() else { return false };
-    let worker = ctx.worker.clone();
-    match ctx.local(key) {
-        Some(local) if local.editor.is_some() == editor => {
-            let _open = idle_local(local, worker.as_deref());
-            true
-        }
-        _ => false,
-    }
-}
