@@ -15,3 +15,15 @@ The device runs seven state-variable section ticks per channel and sample, three
 ## Conclusion
 
 Inside the target (3.37 times against at most 4). The exact gain conversion stays; the f32 fast variant ADR 0055 allows for an over-budget device is not needed.
+
+## Crossover sweep (ADR 0053 amendment, slice 1)
+
+A gliding crossover's coefficients are now recomputed every sample for the length of its glide (decision 2.5 as amended). The bench gained a third run in which automation moves both crossovers every block, so both glide for the whole run (the worst case). Same setup, measured in one session before and after the change, on a machine loaded with other builds (the Compressor's own figure moved from 0.262 % to 0.348 % between the two sessions, so compare the ratios within a session):
+
+| Session | Compressor | Multiband Dynamics at rest | Both crossovers swept | Swept / at rest |
+|---|---:|---:|---:|---:|
+| Before (16-sample update) | 0.262% | 0.961% (3.67x) | 0.988% (3.78x) | 1.03 |
+| After (every sample while gliding) | 0.348% | 1.175% (3.38x) | 1.463% (4.21x) | 1.25 |
+
+At rest nothing changes. A continuous sweep of both crossovers costs about a quarter more than the device at rest, and on this loaded machine that is just above four times the Compressor; the decision 11 target is stated for the device as inserted, which stays inside it. A finer fixed tick was not taken: the per-sample update clears decision 14's -60 dB bound by 18.6 dB (Low · Mid) and 28.1 dB (Mid · High), and costs only while automation moves a crossover.
+
