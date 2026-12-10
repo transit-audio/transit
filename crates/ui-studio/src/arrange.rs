@@ -513,6 +513,9 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     layout.add_group = r4(add_g);
     layout.add_more = r4(add_more);
     ui.painter().line_segment([pos2(list.max.x, full.min.y), pos2(list.max.x, full.max.y)], Stroke::new(1.0, TOKENS.line));
+    // The column's edge: after the headers, so its band wins over them, and before the timeline,
+    // so the line where the two meet stays the timeline's (#516).
+    header_edge::interact(app, ui, full, hw, &mut layout);
 
     // The grid is computed and painted once. View > Grid Over Clips only moves its layer: above the
     // clips instead of beneath them (#302). View > Show Grid Lines off hides it in both layers; the
@@ -543,8 +546,8 @@ fn arrangement(app: &mut StudioApp, ui: &mut Ui) {
     overlays(app, ui, &s, map, ruler, tl, &rows, &geo, &mut layout);
     scroll_and_zoom(app, ui, map, full, tl, content_h);
     follow_playhead(app, map, tl);
-    // Last, so the edge's band wins over the header, ruler and lane beside it and its line is on top.
-    header_edge::show(app, ui, full, hw, &mut layout);
+    // Last, so the edge's line is on top.
+    header_edge::paint(ui, full, &layout);
     layout.loop_view = std::mem::take(&mut app.arrange.layout.loop_view);
     app.arrange.layout = layout;
 }

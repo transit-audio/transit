@@ -337,15 +337,23 @@ fn the_edge_resizes_the_column_within_its_range_and_a_double_click_resets_it() {
         let steps = r.undo_len();
         let band = rect(r.app.arrange.layout.header_edge);
         assert_eq!(band.width(), 6.0, "{zoom}x: the hit band");
-        assert_eq!(band.center().x, r.app.arrange.layout.track_list[2], "{zoom}x: centered on the edge");
+        assert_eq!(band.max.x, r.app.arrange.layout.track_list[2], "{zoom}x: on the headers' side of the edge");
+        let edge = band.max.x;
         assert_eq!(band.min.y, r.app.arrange.layout.ruler[1], "{zoom}x: from the ruler's top");
         assert_eq!(band.max.y, r.app.arrange.layout.track_list[3], "{zoom}x: to the bottom");
         assert!(r.app.arrange.layout.header_edge_line.is_none(), "{zoom}x: no mark at rest");
         let y = (r.row(t).header[1] + r.row(t).header[3]) / 2.0;
+        // The line where the column meets the timeline, and the timeline's first points, are the
+        // timeline's (a clip's start-trim zone lies there).
+        for x in [edge, edge + 1.0] {
+            r.frame(vec![Event::PointerMoved(pos2(x, y))]);
+            r.frames(2);
+            assert!(r.app.arrange.layout.header_edge_line.is_none(), "{zoom}x: {x} is the timeline's");
+        }
         r.frame(vec![Event::PointerMoved(pos2(band.center().x, y))]);
         r.frames(2);
         let line = r.app.arrange.layout.header_edge_line.map(rect).expect("hovered: the line");
-        assert_eq!((line.width(), line.center().x), (2.0, band.center().x), "{zoom}x: a 2-point line on the edge");
+        assert_eq!((line.width(), line.center().x), (2.0, edge), "{zoom}x: a 2-point line on the edge");
         assert_eq!(r.cursor, CursorIcon::ResizeHorizontal, "{zoom}x: the resize cursor");
         assert_eq!(r.fills_at(line).first().map(|f| f.fill), Some(TOKENS.accent), "{zoom}x: in signal");
         // Live: mid-drag the column already follows.
@@ -360,13 +368,13 @@ fn the_edge_resizes_the_column_within_its_range_and_a_double_click_resets_it() {
         r.frames(2);
         assert_eq!(r.app.arrange.layout.track_list[2] - r.app.arrange.layout.track_list[0], 296.0, "{zoom}x: kept");
         for (dx, want) in [(-300.0, 236.0), (1000.0, 480.0), (-44.0, 436.0)] {
-            let x = r.app.arrange.layout.track_list[2];
+            let x = r.app.arrange.layout.track_list[2] - 3.0;
             r.drag(pos2(x, y), pos2(x + dx, y));
             assert_eq!(r.app.ui.header_width, want, "{zoom}x: a drag by {dx}");
             assert_eq!(r.app.arrange.layout.track_list[2] - r.app.arrange.layout.track_list[0], want, "{zoom}x: drawn");
         }
         // Double-click: the default.
-        let at = pos2(r.app.arrange.layout.track_list[2], y);
+        let at = pos2(r.app.arrange.layout.track_list[2] - 3.0, y);
         r.frame(vec![Event::PointerMoved(at)]);
         for _ in 0..2 {
             r.frame(vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Default::default() }]);
@@ -386,7 +394,7 @@ fn the_width_survives_a_view_state_save_and_reload_and_a_stored_160_loads_as_236
     let mut r = Rig::new(1.0, 236.0);
     let t = r.track("audio", "Vox");
     r.frames(3);
-    let x = r.app.arrange.layout.track_list[2];
+    let x = r.app.arrange.layout.track_list[2] - 3.0;
     let y = center(r.row(t).header).y;
     r.drag(pos2(x, y), pos2(x + 64.0, y));
     assert_eq!(r.app.ui.header_width, 300.0);
@@ -528,8 +536,9 @@ fn a_compact_header_shows_the_letter_chip_for_a_writing_mode_only() {
     }
 }
 
-/// No two click targets of a header overlap at any tested width, depth or scale, with every track
-/// and group in a writing mode (the chip in each of its forms) and the lanes open on some.
+/// No two click targets of a header overlap, the column edge's band included, at any tested width,
+/// depth or scale, with every track and group in a writing mode (the chip in each of its forms) and
+/// the lanes open on some.
 #[test]
 fn no_two_click_targets_of_a_header_overlap() {
     for zoom in crate::layout_gate::SCALES {
@@ -558,6 +567,7 @@ fn no_two_click_targets_of_a_header_overlap() {
                     ("volume", row.volume),
                     ("freeze", row.freeze_button),
                     ("takes", row.takes),
+                    ("edge", [r.app.arrange.layout.header_edge[0], row.header[1], r.app.arrange.layout.header_edge[2], row.header[3]]),
                 ];
                 let drawn: Vec<(&str, Rect)> = targets.iter().filter(|(_, x)| x[2] > x[0]).map(|(n, x)| (*n, rect(*x))).collect();
                 assert!(drawn.len() >= 7, "{what}: the header's controls are drawn {drawn:?}");

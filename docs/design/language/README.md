@@ -467,9 +467,9 @@ The take being recorded grows on each armed lane where it will be placed, as a c
 ### Column resize edge
 A boundary the user drags to resize a column: the track headers against the timeline (#516).
 
-- **Hit band:** 6 wide, centered on the edge, over the column's full height, the ruler corner included (`resizeEdge.hit`).
+- **Hit band:** 6 wide on the column's side of the edge, over the column's full height, the ruler corner included (`resizeEdge.hit`). The line where the column meets the timeline and the timeline's first points stay the timeline's: a clip that starts at the view's left edge keeps its whole start-trim zone, and the header's own controls end 6 or more before its edge.
 - **At rest:** no mark; the two grounds show the edge.
-- **Hover and drag:** a 2 `signal` line along the whole edge and the horizontal-resize cursor: the look of a lane's height handle (its 2 `signal` line and the vertical-resize cursor). Tooltip after 500 ms: "Drag to resize the track headers; double-click to reset".
+- **Hover and drag:** a 2 `signal` line centered on the edge, along its whole length, and the horizontal-resize cursor: the look of a lane's height handle (its 2 `signal` line and the vertical-resize cursor). Tooltip after 500 ms: "Drag to resize the track headers; double-click to reset".
 - **Drag:** the column reflows live: what is anchored to its far edge (the toggles, the mode chip, the volume readout) rides it, and the extra width goes to the stretchable text (names, lane pickers). Kept within the column's range: the track headers 236 to 480, default 236 (`arrangement.headerWidth`). The narrowest is the default: at 160 the header was not legible.
 - **Double-click:** resets to the default.
 - **Persistence:** a per-machine view setting (`header_width` in `ui.json`, saved with the other view settings), never in the session or its undo history. A stored width outside the range loads clamped into it.

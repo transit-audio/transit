@@ -64,10 +64,12 @@ fn an_internal_track_header_shows_no_destination() {
 
 #[test]
 fn a_narrow_header_hides_the_label_and_keeps_the_dot() {
-    let (mut app, ctx) = rig(true);
-    let shown = texts(&mut app, &ctx, 160.0);
-    assert!(!shown.iter().any(|t| t.contains("Synth OUT")), "{shown:?}");
-    assert!(shown.iter().any(|t| t == "Lead"), "{shown:?}");
+    // The narrowest header (236, #516) beside an instrument's subtitle leaves room for the dot only.
+    let (mut app, ctx) = instrument_rig();
+    let (texts, dots) = shapes(&mut app, &ctx, 236.0);
+    assert!(!texts.iter().any(|(t, _)| t.contains("Synth OUT")), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == "Keys"), "{texts:?}");
+    assert_eq!(dots.len(), 1, "the dot stays");
 }
 
 #[test]
@@ -129,7 +131,7 @@ fn shapes(app: &mut StudioApp, ctx: &egui::Context, header_width: f32) -> (Vec<(
 
 #[test]
 fn the_chip_never_lands_on_the_subtitle() {
-    for width in [160.0, 200.0, 236.0, 300.0] {
+    for width in [236.0, 300.0, 358.0, 480.0] {
         let (mut app, ctx) = instrument_rig();
         let (texts, dots) = shapes(&mut app, &ctx, width);
         let subtitle = texts.iter().find(|(t, _)| t == "Macro Oscillator").unwrap_or_else(|| panic!("subtitle at {width}: {texts:?}")).1;
@@ -139,13 +141,29 @@ fn the_chip_never_lands_on_the_subtitle() {
         for (t, r) in texts.iter().filter(|(t, _)| t.contains("Synth OUT")) {
             assert!(!r.intersects(subtitle), "{t} {r:?} overlaps subtitle {subtitle:?} at {width}");
         }
-        if width >= 236.0 {
-            assert_eq!(dots.len(), 1, "the dot is drawn when it fits, at {width}");
-        }
+        assert_eq!(dots.len(), 1, "the dot is drawn when it fits, at {width}");
     }
-    // The narrow header draws no chip shape at all.
+    // With no room even for the dot (the track three groups deep at the narrowest header, 236),
+    // no chip shape is drawn at all.
     let (mut app, ctx) = instrument_rig();
-    assert!(shapes(&mut app, &ctx, 160.0).1.is_empty());
+    let keys = app.engine.session().tracks[0].id;
+    let groups: Vec<transit_model::TrackId> = (0..3)
+        .map(|k| {
+            transit_model::TrackId(app.run("track.new", json!({"kind": "audio", "name": format!("G{k}")})).unwrap()["tracks"][0].as_u64().unwrap())
+        })
+        .collect();
+    let mut s = app.engine.session().clone();
+    for (k, g) in groups.iter().enumerate() {
+        s.track_mut(*g).unwrap().kind = transit_model::TrackKind::Folder;
+        s.track_mut(*g).unwrap().folder = k.checked_sub(1).map(|p| groups[p]);
+    }
+    s.track_mut(keys).unwrap().folder = Some(groups[2]);
+    let moved = s.tracks.remove(s.track_index(keys).unwrap());
+    s.tracks.push(moved);
+    app.engine.replace_session(s);
+    let (texts, dots) = shapes(&mut app, &ctx, 236.0);
+    assert!(texts.iter().any(|(t, _)| t == "Macro Oscillator"), "the deep track is shown: {texts:?}");
+    assert!(dots.is_empty(), "no room for the dot: {dots:?}");
 }
 
 #[test]

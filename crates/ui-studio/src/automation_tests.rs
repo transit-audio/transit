@@ -435,9 +435,7 @@ fn the_mode_menu_sets_the_track_mode_as_one_step() {
 fn clicking_a_fader_highlights_its_open_lane_and_the_readout_follows_playback() {
     let mut t = T::new();
     let a = t.with_lane();
-    // 6 points into the lane: its first 3 are the header column's resize edge (#516).
-    let start = t.at(a, "volume", 0.0, 0.2);
-    t.double((start.0 + 6.0, start.1));
+    t.double(t.at(a, "volume", 0.0, 0.2));
     t.double(t.at(a, "volume", 0.5, 0.9));
     t.app.ui.show_mixer = true;
     t.frames(3);

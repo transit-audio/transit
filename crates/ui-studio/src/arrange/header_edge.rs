@@ -1,5 +1,7 @@
 //! The edge between the track headers and the timeline (#516): drag it to resize the header
-//! column, double-click it to reset. A 6-point hit band from the ruler's top to the bottom; at rest
+//! column, double-click it to reset. A 6-point hit band from the ruler's top to the bottom, on the
+//! headers' side of the edge (the timeline's first points are a clip's start-trim zone; the
+//! header's own controls end 6 or more before its edge); at rest
 //! nothing marks it (the two grounds show the edge); on hover and while dragging a 2-point `signal`
 //! line runs down it with the horizontal-resize cursor, the look of a lane's height handle. The
 //! headers reflow live. The width is per machine view state (`UiState::header_width`, in
@@ -20,10 +22,11 @@ pub(crate) fn deserialize_width<'de, D: serde::Deserializer<'de>>(d: D) -> Resul
     <f32 as serde::Deserialize>::deserialize(d).map(clamp)
 }
 
-/// The edge of the column `hw` wide at the left of `full`: its band, its line and its gestures.
-pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, full: Rect, hw: f32, layout: &mut Layout) {
+/// The edge of the column `hw` wide at the left of `full`: its band and its gestures; where its
+/// line goes while it is hovered or dragged (`layout.header_edge_line`, painted by [`paint`]).
+pub(super) fn interact(app: &mut StudioApp, ui: &mut Ui, full: Rect, hw: f32, layout: &mut Layout) {
     let x = full.min.x + hw;
-    let band = Rect::from_min_max(pos2(x - th::EDGE_HIT / 2.0, full.min.y), pos2(x + th::EDGE_HIT / 2.0, full.max.y));
+    let band = Rect::from_min_max(pos2(x - th::EDGE_HIT, full.min.y), pos2(x, full.max.y));
     let resp = ui.interact(band, ui.id().with("header_edge"), Sense::click_and_drag());
     crate::help::hover(ui, &resp, crate::help::Id::ArrangeHeaderWidth);
     let resp = resp.on_hover_text("Drag to resize the track headers; double-click to reset");
@@ -47,8 +50,14 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, full: Rect, hw: f32, layout
     if hot {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         let line = Rect::from_min_max(pos2(x - th::EDGE_LINE / 2.0, full.min.y), pos2(x + th::EDGE_LINE / 2.0, full.max.y));
-        ui.painter().with_clip_rect(full).rect_filled(line, 0.0, TOKENS.accent);
         layout.header_edge_line = Some(r4(line));
     }
     layout.header_edge = r4(band);
+}
+
+/// The edge's 2-point `signal` line while it is hovered or dragged, over everything beside it.
+pub(super) fn paint(ui: &Ui, full: Rect, layout: &Layout) {
+    if let Some(line) = layout.header_edge_line {
+        ui.painter().with_clip_rect(full).rect_filled(Rect::from_min_max(pos2(line[0], line[1]), pos2(line[2], line[3])), 0.0, TOKENS.accent);
+    }
 }
