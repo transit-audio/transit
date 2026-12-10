@@ -58,9 +58,6 @@ not, in the red of a record-armed button; how depends on the header's height:
 - **46 points and taller:** the word, filled red. Where the name needs the room (deep inside
   groups) the first letter (T, L, W), and narrower still a red dot on **A**.
 - **24 to 45 points:** the letter, left of the header's buttons.
-- **Under 24 points:** the letter on a small red tile, right of the name; click it to change the
-  mode. The status dot beside it keeps its own meaning (red: armed; blue: input monitor or a
-  stalled plug-in).
 
 Off and Read show only on a header 46 points or taller, while the lanes are open (A on). On a
 header under 46 points, hovering the name lists the mode too. A group's mode is its own bus's, not
@@ -68,7 +65,9 @@ its members'.
 
 ## Arrangement: track height
 
-Drag the bottom edge of a track header to resize its main row from 16 to 440 points.
+Drag the bottom edge of a track header to resize its main row from 24 to 440 points. No track
+is ever shorter than 24 points, the height where its name and buttons fit on one line; a
+session saved with shorter tracks opens with them at 24.
 Hold **Alt** (Option on macOS) when starting the drag to resize every track together,
 including hidden tracks and tracks inside collapsed folders. Selection does not change the target.
 Returning to the starting height before release restores each original height.
@@ -79,7 +78,8 @@ Drag an automation lane's bottom edge to change its proportion; collapsing and r
 lanes keeps that proportion until the session closes.
 
 In the arrangement, **Alt+=** or **Alt+-** steps every track to the next taller or shorter
-preset. **View > Track Height** offers **Increase All**, **Decrease All**, and
+preset (24, 46, 88, 132, 220 and 440 points); at 24 a further **Alt+-** leaves a track as it
+is. **View > Track Height** offers **Increase All**, **Decrease All**, and
 **Reset Track Heights**. Reset returns every track to 46 points, keeps lane proportions
 and horizontal zoom, and can be undone. Each drag or wheel gesture makes one undo step.
 

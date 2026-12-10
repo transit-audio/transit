@@ -97,6 +97,8 @@ Plus means the **+** key (including a numeric keypad); Shift+Plus covers keyboar
 typing **+** takes Shift. Interface zoom multiplies or divides the current size by 1.1,
 within 75% to 300%; reset restores 100%. The setting is saved per machine. Plain arrangement
 zoom changes the timeline scale, while interface zoom changes all widgets and painted text.
+Increase and Decrease Track Heights step every track to the next preset (24, 46, 88, 132, 220
+and 440 points); 24 points is the smallest track height, where Decrease leaves a track as it is.
 
 Preset sizes and the current value are in **View > Appearance > Interface zoom**.
 See the [user guide](user-guide.md) for display scaling and plug-in editor behavior.

@@ -5,7 +5,7 @@ link = "user-guide.md"
 [[entry]]
 id = "view.track_height"
 name = "Track Height"
-text = "Increase All and Decrease All step every track independently. Reset Track Heights returns every track to 46 points. Automation and take lanes follow their parent."
+text = "Increase All and Decrease All step every track independently through the heights 24, 46, 88, 132, 220 and 440 points; a track at 24, the smallest, stays there. Reset Track Heights returns every track to 46 points. Automation and take lanes follow their parent."
 key = "Alt+= or Alt+-"
 
 [[entry]]

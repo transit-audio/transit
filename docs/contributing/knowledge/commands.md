@@ -34,7 +34,7 @@ response, plus selected-track `track.height_up/down {tracks?}` returning `{"chan
 It adds all-track `track.height_zoom {direction: "in" | "out"}` and `track.height_reset {}`,
 both returning `{"changed": n}`, and read-only `query.track_heights {}` returning session-order
 `{"tracks":[{"id":1,"height":"Small","points":46}]}`, including hidden tracks.
-Numeric requests clamp to 16..440 and round halves up before preset snapping. An unchanged numeric
+Numeric requests clamp to 24..440 (24 is the minimum track height, #516) and round halves up before preset snapping. An unchanged numeric
 height preserves the stored variant; an explicit preset or Reset can replace an equal-size Custom/Fit.
 Requests validate all targets and values before editing. No-ops do not borrow the mutable session.
 Slice 2's drag/wheel will use explicit track IDs and

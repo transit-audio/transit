@@ -109,9 +109,11 @@ hash (ADR 0047 decision 4.5).
 ## Track-height format (#314, slice 1)
 
 [ADR 0044](../../adr/0044-vertical-track-zoom.md) uses the already serialized
-`Track.height`, retaining all seven presets, `Custom(u16)` and `Fit(u16)` with their existing serde
+`Track.height`, retaining the presets, `Custom(u16)` and `Fit(u16)` with their existing serde
 spellings. No new variant, `needs` entry or format-version bump is needed. Both payload variants
-read as 16..440 points without rewriting out-of-range payloads merely on load/save. New tracks
+read as 24..440 points without rewriting out-of-range payloads merely on load/save. The 16-point
+Micro preset was retired with the 24-point minimum track height (#516): its spelling still reads,
+as Mini, and is saved as Mini. New tracks
 and Reset use Small (46); a missing field defaults to Medium (88). In slice 2, existing Medium files
 will visibly change from the old uniform 46-point view to 88, deliberately preserving stored preset
 meaning. Existing corpus files remain unchanged and must load, round-trip and draw at those points.

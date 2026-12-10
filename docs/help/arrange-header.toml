@@ -48,7 +48,7 @@ key = "A"
 [[entry]]
 id = "arrange_header.mode"
 name = "Automation mode"
-text = "The track's automation mode, for every lane of the track: Off ignores the lanes, Read plays them, Touch writes a control while you hold it, Latch writes from the first move until Stop, Write writes Volume and any moved control while playing. Touch, Latch and Write show with the lanes open or closed, in the Record color: on a full header (46 points and taller) as the word, or where the name needs the room as a letter or a dot on A; on a short header (24 to 45 points) as the letter left of its buttons; on a header under 24 points as a small red tile with the letter, right of the name and beside the status dot (the dot still means armed, monitoring or a stalled plug-in). Off and Read show only on a full header with the lanes open. Click the word, the letter or the tile to change; the same menu is on A's right-click (Shift+F10 from the keyboard) and in the track menu."
+text = "The track's automation mode, for every lane of the track: Off ignores the lanes, Read plays them, Touch writes a control while you hold it, Latch writes from the first move until Stop, Write writes Volume and any moved control while playing. Touch, Latch and Write show with the lanes open or closed, in the Record color: on a full header (46 points and taller) as the word, or where the name needs the room as a letter or a dot on A; on a short header (24 to 45 points) as the letter left of its buttons. Off and Read show only on a full header with the lanes open. Click the word or the letter to change; the same menu is on A's right-click (Shift+F10 from the keyboard) and in the track menu."
 
 [[entry]]
 id = "arrange_header.width"
@@ -96,4 +96,4 @@ link = "user-guide.md#takes-and-comping"
 [[entry]]
 id = "arrange_header.height"
 name = "Track height"
-text = "Drag the bottom edge to resize this track. Alt-drag resizes every track. Alt-wheel over a main row changes only that track, eight points per notch."
+text = "Drag the bottom edge to resize this track, from 24 to 440 points; no track is shorter than 24, where its name and buttons fit on one line. Alt-drag resizes every track. Alt-wheel over a main row changes only that track, eight points per notch."
