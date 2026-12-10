@@ -847,11 +847,22 @@ impl Handles {
 
     /// With no audio device, keep callback-owned states instead of waiting for a reply.
     pub fn capture_states_with_audio(&mut self, audio: bool) -> PluginStates {
+        self.capture_some_states(audio, None)
+    }
+
+    /// [`Self::capture_states_with_audio`] of the slots in `only` alone (issue #786: the save
+    /// question's second read of the plug-ins whose bytes changed).
+    pub fn capture_states_of(&mut self, audio: bool, only: &[(TrackId, usize)]) -> PluginStates {
+        self.capture_some_states(audio, Some(only))
+    }
+
+    fn capture_some_states(&mut self, audio: bool, only: Option<&[(TrackId, usize)]>) -> PluginStates {
         let deadline = Instant::now() + self.save_deadline;
         let mut unrefreshed = Vec::new();
         let states = self
             .active
             .iter()
+            .filter(|(k, _)| only.is_none_or(|only| only.contains(k)))
             .filter_map(|(&(track, slot), &generation)| {
                 let entry = self.entries.get_mut(&(track, generation))?;
                 if entry.refused {

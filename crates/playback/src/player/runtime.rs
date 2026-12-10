@@ -559,6 +559,16 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
         }
         Ok(if audio { self.handles.capture_states() } else { self.handles.capture_states_with_audio(false) })
     }
+    /// [`Handles::capture_states_of`] for the exact confirmed document, as [`Self::capture_states`].
+    pub fn capture_states_of(&mut self, expected: &Arc<Session>, audio: bool, only: &[(TrackId, usize)]) -> Result<PluginStates, PlayerError> {
+        if self.faulted() {
+            return Err(PlayerError::Faulted);
+        }
+        if !Arc::ptr_eq(expected, &self.requested) || self.confirmed != Some(self.control.sessions.bridge.active()) {
+            return Err(PlayerError::SessionPending);
+        }
+        Ok(self.handles.capture_states_of(audio, only))
+    }
     /// [`Handles::capture_states_timed`] for the exact confirmed document, as [`Self::capture_states`].
     pub fn capture_states_timed(
         &mut self,

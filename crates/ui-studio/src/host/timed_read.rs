@@ -15,7 +15,9 @@
 //!   ([`StudioApp::stable_read`]) and this read covered every plug-in, the changed ones are read
 //!   once more at once, and the engine learns the byte positions where the two reads disagree
 //!   (`transit_engine` `dirty.rs`). Only that immediate pair teaches it: two reads two minutes apart
-//!   cannot tell a plug-in's noise from a user working in its own window.
+//!   cannot tell a plug-in's noise from a user working in its own window. A plug-in whose editor
+//!   window is open is not read again and teaches nothing here: a control held in that window is
+//!   no gesture the host can see. The save question still learns from it.
 //! - **Noisy** plug-in: one whose state bytes changed on two timed reads in a row while the session
 //!   was clean in that sense, so with no notice and no parameter edit (the bytes carry a timestamp,
 //!   an id, a window position). Unless the engine can mask its noise, the timed read skips it for
@@ -131,10 +133,13 @@ impl StudioApp {
         let budget = self.state_guard.timed_budget;
         let read = p.capture_states_timed(&session, budget, &skip);
         // The immediate second read, of the changed plug-ins only, when this read covered every
-        // plug-in (so the read's cursor moving is harmless).
+        // plug-in (so the read's cursor moving is harmless). A plug-in whose own editor window is
+        // open teaches nothing here: the user may be holding a control in it, which the host does
+        // not see as a gesture (the save question still learns from it).
         let mut second = None;
         if stable && let Ok((first, true)) = &read {
-            let changed = self.changed_states(first);
+            let mut changed = self.changed_states(first);
+            changed.retain(|&(t, slot, _)| !p.editor_open(t, slot));
             if !changed.is_empty() {
                 let unchanged = first.iter().map(|(t, slot, _)| (*t, *slot)).filter(|k| !changed.iter().any(|(t, slot, _)| (*t, *slot) == *k));
                 let others: Vec<(TrackId, usize)> = skip.iter().copied().chain(unchanged).collect();

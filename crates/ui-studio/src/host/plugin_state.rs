@@ -141,8 +141,11 @@ impl StudioApp {
         let mut second = None;
         if stable && let Ok(first) = &states {
             let changed = self.changed_states(first);
+            // Only the changed plug-ins are read again, so the question does not read every
+            // plug-in twice.
+            let only: Vec<(TrackId, usize)> = changed.iter().map(|&(t, slot, _)| (t, slot)).collect();
             if !changed.is_empty()
-                && let Ok(again) = p.capture_states(&session)
+                && let Ok(again) = p.capture_states_of(&session, &only)
             {
                 for name in p.take_unrefreshed_states() {
                     if !busy.contains(&name) {

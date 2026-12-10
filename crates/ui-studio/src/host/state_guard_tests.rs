@@ -31,13 +31,15 @@ struct Live {
     drifting: AtomicBool,
     reads: AtomicU64,
     /// Fixed-position noise: the state is padded to [`NOISE_LEN`] bytes and the bytes at
-    /// [`NOISE_AT`] differ on every read (the reported plug-in's case: a few bytes of about 300 KB).
+    /// [`NOISE_AT`] differ on every read.
     noise: AtomicBool,
     /// A change elsewhere: when not 0, this byte at [`ELSEWHERE_AT`] (padded as for noise), as a
     /// change the user made in the plug-in's own window that it does not report.
     elsewhere: AtomicU8,
     /// Every byte of the (padded) state differs on every read.
     wild: AtomicBool,
+    /// Its editor handle reports its window open (the window itself is not made).
+    editor_open: AtomicBool,
 }
 
 /// The padded length of a noisy fake's state, its noise positions and its "elsewhere" byte.
@@ -160,7 +162,8 @@ impl PluginStateReader for Reader {
     }
 }
 
-/// A closed, headless editor handle that passes on the fake's notice.
+/// A headless editor handle that passes on the fake's notice; closed unless the test says its
+/// window is open.
 struct Editor {
     live: Arc<Live>,
 }
@@ -174,7 +177,7 @@ impl PluginEditor for Editor {
     }
     fn close(&mut self) {}
     fn is_open(&self) -> bool {
-        false
+        self.live.editor_open.load(Ordering::Relaxed)
     }
     fn idle(&mut self) -> Vec<(String, f32)> {
         Vec::new()

@@ -59,6 +59,30 @@ fn a_byte_outside_the_learned_positions_is_a_modification() {
     assert!(e.is_dirty(), "a byte elsewhere changed");
 }
 
+/// Review r2 SF1: a real edit that changes the state's length (a preset switch) is a
+/// modification; after it is saved, a pair of reads that agree on the new length learns afresh, so
+/// the noise is masked again instead of the device staying unmaskable. Back at the old length
+/// nothing is masked until it is learned there.
+#[test]
+fn a_saved_length_change_relearns_the_noise_at_the_new_length() {
+    let (mut e, t, uid) = hosted(&noisy(1024, 1, 7));
+    e.learn_state_noise(t, uid, &noisy(1024, 2, 7), &noisy(1024, 3, 7));
+    store(&mut e, t, &noisy(1500, 4, 9));
+    assert!(e.is_dirty(), "the length-changing edit is a modification");
+    e.learn_state_noise(t, uid, &noisy(1500, 4, 9), &noisy(1500, 5, 9));
+    assert_eq!(e.state_noise_positions(t, uid), Some(3), "learned afresh at the new length");
+    e.mark_clean();
+    store(&mut e, t, &noisy(1500, 6, 9));
+    assert!(!e.is_dirty(), "after the save only learned bytes differ");
+    store(&mut e, t, &noisy(1024, 7, 9));
+    assert!(e.is_dirty(), "the old length is a change against the saved state");
+    // Unmaskable stays unmaskable: a later pair that agrees on a length does not undo it.
+    e.learn_state_noise(t, uid, &noisy(1024, 8, 9), &noisy(1023, 9, 9));
+    assert!(e.state_noise_unmaskable(t, uid));
+    e.learn_state_noise(t, uid, &noisy(1024, 8, 9), &noisy(1024, 9, 9));
+    assert!(e.state_noise_unmaskable(t, uid), "relearning starts only from learned positions");
+}
+
 /// So is a length change.
 #[test]
 fn a_length_change_is_a_modification() {

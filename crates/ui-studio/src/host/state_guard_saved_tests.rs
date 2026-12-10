@@ -242,3 +242,92 @@ fn a_save_while_playing_saves() {
     r.frames(20);
     assert!(r.app.save(), "Save while playing saves: {}", r.app.status.shown());
 }
+
+/// Review r2 SF1: a real edit that changes the plug-in's state length (a preset switch) asks, as it
+/// must; after it is saved, closing with nothing changed does not ask (the noise is learned again
+/// at the new length instead of the plug-in staying unmaskable for the session).
+#[test]
+fn after_a_saved_length_change_the_close_question_does_not_ask() {
+    let (mut r, live, dir) = noisy_saved("saved-noise-relearn");
+    assert!(!r.app.unsaved_changes(), "the noise is learned at the first length");
+    r.frames(4);
+    let mut preset = b"another preset".to_vec();
+    preset.resize(NOISE_LEN + 64, 1);
+    live.set(&preset);
+    assert!(r.app.unsaved_changes(), "the length-changing edit asks");
+    // The question stored the new state: the player confirms that document before the save.
+    r.until_loaded(1);
+    save(&mut r, &dir);
+    r.frames(4);
+    assert!(!r.app.unsaved_changes(), "Save, then close with nothing changed, does not ask");
+    let (t, uid) = device(&r);
+    assert_eq!(r.app.engine.state_noise_positions(t, uid), Some(NOISE_AT.len()), "learned at the new length");
+    r.app.run_or_ask("app.quit", json!({}));
+    assert!(r.app.dialog.is_none(), "Quit does not ask");
+}
+
+/// Review r2 guard: the timed read learns nothing from a plug-in whose own editor window is open
+/// (a control held there is no gesture the host sees) and does not read it a second time; the
+/// save question still learns from it. With the window closed the timed read learns.
+#[test]
+fn the_timed_read_learns_nothing_while_the_plugins_editor_is_open() {
+    let (mut r, live, dir) = noisy_saved("saved-noise-editor");
+    r.app.autosave_dir = Some(dir.join("Autosave"));
+    let (t, uid) = device(&r);
+    live.editor_open.store(true, Ordering::Relaxed);
+    assert!(r.app.player.as_ref().unwrap().editor_open(t, transit_mix::INSTRUMENT_SLOT), "the host sees the window open");
+    let before = live.reads.load(Ordering::Relaxed);
+    timed(&mut r);
+    assert_eq!(live.reads.load(Ordering::Relaxed) - before, 1, "read once, not again to learn");
+    assert_eq!(r.app.engine.state_noise_positions(t, uid), None, "nothing learned with its editor open");
+    r.until_loaded(1);
+    assert!(!r.app.unsaved_changes(), "the question learns with the editor open");
+    assert_eq!(r.app.engine.state_noise_positions(t, uid), Some(NOISE_AT.len()));
+
+    let (mut r, _live, dir) = noisy_saved("saved-noise-editor-closed");
+    r.app.autosave_dir = Some(dir.join("Autosave"));
+    let (t, uid) = device(&r);
+    timed(&mut r);
+    assert_eq!(r.app.engine.state_noise_positions(t, uid), Some(NOISE_AT.len()), "with the editor closed the timed read learns");
+}
+
+/// The question reads again only the plug-ins whose bytes changed: an unchanged one is read once.
+#[test]
+fn the_question_reads_an_unchanged_plugin_once() {
+    let mut r = rig(true);
+    let t = r.t;
+    r.app.engine.session_mut().track_mut(t).unwrap().mixer.inserts[0] = Some(transit_model::Insert::new(ID));
+    r.wait_made(2, |app| app.player.as_ref().unwrap().live_name(t, 0).is_some() && app.player.as_ref().unwrap().plays(&app.engine.session_arc()));
+    r.app.capture_plugin_states().unwrap();
+    r.until_loaded(2);
+    r.app.engine.mark_clean();
+    let (noisy, quiet) = {
+        let list = r.made.instances.lock().unwrap();
+        (Arc::clone(&list[0].1), Arc::clone(&list[1].1))
+    };
+    noisy.noise.store(true, Ordering::Relaxed);
+    let (n, q) = (noisy.reads.load(Ordering::Relaxed), quiet.reads.load(Ordering::Relaxed));
+    let _ = r.app.unsaved_changes();
+    assert_eq!(noisy.reads.load(Ordering::Relaxed) - n, 2, "the changed plug-in is read twice");
+    assert_eq!(quiet.reads.load(Ordering::Relaxed) - q, 1, "the unchanged plug-in is read once");
+}
+
+/// KNOWN LIMIT, not a goal (the known issue for #786): a change the plug-in does not report, made
+/// only in its own window and touching only bytes already learned as its noise, does not make
+/// closing ask to save. The bytes are still stored, so a Save keeps them.
+#[test]
+fn known_limit_an_unreported_change_only_at_learned_noise_bytes_does_not_ask() {
+    let (mut r, live, _dir) = noisy_saved("saved-noise-limit");
+    assert!(!r.app.unsaved_changes(), "the noise is learned first");
+    r.frames(4);
+    live.noise.store(false, Ordering::Relaxed);
+    let mut edited = b"factory".to_vec();
+    edited.resize(NOISE_LEN, 0);
+    for at in NOISE_AT {
+        edited[at] = 0x5a;
+    }
+    live.set(&edited);
+    assert!(!r.app.unsaved_changes(), "the known limit: this change is taken for noise");
+    let stored = r.app.engine.session().track(r.t).unwrap().instrument.as_ref().unwrap().state_bytes().unwrap();
+    assert_eq!(stored, edited, "the changed bytes are stored all the same");
+}

@@ -10,8 +10,10 @@
 //! - The host reads such a device twice with nothing done in between (no playback, recording,
 //!   open gesture or plug-in loading) and hands both reads to [`Engine::learn_state_noise`]. When
 //!   the two reads have the same length, the positions where they differ are learned as varying
-//!   positions of that device. The set only grows, is kept per device instance (track and uid, so
-//!   a duplicated track's copy learns its own) and is forgotten when the session is replaced.
+//!   positions of that device. The set only grows while the length stays; a pair of one other
+//!   length (a real edit changed it, such as a preset switch) starts a new set at that length. It
+//!   is kept per device instance (track and uid, so a duplicated track's copy learns its own) and
+//!   is forgotten when the session is replaced.
 //! - A difference between the saved state and the current state is noise, and no modification,
 //!   only if both have the length the positions were learned at and every differing byte is at a
 //!   learned position. Any other difference (another length, one byte elsewhere) is a change.
@@ -21,7 +23,10 @@
 //!
 //! The state bytes are still stored and saved; the plug-in's own notice
 //! ([`Engine::mark_plugin_state_changed`]) and its parameter edits still count. A real edit that
-//! changes only bytes already learned as varying is the one change this rule cannot see.
+//! changes only bytes already learned as varying is the one change this rule cannot see (a known
+//! limit). A real value that changes between the two reads without anything the host can see (a
+//! control held in the plug-in's own window) is learned as varying too; for that reason the timed
+//! read does not learn from a plug-in whose editor window is open.
 
 use super::*;
 use std::collections::{BTreeSet, HashMap};
@@ -52,16 +57,23 @@ fn within_bound(count: usize, len: usize) -> bool {
 impl Engine {
     /// Learns from two reads of the hosted device `uid` on `track` taken one right after the other
     /// with nothing done in between (see the module docs). Reads that agree teach nothing; reads
-    /// of different lengths, or too many varying positions, make the device unmaskable. A uid of 0
-    /// (a device without one) is ignored.
+    /// of different lengths, or too many varying positions, make the device unmaskable; two reads
+    /// of one length other than the learned one replace what was learned. A uid of 0 (a device
+    /// without one) is ignored.
     pub fn learn_state_noise(&mut self, track: TrackId, uid: u64, first: &[u8], second: &[u8]) {
         if uid == 0 || first == second {
             return;
         }
         let entry = self.state_noise.entry((track, uid)).or_insert_with(|| StateNoise::Positions { len: first.len(), at: BTreeSet::new() });
         if let StateNoise::Positions { len, at } = entry {
-            let same_len = first.len() == second.len() && first.len() == *len;
-            if same_len {
+            let pair_agrees = first.len() == second.len();
+            if pair_agrees && first.len() != *len {
+                // A real edit changed the state's length (a preset switch): the positions belong
+                // to the old layout. Learn afresh at the new length; masking needs the saved and
+                // the current state at the learned length, so nothing at the old one is masked.
+                (*len, *at) = (first.len(), BTreeSet::new());
+            }
+            if pair_agrees {
                 for (i, _) in first.iter().zip(second).enumerate().filter(|(_, (a, b))| a != b) {
                     at.insert(i);
                     if !within_bound(at.len(), *len) {
@@ -69,7 +81,7 @@ impl Engine {
                     }
                 }
             }
-            if !same_len || !within_bound(at.len(), *len) {
+            if !pair_agrees || !within_bound(at.len(), *len) {
                 *entry = StateNoise::Unmaskable;
             }
         }
