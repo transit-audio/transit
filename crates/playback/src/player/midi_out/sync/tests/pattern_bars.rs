@@ -112,6 +112,33 @@ fn a_bar_snapped_cycle_with_fractional_bar_lines_starts_on_its_bar_line_and_gets
     }
 }
 
+/// Point 7, exactly half a sample (judging round 2 of amendment 2026-12-10): at 44.1 kHz and 128 BPM
+/// in 4/4 a bar is 82 687.5 samples, so bar 4's line is 248 062.5 exactly and a cycle snapped to it
+/// starts at 248 063, half a sample after it. A bar line exactly half a sample before a position is
+/// on it: the one-bar cycle (bars 4 to 5, whose end's bar line is the next lap's) starts the device on
+/// bar 4's line and gets 96 Clocks every lap. Under the strict reading the lap would hold no bar line
+/// and the device would never start.
+#[test]
+fn a_bar_line_exactly_half_a_sample_before_a_cycle_start_is_on_it() {
+    let map = map_at(128.0);
+    let event = record_at(0, AppliedKind::Start, 0, 0, 44_100, None);
+    let prog = timing::Progression::new(&event, &map, 0).unwrap();
+    assert_eq!(prog.bar_position(4), 248_062.5, "bar 4's line lies on a half sample");
+    assert_eq!(bar_sample(&map, 44_100, 4), 248_063, "the cycle start, rounded half up");
+    let (wires, frames) = cycle_laps(pattern(true), 44_100, 128.0, 4, 5, 20);
+    let transport: Vec<&Wire> = wires.iter().filter(|w| w.message != Message::Clock).collect();
+    assert_eq!(transport.len(), 1, "one Start and nothing at any wrap: {transport:?}");
+    assert_eq!(transport[0].message, Message::Start);
+    let start = wires.iter().position(|w| w.message == Message::Start).unwrap();
+    let first_clock = wires[start..].iter().find(|w| w.message == Message::Clock).unwrap();
+    assert!(first_clock.deadline_ns.abs_diff(host_at(44_100, frames[0])) <= 1, "the first Clock on bar 4's line: {first_clock:?}");
+    let clocks: Vec<u64> = wires[start..].iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
+    for (n, pair) in frames.windows(2).enumerate() {
+        let (from, to) = (host_at(44_100, pair[0]) - 1_000, host_at(44_100, pair[1]) - 1_000);
+        assert_eq!(clocks.iter().filter(|&&d| d >= from && d < to).count(), 96, "Clocks in lap {n}");
+    }
+}
+
 /// Play from bar 3 at 130 BPM, 48 kHz, no cycle (sample 177 231, bar 3's line rounded up from
 /// 177 230.77): the start position is on bar 3's line, so the device starts on bar 3 (the Start at
 /// once, late, its first Clock bar 3's crossing), never a bar late on bar 4. Clock off: the same
