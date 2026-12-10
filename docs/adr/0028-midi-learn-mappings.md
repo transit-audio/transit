@@ -3,7 +3,7 @@ title: MIDI Learn mappings (slices 1 and 2; slice 2 adds plug-in parameters by s
 -->
 # ADR 0028: MIDI Learn mappings
 
-- **Status:** accepted 2026-10-25 (decided by Derek for v0.3.0, #97); amended by [ADR 0047](0047-device-macro-strip.md): the `selected:` controller-bank targets and the `plugin:midi<n>` target; amendment 2026-12-08 (a scope move is one undo step): proposed 2026-12-08, revised 2026-12-10, decision 19 chosen by delegation and open to the maintainer's reversal; see the amendment after the takeover modes
+- **Status:** accepted 2026-10-25 (decided by Derek for v0.3.0, #97); amended by [ADR 0047](0047-device-macro-strip.md): the `selected:` controller-bank targets and the `plugin:midi<n>` target; amendment 2026-12-08 (a scope move is one undo step): accepted 2026-12-10 (proposed 2026-12-08; judged settled 2026-12-10), decision 19 chosen by delegation and open to the maintainer's reversal, decisions 19 and 20 not built yet; see the amendment after the takeover modes
 - **Date:** 2026-10-25
 - **Reopen when:** a controller needs 14-bit CC pairs, NRPN, relative (endless encoder) CCs or LED feedback; or mappings must follow a track across sessions by name rather than by position (slice 2 and later).
 
@@ -55,7 +55,7 @@ The only learn features today are the step-input bindings and the MIDI Monitor's
 
 ## Amendment 2026-12-08: a scope move is one undo step (#142)
 
-**Status:** Proposed 2026-12-08; revised 2026-12-10 after two judging rounds. Decision 19's policy (option B) was chosen on 2026-12-10 by the coordinator under the maintainer's delegation and is open to his reversal. Decisions 19 and 20 need code changes that are not built yet.
+**Status:** Accepted 2026-12-10 (proposed 2026-12-08; revised 2026-12-10 after two judging rounds; judged settled 2026-12-10). Decision 19's policy (option B) was chosen on 2026-12-10 by the coordinator under the maintainer's delegation and is open to his reversal. Decisions 19 and 20 need code changes that are not built yet.
 
 It amends decision 5 for one case, built with the MIDI Mappings window's editing (#142), where the Scope cell moves a mapping between Session and Controller. Every other decision stands. Paths are under `crates/engine/src/`.
 
