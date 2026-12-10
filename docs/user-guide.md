@@ -1521,8 +1521,8 @@ firmware (MIT license), checked sample by sample against her C++ code
   shows one cycle of the wave the grains read with the bank's 16 waves under it (and the range the
   grains' Random spreads them over), the grain lane (the grains a held key starts over two seconds
   with each grain's envelope), a pad that sets Time (across) and Size (up), one grain's envelope, and two rows
-  of buttons: Bank (a button picks its bank; on the line between two banks, where the 25% default
-  sits, the synth keeps the bank it came from, so both are marked) and Quality. The pictures are
+  of buttons: Bank (a button picks its bank; the default is bank 3's center; on the line between two
+  banks the synth keeps the bank it came from, so both are marked) and Quality. The pictures are
   drawn from your settings through the synth's own code, not from the notes you play. The lane uses the base Size and Shape and does not model their randomness, Mono Grains or early grain stealing; its heights and overlap are illustrative. Beside it:
   Grains (Time, Size, Shape and Pitch, each with a line saying what it does now, over its Random
   knob; Mono Grains), Play (Density with its stream, Velocity, Bend, then Seed, which is on only

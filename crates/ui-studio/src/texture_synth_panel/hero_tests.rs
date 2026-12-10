@@ -1,5 +1,6 @@
 //! The hero's Cloud panel (#778): the bank and the stream in its header, the Bank picker writing
-//! bank centers and marking both banks on the default's line, the Quality picker, the wave well
+//! bank centers, lighting the default's bank alone and marking both banks on a line, the Quality
+//! picker, the wave well
 //! drawn from the synth's wavetable, the grain lane from its trigger generator and envelope, the
 //! envelope well, the Time/Size pad with its routes and random band.
 
@@ -14,10 +15,10 @@ use transit_dsp::plugins::texture_synth::view;
 fn the_header_names_the_bank_and_what_the_notes_do() {
     let (mut t, tr) = T::open();
     let p = t.panel(tr);
-    // A fresh instance: Bank at its unchanged 25% default, on the line between banks 3 and 4.
-    assert_eq!(p.base.hero.model_name, "Bank 3 or 4");
+    // A fresh instance: Bank at its default, bank 3's center.
+    assert_eq!(p.base.hero.model_name, "Bank 3");
     assert_eq!(p.base.hero.model_desc, "Wavetable grains · a regular stream while a key is held, 8.2 grains/s");
-    assert_eq!(t.painted("Bank 3 or 4").0, 1);
+    assert_eq!(t.painted("Bank 3").0, 1);
     t.set(tr, "seed_latch", 1.0);
     t.set(tr, "density", 28.0);
     assert_eq!(t.panel(tr).base.hero.model_desc, "Wavetable grains · notes clock the grains, every 6th note starts one");
@@ -32,10 +33,15 @@ fn the_bank_picker_writes_bank_centers_and_marks_both_banks_on_a_line() {
     let (mut t, tr) = T::open();
     let c = t.panel(tr).cloud;
     assert_eq!(c.banks.len(), 12);
+    // The default is the value bank 3's button writes, and that button alone is lit.
+    let default = info().param("feedback").unwrap().default;
+    assert_eq!(default, text::bank_center(2), "the default is bank 3's center");
+    assert_eq!(t.param(tr, "feedback"), default);
     let states: Vec<ButtonState> = c.banks.iter().map(|b| b.state).collect();
-    assert_eq!(states, bank_states(25.0), "the default's line: banks 3 and 4 both marked");
-    assert_eq!((c.banks[2].state, c.banks[3].state), (ButtonState::Either, ButtonState::Either));
-    assert!(c.banks.iter().all(|b| b.state != ButtonState::On), "none claims to be the one playing");
+    assert_eq!(states, bank_states(default));
+    assert_eq!(c.banks[2].state, ButtonState::On, "bank 3 lit");
+    assert_eq!(c.banks.iter().filter(|b| b.state == ButtonState::Off).count(), 11, "and no other marked");
+    assert_eq!(c.wave.bank, 2, "the wave well draws bank 3");
     assert_eq!(c.row_labels[0].0, "Bank");
     let names: Vec<&str> = c.banks.iter().map(|b| b.name.as_str()).collect();
     assert_eq!(names, ["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]);
@@ -89,9 +95,9 @@ fn the_quality_picker_shows_each_resolution_and_selects_on_click() {
 fn the_wave_well_draws_the_banks_wave_at_time_and_the_grains_range() {
     let (mut t, tr) = T::open();
     let w = t.panel(tr).cloud.wave;
-    assert_eq!(w.readout, "WAVE · BANK 3 OR 4 · 8.5 / 16");
+    assert_eq!(w.readout, "WAVE · BANK 3 · 8.5 / 16");
     assert_eq!(w.right, "grains read wave 8.5");
-    assert_eq!(w.bank, 2, "the lower bank on the default's line");
+    assert_eq!(w.bank, 2, "the default's bank, 3");
     assert_eq!(w.points, CYCLE_POINTS);
     assert_eq!(w.ghosts, 0);
     assert!(w.band.is_none() && w.trail.is_none());

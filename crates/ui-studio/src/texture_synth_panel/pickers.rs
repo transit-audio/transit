@@ -4,10 +4,10 @@
 //! - **Bank:** twelve buttons, numbered `01` to `12` (number-only buttons). A click writes that
 //!   bank's center ((k + 0.5) / 12 of the travel), so the synth's quantizer selects it from any
 //!   direction; automation, MIDI Learn and the matrix still move the percent value underneath.
-//!   The button of the bank the value selects is lit; on the line between two banks (the
-//!   parameter's 25% default is on the line between banks 3 and 4) the synth plays the one it came
-//!   from (a fresh instance the lower), which the panel cannot know, so both are marked
-//!   ([`ButtonState::Either`]).
+//!   The button of the bank the value selects is lit (the parameter's default is bank 3's center);
+//!   on the line between two banks (25% is on the line between banks 3 and 4) the synth plays the
+//!   one it came from (a fresh instance the lower), which the panel cannot know, so both are
+//!   marked ([`ButtonState::Either`]).
 //! - **Quality:** four buttons, each its resolution tag (`tag` type) and its name; a click writes
 //!   the choice.
 //!

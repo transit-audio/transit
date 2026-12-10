@@ -67,6 +67,13 @@ pub(super) const ROW_DEST: usize = 2;
 pub(super) const ROW_AMOUNT: usize = 3;
 pub(super) const ROW_CURVE: usize = 4;
 
+/// Bank's default, percent: the center of bank 3 of 12 (2.5 twelfths), the editor's picker's own
+/// value for that bank. A center sits away from the lines between banks, so the bank a fresh
+/// instance plays does not depend on where the value came from (the synth's bank quantizer holds
+/// the previous bank near a line). Bank 3 is the one a fresh instance played at the former 25%
+/// default, on the line between banks 3 and 4 (#778).
+pub(super) const BANK_DEFAULT: f32 = 2.5 / 12.0 * 100.0;
+
 /// Parameters in all.
 pub(super) const COUNT: usize = ROW1 + ROWS * ROW_PARAMS;
 
@@ -107,7 +114,7 @@ pub(super) static PARAMS: [ParamInfo; COUNT] = table!(
         lin("pitch", "Pitch", -24.0, 24.0, 0.0, Unit::Semitones),
         lin("pitch_random", "Pitch Random", -100.0, 100.0, 0.0, Unit::Percent),
         lin("density", "Density", 0.0, 100.0, 25.0, Unit::Percent),
-        lin("feedback", "Bank", 0.0, 100.0, 25.0, Unit::Percent),
+        lin("feedback", "Bank", 0.0, 100.0, BANK_DEFAULT, Unit::Percent),
         lin("dry_wet", "Dry/Wet", 0.0, 100.0, 100.0, Unit::Percent),
         lin("reverb", "Reverb", 0.0, 100.0, 30.0, Unit::Percent),
         toggle("freeze", "Freeze", false),

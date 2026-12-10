@@ -37,7 +37,7 @@ text = "How the notes start grains. Left of center a steady stream runs while a 
 [[entry]]
 id = "texture_synth.bank"
 name = "Bank"
-text = "Picks one of 12 wavetable banks for the oscillator and the grains (the module's Feedback knob, which chooses the bank when it plays its synth). The oscillator changes banks over 25 ms; new grains use the selected bank, while existing grains keep theirs. A button writes its bank's center; automation, MIDI Learn and the matrix move the value underneath. On the line between two banks (the 25% default is between 3 and 4) the synth keeps the bank it came from and a fresh instance plays the lower, so the picker marks both."
+text = "Picks one of 12 wavetable banks for the oscillator and the grains (the module's Feedback knob, which chooses the bank when it plays its synth). The oscillator changes banks over 25 ms; new grains use the selected bank, while existing grains keep theirs. A button writes its bank's center; automation, MIDI Learn and the matrix move the value underneath. The default is bank 3's center. On the line between two banks the synth keeps the bank it came from and a fresh instance plays the lower, so the picker marks both."
 
 [[entry]]
 id = "texture_synth.dry_wet"

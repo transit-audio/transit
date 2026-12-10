@@ -92,7 +92,8 @@ fn the_old_generic_panel_is_not_reachable() {
 fn opening_the_editor_leaves_the_session_and_the_sound_alone() {
     let mut t = T::new();
     let tr = t.instrument_track();
-    // A fresh instance keeps every default (Bank's 25% among them) through opening the editor.
+    // A fresh instance keeps every default (Bank's, bank 3's center, among them) through opening the
+    // editor.
     let fresh = t.app.engine.session().track(tr).unwrap().instrument.clone().unwrap().params;
     let undo = t.undo_len();
     t.open_card(0);
@@ -100,8 +101,8 @@ fn opening_the_editor_leaves_the_session_and_the_sound_alone() {
     t.expand(tr);
     assert_eq!(t.app.engine.session().track(tr).unwrap().instrument.clone().unwrap().params, fresh, "opening and drawing writes nothing");
     assert_eq!(t.undo_len(), undo);
-    assert_eq!(t.param(tr, "feedback"), 25.0, "Bank's default is unchanged");
-    assert_eq!(info().param("feedback").unwrap().default, 25.0);
+    assert_eq!(t.param(tr, "feedback"), super::text::bank_center(2), "Bank's default is unchanged");
+    assert_eq!(info().param("feedback").unwrap().default, super::text::bank_center(2));
     // A session's values (a preset's worth) are left alone too.
     for (id, v) in [("feedback", 54.0), ("density", 70.0), ("seed_latch", 1.0), ("freeze", 1.0), ("mod1_source", 1.0), ("mod1_dest", 15.0)] {
         t.set(tr, id, v);

@@ -11,7 +11,7 @@ use transit_midi::MiddleC;
 
 #[test]
 fn the_bank_text_names_the_bank_or_both_on_a_line() {
-    // Hand-written: the default 25% is on the line between banks 3 and 4; the centers are one bank.
+    // Hand-written: 25% is on the line between banks 3 and 4; the centers are one bank.
     assert_eq!(bank_text(25.0), "Bank 3 or 4");
     assert_eq!(bank_text(0.0), "Bank 1");
     assert_eq!(bank_text(100.0), "Bank 12");

@@ -152,7 +152,7 @@ fn default_controls(density: f32, button: SeedButton) -> Controls {
         pitch: Parameter { base: 0.0, attenuverter: 0.0, cv: 0.0, has_cv: true },
         density,
         density_cv: 0.0,
-        feedback: 0.25,
+        feedback: BANK_DEFAULT / 100.0,
         dry_wet: 0.5,
         reverb: 0.3,
         seed_button: button,
@@ -392,7 +392,7 @@ fn matrix_rows_move_the_modules_controls() {
         // The knob plus the row's 0.5, in the instrument's arithmetic.
         match field {
             "density" => c.density = 25.0 / 100.0 + 0.5,
-            "bank" => c.feedback = 25.0 / 100.0 + 0.5,
+            "bank" => c.feedback = BANK_DEFAULT / 100.0 + 0.5,
             "dry_wet" => c.dry_wet = 40.0 / 100.0 + 0.5,
             _ => c.reverb = 30.0 / 100.0 + 0.5,
         }
@@ -690,4 +690,36 @@ fn a_reset_with_a_restored_state_drops_a_note_queued_before_it() {
     let a = render(&mut plain, 24_000, 333, &[]);
     let b = render(&mut queued, 24_000, 333, &[]);
     assert!(same_bits(&a, &b), "the note queued before the reset never sounds");
+}
+
+/// Bank's default sits at a bank's center (#778): whatever value Bank held before (the synth's bank
+/// quantizer, built as `Synth::new` builds it, holds the previous bank near a line), the default
+/// reads one bank, bank 3, the one a fresh instance played at the former 25% default (from below),
+/// and it is that bank's center as the editor's picker writes it.
+#[test]
+fn the_bank_default_is_one_bank_whatever_came_before() {
+    use transit_texture::float::F;
+    use transit_texture::stmlib::hysteresis::HysteresisQuantizer;
+    let default = PARAMS[BANK].default;
+    let bank_after = |before: f32| {
+        let mut q = HysteresisQuantizer::default();
+        q.init(12, F(0.048), false);
+        q.process(F(before / 100.0));
+        q.process(F(default / 100.0))
+    };
+    let fresh = {
+        let mut q = HysteresisQuantizer::default();
+        q.init(12, F(0.048), false);
+        q.process(F(default / 100.0))
+    };
+    assert_eq!(fresh, 2, "a fresh instance plays bank 3");
+    for i in 0..=1000 {
+        let before = i as f32 / 10.0;
+        assert_eq!(bank_after(before), fresh, "after Bank {before}%");
+    }
+    // The picker's value for bank 3: the center of the third twelfth.
+    assert_eq!(default, (2.0 + 0.5) / 12.0 * 100.0);
+    assert_eq!(transit_texture::view::banks(default / 100.0), (2, 2));
+    // The former default read the bank it came from: bank 3 from below, bank 4 from above.
+    assert_eq!(transit_texture::view::banks(0.25), (2, 3));
 }
