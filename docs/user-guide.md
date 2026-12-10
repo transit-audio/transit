@@ -51,12 +51,19 @@ an ellipsis; hover it to read it in full.
 
 The track's automation mode sits on its header, just left of **A**: Off, Read, Touch, Latch or
 Write, for every lane of the track. Click it to pick another mode (one undo step); right-clicking
-**A**, or **Automation Mode** in the track's right-click menu, offers the same list. Touch, Latch
-and Write always show, filled red like a record-armed button, whether the lanes are open or not,
-so a track left writing is never hidden; Off and Read show only while the lanes are open (A on).
-On a header with little room for the name (deep inside groups) a writing mode shows as its first
-letter (T, L, W) or, narrower still, as a red dot on **A**. A short header (under 46 points) shows
-the letter left of its buttons. A group's mode is its own bus's, not its members'.
+**A** (or Shift+F10 while **A** has the keyboard focus), or **Automation Mode** in the track's
+right-click menu, offers the same list. Touch, Latch and Write show whether the lanes are open or
+not, in the red of a record-armed button; how depends on the header's height:
+
+- **46 points and taller:** the word, filled red. Where the name needs the room (deep inside
+  groups) the first letter (T, L, W), and narrower still a red dot on **A**.
+- **24 to 45 points:** the letter, left of the header's buttons.
+- **Under 24 points:** a red ring around the status dot's place, right of the name. The dot
+  inside the ring keeps its own meaning (red: armed; blue: input monitor or a stalled plug-in).
+
+Off and Read show only on a header 46 points or taller, while the lanes are open (A on). On a
+header under 46 points, hovering the name lists the mode too. A group's mode is its own bus's, not
+its members'.
 
 ## Arrangement: track height
 
