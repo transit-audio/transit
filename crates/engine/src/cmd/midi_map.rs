@@ -721,6 +721,39 @@ mod move_tests {
         assert!(e.execute("midi.map", &bad).is_err(), "a transport move names its port");
     }
 
+    /// ADR 0028 decision 16: a squashed step keeps every profile record in the order the commands
+    /// made them; Undo applies them last first, Redo first to last. Here the order decides the
+    /// result: the second move takes out the mapping the first one stored.
+    #[test]
+    fn squashed_moves_undo_last_first_and_redo_first_to_last() {
+        let mut e = demo_engine();
+        let (t1, t2) = (e.session().tracks[0].id.0, e.session().tracks[1].id.0);
+        let (vol1, vol2) = (format!("track:{t1}:volume"), format!("track:{t2}:volume"));
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol1})).unwrap();
+        // Session to Controller (record 1 adds Strip 1: Volume), then Controller to the second
+        // track's volume (record 2 removes it).
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol1, "scope": "profile", "from": {"target": vol1, "scope": "session"}}))
+            .unwrap();
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol2, "from": {"target": "strip:1:volume", "scope": "profile"}})).unwrap();
+        let targets = |e: &crate::Engine| {
+            let session: Vec<String> = e.session().midi_mappings.iter().map(|m| m.target.to_string()).collect();
+            let profile: Vec<String> = e.midi_profile().iter().map(|m| m.target.to_string()).collect();
+            (session, profile)
+        };
+        assert_eq!(targets(&e), (vec![vol2.clone()], vec![]));
+        e.execute("edit.squash_undo", &json!({"n": 2, "label": "Moves"})).unwrap();
+        assert_eq!(e.undo_label(), Some("Moves"));
+        assert!(e.undo());
+        // Last first: record 2 stores Strip 1: Volume, then record 1 removes it. First to last
+        // would remove nothing, then store it, and leave it in the profile.
+        assert_eq!(targets(&e), (vec![vol1.clone()], vec![]), "undo applies the records last first");
+        assert!(e.redo());
+        // First to last: record 1 stores Strip 1: Volume, then record 2 removes it.
+        assert_eq!(targets(&e), (vec![vol2.clone()], vec![]), "redo applies the records first to last");
+        assert!(e.undo());
+        assert_eq!(targets(&e), (vec![vol1], vec![]), "and undo again");
+    }
+
     /// ADR 0028 decision 20: the undo record covers the strip profile only, so a transport button
     /// moves only to another transport button; the other four directions change nothing.
     #[test]
