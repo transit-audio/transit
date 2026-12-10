@@ -429,21 +429,22 @@ fn a_pan_return_blends_from_the_row_captured_at_its_release() {
 
 #[test]
 fn live_state_is_partition_invariant_for_one_event_sequence_and_follows_decision_15() {
-    // Events at multiples of 4,096: a fader move; a mute; a send move with a seek; a move with a Stop
-    // (input monitoring hears the ramp through the stopped blocks); a move with Play; a reused-plan
-    // adoption mid-ramp; a rebuilt strip mid-ramp.
+    // Events at multiples of 4,096, on controls no lane rules (the static trim of the monitored track,
+    // the mono track's fader and send pan): a trim and a fader move; a mute; a send pan move with a
+    // seek; a move with a Stop (input monitoring hears the trim ramp through the stopped blocks); a
+    // move with Play; a reused-plan adoption mid-ramp; a rebuilt strip mid-ramp.
     let (s, [t, mono]) = moving_scene();
     let s = with(&s, |x| x.track_mut(t).unwrap().mixer.input_monitor = true);
     let step = |from: &Session, f: &dyn Fn(&mut Track)| with(from, |x| f(x.track_mut(t).unwrap()));
-    let a = step(&s, &|tr| tr.mixer.volume_db = -6.0);
+    let a = with(&step(&s, &|tr| tr.mixer.trim_db = -6.0), |x| x.track_mut(mono).unwrap().mixer.volume_db = -6.0);
     let b = step(&a, &|tr| tr.mixer.mute = true);
-    let c = with(&step(&b, &|tr| tr.mixer.mute = false), |x| x.track_mut(mono).unwrap().mixer.sends[0].as_mut().unwrap().level_db = -12.0);
-    let d = step(&c, &|tr| tr.mixer.volume_db = 3.0);
-    let e = step(&d, &|tr| tr.mixer.volume_db = -20.0);
-    let f_plain = step(&e, &|tr| tr.mixer.volume_db = -3.0);
+    let c = with(&step(&b, &|tr| tr.mixer.mute = false), |x| x.track_mut(mono).unwrap().mixer.sends[0].as_mut().unwrap().pan = 0.5);
+    let d = step(&c, &|tr| tr.mixer.trim_db = 3.0);
+    let e = step(&d, &|tr| tr.mixer.trim_db = -20.0);
+    let f_plain = step(&e, &|tr| tr.mixer.trim_db = -3.0);
     let mut f = f_plain.clone();
     f.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
-    let g = with(&step(&f, &|tr| tr.mixer.volume_db = -9.0), |x| x.track_mut(mono).unwrap().format = ChannelFormat::Stereo);
+    let g = with(&step(&f, &|tr| tr.mixer.trim_db = -9.0), |x| x.track_mut(mono).unwrap().format = ChannelFormat::Stereo);
     let acts = vec![
         (4_096, Act::Publish(a)),
         (8_192, Act::Publish(b)),
