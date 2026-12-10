@@ -446,8 +446,11 @@ fn a_request_dropped_before_it_starts_never_runs() {
     assert!(host.shutdown(Duration::from_secs(5)));
 }
 
+/// With no plug-in main thread designated, an inline host creates the instance, opens its editor
+/// (the plug-in's own handle) and destroys the wrapped instance on the calling thread (ADR 0018
+/// F.2, F.3).
 #[test]
-fn inline_mode_runs_on_the_calling_thread_and_keeps_the_instance_unwrapped() {
+fn inline_mode_creates_opens_and_destroys_on_the_calling_thread() {
     let host = Host::new(Config { inline: true, ..Config::default() });
     assert!(host.is_inline());
     let log = Arc::new(Log::default());
