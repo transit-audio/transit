@@ -205,7 +205,8 @@ fn the_commands_floor_a_track_at_24_points() {
         assert_eq!(heights(&e), [Mini], "{value}");
     }
     let mut e = engine(&[Small]);
-    assert!(e.execute("track.height", &json!({"height":"micro"})).is_err(), "no preset name below the floor");
+    let refused = e.execute("track.height", &json!({"height":"micro"})).unwrap_err().to_string();
+    assert!(refused.contains("unknown height; the smallest is mini"), "no preset name below the floor: {refused}");
     assert_eq!(heights(&e), [Small]);
     assert_eq!(e.execute("track.height_down", &json!({})).unwrap(), json!({"changed":1}));
     assert_eq!(heights(&e), [Mini]);

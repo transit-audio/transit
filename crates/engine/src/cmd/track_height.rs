@@ -43,7 +43,7 @@ fn height(e: &mut Engine, p: &Value) -> Result<Value> {
             let (lo, hi) = (f64::from(TrackHeight::MIN_POINTS), f64::from(TrackHeight::MAX_POINTS));
             (TrackHeight::from_points(points.clamp(lo, hi).round() as f32), true)
         }
-        Some(Value::String(name)) => (TrackHeight::from_id(name).ok_or_else(|| bad("track.height", "unknown height"))?, false),
+        Some(Value::String(name)) => (TrackHeight::from_id(name).ok_or_else(|| bad("track.height", "unknown height; the smallest is mini"))?, false),
         _ => return Err(bad("track.height", "height must be a finite number or preset name")),
     };
     let changes = tracks
