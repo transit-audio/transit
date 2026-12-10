@@ -219,6 +219,7 @@ pub enum Action {
     GridSnap,
     DeletePoints,
     DeselectPoints,
+    OpenContextMenu,
     ToggleInfo,
 }
 
@@ -664,6 +665,15 @@ pub const TABLE: &[Shortcut] = &[
         Key::Escape,
         S::Editor,
         "Ours: Escape closes the device window last clicked or opened; a value being typed or an open list keeps it.",
+    ),
+    // Menus.
+    row(
+        A::OpenContextMenu,
+        "Open Context Menu",
+        SHIFT,
+        Key::F10,
+        S::Global,
+        "Windows, GNOME and KDE: on the focused control, its right-click menu (A on a track header: the automation mode). macOS has no such key.",
     ),
     // Help.
     row(

@@ -32,13 +32,20 @@ pub const LETTER_WIDTH: f32 = 19.0;
 pub const DOT: f32 = 7.0;
 /// ... ringed in the header's color so it stays clear of A.
 pub const DOT_RING: f32 = 1.5;
-/// Under 24 points a compact header has no toggles and no chip: a writing mode rings the status
-/// dot's place in `record`, this radius to the stroke's middle ...
-pub const STATUS_RING: f32 = 4.5;
-/// ... in a stroke this wide; the dot (arm, monitor or a hang) keeps its own fill inside the ring.
-pub const STATUS_RING_STROKE: f32 = 1.5;
+/// Under 24 points a compact header has no toggles and no room for the letter chip: a writing
+/// mode is the mini letter tile right of the name, this wide ...
+pub const MINI_WIDTH: f32 = 12.0;
+/// ... this tall (it fits the 12-point content of a 16-point row) ...
+pub const MINI_HEIGHT: f32 = 11.0;
+/// ... with this corner radius, in the Record arm fill with the letter chip's ink ...
+pub const MINI_RADIUS: f32 = 2.0;
+/// ... this far left of the status dot's place, and the name's room ends this far before it. The
+/// status dot (arm, monitor or a hang) stays its own mark beside the tile; the two never nest.
+pub const MINI_GAP: f32 = 3.0;
 /// The chip's word: Sans 500 10.5.
 pub const CHIP_FONT: TypeRole = role(Family::Sans, 500, 10.5, 0.0, false, None);
+/// The mini tile's letter: Sans 500 9.
+pub const MINI_FONT: TypeRole = role(Family::Sans, 500, 9.0, 0.0, false, None);
 
 /// The resize edge's hit band, on the headers' side of the edge (it ends on the line where the
 /// column meets the timeline, which stays the timeline's).
@@ -61,8 +68,12 @@ pub const METRICS: &[(&str, f32)] = &[
     ("modeChip/letterWidth", LETTER_WIDTH),
     ("modeChip/dot", DOT),
     ("modeChip/dotRing", DOT_RING),
-    ("modeChip/statusRing/radius", STATUS_RING),
-    ("modeChip/statusRing/stroke", STATUS_RING_STROKE),
+    ("modeChip/miniLetter/width", MINI_WIDTH),
+    ("modeChip/miniLetter/height", MINI_HEIGHT),
+    ("modeChip/miniLetter/radius", MINI_RADIUS),
+    ("modeChip/miniLetter/gap", MINI_GAP),
+    ("modeChip/miniLetter/font/weight", MINI_FONT.weight as f32),
+    ("modeChip/miniLetter/font/size", MINI_FONT.size),
     ("modeChip/font/weight", CHIP_FONT.weight as f32),
     ("modeChip/font/size", CHIP_FONT.size),
     ("resizeEdge/hit", EDGE_HIT),
@@ -89,7 +100,10 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("modeChip/read/ink", "text.muted"),
     ("modeChip/hover", "button.hover"),
     ("modeChip/open", "surface.selected"),
-    ("modeChip/statusRing/color", "record"),
+    ("modeChip/miniLetter/font/font", "sans"),
+    ("modeChip/miniLetter/fill", "record"),
+    ("modeChip/miniLetter/ink", "ink.dark"),
+    ("modeChip/miniLetter/inkLight", "ink.light"),
     ("modeChip/menuNote", MENU_NOTE),
     ("modeChip/note", "never a red edge (the error look); the writing modes share the Record arm fill and differ by the word"),
     ("resizeEdge/color", "signal"),

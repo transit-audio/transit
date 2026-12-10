@@ -86,31 +86,24 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         status.push(app.hang_tip(hang, &name));
     }
     // The status dot is for arm, monitor and a hang. The automation mode has its chip from 24
-    // points; under that there is no room for it, so a writing mode rings the dot's place in the
-    // Record color (#516): the ring says the track will write, the dot's fill keeps its meaning.
-    let ring = row.mode_form == ChipForm::None && super::mode_chip::writing(t.mixer.automation_mode);
+    // points; under that a writing mode is the mini letter tile left of the dot's place (#516), a
+    // mark of its own: the two never nest, and the tile keeps its place whether a dot is drawn.
+    let mini = row.mode_form == ChipForm::None && super::mode_chip::writing(t.mixer.automation_mode);
     let dotted = t.mixer.record_arm || t.mixer.input_monitor || !row.unresponsive.is_empty();
-    if dotted || ring {
-        let reach = if ring { th::STATUS_RING + th::STATUS_RING_STROKE / 2.0 } else { 3.0 };
-        let c = pos2(right - 1.0 - reach, content.center().y);
-        let mark = Rect::from_center_size(c, vec2(2.0 * reach, 2.0 * reach));
-        if dotted {
-            p.circle_filled(c, 3.0, if t.mixer.record_arm { TOKENS.record } else { TOKENS.solo });
-            if !row.unresponsive.is_empty() {
-                row.unresponsive_rect = r4(Rect::from_center_size(c, vec2(6.0, 6.0)));
-            }
-        }
-        if ring {
-            p.circle_stroke(c, th::STATUS_RING, Stroke::new(th::STATUS_RING_STROKE, TOKENS.record));
-            row.mode_form = ChipForm::Ring;
-            row.mode_chip = r4(mark);
-            row.mode_text = crate::automation::mode_label(t.mixer.automation_mode).into();
+    let dot = Rect::from_center_size(pos2(right - 4.0, content.center().y), vec2(6.0, 6.0));
+    if dotted {
+        p.circle_filled(dot.center(), 3.0, if t.mixer.record_arm { TOKENS.record } else { TOKENS.solo });
+        if !row.unresponsive.is_empty() {
+            row.unresponsive_rect = r4(dot);
         }
         let tip = status.join("\n");
-        let resp = ui.interact(mark.intersect(clip), ui.id().with(("track_status", t.id.0)), Sense::hover());
+        let resp = ui.interact(dot.intersect(clip), ui.id().with(("track_status", t.id.0)), Sense::hover());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &tip));
         resp.on_hover_text(tip.clone());
-        right = mark.min.x - 5.0;
+        right = dot.min.x - 5.0;
+    }
+    if mini {
+        right = super::mode_chip::mini(app, ui, &p, t, dot.min.x - th::MINI_GAP, content.center().y, clip, row);
     }
     let left = x + if t.is_folder() { 24.0 } else { 12.0 };
     let name = Rect::from_min_max(pos2(left, content.min.y), pos2(right.max(left), content.max.y));

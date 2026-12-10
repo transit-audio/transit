@@ -435,14 +435,15 @@ impl ContextMenu {
         Self { popup: self.popup.id(id), ..self }
     }
 
-    /// Lets the keyboard open the menu too: Shift+F10 (the context menu key's gesture on Windows
-    /// and Linux) on the focused `response` opens it under the widget's bottom-left corner, where
-    /// it stays until it closes. Call after [`Self::id`], if any.
+    /// Lets the keyboard open the menu too: the shortcut table's `Action::OpenContextMenu` (Shift+F10,
+    /// the context menu key's gesture on Windows and Linux; macOS has no such key) on the focused
+    /// `response` opens it under the widget's bottom-left corner, where it stays until it closes.
+    /// Call after [`Self::id`], if any.
     pub fn keyboard(self, response: &Response) -> Self {
         let ctx = self.popup.ctx().clone();
         let id = self.popup.get_id();
         let anchor = id.with("keyboard_anchor");
-        let pressed = response.has_focus() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::F10));
+        let pressed = response.has_focus() && crate::shortcuts::pressed(&ctx, crate::shortcuts::Action::OpenContextMenu);
         if pressed {
             ctx.data_mut(|d| d.insert_temp(anchor, response.rect.left_bottom()));
         } else if self.secondary || !egui::Popup::is_id_open(&ctx, id) {

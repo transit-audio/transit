@@ -86,6 +86,8 @@ fn every_handler_takes_its_keys_from_the_table() {
         include_str!("sampler_panel/instrument/keyboard.rs"),
         include_str!("compressor_panel/mod.rs"),
         include_str!("compressor_panel/sections.rs"),
+        // Shift+F10 opens the focused control's context menu (`ContextMenu::keyboard`, #516).
+        include_str!("chrome.rs"),
     ];
     for src in sources {
         for raw in ["consume_key(", "key_pressed(", "shortcut_text(\"", "Key::"] {
@@ -124,6 +126,24 @@ fn keys_from_the_table_still_drive_the_transport_and_views() {
     assert_eq!(t.app.ui.browser.show, !shown, "Ctrl+Alt+B: browser");
     t.input("ui.key", json!({"key": "F3"}));
     assert!(t.app.ui.mixer_full, "F3: full mixer");
+}
+
+/// Shift+F10, the context-menu gesture of Windows and the Linux desktops, is a row of the table
+/// (#516): Help > Keyboard Shortcuts lists it, and its note says it acts on the focused control.
+#[test]
+fn shift_f10_opens_the_focused_controls_context_menu_from_the_table() {
+    use crate::shortcuts::{Action, Scope, label, rows};
+    assert_eq!(label(Action::OpenContextMenu), "Shift+F10");
+    let row: Vec<_> = rows(Action::OpenContextMenu).collect();
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0].scope, Scope::Global);
+    assert!(row[0].note.contains("focused control"), "{}", row[0].note);
+    let mut t = T::new();
+    t.app.ui.show_shortcuts = true;
+    t.app.ui.shortcuts_filter = "F10".into();
+    t.frames(3);
+    let listed: Vec<String> = serde_json::from_value(t.inspect()["shortcuts"]["rows"].clone()).unwrap();
+    assert_eq!(listed, ["Global · Open Context Menu · Shift+F10"], "Help > Keyboard Shortcuts");
 }
 
 #[test]
