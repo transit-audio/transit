@@ -1,6 +1,6 @@
 # ADR 0068: Multi-output instruments: an extra output bus feeds an aux track chosen in its input picker
 
-- **Status:** proposed 2026-12-10, revision 3 after two judging rounds (issue #365, milestone v0.8.0; the shape the maintainer agreed on 2026-11-08: extra outputs become strips with a source picker, no channel matrix; step 1, #298's bus-count rule, landed in 5084d904)
+- **Status:** proposed 2026-12-10, revision 3 after two judging rounds (issue #365, milestone v0.8.0; the shape the maintainer agreed on 2026-11-08: extra outputs become strips with a source picker, no channel matrix; step 1, #298's bus-count rule, landed in 5084d904); judged settled 2026-12-10; awaiting the maintainer's answers to the product questions listed in the record; not built
 - **Date:** 2026-12-10
 - **Implementation:** not started. Installments in the Installments section.
 - **Reopen when:** a plug-in format reports a latency per output bus; a built-in instrument is given more than one output; users ask for a channel matrix or for an output to feed more than one track; the 64-bus rule of #298 changes; the incumbent DAWs are found to document source-mute or freeze behavior for multi-output instruments that disagrees with the choices below.
