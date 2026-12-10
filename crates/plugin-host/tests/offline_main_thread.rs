@@ -400,3 +400,29 @@ fn a_render_with_entries_waiting_gets_one_per_turn_and_jobs_run_between() {
     assert_eq!(order, ["job", "offline", "job", "offline", "job", "offline", "job"], "one entry of the render per turn, a job after each: {steps:?}");
     assert!(host.shutdown(STALL));
 }
+
+/// With no plug-in main thread designated, a submission runs on the thread that holds the queue
+/// at that moment: thread A runs a job; thread B's job, submitted meanwhile, stays queued and
+/// runs on A when A's job returns, not on B (the main_thread module docs).
+#[test]
+fn an_undesignated_inline_host_runs_a_job_queued_while_another_thread_runs_one_on_that_thread() {
+    let host = Host::new(Config { inline: true, ..Config::default() });
+    let (release, gate) = mpsc::channel::<()>();
+    let (started_tx, started) = mpsc::channel::<ThreadId>();
+    let h = host.clone();
+    let a = std::thread::spawn(move || {
+        let held = h.submit(move |_| {
+            started_tx.send(std::thread::current().id()).unwrap();
+            let _ = gate.recv();
+        });
+        assert!(matches!(held.poll(), Status::Ready(())), "A ran its own job at once");
+    });
+    let a_thread = started.recv_timeout(STALL).unwrap();
+    let b_job = host.submit(|_| std::thread::current().id());
+    assert!(matches!(b_job.poll(), Status::Waiting { running: false }), "queued while A holds the queue");
+    drop(release);
+    a.join().unwrap();
+    let Status::Ready(ran_on) = b_job.poll() else { panic!("A ran the queued job before it let go") };
+    assert_eq!(ran_on, a_thread, "on A, not on the submitting thread");
+    assert_ne!(ran_on, std::thread::current().id());
+}

@@ -12,9 +12,13 @@
 //!
 //! The main thread is designated by [`Host::adopt_main_thread`]: the studio calls
 //! [`adopt_main_thread`] on the process main thread before its first frame. Until a thread is
-//! designated (a test, the command-line tool), every submission runs at once on its own thread, as
-//! the inline host did before section F.2, and any thread's [`Host::run_main_thread_jobs`] runs
-//! what is queued.
+//! designated (a test, the command-line tool), any thread may run the queue: a submission is queued
+//! and the submitting thread then runs the queue itself if the context is free, so with one thread
+//! submitting it runs at once there, as the inline host did before section F.2. When another
+//! thread is running the queue at that moment (a job on it, or its own drain), the submission
+//! stays queued and that other thread runs it before it lets the context go, or the next drain
+//! does; so with several submitting threads a job may run on a thread other than its submitter's.
+//! [`Host::run_main_thread_jobs`] on any thread runs what is queued.
 
 use crate::*;
 
