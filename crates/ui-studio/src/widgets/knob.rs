@@ -84,6 +84,10 @@ pub struct Knob<'a> {
     /// parameter opens on its exact value (`46.875%` where the knob prints `47%`), a knob that
     /// prints a derived value on its parameter's own value; `None` opens on `value_text`.
     pub edit_text: Option<&'a str>,
+    /// The rounded text the field opens on when `edit_text` does not fit the value row (the
+    /// maintainer's decision, 2026-12-10); `None` is `value_text`. A knob that prints a derived
+    /// value passes its parameter's own rounded text.
+    pub round_text: Option<&'a str>,
     /// Normalized position, 0..1.
     pub value: f32,
     /// Where double-click returns (normalized).
@@ -109,6 +113,7 @@ impl<'a> Knob<'a> {
             label,
             value_text,
             edit_text: None,
+            round_text: None,
             value,
             default: 0.0,
             bipolar: false,
@@ -180,9 +185,11 @@ pub struct KnobLayout {
     pub pointer: Color32,
     /// Whether the value field is open for typing.
     pub editing: bool,
-    /// The open value field: its rect and the width of its text (wider than the rect: the text
-    /// scrolls inside the field, which never grows past the value row).
+    /// The open value field: its rect and the width of its text (the field never grows past the
+    /// value row; a text the user types past its width scrolls inside it).
     pub field: Option<([f32; 4], f32)>,
+    /// The exact text when the open field shows the rounded one: its tooltip.
+    pub field_exact: Option<String>,
 }
 
 /// What a knob did this frame.
@@ -252,6 +259,9 @@ pub fn cell_with(size: Size, sub: bool) -> egui::Vec2 {
     cell(size) + vec2(0.0, if sub { SUB_H } else { 0.0 })
 }
 
+/// The horizontal margin inside the value field, at most (`value_typing::margin`).
+const FIELD_MARGIN: f32 = 4.0;
+
 /// Draws the knob and handles its gestures.
 pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
     let t = &TOKENS;
@@ -266,6 +276,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
     let value_resp = ui.interact(value_r, id.with("value"), if k.disabled { Sense::hover() } else { Sense::click() });
     let edit_id = id.with("editing");
     let opened_id = id.with("opened");
+    let exact_id = id.with("exact");
     let drag_id = id.with("drag");
     let mut editing = ui.data(|d| d.get_temp::<String>(edit_id));
     let mut new = None;
@@ -306,17 +317,32 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
             }
         }
         if value_resp.clicked() && editing.is_none() {
-            let text = k.edit_text.unwrap_or(k.value_text).to_string();
-            ui.data_mut(|d| d.insert_temp(opened_id, text.clone()));
-            editing = Some(text);
+            // The exact text when it fits the value row (less the field's margins), else the
+            // rounded text (the maintainer's decision, 2026-12-10): never a clipped number.
+            let exact = k.edit_text.unwrap_or(k.value_text).to_string();
+            let rounded = k.round_text.unwrap_or(k.value_text);
+            let o = super::value_typing::opening(ui.ctx(), exact, rounded, tokens::VALUE.font_id(ui.ctx()), value_r.width());
+            ui.data_mut(|d| {
+                d.insert_temp(opened_id, o.text.clone());
+                match &o.exact {
+                    Some(x) => {
+                        d.insert_temp(exact_id, x.clone());
+                    }
+                    None => d.remove::<String>(exact_id),
+                }
+            });
+            editing = Some(o.text);
             opened = true;
         }
     }
     let mut field = None;
+    let mut field_exact = None;
     if let Some(text) = editing.as_mut() {
+        let font = tokens::VALUE.font_id(ui.ctx());
+        let side = super::value_typing::margin(ui.ctx(), text, font.clone(), value_r.width(), FIELD_MARGIN);
         let edit = egui::TextEdit::singleline(text)
-            .font(tokens::VALUE.font_id(ui.ctx()))
-            .margin(egui::vec2(4.0, 1.0))
+            .font(font)
+            .margin(egui::vec2(side, 1.0))
             .horizontal_align(egui::Align::Center)
             .vertical_align(egui::Align::Center);
         // `Ui::put`, keeping the field's output: a text wider than the value row scrolls inside it.
@@ -327,6 +353,12 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
             .inner;
         let r = shown_edit.response.response;
         field = Some((r4(r.rect), shown_edit.galley.size().x));
+        // Opened on the rounded text: the exact value stays one hover away.
+        field_exact = ui.data(|d| d.get_temp::<String>(exact_id));
+        let r = match &field_exact {
+            Some(x) => r.on_hover_text(x.as_str()),
+            None => r,
+        };
         // Enter or a click elsewhere commits, Escape cancels (#484, `value_typing`). A commit of
         // the text the field opened with changes nothing (#778): no value, no undo step.
         match super::value_typing::typing(ui, &r, opened) {
@@ -346,6 +378,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
         None => {
             d.remove::<String>(edit_id);
             d.remove::<String>(opened_id);
+            d.remove::<String>(exact_id);
         }
     });
     // A drag paints the stored value (what the session holds after the caller's rounding), never
@@ -391,6 +424,7 @@ pub fn show(ui: &mut Ui, id: egui::Id, k: &Knob) -> KnobOut {
         pointer: dial_paint.pointer,
         editing: editing.is_some(),
         field,
+        field_exact,
     };
     KnobOut { response, layout, value: new, reset, typed, wheeled }
 }

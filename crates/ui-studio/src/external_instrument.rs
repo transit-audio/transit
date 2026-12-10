@@ -314,8 +314,19 @@ pub(crate) fn card(
         ui.data_mut(|d| d.remove::<String>(id));
     } else {
         let mut fu = crate::devices_row::widget_ui(ui, id.with("field"), field);
-        let mut text = fu.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| manual_text(e));
-        let l = fu.put(field, egui::TextEdit::singleline(&mut text).id(id.with("edit")).hint_text("Set manually\u{2026} ms").font(font.clone()));
+        // The exact value when it fits the field (less its 4-point margins), else tenths of a ms
+        // (the maintainer's decision, 2026-12-10); with no draft nothing is written on leaving.
+        let rounded = e.manual_ms().map_or_else(String::new, |ms| format!("{ms:.1}"));
+        let o = crate::widgets::value_typing::opening(ui.ctx(), manual_text(e), &rounded, font.clone(), field.width() - 8.0);
+        let mut text = fu.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| o.text.clone());
+        let l = fu.put(
+            field,
+            egui::TextEdit::singleline(&mut text)
+                .id(id.with("edit"))
+                .hint_text("Set manually\u{2026} ms")
+                .font(font.clone())
+                .margin(egui::vec2(4.0, 2.0)),
+        );
         if l.changed() {
             fu.data_mut(|d| d.insert_temp(id, text));
         }
@@ -328,7 +339,8 @@ pub(crate) fn card(
                 None => app.status.set(format!("Latency must be a number of ms in 0..{MAX_EXTERNAL_LATENCY_MS}, or empty")),
             }
         }
-        l.on_hover_text("The synth's latency in ms: from the note to its sound on the return. Notes are not sent early; the rest of the mix waits.");
+        let help = "The synth's latency in ms: from the note to its sound on the return. Notes are not sent early; the rest of the mix waits.";
+        l.on_hover_text(o.exact.map_or_else(|| help.to_string(), |x| format!("{x} ms\n{help}")));
     }
     c.external_latency = crate::arrange::r4(field);
     let set = matches!(output, MidiOutput::External { .. }) && !e.ret.is_empty();
@@ -346,13 +358,32 @@ pub(crate) fn card(
     } else {
         let mut fu = crate::devices_row::widget_ui(ui, id.with("field"), field);
         let mut gain = fu.data(|d| d.get_temp::<f32>(id)).unwrap_or_else(|| e.gain_db());
+        // The exact gain when it fits the field, else tenths (the maintainer's decision,
+        // 2026-12-10). The drag value writes back the text it holds when it loses the keyboard,
+        // so the rounded text it opened on reads as the gain it stands for: leaving it writes
+        // nothing.
+        let held = gain;
+        let style = egui::TextStyle::resolve(&fu.style().drag_value_text_style, fu.style());
+        let room = field.width() - 2.0 * fu.spacing().button_padding.x;
+        let exact = format!("{} dB", gain_text(f64::from(held)));
+        let rounded =
+            crate::widgets::value_typing::opening(ui.ctx(), exact, &format!("{held:.1} dB"), style, room).exact.map(|_| format!("{held:.1}"));
+        let exact_tip = rounded.is_some();
+        let shown = rounded.clone();
         let g = fu.put(
             field,
             egui::DragValue::new(&mut gain)
                 .range(EXTERNAL_GAIN_DB.0..=EXTERNAL_GAIN_DB.1)
                 .speed(0.1)
                 .fixed_decimals(1)
-                .custom_formatter(|v, _| gain_text(v))
+                .custom_formatter(move |v, _| match &shown {
+                    Some(r) if v as f32 == held => r.clone(),
+                    _ => gain_text(v),
+                })
+                .custom_parser(move |s| {
+                    let s = s.trim();
+                    if rounded.as_deref() == Some(s) { Some(f64::from(held)) } else { s.replace('\u{2212}', "-").parse().ok() }
+                })
                 .suffix(" dB"),
         );
         if g.changed() {
@@ -364,7 +395,16 @@ pub(crate) fn card(
                 change = Some(json!({"gain_db": gain}));
             }
         }
-        g.on_hover_text("Gain on the return, before the inserts");
+        let help = "Gain on the return, before the inserts";
+        g.on_hover_text(if exact_tip {
+            format!(
+                "{} dB
+{help}",
+                gain_text(f64::from(held))
+            )
+        } else {
+            help.to_string()
+        });
     }
     c.external_gain = crate::arrange::r4(field);
     // The state: a result line under Latency, or a refusal or notice in the status row.

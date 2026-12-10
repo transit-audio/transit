@@ -252,6 +252,7 @@ pub(crate) fn knob_at(
         label,
         value_text: &text,
         edit_text: Some(&entry),
+        round_text: None,
         value: p.to_normalized(v),
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),

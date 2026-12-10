@@ -80,14 +80,17 @@ pub struct ReadoutEdit {
     /// The text the field opened with: committed as it is (Enter, a click elsewhere, the focus
     /// moving on) it writes nothing, not even the value it reads as (#778).
     pub opened: String,
+    /// The exact text when the field opened on the readout's rounded text (it did not fit the
+    /// field's box): the field's tooltip (`widgets::value_typing::opening`).
+    pub exact: Option<String>,
     /// Not drawn yet: the field takes focus and selects its text on its first frame.
     pub fresh: bool,
 }
 
 impl ReadoutEdit {
-    /// The field of `target`'s readout `salt`, opening on `text`.
-    pub fn open(target: Target, salt: u64, text: String) -> Self {
-        Self { target, salt, opened: text.clone(), text, fresh: true }
+    /// The field of `target`'s readout `salt`, opening on `opening`.
+    pub fn open(target: Target, salt: u64, opening: crate::widgets::value_typing::Opening) -> Self {
+        Self { target, salt, opened: opening.text.clone(), text: opening.text, exact: opening.exact, fresh: true }
     }
 
     /// Whether the field still holds the text it opened with (surrounding spaces aside).

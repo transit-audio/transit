@@ -153,7 +153,10 @@ fn sweep(format: &str, name: &str, target: impl Fn(TrackId) -> Target, devices: 
         }
         assert_eq!(stored.to_bits(), want.to_bits(), "{format} {name}: {:?} is stored as {stored}, not {want}", k.typed);
         let here = at(&app, t, target, devices);
-        let reopened = open(&mut app, &ctx, &mut time, here);
+        let opened = open(&mut app, &ctx, &mut time, here);
+        // The exact text where it fits the field, else the readout's text with the exact one as
+        // the tooltip (the maintainer's decision, 2026-12-10).
+        let reopened = app.mixer.edit.as_ref().and_then(|e| e.exact.clone()).unwrap_or(opened);
         escape(&mut app, &ctx, &mut time);
         assert_eq!(reopened, k.reopened, "{format} {name}: {:?} (stored {stored:?}) reopens as {reopened:?}", k.typed);
     }

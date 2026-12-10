@@ -87,6 +87,9 @@ pub(super) struct Readout {
     pub(super) click_to_type: bool,
 }
 
+/// The horizontal margin inside a readout's field, at most (`mixer::edit_field`).
+pub(super) const FIELD_MARGIN: f32 = 3.0;
+
 /// The value a readout's field writes exactly when it opens: a level in dB or a balance with the
 /// number of panners that hold it.
 #[derive(Debug, Clone, Copy)]
@@ -125,13 +128,16 @@ pub(super) fn readout(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip:
         at + if ro.align == Align2::RIGHT_CENTER { vec2(0.0, -1.0) } else { vec2(0.0, 0.0) },
         ro.align,
         &ro.text,
-        ro.font,
+        ro.font.clone(),
         color,
     );
     control(app, ui, &resp, ro.target, 1.0, ro.drag, false);
     let plain = ui.input(|i| !(i.modifiers.alt || i.modifiers.ctrl || i.modifiers.command));
     if resp.double_clicked() || (ro.click_to_type && resp.clicked() && plain) {
-        app.mixer.edit = Some(fine::ReadoutEdit::open(ro.target, ro.salt, ro.exact.text()));
+        // The exact text when it fits the field's box (`edit_field`: the readout's width), else the
+        // readout's own text (the maintainer's decision, 2026-12-10).
+        let opening = crate::widgets::value_typing::opening(ui.ctx(), ro.exact.text(), &ro.text, ro.font.clone(), ro.draw.width());
+        app.mixer.edit = Some(fine::ReadoutEdit::open(ro.target, ro.salt, opening));
     }
 }
 

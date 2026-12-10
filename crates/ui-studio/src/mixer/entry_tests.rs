@@ -38,6 +38,13 @@ fn open(app: &mut StudioApp, ctx: &egui::Context, time: &mut f64, at: (f32, f32)
     app.mixer.edit.as_ref().expect("double-click opens the field").text.clone()
 }
 
+/// The exact text an open field stands for: the text it opened on, or, when that did not fit and
+/// the field opened on the readout's rounded text, its tooltip (the maintainer's decision,
+/// 2026-12-10).
+fn exact_of(app: &StudioApp, opened: &str) -> String {
+    app.mixer.edit.as_ref().and_then(|e| e.exact.clone()).unwrap_or_else(|| opened.to_string())
+}
+
 /// End the typing with a key (`Enter`, `Tab`, `Escape`) or, for `click`, a click on `elsewhere`.
 fn finish(app: &mut StudioApp, ctx: &egui::Context, time: &mut f64, how: &str, elsewhere: (f32, f32)) {
     if how == "click" {
@@ -101,7 +108,8 @@ fn every_mixer_field_opens_on_the_exact_value() {
         store(&mut app, k.target, k.value);
         frames(&mut app, &ctx, 3, &mut time);
         let at = readout_at(&app, &k, t);
-        assert_eq!(open(&mut app, &ctx, &mut time, at), k.text, "{}: the field opens on the exact value", k.name);
+        let opened = open(&mut app, &ctx, &mut time, at);
+        assert_eq!(exact_of(&app, &opened), k.text, "{}: the field opens on the exact value, or on the readout with it as the tooltip", k.name);
         finish(&mut app, &ctx, &mut time, "Escape", (0.0, 0.0));
         assert!(app.mixer.edit.is_none(), "{}: Escape closes the field", k.name);
     }
@@ -118,7 +126,8 @@ fn an_unchanged_enter_click_elsewhere_or_tab_writes_nothing_in_any_mixer_field()
             let at = readout_at(&app, &k, t);
             let elsewhere = mid(strip(&app, t).name_rect);
             let before = snap(&mut app, k.target);
-            assert_eq!(open(&mut app, &ctx, &mut time, at), k.text, "{}", k.name);
+            let opened = open(&mut app, &ctx, &mut time, at);
+            assert_eq!(exact_of(&app, &opened), k.text, "{}", k.name);
             finish(&mut app, &ctx, &mut time, how, elsewhere);
             assert!(app.mixer.edit.is_none(), "{} / {how}: the field closed", k.name);
             assert_eq!(snap(&mut app, k.target), before, "{} / {how}: no value, undo step, revision, touch or gesture", k.name);
@@ -148,9 +157,10 @@ fn a_typed_value_commits_once_with_one_undo_step_in_every_mixer_field() {
 }
 
 /// Review counterexample (#778): the readout prints `R47`; the field used to open on that and
-/// commit 0.47 on an unchanged Enter.
+/// commit 0.47 on an unchanged Enter. `R46.875` does not fit the pan field: it opens on `R47` with
+/// the exact value as its tooltip, and the unchanged Enter still keeps 0.46875 (2026-12-10).
 #[test]
-fn a_pan_of_0_46875_opens_as_r46_875_and_an_unchanged_enter_keeps_it() {
+fn a_pan_of_0_46875_opens_as_its_readout_and_an_unchanged_enter_keeps_it() {
     let (mut app, ctx, mut time, t) = send_app();
     app.set_balance(t, 0.46875).unwrap();
     frames(&mut app, &ctx, 3, &mut time);
@@ -158,30 +168,33 @@ fn a_pan_of_0_46875_opens_as_r46_875_and_an_unchanged_enter_keeps_it() {
     let undo = undo_len(&mut app);
     let at = mid(strip(&app, t).pan_readout_rect);
     let opened = open(&mut app, &ctx, &mut time, at);
+    let exact = exact_of(&app, &opened);
     key(&mut app, "Enter");
     frames(&mut app, &ctx, 8, &mut time);
     let b = crate::mixer::balance_of(&app.engine.session().track(t).unwrap().mixer.pan);
     assert_eq!(b.to_bits(), 0.46875f32.to_bits(), "the pan after an unchanged Enter: {b}");
     assert_eq!(undo_len(&mut app), undo, "no undo step");
-    assert_eq!(opened, "R46.875");
+    assert_eq!((opened.as_str(), exact.as_str()), ("R47", "R46.875"));
 }
 
 /// Review counterexample (#778): the send readout prints `-12.3 dB`; the field used to open on
-/// `-12.3` and commit it.
+/// `-12.3` and commit it. In the strip's narrow send cell `-12.34` does not fit: the field opens
+/// on the readout's `−12` with the exact value as its tooltip, and an unchanged Enter keeps -12.34.
 #[test]
-fn a_send_level_of_minus_12_34_db_opens_as_minus_12_34_and_an_unchanged_enter_keeps_it() {
+fn a_send_level_of_minus_12_34_db_opens_as_its_readout_and_an_unchanged_enter_keeps_it() {
     let (mut app, ctx, mut time, t) = send_app();
     app.run("mix.send_level", json!({"track": t.0, "slot": 0, "db": -12.34})).unwrap();
     frames(&mut app, &ctx, 3, &mut time);
     let undo = undo_len(&mut app);
     let at = mid(strip(&app, t).sends[0].readout_rect);
     let opened = open(&mut app, &ctx, &mut time, at);
+    let exact = exact_of(&app, &opened);
     key(&mut app, "Enter");
     frames(&mut app, &ctx, 8, &mut time);
     let db = app.engine.session().track(t).unwrap().mixer.sends[0].as_ref().unwrap().level_db;
     assert_eq!(db.to_bits(), (-12.34f32).to_bits(), "the send level after an unchanged Enter: {db}");
     assert_eq!(undo_len(&mut app), undo, "no undo step");
-    assert_eq!(opened, "-12.34");
+    assert_eq!((opened.as_str(), exact.as_str()), ("\u{2212}12", "-12.34"));
 }
 
 #[test]
@@ -242,13 +255,15 @@ fn a_send_stored_above_the_faders_top_survives_an_unchanged_commit() {
     frames(&mut app, &ctx, 3, &mut time);
     let at = mid(strip(&app, t).sends[0].readout_rect);
     let before = snap(&mut app, me);
-    assert_eq!(open(&mut app, &ctx, &mut time, at), "10.0");
+    let opened = open(&mut app, &ctx, &mut time, at);
+    assert_eq!(exact_of(&app, &opened), "10.0");
     finish(&mut app, &ctx, &mut time, "Enter", (0.0, 0.0));
     assert_eq!(snap(&mut app, me), before, "+10 dB stays");
 }
 
-/// The exact text is longer than the rounded readout; the field keeps the rect it had (it scrolls
-/// its text), and the strip keeps its width, at 1.0 and 1.5 pixels per point.
+/// The exact text is longer than the rounded readout; the field keeps the rect it had (it opens on
+/// the readout's text where the exact one does not fit, 2026-12-10), and the strip keeps its width,
+/// at 1.0 and 1.5 pixels per point.
 #[test]
 fn a_long_exact_text_keeps_each_fields_rect_and_the_strip_width() {
     let (mut app, ctx, mut time, t) = send_app();
@@ -272,13 +287,14 @@ fn a_long_exact_text_keeps_each_fields_rect_and_the_strip_width() {
                 frames(app, &ctx, 3, &mut time);
                 let at = readout_at(app, &k, t);
                 let text = open(app, &ctx, &mut time, at);
+                let exact = exact_of(app, &text);
                 let r = app.mixer.edit_rect;
                 finish(app, &ctx, &mut time, "Escape", (0.0, 0.0));
-                (text, r)
+                (exact, r)
             };
             let (short_text, short) = rect_with(&mut app, 0.0);
             let (long_text, r) = rect_with(&mut app, v);
-            assert!(long_text.len() > short_text.len() + 4, "{ppp} {target:?}: {long_text:?} is the long one");
+            assert!(long_text.len() > short_text.len() + 4, "{ppp} {target:?}: {long_text:?} is the long one (shown or the tooltip)");
             assert_eq!(r, short, "{ppp} {target:?}: the field keeps its rect with {long_text:?}");
             assert_eq!(strip(&app, t).rect, strip_rect, "{ppp} {target:?}: the strip keeps its width");
             if !devices {

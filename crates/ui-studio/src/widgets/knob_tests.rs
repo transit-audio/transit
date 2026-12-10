@@ -287,22 +287,26 @@ fn text_typed_back_to_what_the_field_opened_with_commits_nothing_and_a_new_text_
     let k = Knob { edit_text: Some("46.875%"), ..Knob::new("Flow", "47%", 0.46875) };
     let mut rig = Rig::new();
     open(&mut rig, &k);
+    // The field opens on the exact text where it fits, else on the printed one (2026-12-10).
+    let (opened_on, other) = if rig.idle(|ui| draw(ui, &k)).layout.field_exact.is_some() { ("47%", "46.875%") } else { ("46.875%", "47%") };
     let select_all = || vec![Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }];
     rig.frame(select_all(), |ui| draw(ui, &k));
-    rig.frame(vec![Event::Text("46.875%".into())], |ui| draw(ui, &k));
+    rig.frame(vec![Event::Text(opened_on.into())], |ui| draw(ui, &k));
     assert_eq!(rig.frame(enter(), |ui| draw(ui, &k)).typed, None, "the same text again is no change");
     open(&mut rig, &k);
     rig.frame(select_all(), |ui| draw(ui, &k));
-    rig.frame(vec![Event::Text("47%".into())], |ui| draw(ui, &k));
+    rig.frame(vec![Event::Text(other.into())], |ui| draw(ui, &k));
     let mut typed = vec![rig.frame(enter(), |ui| draw(ui, &k)).typed];
     typed.extend((0..3).map(|_| rig.idle(|ui| draw(ui, &k)).typed));
-    assert_eq!(typed, [Some("47%".to_string()), None, None, None], "a changed text commits once");
+    assert_eq!(typed, [Some(other.to_string()), None, None, None], "a changed text commits once");
 }
 
 #[test]
-fn a_long_exact_text_scrolls_inside_the_value_box_at_the_reference_scale() {
+fn a_long_exact_text_opens_on_the_printed_text_inside_the_value_box_at_the_reference_scale() {
     // The exact text of a stored value is longer than the printed one (`1234.5677 Hz` for
-    // `1.23 kHz`); at 1.5 pixels per point the field keeps the value row's box and scrolls.
+    // `1.23 kHz`); at 1.5 pixels per point the field keeps the value row's box and, as the exact
+    // text does not fit it, opens on the printed text with the exact one as its tooltip, unclipped
+    // (the maintainer's decision, 2026-12-10; it scrolled before).
     for size in [Size::S, Size::M, Size::L] {
         let k = Knob { size, edit_text: Some("1234.5677 Hz"), ..Knob::new("Cutoff", "1.23 kHz", 0.7) };
         let mut rig = Rig::new();
@@ -311,7 +315,8 @@ fn a_long_exact_text_scrolls_inside_the_value_box_at_the_reference_scale() {
         let l = rig.idle(|ui| draw(ui, &k)).layout;
         let (field, text_w) = l.field.expect("the open field is recorded");
         assert!(field[0] >= l.value[0] - 0.01 && field[2] <= l.value[2] + 0.01, "{size:?}: the field {field:?} keeps the value box {:?}", l.value);
-        assert!(text_w > size_of(field).0, "{size:?}: the exact text ({text_w}) is wider than the field and scrolls inside it");
+        assert_eq!(l.field_exact.as_deref(), Some("1234.5677 Hz"), "{size:?}: the exact text is the tooltip");
+        assert!(text_w <= size_of(field).0, "{size:?}: the printed text ({text_w}) fits the field ({})", size_of(field).0);
         assert_eq!(size_of(l.rect).0, knob::cell(size).x, "{size:?}: the knob does not widen");
     }
 }

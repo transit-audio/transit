@@ -32,7 +32,11 @@ fn an_unchanged_enter_keeps_each_compressor_knob_bit_for_bit() {
         let value = t.panel(tr).knobs.iter().find(|k| k.param == param).unwrap().knob.value;
         t.click(mid(value), 1);
         let edit_id = super::knob_id(t.window(tr).uid, param).with("editing");
-        assert_eq!(t.ctx.data(|d| d.get_temp::<String>(edit_id)).as_deref(), Some(open), "{param}'s field opens on its exact value");
+        // The exact text where it fits the value row, else the printed text with the exact one as
+        // the tooltip (the maintainer's decision, 2026-12-10).
+        let exact = t.ctx.data(|d| d.get_temp::<String>(super::knob_id(t.window(tr).uid, param).with("exact")));
+        let opened = t.ctx.data(|d| d.get_temp::<String>(edit_id));
+        assert_eq!(exact.or(opened).as_deref(), Some(open), "{param}'s field opens on its exact value, or has it as its tooltip");
         t.key("Enter");
         assert_eq!(t.ctx.data(|d| d.get_temp::<String>(edit_id)), None, "Enter closes {param}'s field");
         assert_eq!(t.param(tr, param).to_bits(), stored.to_bits(), "{param} after an unchanged Enter: {}", t.param(tr, param));

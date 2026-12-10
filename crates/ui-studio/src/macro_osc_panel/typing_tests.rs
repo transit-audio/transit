@@ -52,9 +52,60 @@ fn a_typed_knob_value_reopens_on_what_was_stored() {
         t.key("Enter");
         assert_eq!(t.ctx.data(|d| d.get_temp::<String>(edit_id)), None, "{param}: Enter closes the field");
         assert_eq!(t.param(tr, param).to_bits(), stored.to_bits(), "{param}: {typed:?} is stored as {}", t.param(tr, param));
-        assert_eq!(open(&mut t), reopened, "{param}: {typed:?} reopens");
+        // The exact text where it fits the value row, else the knob's printed text with the exact
+        // one as the tooltip (the maintainer's decision, 2026-12-10); never wider than the row.
+        let opened = open(&mut t);
+        let k = t.panel(tr).knob(&id).unwrap().knob.clone();
+        match &k.field_exact {
+            None => assert_eq!(opened, reopened, "{param}: {typed:?} reopens"),
+            Some(x) => {
+                assert_eq!(x, reopened, "{param}: {typed:?}: the exact text is the tooltip");
+                assert_eq!(opened, t.row(tr, param).value, "{param}: {typed:?} reopens on the printed text");
+            }
+        }
+        let (r, w) = k.field.expect("the field is open");
+        assert!(w <= r[2] - r[0], "{param}: {opened:?} is {w} wide in a {} field", r[2] - r[0]);
         // Committed as it opened, it writes nothing.
         t.key("Enter");
         assert_eq!(t.param(tr, param).to_bits(), stored.to_bits(), "{param}: the reopened text keeps {stored}");
+    }
+}
+
+/// A long exact value (a drag's) opens on the knob's printed text, unclipped, with the exact text
+/// as the tooltip, at 1.0 and 1.5 pixels per point; opening and leaving it writes nothing.
+#[test]
+fn a_long_exact_knob_value_opens_on_the_printed_text_and_writes_nothing() {
+    for ppp in [1.0f32, 1.5] {
+        let (mut t, tr) = T::open();
+        // The sections open at 1.0 (the bars' clicks are placed for it), then the scale changes.
+        t.expand(tr);
+        t.ctx.set_pixels_per_point(ppp);
+        t.set(tr, "cutoff", 1234.5677);
+        let stored = t.param(tr, "cutoff");
+        let (uid, undo) = (t.window(tr).uid, t.undo_len());
+        let edit_id = egui::Id::new(("macro_osc_knob", uid, "cutoff")).with("editing");
+        for how in ["Enter", "click"] {
+            let v = t.in_view(tr, |l| {
+                l.knob("cutoff")
+                    .unwrap_or_else(|| panic!("{ppp} {how}: knobs {:?}", l.knobs.iter().map(|k| k.param.clone()).collect::<Vec<_>>()))
+                    .knob
+                    .value
+            });
+            t.click(mid(v), 1);
+            let opened = t.ctx.data(|d| d.get_temp::<String>(edit_id)).expect("the field opens");
+            let k = t.panel(tr).knob("cutoff").unwrap().knob.clone();
+            assert_eq!(opened, "1.23 kHz", "{ppp}: the printed text");
+            assert_eq!(k.field_exact.as_deref(), Some("1234.5677 Hz"), "{ppp}: the exact text is the tooltip");
+            let (r, w) = k.field.unwrap();
+            assert!(w <= r[2] - r[0], "{ppp}: {opened:?} is {w} wide in a {} field", r[2] - r[0]);
+            if how == "Enter" {
+                t.key("Enter");
+            } else {
+                let w = t.panel(tr).window;
+                t.click((w[0] + 6.0, (w[1] + w[3]) / 2.0), 1);
+            }
+            assert_eq!(t.ctx.data(|d| d.get_temp::<String>(edit_id)), None, "{ppp} {how}: the field closed");
+            assert_eq!((t.param(tr, "cutoff").to_bits(), t.undo_len()), (stored.to_bits(), undo), "{ppp} {how}: nothing written");
+        }
     }
 }

@@ -38,6 +38,8 @@ mod meters;
 mod overflow;
 #[cfg(test)]
 mod round_trip_tests;
+#[cfg(test)]
+mod rounded_open_tests;
 mod routing;
 pub(crate) mod scrollbar;
 #[cfg(test)]
@@ -520,14 +522,20 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, draw: Rect, id: egui::Id, font: 
         // Asked before the field is drawn: a field drawn without the keyboard drops its selection.
         ui.memory_mut(|m| m.request_focus(id));
     }
+    let side = crate::widgets::value_typing::margin(ui.ctx(), &e.text, font.clone(), rect.width(), controls::FIELD_MARGIN);
     let field = egui::TextEdit::singleline(&mut e.text)
         .id(id)
         .font(font)
-        .margin(vec2(3.0, 1.0))
+        .margin(vec2(side, 1.0))
         .horizontal_align(egui::Align::Center)
         .vertical_align(egui::Align::Center)
         .desired_width(rect.width());
     let resp = crate::chrome::field(ui, |ui| ui.put(rect, field));
+    // Opened on the rounded text: the exact value stays one hover away.
+    let resp = match &e.exact {
+        Some(exact) => resp.on_hover_text(exact.as_str()),
+        None => resp,
+    };
     match crate::widgets::value_typing::typing(ui, &resp, opened) {
         Typing::Open => {}
         Typing::Cancel => return,

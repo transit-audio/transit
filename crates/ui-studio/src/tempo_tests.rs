@@ -656,3 +656,34 @@ fn a_typed_tempo_reopens_on_what_was_stored() {
         assert!(t.app.tempo_ui.edit.is_none());
     }
 }
+
+/// A tempo whose exact text does not fit the field (an imported 93.4567891234) opens on the
+/// display's hundredths with the exact tempo as the tooltip; opening and leaving it writes nothing
+/// (the maintainer's decision, 2026-12-10).
+#[test]
+fn a_long_exact_tempo_opens_on_its_hundredths_and_writes_nothing() {
+    for ppp in [1.0f32, 1.5] {
+        let mut t = T::new();
+        t.ctx.set_pixels_per_point(ppp);
+        t.app.run("event.tempo", json!({"bpm": 93.456_789_123_4, "at": 0})).unwrap();
+        t.frames(3);
+        let (bits, doc, undo) = (t.bpm().to_bits(), t.doc(), t.undo_len());
+        let at = t.rect("tempo");
+        for how in ["Enter", "click"] {
+            t.double(at);
+            let e = t.app.tempo_ui.edit.clone().expect("the field opens");
+            assert_eq!(e.text, "93.46", "{ppp}");
+            assert_eq!(e.exact.as_deref(), Some("93.4567891234"), "{ppp}: the exact tempo is the tooltip");
+            let font = crate::theme::mono(&t.ctx, 13.0);
+            let need = crate::widgets::value_typing::text_width(&t.ctx, &e.text, font);
+            assert!(need <= 92.0, "{ppp}: {} needs {need}", e.text);
+            if how == "Enter" {
+                t.key("Enter");
+            } else {
+                t.click((5.0, 790.0));
+            }
+            assert!(t.app.tempo_ui.edit.is_none(), "{ppp} {how}: closed");
+            assert_eq!((t.bpm().to_bits(), t.doc(), t.undo_len()), (bits, doc, undo), "{ppp} {how}: nothing written");
+        }
+    }
+}

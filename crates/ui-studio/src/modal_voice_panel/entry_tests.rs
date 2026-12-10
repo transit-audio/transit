@@ -52,9 +52,12 @@ fn open_field(t: &mut T, tr: TrackId, param: &str) {
     let v = t.in_view(tr, |p| p.ins.knob(&id).unwrap_or_else(|| panic!("a knob for `{id}`")).knob.value);
     t.click(mid(v), 1);
     assert!(t.panel(tr).ins.knob(param).unwrap().knob.editing, "a click on {param}'s value opens its field");
-    let edit_id = egui::Id::new(("macro_osc_knob", t.window(tr).uid, param)).with("editing");
-    let text = t.ctx.data(|d| d.get_temp::<String>(edit_id));
-    assert_eq!(text, Some(opens_with(param)), "{param}'s field opens on its exact value");
+    let knob_id = egui::Id::new(("macro_osc_knob", t.window(tr).uid, param));
+    let text = t.ctx.data(|d| d.get_temp::<String>(knob_id.with("editing")));
+    // The exact text where it fits the value row, else the printed text with the exact one as the
+    // tooltip (the maintainer's decision, 2026-12-10).
+    let exact = t.ctx.data(|d| d.get_temp::<String>(knob_id.with("exact")));
+    assert_eq!(exact.or(text), Some(opens_with(param)), "{param}'s field opens on its exact value, or has it as its tooltip");
 }
 
 fn click_elsewhere(t: &mut T, tr: TrackId) {
@@ -110,12 +113,13 @@ fn a_typed_value_commits_once_with_one_undo_step() {
 
 #[test]
 fn every_open_field_keeps_its_value_box_at_the_reference_scale_in_the_shipped_fonts() {
-    // 1.5 pixels per point, the IBM Plex fonts the app ships: each exact text opens in the value
-    // row's box (a text wider than it scrolls inside), and no knob grows.
+    // 1.5 pixels per point, the IBM Plex fonts the app ships: each field opens in the value row's
+    // box, no knob grows, and no opening text is wider than the box: an exact text that does not
+    // fit opens on the printed text (the maintainer's decision, 2026-12-10; it scrolled before).
     let (mut t, tr) = editor();
     t.ctx.set_pixels_per_point(1.5);
     t.frames(3);
-    let mut scrolled = 0;
+    let (mut scrolled, mut rounded) = (0, 0);
     for (param, ..) in FORMS {
         let before = t.panel(tr).ins.knob(param).unwrap().knob.rect;
         open_field(&mut t, tr, param);
@@ -124,9 +128,11 @@ fn every_open_field_keeps_its_value_box_at_the_reference_scale_in_the_shipped_fo
         assert!(field[0] >= k.value[0] - 0.01 && field[2] <= k.value[2] + 0.01, "{param}: the field {field:?} keeps the value box {:?}", k.value);
         assert_eq!(k.rect[2] - k.rect[0], before[2] - before[0], "{param}: the knob does not widen");
         scrolled += usize::from(text_w > field[2] - field[0]);
+        rounded += usize::from(k.field_exact.is_some());
         t.key("Escape");
     }
-    // Some exact texts are wider than their box (two of these when written): the scrolling path
-    // is exercised, not only texts that fit.
-    assert!(scrolled > 0, "{scrolled} of the exact texts scroll");
+    // Some exact texts are wider than their box (two of these when written): the rounded path is
+    // exercised, not only texts that fit, and none scrolls.
+    assert_eq!(scrolled, 0, "no opening text is wider than its box");
+    assert!(rounded > 0, "{rounded} fields opened on the printed text");
 }

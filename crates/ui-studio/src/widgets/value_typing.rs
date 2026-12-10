@@ -49,3 +49,42 @@ pub fn typing(ui: &egui::Ui, resp: &egui::Response, opened: bool) -> Typing {
         Typing::Cancel
     }
 }
+
+/// What a value field opens on (the maintainer's decision, 2026-12-10: a rounded display that
+/// keeps the stored precision and never changes the value by opening): the exact text when it
+/// fits the room inside the field's box, else the rounded text the control shows when it is not
+/// being edited, so a field never shows a clipped number. `exact` is kept when the field opened
+/// rounded: it is the field's tooltip. Either way the field compares its text with the text it
+/// opened on, so leaving it unchanged writes nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opening {
+    pub text: String,
+    /// The exact text, when the field opened on the rounded one.
+    pub exact: Option<String>,
+}
+
+/// Room left for the text cursor at the end of a selected text, so a text that just fits does not
+/// scroll by the cursor's width.
+pub const CURSOR_ROOM: f32 = 2.0;
+
+/// The [`Opening`] of a field whose box is `room` points wide, drawn in `font` (measured at the
+/// context's current scale); the field's margins give way to a text that fits ([`margin`]).
+pub fn opening(ctx: &egui::Context, exact: String, rounded: &str, font: egui::FontId, room: f32) -> Opening {
+    if exact == rounded || text_width(ctx, &exact, font) <= room - CURSOR_ROOM {
+        Opening { text: exact, exact: None }
+    } else {
+        Opening { text: rounded.to_string(), exact: Some(exact) }
+    }
+}
+
+/// The width of `text` laid out on one line in `font`, in points.
+pub fn text_width(ctx: &egui::Context, text: &str, font: egui::FontId) -> f32 {
+    ctx.fonts_mut(|f| f.layout_no_wrap(text.to_string(), font, egui::Color32::WHITE).size().x)
+}
+
+/// The side margin of a field `box_w` wide holding `text`: `max`, given way down to 0 so a text that
+/// fits the box (with [`CURSOR_ROOM`]) is not pushed out of it by the margins. The text stays
+/// centered, so a short text looks the same either way.
+pub fn margin(ctx: &egui::Context, text: &str, font: egui::FontId, box_w: f32, max: f32) -> f32 {
+    ((box_w - text_width(ctx, text, font) - CURSOR_ROOM) / 2.0).clamp(0.0, max)
+}

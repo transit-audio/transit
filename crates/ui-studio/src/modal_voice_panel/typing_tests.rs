@@ -33,10 +33,14 @@ fn open_field(t: &mut T, tr: TrackId, param: &str) {
     t.click(mid(v), 1);
     assert!(t.panel(tr).ins.knob(param).unwrap().knob.editing, "a click on {param}'s value opens its field");
     let uid = t.window(tr).uid;
-    let edit_id = egui::Id::new(("macro_osc_knob", uid, param)).with("editing");
-    let text = t.ctx.data(|d| d.get_temp::<String>(edit_id));
+    let knob_id = egui::Id::new(("macro_osc_knob", uid, param));
+    let text = t.ctx.data(|d| d.get_temp::<String>(knob_id.with("editing")));
+    // Where the exact percentage does not fit, the field opens on the parameter's own rounded
+    // percentage (never the ratio) with the exact one as the tooltip (2026-12-10).
+    let exact = t.ctx.data(|d| d.get_temp::<String>(knob_id.with("exact")));
     let want = RATIO_KNOBS.iter().find(|k| k.0 == param).unwrap().2;
-    assert_eq!(text.as_deref(), Some(want), "{param}'s field opens on its percentage");
+    assert_eq!(exact.or(text.clone()).as_deref(), Some(want), "{param}'s field opens on its percentage, or has it as its tooltip");
+    assert!(text.is_some_and(|t| t.ends_with('%')), "{param}: the field opens on a percentage, never the printed ratio");
 }
 
 /// Replaces the field's text with `text` (Ctrl+A, then the text).

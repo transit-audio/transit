@@ -25,6 +25,8 @@ pub struct Edit {
     pub text: String,
     /// The text the field opened with: committed as it is, it writes nothing (#778).
     opened: String,
+    /// The exact tempo when the field opened on the rounded one (it did not fit): the tooltip.
+    pub exact: Option<String>,
     /// The tempo event it edits: the one in effect when the field opened.
     tick: i64,
     fresh: bool,
@@ -286,8 +288,11 @@ pub fn tempo_field(app: &mut StudioApp, ui: &mut Ui) {
     }
     if resp.double_clicked() {
         app.engine.end_merge();
-        let text = edit_text_bpm(g.bpm);
-        app.tempo_ui.edit = Some(Edit { opened: text.clone(), text, tick: g.tick, fresh: true });
+        // The exact tempo when it fits the field (its margins give way), else the display's
+        // hundredths (the maintainer's decision, 2026-12-10).
+        let font = crate::theme::mono(ui.ctx(), 13.0);
+        let o = crate::widgets::value_typing::opening(ui.ctx(), edit_text_bpm(g.bpm), &format!("{:.2}", g.bpm), font, r.width());
+        app.tempo_ui.edit = Some(Edit { opened: o.text.clone(), text: o.text, exact: o.exact, tick: g.tick, fresh: true });
     }
     if resp.hovered() && app.tempo_ui.drag.is_none() {
         let (notches, shift, tenths) = ui.input(|i| {
@@ -334,14 +339,20 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, r: Rect) {
         e.fresh = false;
         select_all(ui.ctx(), id, &e.text);
     }
+    let font = crate::theme::mono(ui.ctx(), 13.0);
+    let side = crate::widgets::value_typing::margin(ui.ctx(), &e.text, font.clone(), r.width(), 3.0);
     let field = egui::TextEdit::singleline(&mut e.text)
         .id(id)
-        .font(crate::theme::mono(ui.ctx(), 13.0))
-        .margin(vec2(3.0, 1.0))
+        .font(font)
+        .margin(vec2(side, 1.0))
         .horizontal_align(egui::Align::Center)
         .vertical_align(egui::Align::Center)
         .desired_width(r.width());
     let resp = crate::chrome::field(ui, |ui| ui.put(r, field));
+    let resp = match &e.exact {
+        Some(exact) => resp.on_hover_text(format!("{exact} BPM")),
+        None => resp,
+    };
     if esc {
         return;
     }

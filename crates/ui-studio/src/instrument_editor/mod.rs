@@ -437,6 +437,9 @@ pub(crate) fn knob_at_shown(
     let text = shown_text.map_or_else(|| crate::middle_c::param_text(p, v, app.ui.middle_c), str::to_string);
     // The field opens on the exact value (#778), a derived text's on the parameter's own value.
     let entry = shown_text.map_or_else(|| crate::device_editor::entry_text(p, v, app.ui.middle_c), |_| exact_entry(p, v));
+    // Where the exact text does not fit, a derived text's field opens on the parameter's own
+    // rounded text (a plain number the field takes), not the derived one.
+    let round = shown_text.map(|_| crate::middle_c::param_text(p, v, app.ui.middle_c));
     let dest = (family(dev.info.id).destination_of)(id);
     let synced = division_param(id);
     let value = if synced { division_norm(v) } else { p.to_normalized(v) };
@@ -447,6 +450,7 @@ pub(crate) fn knob_at_shown(
         label,
         value_text: &text,
         edit_text: Some(&entry),
+        round_text: round.as_deref(),
         value,
         default: p.to_normalized(p.default),
         bipolar: bipolar(p),
