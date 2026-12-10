@@ -1,0 +1,6 @@
+<!-- transit-index
+status: Open (#733), awaiting the maintainer's decision
+follow-up: Snap the cycle to the grid (a sixteenth, a triplet or coarser). Whether the clock should instead stay even across a wrap, without lining up with transit's grid each lap, is undecided.
+-->
+
+A device getting MIDI clock from transit (Send sync to MIDI devices, Clock on) while transit loops a cycle that is not snapped to the grid, such as one dragged to a sample position, gets the clock pulses that fall inside each lap and then the pulses of the next lap from that lap's own start ([ADR 0043](../../adr/0043-hardware-sync-transport-and-clock.md), amendment 2026-12-09 (2), item 3, and amendment 2026-12-10, point 7). A lap whose length is not a whole number of pulses therefore carries a fraction of a pulse more or fewer than its length holds: one clock interval per lap is short, the device's tempo reads a little off, and a pattern device (Song Position on locate off), which nothing restarts at a wrap, drifts against transit's loop by that fraction of a pulse every lap. At 120 BPM a cycle one and a half pulses long sends two pulses each lap, so the device averages 160 BPM. A cycle snapped to a sixteenth, a triplet or a coarser grid is a whole number of pulses long and gets an even clock with no drift.

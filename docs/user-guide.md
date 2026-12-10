@@ -252,7 +252,12 @@ under **Send sync to MIDI devices**, each MIDI output has:
   bar line, where its pattern starts at step 1; the row says "Waiting for the next bar line" until
   then, and with Clock on the device gets transit's clock meanwhile. At cycle jumps and locates
   while playing it gets nothing: its pattern plays straight on, whether or not its length fits the
-  cycle. If a cycle holds no bar line, a device started inside it stays stopped.
+  cycle. If a cycle holds no bar line, a device started inside it stays stopped. Make sure the
+  device is stopped before you press Play: transit does not check or reset the device's own state,
+  and a device that is already running may ignore Start and keep its own count, so its step 1 is
+  not on transit's bar line. With Clock on, snap the cycle to the grid (a sixteenth, a triplet or
+  coarser): a cycle dragged off the grid is not a whole number of clock pulses long, so one pulse
+  interval per lap is short and the device drifts against transit's loop a little every lap.
 - **Idle clock** (on by default, acts only with Clock): keeps sending clock while transit is
   stopped, so the device shows the tempo and an arpeggiator runs at it. It does not start or
   locate the device. A pattern device waiting for the next bar line after Play gets transit's
