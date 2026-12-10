@@ -13,6 +13,17 @@ holds the keyboard as system menus do: no other shortcut acts until it closes (E
 
 Ableton's Info View and Logic's Quick Help both use Shift+?. The panel sits bottom-left and explains the control or figure under the pointer, with its key and a More button for the docs page. Help > Info Panel does the same.
 
+## Context menus
+
+| Scope | Action | Keys |
+|---|---|---|
+| Global | Open Context Menu | Shift+F10 |
+
+The context-menu gesture of Windows, GNOME and KDE: it opens the right-click menu of the control
+that has the keyboard focus, under the control. Today that is **A** on a track header, whose menu
+sets the track's automation mode. macOS has no such key; Ctrl-click or a right-click opens the menu
+there.
+
 ## Device editors
 
 | Scope | Action | Keys |
