@@ -36,7 +36,8 @@ pub(crate) mod playheads;
 pub mod state;
 pub mod use_panel;
 pub mod viewport;
-pub(crate) mod wave;
+/// The bench's name for the shared waveform well (ADR 0056 slice 2).
+pub(crate) use crate::widgets::waveform_well as wave;
 
 #[cfg(test)]
 mod bench_tests;

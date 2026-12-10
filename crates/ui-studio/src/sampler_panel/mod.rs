@@ -69,6 +69,8 @@ mod test_rig;
 #[cfg(test)]
 mod view_bar_tests;
 #[cfg(test)]
+mod wave_identity_tests;
+#[cfg(test)]
 mod width_tests;
 #[cfg(test)]
 mod window_tests;

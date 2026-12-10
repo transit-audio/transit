@@ -363,12 +363,12 @@ pub(crate) fn show(
     // The well.
     let well = Rect::from_min_size(pos2(inner.min.x, row.max.y + ROW_GAP), vec2(inner.width(), tk::BENCH_WELL_HEIGHT));
     out.well = r4(well);
-    let area = well.shrink(chrome::FIELD_EDGE_WIDTH);
+    let area = wave::inside(well);
     let strip = Rect::from_min_size(area.min, vec2(area.width(), tk::BENCH_FLAG_STRIP));
     out.strip = r4(strip);
     match l {
         Some(l) => {
-            p.rect(well, radius::DISPLAY, t.surface_inset, Stroke::new(chrome::FIELD_EDGE_WIDTH, t.line_inset), StrokeKind::Inside);
+            wave::frame(&p, well);
             let inner_radius = (radius::DISPLAY - chrome::FIELD_EDGE_WIDTH) as u8;
             p.rect_filled(strip, CornerRadius { nw: inner_radius, ne: inner_radius, sw: 0, se: 0 }, t.bg_titlebar);
             let wp = p.with_clip_rect(area);
@@ -545,10 +545,11 @@ fn draw_loop(
             out.loops.push(super::bench_loop::paint(wp, i, mode, a, b, xf_left, strip, body));
         }
     }
-    // The waveform: one column per physical pixel, the selected slice `signal` at 60 percent,
-    // the rest `text.faint` at 45 percent; the midline over it. A missing source draws none.
+    // The waveform (the shared well): one column per physical pixel, rounded up, each a bar; the
+    // selected slice `signal` at 60 percent, the rest `text.faint` at 45 percent; the midline over
+    // it. A missing source draws none.
     let ppp = ui.ctx().pixels_per_point();
-    let cols = (body.width() * ppp).ceil().max(1.0) as usize;
+    let cols = wave::column_count(body.width(), ppp, wave::Count::Ceil);
     let (a, b) = out.view;
     out.wave_ink = named(tk::BENCH_WAVE).gamma_multiply(tk::BENCH_WAVE_ALPHA);
     out.selected_wave_ink = t.signal.gamma_multiply(tk::BENCH_SELECTED_WAVE_ALPHA);
@@ -556,19 +557,14 @@ fn draw_loop(
     let spans = if inputs.missing.is_some() { None } else { wave::columns(audio, a, b, cols) };
     let waiting = spans.is_none() && inputs.missing.is_none() && l.source.is_some();
     if let Some(spans) = spans {
-        let (cw, half, cy) = (1.0 / ppp, body.height() / 2.0, body.center().y);
         let step = (b - a) / cols as f64;
-        for (c, span) in spans.into_iter().enumerate() {
-            let Some((lo, hi)) = span else { continue };
+        wave::paint(wp, body, ppp, &spans, wave::Mark::Bar, |c| {
             let mid = a + step * (c as f64 + 0.5);
             let selected = sel.is_some_and(|(s, e)| mid >= s && mid < e);
-            let x0 = body.min.x + c as f32 * cw;
-            let (top, bot) = (cy - hi.clamp(-1.0, 1.0) * half, cy - lo.clamp(-1.0, 1.0) * half);
-            let r = Rect::from_min_max(pos2(x0, top.min(bot - cw)), pos2(x0 + cw, bot.max(top + cw)));
-            wp.rect_filled(r, 0.0, if selected { out.selected_wave_ink } else { out.wave_ink });
             out.columns += 1;
             out.selected_columns += usize::from(selected);
-        }
+            if selected { out.selected_wave_ink } else { out.wave_ink }
+        });
     }
     wp.line_segment([pos2(body.min.x, body.center().y), pos2(body.max.x, body.center().y)], Stroke::new(1.0, named(tk::BENCH_MIDLINE)));
     // A pending detection's markers (Auto only): dashed `text.faint` lines without flags where

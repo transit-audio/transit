@@ -276,6 +276,16 @@ In code (`widgets/display_well.rs`): the readout row is 14 px; points are r 4.5 
 
 **Flow arrow** (#778): the routing arrow (`ink.arrow`, 1.5, 24 by 12) between two wells, centered in a 32 px gap, for "this drives that" (the Modal Voice's exciter well into its modes well). In code: `instrument_editor::marks::flow_arrow`.
 
+### Waveform well
+A source's waveform in a display well (ADR 0056 decision 16.1): `surface.inset`, a 1 px `line.inset` edge, the display radius; the waveform from the source's existing peaks, one column per physical pixel, every channel overlaid (never summed), a sample value of 1 reaching the body's edge and the value clamped there. Nothing is decoded to draw it: while the peaks are not there it draws nothing and the use shows its `Analyzing…` status tag. One well serves every use; each use sets its values:
+
+| Use | Frames shown | Columns | Mark | Ink |
+|---|---|---|---|---|
+| Slices bench | the viewport's range (zoom and scroll) | the body's width in pixels rounded up | a bar filling the column's pixel, at least one pixel tall | the selected slice `signal` at 60 percent (`sampler.bench.selectedWaveAlpha`), the rest `text.faint` at 45 percent (`sampler.bench.wave`, `waveAlpha`), by the frame at the column's center |
+| Zone waveform | the whole source | rounded down | a one-pixel stroke through the column's center, at least one pixel long | the region `signal` at 55 percent (`sampler.waveform.region`, `regionAlpha`), outside it `ink.ghost` (`sampler.waveform.outside`), by the frame under the column's center |
+
+The audio clip editor joins it with channel lanes, the timeline axis and the polyline at sample zoom when it is built (ADR 0067 decision 4.5). In code: `widgets/waveform_well.rs` (`frame`, `inside`, `columns`, `column_count`, `paint`); the uses keep their own layers over it (the bench's tints, markers and midline; the zone's brace, band, hatch and handles).
+
 ### Range map
 An inset strip naming a control's ranges under it (#778, the Modal Voice's Mallet: `SAMPLES MALLET PLECTRUM PARTICLES`; `rangeMap`): 18 high, `surface.inset`, 1 px `line.inset`, the segment radius; each range as wide as its share of the control's travel (so the marker's place is the value's), divided by 1 px `line.inset`, its name centered in Mono 500 9 in `text.faint` (no tracking: the mockup's 0.06 lets `PARTICLES` overrun its 20% at the minimum width) and clipped to its range; the strip spans the panel less 8 a side; a 2 px `signal` marker (radius 1) at the value reaches 3 px above and below the strip; where it would cross a zone name it breaks around the name's glyphs, `markGap` 2 clear above and below, so the name stays whole and the marker's place still reads above and below it. It carries the control's help entry and takes no input (the knob above it is the control). In code: `instrument_editor::marks::range_map` (`RangeMapRecord`).
 

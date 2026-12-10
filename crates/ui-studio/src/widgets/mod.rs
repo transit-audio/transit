@@ -20,6 +20,7 @@ pub mod segmented;
 pub mod switch;
 pub mod toggle;
 pub mod value_typing;
+pub mod waveform_well;
 
 #[cfg(test)]
 mod bipolar_amount_tests;

@@ -13,14 +13,14 @@
 //! command exists), the handles kept as stored.
 //!
 //! Positions are the source's own frames at its native rate; the waveform comes from the source's
-//! existing peaks ([`super::super::slices::wave`]).
+//! existing peaks through the shared waveform well ([`crate::widgets::waveform_well`]).
 
 use super::color;
 use super::state::Span;
 use crate::theme::TOKENS;
-use crate::tokens::{self, SPACE, chrome, radius, sampler as tk};
-use crate::widgets::{self, r4};
-use egui::{Align2, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use crate::tokens::{self, SPACE, sampler as tk};
+use crate::widgets::{self, r4, waveform_well};
+use egui::{Align2, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use transit_model::sampler_patch::LoopMode;
 
 const FLAG_LETTER: tokens::TypeRole =
@@ -141,8 +141,8 @@ pub(crate) fn show(ui: &mut Ui, uid: u64, w: &WaveInputs, drag: &mut Option<Wave
     let t = &TOKENS;
     let p = ui.painter().clone();
     let mut out = WaveLayout { well: r4(well), ..WaveLayout::default() };
-    p.rect(well, radius::DISPLAY, t.surface_inset, Stroke::new(chrome::FIELD_EDGE_WIDTH, t.line_inset), StrokeKind::Inside);
-    let area = well.shrink(chrome::FIELD_EDGE_WIDTH);
+    waveform_well::frame(&p, well);
+    let area = waveform_well::inside(well);
     let wp = p.with_clip_rect(area);
     let len = w.frames.max(w.span.end).max(1);
     let x_of = |f: u64| area.min.x + (f as f64 / len as f64) as f32 * area.width();
@@ -187,10 +187,11 @@ pub(crate) fn show(ui: &mut Ui, uid: u64, w: &WaveInputs, drag: &mut Option<Wave
     if let Some(name) = w.missing {
         out.missing = Some(super::super::slices::bench::missing_card(ui, &wp, egui::Id::new(("sampler_zone_relink", uid)), body, name));
     }
-    // The waveform: one column per physical pixel, the region in `signal`.
+    // The waveform (the shared well): one column per physical pixel, rounded down, each a stroke;
+    // the region in `signal`.
     let ppp = ui.ctx().pixels_per_point();
-    let cols = (area.width() * ppp).floor().max(1.0) as usize;
-    let spans = if w.missing.is_some() { None } else { super::super::slices::wave::columns(w.audio, 0.0, len as f64, cols) };
+    let cols = waveform_well::column_count(area.width(), ppp, waveform_well::Count::Floor);
+    let spans = if w.missing.is_some() { None } else { waveform_well::columns(w.audio, 0.0, len as f64, cols) };
     // Loading: the source is there but its peaks are not yet (never for a missing source).
     let mut readout_top = area.min.y + tk::READOUT_TOP;
     if spans.is_none() && w.missing.is_none() && w.span.source.is_some() {
@@ -201,20 +202,15 @@ pub(crate) fn show(ui: &mut Ui, uid: u64, w: &WaveInputs, drag: &mut Option<Wave
         readout_top = readout_top.max(r.max.y + SPACE[0]);
     }
     if let Some(spans) = spans {
-        let mid = body.center().y;
-        let half = body.height() / 2.0;
         let inside_ink = color(tk::WAVE_REGION).gamma_multiply(tk::WAVE_REGION_ALPHA);
         let outside_ink = color(tk::WAVE_OUTSIDE);
-        for (c, s) in spans.iter().enumerate() {
-            let Some((lo, hi)) = s else { continue };
-            let x = area.min.x + (c as f32 + 0.5) / ppp;
-            let f = frame_at(x);
+        waveform_well::paint(&wp, body, ppp, &spans, waveform_well::Mark::Stroke, |c| {
+            let f = frame_at(waveform_well::column_center(area.min.x, c, ppp));
             let inside = f >= start && f < end;
             out.inside += usize::from(inside);
             out.columns += 1;
-            let (y0, y1) = (mid - hi.clamp(-1.0, 1.0) * half, mid - lo.clamp(-1.0, 1.0) * half);
-            wp.line_segment([pos2(x, y0), pos2(x, y1.max(y0 + 1.0 / ppp))], Stroke::new(1.0 / ppp, if inside { inside_ink } else { outside_ink }));
-        }
+            if inside { inside_ink } else { outside_ink }
+        });
     }
     // The handles.
     let hw = tk::WAVE_HANDLE_WIDTH;
