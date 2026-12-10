@@ -131,6 +131,20 @@ pub const PITCH_SEMITONES: f32 = 24.0;
 /// Octaves an LFO rate destination moves the rate at 100% and full swing.
 pub const RATE_OCTAVES: f32 = 4.0;
 
+/// The values source `s` ([`src`]) takes: the two LFOs, the key, the pitch bend and the random draw
+/// swing both ways (-1..1); the envelopes, the velocities, the pressures, the mod wheel and the
+/// macros run one way (0..1); Off (or an index past the table) is 0. A curve keeps 0, ±1 and the
+/// sign, so a curved source keeps its range.
+#[must_use]
+pub fn source_range(s: usize) -> [f32; 2] {
+    match s {
+        src::OFF => [0.0, 0.0],
+        src::LFO1 | src::LFO2 | src::KEY | src::PITCH_BEND | src::RANDOM => [-1.0, 1.0],
+        s if s < NSRC => [0.0, 1.0],
+        _ => [0.0, 0.0],
+    }
+}
+
 /// A source position through curve `curve` ([`CURVES`]), sign kept: the fade's gain of `|x|`
 /// (clamped to 0..1) with the sign of `x`. 0 and ±1 are fixed points; NaN reads 0.
 #[must_use]
@@ -172,6 +186,22 @@ impl Row {
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.source != src::OFF && self.source < NSRC && self.dest != dst::OFF && self.dest < NDST && self.amount != 0.0 && self.amount.is_finite()
+    }
+
+    /// The lowest and highest the row adds to its destination's sum while its source and its via
+    /// stay within their [`source_range`]s: the amount times the product of the two ranges (the via
+    /// is 1 when the row has none). A source that swings both ways reaches both sides of 0; one
+    /// that runs one way reaches the side of the amount's sign, unless a via that swings both ways
+    /// scales it. `[0, 0]` for a row that adds nothing (the panel's modulation ring, #653).
+    #[must_use]
+    pub fn reach(&self) -> [f32; 2] {
+        if !self.is_active() {
+            return [0.0, 0.0];
+        }
+        let [a, b] = source_range(self.source);
+        let [c, d] = if self.via == src::OFF || self.via >= NSRC { [1.0, 1.0] } else { source_range(self.via) };
+        let ends = [a * c, a * d, b * c, b * d].map(|x| self.amount * x);
+        ends.iter().fold([0.0f32, 0.0], |[lo, hi], x| [lo.min(*x), hi.max(*x)])
     }
 }
 
@@ -293,6 +323,84 @@ mod tests {
         assert_eq!(out[dst::CUTOFF], -0.25);
         for d in [dst::PITCH, dst::TIMBRE, dst::PAN, dst::LEVEL] {
             assert_eq!(out[d].to_bits(), 0.0f32.to_bits(), "{}", DESTINATIONS[d]);
+        }
+    }
+
+    /// A row's reach for every source and both signs of the amount: a source that swings both ways
+    /// reaches both sides, one that runs one way the side of the amount's sign; a via that swings
+    /// both ways makes any source reach both sides; a row that adds nothing reaches nowhere.
+    #[test]
+    fn a_rows_reach_follows_its_sources_polarity_and_its_amounts_sign() {
+        let bipolar = [src::LFO1, src::LFO2, src::KEY, src::PITCH_BEND, src::RANDOM];
+        for s in 1..NSRC {
+            for amount in [0.4f32, -0.4] {
+                let r = Row { source: s, dest: dst::CUTOFF, amount, ..Row::default() };
+                let want = if bipolar.contains(&s) {
+                    [-0.4, 0.4]
+                } else if amount > 0.0 {
+                    [0.0, 0.4]
+                } else {
+                    [-0.4, 0.0]
+                };
+                assert_eq!(r.reach(), want, "{} at {amount}", SOURCES[s]);
+                // A via that runs one way keeps the side; one that swings both ways opens both.
+                assert_eq!(Row { via: src::VELOCITY, ..r }.reach(), want, "{} via Velocity", SOURCES[s]);
+                assert_eq!(Row { via: src::LFO1, ..r }.reach(), [-0.4, 0.4], "{} via LFO 1", SOURCES[s]);
+            }
+        }
+        assert_eq!(Row { source: src::LFO1, dest: dst::OFF, amount: 1.0, ..Row::default() }.reach(), [0.0, 0.0]);
+        assert_eq!(Row { source: src::LFO1, dest: dst::CUTOFF, amount: 0.0, ..Row::default() }.reach(), [0.0, 0.0]);
+        assert_eq!(source_range(src::OFF), [0.0, 0.0]);
+        assert_eq!(source_range(NSRC), [0.0, 0.0]);
+    }
+
+    /// For random rows and random source values within their ranges, every destination's sum lies
+    /// within the summed reaches of the rows that target it (so the panel's ring, drawn from those
+    /// reaches, holds the marker, drawn from the sum). The tolerance covers the curves, which fix
+    /// ±1 to within 1e-6, not bit for bit.
+    #[test]
+    fn every_sum_lies_within_the_summed_reach_of_its_rows() {
+        let seed = core::cell::Cell::new(0x9E37_79B9u32);
+        let next = || {
+            let mut x = seed.get();
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            seed.set(x);
+            x
+        };
+        let unit = || (next() >> 8) as f32 / (1u32 << 24) as f32;
+        for case in 0..2000 {
+            let n = 1 + (unit() * ROWS as f32) as usize;
+            let rows: Vec<Row> = (0..n)
+                .map(|_| Row {
+                    source: (unit() * NSRC as f32) as usize,
+                    via: if unit() < 0.5 { src::OFF } else { (unit() * NSRC as f32) as usize },
+                    dest: (unit() * 4.0) as usize,
+                    curve: (unit() * CURVES.len() as f32) as usize,
+                    amount: (unit() * 2.0 - 1.0) * if unit() < 0.1 { 0.0 } else { 1.0 },
+                })
+                .collect();
+            let m = Matrix::new(rows.iter().copied());
+            let mut v = [0.0f32; NSRC];
+            for (s, x) in v.iter_mut().enumerate() {
+                let [lo, hi] = source_range(s);
+                // The ends themselves as often as the inside.
+                let t = match next() % 4 {
+                    0 => 0.0,
+                    1 => 1.0,
+                    _ => unit(),
+                };
+                *x = lo + (hi - lo) * t;
+            }
+            let out = m.evaluate(&v);
+            for d in 0..4 {
+                let [lo, hi] = rows.iter().filter(|r| r.dest == d).fold([0.0f32, 0.0], |[lo, hi], r| {
+                    let [a, b] = r.reach();
+                    [lo + a, hi + b]
+                });
+                assert!(out[d] >= lo - 1e-5 && out[d] <= hi + 1e-5, "case {case}, destination {d}: {} outside {lo}..{hi}", out[d]);
+            }
         }
     }
 
