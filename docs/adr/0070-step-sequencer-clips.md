@@ -149,7 +149,7 @@ The rows the view shows are derived and never stored:
 
 ### 2. Expansion: steps to notes, one pure function
 
-**2.1 Signature.** `transit_midi::steps::expand(pattern: &StepPattern, span: i64) -> Result<Vec<Note>, TooDense>`. `span` is the content span in ticks (2.2). The function reads nothing else: no session, no clock, no random state.
+**2.1 Signature.** `transit_midi::steps::expand(pattern: &StepPattern, span: i64) -> Expansion`, where `Expansion { notes: Vec<Note>, capped: bool }`. `span` is the content span in ticks (2.2). The function returns at most 65,536 notes: when the full result is larger it keeps the first 65,536 in `Sequence::sort` order and sets `capped` (2.6). It reads nothing else: no session, no clock, no random state.
 
 **2.2 The span.**
 
@@ -188,7 +188,7 @@ Installment 1 adds vectors for each rule in 2.3, including a 1/2T row and a 5-st
 
 **2.5 Where it runs: never on the audio thread.**
 
-- The engine keeps one invariant after every committed document change: **for every step clip, `sequence.notes == expand(steps, span)` under the session's current tempo map and sample rate.**
+- The engine keeps one invariant after every committed document change: **for every step clip, `sequence.notes == expand(steps, span).notes` under the session's current tempo map and sample rate.**
 - The engine restores it inside the command that changes any input of the expansion, before the new session is published:
   - the pattern;
   - the clip's length or loop;
@@ -200,9 +200,9 @@ Installment 1 adds vectors for each rule in 2.3, including a 1/2T row and a 5-st
 
 **2.6 Cap.**
 
-- A command whose result would give a step clip more than 65,536 expanded notes is refused with "Too many steps for this clip length: loop the clip or shorten it". The session is unchanged.
+- A command whose result would give a step clip a `capped` expansion (more than 65,536 notes) is refused with "Too many steps for this clip length: loop the clip or shorten it". The session is unchanged.
 - This applies to every input change in 2.5, including a length or tempo edit.
-- Load never refuses. A loaded session over the cap keeps the pattern, expands to the first 65,536 notes in start order, and shows a warning in the status line naming the clip.
+- Load never refuses. A loaded step clip whose expansion is `capped` keeps its pattern, plays the 65,536 notes `expand` returned, and the status line shows a warning naming the clip. Its next edit must bring it under the cap or is refused.
 
 ### 3. Chance
 
@@ -265,7 +265,7 @@ chance_draw(seed, draw, p) = (splitmix64(seed as u64 ^ splitmix64((draw as u64) 
   - the length spanning from the earliest start to the latest end, capped.
 - **What the preview counts** (`clip.to_steps_preview`, the warning card):
   - (a) `merged`: notes absorbed by merges;
-  - (b) `shortened`: notes longer than 128 steps;
+  - (b) `shortened`: notes whose expansion would end earlier than the note does: longer than 128 steps, ending past the span, or overlapping the next note of the same pitch (2.3 rule 8 ends it at that note's start). The preview computes this by expanding the converted pattern and comparing, so a note counted nowhere plays exactly as before;
   - (c) `release_or_channel`: notes whose release velocity is not 64 or whose channel is not 1;
   - (d) `new_rows`: pitches with no pad on a kit track;
   - (e) the rate, when it is not 1/16.
@@ -400,7 +400,7 @@ All sizes are in points. The reference case is 1.5 pixels per point, and every s
 
 - **Message.** One sentence per nonzero count, in this order:
   - "Converting to steps merges n notes into a step they share with another hit on the same row."
-  - "n notes longer than 128 steps are shortened."
+  - "n notes end earlier: they were longer than 128 steps, ran past the clip's end, or overlapped the next note of the same pitch."
   - "n notes lose their release velocity or MIDI channel."
   - "n notes on pitches with no pad get their own rows."
   - "Steps follow the clip rate of R."
