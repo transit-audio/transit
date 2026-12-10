@@ -337,14 +337,15 @@ transit is stopped it does not start the device (idle clock resumes); the device
 transit's next start. Pressing Play also clears the fault. For a device getting Clock alone the
 card adds "The device's song position must be reset on the device itself."
 
-A tempo edit while transit plays takes effect at the device's next clock pulse: that pulse comes
-on time and the new tempo follows from it, with no fault or burst. An edit before the playhead
-moves the beat under it while the device keeps counting from where it was, so the device is out of
-step by that move. A device that follows song position is back in place at the next locate, loop
-or start. A pattern device (Song Position on locate off) stays out of step by the whole clock
-pulses of that move until the next Stop and Play, since nothing restarts it at loops or locates (a
-1 BPM nudge 20 seconds into playback is a third of a beat). Many edits in a burst, such as dragging the tempo, can
-drop a few pulses, which also leaves the device out of step until then.
+A tempo change while transit plays keeps the playhead on its bar and beat: only the speed changes
+from there, as in Live and Logic, whether you type the tempo, drag or scroll it, tap it, undo it, or
+edit a tempo change earlier in the song (one later in the song takes effect when playback reaches
+it). The metronome and MIDI clips stay on the beat and the loop stays on its bars. A device
+following transit's clock gets its clock pulses numbered straight on at the new speed, so it stays
+in step through a sweep from 50 to 250 BPM, in every output mode, with no Stop and no Song Position.
+With a negative Delay, pulses already sent ahead at the old speed stay sent; after a large jump the
+next few pulses come closer together (at most twice the new rate) or further apart (at most twice
+the period) until they are back on the beat, and the device's count never slips.
 
 Tempo is fixed while a take records (from Record through the count-in to Stop) and while a
 real-time render runs: a tempo edit, an undo or redo of one, or a MIDI file imported with a tempo
