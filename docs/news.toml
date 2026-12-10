@@ -280,3 +280,13 @@ bullets = [
   "Tempo: a tempo change is now refused while recording or during a real-time render, with a message saying why (#784). This is the first step toward tempo changes that keep the beat during play.",
   "Design record: ADR 0066, a tempo change during play keeps the bar and beat (accepted by the maintainer). Not built yet beyond the refusal above.",
 ]
+
+[[entries]]
+id = "landing-0af0ab24"
+kind = "landing"
+date = 2026-12-10T05:09:05Z
+url = "https://github.com/transit-audio/transit/compare/fc040f8b2d6a5f415e6c0148f1215ecda17bb739...0af0ab248bd30867ef0c1a3bc9251eaddb8a261a"
+bullets = [
+  "Saving: a session no longer asks about changes right after it was saved when a hosted plug-in's saved state differs slightly on every read. A real change still asks (#786).",
+  "Saving: Save right after an edit now waits a moment for the audio engine instead of refusing with \"still updating; try saving again\" (#786).",
+]
