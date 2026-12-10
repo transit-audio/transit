@@ -103,8 +103,7 @@ impl Sender {
         let ready = (!initial).then_some(earliest.max(now_ns as i64));
         let fresh = !self.clock_live(i);
         self.set_plan(i, Plan::WaitingForBar);
-        let reached = |s: f64| reach.is_none_or(|r| on_or_after(s, r)) || target.is_some_and(|t| (s - t).abs() < 1e-6);
-        let Some((s, k, at, skipped)) = bar_line(&prog, ready, reached) else {
+        let Some((s, k, at, skipped)) = bar_line(&prog, ready, reach, target) else {
             // No bar line in this lap: stopped, with running clock, until a wrap or locate replans.
             if let Some(p) = self.ports.get_mut(i) {
                 p.bar_target = None;
@@ -156,25 +155,34 @@ impl Sender {
     }
 }
 
-/// The bar line a Pattern start goes at under `prog` (rule 1a): the first bar line on or after the
-/// record's position that playback reaches (`reached`) before its lap ends, or with `ready` (a
+/// The bar line a Pattern start goes at under `prog` (rule 1a): the first bar line playback reaches
+/// on or after the position bar lines are counted from before its lap ends, or with `ready` (a
 /// recovery) the first whose Start deadline (one lead before its crossing) is at or after `ready`.
+/// That position is the record's own, or with `reach` (a replan from an earlier record) the
+/// replanning record's (never before the record's): bar lines before it were played under an
+/// earlier map, before they were bar lines, and are not searched, except the bar line already
+/// planned (`planned`, [`super::Port::bar_target`]), which is checked on its own first while it is
+/// still a bar line on or after the record's position (amendment 2026-12-10, points 2 and 9).
 /// "On or after" and "before the lap ends" are judged at sample resolution ([`on_or_after`]): a
 /// bar line within half a sample before the position is on it, and one within half a sample before
 /// the loop end is the next lap's. Its position, its crossing, that deadline, and whether an earlier
 /// bar line was passed over for its lead; `None` when the lap holds none (within [`BAR_SEARCH`]
-/// bars).
-fn bar_line(prog: &Progression<'_>, ready: Option<i64>, reached: impl Fn(f64) -> bool) -> Option<(f64, i64, i64, bool)> {
+/// bars from the bar holding the counting position).
+fn bar_line(prog: &Progression<'_>, ready: Option<i64>, reach: Option<f64>, planned: Option<f64>) -> Option<(f64, i64, i64, bool)> {
     let lap_end = prog.lap_end();
-    let first = prog.first_bar_on_or_after(prog.origin())?;
+    let origin = prog.origin();
+    let from = reach.map_or(origin, |r| r.max(origin));
+    let in_lap = |s: f64| lap_end == Samples::MAX || !on_or_after(s, lap_end as f64);
     let mut passed = false;
-    for bar in (0..BAR_SEARCH as i64).map(|j| first.saturating_add(j)) {
-        let s = prog.bar_position(bar);
-        if lap_end != Samples::MAX && on_or_after(s, lap_end as f64) {
+    // The planned bar line, when it lies before the counting position and is still a bar line.
+    let planned = planned
+        .filter(|&t| on_or_after(t, origin) && !on_or_after(t, from) && in_lap(t))
+        .filter(|&t| prog.first_bar_on_or_after(t).is_some_and(|bar| (prog.bar_position(bar) - t).abs() < 1e-6));
+    let first = prog.first_bar_on_or_after(from);
+    let later = first.into_iter().flat_map(|first| (0..BAR_SEARCH as i64).map(move |j| first.saturating_add(j)).map(|bar| prog.bar_position(bar)));
+    for s in planned.into_iter().chain(later) {
+        if !in_lap(s) {
             return None;
-        }
-        if !reached(s) {
-            continue;
         }
         let k = prog.first_crossing_on_or_after(s);
         let at = prog.deadline_f(prog.crossing(k))? - prog.lead_at_crossing(k);
