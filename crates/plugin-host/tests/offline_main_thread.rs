@@ -366,44 +366,34 @@ fn queued_jobs_take_one_turn_each_and_let_messages_ticks_and_offline_entries_thr
     assert!(host.shutdown(STALL));
 }
 
-/// H.14: a render that asks for its next entry as soon as one finishes does not hold queued jobs
-/// back: one job per turn still runs, with at most one of the render's entries before it.
+/// H.14: a render's entries do not hold queued jobs back. With three entries of one render and
+/// three jobs queued behind a held job, the loop runs one entry of that render per turn, each
+/// before that turn's job: entry, job, entry, job, entry, job.
 #[test]
-fn a_render_asking_for_entries_back_to_back_does_not_starve_jobs() {
+fn a_render_with_entries_waiting_gets_one_per_turn_and_jobs_run_between() {
     let host = threaded(Duration::from_secs(10));
     let log = Arc::new(Log::default());
     let (_plugin, inst) = ready(&make_offline(&host, &log));
     let steps = recorder(&host);
-    let stop = Arc::new(AtomicBool::new(false));
-    let (asking_tx, asking) = mpsc::channel::<()>();
-    let (h, s, i) = (host.clone(), Arc::clone(&stop), inst.clone());
-    let render = std::thread::spawn(move || {
-        let id = RenderId::new();
-        while !s.load(Ordering::SeqCst) {
-            let mut e = h.service_offline(id, std::slice::from_ref(&i));
-            // The first entry is queued: the jobs below queue behind it.
-            let _ = asking_tx.send(());
-            while matches!(e.poll(), Status::Waiting { .. }) {
-                std::thread::yield_now();
-            }
-        }
-    });
     let (release, held) = hold(&host);
-    asking.recv_timeout(STALL).unwrap();
-    let jobs: Vec<_> = (0..4).map(|_| host.submit(|_| ())).collect();
+    let render = RenderId::new();
+    let mut entries: Vec<_> = (0..3).map(|_| host.service_offline(render, std::slice::from_ref(&inst))).collect();
+    let jobs: Vec<_> = (0..3).map(|_| host.submit(|_| ())).collect();
     steps.lock().unwrap().clear();
     drop(release);
     ready(&held);
     for j in &jobs {
         ready(j);
     }
-    stop.store(true, Ordering::SeqCst);
-    render.join().unwrap();
-    let steps = steps.lock().unwrap().clone();
-    assert!(steps.contains(&"offline"), "the render's entries ran among the jobs: {steps:?}");
-    for n in 0..4 {
-        let gap = between_jobs(&steps, n);
-        assert!(gap.iter().filter(|s| **s == "offline").count() <= 1, "one entry of the render per turn at most: {steps:?}");
+    for e in &mut entries {
+        let deadline = Instant::now() + STALL;
+        while !matches!(e.poll(), Status::Ready(_)) {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
     }
+    let steps = steps.lock().unwrap().clone();
+    let order: Vec<&str> = steps.iter().copied().filter(|s| *s == "job" || *s == "offline").collect();
+    assert_eq!(order, ["job", "offline", "job", "offline", "job", "offline", "job"], "one entry of the render per turn, a job after each: {steps:?}");
     assert!(host.shutdown(STALL));
 }
