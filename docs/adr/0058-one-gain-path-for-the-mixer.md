@@ -3,7 +3,7 @@ title: One gain path for the mixer: every gain the mixer applies (faders, trim, 
 -->
 # ADR 0058: One gain path for the mixer: per-sample, block-partition invariant
 
-- **Status:** accepted 2026-11-12 (proposed 2026-11-12; settled after six judging rounds with edits, the revisions listed under Judging rounds 1 to 5; the product choices decided by the maintainer on 2026-11-12: the recommendations of the eleven open questions, Decided by the maintainer, with the clip fade law the closed law as ADR 0056 decides it; after acceptance, the same day, a convention audit checked every decided item against what Ableton Live and Logic Pro document, and the maintainer scheduled the automation latency follow-up for v0.8.0 and had the convention statements corrected (After acceptance: the convention audit, below)); amendment 2026-12-08 accepted by delegation after three judging rounds, which the maintainer may overturn: slice G2 evaluates send levels by decision 17's anchored stepping from the start; see the amendment at the end
+- **Status:** accepted 2026-11-12 (proposed 2026-11-12; settled after six judging rounds with edits, the revisions listed under Judging rounds 1 to 5; the product choices decided by the maintainer on 2026-11-12: the recommendations of the eleven open questions, Decided by the maintainer, with the clip fade law the closed law as ADR 0056 decides it; after acceptance, the same day, a convention audit checked every decided item against what Ableton Live and Logic Pro document, and the maintainer scheduled the automation latency follow-up for v0.8.0 and had the convention statements corrected (After acceptance: the convention audit, below)); amendment 2026-12-08 accepted by delegation after three judging rounds, which the maintainer may overturn: slice G2 evaluates send levels by decision 17's anchored stepping from the start; see the amendment at the end; amendment 2026-12-10 proposed (#614): every lane read at its stage's latency-compensated position, see the amendment at the end
 - **Date:** 2026-11-12
 - **Implementation:** G1a landed (#608). G1 (#609) landed with decision 17's fallback, anchored geometric stepping, after the per-sample conversion missed its cost budget (Measured figures, below). G2 (#610) built: the gate, the sends (send levels by the amendment's stepping) and the pans per sample, within both of its budgets (Measured figures). Slices in the Slices section. Fixes #501 (P1), #526 and #517; adds rows to #495.
 - **Reopen when:** a cost benchmark of decision 17 exceeds its budget on the reference machine and the fallback also fails it (for G3, the uncached measurement misses, the qualified promise of decided item 9 applies, and the maintainer sets its uncached budget); a measurement on small hardware (ADR 0037's Pi 5 run) puts the gain path over a budget the maintainer sets for it; the maintainer wants mute automation to step exactly (decided item 1), different ramp times (decided item 2) or a different phase-invert behavior (decided item 3); Ableton Live or Logic Pro is found to document fader smoothing, mute fades or mute automation timing that disagrees with this record; built-in device parameters or rack macros are made sample-accurate, or sample-accurate device-parameter automation is taken up (they would join the block-size claim, and device lanes might then move to decision 2's evaluator); automation is moved to the latency-compensated position (Out of scope); ADR 0056's fade law changes (decision 13 follows it).
@@ -645,6 +645,149 @@ The first judging round of this amendment confirmed its factual basis (no trim o
 ### Round 2 responses
 
 Round 2 found the numerical bound, its proof, the three fixtures and the scoped oracle correct, and one false sentence: the cost of condition (e) was stated as at most one interval per 64 samples, although every breakpoint group is an anchor and an interval may hold a single sample. Section 2 now says once per anchor interval. Also taken: the three-term relative error is rounded upward (9.12·10⁻¹⁰), the opening paragraph says a separate per-sample-only phase is what is skipped (the per-sample evaluation is still built), and section 8's edge fixture names a span and an anchor.
+
+## Amendment 2026-12-10 (proposed): lanes read at the latency-compensated position (#614)
+
+Proposed 2026-12-10 for issue #614 (milestone v0.8.0), the follow-up decided item 6 schedules and the Out of scope bullet "Automation timing against latency compensation" names. It reopens this record under its own condition "automation is moved to the latency-compensated position". Nothing below changes a lane's value, the evaluator of decision 2, the conversion of decision 3, any ramp length or any cap: it changes **where on the timeline each stage reads its lanes**. Facts about the code were read at `main` 5a6a13af (G1 and G2 built; G4 not landed); paths are under `crates/`. Statements marked *observed* were read in the code; *inferred* ones were not checked by a run.
+
+### P.1 The defect, at the code
+
+- *Observed.* A strip renders the block at render position `pos`: clips and live input are read at `pos` (`mix/src/strip.rs`), and every lane is read at `pos` too: the fader stage (`fader::Level::track` with `pos`, `strip.rs:391-421`), the Mute lane gate (`gate::GateRun::new(.., pos, ..)`, `strip.rs:417`), device parameters (`apply_params(.., pos, span)`, `strip.rs:349`, `mix/src/automation.rs:17-30`), the sends and the output pan matrix (`routing.rs:141-224`, every `run(pos, ..)` and `sum_into(.., pos, ..)`).
+- *Observed.* The audio does not stay at `pos`. Inside the strip it accumulates latency slot by slot (`process_strip_inserts`, `strip.rs:317-370`: the head latency of a frozen chain, the instrument and an External Instrument, `head_latency` `:597-601`; each hardware insert's round trip; each keyed slot's alignment delay; each active insert's `Plugin::latency()`; the MIDI effect chain's provisioned `L_midi`, `:388`, `:607-609`). An aux or group strip's input already arrives late by its bus's arrival (`pdc_visit`, `routing.rs:32-47`). Each edge (the output and each send) is then delayed by its summing point's arrival minus the strip's (`delay_of`, `routing.rs:93-99`), after the fader and the meter (decision 14's order).
+- So at render sample `n` the audio entering a stage came from the timeline position `n − Δ`, where `Δ` is the latency accumulated before that stage, while the stage reads its lanes at `n`: automation leads the audio by `Δ`. Example: a vocal track with a 1,536-sample look-ahead limiter in slot 2 and a volume dip drawn at bar 9: the dip applies 1,536 samples (32 ms at 48 kHz) before the word it was drawn against.
+- *Observed, a second instance.* A pre-fader send takes its copy before the fader (`strip.rs:395-399`), delays it by the edge's `d` (`tap_pre`, `routing.rs:117-121`), and multiplies the delayed copy by the strip gate recomputed at `pos` (`routing.rs:153-158`): a strip mute reaches a pre-fader send `d` samples early against that send's audio, even on a track with no insert latency.
+- The offline render runs the same strip code and only discards the main output's leading latency (`mix/src/offline.rs:240-270`), so a bounce has the same lead.
+
+### P.2 What the reference workstations document
+
+Not established for either. The Ableton Live Delay Compensation FAQ (decision Context's URL) returned HTTP 403 a fifth time on 2026-12-10 and stays unverified; the Logic Pro pages read for this record (archived 10.4 help: Sample Accurate Automation, Plug-in Latency Compensation) say nothing about automation against latency. This amendment therefore follows the engineering requirement of the issue: **automation takes effect on the audio at the position it was drawn against**, at every stage, at every buffer size and in a bounce. No product behavior a user chooses is invented here; the choices that remain are listed under P.13.
+
+### P.3 Two definitions: the source position and the read position
+
+- **The render ordinal `k`.** A mix-wide count of rendered samples while playing, advanced once per rendered sample by the mix (not by a strip, so a strip that is skipped, inactive or held by a worker does not lose count), carried across plan adoption, reset to 0 at Stop and at every transport change that resets plug-in render state (decision 15's Stop and panic), and starting at 0 in an offline render.
+- **A strip's source position `s(k)`** is the timeline position at which that strip read its own material for ordinal `k`: the render position, plus the strip's continuation offset once ADR 0066 T2 has landed (ADR 0066 section 7: a samples-timebase track's offset; a ticks-timebase track has none for automation). It is continuous while playing except at a **jump**: a block whose first source position differs from the previous block's last plus one (Start, Locate, a loop wrap, an ADR 0066 re-anchor on a ticks-timebase strip, an End). Jumps fall on block boundaries: a loop wrap ends the playback render's block (the amendment of 2026-12-08, section 4) and a re-anchor is adopted at a block boundary (ADR 0066 rule 1). A tempo or meter split (`mix/src/tempo_split.rs`) is not a jump. A samples-timebase strip's source position does not jump at a re-anchor, because its offset grows by exactly the playhead's move (ADR 0066 section 7).
+- **The piece history.** Each strip keeps its source positions as **pieces** `(k0, x0)`, meaning `s(k) = x0 + (k − k0)` from `k0` up to the next piece. A new piece is pushed at each jump. The history holds at most 64 pieces (`PIECES`, a fixed array in `Strip`, 16 bytes each, so 1 KiB counted in `size_of::<Strip>()`); the 65th push drops the oldest. **Reading before the oldest piece extends it backward**: `s(k) = x0 + (k − k0)` for `k < k0` of the oldest retained piece. Cleared at Stop and panic and in a rebuilt strip (decision 15's table gains this row: Stop and panic clear; seek and loop wrap push a piece; reused-plan adoption keeps; rebuilt strip starts empty and takes its first piece at its first rendered block).
+- **A stage's read position** at ordinal `k` is `x = s(k − Δ)`, with `Δ` the stage's offset (P.4). For a play with no jump in the last `Δ` samples it is simply `pos − Δ` (plus the strip's offset). Across a jump it is the position the audio in that stage actually came from: for the first `Δ` samples after a loop wrap, a stage behind `Δ` samples of latency reads the end of the loop, which is what it is processing, not the positions before the loop start.
+- **Stopped** (`monitor_only`): every stage reads at the parked position with no offset, as decision 15 says today; nothing is pushed.
+
+### P.4 The offset of each stage
+
+Terms, all in session samples and taken from the same per-block latency readout the delay compensation uses (`process_strip_inserts`, `pdc_visit`, `route_into`), so a lane and the audio it acts on can never disagree about a latency: `in` is the strip's input arrival (its bus's arrival for an aux or group strip, `routing.rs:35-41`; 0 for any other); `L_midi` the MIDI effect chain's provisioned latency and `L_j` its stage `j`'s share (ADR 0057 decision 7); `H` the head latency (`head_latency`); `Σ_i` the sum, over the insert slots before slot `i` that run this block, of each slot's latency as `process_strip_inserts` adds it (hardware round trip; keyed alignment; `Plugin::latency()`); `K_i` slot `i`'s own keyed alignment when it has a key (the delay applied to the strip's signal before slot `i` processes, `strip.rs:353-360`); `L` the strip's total latency (`Strip::latency`); `d_e` edge `e`'s delay this block (`delay_of`); `A_main` Main's arrival.
+
+| Stage and its lanes | Offset `Δ` |
+|---|---|
+| Clip gain, fades and the gain envelope (decision 13) | 0 (they are applied at the source, where the audio is at the source position) |
+| A MIDI effect stage `j`'s parameter lanes | `Σ_{m<j} L_m` |
+| The instrument's parameter lanes (built-in or hosted) | `L_midi` (the instrument receives notes `L_midi` late, ADR 0057 decision 7) |
+| Insert slot `i`'s parameter lanes (built-in, hosted, the trim lane excluded) | `in + L_midi + H + Σ_i + K_i` |
+| The fader stage: Volume, the trim lane, the VCA term, the Mute lane gate (decisions 4, 6) | `Δ_f = in + L` |
+| Send `e`'s SendLevel, SendMute and SendPan lanes, and a pre-fader send's strip lane gate (decision 11) | `Δ_f + d_e` |
+| The output pan matrix's Pan lanes (decision 10) | `Δ_f + d_0` |
+| The master's insert parameter lanes | `A_main + Σ_i + K_i` over the master's slots |
+| The master's level stage (decision 12) | `A_main + L_master` |
+| A rack macro lane | read once per target parameter, at that target's offset |
+
+- A **VCA's** Volume lane is read in each member at the member's `Δ_f`, so one VCA move lands on each member's own audio. A VCA has no audio and no stage of its own.
+- During an edge's delay **crossfade** (`EdgeTap::step`'s `from`, `to`), the edge's lanes read with `to`.
+- **Delay Compensation off** (`edit.delay_compensation`, `pdc` false): the edges are not delayed (`d_e` is 0) and `in` reflects only what the plan provisions, but a strip's own audio is still late by its inserts, so the in-strip offsets (`Σ_i`, `L`) still apply. The rule is one: a stage reads at the latency its audio actually accumulated before it, as the plan accounts it.
+- A stage with nothing before it (`Δ = 0`: a clip's gain, every stage of a source track with no latency and no edge delay) reads exactly where it reads today, bit for bit (test P.11.2).
+
+### P.5 Evaluation: decisions 2 to 13 with the timeline sample replaced by the read position
+
+Every per-sample rule of this record that takes the absolute timeline sample `n` takes the stage's read position `x` instead, and nothing else changes:
+
+- **Lane values** (decision 2), the dB sum (decision 4), the send level (decision 11) and the clip factors (decision 13, offset 0) are evaluated at `x` per sample.
+- **The lane gate** (decision 6) counts the audible samples among lane positions `[x − N_s + 1, x]`, as today's window counts `[n − N_s + 1, n]`; at a piece boundary it is recomputed at the new `x` as at a block start. A loop wrap therefore behaves as decision 6 already says ("the window reads the lane before the loop start"), shifted to the stage's read position.
+- **Pan knots** (decision 10) are every lane position that is a multiple of 64, every group time of the row's lane, and every piece boundary (whose incoming set is the law at the last read position of the old piece and whose outgoing set the law at the first of the new: the step falls on the sample after, decision 2's rule).
+- **The anchored stepping** of decision 17 and of the 2026-12-08 amendment anchors at lane positions (group times and multiples of 64); a piece boundary starts a new interval, replayed from its anchor as a block start is.
+- **Constant or moving** (decision 5) is decided over the read positions the block covers, all pieces included.
+- **Device-parameter lanes** keep today's evaluator and delivery (decision 2, `device_value_at`, decided item 7), applied to each piece of the block as today's code applies them to a block: the block-start value is read at the first read position, the timed breakpoints inside a piece are delivered at their offsets, and at a piece boundary inside the block the new piece's start value is delivered as one timed event at that offset. With no jump in the window this is exactly today's delivery shifted by `Δ`.
+
+So a stage's gain is a pure function of the snapshot and its read position, and the read position is a function of the transport's jumps and the plan's latencies, never of how blocks are cut: decision 1's block-partition invariance holds unchanged, and its claim for live state (identical events at identical samples) holds with jumps counted among the events.
+
+### P.6 Live state is not offset
+
+- **Hand moves, the hand gate and Touch returns** (decisions 6 to 8) act when they reach the audio thread, at every stage, with no offset: a hand action has no timeline position. They advance one step per rendered sample, as today.
+- **A pre-fader send's strip gate** is the strip's hand gate counter at the current sample times the strip's **lane** gate evaluated at the send's own read position (P.4). This corrects P.1's second instance for automation; a hand mute still reaches a pre-fader send at the same sample as the fader, `d_e` samples earlier against that send's audio than against the fader's, which needs no state (a gate history line would).
+- **G4's hand-ramp detection** (decision 7, not landed) compares targets at the stage's **last read position** where it says "`p`, the timeline position of the last sample it rendered"; a change of `Δ` or a jump alone changes no target at that position and starts no ramp.
+
+### P.7 Touch, Latch and Write: what a written point is stamped with
+
+- **Today** (*observed*): the write pass stamps a point at the host's published transport position (`ui-studio/src/automation/pass.rs:49`, `app.engine.transport.position`), which is the session position of the frames the device has consumed, with the mix's compensation not subtracted (`playback/src/timeline_map.rs:1-3`; `player/audio/transport.rs:491-511`).
+- **Here:** a point written to a lane is stamped at the published position **minus that lane's stage offset `Δ`** in the adopted plan. The plan publishes each track's offsets (one per lane kind and slot, the table of P.4) to the interface with its latency readout; the write pass subtracts the offset of the lane it writes. Reason: the hand move acted on audio from `Δ` earlier, so playback of the written lane reproduces what was rendered during the pass (decision 8's limits stand: a 20 ms hand ramp is not a copy of the lane). The render lead between the published position and the block a move reaches (about one device buffer) exists today and is unchanged.
+- A **Touch release** returns the term toward the lane read at the stage's read position. **Latch** reads the lane under its own pass at the read position (decision 8's sawtooth becomes a sawtooth `Δ` behind). **Thinning** after a pass is unchanged.
+- Stopped, nothing is written (unchanged).
+
+### P.8 What the control and the meter show
+
+- **A control** (the fader cap, a pan knob, a send knob, a plug-in parameter readout) shows its lane's value at the drawn playhead, as today. Unchanged.
+- **The meter** after the fader stage meters the audio the fader stage produced, now with its automation aligned. Unchanged in timing.
+- *Inferred, not changed here:* because the published position does not subtract the compensation `A_main`, the drawn playhead leads the heard main output by `A_main`, so a control and its lane line move `A_main` before the change is heard. This is a property of the playhead readout, not of automation; it is listed for the coordinator to check under P.12 and is not decided here.
+
+### P.9 Bounce equals playback
+
+The offline render, the stems, a freeze render and Commit run the same strips with the same offsets; their piece history starts empty and takes its first piece at the range start, so the first `Δ` samples of each stage read before the range start by backward extension. **A bounce of range `r` equals live playback of the same snapshot started at `r.start`, or played into `r.start` with no jump inside the largest offset before it**, under decision 15's existing conditions (no control held or moving, the rest of the session block-invariant). A freeze render applies the device-lane offsets of the frozen chain; frozen playback carries the chain's latency in `H` (`frozen_latency`), so the frozen track's mixer lanes keep the offsets they had unfrozen. The real-time render (ADR 0027) is live playback. Freeze's double processing (decision 15) is unchanged.
+
+### P.10 Latency changes, ADR 0066, real-time rules
+
+- **A latency change** (a plug-in reporting a new latency, a bypass, Low Latency mode, a hardware insert's new measurement) is read at the block start as the compensation reads it; the stage's read position moves by the change at that sample, as the audio itself does. For the lanes it is a seek: read at the new position at once, no hand ramp (P.6).
+- **ADR 0066:** its rule "Gains and automation stay a pure function of the snapshot and the time they are read at; only that time is offset" extends to this offset: the read position is `s(k − Δ)`, where `s` already carries a samples-timebase strip's continuation offset. Every transport change that clears ADR 0066's continuation is a jump here; a re-anchor is a jump only on a ticks-timebase strip. Plug-ins still get the song's transport at the render position (ADR 0066 M3): a tempo-synced effect's internal clock is not offset by this amendment (P.12).
+- **Real time:** no allocation (the piece history is a fixed array in `Strip`, moved in `move_strip`); per block, one search of the history per stage offset in use (at most 64 pieces) and then a forward walk; per sample, a piece boundary costs one step. Decision 16's prepared-memory admission covers the strips' size as today. The plan's offset table for the interface (P.7) is built off the audio thread at compile and admitted like any other plan storage.
+
+### P.11 Evidence the installments carry
+
+Expected values come from the lane's closed form at the read position computed in the test from the fixture's known latencies, never from the code under test. Block sizes 1, 7, 64, 100, 256, 1024 and 2048, plus `RangeRender` at 1024.
+
+1. **Each stage lands on its audio.** A track whose source is an impulse train, a fake insert of latency 1,536 in slot 1 and of 100 in slot 3, a send to a bus whose arrival is larger, and lanes on Volume, Mute, Pan, SendLevel, SendMute, SendPan, a slot-3 parameter and the instrument: each lane's breakpoint takes effect on the impulse that left the source at the breakpoint's position (sample-exact for mixer lanes; for device lanes, at the block-start or timed delivery decision 2 describes, shifted by the offset), at every block size and in a bounce. Negative control: the base applies them `Δ` early.
+2. **Zero offset changes nothing.** A session with no latency anywhere, and on a latent track its clips' gain and envelopes: bit-identical to the base commit in one in-process digest. A stage with offset 0 behind a latent stage elsewhere in the session is also unchanged.
+3. **The loop wrap reads the history.** Cycle on, a mute breakpoint at the loop end and none at the loop start, an insert of latency 4,800: for the 4,800 samples after each wrap the fader still mutes the end of the previous lap; the naive `pos − Δ` read (a seam) fails this. Same with a Locate while playing.
+4. **The pre-fader send's lane gate.** A pre-fader send with edge delay 2,000 and a Mute lane breakpoint: the send's audio is gated from the breakpoint's impulse, not 2,000 samples early; the hand-mute case behaves as P.6 states.
+5. **Partition invariance with jumps.** Decision 19 test 3's event sequence plus a loop wrap, a Locate and a latency change, at the partitions listed: bit-equal outputs.
+6. **Device lanes per piece.** A sample-accurate fake plug-in behind 300 samples of latency, a lane with breakpoints inside a block and a wrap inside the window: the delivered block-start values and timed events equal the base commit's delivery shifted by 300, and at the piece boundary exactly one timed event carries the new piece's start value.
+7. **Delay Compensation off:** in-strip offsets apply, edge offsets are 0.
+8. **Master and aux:** a master look-ahead insert and an aux strip fed by a bus with arrival 700: the master's level lane and the aux's fader lane land on their audio.
+9. **ADR 0066 (with T2):** a samples-timebase track behind latency through a re-anchor reads its lanes continuously; a ticks-timebase track reads the old map's positions for `Δ` samples after the re-anchor.
+10. **The write stamp.** A write pass on a fader with `Δ_f` = 1,536, driven by a scripted hand move at a known published position: the written point lies at that position minus 1,536; on playback the gain change lands on the same impulse it hit during the pass, within the render lead.
+11. **History bounds.** 70 Locates inside the latency window: the 65th onward drops the oldest piece and the read extends it backward, identically at every partition; the allocation probe stays clean.
+12. **Claims page:** the limit row is removed only with P.11.1 to P.11.8 green.
+
+### P.12 Out of scope here (each for the coordinator to file or fold)
+
+- The plug-in transport offset for tempo-synced effects behind latency (P.10).
+- The drawn playhead's lead over the heard output (P.8, inferred; a check of `timeline_map`'s phase against the presented audio decides whether it exists).
+- Sample-accurate device-parameter automation (decided item 7) stays a separate issue; this amendment only moves where device lanes are read.
+- The External Instrument return gain (decision 16) stays per block.
+
+### P.13 Choices for the maintainer
+
+Each was made where nothing settled it; the alternative is named.
+
+1. **Device-parameter lanes are offset too**, not only the mixer's gain lanes. The issue's title says lanes; a filter sweep behind a linear-phase EQ leads its audio exactly as a fader does. Alternative: mixer lanes only, device lanes later.
+2. **History, not `pos − Δ`.** Read positions follow the strip's actual source positions across jumps (P.3), so a loop wrap or a Locate never applies the wrong part of a lane for `Δ` samples. Alternative: `pos − Δ`, simpler state, with a `Δ`-long misread at every wrap (test P.11.3 shows it).
+3. **Hand state is never offset**, and a pre-fader send's hand gate is the strip's current one (P.6). Alternative: an `f64` gate history line per strip with pre-fader sends, so a hand mute also lands on the pre-fader send's audio `d_e` later (memory of up to `8 · d_e` bytes per strip).
+4. **Delay Compensation off keeps the in-strip offsets** (P.4). Alternative: the switch turns the whole amendment off.
+5. **A latency change is a seek for lanes**, with no hand ramp (P.10). Alternative: ramp the jump like a hand move.
+6. **Controls keep showing the lane at the drawn playhead** (P.8). Alternative: show the value being heard (the lane at the drawn playhead minus `A_main`).
+
+### P.14 Open questions
+
+1. **What a written point is stamped with.** Recommended default: the published position minus the stage's offset (P.7), so playback reproduces what the pass rendered; the written line is drawn up to `Δ` behind the drawn playhead while writing. Alternative: stamp at the drawn playhead as today, so the line meets the playhead but playback applies each written move `Δ` earlier than it acted during the pass.
+2. **Release-note wording.** Existing sessions with automation on latent tracks play their automation later, by each stage's latency, with no option to keep the old timing (alpha: no migration). Recommended default: a changed-behavior line in the release notes, with the warning triangle (it changes what existing sessions sound like).
+
+### P.15 Installments
+
+Each lands alone with the full suite; P.11's items travel with the installment that makes them true.
+
+| # | What | User-testable as | Evidence |
+|---|---|---|---|
+| A1 | The render ordinal, the piece history, and the **fader stage and the Mute lane gate** read at `Δ_f` on every strip; the bounce path; claims-page limit narrowed to "sends, pans and device parameters" | Put a look-ahead limiter on a vocal and draw a volume dip and a mute on a word: both land on the word, at any buffer size and in a bounce | P.11.1 (fader rows), 2, 3, 5 (fader), 11 |
+| A2 | Sends (level, mute, pan), the pre-fader send's lane gate, the output pan matrix, Delay Compensation off, aux and master level | A send throw and a pan move on the same vocal land on the word | P.11.1 (route rows), 4, 7, 8 |
+| A3 | Device-parameter lanes (inserts, the instrument, MIDI effect stages, rack macros, master inserts) per piece | A filter sweep after a linear-phase EQ lands on the beat it was drawn on | P.11.1 (device rows), 6 |
+| A4 | The plan's offset table to the interface and the write stamp; ADR 0066 composition tests once T2 has landed; the claims-page limit removed; this amendment's text folded into decisions 1, 15 and Out of scope | Write a fader ride behind the limiter; play it back: it does what it did while writing | P.11.9, 10, 12 |
+
+**Order with other work.** After G4 (#526) lands, since both touch `fader.rs`, `strip.rs` and `routing.rs` and P.6 states G4's detection at the read position; A4 after ADR 0066 T2 (#784) for its composition tests, A1 to A3 do not wait for it.
+
+**Text this amendment replaces on acceptance** (folded in A4): in decision 1, "a pure function of the session snapshot and the absolute timeline sample" becomes "a pure function of the session snapshot and the stage's read position (the strip's source position the stage's latency ago, Amendment 2026-12-10)"; the Out of scope bullet "Automation timing against latency compensation" and the Consequences bullet "Automation plays early behind a latent plug-in until v0.8.0" are removed; the claims-page row beginning "Until the latency follow-up scheduled for v0.8.0 lands" is removed; decided item 6 gains "Done by the amendment of 2026-12-10."
 
 ## Related
 
