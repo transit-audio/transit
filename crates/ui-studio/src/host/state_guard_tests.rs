@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::{Dialog, Services};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use transit_dsp::{Plugin, PluginEditor, PluginStateReader};
@@ -25,11 +25,25 @@ struct Live {
     busy: AtomicBool,
     /// It has no editor handle (a CLAP plug-in without a GUI): it reports through its state handle.
     headless: AtomicBool,
-    /// Its state bytes differ on every read with nothing done to it (they carry a read counter, as
-    /// a timestamp or an id would), and how many reads it answered.
+    /// Its state bytes differ on every read with nothing done to it: the read count appended as
+    /// text (as a timestamp or an id would; its length grows past read 9), and how many reads it
+    /// answered.
     drifting: AtomicBool,
     reads: AtomicU64,
+    /// Fixed-position noise: the state is padded to [`NOISE_LEN`] bytes and the bytes at
+    /// [`NOISE_AT`] differ on every read (the reported plug-in's case: a few bytes of about 300 KB).
+    noise: AtomicBool,
+    /// A change elsewhere: when not 0, this byte at [`ELSEWHERE_AT`] (padded as for noise), as a
+    /// change the user made in the plug-in's own window that it does not report.
+    elsewhere: AtomicU8,
+    /// Every byte of the (padded) state differs on every read.
+    wild: AtomicBool,
 }
+
+/// The padded length of a noisy fake's state, its noise positions and its "elsewhere" byte.
+const NOISE_LEN: usize = 1024;
+const NOISE_AT: [usize; 3] = [600, 601, 900];
+const ELSEWHERE_AT: usize = 700;
 
 impl Live {
     fn set(&self, bytes: &[u8]) {
@@ -103,10 +117,30 @@ struct Reader {
 
 impl PluginStateReader for Reader {
     fn save_state(&mut self) -> Option<Vec<u8>> {
-        let mut bytes = self.live.state.lock().unwrap().clone();
-        let n = self.live.reads.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.live.drifting.load(Ordering::Relaxed) {
+        let live = &self.live;
+        let mut bytes = live.state.lock().unwrap().clone();
+        let n = live.reads.fetch_add(1, Ordering::Relaxed) + 1;
+        if live.drifting.load(Ordering::Relaxed) {
             bytes.extend_from_slice(format!(" read {n}").as_bytes());
+        }
+        let (noise, elsewhere, wild) =
+            (live.noise.load(Ordering::Relaxed), live.elsewhere.load(Ordering::Relaxed), live.wild.load(Ordering::Relaxed));
+        if noise || elsewhere != 0 || wild {
+            bytes.resize(bytes.len().max(NOISE_LEN), 0);
+        }
+        if noise {
+            // 37 is odd, so every noise byte differs from the last read's.
+            for (k, at) in NOISE_AT.into_iter().enumerate() {
+                bytes[at] = (n as u8).wrapping_mul(37).wrapping_add(k as u8 * 101);
+            }
+        }
+        if elsewhere != 0 {
+            bytes[ELSEWHERE_AT] = elsewhere;
+        }
+        if wild {
+            for (i, b) in bytes.iter_mut().enumerate() {
+                *b ^= (n as u8).wrapping_add(i as u8);
+            }
         }
         Some(bytes)
     }

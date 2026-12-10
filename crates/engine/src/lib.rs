@@ -47,6 +47,7 @@ use transit_time::Samples;
 
 pub use capabilities::Capabilities;
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
+pub use dirty::{STATE_NOISE_BYTES_PER_POSITION, STATE_NOISE_MAX_POSITIONS};
 pub use tempo_lock::TempoLock;
 pub use transit_model as model;
 
@@ -238,8 +239,8 @@ pub struct Engine {
     /// How many plug-in state-change notices arrived (issue #574: the timed read tells a plug-in
     /// that changed on its own from one that said so).
     plugin_notices: u64,
-    /// Hosted devices whose state bytes change on every read: not a modification (`dirty.rs`).
-    unstable_states: std::collections::HashSet<u64>,
+    /// The learned varying bytes of hosted devices' states, by (track, uid) (`dirty.rs`).
+    state_noise: dirty::NoiseMap,
     /// Gesture key for undo coalescing (see `execute_merged`).
     merge_key: Option<String>,
     /// The key every merged gesture takes while held (see `hold_merge`).
@@ -351,7 +352,7 @@ impl Engine {
             dirty_at: Cell::new((0, false)),
             plugin_state_changed: false,
             plugin_notices: 0,
-            unstable_states: std::collections::HashSet::new(),
+            state_noise: dirty::NoiseMap::new(),
             merge_key: None,
             merge_hold: None,
             tempo_gesture: None,
@@ -606,13 +607,14 @@ impl Engine {
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
         self.plugin_state_changed = false;
-        self.unstable_states.clear();
+        self.state_noise.clear();
     }
 
     /// Whether the document changed since it was opened or saved (what counts: `dirty.rs`).
-    /// Selecting, locating and zooming don't count, and undoing back to the saved state makes it clean again. A hosted plug-in
-    /// whose own state changed ([`Engine::mark_plugin_state_changed`]) keeps it modified until the
-    /// next save, whatever is undone: its state is not in the undo history.
+    /// Selecting, locating and zooming don't count, and undoing back to the saved state makes it
+    /// clean again. A hosted plug-in whose own state changed ([`Engine::mark_plugin_state_changed`])
+    /// keeps it modified until the next save, whatever is undone: its state is not in the undo
+    /// history.
     pub fn is_dirty(&self) -> bool {
         if self.plugin_state_changed {
             return true;
@@ -624,7 +626,7 @@ impl Engine {
         if rev == self.revision {
             return dirty;
         }
-        let dirty = !dirty::same_document(&self.saved, &self.doc, &self.unstable_states);
+        let dirty = !dirty::same_document(&self.saved, &self.doc, &self.state_noise);
         self.dirty_at.set((self.revision, dirty));
         dirty
     }

@@ -81,7 +81,8 @@ fn the_timed_read_waits_for_an_open_gesture() {
 }
 
 /// F2: on a clean session, a plug-in whose state changed on two timed reads in a row (no notice,
-/// no edit) is skipped by later timed reads; a save-path capture still reads it.
+/// no edit) and whose noise is not known is skipped by later timed reads; a save-path capture still
+/// reads it, and what it reads counts.
 #[test]
 fn a_noisy_plugin_is_skipped_by_later_timed_reads() {
     let (mut r, _dir) = autosaving(false, "state574-r3-noisy");
@@ -97,7 +98,9 @@ fn a_noisy_plugin_is_skipped_by_later_timed_reads() {
     assert_eq!(r.stored(false).as_deref(), Some(&b"n2"[..]), "skipped once noisy");
     r.app.capture_plugin_states().unwrap();
     assert_eq!(r.stored(false).as_deref(), Some(&b"n3"[..]), "the full capture still reads it");
-    assert!(!r.app.engine.is_dirty(), "a noisy plug-in's bytes do not make the session modified");
+    // Two timed reads two minutes apart cannot tell noise from a user working in the plug-in's
+    // window (review M1): its new bytes still make the session modified.
+    assert!(r.app.engine.is_dirty(), "a change only the full capture read is a modification");
     r.app.release_autosave(false);
 }
 

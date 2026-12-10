@@ -90,10 +90,13 @@ impl StudioApp {
     }
 
     /// [`Self::capture_plugin_states`]; with `recheck` (the save question), a plug-in whose bytes
-    /// differ from the stored ones is read once more at once. Two reads with nothing done in
-    /// between that disagree are no change the user made: the engine marks that device's state
-    /// unstable, so its bytes do not make the session modified (they are still stored). Two reads
-    /// that agree are a change the plug-in did not report, which still counts (issue #574).
+    /// differ from the stored ones is read once more at once, when a stable read is possible
+    /// ([`Self::stable_read`]). The two reads go to the engine, which learns the byte positions
+    /// where they disagree as that device's noise (`transit_engine` `dirty.rs`): a later
+    /// difference only at those positions is no modification. Two reads that agree are a change
+    /// the plug-in did not report, which still counts (issue #574); without a stable read nothing
+    /// is learned and the question errs toward asking. The first read's bytes are stored either
+    /// way.
     pub(crate) fn capture_states_checked(&mut self, recheck: bool) -> Result<(), String> {
         // Saving must not supersede the prerequisite of an admitted Play/Locate.
         let action_pending = !self.sync_allowed();
@@ -101,6 +104,7 @@ impl StudioApp {
         if (action_pending && changed) || !self.sync_player_session() {
             return Err(STILL_UPDATING.into());
         }
+        let stable = recheck && self.stable_read();
         let Some(p) = &self.player else {
             let skipped = self
                 .engine
@@ -134,35 +138,53 @@ impl StudioApp {
         let session = self.engine.session_arc();
         let states = p.capture_states(&session);
         let mut busy = p.take_unrefreshed_states();
-        let mut unstable = Vec::new();
-        if recheck && let Ok(first) = &states {
-            let changed: Vec<_> = first
-                .iter()
-                .filter_map(|(t, slot, data)| {
-                    self.held_state(*t, *slot).filter(|(_, held)| held.as_deref() != Some(&data[..])).map(|(uid, _)| (*t, *slot, uid, data))
-                })
-                .collect();
+        let mut second = None;
+        if stable && let Ok(first) = &states {
+            let changed = self.changed_states(first);
             if !changed.is_empty()
-                && let Ok(second) = p.capture_states(&session)
+                && let Ok(again) = p.capture_states(&session)
             {
                 for name in p.take_unrefreshed_states() {
                     if !busy.contains(&name) {
                         busy.push(name);
                     }
                 }
-                for (t, slot, uid, data) in changed {
-                    if second.iter().any(|(t2, s2, again)| (*t2, *s2) == (t, slot) && again != data) {
-                        unstable.push(uid);
-                    }
-                }
+                second = Some((changed, again));
             }
         }
-        for uid in unstable {
-            self.engine.mark_state_unstable(uid);
+        if let (Some((changed, again)), Ok(first)) = (&second, &states) {
+            self.learn_state_noise(changed, first, again);
         }
         self.store_plugin_states(states)?;
         self.note_unrefreshed(busy);
         Ok(())
+    }
+
+    /// The devices of `read` whose bytes differ from the stored ones: (track, slot, uid).
+    pub(crate) fn changed_states(&self, read: &transit_playback::PluginStates) -> Vec<(TrackId, usize, u64)> {
+        read.iter()
+            .filter_map(|(t, slot, data)| {
+                self.held_state(*t, *slot).filter(|(_, held)| held.as_deref() != Some(&data[..])).map(|(uid, _)| (*t, *slot, uid))
+            })
+            .collect()
+    }
+
+    /// Hands the engine each `changed` device's two back-to-back reads, `first` and `second`, to
+    /// learn its varying bytes from (a device the second read left out teaches nothing).
+    pub(crate) fn learn_state_noise(
+        &mut self,
+        changed: &[(TrackId, usize, u64)],
+        first: &transit_playback::PluginStates,
+        second: &transit_playback::PluginStates,
+    ) {
+        fn find(read: &transit_playback::PluginStates, t: TrackId, slot: usize) -> Option<&[u8]> {
+            read.iter().find(|(t2, s2, _)| (*t2, *s2) == (t, slot)).map(|(_, _, data)| &data[..])
+        }
+        for &(t, slot, uid) in changed {
+            if let (Some(a), Some(b)) = (find(first, t, slot), find(second, t, slot)) {
+                self.engine.learn_state_noise(t, uid, a, b);
+            }
+        }
     }
 
     /// The uid and stored state of the hosted device at `slot` of track `t` (an insert, the

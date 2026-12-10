@@ -8,8 +8,9 @@
 //!   with its reason, as a device copy does: the state is never dropped silently.
 //! - Before the unsaved-changes question (Quit, New, Open, closing the window), the live states
 //!   are captured too, so a change that no plug-in reported still counts as unsaved work. A
-//!   plug-in whose state bytes change on every read is marked unstable in the engine and does not
-//!   make the question ask (`transit_engine` `dirty.rs`).
+//!   plug-in whose state bytes differ at a few fixed positions on every read does not make the
+//!   question ask once the engine has learned those positions from two back-to-back reads; any
+//!   other difference does (`transit_engine` `dirty.rs`).
 
 use super::plugin_state::STILL_UPDATING;
 use super::*;
@@ -153,9 +154,10 @@ pub(crate) struct Guard {
     /// "clean").
     pub(crate) read_rev: Option<u64>,
     pub(crate) notices_seen: u64,
-    /// Per insert uid: changes in a row on a clean session (a noisy one is marked unstable in the
-    /// engine, and the timed read skips it).
-    pub(crate) streak: HashMap<u64, u8>,
+    /// Per device (track, uid): changes in a row on a clean session, and the noisy devices the
+    /// timed read skips unless the engine masks their noise (`timed_read.rs`).
+    pub(crate) streak: HashMap<(TrackId, u64), u8>,
+    pub(crate) noisy: HashSet<(TrackId, u64)>,
 }
 
 impl Default for Guard {
@@ -173,6 +175,7 @@ impl Default for Guard {
             read_rev: None,
             notices_seen: 0,
             streak: HashMap::new(),
+            noisy: HashSet::new(),
         }
     }
 }
@@ -289,9 +292,9 @@ impl StudioApp {
 
     /// Whether the session has unsaved work, for the save question (Quit, New, Open, closing the
     /// window). The hosted plug-ins' live states are read into the session first, so a change none
-    /// of them reported still counts; a plug-in whose bytes differ on two reads in a row is
-    /// unstable and does not ask ([`Self::capture_states_checked`]). When they cannot be read now,
-    /// the session's own answer stands (its edits and the changes plug-ins reported).
+    /// of them reported still counts; bytes that differ only where two back-to-back reads of that
+    /// plug-in disagreed do not ask ([`Self::capture_states_checked`]). When they cannot be read
+    /// now, the session's own answer stands (its edits and the changes plug-ins reported).
     pub fn unsaved_changes(&mut self) -> bool {
         if self.hosts_live_plugins() {
             let _ = self.capture_states_checked(true);
