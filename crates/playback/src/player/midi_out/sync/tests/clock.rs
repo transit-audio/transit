@@ -135,10 +135,13 @@ fn a_playing_locate_sends_no_clock_between_stop_and_continue() {
 /// A Basis record of the same map continues the ticks with nothing doubled or skipped; one whose
 /// presentation mapping moves the next crossing too close to the last tick (a revision of the device
 /// clock fit 15 ms earlier: crossing 11 due 5.8 ms after crossing 10, half a period being 10.4 ms)
-/// faults the port at that tick (Stop, no more ticks), and a tempo edit takes the next-tick rule
-/// (the next crossing keeps its deadline, the new period applies from it) without a fault.
+/// has that crossing held at the spacing limit, half a period after the last tick, and the next one
+/// back on the revised grid, with no fault (ADR 0066 section 6: the clamp on every crossing of a
+/// run that continues the run before it; before it this faulted the port). A tempo edit takes the
+/// next-tick rule (the next crossing keeps its deadline, the new period applies from it) without a
+/// fault.
 #[test]
-fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
+fn a_continuation_keeps_every_crossing_and_holds_a_too_close_one_at_the_spacing_limit() {
     let start = |rig: &mut Rig| {
         rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
         rig.run_all(H0, at(58_000));
@@ -158,10 +161,14 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
     start(&mut close);
     close.feed(revised(), at(58_000) + 1);
     let wires = close.run_all(at(58_000) + 1, at(70_000));
-    assert_eq!(sent(&wires), [(Message::Stop, at(59_000) - 15_000_000)], "faulted at the too-close tick: its sticky Stop, nothing else");
-    assert_eq!(close.sender.status(0, at(70_000)), Status::Fault);
-    // The same too-close deadline dispatched 600 frames after the last tick (its send time far
-    // enough apart): the deadline spacing alone faults it.
+    let held = at(58_000) + 10_416_667;
+    let mut expected = vec![(Message::Clock, held)];
+    expected.extend((60..=70).map(|t| (Message::Clock, at(1000 * t) - 15_000_000)));
+    assert_eq!(sent(&wires), expected, "held at the spacing limit, then the revised grid");
+    assert_eq!(close.sender.status(0, at(70_000)), Status::Running);
+    assert_eq!(close.sender.counts(0).faults, 0);
+    // The same too-close crossing dispatched 600 frames after the last tick goes at once: its
+    // clamped deadline has passed by less than a period.
     let mut late = Rig::new(clocked());
     start(&mut late);
     late.feed(revised(), at(58_000) + 1);
@@ -170,7 +177,7 @@ fn a_continuation_keeps_every_crossing_and_a_too_close_one_faults() {
         out.push(*w);
         Outcome::Sent
     });
-    assert_eq!(out.iter().map(|w| w.message).collect::<Vec<_>>(), [Message::Stop], "faulted by its deadline, sent nothing else");
+    assert_eq!(sent(&out), [(Message::Clock, held)], "sent at once, no fault");
 
     // 125 BPM from bar 1: crossing 11 keeps its deadline (sample 11000), crossing 12 follows one
     // 125 BPM period (960 samples) later: continues.

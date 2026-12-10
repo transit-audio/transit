@@ -406,6 +406,7 @@ mod clock_late;
 mod clock_refit;
 mod clock_restart;
 mod clock_review;
+mod clock_tempo;
 mod faults;
 mod pattern;
 mod pattern_bars;

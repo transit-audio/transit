@@ -71,9 +71,7 @@ impl Sender {
                 }
                 self.start(i, event, map, earliest, now_ns, !running && event.kind == AppliedKind::Start, false);
             }
-            // ADR 0066: until the sender takes the Tempo rule (its own step), a Tempo record is
-            // continued as a Basis record is.
-            AppliedKind::Rate | AppliedKind::Loop | AppliedKind::Basis | AppliedKind::Tempo => {
+            AppliedKind::Rate | AppliedKind::Loop | AppliedKind::Basis => {
                 // An unsent recovery (or a hold) was planned against the previous basis: keep the
                 // boundary Stop, cancel the rest and plan again against this record, never before
                 // the kept Stop. Without a presentation mapping only the Stop stays.
@@ -108,7 +106,7 @@ impl Sender {
                     if pattern && self.clock_live(i) {
                         // The running clock a waiting Pattern device receives continues under this
                         // record, as a running port's does.
-                        self.clock_continue(i, event, map);
+                        self.clock_continue(i, event, map, now_ns);
                     }
                     let earliest = stop.map_or(now_ns as i64, |at| (at as i64).max(now_ns as i64));
                     match held {
@@ -164,7 +162,43 @@ impl Sender {
                     }
                 } else {
                     // A running clock continues under this record's anchor.
-                    self.clock_continue(i, event, map);
+                    self.clock_continue(i, event, map, now_ns);
+                }
+            }
+            AppliedKind::Tempo => {
+                // ADR 0066 section 6: the beat did not move, so a running clock numbers straight on
+                // under the record's map. An unsent start (or a hold) is replanned from the Tempo
+                // record itself, as the same kind of start: its old-map positions mean nothing under
+                // the new map.
+                let replan = matches!(
+                    p.plan,
+                    Plan::Queued | Plan::Waiting { .. } | Plan::WaitingForBar | Plan::Outside | Plan::NoPresentation | Plan::Unsettled { .. }
+                );
+                if replan {
+                    let (kind, from) = match p.plan {
+                        Plan::Unsettled { initial, recovery, from } => (Some((initial, recovery)), Some(from.publication)),
+                        _ => (p.start_from.map(|(initial, recovery, _)| (initial, recovery)), p.start_from.map(|(_, _, from)| from.publication)),
+                    };
+                    let stop = self.queued_stop(i);
+                    self.cancel_recovery(i);
+                    if pattern && self.clock_live(i) {
+                        self.clock_tempo(i, event, map, now_ns);
+                    }
+                    let earliest = stop.map_or(now_ns as i64, |at| (at as i64).max(now_ns as i64));
+                    let (initial, recovery) = kind.unwrap_or((false, true));
+                    // The start keeps the crossing it chose (a Song start's sixteenth, sent late at
+                    // once rather than moved to a later one), now timed from the Tempo record.
+                    let mut keep = false;
+                    if let Some(port) = self.ports.get_mut(i)
+                        && let Some((_, n)) = port.sixteenth.filter(|(of, _)| Some(*of) == from)
+                    {
+                        port.sixteenth = Some((event.publication, n));
+                        keep = true;
+                    }
+                    self.reach(i, event, event);
+                    self.start(i, event, map, earliest, now_ns, initial || keep, recovery);
+                } else {
+                    self.clock_tempo(i, event, map, now_ns);
                 }
             }
             AppliedKind::Stop | AppliedKind::End | AppliedKind::CountIn | AppliedKind::Span => {}

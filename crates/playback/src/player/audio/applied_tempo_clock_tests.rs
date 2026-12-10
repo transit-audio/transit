@@ -1,0 +1,152 @@
+//! ADR 0066 section 6 end to end: a tempo sweep during play through the real callback and the real
+//! transport sender (the loop trace harness of the #733 loop fix), with pulse-counting receiver
+//! models. The callback re-anchors at each adopted plan and publishes a Tempo record; the sender
+//! numbers the clock straight on by beat under the new map, so a receiver's count stays on
+//! transit's beats, with no Stop, no Song Position and no port fault. Time is injected: no device,
+//! no wall clock.
+#![allow(clippy::unwrap_used, clippy::panic)]
+use super::loop_trace_tests::{Action, LATENCY, Trace, run_session, transit_pulse};
+use super::*;
+use crate::player::midi_out::sync::{Message, PortConfig};
+use transit_model::Session;
+use transit_time::{Range, TICKS_PER_QUARTER as Q};
+
+/// Frames between two steps of a hand sweep (50 ms at 48 kHz: one interface frame or so).
+const STEP: u64 = 2_400;
+
+/// A sweep from 50 to 250 BPM in 1 BPM steps during play from bar 3 beat 1, inside a four-bar
+/// cycle from bar 1 when `looped` (each step keeping the cycle on its bars), on a port configured
+/// `config`; then two quiet seconds.
+fn sweep(config: PortConfig, looped: bool) -> Trace {
+    let mut session = Session::default();
+    session.tempo.set_tempo(0, 50.0).unwrap();
+    let sr = session.sample_rate;
+    let bar3 = session.tempo.tick_to_samples(8 * Q, sr);
+    let cycle = Range { start: 0, end: session.tempo.tick_to_samples(16 * Q, sr) };
+    let mut script = vec![(0, Action::Play { from: bar3, looped: looped.then_some(cycle) })];
+    for (i, bpm) in (51..=250).enumerate() {
+        script.push((48_000 + i as u64 * STEP, Action::Tempo { bpm: f64::from(bpm), cycle_bars: looped.then_some((0, 4)) }));
+    }
+    run_session(session, config, &script, 48_000 + 200 * STEP + 2 * 48_000)
+}
+
+/// Every running Clock a receiver counts, checked against transit: `(sent at, receiver pulse,
+/// transit pulse at the Clock's presentation)`. A song-position receiver counts from its Song
+/// Position (or zero at Start); a pattern receiver from its Start, so it is compared on the bar
+/// (96 pulses).
+fn counted(trace: &Trace, delay_ms: f64, pattern: bool) -> Vec<(u64, i64, f64)> {
+    let (mut pulse, mut running, mut out) = (0i64, false, Vec::new());
+    for s in &trace.sent {
+        match s.message {
+            Message::SongPosition(n) if !running && !pattern => pulse = i64::from(n) * 6,
+            Message::Start => (running, pulse) = (true, 0),
+            Message::Continue => running = true,
+            Message::Stop => running = false,
+            Message::Clock if running => {
+                let presented = (s.deadline as i64 - (delay_ms * 1e6) as i64) as u64;
+                out.push((s.at, pulse, transit_pulse(trace, presented).unwrap_or(f64::NAN)));
+                pulse += 1;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The receiver's count on transit's beats at every Clock, no fault, no Stop or Song Position
+/// after the start (and none at a wrap in Pattern), every interval between half the smaller and
+/// twice the larger local period, and one Tempo record per step.
+fn assert_on_the_beat(name: &str, trace: &Trace, delay_ms: f64, pattern: bool, looped: bool) {
+    assert_eq!(trace.counts.faults, 0, "{name}: no port fault");
+    assert_eq!(trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).count(), 200, "{name}: one Tempo record per step");
+    let counted = counted(trace, delay_ms, pattern);
+    // About 20 clocks a second at 50 BPM for the first second, 60 on average through the sweep,
+    // 100 at 250 BPM after it.
+    let messages: Vec<String> = trace
+        .sent
+        .iter()
+        .filter(|s| s.message != Message::Clock)
+        .map(|s| format!("{:?}@{:.1}", s.message, (s.at as f64 - trace.origin_ns as f64) / 1e6))
+        .collect();
+    assert!(counted.len() > 750, "{name}: {} clocks counted; transport {messages:?}", counted.len());
+    let mut worst = 0.0f64;
+    for &(at, pulse, transit) in &counted {
+        let d = pulse as f64 - transit;
+        let off = if pattern { d - 96.0 * (d / 96.0).round() } else { d };
+        worst = worst.max(off.abs());
+        assert!(off.abs() < 0.1, "{name}: the receiver's pulse {pulse} at {at} against transit's {transit}");
+    }
+    // The running clock through the sweep: from shortly before the first Tempo record (after the
+    // start, whose idle-to-running switch and catch-up have their own rules) to the end; an
+    // interval across a transport message (a Song mode wrap's Stop, Song Position and Continue)
+    // is a restart, not a running interval.
+    let first = trace.records.iter().find(|r| r.3 == AppliedKind::Tempo).map_or(0, |r| r.0);
+    let mut last: Option<&super::loop_trace_tests::Sent> = None;
+    for s in trace.sent.iter().filter(|s| s.at + 200_000_000 > first) {
+        if s.message != Message::Clock {
+            last = None;
+            continue;
+        }
+        if let Some(a) = last {
+            let interval = s.deadline as f64 - a.deadline as f64;
+            // The local period at a Clock: the tempo of the record in force at its presentation.
+            let period = |c: &super::loop_trace_tests::Sent| {
+                let presented = (c.deadline as i64 - (delay_ms * 1e6) as i64) as u64;
+                let bpm = trace.records.iter().rev().find(|r| r.0 <= presented).map_or(50.0, |r| r.2.tempo_at_tick(0));
+                60e9 / (24.0 * bpm)
+            };
+            let (pa, pb) = (period(a), period(s));
+            assert!(interval >= pa.min(pb) / 2.0 - 1.0, "{name}: interval {interval} ns at {}, periods {pa} and {pb}", s.at);
+            assert!(interval <= 2.0 * pa.max(pb) + 1.0, "{name}: interval {interval} ns at {}, periods {pa} and {pb}", s.at);
+        }
+        last = Some(s);
+    }
+    let transport: Vec<Message> = trace.sent.iter().filter(|s| s.message != Message::Clock).map(|s| s.message).collect();
+    if pattern || !looped {
+        let first = if pattern { vec![Message::Start] } else { transport.iter().take(2).copied().collect() };
+        assert_eq!(transport, first, "{name}: nothing after the start ({worst} pulses at worst)");
+    } else {
+        assert!(!transport.contains(&Message::Start) || transport.iter().filter(|m| **m == Message::Start).count() <= 1, "{name}: {transport:?}");
+    }
+    let _ = LATENCY;
+}
+
+fn config(song_position: bool, delay_ms: f64) -> PortConfig {
+    PortConfig { transport: true, song_position, clock: true, idle_clock: true, output_delay_ms: delay_ms }
+}
+
+/// The acceptance test of ADR 0066 section 8 (clock): a 50 to 250 BPM sweep in small steps during
+/// play keeps a pulse-counting receiver on transit's beats, in every output mode, at Delay 0,
+/// -100 ms and +100 ms.
+#[test]
+fn a_50_to_250_bpm_sweep_during_play_keeps_the_receiver_on_transits_beats() {
+    for song in [false, true] {
+        for delay in [0.0, -100.0, 100.0] {
+            let name = format!("{} at Delay {delay} ms", if song { "Song" } else { "Pattern" });
+            let trace = sweep(config(song, delay), false);
+            assert_on_the_beat(&name, &trace, delay, !song, false);
+        }
+    }
+}
+
+/// The same inside a four-bar cycle that each step keeps on its bars (the brief's sweep: the bar
+/// and beat stay inside the cycle, the clock count stays on transit's, no late-backlog fault).
+/// Not yet covered: Song mode at a positive Delay, where a wrap's restart waits longer than the
+/// interval between Tempo records and each record replans it (see the T2 result note).
+#[test]
+fn a_50_to_250_bpm_sweep_during_play_keeps_the_receiver_on_transits_beats_inside_a_loop() {
+    for (song, delays) in [(false, &[0.0, -100.0, 100.0][..]), (true, &[0.0, -100.0][..])] {
+        for &delay in delays {
+            let name = format!("{} in a cycle at Delay {delay} ms", if song { "Song" } else { "Pattern" });
+            let trace = sweep(config(song, delay), true);
+            assert_on_the_beat(&name, &trace, delay, !song, true);
+            // Every record's position lies inside the cycle of its own map (the bar and beat stay
+            // inside the four bars), and the cycle wraps.
+            for (_, position, map, kind, _) in &trace.records {
+                let end = map.tick_to_samples(16 * Q, transit_time::SampleRate::HZ_48000) as f64;
+                assert!(*position >= 0.0 && *position <= end, "{name}: a {kind:?} record at {position} outside [0, {end}]");
+            }
+            assert!(trace.records.iter().any(|r| r.3 == AppliedKind::Wrap), "{name}: the cycle wraps");
+        }
+    }
+}

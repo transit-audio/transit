@@ -165,6 +165,9 @@ pub(super) struct Run {
     /// sent; carried into a continuation; a later span re-anchors the deadlines, never this). Each
     /// tick is sent this long after its deadline, reported late (review round 3, ruling 2).
     offset: u64,
+    /// The worker's readout when the record that began the run was read (ADR 0066 section 6: no
+    /// crossing of a recovery is due before the record that put the run behind was read).
+    read_ns: u64,
 }
 
 impl Run {
@@ -190,6 +193,7 @@ impl Run {
             awaits: false,
             catch_up: false,
             offset: 0,
+            read_ns: 0,
         }
     }
 
@@ -378,6 +382,10 @@ pub(super) struct PortClock {
     /// "Reserve a preparation lead of max(one tick period, 5 ms) before that tick"; review round 3,
     /// must-fix 1), and its lateness sets its run's constant lateness.
     start_gap: Option<u64>,
+    /// A recovery is under way (ADR 0066 section 6): a crossing of a continuing run could not be
+    /// sent by its grid deadline; it lasts, across any later continuing record, until a crossing is
+    /// sent whose mandated deadline is its grid deadline.
+    recovering: bool,
     /// The runs ran out at their own end (a loop end) while the transport plays, with nothing ending
     /// them (no Stop or jump): the clock runs on, only no crossing is queued until the wrap's record
     /// arrives (it often arrives after the lap's last tick went). The constant lateness of the last
@@ -395,6 +403,7 @@ impl PortClock {
         self.idle_until = None;
         self.last_cross = None;
         self.start_gap = None;
+        self.recovering = false;
     }
 
     /// A running tick is in progress: the current run sent a tick, or a run waits behind one that
@@ -535,6 +544,11 @@ pub(super) struct Tick {
     jump: bool,
     /// Its run's constant lateness grows at this tick ([`Run::grow`]).
     grow: bool,
+    /// ADR 0066 section 6: the tick belongs to a recovery, with its mandated send deadline (the later
+    /// of its clamped deadline and its recovery deadline), from which its lateness is measured.
+    mandated: Option<u64>,
+    /// Sending it ends the recovery: its mandated deadline is its grid deadline.
+    ends_recovery: bool,
 }
 
 impl Sender {
@@ -722,7 +736,10 @@ impl Sender {
                 approximate: r.approximate,
                 jump: r.carried && !r.started,
                 grow: r.grow && !r.started,
+                mandated: None,
+                ends_recovery: false,
             })
+            .map(|tick| Self::clamped(p, r, k, delay, tick))
         });
         let idle = p.clock.idle.filter(|_| self.idle_eligible(i)).and_then(|j| {
             let deadline = self.grid.deadline(j, delay)?;
@@ -737,6 +754,8 @@ impl Sender {
                 approximate: false,
                 jump: false,
                 grow: false,
+                mandated: None,
+                ends_recovery: false,
             })
         });
         let tick = match (run, idle) {
@@ -758,7 +777,44 @@ impl Sender {
             (None, Some(sent)) => sent.saturating_add(MIN_LEAD_NS.unsigned_abs()),
             _ => 0,
         };
-        Some(Tick { due: tick.deadline.saturating_add(tick.offset).max(hold).max(gap), ..tick })
+        let due = tick.mandated.unwrap_or(tick.deadline.saturating_add(tick.offset)).max(hold).max(gap);
+        Some(Tick { due, ..tick })
+    }
+
+    /// ADR 0066 section 6, the clamp and the recovery, for crossing `k` of the running `run` on port
+    /// `p` (`tick` as its grid gives it). Every crossing of a run that continues the run before it
+    /// (a Tempo, Basis, speed or loop run), and every later crossing of a run that began at a
+    /// discontinuity, is due at its clamped deadline: never earlier than half the smaller of the two
+    /// local periods after the last tick sent, and, while the last tick sent was ahead of its grid,
+    /// never later than twice the larger. A crossing that cannot be sent by its grid deadline (its
+    /// clamped deadline, or the time its record was read, is later) begins a recovery; during it each
+    /// crossing has a mandated deadline, the later of its clamped deadline and its recovery deadline
+    /// (the previous crossing's actual send plus the minimum spacing, not before the record was
+    /// read), from which its lateness is measured. The first crossing whose mandated deadline is its
+    /// grid deadline ends it. A run catching up after a late start keeps its own rule.
+    fn clamped(p: &super::Port, run: &Run, k: i64, delay: i64, tick: Tick) -> Tick {
+        let first_of_jump = !run.continuous && !run.started;
+        let Some((d_prev, p_prev)) = p.clock.last.filter(|_| !tick.catch_up && !first_of_jump && !tick.jump) else { return tick };
+        let grid = tick.deadline as f64;
+        let low = d_prev as f64 + p_prev.min(tick.period) / 2.0;
+        // The lag of the last tick sent against its grid under this run's progression.
+        let g_prev = run.tick(k.saturating_sub(1), delay).map_or(d_prev as f64, |(d, ..)| d as f64);
+        let ahead = (d_prev as f64) < g_prev;
+        let mut clamped = grid.max(low);
+        if ahead {
+            clamped = clamped.min(d_prev as f64 + 2.0 * p_prev.max(tick.period));
+        }
+        let deadline = clamped.ceil() as u64;
+        // Send times carry the run's constant lateness after a late start; deadlines do not.
+        let grid_send = tick.deadline.saturating_add(tick.offset);
+        let behind = deadline > tick.deadline || run.read_ns > grid_send;
+        if !(p.clock.recovering || behind) {
+            return Tick { deadline, ..tick };
+        }
+        let spacing = p.clock.sent_at.map_or(0, |at| at.saturating_add((p_prev.min(tick.period) / 2.0).ceil() as u64));
+        let recovery = spacing.max(run.read_ns);
+        let mandated = recovery.max(deadline.saturating_add(tick.offset));
+        Tick { deadline, mandated: Some(mandated), ends_recovery: recovery <= grid_send && deadline == tick.deadline, ..tick }
     }
 
     /// The earliest tick due at `now_ns` on a port owing no Stop, with its port.
@@ -825,8 +881,9 @@ impl Sender {
         } else {
             tick.offset
         };
-        // Lateness counts from the deadline plus the run's constant lateness.
-        let late_by = now_ns.saturating_sub(tick.deadline.saturating_add(offset)) as f64;
+        // Lateness counts from the deadline plus the run's constant lateness; during a recovery
+        // from the tick's mandated deadline (ADR 0066 section 6).
+        let late_by = now_ns.saturating_sub(tick.mandated.unwrap_or(tick.deadline.saturating_add(offset))) as f64;
         // A run catching up after a late start: its ticks are held apart by send time (above), and
         // neither its deadlines' spacing to the last tick before it (an idle tick sent while the
         // start was late) nor its lateness faults it (review round 2, must-fix 3).
@@ -858,6 +915,9 @@ impl Sender {
         }
         p.clock.last = Some((tick.deadline, tick.period));
         p.clock.sent_at = Some(now_ns);
+        if tick.idle.is_none() {
+            p.clock.recovering = tick.mandated.is_some() && !tick.ends_recovery;
+        }
         if let Some(j) = tick.idle {
             p.clock.idle = Some(j + 1);
             p.clock.last_cross = None;
@@ -967,7 +1027,7 @@ impl Sender {
     /// still applies to every deadline. A record with no presentation mapping continues through the
     /// mapping of the run before it, approximately; with none to borrow the port faults (never a run
     /// that cannot time a tick: review round 2, must-fix 2).
-    pub(super) fn clock_continue(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>) {
+    pub(super) fn clock_continue(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
         let Some(p) = self.ports.get(i) else { return };
         if !p.config.clock {
             return;
@@ -988,6 +1048,40 @@ impl Sender {
         let mut run = Run::new(anchor, Arc::clone(map), k, true);
         run.shift = shift;
         run.approximate = approximate;
+        run.read_ns = now_ns;
+        if let Some(p) = self.ports.get_mut(i)
+            && p.clock.queue(run)
+        {
+            p.counts.gaps += 1;
+        }
+    }
+
+    /// A Tempo record while port `i`'s clock runs (ADR 0066 section 6): the musical position is
+    /// continuous at the record's frame, so the clock numbers straight on. The Tempo run's first
+    /// crossing is the first crossing the run before had not reached at the record's frame (under
+    /// that run's own progression), never re-derived from the record's rounded position; crossing
+    /// `k` is then model tick `40 k` of the record's map, with no shift. Crossings the runs before
+    /// already sent (ahead, under a negative Delay) stay sent and counted, and the clamp times the
+    /// ones after them ([`Self::clamped`]). A record with no presentation mapping continues through
+    /// the mapping of the run before it, approximately; with none to borrow the port faults.
+    pub(super) fn clock_tempo(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
+        let Some(p) = self.ports.get(i) else { return };
+        if !p.config.clock {
+            return;
+        }
+        let Some(latest) = p.clock.runs.back() else { return };
+        let (anchor, approximate) = match event.host_ns {
+            Some(_) => (*event, false),
+            None => match latest.lend(event) {
+                Some(lent) => (lent, true),
+                None => return self.fault_port(i),
+            },
+        };
+        let Some(before) = latest.prog(0) else { return };
+        let k = before.first_crossing_at_or_after(before.position_at_frame(event.output_frame));
+        let mut run = Run::new(anchor, Arc::clone(map), k, true);
+        run.approximate = approximate;
+        run.read_ns = now_ns;
         if let Some(p) = self.ports.get_mut(i)
             && p.clock.queue(run)
         {
