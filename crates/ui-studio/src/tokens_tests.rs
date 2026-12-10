@@ -827,7 +827,7 @@ fn the_track_header_column_matches_tokens_json_both_ways() {
         }
     }
     assert_eq!(th::WIDTH_DEFAULT, crate::UiState::default().header_width, "the view state's default is the token");
-    assert!(th::WIDTH_MIN <= th::WIDTH_DEFAULT && th::WIDTH_DEFAULT <= th::WIDTH_MAX);
+    const { assert!(th::WIDTH_MIN <= th::WIDTH_DEFAULT && th::WIDTH_DEFAULT <= th::WIDTH_MAX) };
     crate::theme::set_current(egui::Theme::Light);
     let light = crate::theme::text_on(LIGHT.record);
     crate::theme::set_current(egui::Theme::Dark);
