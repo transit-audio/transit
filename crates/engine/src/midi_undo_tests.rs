@@ -219,6 +219,29 @@ fn a_live_conflict_before_the_inner_one_does_not_hide_it() {
     assert_squash_refused(&mut e);
 }
 
+/// The inner conflict can sit in the merged Redo alone: the dry Undo is clean (record 2 takes out
+/// N, record 1 finds nothing at Strip 1), but the dry Redo stores M (record 1) and then N, whose
+/// source displaces M, which record 2 does not hold. Folded, that Redo could never go through.
+#[test]
+fn a_squash_whose_redo_alone_conflicts_among_its_moves_is_refused() {
+    let mut e = demo_engine();
+    let v = vol(&e);
+    let v2 = format!("track:{}:volume", e.session().tracks[1].id.0);
+    map(&mut e, json!({"source": src(7), "target": v}));
+    // Record 1 adds M at Strip 1: Volume.
+    map(&mut e, json!({"source": src(7), "target": v, "scope": "profile", "from": {"target": v, "scope": "session"}}));
+    e.execute("midi.unmap", &json!({"target": "strip:1:volume", "scope": "profile"})).unwrap();
+    map(&mut e, json!({"source": src(7), "target": v2}));
+    // Record 2 adds N at Strip 2: Volume and removes nothing.
+    map(&mut e, json!({"source": src(7), "target": v2, "scope": "profile", "from": {"target": v2, "scope": "session"}}));
+    let before = state(&e);
+    match e.execute("edit.squash_undo", &json!({"n": 3, "label": "Moves"})) {
+        Err(EngineError::Refused(why)) => assert_eq!(why, SQUASH_TEXT),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(state(&e), before, "the steps stay as they were");
+}
+
 /// A squash whose records do not conflict among themselves folds, even when the live profile is
 /// in the way of its Undo; that Undo is then refused as any other, naming the live mapping.
 #[test]
