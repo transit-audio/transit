@@ -174,6 +174,10 @@ fn map(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(f) => Some(moved(e, id, f)?),
     };
     let Some(from) = from else { return store_mapping(e, id, scope, &target, m) };
+    // ADR 0028 decision 20: the undo record holds the strip profile, not the transport profiles.
+    if matches!(target.control, Control::Transport(_)) != matches!(from.target.control, Control::Transport(_)) {
+        return Err(bad(id, "A transport button can only move to another transport button."));
+    }
     let port = m.source.port.clone();
     let before = e.midi_profile.clone();
     let r = store_mapping(e, id, scope, &target, m)?;
@@ -715,5 +719,43 @@ mod move_tests {
         assert_eq!(ports_with(&e, "transport:stop"), ["Port B"]);
         let bad = json!({"source": src("Port B", 21), "target": "transport:cycle", "scope": "profile", "from": {"target": "transport:play", "scope": "profile"}});
         assert!(e.execute("midi.map", &bad).is_err(), "a transport move names its port");
+    }
+
+    /// ADR 0028 decision 20: the undo record covers the strip profile only, so a transport button
+    /// moves only to another transport button; the other four directions change nothing.
+    #[test]
+    fn a_move_between_a_transport_button_and_another_target_is_refused() {
+        let mut e = demo_engine();
+        let t = e.session().tracks[0].id.0;
+        let vol = format!("track:{t}:volume");
+        e.execute("midi.map", &json!({"source": src("K", 7), "target": vol})).unwrap();
+        e.execute("midi.map", &json!({"source": src("K", 8), "target": "strip:2:pan", "scope": "profile"})).unwrap();
+        e.execute("midi.map", &json!({"source": src("P", 20), "target": "transport:play", "scope": "profile"})).unwrap();
+        let moves = [
+            ("session to transport", json!({"source": src("P", 7), "target": "transport:stop", "scope": "profile", "from": {"target": vol, "scope": "session"}})),
+            ("transport to session", json!({"source": src("P", 20), "target": vol, "from": {"target": "transport:play", "scope": "profile", "port": "P"}})),
+            (
+                "controller strip to transport",
+                json!({"source": src("P", 8), "target": "transport:stop", "scope": "profile", "from": {"target": "strip:2:pan", "scope": "profile"}}),
+            ),
+            (
+                "transport to controller strip",
+                json!({"source": src("P", 20), "target": "strip:2:volume", "scope": "profile", "from": {"target": "transport:play", "scope": "profile", "port": "P"}}),
+            ),
+        ];
+        let session = e.session().midi_mappings.clone();
+        let profile = e.midi_profile().clone();
+        let transport = e.midi_transport().clone();
+        let (pushes, rev, profile_rev, dirty) = (e.undo_pushes(), e.revision, e.midi_profile_revision(), e.is_dirty());
+        for (what, m) in moves {
+            match e.execute("midi.map", &m) {
+                Err(crate::EngineError::BadParams(_, why)) => assert_eq!(why, "A transport button can only move to another transport button.", "{what}"),
+                other => panic!("{what}: {other:?}"),
+            }
+            assert_eq!(e.session().midi_mappings, session, "{what}: the session is unchanged");
+            assert_eq!(*e.midi_profile(), profile, "{what}: the profile is unchanged");
+            assert_eq!(*e.midi_transport(), transport, "{what}: the transport buttons are unchanged");
+            assert_eq!((e.undo_pushes(), e.revision, e.midi_profile_revision(), e.is_dirty()), (pushes, rev, profile_rev, dirty), "{what}: no step");
+        }
     }
 }

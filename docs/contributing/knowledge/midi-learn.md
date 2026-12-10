@@ -127,7 +127,8 @@ draft row is window state (`Edit::draft`) until it has a target and a source; ta
 and scope are editable cells. Every change is one `midi.map`; a new target, scope or port moves the mapping with
 `from` (all or nothing; a move between the session and the profile is one undo step that restores both stores,
 `engine/src/midi_undo.rs`), and a transport row names its port (`midi.unmap` and `from` take `port`, so the
-same button on another port stays). A learn the window arms (`Edit::learning`, one row at a time, let go when a
+same button on another port stays); a transport button moves only to another transport button (ADR 0028
+decision 20). A learn the window arms (`Edit::learning`, one row at a time, let go when a
 learn armed elsewhere takes over) does not replace silently: a source other mappings of the same store drive
 waits on the row for Replace or Cancel, naming every mapping Replace removes; right-click learn keeps
 replacing. One mapping per target stays: choosing a mapped target jumps to its row (`mapping_taken`, either
