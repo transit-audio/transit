@@ -984,6 +984,7 @@ impl Engine {
         let result = match result {
             Ok(r) => r,
             Err(p) => {
+                self.undo_profile_marks();
                 self.doc = before;
                 self.revision = rev.wrapping_add(1);
                 self.dirty = dirty;
@@ -1012,7 +1013,8 @@ impl Engine {
                 Ok(v)
             }
             Err(e) => {
-                // Commands must not leave half-applied edits behind.
+                // Commands must not leave half-applied edits behind, in the profile either.
+                self.undo_profile_marks();
                 if !Arc::ptr_eq(&before, &self.doc) {
                     self.doc = before;
                     self.revision = self.revision.wrapping_add(1);

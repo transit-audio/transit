@@ -250,3 +250,35 @@ fn a_squash_with_only_a_live_conflict_still_folds() {
     assert!(e.undo());
     assert!(e.midi_profile().is_empty(), "the merged step's records undo last first");
 }
+
+/// A command that fails after `midi.map` with `from` recorded its profile change: the helper the
+/// error branches of `execute_scoped` call puts the profile back and forgets the record.
+#[test]
+fn undo_profile_marks_puts_the_profile_back_and_forgets_the_records() {
+    let mut e = demo_engine();
+    map(&mut e, json!({"source": src(7), "target": "strip:1:volume", "scope": "profile", "range": [0.1, 0.9]}));
+    map(&mut e, json!({"source": src(9), "target": "strip:2:pan", "scope": "profile"}));
+    let before = e.midi_profile().clone();
+    // As `midi.map` with `from` does: the change, then the record of it.
+    let snapshot = before.clone();
+    e.midi_profile.remove(&"strip:1:volume".parse().unwrap());
+    let mut m = transit_model::Mapping::new(serde_json::from_value(src(9)).unwrap(), "strip:3:pan".parse().unwrap());
+    m.toggle = false;
+    e.midi_profile.set(m).unwrap();
+    e.note_profile_edit(&snapshot);
+    assert_eq!(e.profile_marks.len(), 1);
+    let rev = e.midi_profile_revision();
+    e.undo_profile_marks();
+    let sorted = |s: &transit_model::MappingSet| {
+        let mut v: Vec<String> = s.iter().map(|m| format!("{m:?}")).collect();
+        v.sort();
+        v
+    };
+    assert_eq!(sorted(e.midi_profile()), sorted(&before), "every mapping is back whole");
+    assert!(e.profile_marks.is_empty(), "the record is forgotten");
+    assert_ne!(e.midi_profile_revision(), rev, "the host is told");
+    // Nothing recorded: nothing changes.
+    let rev = e.midi_profile_revision();
+    e.undo_profile_marks();
+    assert_eq!(e.midi_profile_revision(), rev);
+}

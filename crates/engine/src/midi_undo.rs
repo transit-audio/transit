@@ -135,6 +135,14 @@ impl Engine {
         }
     }
 
+    /// When a command fails after it recorded profile changes (`midi.map` with `from` has
+    /// returned, and the document check then refuses it, or it panics), put the profile back as
+    /// it was before the command: the records undone backward, and forgotten.
+    pub(crate) fn undo_profile_marks(&mut self) {
+        let marks = std::mem::take(&mut self.profile_marks);
+        self.apply_profile_edits(&marks, false);
+    }
+
     /// A mapping's source as the MIDI Mappings window's Source column reads it.
     fn mapping_source_text(&self, m: &Mapping) -> String {
         match m.source.kind {
