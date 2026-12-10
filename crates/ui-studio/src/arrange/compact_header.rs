@@ -1,7 +1,6 @@
 //! Compact track headers have no hidden interactive controls.
 
 use super::*;
-use crate::tokens::track_header as th;
 use crate::widgets::toggle::Lit;
 
 #[allow(clippy::too_many_arguments)]
@@ -18,58 +17,57 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
     row.color_bar = super::tracks::stripe_color(t);
     p.rect_filled(Rect::from_min_max(pos2(x, r.min.y), pos2(x + 5.0, r.max.y)), 0.0, row.color_bar);
     let mut right = r.max.x - 8.0;
-    if r.height() >= 24.0 {
-        // A group's R and I stand for its members (#779).
-        let group = crate::group_arm::of(app.engine.session(), t);
-        let own = |on: bool| Lit::of(usize::from(on), 1);
-        let (arm, monitor, can_arm, can_monitor) = match group {
-            Some(g) => (g.arm, g.monitor, g.can_arm, g.can_monitor),
-            None => (own(t.mixer.record_arm), own(t.mixer.input_monitor), t.can_record_arm(), t.can_input_monitor()),
-        };
-        (row.arm_lit, row.monitor_lit) = (arm, monitor);
-        for (label, lit, color, command, applicable) in [
-            ("I", monitor, TOKENS.monitor, "mix.input_monitor", can_monitor),
-            ("R", arm, TOKENS.record, "mix.record_arm", can_arm),
-            ("S", own(t.mixer.solo), TOKENS.solo, "mix.solo", true),
-            ("M", own(t.mixer.mute), TOKENS.mute, "mix.mute", true),
-        ] {
-            if !applicable {
-                continue;
-            }
-            let on = lit == Lit::On;
-            let b = Rect::from_min_size(pos2(right - 19.0, content.center().y - 8.0), vec2(19.0, 16.0));
-            right -= 22.0;
-            let response = ui.interact(b.intersect(clip), ui.id().with((command, t.id.0)), Sense::click());
-            let response = match (&group, command) {
-                (Some(g), "mix.record_arm" | "mix.input_monitor") => {
-                    let arm = command == "mix.record_arm";
-                    crate::help::hover(ui, &response, if arm { crate::help::Id::ArrangeGroupArm } else { crate::help::Id::ArrangeGroupMonitor });
-                    response.on_hover_text(g.tip(arm))
-                }
-                (None, "mix.record_arm") => match crate::group_arm::frozen_arm_tip(t) {
-                    Some(tip) => response.on_hover_text(tip),
-                    None => response,
-                },
-                _ => response,
-            };
-            p.rect_filled(b, crate::theme::RADIUS_SM, if on { color } else { TOKENS.button });
-            p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if on { theme::text_on(color) } else { TOKENS.text });
-            if lit == Lit::Partial {
-                crate::widgets::toggle::partial_bar(&p, b, color);
-            }
-            match command {
-                "mix.input_monitor" => row.monitor = r4(b),
-                "mix.record_arm" => row.arm = r4(b),
-                "mix.solo" => row.solo = r4(b),
-                _ => row.mute = r4(b),
-            }
-            if response.clicked() {
-                let _ = app.run(command, json!({"tracks": [t.id.0], "value": lit.press()}));
-            }
+    // A track's row is never under 24 points (#516), so the one-row header always has its toggles.
+    // A group's R and I stand for its members (#779).
+    let group = crate::group_arm::of(app.engine.session(), t);
+    let own = |on: bool| Lit::of(usize::from(on), 1);
+    let (arm, monitor, can_arm, can_monitor) = match group {
+        Some(g) => (g.arm, g.monitor, g.can_arm, g.can_monitor),
+        None => (own(t.mixer.record_arm), own(t.mixer.input_monitor), t.can_record_arm(), t.can_input_monitor()),
+    };
+    (row.arm_lit, row.monitor_lit) = (arm, monitor);
+    for (label, lit, color, command, applicable) in [
+        ("I", monitor, TOKENS.monitor, "mix.input_monitor", can_monitor),
+        ("R", arm, TOKENS.record, "mix.record_arm", can_arm),
+        ("S", own(t.mixer.solo), TOKENS.solo, "mix.solo", true),
+        ("M", own(t.mixer.mute), TOKENS.mute, "mix.mute", true),
+    ] {
+        if !applicable {
+            continue;
         }
-        // A writing automation mode: the letter chip left of the leftmost toggle (#516; no A here).
-        right = super::mode_chip::compact(app, ui, &p, t, right, content.center().y, clip, row);
+        let on = lit == Lit::On;
+        let b = Rect::from_min_size(pos2(right - 19.0, content.center().y - 8.0), vec2(19.0, 16.0));
+        right -= 22.0;
+        let response = ui.interact(b.intersect(clip), ui.id().with((command, t.id.0)), Sense::click());
+        let response = match (&group, command) {
+            (Some(g), "mix.record_arm" | "mix.input_monitor") => {
+                let arm = command == "mix.record_arm";
+                crate::help::hover(ui, &response, if arm { crate::help::Id::ArrangeGroupArm } else { crate::help::Id::ArrangeGroupMonitor });
+                response.on_hover_text(g.tip(arm))
+            }
+            (None, "mix.record_arm") => match crate::group_arm::frozen_arm_tip(t) {
+                Some(tip) => response.on_hover_text(tip),
+                None => response,
+            },
+            _ => response,
+        };
+        p.rect_filled(b, crate::theme::RADIUS_SM, if on { color } else { TOKENS.button });
+        p.text(b.center(), Align2::CENTER_CENTER, label, FontId::proportional(11.0), if on { theme::text_on(color) } else { TOKENS.text });
+        if lit == Lit::Partial {
+            crate::widgets::toggle::partial_bar(&p, b, color);
+        }
+        match command {
+            "mix.input_monitor" => row.monitor = r4(b),
+            "mix.record_arm" => row.arm = r4(b),
+            "mix.solo" => row.solo = r4(b),
+            _ => row.mute = r4(b),
+        }
+        if response.clicked() {
+            let _ = app.run(command, json!({"tracks": [t.id.0], "value": lit.press()}));
+        }
     }
+    // A writing automation mode: the letter chip left of the leftmost toggle (#516; no A here).
+    right = super::mode_chip::compact(app, ui, &p, t, right, content.center().y, clip, row);
     let mut status = Vec::new();
     if super::mode_chip::writing(t.mixer.automation_mode) {
         status.push(format!("Automation: {}", crate::automation::mode_label(t.mixer.automation_mode)));
@@ -85,13 +83,10 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         let name = app.plugin_name(&plugin, false);
         status.push(app.hang_tip(hang, &name));
     }
-    // The status dot is for arm, monitor and a hang. The automation mode has its chip from 24
-    // points; under that a writing mode is the mini letter tile left of the dot's place (#516), a
-    // mark of its own: the two never nest, and the tile keeps its place whether a dot is drawn.
-    let mini = row.mode_form == ChipForm::None && super::mode_chip::writing(t.mixer.automation_mode);
+    // The status dot is for arm, monitor and a hang; a writing automation mode has its letter chip.
     let dotted = t.mixer.record_arm || t.mixer.input_monitor || !row.unresponsive.is_empty();
-    let dot = Rect::from_center_size(pos2(right - 4.0, content.center().y), vec2(6.0, 6.0));
     if dotted {
+        let dot = Rect::from_center_size(pos2(right - 4.0, content.center().y), vec2(6.0, 6.0));
         p.circle_filled(dot.center(), 3.0, if t.mixer.record_arm { TOKENS.record } else { TOKENS.solo });
         if !row.unresponsive.is_empty() {
             row.unresponsive_rect = r4(dot);
@@ -101,9 +96,6 @@ pub(super) fn show(app: &mut StudioApp, ui: &mut Ui, t: &Track, r: Rect, list: R
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &tip));
         resp.on_hover_text(tip.clone());
         right = dot.min.x - 5.0;
-    }
-    if mini {
-        right = super::mode_chip::mini(app, ui, &p, t, dot.min.x - th::MINI_GAP, content.center().y, clip, row);
     }
     let left = x + if t.is_folder() { 24.0 } else { 12.0 };
     let name = Rect::from_min_max(pos2(left, content.min.y), pos2(right.max(left), content.max.y));

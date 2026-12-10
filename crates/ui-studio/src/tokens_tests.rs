@@ -797,15 +797,16 @@ fn the_device_chain_matches_tokens_json_both_ways() {
     assert!(16.0 + (dc::MAX_ROWS - 1.0) * dc::ROW_PITCH + 22.0 <= body, "five rows fit the body ({body})");
 }
 
-/// The track header column (#516): `arrangement/headerWidth`, `modeChip` and `resizeEdge`, every
-/// number and string both ways; the colors they name are tokens; the writing chip's ink is the
-/// one `theme::text_on` picks on the Record fill in each set.
+/// The track header column (#516): `arrangement/headerWidth`, `arrangement/trackHeight`, `modeChip`
+/// and `resizeEdge`, every number and string both ways; the colors they name are tokens; the
+/// writing chip's ink is the one `theme::text_on` picks on the Record fill in each set.
 #[test]
 fn the_track_header_column_matches_tokens_json_both_ways() {
     use tokens::track_header as th;
     let v = json();
     let mut leaves = Vec::new();
     number_leaves(at(&v, "arrangement/headerWidth"), "arrangement/headerWidth", &mut leaves);
+    number_leaves(at(&v, "arrangement/trackHeight"), "arrangement/trackHeight", &mut leaves);
     number_leaves(at(&v, "modeChip"), "modeChip", &mut leaves);
     number_leaves(at(&v, "resizeEdge"), "resizeEdge", &mut leaves);
     let in_json: BTreeSet<&str> = leaves.iter().map(|(p, _)| p.as_str()).collect();

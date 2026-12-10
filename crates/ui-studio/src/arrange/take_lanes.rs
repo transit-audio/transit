@@ -34,9 +34,7 @@ pub(super) fn takes(app: &mut StudioApp, ui: &mut Ui, s: &Session, map: Map, tl:
         }
         let y0 = tl.min.y + geo.tops[i] - app.arrange.vscroll;
         let open = geo.take_count[i] > 0;
-        if geo.main[i] >= 24.0 {
-            chips(app, ui, t, stacks, tl, layout, open);
-        }
+        chips(app, ui, t, stacks, tl, layout, open);
         if !open {
             continue;
         }

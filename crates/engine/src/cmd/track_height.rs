@@ -12,7 +12,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Track Height",
             [],
             None,
-            "{tracks?, height: micro|mini|small|medium|large|jumbo|extreme | points}",
+            "{tracks?, height: mini|small|medium|large|jumbo|extreme | points (24 to 440)}",
             has_selection,
             height
         ),
@@ -40,7 +40,8 @@ fn height(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(Value::Number(n)) => {
             let points = n.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad("track.height", "height must be finite"))?;
             // Round before narrowing: an f64 just below a half point must not round up as f32.
-            (TrackHeight::from_points(points.clamp(16.0, 440.0).round() as f32), true)
+            let (lo, hi) = (f64::from(TrackHeight::MIN_POINTS), f64::from(TrackHeight::MAX_POINTS));
+            (TrackHeight::from_points(points.clamp(lo, hi).round() as f32), true)
         }
         Some(Value::String(name)) => (TrackHeight::from_id(name).ok_or_else(|| bad("track.height", "unknown height"))?, false),
         _ => return Err(bad("track.height", "height must be a finite number or preset name")),

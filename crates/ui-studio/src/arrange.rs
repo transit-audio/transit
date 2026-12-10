@@ -1190,7 +1190,7 @@ fn midi_recording(app: &StudioApp, ui: &Ui, s: &Session, map: Map, tl: Rect, row
         let body = Rect::from_min_max(pos2(r.min.x, strip.max.y + 2.0), pos2(r.max.x, r.max.y - 2.0));
         let span = f32::from(hi.saturating_sub(lo).max(11)) + 1.0;
         let mut notes = Vec::new();
-        for b in mine.into_iter().filter(|_| body.height() > 4.0 && geo.main[i] >= 24.0) {
+        for b in mine.into_iter().filter(|_| body.height() > 4.0) {
             let base = s.tempo.samples_to_ticks(b.range.start, s.sample_rate);
             for n in &b.sequence.notes {
                 let (a, e) = (s.tempo.tick_to_samples(base + n.start, s.sample_rate), s.tempo.tick_to_samples(base + n.end(), s.sample_rate));

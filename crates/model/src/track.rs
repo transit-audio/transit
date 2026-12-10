@@ -73,9 +73,10 @@ impl TrackKind {
 /// Track heights (View › Track Height presets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 pub enum TrackHeight {
-    /// Any height from Micro to Extreme, in points.
+    /// Any height from Mini to Extreme, in points.
     Custom(u16),
-    Micro,
+    /// The floor (#516). A session saved with the retired 16-point preset reads it as Mini.
+    #[serde(alias = "Micro")]
     Mini,
     Small,
     #[default]
@@ -88,20 +89,21 @@ pub enum TrackHeight {
 }
 
 impl TrackHeight {
-    pub const ALL: [TrackHeight; 7] = [
-        TrackHeight::Micro,
-        TrackHeight::Mini,
-        TrackHeight::Small,
-        TrackHeight::Medium,
-        TrackHeight::Large,
-        TrackHeight::Jumbo,
-        TrackHeight::Extreme,
-    ];
+    /// A track's own row is never shorter than this (#516): the one-row compact header (name,
+    /// buttons, automation mode letter) fits at it. Every height read and setter clamps to it.
+    pub const MIN_POINTS: u16 = 24;
+    /// The tallest main row (ADR 0044).
+    pub const MAX_POINTS: u16 = 440;
+    pub const ALL: [TrackHeight; 6] =
+        [TrackHeight::Mini, TrackHeight::Small, TrackHeight::Medium, TrackHeight::Large, TrackHeight::Jumbo, TrackHeight::Extreme];
+    /// `points` clamped to the row's range, `MIN_POINTS..=MAX_POINTS`; NaN is the floor.
+    pub fn clamp_points(points: f32) -> f32 {
+        points.max(f32::from(Self::MIN_POINTS)).min(f32::from(Self::MAX_POINTS))
+    }
     pub fn points(self) -> f32 {
         match self {
-            TrackHeight::Custom(points) | TrackHeight::Fit(points) => f32::from(points.clamp(16, 440)),
-            TrackHeight::Micro => 16.0,
-            TrackHeight::Mini => 24.0,
+            TrackHeight::Custom(points) | TrackHeight::Fit(points) => f32::from(points.clamp(Self::MIN_POINTS, Self::MAX_POINTS)),
+            TrackHeight::Mini => f32::from(Self::MIN_POINTS),
             TrackHeight::Small => 46.0,
             TrackHeight::Medium => 88.0,
             TrackHeight::Large => 132.0,
@@ -112,7 +114,6 @@ impl TrackHeight {
     pub fn label(self) -> &'static str {
         match self {
             TrackHeight::Custom(_) => "custom",
-            TrackHeight::Micro => "micro",
             TrackHeight::Mini => "mini",
             TrackHeight::Small => "small",
             TrackHeight::Medium => "medium",
@@ -125,12 +126,12 @@ impl TrackHeight {
     pub fn from_id(s: &str) -> Option<TrackHeight> {
         TrackHeight::ALL.into_iter().find(|h| h.label().eq_ignore_ascii_case(s))
     }
-    /// The preset this many points tall, else a custom height clamped to Micro..Extreme.
+    /// The preset this many points tall, else a custom height clamped to Mini..Extreme.
     pub fn from_points(points: f32) -> TrackHeight {
-        let p = points.max(TrackHeight::Micro.points()).min(TrackHeight::Extreme.points()).round() as u16;
+        let p = Self::clamp_points(points).round() as u16;
         TrackHeight::ALL.into_iter().find(|h| h.points() == f32::from(p)).unwrap_or(TrackHeight::Custom(p))
     }
-    /// The next preset taller (or shorter) than this height; Extreme (or Micro) stays.
+    /// The next preset taller (or shorter) than this height; Extreme (or Mini, the floor) stays.
     pub fn step(self, taller: bool) -> TrackHeight {
         let p = self.points();
         let next =
@@ -656,12 +657,12 @@ mod tests {
         assert_eq!(TrackHeight::from_points(88.0), TrackHeight::Medium);
         assert_eq!(TrackHeight::from_points(57.4), TrackHeight::Custom(57));
         assert_eq!(TrackHeight::from_points(9999.0), TrackHeight::Extreme);
-        assert_eq!(TrackHeight::from_points(f32::NAN), TrackHeight::Micro);
+        assert_eq!(TrackHeight::from_points(f32::NAN), TrackHeight::Mini);
         assert_eq!(TrackHeight::Custom(u16::MAX).points(), 440.0);
         assert_eq!(TrackHeight::Custom(57).step(true), TrackHeight::Medium);
         assert_eq!(TrackHeight::Custom(57).step(false), TrackHeight::Small);
         assert_eq!(TrackHeight::Extreme.step(true), TrackHeight::Extreme);
-        assert_eq!(TrackHeight::Micro.step(false), TrackHeight::Micro);
+        assert_eq!(TrackHeight::Mini.step(false), TrackHeight::Mini);
         let json = serde_json::to_string(&TrackHeight::Custom(57)).unwrap();
         assert_eq!(serde_json::from_str::<TrackHeight>(&json).unwrap(), TrackHeight::Custom(57));
         assert_eq!(serde_json::from_str::<TrackHeight>("\"Large\"").unwrap(), TrackHeight::Large);

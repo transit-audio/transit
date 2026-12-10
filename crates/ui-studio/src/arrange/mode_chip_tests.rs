@@ -102,20 +102,6 @@ impl Rig {
         self.frames(2);
     }
 
-    /// The circles painted inside `r`.
-    fn circles_in(&self, r: Rect) -> Vec<egui::epaint::CircleShape> {
-        let mut out = Vec::new();
-        fn walk(r: Rect, s: &Shape, out: &mut Vec<egui::epaint::CircleShape>) {
-            match s {
-                Shape::Vec(v) => v.iter().for_each(|s| walk(r, s, out)),
-                Shape::Circle(c) if r.contains(c.center) => out.push(*c),
-                _ => {}
-            }
-        }
-        self.shapes.iter().for_each(|c| walk(r, &c.shape, &mut out));
-        out
-    }
-
     /// A press at `from`, a move to `to` in steps with the button held, and the release there.
     fn drag(&mut self, from: Pos2, to: Pos2) {
         self.frame(vec![Event::PointerMoved(from)]);
@@ -270,7 +256,6 @@ fn the_chip_and_the_name_take_their_places_at_every_width_depth_and_scale() {
                         assert_eq!(row.name_rect[2], a[0] - 6.0, "{what}: the name ends 6 before A");
                     }
                     ChipForm::None => panic!("{what}: a writing mode always shows"),
-                    ChipForm::Mini => panic!("{what}: the mini tile is a compact header's"),
                 }
                 // The name keeps the floor wherever the chip has a form that leaves it.
                 let name_left = h[0] + row.depth as f32 * 14.0 + 12.0;
@@ -566,13 +551,13 @@ fn a_compact_header_shows_the_letter_chip_for_a_writing_mode_only() {
 
 /// No two click targets of a header overlap, the column edge's band included, at any tested width,
 /// depth or scale, with every track and group in a writing mode (the chip in each of its forms) and
-/// the lanes open on some; on full headers and on compact ones (Mini, 24 points, with the letter
-/// chip; Micro, 16 points, with the mini letter tile, a click target too).
+/// the lanes open on some; on full headers and on compact ones at the 24-point floor (Mini, and a
+/// row stored at 16 points, which draws at 24), with the letter chip on a writing track (#516).
 #[test]
 fn no_two_click_targets_of_a_header_overlap() {
     for zoom in crate::layout_gate::SCALES {
         for w in WIDTHS {
-            for height in [None, Some(TrackHeight::Mini), Some(TrackHeight::Micro)] {
+            for height in [None, Some(TrackHeight::Mini), Some(TrackHeight::Custom(16))] {
                 let (mut r, tracks, groups) = depths(zoom, w);
                 for (k, t) in tracks.iter().chain(&groups).enumerate() {
                     r.mode(*t, [AutomationMode::Touch, AutomationMode::Latch, AutomationMode::Write, AutomationMode::Read][k % 4]);
@@ -587,10 +572,12 @@ fn no_two_click_targets_of_a_header_overlap() {
                 for t in tracks.iter().chain(&groups) {
                     let row = r.row(*t);
                     let what = format!("{zoom}x {w} {height:?} {} depth {}", row.name, row.depth);
-                    if let Some(h) = height {
-                        assert_eq!(row.height, h.points(), "{what}: the row's height");
+                    let writes = writing(r.mode_of(*t));
+                    if height.is_some() {
+                        assert_eq!(row.height, 24.0, "{what}: the row is at the floor");
+                        assert_eq!(row.mode_form == ChipForm::Letter, writes, "{what}: the letter chip on a writing track");
                     }
-                    let chip = if matches!(row.mode_form, ChipForm::Word | ChipForm::Letter | ChipForm::Mini) { row.mode_chip } else { [0.0; 4] };
+                    let chip = if matches!(row.mode_form, ChipForm::Word | ChipForm::Letter) { row.mode_chip } else { [0.0; 4] };
                     let targets = [
                         ("disclosure", row.disclosure),
                         ("name", row.name_rect),
@@ -606,13 +593,9 @@ fn no_two_click_targets_of_a_header_overlap() {
                         ("edge", [r.app.arrange.layout.header_edge[0], row.header[1], r.app.arrange.layout.header_edge[2], row.header[3]]),
                     ];
                     let drawn: Vec<(&str, Rect)> = targets.iter().filter(|(_, x)| x[2] > x[0]).map(|(n, x)| (*n, rect(*x))).collect();
-                    // Full: name, A, M, S, volume, edge and more; Mini: name, M, S, edge; Micro: name,
-                    // edge, and the mini tile on a writing track.
-                    let least = match height {
-                        None => 7,
-                        Some(TrackHeight::Mini) => 4,
-                        _ => 2 + usize::from(writing(r.mode_of(*t))),
-                    };
+                    // Full: name, A, M, S, volume, edge and more; at the 24-point floor: name, M, S,
+                    // edge, and the letter chip on a writing track.
+                    let least = if height.is_none() { 7 } else { 4 + usize::from(writes) };
                     assert!(drawn.len() >= least, "{what}: the header's controls are drawn {drawn:?}");
                     for (i, (an, a)) in drawn.iter().enumerate() {
                         assert!(a.max.x <= row.header[2] + 0.01 && a.min.x >= row.header[0] - 0.01, "{what}: {an} inside the header");
@@ -622,95 +605,6 @@ fn no_two_click_targets_of_a_header_overlap() {
                     }
                 }
             }
-        }
-    }
-}
-
-/// Below 24 points (Micro at 16, Custom heights from 16 to 23) a compact header has no toggles and
-/// no room for the letter chip: Touch, Latch and Write show the mini letter tile right of the name,
-/// a filled Record tile with the letter (no red edge: that is the error look), so a track that will
-/// write never looks like a Read track. The status dot (armed, or monitoring) stays its own mark 3
-/// to the tile's right; the two never nest and never overlap. Off and Read show nothing. The tile is
-/// the chip: its tooltip names the mode, a click opens the mode menu and a pick sets the mode, and
-/// a long name still ends in an ellipsis before it.
-#[test]
-fn under_24_points_a_writing_mode_shows_the_mini_letter_tile() {
-    use AutomationMode as M;
-    for zoom in crate::layout_gate::SCALES {
-        for height in [TrackHeight::Micro, TrackHeight::Custom(23)] {
-            let mut r = Rig::new(zoom, 236.0);
-            let t = r.track("audio", "Vox");
-            r.app.engine.session_mut().track_mut(t).unwrap().height = height;
-            for (armed, monitor) in [(false, false), (true, false), (false, true)] {
-                let mixer = &mut r.app.engine.session_mut().track_mut(t).unwrap().mixer;
-                (mixer.record_arm, mixer.input_monitor) = (armed, monitor);
-                for m in [M::Off, M::Read, M::Touch, M::Latch, M::Write] {
-                    r.mode(t, m);
-                    r.frames(3);
-                    let row = r.row(t);
-                    let what = format!("{zoom}x {height:?} {m:?} armed {armed} monitor {monitor}");
-                    assert_eq!(row.height, height.points(), "{what}: the height");
-                    assert_eq!(row.mute, [0.0; 4], "{what}: no toggles under 24 points");
-                    let header = rect(row.header);
-                    let content = Rect::from_min_max(header.min, pos2(header.max.x, header.max.y - super::super::track_height::HANDLE_H));
-                    let circles = r.circles_in(header);
-                    assert!(!circles.iter().any(|c| c.stroke.width > 0.0 && c.stroke.color == TOKENS.record), "{what}: no red ring {circles:?}");
-                    let dots: Vec<_> = circles.iter().filter(|c| c.fill == TOKENS.record || c.fill == TOKENS.solo).collect();
-                    assert_eq!(dots.len(), usize::from(armed || monitor), "{what}: the status dot {circles:?}");
-                    if let Some(d) = dots.first() {
-                        assert_eq!(d.fill, if armed { TOKENS.record } else { TOKENS.solo }, "{what}: the dot's color");
-                    }
-                    if matches!(m, M::Touch | M::Latch | M::Write) {
-                        assert_eq!(row.mode_form, ChipForm::Mini, "{what}: the mini tile form");
-                        assert_eq!(row.mode_text, crate::automation::mode_label(m), "{what}");
-                        assert!(row.mode_chip_id.is_some(), "{what}: the tile is a widget");
-                        let tile = rect(row.mode_chip);
-                        assert_eq!(tile.size(), vec2(th::MINI_WIDTH, th::MINI_HEIGHT), "{what}: 12 by 11");
-                        assert_eq!(tile.center().y, content.center().y, "{what}: centered on the content");
-                        assert!(content.contains_rect(tile), "{what}: inside the content {tile:?} {content:?}");
-                        let fills = r.fills_at(tile);
-                        assert_eq!(fills.len(), 1, "{what}: one tile {fills:?}");
-                        assert_eq!(fills[0].fill, TOKENS.record, "{what}: the Record fill");
-                        assert!(fills[0].stroke.width == 0.0 || fills[0].stroke.color == Color32::TRANSPARENT, "{what}: no edge");
-                        assert_eq!(fills[0].corner_radius, egui::CornerRadius::same(th::MINI_RADIUS as u8), "{what}: radius 2");
-                        let on_tile: Vec<(String, Rect)> =
-                            r.texts().into_iter().filter(|(_, _, b)| b.is_positive() && b.intersects(tile)).map(|(s, _, b)| (s, b)).collect();
-                        let letter = &crate::automation::mode_label(m)[..1];
-                        assert_eq!(on_tile.iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(), [letter], "{what}: the letter");
-                        assert!(tile.contains_rect(on_tile[0].1), "{what}: the letter inside the tile {:?} {tile:?}", on_tile[0].1);
-                        assert!(row.name_rect[2] <= tile.min.x - th::MINI_GAP, "{what}: the name ends 3 before the tile");
-                        if let Some(d) = dots.first() {
-                            let dot = Rect::from_center_size(d.center, vec2(2.0 * d.radius, 2.0 * d.radius));
-                            assert_eq!(dot.min.x - tile.max.x, th::MINI_GAP, "{what}: the dot 3 right of the tile");
-                            assert!(content.contains_rect(dot), "{what}: the dot inside the content");
-                        }
-                    } else {
-                        assert_eq!((row.mode_form, row.mode_chip), (ChipForm::None, [0.0; 4]), "{what}: nothing");
-                        assert!(r.fills_at(header).iter().all(|f| f.fill != TOKENS.record), "{what}: no tile");
-                    }
-                }
-            }
-            // The tile is the chip: its tooltip, a click opens the menu, a pick sets the mode.
-            let mixer = &mut r.app.engine.session_mut().track_mut(t).unwrap().mixer;
-            (mixer.record_arm, mixer.input_monitor) = (true, false);
-            r.mode(t, M::Write);
-            r.frames(3);
-            let tile = rect(r.row(t).mode_chip);
-            r.frame(vec![Event::PointerMoved(tile.center())]);
-            r.frames(45);
-            assert!(r.texts().iter().any(|(s, _, _)| s.contains("Automation mode: Write")), "{zoom}x {height:?}: the tile's tooltip");
-            r.click(tile.center());
-            assert!(egui::Popup::is_any_open(&r.ctx), "{zoom}x {height:?}: a click opens the menu");
-            r.click(r.menu_item("Latch").center());
-            assert_eq!(r.mode_of(t), M::Latch, "{zoom}x {height:?}: picked from the mini tile");
-            // A long name ends in an ellipsis before the tile and the dot.
-            r.app.engine.session_mut().track_mut(t).unwrap().name = "Lead vocal double, the long take from Tuesday night".into();
-            r.frames(3);
-            let row = r.row(t);
-            assert!(row.name_elided, "{zoom}x {height:?}: the long name is elided");
-            let painted: Vec<Rect> = r.texts().into_iter().filter(|(s, e, _)| *e && s.starts_with("Lead")).map(|(_, _, b)| b).collect();
-            assert_eq!(painted.len(), 1, "{zoom}x {height:?}: the name painted once");
-            assert!(painted[0].max.x <= rect(row.mode_chip).min.x, "{zoom}x {height:?}: the ellipsis ends before the tile");
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The arrangement's track header column (#516): its width range (`arrangement.headerWidth` in
-//! tokens.json), the automation mode chip on the header (`modeChip`) and the column resize edge
-//! between the headers and the timeline (`resizeEdge`). The drift test checks these both ways.
+//! tokens.json), the track row's height range (`arrangement.trackHeight`), the automation mode
+//! chip on the header (`modeChip`) and the column resize edge between the headers and the
+//! timeline (`resizeEdge`). The drift test checks these both ways.
 
 use super::{Family, TypeRole, role};
 
@@ -10,6 +11,13 @@ pub const WIDTH_MIN: f32 = 236.0;
 pub const WIDTH_DEFAULT: f32 = 236.0;
 /// The widest the column can be dragged.
 pub const WIDTH_MAX: f32 = 480.0;
+
+/// A track's own row is never shorter than this (#516): the one-row compact header (name, toggles,
+/// the automation mode letter) fits at it. The model's floor, which every height setter and read
+/// clamps to.
+pub const TRACK_MIN: f32 = transit_model::TrackHeight::MIN_POINTS as f32;
+/// The tallest main row.
+pub const TRACK_MAX: f32 = transit_model::TrackHeight::MAX_POINTS as f32;
 
 /// The mode chip with the mode's word: one width for every mode, so the name's room does not
 /// change with the mode.
@@ -32,20 +40,8 @@ pub const LETTER_WIDTH: f32 = 19.0;
 pub const DOT: f32 = 7.0;
 /// ... ringed in the header's color so it stays clear of A.
 pub const DOT_RING: f32 = 1.5;
-/// Under 24 points a compact header has no toggles and no room for the letter chip: a writing
-/// mode is the mini letter tile right of the name, this wide ...
-pub const MINI_WIDTH: f32 = 12.0;
-/// ... this tall (it fits the 12-point content of a 16-point row) ...
-pub const MINI_HEIGHT: f32 = 11.0;
-/// ... with this corner radius, in the Record arm fill with the letter chip's ink ...
-pub const MINI_RADIUS: f32 = 2.0;
-/// ... this far left of the status dot's place, and the name's room ends this far before it. The
-/// status dot (arm, monitor or a hang) stays its own mark beside the tile; the two never nest.
-pub const MINI_GAP: f32 = 3.0;
 /// The chip's word: Sans 500 10.5.
 pub const CHIP_FONT: TypeRole = role(Family::Sans, 500, 10.5, 0.0, false, None);
-/// The mini tile's letter: Sans 500 9.
-pub const MINI_FONT: TypeRole = role(Family::Sans, 500, 9.0, 0.0, false, None);
 
 /// The resize edge's hit band, on the headers' side of the edge (it ends on the line where the
 /// column meets the timeline, which stays the timeline's).
@@ -53,11 +49,14 @@ pub const EDGE_HIT: f32 = 6.0;
 /// The line drawn along the edge on hover and while dragging (`signal`).
 pub const EDGE_LINE: f32 = 2.0;
 
-/// Every number under `arrangement/headerWidth`, `modeChip` and `resizeEdge` by its path.
+/// Every number under `arrangement/headerWidth`, `arrangement/trackHeight`, `modeChip` and
+/// `resizeEdge` by its path.
 pub const METRICS: &[(&str, f32)] = &[
     ("arrangement/headerWidth/min", WIDTH_MIN),
     ("arrangement/headerWidth/default", WIDTH_DEFAULT),
     ("arrangement/headerWidth/max", WIDTH_MAX),
+    ("arrangement/trackHeight/min", TRACK_MIN),
+    ("arrangement/trackHeight/max", TRACK_MAX),
     ("modeChip/width", CHIP_WIDTH),
     ("modeChip/height", CHIP_HEIGHT),
     ("modeChip/radius", CHIP_RADIUS),
@@ -68,12 +67,6 @@ pub const METRICS: &[(&str, f32)] = &[
     ("modeChip/letterWidth", LETTER_WIDTH),
     ("modeChip/dot", DOT),
     ("modeChip/dotRing", DOT_RING),
-    ("modeChip/miniLetter/width", MINI_WIDTH),
-    ("modeChip/miniLetter/height", MINI_HEIGHT),
-    ("modeChip/miniLetter/radius", MINI_RADIUS),
-    ("modeChip/miniLetter/gap", MINI_GAP),
-    ("modeChip/miniLetter/font/weight", MINI_FONT.weight as f32),
-    ("modeChip/miniLetter/font/size", MINI_FONT.size),
     ("modeChip/font/weight", CHIP_FONT.weight as f32),
     ("modeChip/font/size", CHIP_FONT.size),
     ("resizeEdge/hit", EDGE_HIT),
@@ -100,10 +93,6 @@ pub const STRINGS: &[(&str, &str)] = &[
     ("modeChip/read/ink", "text.muted"),
     ("modeChip/hover", "button.hover"),
     ("modeChip/open", "surface.selected"),
-    ("modeChip/miniLetter/font/font", "sans"),
-    ("modeChip/miniLetter/fill", "record"),
-    ("modeChip/miniLetter/ink", "ink.dark"),
-    ("modeChip/miniLetter/inkLight", "ink.light"),
     ("modeChip/menuNote", MENU_NOTE),
     ("modeChip/note", "never a red edge (the error look); the writing modes share the Record arm fill and differ by the word"),
     ("resizeEdge/color", "signal"),

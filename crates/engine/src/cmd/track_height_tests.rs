@@ -65,7 +65,7 @@ fn numeric_and_named_requests_normalize_and_count_one_edit() {
         (json!(56.5), Custom(57)),
         (json!(45.5), Small),
         (json!(1e300), Extreme),
-        (json!(-1e300), Micro),
+        (json!(-1e300), Mini),
         (json!("mEdIuM"), Medium),
     ] {
         let count = e.undo_history().len();
@@ -78,7 +78,7 @@ fn numeric_and_named_requests_normalize_and_count_one_edit() {
 #[test]
 fn numeric_clamp_no_ops_preserve_payloads_record_and_document() {
     for (stored, value, normalized) in
-        [(Fit(65535), 1e300, Extreme), (Custom(65535), 440.0, Extreme), (Fit(0), -1e300, Micro), (Custom(46), 46.0, Small), (Small, 46.0, Small)]
+        [(Fit(65535), 1e300, Extreme), (Custom(65535), 440.0, Extreme), (Fit(0), -1e300, Mini), (Custom(46), 46.0, Small), (Small, 46.0, Small)]
     {
         let mut e = engine(&[stored]);
         e.session_mut().edit.zoom_toggle = Some(transit_model::ZoomToggle { samples_per_px: 90.0, scroll: 123, heights: vec![(TrackId(1), Medium)] });
@@ -108,7 +108,7 @@ fn an_explicit_preset_replaces_equal_custom_or_fit_and_undo_restores_it() {
 
 #[test]
 fn steps_at_both_ends_do_not_borrow_and_duplicate_ids_count_once() {
-    for (h, cmd) in [(Fit(65535), "track.height_up"), (Fit(0), "track.height_down"), (Extreme, "track.height_up"), (Micro, "track.height_down")] {
+    for (h, cmd) in [(Fit(65535), "track.height_up"), (Fit(0), "track.height_down"), (Extreme, "track.height_up"), (Mini, "track.height_down")] {
         let mut e = engine(&[h]);
         let before = e.session_arc();
         assert_eq!(e.execute(cmd, &json!({})).unwrap(), json!({"changed":0}));
@@ -121,16 +121,16 @@ fn steps_at_both_ends_do_not_borrow_and_duplicate_ids_count_once() {
 
 #[test]
 fn all_track_zoom_and_reset_include_hidden_tracks_and_preserve_other_state() {
-    let mut e = engine(&[Micro, Small, Fit(65535)]);
+    let mut e = engine(&[Mini, Small, Fit(65535)]);
     e.session_mut().tracks[1].hidden = true;
     e.session_mut().tracks[2].inactive = true;
     e.session_mut().tracks[2].kind = TrackKind::Master;
     e.session_mut().edit.selected_tracks.clear();
     let zoom = e.session().edit.zoom;
     assert_eq!(e.execute("track.height_zoom", &json!({"direction":"in"})).unwrap(), json!({"changed":2}));
-    assert_eq!(heights(&e), [Mini, Medium, Fit(65535)]);
+    assert_eq!(heights(&e), [Small, Medium, Fit(65535)]);
     assert_eq!(e.execute("track.height_zoom", &json!({"direction":"out"})).unwrap(), json!({"changed":3}));
-    assert_eq!(heights(&e), [Micro, Small, Jumbo]);
+    assert_eq!(heights(&e), [Mini, Small, Jumbo]);
     assert_eq!(e.execute("track.height_reset", &json!({})).unwrap(), json!({"changed":2}));
     assert_eq!(heights(&e), [Small; 3]);
     let before = e.session_arc();
@@ -140,7 +140,7 @@ fn all_track_zoom_and_reset_include_hidden_tracks_and_preserve_other_state() {
     assert_eq!(e.session().edit.zoom, zoom);
     assert!(e.session().edit.selected_tracks.is_empty());
     assert!(e.undo());
-    assert_eq!(heights(&e), [Micro, Small, Jumbo]);
+    assert_eq!(heights(&e), [Mini, Small, Jumbo]);
     let mut e = engine(&[Custom(46), Fit(46)]);
     assert_eq!(e.execute("track.height_reset", &json!({})).unwrap(), json!({"changed":2}));
     assert!(e.undo());
@@ -192,6 +192,52 @@ fn loading_legacy_fit_keeps_its_payload_and_does_not_dirty_the_session() {
     assert_eq!(loaded.session().to_json().unwrap(), bytes);
     assert!(!loaded.is_dirty());
     assert!(loaded.session().load_notes.is_empty());
+}
+
+/// The scripting command and the height keys' commands never set a row under 24 points (#516):
+/// a smaller number is 24 (Mini), the retired 16-point preset name is refused, and a step down at
+/// the floor changes nothing.
+#[test]
+fn the_commands_floor_a_track_at_24_points() {
+    for value in [json!(16), json!(23.4), json!(0), json!(-1e300)] {
+        let mut e = engine(&[Small]);
+        assert_eq!(e.execute("track.height", &json!({"height":value})).unwrap(), json!({"height":"Mini"}), "{value}");
+        assert_eq!(heights(&e), [Mini], "{value}");
+    }
+    let mut e = engine(&[Small]);
+    assert!(e.execute("track.height", &json!({"height":"micro"})).is_err(), "no preset name below the floor");
+    assert_eq!(heights(&e), [Small]);
+    assert_eq!(e.execute("track.height_down", &json!({})).unwrap(), json!({"changed":1}));
+    assert_eq!(heights(&e), [Mini]);
+    let before = e.session_arc();
+    for (command, params) in [("track.height_down", json!({})), ("track.height_zoom", json!({"direction":"out"}))] {
+        assert_eq!(e.execute(command, &params).unwrap(), json!({"changed":0}), "{command} at the floor");
+        assert!(Arc::ptr_eq(&before, &e.session_arc()), "{command}");
+    }
+    assert_eq!(e.execute("query.track_heights", &json!({})).unwrap()["tracks"][0]["points"], 24);
+}
+
+/// A session saved with 16-point rows opens with them at 24 (#516), through the session reader and
+/// without dirtying it. On the next save the retired 16-point preset's spelling is written as Mini;
+/// a Custom or Fit payload is written as it was stored (ADR 0044's payload rule) until the row is
+/// resized.
+#[test]
+fn a_session_with_16_point_rows_opens_at_24() {
+    let e = engine(&[Small, Small, Small]);
+    let mut value: Value = serde_json::from_str(&e.session().to_json().unwrap()).unwrap();
+    for (k, height) in [json!("Micro"), json!({"Custom":16}), json!({"Fit":16})].into_iter().enumerate() {
+        value["tracks"][k]["height"] = height;
+    }
+    let mut loaded = Engine::new(Session::from_json(&value.to_string()).unwrap());
+    let points: Vec<_> = loaded.session().tracks.iter().map(|t| t.height.points()).collect();
+    assert_eq!(points, [24.0; 3]);
+    let query = loaded.execute("query.track_heights", &json!({})).unwrap();
+    assert_eq!(query["tracks"].as_array().unwrap().iter().map(|t| t["points"].clone()).collect::<Vec<_>>(), [24, 24, 24]);
+    assert_eq!(heights(&loaded), [Mini, Custom(16), Fit(16)]);
+    assert!(!loaded.is_dirty());
+    let saved: Value = serde_json::from_str(&loaded.session().to_json().unwrap()).unwrap();
+    let written: Vec<_> = (0..3).map(|k| saved["tracks"][k]["height"].clone()).collect();
+    assert_eq!(written, [json!("Mini"), json!({"Custom":16}), json!({"Fit":16})]);
 }
 
 #[test]

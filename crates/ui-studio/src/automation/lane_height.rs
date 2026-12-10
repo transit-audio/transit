@@ -6,9 +6,12 @@ use super::*;
 pub const LANE_H: f32 = 56.0;
 pub const LANE_MIN: f32 = 40.0;
 pub const LANE_MAX: f32 = 240.0;
-/// Valid bases preserve the full range of proportions at either parent-height endpoint.
+/// Valid bases preserve the full range of proportions at either parent-height endpoint (the
+/// parent row's 24-point floor and 440-point ceiling).
 pub(crate) fn base(value: f32) -> f32 {
-    if value.is_finite() && value > 0.0 { value.clamp(40.0 * 46.0 / 440.0, 240.0 * 46.0 / 16.0) } else { LANE_H }
+    use transit_model::TrackHeight as H;
+    let (lo, hi) = (LANE_MIN * 46.0 / f32::from(H::MAX_POINTS), LANE_MAX * 46.0 / f32::from(H::MIN_POINTS));
+    if value.is_finite() && value > 0.0 { value.clamp(lo, hi) } else { LANE_H }
 }
 
 pub(crate) fn display(value: f32, parent: f32) -> f32 {

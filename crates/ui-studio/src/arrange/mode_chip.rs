@@ -7,8 +7,8 @@
 //! still a dot on A's top-right corner; Off and Read have no narrow form. A pick from its menu runs
 //! `mix.automation_mode` for the track (one undo step); A's right-click menu (Shift+F10 on the
 //! focused A) and the track menu's Automation Mode submenu carry the same list, so every form can
-//! be reached. A compact header (no A) shows a writing mode as the letter left of its toggles from
-//! 24 points and as the mini letter tile beside its status dot under 24 (`compact_header`).
+//! be reached. A compact header (no A) shows a writing mode as the letter left of its toggles
+//! (`compact_header`); a track row is never shorter than 24 points, where that one row fits.
 
 use super::*;
 use crate::automation::{MODES, mode_label};
@@ -28,9 +28,6 @@ pub enum ChipForm {
     Letter,
     /// A filled dot on A's top-right corner (a writing mode with no room for the letter).
     Dot,
-    /// The mini letter tile right of the name: a writing mode on a compact header under 24
-    /// points, which has no toggles and no room for the letter chip.
-    Mini,
 }
 
 /// Does `m` record automation while playing?
@@ -73,7 +70,7 @@ pub(super) fn place(app: &StudioApp, t: &Track, r: Rect, a: Rect, name_x: f32) -
     let width = match form {
         ChipForm::Word => Some(th::CHIP_WIDTH),
         ChipForm::Letter => Some(th::LETTER_WIDTH),
-        ChipForm::None | ChipForm::Dot | ChipForm::Mini => None,
+        ChipForm::None | ChipForm::Dot => None,
     };
     let chip = width.map(|w| Rect::from_min_size(pos2(a.min.x - th::CHIP_GAP - w, r.min.y + th::CHIP_TOP), vec2(w, th::CHIP_HEIGHT)));
     let name_end = chip.map_or(a.min.x, |c| c.min.x) - th::NAME_GAP;
@@ -112,8 +109,7 @@ fn header_fill(app: &StudioApp, t: &Track) -> Color32 {
     if s.edit.selected_tracks.contains(&t.id) || app.chosen_track() == Some(t.id) { TOKENS.header_selected } else { TOKENS.header }
 }
 
-/// The chip button `b` in `form` (the word, the letter, or the mini tile's letter): its look, its
-/// tooltip, its menu.
+/// The chip button `b` in `form` (the word or the letter): its look, its tooltip, its menu.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn chip(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, t: &Track, b: Rect, form: ChipForm, list: Rect, row: &mut TrackRow) {
     let mode = t.mixer.automation_mode;
@@ -121,11 +117,10 @@ pub(super) fn chip(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, t: &Trac
     crate::help::hover(ui, &resp, crate::help::Id::ArrangeHeaderMode);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let (fill, ink) = look(mode, resp.hovered(), open);
-    let (radius, font) = if form == ChipForm::Mini { (th::MINI_RADIUS, th::MINI_FONT) } else { (th::CHIP_RADIUS, th::CHIP_FONT) };
-    p.rect_filled(b, radius, fill);
+    p.rect_filled(b, th::CHIP_RADIUS, fill);
     let word = mode_label(mode);
     let text = if form == ChipForm::Word { word } else { &word[..1] };
-    p.text(b.center(), Align2::CENTER_CENTER, text, font.font_id(ui.ctx()), ink);
+    p.text(b.center(), Align2::CENTER_CENTER, text, th::CHIP_FONT.font_id(ui.ctx()), ink);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Automation mode: {word}")));
     let resp = resp.on_hover_text(format!("Automation mode: {word}. Click to change"));
     row.mode_chip = r4(b);
@@ -211,20 +206,6 @@ pub(super) fn compact(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, t: &T
     row.mode_text = mode_label(t.mixer.automation_mode).into();
     chip(app, ui, p, t, b, ChipForm::Letter, clip, row);
     right - th::LETTER_WIDTH - th::CHIP_GAP
-}
-
-/// The compact header's mini letter tile (under 24 points, no toggles): a writing mode only, its
-/// right edge at `right`, centered on `cy`. Returns where the name's room ends.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn mini(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, t: &Track, right: f32, cy: f32, clip: Rect, row: &mut TrackRow) -> f32 {
-    if !writing(t.mixer.automation_mode) {
-        return right;
-    }
-    let b = Rect::from_min_size(pos2(right - th::MINI_WIDTH, cy - th::MINI_HEIGHT / 2.0), vec2(th::MINI_WIDTH, th::MINI_HEIGHT));
-    row.mode_form = ChipForm::Mini;
-    row.mode_text = mode_label(t.mixer.automation_mode).into();
-    chip(app, ui, p, t, b, ChipForm::Mini, clip, row);
-    b.min.x - th::MINI_GAP
 }
 
 #[cfg(test)]

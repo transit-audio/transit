@@ -85,16 +85,19 @@ impl Rig {
     }
 }
 
+/// At the 24-point floor (#516) the one-row header keeps R and I and its status in the name's hover
+/// text; the full header's A, which it hides, cannot fire.
 #[test]
 fn compact_status_remains_discoverable_and_hidden_controls_cannot_fire() {
-    let mut r = Rig::new(&[TrackHeight::Micro]);
+    let mut r = Rig::new(&[TrackHeight::Mini]);
     let t = r.app.engine.session_mut().track_mut(r.ids[0]).unwrap();
     t.mixer.record_arm = true;
     t.mixer.input_monitor = true;
     r.frame(vec![], Modifiers::NONE, true);
-    assert_eq!(r.row(0).height, 16.0);
-    assert_eq!(r.row(0).arm, [0.0; 4]);
-    assert_eq!(r.row(0).monitor, [0.0; 4]);
+    assert_eq!(r.row(0).height, 24.0);
+    assert_ne!(r.row(0).arm, [0.0; 4]);
+    assert_ne!(r.row(0).monitor, [0.0; 4]);
+    assert_eq!(r.row(0).automation, [0.0; 4], "no A on a compact header");
     let name = r.row(0).name_rect;
     let p = pos2((name[0] + name[2]) * 0.5, (name[1] + name[3]) * 0.5);
     r.frame(vec![Event::PointerMoved(p)], Modifiers::NONE, true);
@@ -111,7 +114,9 @@ fn compact_status_remains_discoverable_and_hidden_controls_cannot_fire() {
     let text = r.shapes.iter().map(|s| text(&s.shape)).collect::<Vec<_>>().join("\n");
     assert!(text.contains("Armed for recording") && text.contains("Input monitor on"), "{text}");
     let h = r.row(0).header;
-    r.click_rect([h[2] - 28.0, h[1] + 2.0, h[2] - 10.0, h[1] + 10.0]);
+    // Where a full header's A would be.
+    r.click_rect([h[2] - 114.0, h[1] + 5.0, h[2] - 95.0, h[1] + 21.0]);
+    assert!(!r.app.ui.auto_shown.contains(&r.ids[0]));
     assert!(r.app.engine.session().track(r.ids[0]).unwrap().mixer.record_arm);
     assert!(r.app.engine.session().track(r.ids[0]).unwrap().mixer.input_monitor);
     assert!(!r.app.engine.journal.iter().any(|(id, _)| id.starts_with("mix.")));
@@ -356,7 +361,7 @@ fn menu_entries_dispatch_directions_and_reset_keeps_bases_and_horizontal_zoom() 
 
 #[test]
 fn lane_handle_stores_proportion_and_survives_parent_undo_and_collapse() {
-    let mut r = Rig::new(&[TrackHeight::Micro]);
+    let mut r = Rig::new(&[TrackHeight::Mini]);
     r.app.toggle_automation(r.ids[0]);
     r.frame(vec![], Modifiers::NONE, true);
     let h = r.app.auto.layout.lanes[0].height_handle;
@@ -370,7 +375,7 @@ fn lane_handle_stores_proportion_and_survives_parent_undo_and_collapse() {
     r.release(p + vec2(0.0, 200.0), Modifiers::NONE);
     r.frame(vec![], Modifiers::NONE, true);
     assert_eq!(r.app.auto.layout.lanes[0].height, 240.0);
-    assert_eq!(r.app.ui.auto_lanes[0].height, 690.0);
+    assert_eq!(r.app.ui.auto_lanes[0].height, 460.0);
     assert_eq!(r.commits(), 0);
     r.app.run("track.height", json!({"tracks":[r.ids[0].0], "height":92})).unwrap();
     r.app.toggle_automation(r.ids[0]);
@@ -379,8 +384,8 @@ fn lane_handle_stores_proportion_and_survives_parent_undo_and_collapse() {
     assert_eq!(r.app.auto.layout.lanes[0].height, 240.0);
     r.app.run("edit.undo", json!({})).unwrap();
     r.frame(vec![], Modifiers::NONE, true);
-    assert_eq!(r.stored(0), TrackHeight::Micro);
-    assert_eq!(r.app.ui.auto_lanes[0].height, 690.0);
+    assert_eq!(r.stored(0), TrackHeight::Mini);
+    assert_eq!(r.app.ui.auto_lanes[0].height, 460.0);
     assert!(serde_json::to_value(&r.app.ui).unwrap().get("auto_lanes").is_none());
     assert!(!serde_json::to_string(r.app.engine.session()).unwrap().contains("auto_lanes"));
     for invalid in [f32::NAN, f32::INFINITY, -10.0, 0.0] {
@@ -510,7 +515,7 @@ fn cached_waveforms_and_live_peaks_scale_with_body_for_mono_stereo_and_loops() {
             if looping {
                 clip.looping = Some(ClipLoop { start: 0, end: 1024 });
             }
-            for h in [16.0, 24.0, 46.0, 88.0, 440.0] {
+            for h in [24.0, 46.0, 88.0, 440.0] {
                 r.app.run("track.height", json!({"tracks":[r.ids[0].0], "height": h})).unwrap();
                 r.frame(vec![], Modifiers::NONE, true);
                 let drawn = r.app.arrange.layout.clips.iter().find(|c| c.id == original.id.0).unwrap();
@@ -530,9 +535,6 @@ fn cached_waveforms_and_live_peaks_scale_with_body_for_mono_stereo_and_loops() {
                     .flatten()
                     .map(|v| v.pos)
                     .collect();
-                if h < 24.0 {
-                    assert!(mesh_points.is_empty());
-                }
                 if h >= 46.0 {
                     assert!(!mesh_points.is_empty());
                     assert!(mesh_points.iter().all(|p| p.y >= rect.min.y + CLIP_NAME_H && p.y <= rect.max.y));
@@ -547,7 +549,7 @@ fn cached_waveforms_and_live_peaks_scale_with_body_for_mono_stereo_and_loops() {
                         assert!((hi - lo - band * 0.92 * 16000.0 / 32768.0).abs() < 1.1);
                     }
                 }
-                if h <= 24.0 {
+                if h == 24.0 {
                     let at = pos2(rect.min.x + 10.0, rect.max.y - 1.0);
                     assert_eq!(zone(r4(rect), at, true), DragKind::Move);
                     assert!(crate::fades::grab(&clip, map, r4(rect), at, true).is_none());
@@ -558,9 +560,6 @@ fn cached_waveforms_and_live_peaks_scale_with_body_for_mono_stereo_and_loops() {
                     super::super::recording_preview::draw_peaks(ui.painter(), s, rect, rect, 0, 48_000, &blocks);
                 });
                 let meshes: Vec<_> = live.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { Some(m) } else { None }).collect();
-                if h < 24.0 {
-                    assert!(meshes.is_empty());
-                }
                 if h >= 46.0 {
                     assert_eq!(meshes.len(), usize::from(channels));
                     let band = (h - 2.0 - CLIP_NAME_H - 4.0) / f32::from(channels);
@@ -682,9 +681,9 @@ fn wheel_units_remainders_reversals_clamps_and_zero_sum() {
     r.wheel(1, MouseWheelUnit::Line, -1.0);
     assert_eq!(r.row(1).height, 432.0);
     r.wheel(1, MouseWheelUnit::Line, -f32::MAX);
-    assert_eq!(r.row(1).height, 16.0);
-    r.wheel(1, MouseWheelUnit::Line, 1.0);
     assert_eq!(r.row(1).height, 24.0);
+    r.wheel(1, MouseWheelUnit::Line, 1.0);
+    assert_eq!(r.row(1).height, 32.0);
     r.frame(vec![], Modifiers::NONE, true);
     assert_eq!(r.commits(), 1);
 }
@@ -790,17 +789,49 @@ fn proportional_lanes_and_compact_controls_use_the_rendered_geometry() {
     assert_eq!(r.app.auto.layout.lanes[1].height, 112.0);
     assert_eq!(r.row(1).header[1] - r.row(0).header[1], 102.0);
     assert_eq!(r.row(0).header[3] - r.row(0).header[1], 46.0);
-    for height in [16, 24, 46, 88, 440] {
+    for height in [24, 46, 88, 440] {
         r.app.run("track.height", json!({"tracks": [r.ids[0].0], "height": height})).unwrap();
         r.frame(vec![], Modifiers::NONE, true);
         let row = r.row(0);
         assert_eq!(row.height, height as f32);
         assert!(row.name_rect[1] >= row.header[1] && row.name_rect[3] <= row.header[3]);
         assert_eq!(row.volume == [0.0; 4], height < 46);
-        assert_eq!(row.mute == [0.0; 4], height < 24);
+        assert_ne!(row.mute, [0.0; 4], "M at every height from the floor");
         let h = row.height_handle.unwrap();
         assert_eq!(h[3] - h[1], 4.0);
         assert_eq!(h[3], row.header[3]);
+    }
+}
+
+/// Dragging the height edge, the Alt-wheel and the height keys never take a track's own row under
+/// 24 points (#516), and a row stored shorter draws at 24 with the one-row header's toggles.
+#[test]
+fn drag_wheel_and_keys_stop_at_24_points() {
+    let mut r = Rig::new(&[TrackHeight::Small]);
+    let p = r.press(0, Modifiers::NONE);
+    r.frame(vec![Event::PointerMoved(p - vec2(0.0, 40.0))], Modifiers::NONE, true);
+    assert_eq!(r.row(0).height, 24.0, "the drag preview");
+    r.release(p - vec2(0.0, 40.0), Modifiers::NONE);
+    assert_eq!(r.stored(0), TrackHeight::Mini, "the drag's commit");
+    let mut r = Rig::new(&[TrackHeight::Small]);
+    r.wheel(0, MouseWheelUnit::Line, -f32::MAX);
+    assert_eq!(r.row(0).height, 24.0, "the wheel preview");
+    r.frame(vec![], Modifiers::NONE, true);
+    assert_eq!(r.stored(0), TrackHeight::Mini, "the wheel's commit");
+    let mut r = Rig::new(&[TrackHeight::Small]);
+    let steps = r.app.engine.undo_history().len();
+    for press in 0..2 {
+        r.frame(vec![key(egui::Key::Minus, true, false, Modifiers::ALT)], Modifiers::ALT, true);
+        r.frame(vec![key(egui::Key::Minus, false, false, Modifiers::ALT)], Modifiers::ALT, true);
+        assert_eq!(r.stored(0), TrackHeight::Mini, "Alt+- press {press}");
+        assert_eq!(r.row(0).height, 24.0, "Alt+- press {press}");
+    }
+    assert_eq!(r.app.engine.undo_history().len(), steps + 1, "the press at the floor is no step");
+    for stored in [TrackHeight::Custom(16), TrackHeight::Fit(0)] {
+        let r = Rig::new(&[stored]);
+        assert_eq!(r.row(0).height, 24.0, "{stored:?} draws at the floor");
+        assert_ne!(r.row(0).mute, [0.0; 4], "{stored:?}: the one-row header's toggles");
+        assert_eq!(r.stored(0), stored, "{stored:?}: drawing does not rewrite it");
     }
 }
 

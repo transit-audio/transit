@@ -145,7 +145,7 @@ pub(crate) fn boundaries(app: &mut StudioApp, ctx: &egui::Context) {
         && let Input::Drag { press_y } = g.input
         && let Some(p) = ctx.input(|i| i.pointer.latest_pos())
     {
-        g.points = (g.start + p.y - press_y).clamp(16.0, 440.0).round();
+        g.points = TrackHeight::clamp_points(g.start + p.y - press_y).round();
     }
     let Some(g) = &app.arrange.height_gesture else { return };
     let covered = modal(app, ctx);
@@ -208,7 +208,7 @@ pub(super) fn input(app: &mut StudioApp, ui: &mut Ui, list: Rect, tl: Rect) {
         && let Input::Drag { press_y } = g.input
         && let Some(p) = ui.input(|i| i.pointer.latest_pos())
     {
-        g.points = (g.start + p.y - press_y).clamp(16.0, 440.0).round();
+        g.points = TrackHeight::clamp_points(g.start + p.y - press_y).round();
     }
     let events = ui.input(|i| i.events.clone());
     let mut consumed = false;
@@ -229,7 +229,8 @@ pub(super) fn input(app: &mut StudioApp, ui: &mut Ui, list: Rect, tl: Rect) {
                     && let Input::Wheel { remainder } = &mut g.input
                 {
                     let delta = notches(remainder, unit, delta.y).saturating_mul(8);
-                    g.points = (g.points as i32).saturating_add(delta).clamp(16, 440) as f32;
+                    g.points =
+                        (g.points as i32).saturating_add(delta).clamp(i32::from(TrackHeight::MIN_POINTS), i32::from(TrackHeight::MAX_POINTS)) as f32;
                 }
                 consumed = true;
             } else {

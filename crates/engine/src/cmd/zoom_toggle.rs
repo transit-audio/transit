@@ -23,7 +23,7 @@ fn toggle(e: &mut Engine, p: &Value) -> Result<Value> {
     let heights: Vec<_> = s.tracks.iter().filter(|t| !t.hidden && s.edit.selected_tracks.contains(&t.id)).map(|t| (t.id, t.height)).collect();
     // Rows sit 1 point apart.
     let each = f64_or(p, "height_px", 600.0) / heights.len().max(1) as f64 - 1.0;
-    let fit = TrackHeight::Fit(each.clamp(16.0, 440.0).round() as u16);
+    let fit = TrackHeight::Fit(each.clamp(f64::from(TrackHeight::MIN_POINTS), f64::from(TrackHeight::MAX_POINTS)).round() as u16);
     for t in s.tracks.iter_mut().filter(|t| heights.iter().any(|(id, _)| *id == t.id)) {
         t.height = fit;
     }
@@ -78,13 +78,13 @@ mod tests {
         assert_eq!((view(&e).0, view(&e).2[0]), (1_000_000.0, Fit(440)));
         e.execute("view.zoom_toggle", &json!({})).unwrap();
         e.execute("view.zoom_toggle", &json!({"width_px": "wide", "height_px": -1.0})).unwrap();
-        assert_eq!(view(&e).2[0], Fit(16));
+        assert_eq!(view(&e).2[0], Fit(24), "a fitted row is never under the 24-point floor (#516)");
         let audio_1 = e.session().tracks[0].id;
         let heights = vec![(TrackId(9999), TrackHeight::Jumbo), (audio_1, Fit(0))];
         e.session_mut().edit.zoom_toggle = Some(ZoomToggle { samples_per_px: -1.0, scroll: Samples::MIN, heights });
         e.execute("view.zoom_toggle", &json!({})).unwrap();
         assert_eq!(view(&e), (0.25, 0, vec![Fit(0), Small, Small]));
-        assert_eq!(Fit(0).points(), 16.0);
+        assert_eq!(Fit(0).points(), 24.0);
     }
 
     #[test]
