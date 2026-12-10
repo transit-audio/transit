@@ -187,7 +187,7 @@ pub(crate) fn send_row(
                 draw: above(pnr),
                 hit: above(pnr),
                 text: text.clone(),
-                edit_text: fine::edit_text_pan(snd.pan),
+                edit_text: fine::edit_text_pan(snd.pan, 1),
                 font: theme::mono(ui.ctx(), 10.0),
                 color: if hot { TOKENS.accent } else { TOKENS.text },
                 align: Align2::CENTER_CENTER,

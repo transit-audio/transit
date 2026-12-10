@@ -389,7 +389,7 @@ fn pan(app: &mut StudioApp, ui: &mut Ui, p: &egui::Painter, clip: Rect, t: &Trac
                 draw: pan_r,
                 hit: pan_r,
                 text: pan_text.clone(),
-                edit_text: fine::edit_text_pan(bal),
+                edit_text: fine::edit_text_pan(bal, t.mixer.pan.len()),
                 font: tokens::VALUE.font_id(ui.ctx()),
                 color: TOKENS.text,
                 align: Align2::LEFT_CENTER,

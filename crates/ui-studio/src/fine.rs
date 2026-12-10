@@ -177,23 +177,37 @@ pub fn edit_text_db(db: f32) -> String {
     if db <= DB_MIN {
         return "-inf".to_string();
     }
+    exact_text(db)
+}
+
+/// `v` written as the shortest decimal that reads back to the same `f32`, with at least one decimal
+/// place (`-6.0`, `-12.34`, `19.5`): what a plain numeric field shows, so a typed value shows again
+/// as typed and leaving the field without typing writes back the same bits (#778).
+pub fn exact_text(v: f32) -> String {
     // `f32`'s `Display` is the shortest text that reads back to the same bits, never in exponent form.
-    let t = format!("{db}");
+    let t = format!("{v}");
     if t.contains('.') { t } else { format!("{t}.0") }
 }
 
 /// What a pan field opens with: `C` at center, else the side and the percentage written so that
 /// [`parse_pan`] reads it back to the same balance (the shortest such decimal: `R47` for 0.47,
 /// `R46.875` for 0.46875, where the readout rounds both to `R47`) (#778).
-pub fn edit_text_pan(b: f32) -> String {
+///
+/// `panners` is how many panners hold the balance (`mixer::pans_for`): a stereo track keeps it as
+/// two, which hold a balance between -0.5 and 0.5 to half the precision of an `f32` (the moving
+/// panner sits between -1 and 1, its step twice the balance's), so a typed `R14` reads back as
+/// 0.13999999. The field opens on the shortest text that stores the same panners, `R14`, so what
+/// was typed is what the field shows again.
+pub fn edit_text_pan(b: f32, panners: usize) -> String {
     if b == 0.0 {
         return "C".to_string();
     }
     let side = if b < 0.0 { "L" } else { "R" };
     let pct = f64::from(b.abs()) * 100.0;
+    let same = |v: f32| v.to_bits() == b.to_bits() || crate::mixer::stored_balance(v, panners).to_bits() == b.to_bits();
     (0..=60)
         .map(|p| format!("{side}{pct:.p$}"))
-        .find(|t| parse_pan(t).is_some_and(|v| v.to_bits() == b.to_bits()))
+        .find(|t| parse_pan(t).is_some_and(same))
         // The shortest f64 text of the percentage always reads back (it is divided in f64).
         .unwrap_or_else(|| format!("{side}{pct}"))
 }

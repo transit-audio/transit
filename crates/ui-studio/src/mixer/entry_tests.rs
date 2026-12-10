@@ -295,7 +295,7 @@ fn the_exact_texts_keep_the_fields_syntax() {
         assert_eq!(edit_text_db(db), want, "{db}");
     }
     for (b, want) in [(0.0, "C"), (0.47, "R47"), (-0.2, "L20"), (0.46875, "R46.875"), (1.0, "R100"), (-1.0, "L100"), (0.004, "R0.4")] {
-        assert_eq!(edit_text_pan(b), want, "{b}");
+        assert_eq!(edit_text_pan(b, 1), want, "{b}");
     }
 }
 
@@ -315,7 +315,7 @@ fn every_exact_text_reads_back_bit_for_bit() {
     pans.extend((-1_000..=1_000).map(|i| fine::nudge(0.0, i as f32, 0.001)));
     pans.extend([0.46875, -0.3125, 0.123_456_79, 1e-7, -1e-30, f32::MIN_POSITIVE, 0.999_999_9]);
     for b in pans.into_iter().filter(|b| *b != 0.0) {
-        let text = edit_text_pan(b);
+        let text = edit_text_pan(b, 1);
         assert_eq!(parse_pan(&text).map(f32::to_bits), Some(b.to_bits()), "{b} as {text:?}");
         assert!(text.len() <= 16 || b.abs() < 1e-4, "{b}: {text:?} is the shortest form");
     }

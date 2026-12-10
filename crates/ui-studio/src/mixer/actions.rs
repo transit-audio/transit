@@ -88,6 +88,16 @@ impl StudioApp {
         s.track(id).and_then(|tr| self.followed(tr, &lane)).or_else(|| self.value_of(t))
     }
 
+    /// What `v` reads back as once set on `t` ([`Self::value_of`] after [`Self::set_value`]): `v`
+    /// itself, except a stereo track's balance, which its two panners hold to half the precision
+    /// between -0.5 and 0.5 ([`stored_balance`]).
+    pub fn stored_as(&self, t: Target, v: f32) -> f32 {
+        match t {
+            Target::Pan(id) => stored_balance(v, self.engine.session().track(id).map_or(1, |tr| tr.mixer.pan.len())),
+            _ => v,
+        }
+    }
+
     /// Set a control (dB, or balance for a knob) as part of a merged gesture: `key` is the
     /// gesture's merge key, by default the control's own drag key.
     pub fn set_value_merged(&mut self, t: Target, v: f32, key: Option<&str>) -> Result<Value, String> {

@@ -36,6 +36,13 @@ pub fn balance_of(pan: &[f32]) -> f32 {
     }
 }
 
+/// The balance `b` reads back as once set on `panners` panners: `b` itself on a mono track, and on
+/// a stereo one the balance of [`pans_for`], which between -0.5 and 0.5 can be an `f32` step off
+/// (R14 is stored as 0.13999999: the moving panner, -0.72, has half the balance's precision).
+pub fn stored_balance(b: f32, panners: usize) -> f32 {
+    if panners < 2 { b } else { balance_of(&pans_for(b, panners)) }
+}
+
 /// A fader position (0 at the bottom, 1 at the top) on the design's one taper
 /// (`widgets::fader::taper`), shared by the strip's fader, its scale and its meter.
 pub(crate) fn fader_k(db: f32) -> f32 {

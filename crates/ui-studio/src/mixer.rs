@@ -36,6 +36,8 @@ mod main_bus;
 mod menus;
 mod meters;
 mod overflow;
+#[cfg(test)]
+mod round_trip_tests;
 mod routing;
 pub(crate) mod scrollbar;
 #[cfg(test)]
@@ -46,7 +48,7 @@ mod strip;
 
 use channel::strip;
 use controls::{Readout, control, readout};
-pub use controls::{balance_of, db_to_k, k_to_db, pans_for};
+pub use controls::{balance_of, db_to_k, k_to_db, pans_for, stored_balance};
 pub use hue::{CHROMA_FLOOR, chroma_hue, hues, nearest};
 #[cfg(test)]
 pub(crate) use inserts::not_responding_tip;
@@ -537,7 +539,9 @@ fn edit_field(app: &mut StudioApp, ui: &mut Ui, draw: Rect, id: egui::Id, font: 
             // A gain or send field stops at the taper's top, like the drags (#357).
             let v = if matches!(e.target, Target::Fader(_) | Target::Send(..)) { v.map(|db| db.min(controls::FADER_TOP_DB)) } else { v };
             match v {
-                Some(v) if app.shown_value(e.target) == Some(v) => {}
+                // Equal once stored: a stereo pan typed again as `R14` reads as 0.14 but is stored
+                // as 0.13999999, the value already there.
+                Some(v) if app.shown_value(e.target) == Some(app.stored_as(e.target, v)) => {}
                 Some(v) => {
                     let _ = app.set_value(e.target, v);
                 }
