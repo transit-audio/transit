@@ -4,7 +4,7 @@ title: Step sequencer clips: a MIDI clip holds either notes or a step pattern (r
 -->
 # ADR 0070: Step sequencer clips
 
-- **Status:** proposed 2026-12-10 (issue #443). The mockup was approved by the maintainer on 2026-12-10, along with its six decisions (listed at the end). Revision 2 (2026-12-10) answers judging round 1. It adds compatibility markers, the retained-values rule, a rule for every command that writes notes, a complete steps-to-notes count, and safe installments. Revision 3 (2026-12-10) answers judging round 2. It withdraws the loop-edge wrap: a hit nudged outside the clip does not play and is shown as such. It counts that case at conversion, and adds an explicit history policy for undo, redo and squash (2.7).
+- **Status:** proposed 2026-12-10 (issue #443). The mockup was approved by the maintainer on 2026-12-10, along with its six decisions (listed at the end). Revision 2 (2026-12-10) answers judging round 1. It adds compatibility markers, the retained-values rule, a rule for every command that writes notes, a complete steps-to-notes count, and safe installments. Revision 3 (2026-12-10) answers judging round 2. It withdraws the loop-edge wrap: a hit nudged outside the clip does not play and is shown as such. It counts that case at conversion, and adds an explicit history policy for undo, redo and squash (2.7). Revision 4 (2026-12-10) answers judging round 3. It makes span changes and tempo gestures re-expand inside the command, and gives the guard a per-clip rule that accepts them (2.5). It adds the collision cause and an enumeration that makes the conversion count exact by construction (4.3).
 - **Date:** 2026-12-10
 - **Amends:** nothing in another record. It adds two fields to `transit_midi::Note` and two fields to `ClipContent::Midi`, `steps` and `chance_seed` (section 1). Both are skipped in the file at their defaults. A session that uses neither steps nor chance saves byte-identically to today. It adds two compatibility markers under ADR 0023 (section 1.2). It renames the piano roll's Step button (section 7).
 - **Implementation:** not started. The installments are in section 10 and will be kept as a checklist in #443.
@@ -216,19 +216,36 @@ Installment 1 adds vectors for each rule in 2.3, including a 1/2T row and a 5-st
 **2.5 Where it runs: never on the audio thread.**
 
 - The engine keeps one invariant after every committed document change: **for every step clip, `sequence.notes == expand(steps, span).notes` under the session's current tempo map and sample rate.**
-- The engine restores it inside the command that changes any input of the expansion, before the new session is published:
-  - the pattern;
-  - the clip's length or loop;
-  - the tempo map (including `retime_after_tempo`);
-  - the sample rate;
-  - load.
-- The audio thread reads `sequence.notes` as it does today and never calls `expand`.
-- **Nothing else writes a step clip's notes (forward commands).** `Engine::validate_edit` (`engine/src/lib.rs:1021`), which already rolls back a refused command, gains one check. For every clip that is a step clip both before and after the command, the command is refused and rolled back if `sequence.notes` differs from before. The refusal reads "\<command label\> does not apply to step clips; convert the clip to notes first."
-  - The check runs only for forward commands: every command except the history commands of 2.7 (`edit.undo`, `edit.redo`, `edit.squash_undo`).
-  - `validate_edit` runs before `execute_scoped` touches the undo stack (`push_undo` is on the Ok branch after it, `lib.rs:975-1000`), so a forward command refused by the guard leaves the document and both history stacks as they were.
-  - The check also refuses any command other than `clip.to_notes` that leaves a clip with the same id but without its `steps`.
-  - The engine's re-expansion runs after the check, so the expansion is the only writer.
+- **Inputs.** A step clip's expansion has exactly two inputs: its pattern and its span (2.2).
+  - The span is a number of ticks computed from the clip's start and its loop end or length in samples, under the tempo map.
+  - It therefore changes when the clip's length or loop changes, and when the tempo map changes under a clip whose length in samples does not follow the bars. That is a time-locked clip or a clip on a samples-timebase track (`retime.rs:12-13`), or a ticks-timebase clip that the retime trims at the clip after it (`retime.rs:15-18`).
+- **The refresh.** One engine function, `refresh_step_clips(doc)`, sets `sequence.notes = expand(steps, span).notes` for every step clip whose notes differ from that. It is idempotent, and it runs:
+  1. at the end of `retime_after_tempo` (`gesture.rs:93-108`), after `restore_material` and `retime_to_tempo`, inside the tempo command, so every tempo command and every step of a tempo gesture already carries the expansion for its new span;
+  2. at the end of the MIDI file import's own retime (`io/midi.rs:25`);
+  3. in `execute_scoped`, after the command body and the guard below and before `validate_edit`'s other checks and before any history change, for every forward command;
+  4. on load.
+- **The guard (forward commands only).** In `execute_scoped`, after the command body and before the refresh of step 3, for every clip that is a step clip both before and after the command:
+  - if the clip's pattern or span differs from before, the command is accepted for that clip, whatever it wrote to the notes. The refresh then replaces them with the expansion of the new state. A command that changes a span (an end trim that dropped notes past the new end, say) cannot leave its own note writes behind.
+  - otherwise the clip's notes must equal its notes before the command, or the expansion of the current state. Any other value means the command wrote notes behind the pattern. It is refused and rolled back with "\<command label\> does not apply to step clips; convert the clip to notes first."
+  - It also refuses any command other than `clip.to_notes` that leaves a clip with the same id but without its `steps`.
+  - The guard does not run for the history commands of 2.7 (`edit.undo`, `edit.redo`, `edit.squash_undo`).
+  - It runs before `execute_scoped` touches the undo stack (`push_undo` is on the Ok branch, `lib.rs:975-1000`), so a refused forward command leaves the document and both history stacks as they were.
   - This catches every command that writes notes, including ones added after this record. Section 5.11 says which commands instead edit the pattern.
+- **Tempo gestures.** Inside a merged tempo gesture, `retime_after_tempo` first restores the gesture's original material (`restore_material`, which holds the notes expanded at the gesture's starting tempo). It then retimes to the new map and runs the refresh (step 1). Restoring that material is a restoration of a recorded state, which satisfies the invariant for the same inductive reason as undo (2.7). The refresh makes the command's result satisfy it for the new span, so the guard sees either a changed span (accepted) or the current expansion (accepted).
+- **Test, installment 1** (the judging case). A one-second, time-locked step clip on a ticks-timebase track, all sixteen 1/16 cells on:
+  - at 120 BPM it expands to 8 notes (span 1920 ticks);
+  - one tempo-wheel step to 121 BPM through `execute_merged` gives 9 notes (span 1936);
+  - the next step to 122 BPM commits with the expansion for span 1952 (9 notes);
+  - the whole gesture is one undo step: undo returns 8 notes at 120 BPM, and redo returns 9 notes at 122 BPM.
+  - A further case moves the tempo by 0.01 BPM, so the span stays the same in ticks while the restored material holds the starting expansion. It must commit too.
+- **Commands that change a step clip's span without touching its pattern**, found at 5a6a13af. Every one re-expands through the refresh, and the guard accepts it because the span changed. A command missing from this list is still covered by refresh step 3.
+  - **Tempo:** `event.tempo`, `event.tempo_remove`, `event.tempo_scale`, `event.tempo_constant` (`event.rs:12-31, 124, 150`), `event.tempo_linear`, `event.tempo_parabolic`, `event.tempo_s_curve` (`tempo_curve`, `event_more.rs:224`), `event.tempo_stretch` (`event_more.rs:250`), each also as a merged gesture step; `file.import_midi` when it adopts the file's tempo map (`io/midi.rs:25`).
+  - **Length and loop:** end trims (`edit.trim_end_to_insertion`, `edit.trim_clip` at the end edge); `clip.loop`, `clip.clear_loop`, `clip.unloop` and loop-range edits; `clip.conform_to_tempo`; any retime trim of a clip at the clip after it.
+  - **Not span changes:**
+    - `clip.time_lock` and `track.timebase` change no span when toggled; they only decide how later tempo edits move the clip;
+    - `event.meter` changes no tick-to-sample mapping (`event.rs:154-162`);
+    - no command changes the session sample rate at 5a6a13af.
+- **Cost.** A tempo-wheel step re-expands every step clip whose span changed. Each expansion is bounded by the 65,536-note cap (2.6) and runs on the engine's command path, never on the audio thread.
 - A debug assertion in the engine's command commit checks the invariant. An installment-1 property test runs random command sequences and asserts it.
 
 **2.6 Cap.**
@@ -335,12 +352,24 @@ chance_draw(seed, draw, p) = (splitmix64(seed as u64 ^ splitmix64((draw as u64) 
 
 - The new `sequence.notes` is the expansion itself, with `chance` and `draw` preserved, and `chance_seed` stays on the content. What plays is therefore identical before and after, in every pass. This is never lossy for what plays.
 - What does not survive is named in the notice, and the counts are exact:
-  - **Steps that do not play.** Every stored on cell that contributes no note to the expansion is counted, by cause: "n steps that do not play were left out (a in muted or solo-silenced rows, b beyond a row's length, c past the clip's end, d nudged outside the clip)".
-    - "Beyond a row's length" is an on cell at an index ≥ the row's current length (retained by 1.4).
-    - "Past the clip's end" is an on cell in a sounding row, within its length, whose first occurrence `i·R` is ≥ `span`.
-    - "Nudged outside the clip" is an on cell in a sounding row, within its length, with an occurrence inside the span, all of whose hits fall outside the span by 2.3 rule 7. The case is cell 15 at +100 % in a 16-step clip: the notice says "1 step that does not play was left out (… 1 nudged outside the clip)". This is a test vector of installment 4, and of installment 1 through `clip.to_notes`.
-    - A cell counts once only, in the first cause that applies, in this order.
-  - **Repeat hits that do not play** but belong to a step with at least one emitted hit are counted apart: "n repeat hits nudged outside the clip".
+  - **What does not play, counted exactly.** Every stored on cell either contributes all of its hits or is counted, as follows.
+    - **Part 1, steps that contribute no note,** by the first cause that applies: "n steps that do not play were left out (a in muted or solo-silenced rows, b beyond a row's length, c past the clip's end, d nudged outside the clip, e hidden by another hit of the same row, f beyond the note cap)".
+    - **Part 2, hits not played from steps that contribute at least one note:** "n hits nudged outside the clip, m hits hidden by another hit of the same row, q hits beyond the note cap".
+    - `clip.to_notes` returns these counts, by cause and part, in its result.
+  - **The enumeration** (why the count is exact by construction). Walking 2.3 rule by rule, a stored on cell can lose hits only here:
+    - **Rule 1** (silent rows): every on cell of a muted or solo-silenced row. Cause a.
+    - **Rule 2** (occurrences): a cell at index `i ≥ L` is never reached (cause b). A cell with `i < L` and `i·R ≥ span` has no occurrence inside the span (cause c). Otherwise the cell has at least one occurrence, and each occurrence yields `n` potential hits.
+    - **Rules 3 to 6** compute positions and fields and drop nothing.
+    - **Rule 7** (edges): a potential hit starting before 0 or at or after `span` is not emitted (cause d). The end clamp cannot drop a hit: an emitted hit starts at or before `span − 1`, so its clamped length is at least 1.
+    - **Rule 8** (overlaps): a hit whose start equals another hit's start in the same row, from a larger `k`, is removed (cause e). Clamping an end to the next start shortens but never removes, because the starts left are strictly increasing.
+    - **The cap** (2.6): in a loaded clip whose expansion is `capped`, the hits after the first 65,536 in sort order are removed (cause f).
+    - There is no other place where a hit is removed. Every potential hit is therefore emitted or counted under exactly one of d, e or f. Every on cell without a potential hit is counted under a, b or c. A cell all of whose potential hits are removed counts in part 1 under the first of d, e or f that removed one of them; otherwise its removed hits count in part 2.
+  - **Test vectors** (installment 1 through `clip.to_notes`; installment 4 through the notice), all at span 3840 and 1/16:
+    - cell 15 on at +100 % gives part 1, d = 1;
+    - cell 0 on at +100 % and cell 1 on with no nudge, both starting at 240, give one note at 240 (from cell 1) and part 1, e = 1;
+    - cell 15 at +50 % with repeat 2 gives part 2, one hit nudged outside the clip;
+    - a 12-step row with cell 13 on gives part 1, b = 1;
+    - a 16-step row in an 8-step span with cell 10 on gives part 1, c = 1.
   - the values of off cells ("retained values of n off steps");
   - row lengths and rates, and row mute and solo settings;
   - repeats, now baked into notes ("n repeats became m notes").
@@ -434,7 +463,8 @@ All sizes are in points. The reference case is 1.5 pixels per point, and every s
 | Row muted or silenced by solo | Cells at 45 % opacity, fill `ink.ghost` (the fader's muted fill) | Lit M toggle, or the solo state; the name at 40 % |
 | Past the span | Hatch (`hatch` token), behind a 2 px `text` span-end line | Hatch |
 | Does not play (every hit nudged outside the span, 2.3 rule 7) | Body and fill in `ink.ghost`, with a 1.5 px dashed `text.muted` edge. Its tooltip reads "Does not play: nudged past the clip's end", or "…before the clip's start" | Dashed edge plus the tooltip. The accessible name adds "does not play, nudged outside the clip" |
-| Partly plays (some repeat hits outside the span) | The columns of hits that do not play are drawn in the does-not-play look; the others as on | Dashed columns |
+| Hidden (every hit removed by 2.3 rule 8: another hit of the same row starts at the same tick) | The does-not-play look. Its tooltip reads "Does not play: another hit of this row starts at the same time (step j)" | Dashed edge plus the tooltip. The accessible name adds "does not play, hidden by step j" |
+| Partly plays (some hits outside the span or hidden) | The columns of hits that do not play are drawn in the does-not-play look; the others as on | Dashed columns |
 
 **6.5 Row header** (252 × 28, `header` fill; `header.selected` for the row holding the selection).
 
@@ -475,7 +505,7 @@ All sizes are in points. The reference case is 1.5 pixels per point, and every s
   - nudge bipolar from a center line, ±100 %;
   - length 0..4 steps, with longer lengths pinned at the top and their value printed.
 - Ghost occurrences are stems in `ink.ghost` and do not take input.
-- A hit that does not play (2.3 rule 7) draws its stem dashed in `text.muted`, with the same tooltip as its cell. Its value can still be edited, and the lane's field shows the value with "(does not play)" after it.
+- A hit that does not play (2.3 rule 7 or rule 8) draws its stem dashed in `text.muted`, with the same tooltip as its cell. Its value can still be edited, and the lane's field shows the value with "(does not play)" after it.
 - **Lane header (252):** `label.section` "\<MODE\> · \<row\>"; then "Step n" and a field with the selected cell's value. Click the field to type; Enter applies, Escape cancels.
 - **Folding.** The lane folds when the pane is under 220 tall, and returns at 220 or more unless the user folded it with the corner chevron. The fold is a per-user view setting, never in the session.
 
@@ -586,6 +616,8 @@ Each installment lands on its own and passes the full gate alone. No installment
    - Scope:
      - the `transit-midi` types, `expand` (with the edge rule of 2.3 rule 7: nothing wraps) and `chance_draw`;
      - the history policy of 2.7, with the prerequisite stack fix and its tests;
+     - the refresh and the per-clip guard of 2.5, with the tempo-gesture test and the list of span-changing commands each tested once;
+     - the counts of 4.3 in `clip.to_notes`'s result, with the enumeration's test vectors;
      - the `Note` fields, `ClipContent::Midi.steps` and `chance_seed`;
      - save and load with the saved expansion (1.2), and the `step_clips` and `note_chance` markers;
      - the engine invariant (2.5), the guard (2.5) and the cap (2.6);
@@ -681,7 +713,7 @@ Each choice below changes what a player hears, can edit, or keeps. None is force
   - a 4-point drag threshold;
   - the lane folding below 220 points;
   - a 600 ms flash when a ghost is clicked.
-- **C7.** Ratchet hits never overlap: a repeated step's hits are each at most one slot long, two hits landing on the same instant in a row play once, and every step plays on MIDI channel 1 with release velocity 64.
+- **C7.** Ratchet hits never overlap: a repeated step's hits are each at most one slot long, two hits landing on the same instant in a row play once, and every step plays on MIDI channel 1 with release velocity 64. The hidden hit's step is drawn as not playing, with a tooltip naming the step that hides it.
 - **C8.** Converting a long recorded take to steps uses 1/16 steps unless the clip is longer than 128 sixteenths, in which case it uses coarser steps and says so.
 - **C9.** Opening several clips at once in the piano roll leaves out step clips, and says how many.
 - **C10.** If a clip loops from somewhere other than its start, its rows pick up where they were at the loop start instead of starting again from step 1.
