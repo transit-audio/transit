@@ -1162,6 +1162,8 @@ mod loop_edit_tests;
 #[cfg(test)]
 mod pre_count_tests;
 #[cfg(test)]
+mod tempo_playhead_tests;
+#[cfg(test)]
 mod tests_clipboard_session;
 #[cfg(test)]
 mod tests_count_in_take;
