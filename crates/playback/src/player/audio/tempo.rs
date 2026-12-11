@@ -221,3 +221,7 @@ mod tempo_tests;
 #[cfg(test)]
 #[path = "tempo_note_tests.rs"]
 mod tempo_note_tests;
+
+#[cfg(test)]
+#[path = "tempo_audio_tests.rs"]
+mod tempo_audio_tests;
