@@ -115,6 +115,8 @@ mod host_objects;
 mod instance;
 mod module;
 mod note_out;
+#[cfg(test)]
+mod outputs_log_tests;
 mod probe;
 #[cfg(target_os = "linux")]
 mod run_loop;

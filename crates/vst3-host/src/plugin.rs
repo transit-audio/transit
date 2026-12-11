@@ -271,6 +271,7 @@ impl Shared {
                 if let Some(w) = layout.bus_limit_warning(self.info.name) {
                     log::warn!("{w}");
                 }
+                log::info!("{}", layout.outputs_line(self.info.name));
                 if layout.default_active & !1 != 0 {
                     log::debug!(
                         "{}: output buses flagged active by default {:#x}; transit activates the routed ones only",

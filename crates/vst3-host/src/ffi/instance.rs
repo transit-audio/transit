@@ -46,9 +46,29 @@ pub(crate) struct Layout {
     /// The output buses whose `BusInfo` carries `kDefaultActive` (bit per bus), for the log: transit
     /// activates by route, not by this flag (decision 4.1).
     pub default_active: u64,
+    /// The output buses declared auxiliary (`kAux`; the others are main), bit per bus, for the log.
+    pub output_aux: u64,
 }
 
 impl Layout {
+    /// The one line logged per configuration: each output bus's index, name, width, type and
+    /// default-active flag, and the set this configuration activated.
+    pub fn outputs_line(&self, plugin: &str) -> String {
+        let bit = |m: u64, i: usize| u32::try_from(i).ok().and_then(|i| 1u64.checked_shl(i)).is_some_and(|b| m & b != 0);
+        let buses: Vec<String> = self
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(i, channels)| {
+                let name = self.output_names.get(i).map_or("", String::as_str);
+                let kind = if bit(self.output_aux, i) { "aux" } else { "main" };
+                let default = if bit(self.default_active, i) { "default-active" } else { "default-inactive" };
+                format!("{i} \"{name}\" {channels}ch {kind} {default}")
+            })
+            .collect();
+        format!("{plugin}: {} declared output buses [{}]; active extra outputs {:#x}", self.declared_outputs, buses.join("; "), self.active_outputs)
+    }
+
     /// The warning for a component declaring more than `MAX_BUSES` audio buses in either
     /// direction (#298): it still activates, the buses past the first `MAX_BUSES` get no buffers
     /// and are never activated (VST3 buses start inactive), and the warning names it and the
@@ -497,6 +517,11 @@ impl Instance {
             .enumerate()
             .filter(|(_, b)| b.as_ref().is_some_and(|b| b.flags & sv::BusInfo_::BusFlags_::kDefaultActive as u32 != 0))
             .fold(0u64, |m, (i, _)| m | 1u64.checked_shl(u32::try_from(i).unwrap_or(u32::MAX)).unwrap_or(0));
+        let output_aux = infos
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.as_ref().is_some_and(|b| b.busType == sv::BusTypes_::kAux as sv::BusType))
+            .fold(0u64, |m, (i, _)| m | 1u64.checked_shl(u32::try_from(i).unwrap_or(u32::MAX)).unwrap_or(0));
         let mut layout = Layout {
             inputs,
             outputs,
@@ -508,6 +533,7 @@ impl Instance {
             output_names,
             active_outputs: 0,
             default_active,
+            output_aux,
         };
         // Main buses on, the sidechain bus when it has an arrangement, and the routed output buses
         // (ADR 0068 decision 4.1); the other buses that get buffers off. Buses past `MAX_BUSES` are
