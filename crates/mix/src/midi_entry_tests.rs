@@ -524,3 +524,39 @@ fn a_timebase_change_while_an_entry_plays_ends_it_and_releases_its_pedal_once() 
         assert_eq!(ups, vec![switch], "{label}: the held pedal goes up once at the switch: {after:?}");
     }
 }
+
+/// ADR 0071 C1 for a continued clip (ADR 0066 sections 3 and 7, the shared walk's seeds): at one
+/// content tick after the edit, a note-off, a bank select (MSB, LSB), a program, a controller, a
+/// note-on and its poly pressure, stored against that order, go at their one continued sample as
+/// off, bank MSB, bank LSB, program, controller, on, poly pressure, on both consumers at every block
+/// size. Base failure (the entry's two passes): off, on, then the controllers in stored order.
+/// Control: the walk's sort without the rank (`(item.at, order)`).
+#[test]
+fn a_continued_clips_events_at_one_sample_keep_the_same_time_order() {
+    let k = 2_880;
+    let ctrls = vec![
+        CtrlEvent { tick: k, channel: 0, kind: CtrlKind::PolyPressure(70), value: 50 },
+        cc(k, 1, 64),
+        CtrlEvent { tick: k, channel: 0, kind: CtrlKind::Program, value: 5 },
+        cc(k, 32, 2),
+        cc(k, 0, 1),
+    ];
+    let notes = vec![note(60, 2_400, 480), note(70, k, 480)];
+    let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, Sequence { notes, ctrls })]);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (480_000, converted(&old, &new, 480_000));
+    let when = continued_at(&old, &new, 432_000, r, at, k);
+    let expected = vec![Ev::Off(60), Ev::Cc(0, 1), Ev::Cc(32, 2), Ev::Cc(5, 0), Ev::Cc(1, 64), Ev::On(70), Ev::Cc(70, 50)];
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let label = format!("block {block}, rack {rack}");
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            c.re_anchor(&old, &new, r, at);
+            assert_eq!(c.own.entry_ids()[0], Some(ids[0]), "{label}: the clip is continued");
+            c.play(&new, at, when + 4096, block);
+            let there: Vec<Ev> = c.got.iter().filter(|g| g.0 == when).map(|g| g.1).collect();
+            assert_eq!(there, expected, "{label}: the same-time order at the continued sample");
+        }
+    }
+}
