@@ -409,7 +409,8 @@ pub struct StudioApp {
     editor_group: editor_group::EditorGroup,
     /// Plug-in host threads not responding, as last reported in the status line (ADR 0018).
     host_wedged_shown: usize,
-    /// The message for a plug-in host thread stuck in a plug-in, with Save and Give up (#205).
+    /// The message for a plug-in host thread stuck in a plug-in, with Save now, Hide <plug-in>'s
+    /// windows and Later (#205; ADR 0018 F.6).
     pub host_hang: host_hang::HostHang,
     /// Slots reading "Not responding", as last reported in the status line (issue #82).
     stuck_shown: usize,

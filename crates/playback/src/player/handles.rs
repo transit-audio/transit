@@ -677,15 +677,10 @@ impl Handles {
         self.host.stuck()
     }
 
-    /// Gives up on the stuck host threads (issue #205, [`Host::give_up`]): their plug-ins are
-    /// quarantined and keep the state the session stores; their windows are asked to hide.
-    pub fn give_up_host(&self) -> transit_plugin_host::GaveUp {
-        self.host.give_up()
-    }
-
-    /// The given-up host threads whose call returned, with the plug-ins they keep quarantined.
-    pub fn host_quarantined(&self) -> Vec<transit_plugin_host::Quarantined> {
-        self.host.quarantined()
+    /// Asks the stuck host threads' windows to hide (ADR 0018 F.6, [`Host::hide_stuck_windows`]):
+    /// no job is sent and nothing is quarantined; the plug-ins answer again when the call returns.
+    pub fn hide_stuck_windows(&self) -> transit_plugin_host::HiddenWindows {
+        self.host.hide_stuck_windows()
     }
 
     /// How many instances the compile did not predict are being made or wait for their

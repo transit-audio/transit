@@ -623,9 +623,7 @@ impl crate::StudioApp {
     /// plug-in and the call.
     pub(crate) fn plugin_host_lines(&self) -> Vec<String> {
         let Some(p) = &self.player else { return Vec::new() };
-        // Given-up threads whose call returned are parked, not stuck: listed too (#205 review).
-        let stuck = p.plugin_host_stuck().into_iter().map(|s| s.line());
-        stuck.chain(p.plugin_host_quarantined().iter().map(transit_playback::Quarantined::line)).collect()
+        p.plugin_host_stuck().into_iter().map(|s| s.line()).collect()
     }
 
     /// Starts collecting the report for the clipboard. The helper programs run on a worker thread;

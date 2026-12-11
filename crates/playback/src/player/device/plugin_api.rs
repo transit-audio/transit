@@ -141,16 +141,11 @@ impl Player {
     pub fn plugin_host_stuck(&self) -> Vec<transit_plugin_host::StuckCall> {
         self.owner().map_or_else(|_| Vec::new(), |owner| owner.plugin_host_stuck())
     }
-    /// Gives up on the plug-in host threads that are stuck (issue #205): their plug-ins are
-    /// quarantined until transit exits and keep the state the session stores, their windows are
-    /// asked to hide, and new plug-ins load on a fresh thread. Never waits for a plug-in.
-    pub fn give_up_on_plugin_host(&self) -> transit_plugin_host::GaveUp {
-        self.owner().map_or_else(|_| transit_plugin_host::GaveUp::default(), |owner| owner.give_up_on_plugin_host())
-    }
-    /// The plug-in host threads given up on whose call returned: parked, with the plug-ins they
-    /// keep quarantined until transit exits (the diagnostics report lists them).
-    pub fn plugin_host_quarantined(&self) -> Vec<transit_plugin_host::Quarantined> {
-        self.owner().map_or_else(|_| Vec::new(), |owner| owner.plugin_host_quarantined())
+    /// "Hide <plug-in>'s windows" (ADR 0018 F.6, issue #205): asks the windows of the plug-in host
+    /// thread that is stuck to hide, sends it no job and quarantines nothing; when the call
+    /// returns, every plug-in answers again. Never waits for a plug-in.
+    pub fn hide_stuck_plugin_windows(&self) -> transit_plugin_host::HiddenWindows {
+        self.owner().map_or_else(|_| transit_plugin_host::HiddenWindows::default(), |owner| owner.hide_stuck_plugin_windows())
     }
     /// Editor windows that were accepted for opening and then failed: (track, slot, why), once.
     pub fn take_editor_errors(&self) -> Vec<(TrackId, usize, String)> {

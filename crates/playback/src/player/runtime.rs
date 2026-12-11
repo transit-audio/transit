@@ -477,11 +477,8 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn plugin_host_stuck(&self) -> Vec<transit_plugin_host::StuckCall> {
         self.handles.host_stuck()
     }
-    pub fn give_up_on_plugin_host(&self) -> transit_plugin_host::GaveUp {
-        self.handles.give_up_host()
-    }
-    pub fn plugin_host_quarantined(&self) -> Vec<transit_plugin_host::Quarantined> {
-        self.handles.host_quarantined()
+    pub fn hide_stuck_plugin_windows(&self) -> transit_plugin_host::HiddenWindows {
+        self.handles.hide_stuck_windows()
     }
     pub fn take_editor_errors(&mut self) -> Vec<(TrackId, usize, String)> {
         self.handles.take_editor_errors()

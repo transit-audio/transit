@@ -34,9 +34,10 @@
 //! [`RELOG_EVERY`] while it stays stuck, and [`Host::stuck`] lists them for the UI and the
 //! diagnostics report.
 //!
-//! **Giving up on a stuck thread** (issue #205). [`Host::give_up`] quarantines the threads that are
-//! stuck: their plug-ins are never called, freed or reused again, their windows are asked to hide
-//! without waiting for them, and a thread that returns later parks (module `give_up`).
+//! **Hiding a stuck thread's windows** (issue #205; ADR 0018 amendment, section F.6).
+//! [`Host::hide_stuck_windows`] asks the windows of the threads that are stuck to hide without
+//! waiting for them and sends them no job; when the call returns, the thread serves its plug-ins
+//! again (module `stuck_windows`).
 //!
 //! **Inline mode.** On macOS (AppKit wants editors on the process main thread, and both SDKs want
 //! the editor and the instance on one thread) the plug-in main thread is the UI thread (ADR 0018,
@@ -58,7 +59,6 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod editor_windows;
-mod give_up;
 mod host_loop;
 mod hosted;
 mod main_thread;
@@ -67,6 +67,7 @@ mod offline;
 mod phases;
 mod seams;
 mod stuck;
+mod stuck_windows;
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -77,7 +78,6 @@ use std::time::{Duration, Instant};
 use transit_dsp::{OfflineService, Plugin, PluginEditor, PluginStateReader};
 use transit_rt::gui_thread::{MessageQueue, QueueWaker};
 
-pub use give_up::{GaveUp, Quarantined};
 use hosted::EditorShared;
 pub use main_thread::{MainWake, adopt_main_thread, run_main_thread_jobs, set_main_thread_wake};
 pub use offline::{OfflineInstance, OfflineServicing, RenderId};
@@ -86,6 +86,7 @@ pub use phases::{Clock, LoadPhase, PhaseLog, loading_text, log_lines, open_log_l
 #[doc(hidden)]
 pub use seams::{before_creation_send, record_loop_steps};
 pub use stuck::{Busy, RELOG_EVERY, StuckCall, call};
+pub use stuck_windows::HiddenWindows;
 
 /// How long a request may run before its host thread counts as wedged (ADR 0018).
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -254,8 +255,6 @@ pub(crate) struct Worker {
     /// The section last logged as stuck and how long it had run then: it is logged again every
     /// [`RELOG_EVERY`] while it stays stuck.
     logged: Mutex<(u64, Duration)>,
-    /// The user gave up on this thread ([`Host::give_up`]): it is never sent a job again.
-    abandoned: AtomicBool,
     /// The thread's id as the OS knows it (Windows: for hiding its windows from another thread).
     os_thread: AtomicU32,
     /// How many adopted instances this thread hosts (their handles live in its `Ctx`), for the
@@ -280,7 +279,6 @@ impl Worker {
             thread: OnceLock::new(),
             label: Mutex::new(Busy::any(call::START)),
             logged: Mutex::new((0, Duration::ZERO)),
-            abandoned: AtomicBool::new(false),
             os_thread: AtomicU32::new(0),
             hosted: AtomicUsize::new(0),
         }
@@ -398,7 +396,7 @@ impl Worker {
     fn send_msg(&self, msg: Msg) -> bool {
         let gate = lock(&self.tx);
         let Some(tx) = gate.as_ref() else { return false };
-        if !self.running.load(Ordering::Acquire) || self.is_abandoned() || tx.send(msg).is_err() {
+        if !self.running.load(Ordering::Acquire) || tx.send(msg).is_err() {
             return false;
         }
         drop(gate);
@@ -449,16 +447,7 @@ impl Worker {
     }
 
     pub(crate) fn responsive(&self) -> bool {
-        self.running.load(Ordering::Acquire) && !self.is_wedged() && !self.is_abandoned()
-    }
-
-    fn is_abandoned(&self) -> bool {
-        self.abandoned.load(Ordering::Acquire)
-    }
-
-    /// How long the current section has run, while the thread is wedged.
-    fn stuck_for(&self) -> Option<Duration> {
-        self.is_wedged().then(|| self.busy_for()).flatten()
+        self.running.load(Ordering::Acquire) && !self.is_wedged()
     }
 
     /// Logs the section marked wedged a moment ago (at `budget`) and remembers it was logged.
@@ -476,8 +465,7 @@ impl Worker {
 
     /// Logs a wedged section again once [`RELOG_EVERY`] has passed since it was last logged.
     fn relog(&self) {
-        // A thread given up on was logged a last time by `Host::give_up` (#205 review).
-        if !self.running.load(Ordering::Acquire) || !self.is_wedged() || self.is_abandoned() {
+        if !self.running.load(Ordering::Acquire) || !self.is_wedged() {
             return;
         }
         let Some((section, ran)) = self.busy_section() else { return };
@@ -503,7 +491,6 @@ impl Worker {
             plugin: busy.plugin,
             call: busy.call,
             stuck_for: ran,
-            given_up: self.is_abandoned(),
             hosted: self.hosted.load(Ordering::Acquire),
         })
     }
@@ -965,12 +952,6 @@ impl Host {
             let outcome = catch_unwind(AssertUnwindSafe(|| job(ctx)));
             let mut value = lock(&theirs.value);
             match outcome {
-                // Given up on while it ran (issue #205): what it made stays quarantined with the
-                // thread, never delivered (a late instance would otherwise join a plan).
-                Ok(v) if ctx.worker.as_ref().is_some_and(|w| w.is_abandoned()) => {
-                    std::mem::forget(v);
-                    theirs.state.store(FAILED, Ordering::Release);
-                }
                 Ok(v) => {
                     *value = Some(v);
                     theirs.state.store(DONE, Ordering::Release);
@@ -1137,7 +1118,7 @@ impl Host {
     /// status line says so while it is not 0; it goes back down when a thread returns.
     #[must_use]
     pub fn wedged(&self) -> usize {
-        lock(&self.inner.workers).iter().filter(|w| w.running.load(Ordering::Acquire) && w.is_wedged() && !w.is_abandoned()).count()
+        lock(&self.inner.workers).iter().filter(|w| w.running.load(Ordering::Acquire) && w.is_wedged()).count()
     }
 
     /// How many times a host thread has wedged in this process (returned or not).

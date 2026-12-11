@@ -58,7 +58,7 @@ pub use player::{MapHeard, MapSpec};
 /// ([`Player::snapshot_links`]).
 pub use transit_audio_backend::LinkSnapshot;
 pub use transit_midi_io::TRANSPORT_CAPACITY;
-pub use transit_plugin_host::{GaveUp, LoadPhase, Quarantined, RELOG_EVERY, StuckCall, loading_text, seconds_text};
+pub use transit_plugin_host::{HiddenWindows, LoadPhase, RELOG_EVERY, StuckCall, loading_text, seconds_text};
 /// ADR 0018 F.2 (macOS): the process main thread becomes the plug-in main thread, and the UI frame
 /// runs what other threads queued for it.
 pub use transit_plugin_host::{

@@ -1,5 +1,5 @@
-//! Issue #205: a plug-in host thread stuck inside a plug-in shows a message naming the plug-in,
-//! with Save now, Give up and Later. A real device-free Player whose plug-in host the test holds;
+//! Issue #205 and ADR 0018 F.6: a plug-in host thread stuck inside a plug-in shows a message naming
+//! the plug-in, with Save now, Hide <plug-in>'s windows and Later. A real device-free Player whose plug-in host the test holds;
 //! the stuck call is a job that blocks on a channel the test releases (E49).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -21,16 +21,16 @@ struct T {
 
 impl Drop for T {
     fn drop(&mut self) {
-        // The held call returns, so its host thread parks or finishes.
+        // The held call returns, so its host thread goes on.
         self.release.take();
     }
 }
 
 impl T {
     /// An app whose plug-in host (request and creation timeout 200 ms) has a call into
-    /// "Guitar Rig 7" that does not return until the test releases it.
+    /// "Tape Hiss Pro" that does not return until the test releases it.
     fn stuck() -> T {
-        T::stuck_named("Guitar Rig 7", 1.0)
+        T::stuck_named("Tape Hiss Pro", 1.0)
     }
 
     /// [`T::stuck`] with the plug-in called `name`, at interface scale `zoom`.
@@ -117,27 +117,35 @@ impl T {
     }
 }
 
+/// F.6: the message names the plug-in and the call and says every plug-in waits; "Hide
+/// <plug-in>'s windows" closes it for that call and quarantines nothing: the thread still counts as
+/// not responding, and when the call returns the status line says the plug-ins answer again.
+/// Base failure: the button read "Give up on Tape Hiss Pro" and quarantined the thread
+/// (`given_up() == 1`). Negative control: `Act::Hide` pushing no dismissal: the message is still
+/// up after the click.
 #[test]
-fn the_message_names_the_plug_in_and_give_up_quarantines_it() {
+fn the_message_names_the_plug_in_and_hide_closes_it_without_quarantine() {
     let mut t = T::stuck();
     let layout = t.app.host_hang.layout.clone();
-    assert!(layout.lines[0].starts_with("Guitar Rig 7 has not returned from creating it"), "{:?}", layout.lines);
+    assert!(layout.lines[0].starts_with("Tape Hiss Pro has not returned from creating it"), "{:?}", layout.lines);
+    assert!(layout.lines[1].starts_with("Every plug-in waits until it returns"), "{:?}", layout.lines);
     assert!(layout.lines.iter().any(|l| l.contains("Audio keeps playing")), "{:?}", layout.lines);
     assert_eq!(layout.lines.iter().any(|l| l.contains("End Task")), cfg!(windows), "End Task is a Windows sentence: {:?}", layout.lines);
-    assert_eq!(layout.give_up_label, "Give up on Guitar Rig 7");
+    assert_eq!(layout.hide_label, "Hide Tape Hiss Pro's windows");
     let report = t.app.diagnostics_report(0.0).render(&crate::diagnostics::Redaction::default());
-    assert!(report.contains("Plug-in host: Guitar Rig 7 stuck in creating it"), "{report}");
-    t.click(layout.give_up.expect("the Give up button"));
-    assert_eq!(t.host.given_up(), 1, "the stuck thread was given up on");
-    assert!(t.app.status.starts_with("Gave up on Guitar Rig 7"), "{}", t.app.status);
+    assert!(report.contains("Plug-in host: Tape Hiss Pro stuck in creating it"), "{report}");
+    t.click(layout.hide.expect("the Hide button"));
+    assert!(t.app.status.starts_with("Asked the plug-in windows to hide; transit keeps waiting for Tape Hiss Pro"), "{}", t.app.status);
     assert!(t.app.host_hang.layout.lines.is_empty(), "the message is gone");
-    // Later frames do not report the thread as having returned.
     t.frames(5);
-    assert!(t.app.status.starts_with("Gave up on Guitar Rig 7"), "{}", t.app.status);
-    // New plug-ins load on the fresh thread.
-    assert_eq!(t.host.submit(|_| 1).wait(Duration::from_secs(5)), Some(1));
-    let report = t.app.diagnostics_report(0.0).render(&crate::diagnostics::Redaction::default());
-    assert!(report.contains("(given up: its plug-ins are quarantined until transit restarts)"), "{report}");
+    assert!(t.app.host_hang.layout.lines.is_empty(), "and stays gone while the call runs");
+    assert_eq!(t.host.wedged(), 1, "nothing is quarantined: the thread still counts as not responding");
+    // The call returns: the host answers again and the status line says so.
+    t.release.take();
+    let back = t.frames_until(Duration::from_secs(5), |t| t.host.wedged() == 0);
+    assert!(back, "the thread returned");
+    t.frames(3);
+    assert!(t.app.status.starts_with("The plug-in that was not responding has returned"), "{}", t.app.status);
 }
 
 #[test]
@@ -151,28 +159,27 @@ fn later_hides_the_message_for_that_thread_and_save_now_saves() {
     let save = t.app.host_hang.layout.save.expect("Save now");
     t.click(save);
     assert!(path.exists(), "Save now saved the session");
-    assert!(t.app.status.starts_with("Saved; Guitar Rig 7 keeps"), "{}", t.app.status);
+    assert!(t.app.status.starts_with("Saved; Tape Hiss Pro and the plug-ins waiting for it keep"), "{}", t.app.status);
     let later = t.app.host_hang.layout.later.expect("Later");
     t.click(later);
     assert!(t.app.host_hang.layout.lines.is_empty(), "Later hides it");
     t.frames(5);
     assert!(t.app.host_hang.layout.lines.is_empty(), "and it stays hidden for that thread");
-    assert_eq!(t.host.given_up(), 0, "Later gives up on nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The dialog layout gate (#735) on the plug-in-not-responding window, at 1x and 1.5x, with a
-/// plug-in name long enough to wrap every line of the message and the Give up label.
+/// plug-in name long enough to wrap every line of the message and the Hide label.
 #[test]
 fn the_message_keeps_its_buttons_whole_with_the_longest_plug_in_name() {
     let layer = crate::layout_gate::modal_window(crate::host_hang::TITLE);
     for zoom in crate::layout_gate::SCALES {
-        let name = "Guitar Rig With A Very Long Plug-in Name That Wraps Over Several Lines Of The Message 7";
+        let name = "Tape Hiss Pro With A Very Long Plug-in Name That Wraps Over Several Lines Of The Message 7";
         let mut t = T::stuck_named(name, zoom);
         crate::layout_gate::watch(&t.ctx, layer);
         t.frames(10);
         assert_eq!(t.ctx.pixels_per_point(), zoom);
-        assert!(t.app.host_hang.layout.give_up_label.contains(name));
+        assert!(t.app.host_hang.layout.hide_label.contains(name));
         crate::layout_gate::assert_clean(&t.ctx, layer);
     }
 }
@@ -181,7 +188,7 @@ fn the_message_keeps_its_buttons_whole_with_the_longest_plug_in_name() {
 /// stops answering, its buttons work; Later returns to About, which still holds the app.
 #[test]
 fn the_message_sits_over_an_open_dialog_and_its_buttons_work() {
-    let mut t = T::stuck_with("Guitar Rig 7", 1.0, |app| app.about.open = true);
+    let mut t = T::stuck_with("Tape Hiss Pro", 1.0, |app| app.about.open = true);
     assert!(t.app.about.open, "About is open under the message");
     let top = crate::theme::modal_window_layer(crate::host_hang::TITLE);
     assert!(crate::modal::is_top(&t.ctx, top), "the message is the top dialog");
@@ -193,13 +200,14 @@ fn the_message_sits_over_an_open_dialog_and_its_buttons_work() {
     assert!(crate::modal::is_top(&t.ctx, crate::theme::modal_window_layer("About transit")), "About holds the app again");
 }
 
-/// Give up works over an open dialog too.
+/// Hide works over an open dialog too.
 #[test]
-fn give_up_works_over_an_open_dialog() {
-    let mut t = T::stuck_with("Guitar Rig 7", 1.0, |app| app.about.open = true);
-    let give_up = t.app.host_hang.layout.give_up.expect("Give up");
-    t.click(give_up);
-    assert_eq!(t.host.given_up(), 1, "Give up, clicked over About, gave up on the thread");
+fn hide_works_over_an_open_dialog() {
+    let mut t = T::stuck_with("Tape Hiss Pro", 1.0, |app| app.about.open = true);
+    let hide = t.app.host_hang.layout.hide.expect("Hide");
+    t.click(hide);
+    assert!(t.app.status.starts_with("Asked the plug-in windows to hide"), "Hide, clicked over About, ran: {}", t.app.status);
+    assert!(t.app.host_hang.layout.lines.is_empty());
     assert!(t.app.about.open);
 }
 
@@ -208,7 +216,7 @@ fn give_up_works_over_an_open_dialog() {
 /// or cancel the question, nor Enter answer it.
 #[test]
 fn the_message_owns_the_keys_from_the_frame_it_comes_back() {
-    let mut t = T::stuck_with("Guitar Rig 7", 1.0, |_| {});
+    let mut t = T::stuck_with("Tape Hiss Pro", 1.0, |_| {});
     let later = t.app.host_hang.layout.later.expect("Later");
     t.click(later);
     assert!(t.app.host_hang.layout.lines.is_empty(), "Later hid the message");

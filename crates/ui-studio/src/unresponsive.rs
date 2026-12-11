@@ -1,4 +1,4 @@
-//! The unresponsive-plug-in marker (#213), shared by a stuck or given-up host thread (#205) and a
+//! The unresponsive-plug-in marker (#213), shared by a stuck host thread (#205) and a
 //! render worker hung inside a plug-in (#190, K89). One state per plug-in slot, one text
 //! ([`UNRESPONSIVE`]) and one hover explanation, read by the mixer insert row, the device card and
 //! the arrange track header. The state is polled from the engine each frame; nothing here
@@ -12,33 +12,35 @@ use transit_playback::StuckCall;
 /// Why a plug-in does not answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hang {
-    /// Its plug-in host thread is stuck past the watchdog budget, or was given up on (#205).
+    /// Its plug-in host thread is stuck past the watchdog budget (#205).
     HostThread,
     /// A render worker holds its strip and does not return from `process` (#190).
     Worker,
 }
 
 /// What the marker explains, for the plug-in `name`. `calls` are the host's stuck calls
-/// (`Player::plugin_host_stuck`); the one whose plug-in is `name` is named with how long it has
-/// been stuck, or, once given up on, said to be given up. No such call: no call and no choice are
-/// named (the thread's call has returned, or another thread's call is not this plug-in's).
+/// (`Player::plugin_host_stuck`): the one whose plug-in is `name` is named with how long it has
+/// been stuck; otherwise the plug-in waits for the one the host thread is inside (ADR 0018 F.1: one
+/// plug-in main thread), which is named. No stuck call: no call and no choice are named (the call
+/// has just returned).
 pub(crate) fn tip(hang: Hang, name: &str, calls: &[StuckCall]) -> String {
     match hang {
-        Hang::HostThread => match calls.iter().find(|s| &*s.plugin == name) {
-            Some(s) if !s.given_up => format!(
-                "{name} is {}: its plug-in host thread has not returned from {} in {} for {} s. Audio keeps playing, and saving keeps the state this plug-in had when it was last read. Choose Later or Give up in the message window, or save and restart transit if it does not recover.",
+        Hang::HostThread => match (calls.iter().find(|s| &*s.plugin == name), calls.first()) {
+            (Some(s), _) => format!(
+                "{name} is {}: the plug-in host has not returned from {} in {} for {} s. Audio keeps playing, and saving keeps the state this plug-in had when it was last read. Choose Later or Hide its windows in the message window, or save and restart transit if it does not recover.",
                 UNRESPONSIVE.to_lowercase(),
                 s.call,
                 s.plugin,
                 s.stuck_for.as_secs()
             ),
-            Some(_) => format!(
-                "{name} is {}: you gave up on its plug-in host thread, so it stays quarantined until transit restarts. Audio keeps playing, and saving keeps the state this plug-in had when it was last read. Save and restart transit to use it again.",
-                UNRESPONSIVE.to_lowercase()
+            (None, Some(s)) => format!(
+                "{name} is {}: it waits for {}, which has not returned from {} for {} s; every plug-in waits until it does. Audio keeps playing, and saving keeps the state this plug-in had when it was last read.",
+                UNRESPONSIVE.to_lowercase(),
+                s.plugin,
+                s.call,
+                s.stuck_for.as_secs()
             ),
-            // No stuck record carries this plug-in's name (another thread's call, or a parked thread):
-            // no call and no choice is named.
-            None => format!("{name} is {} on its host thread.", UNRESPONSIVE.to_lowercase()),
+            (None, None) => format!("{name} is {} on its host thread.", UNRESPONSIVE.to_lowercase()),
         },
         Hang::Worker => format!(
             "A render worker is stuck inside a plug-in on this track ({name} may be the one), so the track is silent. Close the audio device or choose Reconnect to retire the worker."
