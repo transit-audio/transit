@@ -838,6 +838,14 @@ impl StudioApp {
         if early > 0 {
             *report = append_note(report, "; ", &before_count_in_note(early));
         }
+        // Never expected (the snapshot queue holds every controller value the player keeps), but
+        // never silent, and told apart from lost events (ADR 0069 section 4.3, S1).
+        let lost = self.player.as_ref().map_or(0, transit_playback::Player::midi_held_lost);
+        if lost > 0 {
+            let n = usize::try_from(lost).unwrap_or(usize::MAX);
+            let note = format!("{} held when the take started not kept: the controller snapshot queue was full", counted(n, "controller value"));
+            *report = append_note(report, "; ", &note);
+        }
     }
 
     /// The report, selection and take lanes after a MIDI pass placed `ids` (none: nothing played).
