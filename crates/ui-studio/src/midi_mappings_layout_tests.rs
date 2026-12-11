@@ -557,3 +557,42 @@ fn the_empty_window_stays_inside_the_padding_at_its_smallest_size() {
         assert!(area[3] - area[1] >= 3.0 * ROW - TOL, "the row area keeps three rows of room at {ppp} ppp: {area:?}");
     }
 }
+
+/// A draft row that already stays on a device (its chip) with the parameter not chosen yet, on a
+/// track with a long name; with `mapped` one stored mapping on another track.
+fn chip_rig(ppp: f32, mapped: bool) -> Rig {
+    let mut r = Rig::new(ppp, None);
+    if mapped {
+        r.rows(1);
+    }
+    let made = r.app.run("track.new", json!({"kind": "audio", "format": "stereo", "name": "Instrument Rack Lead Pad 1"})).unwrap();
+    let t = TrackId(made["tracks"][0].as_u64().unwrap());
+    open_default(&mut r);
+    r.app.midi_learn.edit.draft =
+        Some(midi_learn::Draft { device: Some((t, transit_model::AutoParam::INSTRUMENT_SLOT)), ..midi_learn::Draft::new() });
+    r.frames(6);
+    r
+}
+
+#[test]
+fn choose_target_is_whole_beside_the_device_chip_with_no_mapping() {
+    for ppp in [1.0, 1.5, 2.0] {
+        let r = chip_rig(ppp, false);
+        assert!(r.texts.iter().any(|(t, ..)| t.starts_with("Instrument Rack")), "the chip is drawn at {ppp} ppp");
+        let hint = r.texts.iter().find(|(t, ..)| t.starts_with("Choose t")).cloned().expect("the hint is drawn");
+        assert_eq!(hint.0, "Choose target", "the hint is cut beside the chip at {ppp} ppp");
+        assert!(hint.2.expand(TOL).contains_rect(hint.1), "the hint {:?} is cut by its clip {:?} at {ppp} ppp", hint.1, hint.2);
+    }
+}
+
+#[test]
+fn the_columns_match_with_the_device_chip_and_no_mapping_or_one() {
+    for ppp in [1.0, 1.5, 2.0] {
+        let (empty, one) = (chip_rig(ppp, false), chip_rig(ppp, true));
+        let x = |r: &Rig, name: &str| r.texts.iter().filter(|(t, ..)| t == name).map(|t| t.1.min.x).fold(f32::INFINITY, f32::min);
+        for header in ["Port", "Source", "Target", "Range", "Scope"] {
+            assert!((x(&empty, header) - x(&one, header)).abs() <= TOL, "the {header} column starts elsewhere beside the chip at {ppp} ppp");
+        }
+        assert!(same(frame_of(&empty).win, frame_of(&one).win), "the window differs beside the chip at {ppp} ppp");
+    }
+}

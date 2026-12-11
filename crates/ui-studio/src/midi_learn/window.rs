@@ -132,6 +132,12 @@ pub struct StretchWidths {
 /// buttons as egui sizes a button (its label and `chrome.button.padding` a side), so no label is
 /// cut at any scale or with any font.
 pub fn stretch_widths(ctx: &egui::Context, rows: &[Row]) -> StretchWidths {
+    stretch_widths_for(ctx, rows, 0.0)
+}
+
+/// [`stretch_widths`] with the least Target width the draft row asks for (its chip and the whole
+/// hint; 0 when it has no chip).
+pub fn stretch_widths_for(ctx: &egui::Context, rows: &[Row], draft_target: f32) -> StretchWidths {
     let font = crate::theme::mono(ctx, 12.0);
     let chars = |n: usize| ctx.fonts_mut(|fonts| fonts.layout_no_wrap("0".repeat(n), font.clone(), Color32::WHITE).size().x) + 4.0;
     let longest = |f: &dyn Fn(&Row) -> &str, lo: f32, hi: f32| {
@@ -146,7 +152,7 @@ pub fn stretch_widths(ctx: &egui::Context, rows: &[Row]) -> StretchWidths {
         // The first column's text starts at the rows' left inset.
         port: longest(&|r| r.port.as_str(), chars(MIN_PORT_CHARS), MAX_PORT) + cells::ROW_INSET,
         source: longest(&|r| r.source.as_str(), MIN_SOURCE, MAX_SOURCE),
-        target: longest(&|r| r.target.as_str(), chars(MIN_TARGET_CHARS), MAX_TARGET),
+        target: longest(&|r| r.target.as_str(), chars(MIN_TARGET_CHARS).max(draft_target.min(MAX_TARGET)), MAX_TARGET),
         scope: widest(&mut SCOPE_LABELS.iter().map(|l| crate::chrome_pick::face_width(ctx, l))),
         learn: widest(&mut LEARN_LABELS.iter().map(|&(l, go)| cells::button_width(ctx, l, go))),
         last: widest(&mut LAST_LABELS.iter().map(|&(l, go)| cells::button_width(ctx, l, go))),
@@ -324,7 +330,8 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     if rows.is_empty() && app.midi_learn.edit.draft.is_none() && !app.midi_learn.edit.dismissed {
         app.midi_learn.edit.draft = Some(Draft::new());
     }
-    let cols = stretch_widths(ctx, &rows);
+    let draft_chip = app.midi_learn.edit.draft.clone().and_then(|d| table::chip_text(app, &d));
+    let cols = stretch_widths_for(ctx, &rows, draft_chip.map_or(0.0, |c| table::draft_target_floor(ctx, &c)));
     let measured = app.midi_learn.window_measured;
     let screen = ctx.content_rect().size();
     let bounds = window_bounds(screen, cols, measured);
