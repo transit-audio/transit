@@ -397,3 +397,47 @@ fn the_served_sync_outputs_are_the_first_entry_of_each_connected_port() {
         [("Out", true, false, false, false, 4.0), ("Clock only", false, false, true, true, 0.0)]
     );
 }
+
+/// ADR 0069 section 1.4: MMC Record Exit follows the Record button. During a latched pass it
+/// punches out and playback continues (RecordEnding, then the take placed while playing); a second
+/// Exit in the same batch is not taken as a new Record.
+#[test]
+fn record_exit_punches_out_and_playback_continues() {
+    use crate::host::lifecycle::TransportPhase;
+    let engine = Engine::default();
+    let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
+    let mut a = StudioApp::new(engine, Some(player), Services::default());
+    let track = a.run("track.new", json!({"kind":"midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    a.run("mix.record_arm", json!({"tracks":[track],"value":true})).unwrap();
+    let step = |a: &mut StudioApp| {
+        a.player.as_ref().unwrap().step_device_free();
+        let at = a.host_now;
+        a.step_host(0.0, 0.0, at);
+    };
+    // timing: stall bounds on device-free blocks; each wait requires the named phase.
+    a.run("transport.play", json!({})).unwrap();
+    for _ in 0..40 {
+        if a.lifecycle.phase == TransportPhase::Playing {
+            break;
+        }
+        step(&mut a);
+    }
+    a.run("transport.record", json!({})).unwrap();
+    for _ in 0..40 {
+        if matches!(a.lifecycle.phase, TransportPhase::Recording { .. }) {
+            break;
+        }
+        step(&mut a);
+    }
+    assert!(matches!(a.lifecycle.phase, TransportPhase::Recording { .. }), "{:?}", a.lifecycle.phase);
+    a.player.as_ref().unwrap().hold_notices(true);
+    a.dispatch_midi_buttons(vec![event(&mmc(7), 0), event(&mmc(7), 1)]);
+    assert!(matches!(a.lifecycle.phase, TransportPhase::RecordEnding { .. }), "{:?}", a.lifecycle.phase);
+    assert!(a.lifecycle.deferred.is_empty(), "the second Exit is not a deferred Record");
+    a.player.as_ref().unwrap().hold_notices(false);
+    for _ in 0..10 {
+        step(&mut a);
+    }
+    assert_eq!(a.lifecycle.phase, TransportPhase::Playing);
+    assert!(a.player.as_ref().unwrap().is_playing() && !a.record_engaged());
+}
