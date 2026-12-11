@@ -80,8 +80,8 @@ fn sorted_events(s: &Session, t: &Track, rack: Option<&Track>, pos: Samples, fra
         if overflow {
             // One sample holds more events than the scratch: stream it rank by rank, each rank in
             // visit order (the delivery order within a rank). One visit per rank and track: with
-            // the failed fill, at most 1 + 6 x 2 = 13 visits of the block, only for such a sample.
-            for rank in 0..=RANK_ON {
+            // the failed fill, at most 1 + 7 x 2 = 15 visits of the block, only for such a sample.
+            for rank in 0..=RANK_LAST {
                 for (track, from_rack, dest) in tracks {
                     let Some(track) = track else { continue };
                     visit_ranked_clip_events(s, track, dest, pos, frames, |at, r, event| {
@@ -106,11 +106,14 @@ fn sorted_events(s: &Session, t: &Track, rack: Option<&Track>, pos: Samples, fra
 }
 
 /// Same-time ranks (ADR 0071 C1): at one sample, note-offs and clip-end releases, then bank select
-/// (CC 0, then CC 32), then program changes, then every other controller, then note-ons. A note
+/// (CC 0, then CC 32), then program changes, then every other controller, then note-ons, then
+/// polyphonic key pressure (it belongs to a sounding note, so it follows the note's on). A note
 /// whose on and off round to the same sample has both in the note-on rank, on first.
 const RANK_OFF: u8 = 0;
-/// The note-on rank, the last of [`same_time_rank`].
+/// The note-on rank.
 const RANK_ON: u8 = 5;
+/// The last rank: polyphonic key pressure.
+const RANK_LAST: u8 = 6;
 
 /// The rank of a clip controller message at its sample (see [`RANK_OFF`]).
 fn same_time_rank(msg: [u8; 3]) -> u8 {
@@ -118,6 +121,7 @@ fn same_time_rank(msg: [u8; 3]) -> u8 {
         (0xB0, 0) => 1,
         (0xB0, 32) => 2,
         (0xC0, _) => 3,
+        (0xA0, _) => RANK_LAST,
         _ => 4,
     }
 }

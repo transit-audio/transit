@@ -144,6 +144,17 @@ fn a_pedal_down_and_a_note_at_one_tick_press_the_pedal_first() {
 }
 
 #[test]
+fn poly_pressure_on_a_notes_own_tick_follows_the_note_on() {
+    // Polyphonic key pressure belongs to a sounding note: at its note's tick it comes after the
+    // note-on (a synth drops pressure for a key that is not sounding), the other controllers before.
+    let (mut s, t) = instrument_session();
+    let seq = Sequence { notes: vec![note(60, 40, 10)], ctrls: vec![ctrl(40, CtrlKind::PolyPressure(60), 50), ctrl(40, CtrlKind::Cc(1), 64)] };
+    add_clip(&mut s, t, 0, 48_000, seq);
+    let heard = play(&s, t, 512, 2048);
+    assert_eq!(at(&heard, 1000), [Heard::Msg([0xB0, 1, 64]), Heard::On(60), Heard::Msg([0xA0, 60, 50])]);
+}
+
+#[test]
 fn bank_select_then_program_then_other_controllers_at_one_sample() {
     // Two clips sounding at tick 20 (sample 500). A stores volume, then program 5; B stores
     // modulation, then CC 32, then CC 0. The order is bank (B's CC 0, then CC 32), program (A),

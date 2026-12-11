@@ -90,7 +90,8 @@ sends it at `H + destination offset`.
   rendered-ahead block); the new lap or position starts again every note that sounds across it
   (`chase`). The same chase runs at play start.
 - **Same-time order** (ADR 0071 C1): at one sample a track's clips send note-offs and clip-end releases, then controllers
-  (bank select CC 0, then CC 32, then program, then the rest in stored order), then note-ons, to the instrument, the MIDI
+  (bank select CC 0, then CC 32, then program, then the rest in stored order), then note-ons, then polyphonic key pressure
+  (it belongs to a sounding note), to the instrument, the MIDI
   effects and an external port alike (`same_time_rank`, applied by the sort in `sorted_events`). A note whose on and off
   round to one sample keeps on-then-off.
 - **Clip end** (#94): a pedal (CC 64, 66, 67, 69) that a clip's last event on a destination channel leaves down gets value 0
