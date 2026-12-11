@@ -899,6 +899,10 @@ fn step_consolidated_bounce(app: &mut StudioApp, ctx: &egui::Context) {
             if let Some(notice) = done.notice {
                 status.push_str(&format!(". {notice}"));
             }
+            // ADR 0018 E.4: the hosted inserts and instruments that rendered silent or partly.
+            for entry in &done.plugin_issues {
+                status.push_str(&format!(" {entry}"));
+            }
             status
         }
         Some(Err(e)) => e,
@@ -923,7 +927,12 @@ fn step_path_bounce(app: &mut StudioApp, ctx: &egui::Context) {
             let empty: Vec<&str> = done.stems.iter().filter(|s| s.empty).map(|s| s.path.as_str()).collect();
             app.finish.layout.last_bounce = Some(json!({"dir": dir, "files": done.stems.len(), "empty": empty}));
             let note = if empty.is_empty() { String::new() } else { format!("; silent: {}", empty.join(", ")) };
-            format!("Exported {} stems to {dir}{note}", done.stems.len())
+            let mut status = format!("Exported {} stems to {dir}{note}", done.stems.len());
+            // ADR 0018 E.4: the hosted inserts and instruments that rendered silent or partly.
+            for entry in &done.plugin_issues {
+                status.push_str(&format!(" {entry}"));
+            }
+            status
         }
         Err(e) => e.to_string(),
     });
