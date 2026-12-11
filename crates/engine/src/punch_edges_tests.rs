@@ -602,6 +602,25 @@ fn a_merged_pass_over_a_held_existing_pedal_writes_nothing_at_its_end() {
     assert_eq!(sustain(&e, id), vec![(960, 127), (2_400, 127), (5_760, 0)]);
 }
 
+/// A take recorded over a later repeat of a looped MIDI clip (loop of 48,000, the clip 192,000
+/// long, the take from 120,000 to 150,000) is heard where it was played, and the looped clip still
+/// plays before it: a looped clip is never merged into (section 4.1, "over a loop, the take is a
+/// clip of its own"), so its loop neither hides the take's events past the loop's end nor repeats
+/// them. Base (main and this branch before the fix): merged into the looped clip, and the take's
+/// note is never heard. Control: the looped-clip exclusion removed from `prepare`'s merge choice.
+#[test]
+fn a_take_over_a_later_repeat_of_a_looped_clip_is_a_clip_of_its_own_and_heard() {
+    let (mut e, t) = engine();
+    let id = old_clip(&mut e, t, 0, 192_000, vec![note(48, 0, 40)], vec![]);
+    e.session_mut().find_clip_mut(id).unwrap().set_loop(Some(transit_model::ClipLoop { start: 0, end: 48_000 }));
+    let ids = record(&mut e, &punch(120_000, 150_000), &[on(t, 2_000, 60), off(t, 3_000, 60)], &[]);
+    let heard = hear(e.session(), t, 0, 192_000, 256);
+    let ons = |pitch: u8| heard.iter().filter(|(_, h)| *h == Heard::On(pitch)).map(|(f, _)| *f).collect::<Vec<_>>();
+    assert_eq!(ons(60), vec![122_000], "the take's note, once, where it was played (merged: {})", ids == vec![id]);
+    assert_eq!(ons(48), vec![0, 48_000, 96_000], "the loop's repeats before the take");
+    assert_ne!(ids, vec![id], "not merged into the looped clip");
+}
+
 #[test]
 fn ticks_are_25_samples_here() {
     let s = Session::default();

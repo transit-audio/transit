@@ -247,6 +247,12 @@ pub(crate) fn exit(s: &mut Session, before: &Track, track: TrackId, e: Samples, 
     restores.sort_by_key(|((_, at), _)| *at);
     let (first, nearest) = ticks_of(e, &tempo, sr);
     let Some(clip) = s.find_clip_mut(target) else { return };
+    // A looped clip resumes at a loop phase: a restore written into it would sound at that phase
+    // every cycle, and the old state is read from first-cycle positions only. No restore is
+    // written; the take's own clip end still releases its pedals.
+    if clip.looping.is_some_and(|l| l.is_valid()) {
+        return;
+    }
     let base = tempo.samples_to_ticks(clip.start, sr);
     let ClipContent::Midi { sequence } = &mut clip.content else { return };
     let mut written: Vec<CtrlEvent> = Vec::new();
