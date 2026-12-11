@@ -228,6 +228,7 @@ impl StudioApp {
             // (ADR 0052 decision 8); a pass without one carries `Some(0)`.
             count_in: Some(count_in.filter(|_| play.is_some()).map_or(0, |c| c.frames)),
             pass_id: self.pass_id,
+            punch_in: false,
         });
     }
 
@@ -563,6 +564,7 @@ impl StudioApp {
             end: None,
             count_in: Some(count_in.or(self.sim_count_in_plan).map_or(0, |c| c.frames)),
             pass_id,
+            punch_in: false,
         });
         // The audio take and the MIDI pass share one latch; either's applied start is the real one.
         let latch = finished
@@ -619,7 +621,7 @@ impl StudioApp {
         // The audio and the MIDI are numbered as one pass, from the session before either is
         // placed (ADR 0039 amendment, B.5).
         let midi_pass =
-            midi.as_ref().map(|_| transit_engine::io::MidiPass { plan: &plan, events: &events, stop: midi_end - plan.start, wrap: self.take_cycle });
+            midi.as_ref().map(|_| transit_engine::io::MidiPass { plan: &plan, events: &events, stop: midi_end - plan.start, wrap: self.take_cycle, held: &[] });
         let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
         let mut placed = Vec::new();
         if audio {

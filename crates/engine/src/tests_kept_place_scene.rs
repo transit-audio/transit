@@ -144,7 +144,7 @@ pub(super) fn write_journal_at(path: &Path, plan: &Recording, latch: u64, tracks
 
 /// Place the scene's pass as Stop places it.
 pub(super) fn stop(sc: &mut Scene) -> PassPlaced {
-    let midi = MidiPass { plan: &sc.plan, events: &sc.events, stop: sc.stop, wrap: sc.plan.cycle };
+    let midi = MidiPass { plan: &sc.plan, events: &sc.events, stop: sc.stop, wrap: sc.plan.cycle, held: &[] };
     let placed = place_pass(&mut sc.e, &sc.plan, sc.takes.clone(), true, Some(midi));
     assert_eq!(placed.refused, None, "Stop places the pass");
     placed
@@ -152,7 +152,7 @@ pub(super) fn stop(sc: &mut Scene) -> PassPlaced {
 
 /// Refuse the scene's pass as Stop refuses it, with the identity `pass`, and retain it under `root`.
 pub(super) fn keep(mut sc: Scene, root: &Path, pass: PassId) -> Kept {
-    let midi = MidiPass { plan: &sc.plan, events: &sc.events, stop: sc.stop, wrap: sc.plan.cycle };
+    let midi = MidiPass { plan: &sc.plan, events: &sc.events, stop: sc.stop, wrap: sc.plan.cycle, held: &[] };
     let placed = place_pass_as(&mut sc.e, &sc.plan, sc.takes.clone(), true, Some(midi), Some(pass));
     assert!(placed.refused.is_some(), "the pass is refused");
     let kept = placed.kept.expect("the refusal says what it tagged");

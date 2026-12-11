@@ -71,7 +71,7 @@ fn a_pass_refused_by_its_midi_leaves_no_copy_or_trim_in_the_journal() {
     // Played inside the punch, so the pass has a MIDI clip to place.
     let events = notes(m, &[0], L / 2);
     let logged = e.journal.len();
-    let placed = place_pass(&mut e, &p, vec![take(&dir, a, 1, L)], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+    let placed = place_pass(&mut e, &p, vec![take(&dir, a, 1, L)], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
     assert_eq!(placed.refused.as_deref(), Some("the MIDI clip could not be placed on M"));
     assert_eq!(e.journal.len(), logged, "nothing of the abandoned placement logged: {:?}", &e.journal[logged.min(e.journal.len())..]);
 }

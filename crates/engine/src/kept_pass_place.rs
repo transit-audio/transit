@@ -171,7 +171,7 @@ fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Resu
     // The retained plan's timing only: its take paths and journal path are not used.
     let plan = Recording { end: v.manifest.end, takes: Vec::new(), midi_journal: None, midi_placed: false, ..v.plan.clone() };
     let midi = match (&v.manifest.journal, v.manifest.midi_stop) {
-        (Some(_), Some(stop)) => Some(MidiPass { plan: &plan, events: &events, stop, wrap: plan.cycle }),
+        (Some(_), Some(stop)) => Some(MidiPass { plan: &plan, events: &events, stop, wrap: plan.cycle, held: &[] }),
         (Some(_), None) => return Err(Stop::Damaged(Damage("the Stop held notes end at is not set".into()))),
         (None, _) => None,
     };

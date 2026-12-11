@@ -144,7 +144,7 @@ pub(in crate::kept_pass) fn refused(dir: &Path, root: &Path, setup: Setup) -> Ke
     }
     e.execute("track.delete", &json!({"tracks": [b.0]})).unwrap();
     let events = crate::midi_journal::read(&journal).unwrap().events();
-    let midi = setup.midi.then(|| MidiPass { plan: &plan, events: &events, stop: FRAMES, wrap: None });
+    let midi = setup.midi.then(|| MidiPass { plan: &plan, events: &events, stop: FRAMES, wrap: None, held: &[] });
     let placed = place_pass_as(&mut e, &plan, takes, true, midi, Some(setup.pass));
     assert!(placed.refused.is_some(), "the pass is refused");
     let kept = placed.kept.expect("the refusal says what it tagged");

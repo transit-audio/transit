@@ -92,7 +92,7 @@ fn midi_merged_or_placed_on_a_frozen_track_refuses_the_whole_pass() {
         let journal = dir.join(format!("Audio Files/Song_{n}.midijournal"));
         let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, None, L) };
         let events = notes(m, &[0], 1_000);
-        let placed = place_pass(&mut e, &p, vec![fa.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+        let placed = place_pass(&mut e, &p, vec![fa.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
         let why = frozen_why(&e, m);
         assert_eq!(placed.midi, MidiOutcome::Refused, "under {under}");
         assert!(e.session().track(a).unwrap().clips().is_empty(), "under {under}: the audio is not placed alone");
@@ -131,7 +131,7 @@ fn stop_checks_destinations_of_unreadable_and_empty_takes() {
             let before = e.session().clone();
             let events = notes(m, &[0], 1_000);
             let placed = crate::file_access::confine(roots.as_ref(), || {
-                place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }))
+                place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }))
             });
             if frozen {
                 assert_eq!(e.session().tracks, before.tracks, "all playlists, clips and take numbers stay unchanged");
