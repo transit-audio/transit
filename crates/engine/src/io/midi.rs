@@ -188,6 +188,7 @@ pub(super) fn export_consolidated_midi_track(s: &Session, track: TrackId) -> Res
     };
     if origin < 0 {
         let shift = origin.saturating_neg();
+        // pitch: kept the import shifts time only
         for n in &mut sequence.notes {
             n.start = n.start.saturating_add(shift).max(0);
         }

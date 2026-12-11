@@ -58,6 +58,7 @@ pub fn split_clip(clip: &Clip, at: Samples, new_id: ClipId, t: TimeCtx<'_>) -> O
         ls.ctrls.retain(|c| c.tick < boundary);
         rs.notes.retain(|n| n.start >= boundary);
         rs.ctrls.retain(|c| c.tick >= boundary);
+        // pitch: kept a split shifts time only
         for n in &mut rs.notes {
             n.start -= boundary;
         }
@@ -91,7 +92,7 @@ pub(crate) fn trim_start(clip: &mut Clip, to: Samples, t: TimeCtx<'_>) {
     if let ClipContent::Midi { sequence } = &mut clip.content {
         let shift = grid.map_or_else(|| t.ticks(old.saturating_add(phase)) - t.ticks(old), |(ticks, _)| ticks);
         if shift != 0 {
-            sequence.notes.iter_mut().for_each(|n| n.start -= shift);
+            sequence.notes.iter_mut().for_each(|n| n.start -= shift); // pitch: kept a trim shifts time only
             sequence.ctrls.iter_mut().for_each(|c| c.tick -= shift);
         }
         match grid {

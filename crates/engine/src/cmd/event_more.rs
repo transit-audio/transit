@@ -288,7 +288,7 @@ fn select_split(e: &mut Engine, p: &Value) -> Result<Value> {
         if let Some(cl) = s.find_clip_mut(cid)
             && let ClipContent::Midi { sequence } = &mut cl.content
         {
-            sequence.notes = rest;
+            sequence.notes = rest; // pitch: kept the split moves notes out whole
             sequence.ctrls = rest_ctrls;
         }
         let nt = match new_tracks.get(&t.0) {
@@ -791,7 +791,7 @@ fn retro_record(e: &mut Engine, p: &Value) -> Result<Value> {
     let performance = seq.clone();
     let quantized = s.edit.flag("midi.input_quantize");
     if quantized {
-        transit_midi::ops::quantize(&mut seq.notes, &quantize_opts(s));
+        transit_midi::ops::quantize(&mut seq.notes, &quantize_opts(s)); // pitch: kept input quantize moves time only
         seq.sort();
     }
     let start = s.tempo.tick_to_samples(clip_tick, sr);

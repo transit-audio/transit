@@ -127,7 +127,7 @@ pub fn quantize_with_seed(notes: &mut [Note], opts: &QuantizeOptions, seed: u64)
 /// dropped, so the slice length is unchanged); notes pushed past either end pile up on 0 or 127.
 pub fn transpose(notes: &mut [Note], semitones: i32) {
     for n in notes.iter_mut() {
-        n.pitch = i32::from(n.pitch).saturating_add(semitones).clamp(0, 127) as u8;
+        n.pitch = i32::from(n.pitch).saturating_add(semitones).clamp(0, 127) as u8; // pitch: edit_notes (callers pass notes inside it)
     }
 }
 
@@ -264,10 +264,11 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
 ///
 /// Every command that can change a stored note's pitch goes through here (transpose, constrain,
 /// a move up or down, a note edit, a bake of the track's Transpose), so a new editor inherits the
-/// aftertouch handling instead of repeating it.
+/// aftertouch handling instead of repeating it; `crates/engine/tests/pitch_writes.rs` catches a
+/// mutable note access that does not say it is inside this operation or keeps every pitch.
 pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) -> R {
     let before = seq.notes.clone();
-    let out = edit(&mut seq.notes);
+    let out = edit(&mut seq.notes); // pitch: edit_notes
     follow_pitch_changes(&mut seq.ctrls, &before, &seq.notes);
     seq.sort();
     out
