@@ -59,15 +59,17 @@ fn a_half_speed_start_refused_before_submission_leaves_normal_speed() {
     assert_eq!(speeds(&app), (Speed::Normal, 1.0), "Play plays at normal speed");
 }
 
-/// R2: HalfSpeed from Stopped is submitted, then its Play is refused by the audio side (a Low
-/// Latency change supersedes the session under it): the group ends in Stopped with normal speed,
-/// on the Player too. Before S2g the half speed stayed.
+/// R2: HalfSpeed from Stopped is submitted, then its Play is refused by the audio side (a newer
+/// session published under it; the test publishes it itself, since a Low Latency change now waits
+/// for `sync_allowed()`, ADR 0062's ruling of 2026-12-11): the group ends in Stopped with normal
+/// speed, on the Player too. Before S2g the half speed stayed.
 #[test]
 fn a_refused_half_speed_play_returns_to_normal_speed() {
     let mut app = app();
     app.run("track.new", json!({"kind": "audio"})).unwrap();
     assert_eq!(app.run("transport.half_speed", json!({})).unwrap()["transport"], "submitted");
-    app.run("options.low_latency", json!({"value": true})).unwrap();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert!(app.sync_player_session(), "the newer session is published");
     assert_eq!((app.lifecycle.phase, speeds(&app)), (TransportPhase::StartPending, (Speed::Half, 0.5)));
     until(&mut app, 20, |a| a.lifecycle.phase != TransportPhase::StartPending);
     assert_eq!(app.lifecycle.phase, TransportPhase::Stopped, "{}", app.status);

@@ -41,6 +41,8 @@ mod error_status_tests;
 mod gates_tests;
 pub mod lifecycle;
 #[cfg(test)]
+mod low_latency_wait_tests;
+#[cfg(test)]
 mod natural_end_retained_tests;
 #[cfg(test)]
 mod pause_tests;

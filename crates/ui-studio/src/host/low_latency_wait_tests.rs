@@ -1,0 +1,175 @@
+//! `options.low_latency` waits for `sync_allowed()` (ADR 0062, the ruling of 2026-12-11; #739):
+//! while a start, Locate, Record or record-off is tracked, a Stop is owed or a real-time render
+//! runs, the command records the preference and shows it pending, publishes nothing, and so never
+//! supersedes the plan a pending request awaits; the frame step's session sync publishes it once
+//! `sync_allowed()` holds. On the base the command published at once: the pending start and Record were refused ("the session
+//! changed under it") and the Player held the new limit while the request was still tracked.
+//! Commands, the device-free Player and its seams only, on stepped blocks.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::lifecycle::TransportPhase;
+use crate::{Services, StudioApp};
+use serde_json::json;
+use transit_engine::Engine;
+
+const SUPERSEDED: &str = "The audio engine rejected that change because the session changed under it.";
+const ON: &str = "Low Latency on: 0 inserts bypassed, 0.0 ms saved";
+
+fn app() -> StudioApp {
+    let engine = Engine::default();
+    let player = transit_playback::Player::prepare_device_free(engine.session_arc()).unwrap();
+    let mut app = StudioApp::new(engine, Some(player), Services::default());
+    for _ in 0..3 {
+        step(&mut app);
+    }
+    app
+}
+
+/// One audio block, then the host step.
+fn step(app: &mut StudioApp) {
+    app.player.as_ref().unwrap().step_device_free();
+    app.step_host(0.0, 0.0, app.host_now);
+}
+
+/// Steps until `done`. // timing: a stall bound on device-free blocks that only ends a hung wait;
+/// success requires the named state.
+fn until(app: &mut StudioApp, limit: usize, done: impl Fn(&StudioApp) -> bool) {
+    for _ in 0..limit {
+        if done(app) {
+            return;
+        }
+        step(app);
+    }
+    assert!(done(app), "not reached in {limit} steps: {:?} {}", app.lifecycle.phase, app.status);
+}
+
+fn player(app: &StudioApp) -> &transit_playback::Player {
+    app.player.as_ref().unwrap()
+}
+
+/// Low Latency on while `sync_allowed()` does not hold: the reply and the preference are the new
+/// value, the control is pending, and the Player has not been handed the limit.
+fn turn_on_while_waiting(app: &mut StudioApp) {
+    assert!(!app.sync_allowed(), "the case needs a request outstanding: {:?}", app.lifecycle.phase);
+    assert_eq!(app.run("options.low_latency", json!({"value": true})).unwrap(), json!({"value": true, "limit_ms": 0.0}));
+    assert!(app.ui.low_latency && app.low_latency.pending, "recorded and pending");
+    assert_eq!(player(app).requested_low_latency(), None, "not published while sync_allowed() does not hold");
+    assert_ne!(app.low_latency.published, app.low_latency.revision);
+}
+
+/// Once `sync_allowed()` holds, the frame step publishes it and the notice follows its adoption.
+fn applied_once_allowed(app: &mut StudioApp) {
+    until(app, 40, |a| a.sync_allowed());
+    until(app, 20, |a| !a.low_latency.pending);
+    assert_eq!(player(app).requested_low_latency(), Some(0.0));
+    assert_eq!(app.low_latency.published, app.low_latency.revision);
+    assert_eq!(app.status, ON);
+}
+
+/// StartPending: a Play whose precondition published a new track and whose plan is not yet
+/// prepared. The Low Latency change does not supersede that plan: the Play plays, then the option
+/// applies. (Base: the Play was refused with the superseded sentence and the phase was Stopped.)
+#[test]
+fn a_low_latency_change_waits_for_a_pending_start() {
+    let mut app = app();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    assert_eq!(app.lifecycle.phase, TransportPhase::StartPending);
+    turn_on_while_waiting(&mut app);
+    until(&mut app, 20, |a| a.lifecycle.phase != TransportPhase::StartPending);
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "{}", app.status);
+    assert_ne!(app.status, SUPERSEDED);
+    applied_once_allowed(&mut app);
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "the publication does not stop playback");
+}
+
+/// A tracked Locate while playing, submitted after the frame step published an edit and before the
+/// audio side prepared it: the option waits until the Locate retires, and the Locate lands.
+#[test]
+fn a_low_latency_change_waits_for_a_tracked_locate() {
+    let mut app = app();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    until(&mut app, 20, |a| a.lifecycle.phase == TransportPhase::Playing);
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    // The host step with no audio block: the edit is published and not yet prepared.
+    app.step_host(0.0, 0.0, app.host_now);
+    assert_eq!(app.run("transport.locate", json!({"at": 96_000})).unwrap()["transport"], "submitted");
+    assert!(super::testing::locate_tracked(&app));
+    turn_on_while_waiting(&mut app);
+    until(&mut app, 20, |a| !super::testing::locate_tracked(a));
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "{}", app.status);
+    assert_ne!(app.status, SUPERSEDED);
+    assert!(app.engine.transport.position >= 96_000, "the Locate landed: {}", app.engine.transport.position);
+    applied_once_allowed(&mut app);
+}
+
+/// RecordPending: a Record of an armed MIDI track whose precondition published the arm and whose
+/// plan is not yet prepared. The option waits; the pass records; the option applies once the
+/// Record's receipt retires. (Base: the Record was refused with the superseded sentence.)
+#[test]
+fn a_low_latency_change_waits_for_a_pending_record() {
+    let dir = transit_test_support::TestDir::new("low-latency-waits-record");
+    let mut app = app();
+    app.autosave_dir = Some(dir.join("Autosave"));
+    let t = app.run("track.new", json!({"kind": "midi"})).unwrap()["tracks"][0].as_u64().unwrap();
+    app.run("mix.record_arm", json!({"tracks": [t], "value": true})).unwrap();
+    assert_eq!(app.run("transport.record", json!({})).unwrap()["transport"], "submitted");
+    assert!(super::testing::record_tracked(&app));
+    turn_on_while_waiting(&mut app);
+    until(&mut app, 400, |a| matches!(a.lifecycle.phase, TransportPhase::Recording { .. }));
+    assert_ne!(app.status, SUPERSEDED);
+    applied_once_allowed(&mut app);
+    assert!(matches!(app.lifecycle.phase, TransportPhase::Recording { .. }), "still recording: {:?}", app.lifecycle.phase);
+    app.run("transport.stop", json!({})).unwrap();
+    until(&mut app, 40, |a| a.lifecycle.phase == TransportPhase::Stopped);
+}
+
+/// An owed Stop (the Player refused it without faulting): the option waits until the Stop is
+/// submitted again and acknowledged.
+#[test]
+fn a_low_latency_change_waits_for_an_owed_stop() {
+    let mut app = app();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    until(&mut app, 20, |a| a.lifecycle.phase == TransportPhase::Playing);
+    player(&app).refuse_stops_for_test(true);
+    let _ = app.run("transport.stop", json!({}));
+    assert!(app.lifecycle.requests.owed_since().is_some(), "the Stop is owed");
+    turn_on_while_waiting(&mut app);
+    for _ in 0..3 {
+        step(&mut app);
+        assert_eq!(player(&app).requested_low_latency(), None, "still owed: not published");
+    }
+    player(&app).refuse_stops_for_test(false);
+    until(&mut app, 40, |a| a.lifecycle.phase == TransportPhase::Stopped);
+    applied_once_allowed(&mut app);
+}
+
+/// Rendering: the option waits until the render settles and the phase is Stopped.
+#[test]
+fn a_low_latency_change_waits_for_a_real_time_render() {
+    use super::render_phase_tests::{DONE, fake, rig, start};
+    let (mut t, dir) = rig();
+    start(&mut t, &dir).unwrap();
+    assert!(matches!(t.app.lifecycle.phase, TransportPhase::Rendering { .. }));
+    turn_on_while_waiting(&mut t.app);
+    t.step();
+    assert_eq!(player(&t.app).requested_low_latency(), None, "not published during the render");
+    fake(&mut t).captured = true;
+    fake(&mut t).result = Some(Ok(DONE));
+    for _ in 0..40 {
+        if t.app.lifecycle.phase == TransportPhase::Stopped {
+            break;
+        }
+        assert_eq!(player(&t.app).requested_low_latency(), None, "not published during the render");
+        t.step();
+    }
+    assert_eq!(t.app.lifecycle.phase, TransportPhase::Stopped, "{}", t.app.status);
+    for _ in 0..20 {
+        if !t.app.low_latency.pending {
+            break;
+        }
+        t.step();
+    }
+    assert!(!t.app.low_latency.pending);
+    assert_eq!(player(&t.app).requested_low_latency(), Some(0.0));
+}
