@@ -194,7 +194,7 @@ fn a_recorded_bend_gesture_shows_around_the_center_line_at_each_scale() {
 /// Negative control: in `dragged`, drop `if pos.y == press.y { return old; }` and compute from the
 /// pointer (`value_at(rect, kind, pos.y)`) for bends too: the time-only move loses the 14-bit value.
 #[test]
-fn bend_lane_pointer_add_move_delete_and_undo_keep_14_bit_values() {
+fn bend_lane_pointer_add_move_delete_ramp_and_undo_keep_14_bit_values() {
     let mut h = Harness::new();
     h.press(h.app.keys.layout.cc.selector);
     let choice = h.app.keys.layout.cc.choices.iter().find(|(k, _)| *k == LaneKind::Ctrl(CtrlKind::PitchBend)).unwrap().1;
@@ -220,6 +220,16 @@ fn bend_lane_pointer_add_move_delete_and_undo_keep_14_bit_values() {
     h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": from.y - 10.0}));
     let want = (4097.0 + 10.0 / (lane.height() - 8.0) * 16383.0).round() as i32;
     assert_eq!(h.bends(), [bend(960, want)]);
+    // Shift-drag on empty space draws a ramp from the floor to the top: exact ends, one step.
+    let pushes = h.app.engine.undo_pushes();
+    let (a, b) = (h.bend_pos(1920, -8192), h.bend_pos(3360, 8191));
+    h.input("ui.drag", json!({"x": a.x, "y": a.y, "to_x": b.x, "to_y": b.y, "shift": true}));
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 1, "{}", h.app.status);
+    let ramp: Vec<CtrlEvent> = h.bends().into_iter().filter(|c| c.tick >= 1920).collect();
+    assert!(ramp.len() >= 3, "{ramp:?}");
+    assert_eq!((ramp[0].tick, ramp[0].value), (1920, -8192));
+    assert_eq!(ramp.last().map(|c| (c.tick, c.value)), Some((3360, 8191)));
+    assert!(ramp.windows(2).all(|w| w[0].tick < w[1].tick && w[0].value <= w[1].value));
     // Right-click deletes; undo brings back every value exactly.
     let before = h.bends();
     let p = h.bend_pos(960, want);
@@ -228,7 +238,7 @@ fn bend_lane_pointer_add_move_delete_and_undo_keep_14_bit_values() {
     assert!(h.app.engine.undo());
     h.frames();
     assert_eq!(h.bends(), before);
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert!(h.app.engine.undo());
     }
     h.frames();
