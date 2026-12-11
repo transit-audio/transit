@@ -247,6 +247,11 @@ pub struct Track {
     /// without routes stay as older builds wrote them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub midi_from: Option<crate::MidiFrom>,
+    /// The instrument output this aux track takes (ADR 0068 decision 1.5). While set, the track's
+    /// `mixer.input` is `Route::None` (decision 1.3). Not written while unset, so files without
+    /// routes stay as older builds wrote them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_from: Option<crate::AudioFrom>,
     /// Where the track's MIDI goes: its hosted instrument (default) or an external port (#61).
     /// Not written while internal, so files without external routing stay as older builds wrote them.
     #[serde(default, skip_serializing_if = "crate::MidiOutput::is_internal")]
@@ -329,6 +334,7 @@ impl Track {
             mixer: Mixer::new(format),
             midi_input: crate::MidiInput::default(),
             midi_from: None,
+            audio_from: None,
             midi_output: crate::MidiOutput::Internal,
             allow_echo_to_device: false,
             automation: Vec::new(),

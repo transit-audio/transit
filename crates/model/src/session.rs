@@ -481,7 +481,7 @@ impl Session {
     }
 
     /// Features a file can list under `needs` (see [`Session::to_json`]) that this build understands.
-    pub const KNOWN_NEEDS: [&'static str; 10] = [
+    pub const KNOWN_NEEDS: [&'static str; 11] = [
         "clip_anchor",
         "clip_loop",
         "clip_scale_mode",
@@ -489,6 +489,7 @@ impl Session {
         "hosted_midi_effects",
         "midi_hidden_notes",
         "midi_routes",
+        "plugin_outputs",
         "pre_count",
         "sampler_patch",
         "sampler_slicing_modes",
@@ -529,6 +530,11 @@ impl Session {
         // the field and plays the destination from its kept hardware choice.
         if self.has_midi_routes() {
             needs.push("midi_routes");
+        }
+        // ADR 0068 decision 1.5: a track that takes an instrument output; an older build drops the
+        // field and plays the aux with no input (its `mixer.input` is `None`, decision 1.3).
+        if self.has_audio_routes() {
+            needs.push("plugin_outputs");
         }
         // ADR 0052: content before bar 1 (a pre-count zone).
         if self.start() < 0 {

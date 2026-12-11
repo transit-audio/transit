@@ -5,6 +5,7 @@
 //! [`SourcePool`] behind `Arc`s, so cloning a session for undo is cheap.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod audio_from;
 mod automation;
 pub mod b64;
 mod clip;
@@ -58,6 +59,7 @@ mod track_group;
 mod unplaced_take;
 pub use unplaced_take::{PassId, UnplacedTake};
 
+pub use audio_from::{AudioFrom, OutputKey, SourceSlot};
 pub use automation::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};
 pub use clip::{
     Clip, ClipContent, ClipLoop, Fade, FadeShape, MAX_STRETCH, MIN_CYCLE, MIN_STRETCH, WholeFades, clip_load_note, is_clip_load_note, snap_stretch,
