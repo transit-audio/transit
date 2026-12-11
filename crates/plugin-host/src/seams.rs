@@ -36,6 +36,18 @@ impl crate::Host {
         let nanos = u64::try_from(budget.as_nanos()).unwrap_or(u64::MAX);
         self.inner.creation_timeout.store(nanos, std::sync::atomic::Ordering::Release);
     }
+
+    /// The slow-load handover (#82) now, by handshake instead of the request timeout: the creations
+    /// queued on the current thread that are not bound to its modules move to a fresh thread, which
+    /// becomes current. Until installment G.3 this is how a test puts one render's instances on two
+    /// host threads without racing the clock.
+    #[doc(hidden)]
+    pub fn hand_queued_creations_over(&self) {
+        let current = crate::lock(&self.inner.current).clone();
+        if let Some(current) = current {
+            self.take_over(&current, true);
+        }
+    }
 }
 
 /// What a turn of a host thread's loop did, as [`record_loop_steps`] records it (ADR 0018,
