@@ -495,8 +495,9 @@ fn a_one_shot_inside_the_span_a_re_anchor_jumps_over_sounds_once_at_the_boundary
 }
 
 /// Item 18 across a long sweep: a drum pattern (a 30-tick one-shot every sixteenth) on a track with a
-/// +100 ms MIDI Track Offset, played through 200 tempo steps (120 BPM down to 60 and back up, one
-/// step every 1000 samples, so slowdowns owe one-shots whole and speedups have sent events ahead).
+/// +200 ms MIDI Track Offset, played through 200 tempo steps alternating 80 and 120 BPM, one step
+/// every 1000 samples, so each slowdown owes the one-shots between the two maps' images of R - o
+/// (about 128 ticks) whole and each speedup has sent events ahead.
 /// Every one-shot the playhead passes sounds exactly once, on before off: nothing doubled, nothing
 /// dropped, at every block size, to the instrument path and to an external output. Base failure:
 /// the one-shots owed whole at the slowdowns are missing. Control: as above.
@@ -504,8 +505,8 @@ fn a_one_shot_inside_the_span_a_re_anchor_jumps_over_sounds_once_at_the_boundary
 fn a_200_step_sweep_over_a_drum_pattern_doubles_and_drops_no_one_shot() {
     let notes: Vec<Note> = (0..160).map(|k| note(20 + (k % 100) as u8, 240 * k as i64, 30)).collect();
     let (mut base, t) = session(120.0, 0, 48_000 * 60, Sequence { notes, ..Default::default() });
-    base.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
-    let bpm = |i: usize| if i < 100 { 120.0 - 0.6 * (i + 1) as f64 } else { 60.0 + 0.6 * (i - 99) as f64 };
+    base.edit.values.insert(format!("midi.offset.{}", t.0), 9_600.0);
+    let bpm = |i: usize| if i % 2 == 0 { 80.0 } else { 120.0 };
     for rack in [true, false] {
         for block in BLOCKS {
             let mut c = Consumer::new(&base, t, rack);
@@ -523,7 +524,7 @@ fn a_200_step_sweep_over_a_drum_pattern_doubles_and_drops_no_one_shot() {
             c.play(&s, pos, pos + 4_096, block);
             // The last tick the final plan has played (after the offset): every one-shot whose on
             // lies before it has sounded once, on before off.
-            let played = s.tempo.samples_to_ticks(pos + 4_096 - 4_800, s.sample_rate);
+            let played = s.tempo.samples_to_ticks(pos + 4_096 - 9_600, s.sample_rate);
             let got = c.events();
             for k in 0..160usize {
                 let on_tick = 240 * k as i64;
