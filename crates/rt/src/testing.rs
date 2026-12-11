@@ -11,6 +11,13 @@
 //! let ((), stats) = transit_rt::testing::measure(|| render_one_block());
 //! assert!(stats.is_zero());
 //! ```
+//!
+//! [`stall`] holds the deadlock guard every test that waits on a real thread shares.
+
+// By path: two host crates include this file by path (`allocation_probe`), so the module must
+// resolve beside it, not in a `testing/` folder.
+#[path = "testing_stall.rs"]
+pub mod stall;
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

@@ -77,6 +77,9 @@ pub mod child_tree;
 /// Not in release builds (feature `testing`).
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+#[cfg(test)]
+#[path = "testing_stall_tests.rs"]
+mod testing_stall_tests;
 
 // This crate's own unit-test binary counts allocations; no other binary is affected.
 #[cfg(test)]
