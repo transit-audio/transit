@@ -610,3 +610,123 @@ fn a_stopped_export_leaves_no_file() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no part file");
     assert!(host.shutdown(STALL));
 }
+
+// ---- Print jobs (G.2: the stepped forms of freeze, flatten and the track and clip bounces) ----
+
+use crate::io::PrintJob;
+use serde_json::{Value, json};
+
+/// An engine on `session`, with its one track's id.
+fn engine_with_fake() -> (crate::Engine, transit_model::TrackId) {
+    let mut e = crate::Engine::default();
+    *e.session_mut() = session(48_000);
+    let t = e.session().tracks[0].id;
+    (e, t)
+}
+
+/// H.6 (engine side): a freeze job started from the UI thread returns from every step while the
+/// plug-in main thread is held in its creation, and leaves the document untouched; once the
+/// creation returns it renders a slice per step and applies the freeze as one undo step. Frames are
+/// counted, never timed.
+/// Base failure: `PrintJob` does not exist; on the base `track.freeze` creates and renders inside
+/// the command (it blocks for the whole creation). Negative control: `print_track` ignoring the job
+/// (`from_job` returning `None`): the first step blocks on the held creation, so the handshake
+/// below never sees a step return (stall guard).
+#[test]
+fn a_freeze_job_never_blocks_a_frame_and_applies_one_undo_step() {
+    let host = host(Config::default());
+    let (release, hold) = mpsc::channel::<()>();
+    let (started_tx, started) = mpsc::channel::<()>();
+    let hold = Mutex::new(Some((hold, started_tx)));
+    let log = Arc::new(Log::default());
+    let made = Arc::clone(&log);
+    hooks::install(
+        host.clone(),
+        Arc::new(move |spec: &InstanceSpec, _, _| {
+            if let Some((h, started)) = hold.lock().unwrap().take() {
+                started.send(()).unwrap();
+                let _ = h.recv_timeout(STALL);
+            }
+            Some(fake(&made, spec.ch))
+        }),
+    );
+    let (mut e, t) = engine_with_fake();
+    let before = e.session_arc();
+    let mut job = PrintJob::new(&e, "track.freeze", json!({"tracks": [t.0]}));
+    // One step (a frame): the command ran, asked for the print, was rolled back, and the creation
+    // job is on the host thread.
+    assert!(job.step(&mut e, || false).unwrap().is_none());
+    started.recv_timeout(STALL).unwrap();
+    for _ in 0..5 {
+        assert!(job.step(&mut e, || false).unwrap().is_none(), "a frame returns while the creation is held");
+        assert!(Arc::ptr_eq(&before, &e.session_arc()), "the document is untouched while it renders");
+        assert!(job.waiting_for().is_some_and(|w| w.starts_with("Waiting for ")));
+    }
+    release.send(()).unwrap();
+    let mut frames = 0;
+    let result = loop {
+        frames += 1;
+        assert!(frames < 100_000, "the job never finished");
+        if let Some(v) = job.step(&mut e, || false).unwrap() {
+            break v;
+        }
+        job.settle(WAIT);
+    };
+    hooks::clear();
+    assert!(frames > 1, "rendered over several frames");
+    assert!(e.session().track(t).unwrap().freeze.is_some(), "{result}");
+    e.execute("edit.undo", &json!({})).unwrap();
+    assert!(e.session().track(t).unwrap().freeze.is_none(), "one undo step undoes the freeze");
+    assert!(host.shutdown(STALL));
+}
+
+/// H.7 between slices (engine side): dropping a print job after it rendered some of its print
+/// leaves the document unchanged, and its instance is destroyed on the host thread.
+/// Negative control: `PrintJob::step` applying each finished print's edit at once (no replay): the
+/// track is frozen before the job is dropped.
+#[test]
+fn cancel_between_slices_leaves_the_document_and_destroys_on_the_host_thread() {
+    let host = host(Config::default());
+    let main = host_thread(&host);
+    let log = Arc::new(Log::default());
+    hooks::install(host.clone(), factory(&log));
+    let (mut e, t) = engine_with_fake();
+    let before = e.session_arc();
+    let mut job = PrintJob::new(&e, "track.freeze", json!({"tracks": [t.0]}));
+    let mut frames = 0;
+    while job.progress().0 <= 0.0 {
+        frames += 1;
+        assert!(frames < 100_000, "nothing rendered");
+        assert!(job.step(&mut e, || false).unwrap().is_none());
+        job.settle(WAIT);
+    }
+    drop(job);
+    hooks::clear();
+    assert!(Arc::ptr_eq(&before, &e.session_arc()), "Cancel leaves the document as it was");
+    host.submit(|_| ()).wait(STALL).unwrap();
+    assert_eq!(*log.dropped.lock().unwrap(), vec![main]);
+    assert!(host.shutdown(STALL));
+}
+
+/// The stepped form prints exactly what the command form prints (compared in process, not by
+/// hash): `track.bounce` through a job and through the command give the same new clip audio.
+#[test]
+fn a_bounce_job_prints_what_the_command_prints() {
+    let host = host(Config::default());
+    let log = Arc::new(Log::default());
+    hooks::install(host.clone(), factory(&log));
+    let (mut by_command, t) = engine_with_fake();
+    let (mut by_job, _) = engine_with_fake();
+    let p = json!({"tracks": [t.0], "destination": "new", "source": "leave"});
+    let a = by_command.execute("track.bounce", &p).unwrap();
+    let b = PrintJob::new(&by_job, "track.bounce", p.clone()).run(&mut by_job, &|| false).unwrap();
+    hooks::clear();
+    let audio = |e: &crate::Engine, v: &Value| {
+        let id = transit_model::TrackId(v["tracks"][0].as_u64().unwrap());
+        let s = e.session();
+        let clip = &s.track(id).unwrap().clips()[0];
+        s.pool.get(clip.source().unwrap()).unwrap().buffer.channels.clone()
+    };
+    assert_eq!(audio(&by_command, &a), audio(&by_job, &b));
+    assert!(host.shutdown(STALL));
+}

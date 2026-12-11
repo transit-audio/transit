@@ -376,6 +376,8 @@ mod paths;
 pub use paths::{PathBounce, PathBounced, PathNormalize, PathStem, bounce_paths, is_routed, routed_paths};
 
 pub mod offline_render;
+mod print_job;
+pub use print_job::{PRINT_COMMANDS, Print, PrintJob};
 pub use offline_render::{Issue as PluginIssueKind, PluginIssue, issue_entry};
 
 mod bounce;
@@ -720,7 +722,7 @@ pub fn bounce_track_range(
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
-    let (audio, _, _issues) = offline_render::print_track(s, t, range, "Bounce")?;
+    let Print { audio, .. } = offline_render::print_track(s, t, range, "Bounce")?;
     reads.verify("track.bounce")?;
     let name = format!("{} bounce", tr.name);
     let fmt = ChannelFormat::for_channels(audio.len().clamp(1, 2));

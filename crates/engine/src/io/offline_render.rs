@@ -504,38 +504,24 @@ pub fn run_blocking(
 }
 
 /// A print of `track` through its inserts, pre-fader ([`transit_mix::render_track_pre_fader_timed`])
-/// through the plug-in main thread, run to completion on this thread (freeze, flatten, the track
-/// and clip bounces, commit): the audio, the initial latency, and the plug-in report. `what` begins
-/// the stop message.
-pub fn print_track(
-    s: &transit_model::Session,
-    track: TrackId,
-    range: transit_time::Range,
-    what: &'static str,
-) -> Result<(Vec<Vec<f32>>, usize, Vec<PluginIssue>)> {
-    let builder = transit_mix::prepare_track_pre_fader(s, track, range);
-    let mono = builder.mono();
-    let len = usize::try_from(builder.range().len().max(0)).unwrap_or(0);
-    let nch = transit_mix::source_channels(builder.session(), None);
-    let mut out: Vec<Vec<f32>> = (0..nch).map(|_| Vec::with_capacity(len)).collect();
-    let mut render = OfflineRender::start(builder, what);
-    run_blocking(
-        &mut render,
-        &|| false,
-        |chunk, n| {
-            for (o, c) in out.iter_mut().zip(chunk) {
-                o.extend_from_slice(c.get(..n).unwrap_or_default());
-            }
-            Ok(())
-        },
-        "",
-    )?;
-    // Mono tracks: the left channel is the print (panned hard left).
-    if mono {
-        out.truncate(1);
+/// through the plug-in main thread (freeze, flatten, the track and clip bounces, commit): the
+/// audio, the initial latency, and the plug-in report. `what` begins the stop message.
+///
+/// Run as a command on its own thread (`transit-cli`, a script), it renders to completion here.
+/// Run inside a [`super::PrintJob`] step, it answers from the prints the job has rendered so far
+/// and, for one it has not, asks the job for it and fails the command (rolled back), so the job
+/// renders that print a frame at a time and runs the command again (module `print_job`).
+pub fn print_track(s: &transit_model::Session, track: TrackId, range: transit_time::Range, what: &'static str) -> Result<super::Print> {
+    if let Some(answer) = super::print_job::from_job(s, track, range, what) {
+        return answer;
     }
-    let latency = render.render().map_or(0, RangeRender::initial_latency);
-    Ok((out, latency, render.issues()))
+    let mut print = super::print_job::Printing::start(s, track, range, what);
+    loop {
+        match print.step(&mut || true)? {
+            Some(done) => return Ok(done),
+            None => print.settle(WAIT),
+        }
+    }
 }
 
 #[cfg(test)]
