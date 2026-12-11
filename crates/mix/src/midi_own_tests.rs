@@ -646,3 +646,41 @@ fn a_track_whose_events_change_side_nowhere_takes_no_cursors() {
     c.re_anchor(&old, &new, 24_000, converted(&old, &new, 24_000));
     assert!(!c.own.holding());
 }
+
+/// Section 7's bound on the work per adoption ("bounded by that track's clips"): on a track of 2000
+/// MIDI clips with a MIDI Track Offset (so every clip takes a cursor), the re-anchor and the carry
+/// of the cursors into the next plan's shells each find every clip in the other plan with a
+/// number of comparisons linear in the clips, also when a clip was inserted before all the others
+/// (one scan, then the shift is known). Step counts, not time. Base failure: a scan per slot, about
+/// 2 million comparisons per call (n squared over two). Control: `ClipFinder::find` skips its hint
+/// (the `checked_add_signed` probe removed), so every find scans.
+#[test]
+fn a_re_anchor_and_a_carry_on_a_track_of_two_thousand_midi_clips_are_linear_in_its_clips() {
+    const N: usize = 2_000;
+    let (mut old, t) = session(120.0, 0, 480, Sequence { notes: vec![note(60, 0, 120)], ..Default::default() });
+    for k in 1..N {
+        let id = old.new_clip_id();
+        let seq = Sequence { notes: vec![note(60, 0, 120)], ..Default::default() };
+        old.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "m", 1_000 * k as i64, 480, seq));
+    }
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (1_000_000, converted(&old, &new, 1_000_000));
+    let mut c = Consumer::new(&old, t, true);
+    c.adopt(&old, &new);
+    let steps = crate::continuation::find_steps(|| c.own.re_anchor(&old, &new, new.track(t).unwrap(), r, at));
+    assert!(c.own.holding(), "every clip took a cursor");
+    assert!(steps <= 2 * N as u64 + 2, "the re-anchor: {steps} comparisons for {N} clips");
+    // An unrelated adoption: every cursor carried, one comparison each.
+    let same = new.clone();
+    let steps = crate::continuation::find_steps(|| c.adopt(&new, &same));
+    assert!(c.own.holding());
+    assert!(steps <= N as u64 + 1, "the carry: {steps} comparisons for {N} clips");
+    // A clip inserted before all the others: one scan finds the shift, the rest hit.
+    let mut inserted = same.clone();
+    let id = inserted.new_clip_id();
+    inserted.track_mut(t).unwrap().playlist_mut().unwrap().clips.insert(0, Clip::midi(id, "m", -10_000, 480, Sequence::default()));
+    let steps = crate::continuation::find_steps(|| c.adopt(&same, &inserted));
+    assert!(c.own.holding());
+    assert!(steps <= 2 * N as u64 + 2, "the carry over an inserted clip: {steps} comparisons for {N} clips");
+}

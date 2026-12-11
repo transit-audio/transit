@@ -35,10 +35,69 @@ use crate::clips::ClipRead;
 use transit_model::disk::StreamMap;
 use transit_model::{ClipId, Fade};
 
+/// Finds a clip of one plan's playlist in another plan's by identity without a scan per clip (ADR
+/// 0066 section 7: the work per adoption bounded by the track's clips). Two plans' playlists keep
+/// their order (a tempo edit's retime moves clips but keeps the playlist sorted and free of
+/// overlap), so clip `i` of one is first looked for at `i` moved by the shift the last find saw;
+/// only a miss scans, and a hit after a scan sets the new shift. Callers that walk a playlist in
+/// order therefore make O(n) comparisons for a playlist of n clips when the order is unchanged, and
+/// O(n) more for each place where the shift changes (a clip inserted or removed) or a clip the
+/// other plan lacks.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ClipFinder {
+    shift: isize,
+}
+
+impl ClipFinder {
+    /// Clip `id` in `clips`, where clip `i` of the other playlist sat: its index there and the clip.
+    pub(crate) fn find<'a>(&mut self, clips: &'a [Clip], i: usize, id: ClipId) -> Option<(usize, &'a Clip)> {
+        if let Some(j) = i.checked_add_signed(self.shift)
+            && let Some(c) = clips.get(j)
+        {
+            find_step();
+            if c.id == id {
+                return Some((j, c));
+            }
+        }
+        let found = clips.iter().enumerate().find(|(_, c)| {
+            find_step();
+            c.id == id
+        });
+        if let Some((j, _)) = found {
+            self.shift = j as isize - i as isize;
+        }
+        found
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The clip comparisons [`ClipFinder::find`] made on this thread (the step count the adoption
+    /// bound tests read).
+    pub(crate) static FIND_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The clip comparisons [`ClipFinder::find`] makes on this thread while `f` runs.
+#[cfg(test)]
+pub(crate) fn find_steps(f: impl FnOnce()) -> u64 {
+    let before = FIND_STEPS.with(std::cell::Cell::get);
+    f();
+    FIND_STEPS.with(std::cell::Cell::get) - before
+}
+
+#[inline]
+fn find_step() {
+    #[cfg(test)]
+    FIND_STEPS.with(|s| s.set(s.get() + 1));
+}
+
 /// One continued clip (section 7).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Entry {
     pub(crate) id: ClipId,
+    /// Its clip's index in the active playlist of the plan in force (set at creation and at every
+    /// adoption's refresh), so the per-block render finds the clip in one comparison.
+    pub(crate) index: usize,
     /// Where its clip time 0 lies on the timeline under the plan in force: each re-anchor moves it
     /// with the render position, so the read point is continuous.
     pub(crate) start: Samples,
@@ -157,19 +216,18 @@ impl Continuation {
             e.start = e.start.saturating_add(delta);
         }
         if let Some(ot) = old.track(t.id) {
-            for c in ot.clips() {
+            let mut finder = ClipFinder::default();
+            for (i, c) in ot.clips().iter().enumerate() {
                 let sounding = !c.muted && c.is_audio() && c.start <= was && was < c.end();
                 if !sounding || self.suppressed.is_on(c.id) || self.entries.iter().flatten().any(|e| e.id == c.id) {
                     continue;
                 }
                 // A clip the adopted plan no longer holds is not continued (its entry would end now).
-                if !t.clips().iter().any(|n| n.id == c.id) {
-                    continue;
-                }
+                let Some((index, _)) = finder.find(t.clips(), i, c.id) else { continue };
                 let Some(map) = StreamMap::of(c) else { continue };
                 let Some(slot) = self.entries.iter_mut().find(|e| e.is_none()) else { break };
                 let start = at.saturating_sub(was.saturating_sub(c.start));
-                *slot = Some(Entry { id: c.id, start, map, fade_in: c.fade_in, fade_out: c.fade_out, until: Samples::MAX, shift: 0 });
+                *slot = Some(Entry { id: c.id, index, start, map, fade_in: c.fade_in, fade_out: c.fade_out, until: Samples::MAX, shift: 0 });
                 self.suppressed.set(c.id);
             }
         }
@@ -183,10 +241,11 @@ impl Continuation {
         let held = self.entries.map(|e| e.map(|e| e.id));
         for slot in self.entries.iter_mut() {
             let Some(e) = slot.as_mut() else { continue };
-            let Some(clip) = t.clips().iter().find(|c| c.id == e.id) else {
+            let Some((index, clip)) = ClipFinder::default().find(t.clips(), e.index, e.id) else {
                 *slot = None;
                 continue;
             };
+            e.index = index;
             e.shift = env_shift(&e.map, clip);
             e.until = t
                 .clips()
@@ -209,7 +268,9 @@ impl Continuation {
                 }
                 continue;
             }
-            let Some(clip) = t.clips().iter().find(|c| c.id == e.id) else { continue };
+            // The index is the plan in force's (every adoption refreshes it), so this is one
+            // comparison per entry and block; the scan behind it is a guard.
+            let Some((_, clip)) = ClipFinder::default().find(t.clips(), e.index, e.id) else { continue };
             if clip.muted {
                 continue;
             }
