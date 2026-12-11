@@ -538,7 +538,7 @@ impl StudioApp {
         // document reuses: fed on, it lit an idle strip's clip latch (#326).
         self.meter_snapshot = transit_playback::MeterSnapshot::default();
         // The cursor is per-session view state.
-        self.ui.cursor = 0;
+        self.place_cursor(0);
         self.ui.cursor_track = None;
         self.ui.focus_track = None;
         self.mixer.gesture = None;
@@ -579,7 +579,7 @@ impl StudioApp {
                 self.meters.clear();
                 self.main_meter = MeterDisplay::default();
                 self.meter_snapshot = transit_playback::MeterSnapshot::default();
-                self.ui.cursor = 0;
+                self.place_cursor(0);
                 self.ui.cursor_track = None;
                 self.ui.focus_track = None;
                 self.mixer.gesture = None;

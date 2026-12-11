@@ -49,8 +49,8 @@ mod play_exact_retained_tests;
 pub mod player_port;
 mod plugin_state;
 mod positions;
-pub(crate) use positions::Positions;
 pub use positions::StoppedPosition;
+pub(crate) use positions::{Positions, kept_on_its_beat};
 #[cfg(test)]
 mod evidence_drain_tests;
 #[cfg(test)]
