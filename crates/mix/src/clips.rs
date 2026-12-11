@@ -110,10 +110,72 @@ pub(crate) fn clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Ite
 /// (0 + 2 + 4) / 3 and (1 + 3 + 5) / 3, including LFE if present. Nothing is discarded.
 /// Equal widths map directly; narrower sources retain cyclic duplication (mono to both sides).
 pub fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>]) {
-    let ClipContent::Audio { source, .. } = clip.content else { return };
-    let Some(map) = StreamMap::of(clip) else { return };
+    if let Some(read) = ClipRead::of(clip) {
+        render_read(s, &read, pos, frames, buf);
+    }
+}
+
+/// How a block reads a clip: where its clip time 0 lies on the timeline, how clip time maps to its
+/// source and how long it runs (the stream map), its fades, and the clip whose source, static gain
+/// and gain envelope are read. [`ClipRead::of`] is the clip as stored; a continued clip (ADR 0066
+/// section 7) keeps the map and fades of the plan its entry was made under.
+#[derive(Clone, Copy)]
+pub(crate) struct ClipRead<'a> {
+    pub(crate) clip: &'a Clip,
+    pub(crate) start: Samples,
+    pub(crate) map: StreamMap,
+    pub(crate) fade_in: transit_model::Fade,
+    pub(crate) fade_out: transit_model::Fade,
+    /// How much later the read's clip time is than `clip`'s at the same source position (where
+    /// `clip`'s gain envelope is read); `None`: `clip`'s own gain, [`Clip::gain_at`].
+    pub(crate) env_shift: Option<Samples>,
+}
+
+impl<'a> ClipRead<'a> {
+    /// `clip` as stored; `None` for a clip with no audio mapping.
+    pub(crate) fn of(clip: &'a Clip) -> Option<Self> {
+        let map = StreamMap::of(clip)?;
+        Some(Self { clip, start: clip.start, map, fade_in: clip.fade_in, fade_out: clip.fade_out, env_shift: None })
+    }
+
+    pub(crate) fn range(&self) -> Range {
+        Range { start: self.start, end: self.start.saturating_add(self.map.length) }
+    }
+
+    /// Where in the content `rel` samples of clip time play ([`Clip::content_pos`] over the map's loop).
+    #[inline]
+    fn content_pos(&self, rel: Samples) -> Samples {
+        match self.map.looping {
+            Some(l) if l.is_valid() && rel >= l.end => l.start.saturating_add((rel - l.start).rem_euclid(l.cycle())),
+            _ => rel,
+        }
+    }
+
+    /// The gain (linear) at `rel` samples of clip time: [`Clip::gain_at`] for a stored clip; for a
+    /// continued one, `clip`'s static gain and envelope at the same source position, with the read's
+    /// own fades over its own length, in the same order of operations.
+    #[inline]
+    fn gain_at(&self, rel: Samples) -> f32 {
+        let Some(shift) = self.env_shift else { return self.clip.gain_at(rel) };
+        let none = transit_model::Fade { len: 0, ..self.fade_in };
+        let mut g = self.clip.gain_at_with_fades(rel.saturating_sub(shift), none, none);
+        if self.fade_in.len > 0 && rel < self.fade_in.len {
+            g *= self.fade_in.gain(rel as f32 / self.fade_in.len as f32);
+        }
+        let from_end = self.map.length.saturating_sub(rel);
+        if self.fade_out.len > 0 && from_end <= self.fade_out.len {
+            g *= self.fade_out.gain(from_end as f32 / self.fade_out.len as f32);
+        }
+        g
+    }
+}
+
+/// [`render_clip`] through a [`ClipRead`].
+pub(crate) fn render_read(s: &Session, read: &ClipRead<'_>, pos: Samples, frames: usize, buf: &mut [Vec<f32>]) {
+    let ClipContent::Audio { source, .. } = read.clip.content else { return };
+    let map = read.map;
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
-    let Some(isect) = clip.range().intersect(&block) else { return };
+    let Some(isect) = read.range().intersect(&block) else { return };
     let Some(audio) = s.pool.get(source) else { return };
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
@@ -129,25 +191,25 @@ pub fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &
     let lp = clip_loop(path, map.stretch == 1.0);
     match (audio.disk.as_deref(), path) {
         (None, _) => match lp {
-            Loop::Direct => mix_clip_direct(clip, pos, i0, i1, buf, &audio.buffer.channels, map.offset),
+            Loop::Direct => mix_clip_direct(read, pos, i0, i1, buf, &audio.buffer.channels, map.offset),
             Loop::Channels => {
                 let (mut src, reader) = (Memory(&audio.buffer.channels), map.reader());
-                mix_clip_channels(clip, pos, i0, i1, buf, audio.buffer.channels.len(), |c, k| read_one(&reader, &mut src, c, k));
+                mix_clip_channels(read, pos, i0, i1, buf, audio.buffer.channels.len(), |c, k| read_one(&reader, &mut src, c, k));
             }
             Loop::Frames => {
                 let (mut src, reader) = (Memory(&audio.buffer.channels), map.reader());
-                mix_clip(clip, pos, i0, i1, buf, audio.buffer.channels.len(), |k, first, out| reader.read(k, &mut src, first, out));
+                mix_clip(read, pos, i0, i1, buf, audio.buffer.channels.len(), |k, first, out| reader.read(k, &mut src, first, out));
             }
         },
         (Some(d), Path::Ring) => {
-            let k0 = isect.start.saturating_sub(clip.start);
+            let k0 = isect.start.saturating_sub(read.start);
             match d.stream(&map, k0, i1.saturating_sub(i0)) {
-                Some(ring) if lp == Loop::Frames => mix_clip(clip, pos, i0, i1, buf, d.channels(), |k, first, out| {
+                Some(ring) if lp == Loop::Frames => mix_clip(read, pos, i0, i1, buf, d.channels(), |k, first, out| {
                     for (c, o) in out.iter_mut().enumerate() {
                         *o = ring.get(first + c, k);
                     }
                 }),
-                Some(ring) => mix_clip_channels(clip, pos, i0, i1, buf, d.channels(), |c, k| ring.get(c, k)),
+                Some(ring) => mix_clip_channels(read, pos, i0, i1, buf, d.channels(), |c, k| ring.get(c, k)),
                 None => d.underrun(&map, k0),
             }
         }
@@ -155,9 +217,9 @@ pub fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &
             let reader = map.reader();
             d.with_sync_source(|src| {
                 if lp == Loop::Frames {
-                    mix_clip(clip, pos, i0, i1, buf, d.channels(), |k, first, out| reader.read(k, src, first, out));
+                    mix_clip(read, pos, i0, i1, buf, d.channels(), |k, first, out| reader.read(k, src, first, out));
                 } else {
-                    mix_clip_channels(clip, pos, i0, i1, buf, d.channels(), |c, k| read_one(&reader, src, c, k));
+                    mix_clip_channels(read, pos, i0, i1, buf, d.channels(), |c, k| read_one(&reader, src, c, k));
                 }
             });
         }
@@ -211,7 +273,7 @@ fn read_one<S: transit_model::disk::ClipSource + ?Sized>(reader: &transit_model:
 /// time `k` is frame `offset + content_pos(k)` of `src[c]` (0 before the first frame and past the
 /// last), the same samples [`transit_model::disk::ClipReader::read`] gives at q = 1 (pinned against the
 /// pre-#604 loop by `clip_direct_tests`). Each channel's slice is taken once per block.
-fn mix_clip_direct(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [Vec<f32>], src: &[Vec<f32>], offset: Samples) {
+fn mix_clip_direct(clip: &ClipRead<'_>, pos: Samples, i0: usize, i1: usize, buf: &mut [Vec<f32>], src: &[Vec<f32>], offset: Samples) {
     #[inline(always)]
     fn at(s: &[f32], offset: Samples, rel: Samples) -> f32 {
         usize::try_from(offset.saturating_add(rel)).ok().and_then(|i| s.get(i)).copied().unwrap_or(0.0)
@@ -248,7 +310,7 @@ fn mix_clip_direct(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [V
 /// `c` at clip time `k` through `fetch(c, k)` (`nsrc` channels), one destination channel at a time:
 /// the loop from before #604, for reads that are one sample each (the ring, a direct offline read).
 fn mix_clip_channels(
-    clip: &Clip,
+    clip: &ClipRead<'_>,
     pos: Samples,
     i0: usize,
     i1: usize,
@@ -276,7 +338,7 @@ fn mix_clip_channels(
 /// is evaluated every 32 samples and interpolated (fades and envelopes stay smooth), as every clip
 /// render does.
 #[inline(always)]
-fn gain_segments(clip: &Clip, pos: Samples, i0: usize, i1: usize, mut each: impl FnMut(usize, Samples, f32)) {
+fn gain_segments(clip: &ClipRead<'_>, pos: Samples, i0: usize, i1: usize, mut each: impl FnMut(usize, Samples, f32)) {
     const STEP: usize = 32;
     let mut i = i0;
     while i < i1 {
@@ -286,7 +348,7 @@ fn gain_segments(clip: &Clip, pos: Samples, i0: usize, i1: usize, mut each: impl
         // on the boundary does not ramp the audio before it.
         let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);
         let g0 = clip.gain_at(rel0);
-        let g1 = clip.gain_at(rel1.min(clip.length));
+        let g1 = clip.gain_at(rel1.min(clip.map.length));
         let n = (seg_end - i).saturating_sub(1).max(1) as f32;
         for k in i..seg_end {
             let rel = pos.saturating_add(k as i64).saturating_sub(clip.start);
@@ -305,7 +367,15 @@ const FRAME: usize = 32;
 /// Sum frames `i0..i1` of a block at `pos` of `clip` into `buf`, with its gain, reading source
 /// channels `first..first + out.len()` at clip time `k` into `out` through `fetch(k, first, out)`
 /// (`nsrc` channels).
-fn mix_clip(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [Vec<f32>], nsrc: usize, mut fetch: impl FnMut(Samples, usize, &mut [f32])) {
+fn mix_clip(
+    clip: &ClipRead<'_>,
+    pos: Samples,
+    i0: usize,
+    i1: usize,
+    buf: &mut [Vec<f32>],
+    nsrc: usize,
+    mut fetch: impl FnMut(Samples, usize, &mut [f32]),
+) {
     if nsrc == 0 {
         return;
     }
@@ -321,7 +391,7 @@ fn mix_clip(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [Vec<f32>
         // on the boundary does not ramp the audio before it.
         let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);
         let g0 = clip.gain_at(rel0);
-        let g1 = clip.gain_at(rel1.min(clip.length));
+        let g1 = clip.gain_at(rel1.min(clip.map.length));
         let n = (seg_end - i).saturating_sub(1).max(1) as f32;
         for k in i..seg_end {
             // Clip time; a looped clip (ADR 0019) reads its content modulo the loop range.
