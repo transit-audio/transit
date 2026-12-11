@@ -727,11 +727,11 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     // the source is also silenced, a track's part before bar 1 stops playing, and the reply says
     // so instead of leaving it silent without a word (#700, ADR 0052 decision 10).
     let silenced = !matches!(source, crate::io::BounceSource::Leave);
-    let mut out = Vec::new();
+    let (mut out, mut issues) = (Vec::new(), Vec::new());
     let mut left_out = false;
     for t in tracks {
         let zone = silenced && e.session().track(t).is_some_and(super::clip_bounce::has_unmuted_zone);
-        if let Some(id) = crate::io::bounce_track_range(e, t, destination, source, span)? {
+        if let Some(id) = crate::io::bounce_track_range(e, t, destination, source, span, &mut issues)? {
             out.push(id);
             left_out |= zone;
         }
@@ -740,7 +740,7 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     if left_out {
         reply["notice"] = json!(super::clip_bounce::ZONE_LEFT_OUT_NOTICE);
     }
-    Ok(reply)
+    Ok(crate::io::offline_render::with_entries(reply, &issues))
 }
 
 fn show_hidden(e: &mut Engine, p: &Value) -> Result<Value> {

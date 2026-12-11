@@ -874,3 +874,55 @@ fn every_offline_render_command_makes_and_destroys_its_plugins_on_the_host_threa
     }
     assert!(host.shutdown(STALL));
 }
+
+/// E.4's first class in every render command's reply: a hosted insert that refused its stored
+/// state is named once in `plugin_issues` (for DAWproject, in its notes), through the command form
+/// and, for the prints, through the stepped job the studio runs; the studio's status lines read
+/// these replies. Base failure: `file.bounce_paths`, `file.bounce_consolidated` and the five print
+/// commands' replies carry no `plugin_issues` (the prints only through `PrintJob`). Negative
+/// controls, one each: `with_entries` returning the reply unchanged (every command but the mix,
+/// stems and DAWproject fails); `add_entries` pushing duplicates (a print run twice by its job
+/// names the plug-in twice).
+#[test]
+fn every_render_commands_reply_names_a_plugin_that_refused_its_state() {
+    const SAID: &str = "Keys: clap:test.offline-render (insert 1) did not accept its stored state";
+    let host = host(Config::default());
+    let dir = scratch("offline-render-every-reply");
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let commands: Vec<(&str, Value)> = vec![
+        ("file.bounce_mix", json!({"path": path("mix.wav"), "start": 0, "end": 4800})),
+        ("file.bounce_stems", json!({"dir": path("stems"), "start": 0, "end": 4800})),
+        ("file.bounce_paths", json!({"dir": path("paths"), "paths": ["main"], "start": 0, "end": 4800})),
+        ("file.bounce_consolidated", json!({"dir": path("consolidated")})),
+        ("file.export_dawproject", json!({"path": path("song.dawproject")})),
+        ("track.freeze", json!({"tracks": []})),
+        ("track.flatten", json!({"tracks": []})),
+        ("track.bounce", json!({"tracks": [], "destination": "new", "source": "leave"})),
+        ("track.commit", json!({"tracks": []})),
+        ("clip.bounce", json!({"clips": [], "destination": "new", "source": "leave"})),
+    ];
+    let log = Arc::new(Log::default());
+    let made = Arc::clone(&log);
+    hooks::install(host.clone(), Arc::new(move |spec: &InstanceSpec, _, _| Some(NewInstance { refused_state: true, ..fake(&made, spec.ch) })));
+    for (id, mut p) in commands {
+        for job in [false, true] {
+            if job && !crate::io::PRINT_COMMANDS.contains(&id) {
+                continue;
+            }
+            let (mut e, t) = engine_with_fake();
+            if p.get("tracks").is_some() {
+                p["tracks"] = json!([t.0]);
+            }
+            if p.get("clips").is_some() {
+                p["clips"] = json!([e.session().track(t).unwrap().clips()[0].id.0]);
+            }
+            let reply = if job { PrintJob::new(&e, id, p.clone()).run(&mut e, &|| false) } else { e.execute(id, &p) };
+            let reply = reply.unwrap_or_else(|err| panic!("{id}: {err}"));
+            let key = if id == "file.export_dawproject" { "notes" } else { "plugin_issues" };
+            let said: Vec<&str> = reply[key].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|x| x.starts_with(SAID)).collect();
+            assert_eq!(said.len(), 1, "{id} (job: {job}): {reply}");
+        }
+    }
+    hooks::clear();
+    assert!(host.shutdown(STALL));
+}

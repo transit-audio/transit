@@ -103,7 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if let Some(notice) = done.notice {
                 reply["notice"] = json!(notice);
             }
-            Ok(reply)
+            Ok(crate::io::offline_render::with_entries(reply, &done.plugin_issues))
         }),
         cmd!(noundo "file.bounce_paths", "Export Stems by Output Path...", [], None, "{dir, paths?: [output path name | main] | all (default: every routed path), format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), start?, end?, normalize?: false|true|joint|each, dither?: true, mode?: offline_without_external, without_external?: false}", has_tracks, bounce_paths),
         cmd!(noundo "file.export_midi", "MIDI...", ["File", "Export"], None, "{path, tracks?}", always, |e, p| {
@@ -493,7 +493,8 @@ fn bounce_paths(e: &mut Engine, p: &Value) -> Result<Value> {
         })
         .collect();
     let empty: Vec<&str> = done.stems.iter().filter(|s| s.empty).map(|s| s.path.as_str()).collect();
-    Ok(json!({"dir": dir, "seconds": seconds, "files": files, "empty": empty, "joint_gain_db": done.joint_gain_db, "left_out": left_out}))
+    let reply = json!({"dir": dir, "seconds": seconds, "files": files, "empty": empty, "joint_gain_db": done.joint_gain_db, "left_out": left_out});
+    Ok(crate::io::offline_render::with_entries(reply, &done.plugin_issues))
 }
 
 /// The Export Stems job `file.bounce_stems` runs for `p`, not rendered yet, and the External
