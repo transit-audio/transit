@@ -543,3 +543,37 @@ fn a_render_without_hosted_plugins_builds_at_once_without_a_host() {
     assert!(matches!(render.next_step(), Ok(Next::RunIn | Next::Block(..))), "built at once, never waiting");
     assert!(render.host.is_none());
 }
+
+fn scratch(name: &str) -> transit_test_support::TestDir {
+    let dir = transit_test_support::TestDir::new(&format!("scratch-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// H.4 at file level: Export Audio whose service is held past its budget stops with the class-2
+/// message and leaves neither its file nor its part file.
+/// Negative control: `Bounce`'s `Drop` not removing the part file: the `.part` remains.
+#[test]
+fn a_stopped_export_leaves_no_file() {
+    let host = host(Config { timeout: Duration::from_millis(100), ..Config::default() });
+    let log = Arc::new(Log::default());
+    log.ask_at.store(run_in_blocks() + 2, Ordering::Release);
+    let (release, hold) = mpsc::channel();
+    *log.hold_service.lock().unwrap() = Some(hold);
+    hooks::install(host.clone(), factory(&log));
+    let dir = scratch("offline-render-stop");
+    let path = dir.join("Mix.wav");
+    let s = Arc::new(session(48_000));
+    let err = super::super::Bounce::new(s, &path, Range::new(0, 20_000), &transit_audio_io::EncodeOptions::default(), None, false, false)
+        .unwrap()
+        .run()
+        .unwrap_err()
+        .to_string();
+    hooks::clear();
+    release.send(()).unwrap();
+    assert!(err.starts_with("Export stopped: "), "{err}");
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no part file");
+    assert!(host.shutdown(STALL));
+}

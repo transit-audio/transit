@@ -150,6 +150,19 @@ impl ConsolidatedBounce {
         }
     }
 
+    /// What the current stem waits for ("Waiting for <plug-in>: …", ADR 0018 E.2).
+    pub fn waiting_for(&self) -> Option<String> {
+        self.current.as_ref().and_then(Bounce::waiting_for)
+    }
+
+    /// Blocks at most `max` (at most 50 ms) while the current stem waits for the plug-in main
+    /// thread; at once otherwise (the worker's wait between steps, ADR 0018 E.2).
+    pub fn settle(&self, max: std::time::Duration) {
+        if let Some(b) = &self.current {
+            b.settle(max);
+        }
+    }
+
     pub fn progress(&self) -> f32 {
         if self.next == self.tracks.len() {
             return 1.0;
@@ -220,7 +233,7 @@ impl ConsolidatedBounce {
         loop {
             match self.step(|| true) {
                 Ok(Some(done)) => return Ok(done),
-                Ok(None) => {}
+                Ok(None) => self.settle(super::offline_render::WAIT),
                 Err(e) => return Err(EngineError::Io(self.report_stopped(&e.to_string()))),
             }
         }
