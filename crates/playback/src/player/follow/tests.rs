@@ -66,7 +66,8 @@ fn epochs_revisions_and_lock_states_from_a_clean_start() {
         assert_eq!(last.lock, expected, "point {n}");
         assert_eq!((last.epoch, last.revision), (1, n));
     }
-    assert!((bpm_of(last.fit.unwrap().b) - 120.0).abs() < 1e-6);
+    // Exact stamps at a whole-nanosecond period: the fit's tempo is that period's (T is 120.0000019 BPM).
+    assert!((bpm_of(last.fit.unwrap().b) - bpm_of(T as f64)).abs() < 1e-6);
 }
 
 /// Item 2.4 rule 1 (fast): a 30% step is three growing rejected arrivals, and the window restarts
@@ -95,11 +96,13 @@ fn a_large_step_restarts_at_the_first_of_three_and_unlocks_at_the_next_beat() {
 /// whole period, a latency shift otherwise); a drifting one takes rule 3.
 #[test]
 fn the_restart_rules_are_exclusive_and_ordered() {
-    // Slow step: 0.6 ms a tick faster.
+    // Slow step: 0.8 ms a tick faster. (At 0.6 ms the first two drifted points fall inside the band
+    // and bend the fit, the measured growths drop below 0.5 ms and rule 3 acts at the eighth: the
+    // record's rules, as its 2% step row shows.)
     let (mut e, mut h, _) = locked_at_120();
     let mut acted = Vec::new();
     for _ in 0..12 {
-        h += T - 600_000;
+        h += T - 800_000;
         e.push(h, 1);
         if e.last_rule() != Rule::None {
             acted.push(e.last_rule());
@@ -126,11 +129,13 @@ fn the_restart_rules_are_exclusive_and_ordered() {
     // The fit continues unchanged in time: the renumbered newest count sits where it arrived.
     let predicted = after.fit.unwrap().predict(after.count as f64);
     assert!((predicted - (h + 9 * T) as f64).abs() < 0.1 * MS as f64, "{predicted}");
-    // A slow drift, 0.3 ms a tick: too slow for the slow step, off-rate for rule 2: rule 3.
+    // A drift of 0.6 ms a tick: the first drifted points are accepted and bend the fit, so the
+    // rejected run grows by less than 0.5 ms a point (no slow step) and is off-rate for rule 2: rule
+    // 3 at its eighth point. (At 0.3 ms a tick the fit follows the change without any rejection.)
     let (mut e, mut h, _) = locked_at_120();
     let mut acted = Vec::new();
     for _ in 0..30 {
-        h += T + 300_000;
+        h += T - 600_000;
         e.push(h, 1);
         if e.last_rule() != Rule::None {
             acted.push(e.last_rule());
