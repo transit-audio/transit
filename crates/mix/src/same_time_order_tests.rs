@@ -281,23 +281,26 @@ fn collisions() -> (Session, TrackId) {
     (s, t)
 }
 
+/// What [`collisions`] sends at its clip boundary (sample 1250): A's note-off and pedal release,
+/// B's bank (CC 0, CC 32) and program, B's other controllers in stored order, B's note-on.
+fn order_at_the_clip_boundary() -> Vec<Heard> {
+    vec![
+        Heard::Off(60),
+        Heard::Msg([0xB0, 64, 0]),
+        Heard::Msg([0xB0, 0, 1]),
+        Heard::Msg([0xB0, 32, 2]),
+        Heard::Msg([0xC0, 9, 0]),
+        Heard::Msg([0xE0, 100, 64]),
+        Heard::Msg([0xB0, 64, 127]),
+        Heard::On(60),
+    ]
+}
+
 #[test]
 fn same_sample_order_is_identical_at_block_sizes_1_32_97_512_1024() {
     let (s, t) = collisions();
     let want = play(&s, t, 1024, 2600);
-    assert_eq!(
-        at(&want, 1250),
-        [
-            Heard::Off(60),
-            Heard::Msg([0xB0, 64, 0]),
-            Heard::Msg([0xB0, 0, 1]),
-            Heard::Msg([0xB0, 32, 2]),
-            Heard::Msg([0xC0, 9, 0]),
-            Heard::Msg([0xE0, 100, 64]),
-            Heard::Msg([0xB0, 64, 127]),
-            Heard::On(60),
-        ]
-    );
+    assert_eq!(at(&want, 1250), order_at_the_clip_boundary());
     assert_eq!(at(&want, 625), [Heard::Msg([0xB0, 0, 3]), Heard::Msg([0xB0, 7, 90]), Heard::On(64)]);
     assert_eq!(at(&want, 1750), [Heard::Off(60), Heard::Msg([0xD0, 40, 0]), Heard::On(62)]);
     for block in [1, 32, 97, 512] {
@@ -330,7 +333,10 @@ fn bounce_keeps_the_same_sample_order() {
         let first = v.first().map_or(0, |(f, _)| *f);
         v.iter().map(|(f, h)| (f - first, *h)).collect()
     };
-    assert_eq!(from(&bounced), from(&live));
+    let bounced = from(&bounced);
+    // The bounce itself plays the same-time order (it is not only equal to live play).
+    assert_eq!(at(&bounced, 1250), order_at_the_clip_boundary());
+    assert_eq!(bounced, from(&live));
 }
 
 #[test]
