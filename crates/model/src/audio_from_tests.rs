@@ -60,6 +60,42 @@ fn an_older_build_is_warned_by_the_need() {
     assert!(crate::unknown_needs(&v, &Session::KNOWN_NEEDS).is_empty());
 }
 
+/// Decision 1.3: a hand-edited file with both a bus and a route keeps the route, loads the bus as
+/// `None` with one load note, and opens as modified.
+#[test]
+fn a_hand_edited_file_with_both_fields_keeps_the_route() {
+    let mut s = Session::default();
+    let bus = s.add_bus("Drum Bus", ChannelFormat::Stereo);
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 1, "Snare");
+    s.track_mut(snare).unwrap().mixer.input = Route::Bus(bus);
+    let (back, stored) = Session::from_json_as_saved(&s.to_json().unwrap()).unwrap();
+    let t = back.track(snare).unwrap();
+    assert_eq!(t.mixer.input, Route::None);
+    assert!(t.audio_from.is_some());
+    assert_eq!(back.load_notes.iter().filter(|n| n.contains("Snare")).count(), 1, "{:?}", back.load_notes);
+    assert_eq!(stored.expect("opens as modified").track(snare).unwrap().mixer.input, Route::Bus(bus));
+}
+
+/// Decision 3: two unparked routes naming one output load with the first kept and the other parked,
+/// a load note naming both, and the session modified.
+#[test]
+fn a_hand_edited_double_route_loads_with_one_parked() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let first = receiver(&mut s, drums, 1, "Snare");
+    let second = receiver(&mut s, drums, 1, "Snare Copy");
+    let (back, stored) = Session::from_json_as_saved(&s.to_json().unwrap()).unwrap();
+    assert!(!back.track(first).unwrap().audio_from.as_ref().unwrap().parked);
+    assert!(back.track(second).unwrap().audio_from.as_ref().unwrap().parked);
+    assert!(back.load_notes.iter().any(|n| n.contains("Snare ") && n.contains("Snare Copy")), "{:?}", back.load_notes);
+    assert!(stored.is_some(), "opens as modified");
+    let i = back.track_index(second).unwrap();
+    assert_eq!(back.audio_route_state(i), AudioRouteState::Parked);
+    assert_eq!(back.effective_input(i), EffectiveInput::Nothing);
+    assert_eq!(back.audio_route_tip(i).unwrap(), "Snare Copy feeds Snare", "the helper names each output after its track");
+}
+
 #[test]
 fn states_follow_the_source() {
     let mut s = Session::default();

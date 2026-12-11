@@ -896,11 +896,17 @@ impl Session {
         s.load_notes.extend(dropped_pages);
         // ADR 0065 decision 8: inert routes and routes a loop cut, each named; the fields stay.
         s.load_notes.extend(crate::route_load_notes(&s));
-        let changes = crate::legacy_synth::uses_retired_synth(&s)
+        // ADR 0068 decisions 1.3 and 3: a hand edit with both inputs, or two routes naming one
+        // output, is repaired (the session opens as modified); unresolvable routes are named.
+        let changes = crate::audio_from::load_repairs_needed(&s)
+            || crate::legacy_synth::uses_retired_synth(&s)
             || crate::legacy_effects::uses_retired_effects(&s)
             || crate::legacy_sampler::uses_one_sample_sampler(&s)
             || crate::legacy_mapping::migration_changes(&s);
         let as_stored = changes.then(|| s.clone());
+        let repairs = crate::audio_from::repair_on_load(&mut s);
+        s.load_notes.extend(repairs);
+        s.load_notes.extend(crate::audio_from::audio_route_load_notes(&s));
         crate::legacy_synth::retire_subtractive_synth(&mut s);
         crate::legacy_effects::retire_inherited_effects(&mut s);
         crate::legacy_sampler::retire_one_sample_sampler(&mut s);

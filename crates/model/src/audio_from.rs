@@ -328,6 +328,66 @@ fn plugin_name(plugin: &str) -> &str {
     plugin.split_once(':').map_or(plugin, |(_, rest)| rest)
 }
 
+/// Whether loading `s` must change it (decisions 1.3 and 3): a track with both a route and a bus or
+/// hardware input, or two unparked routes naming one output. The session then opens as modified.
+#[must_use]
+pub fn load_repairs_needed(s: &Session) -> bool {
+    s.tracks.iter().any(|t| t.audio_from.is_some() && t.mixer.input != Route::None) || first_double(s).is_some()
+}
+
+/// The first track (by index) whose unparked route names an output an earlier track's unparked
+/// route already names.
+fn first_double(s: &Session) -> Option<(usize, usize)> {
+    for (i, t) in s.tracks.iter().enumerate() {
+        let Some(a) = t.audio_from.as_ref().filter(|a| !a.parked) else { continue };
+        let Some(src) = a.source() else { continue };
+        if let Some(k) = s.tracks[..i].iter().position(|x| x.audio_from.as_ref().is_some_and(|b| !b.parked && b.names(src, a.slot, &a.output))) {
+            return Some((k, i));
+        }
+    }
+    None
+}
+
+/// The load repairs of decisions 1.3 and 3, with one load note each: a track with both fields keeps
+/// its route and loads `mixer.input` as `None`; of two unparked routes naming one output the first
+/// in session order keeps it and each other loads parked. Returns the notes.
+pub fn repair_on_load(s: &mut Session) -> Vec<String> {
+    let mut notes = Vec::new();
+    for t in &mut s.tracks {
+        if t.audio_from.is_some() && t.mixer.input != Route::None {
+            t.mixer.input = Route::None;
+            notes.push(format!("{} had a bus input and an instrument output; it keeps the instrument output and no longer reads the bus.", t.name));
+        }
+    }
+    while let Some((keeper, other)) = first_double(s) {
+        let keeper_name = s.tracks.get(keeper).map_or_else(String::new, |t| t.name.clone());
+        let Some(t) = s.tracks.get_mut(other) else { break };
+        let Some(a) = t.audio_from.as_mut() else { break };
+        a.parked = true;
+        notes.push(format!("{} and {} took the same instrument output; {} keeps it and {} has no input.", keeper_name, t.name, keeper_name, t.name));
+    }
+    notes
+}
+
+/// The load notes of decision 3 for every route that cannot be resolved (one per track, the field
+/// saved unchanged), in session order. Parked routes and connected ones give none. An output the
+/// plug-in does not declare is the host's to report once the instance exists (decision 4.5).
+#[must_use]
+pub fn audio_route_load_notes(s: &Session) -> Vec<String> {
+    if !s.has_audio_routes() {
+        return Vec::new();
+    }
+    let mut notes = Vec::new();
+    for (i, t) in s.tracks.iter().enumerate() {
+        if let AudioRouteState::Disconnected(_) = s.audio_route_state(i)
+            && let Some(tip) = s.audio_route_tip(i)
+        {
+            notes.push(format!("{} has no input: {}.", t.name, tip));
+        }
+    }
+    notes
+}
+
 #[cfg(test)]
 #[path = "audio_from_tests.rs"]
 mod tests;
