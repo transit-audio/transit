@@ -4,7 +4,7 @@
 //! can be applied to a selection. Randomised operations use a deterministic [`XorShift`] seeded
 //! with [`DEFAULT_SEED`] (or an explicit seed via the `*_with_seed` variants).
 
-use crate::{CtrlEvent, CtrlKind, Note, XorShift};
+use crate::{CtrlEvent, CtrlKind, Note, Sequence, XorShift};
 
 /// Seed used by [`quantize`] and [`change_velocity`] for their random components.
 pub const DEFAULT_SEED: u64 = 0x5EED_50DC_4AF7_0001;
@@ -257,6 +257,22 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
     notes.iter().partition(|n| (lo..=hi).contains(&n.pitch))
 }
 
+/// The one editing operation through which a stored sequence's notes change (#676): runs `edit`
+/// on the notes, then moves the polyphonic aftertouch of every note whose pitch changed with it
+/// ([`follow_pitch_changes`]) and sorts the sequence. `edit` gets the notes as a slice, so it can
+/// change any field of any note but not add or drop one, and the notes before and after line up.
+///
+/// Every command that can change a stored note's pitch goes through here (transpose, constrain,
+/// a move up or down, a note edit, a bake of the track's Transpose), so a new editor inherits the
+/// aftertouch handling instead of repeating it.
+pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) -> R {
+    let before = seq.notes.clone();
+    let out = edit(&mut seq.notes);
+    follow_pitch_changes(&mut seq.ctrls, &before, &seq.notes);
+    seq.sort();
+    out
+}
+
 /// Makes polyphonic aftertouch follow the notes it belongs to after their pitches changed.
 ///
 /// `before` and `after` are the same notes (same order, same length) before and after an edit
@@ -264,7 +280,7 @@ pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, 
 /// with the same key and channel whose span `start..end` holds the event's tick; when that note's
 /// pitch changed, the event takes the note's new pitch (so it is clamped exactly as the note is).
 /// Pressure no note owns, and pressure of notes that did not change, stays. Does nothing when the
-/// two slices differ in length.
+/// two slices differ in length. Use it through [`edit_notes`].
 pub fn follow_pitch_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[Note]) {
     if before.len() != after.len() || before.iter().zip(after).all(|(b, a)| b.pitch == a.pitch) {
         return;
