@@ -594,19 +594,25 @@ impl<T> Pending<T> {
     /// Blocks until the job finishes, at most `timeout` (`None`: timed out, failed or stuck).
     /// Only for the few callers that must have the answer now (a save reading plug-in states).
     pub fn wait(self, timeout: Duration) -> Option<T> {
+        if self.settle(timeout) == DONE { lock(&self.slot.value).take() } else { None }
+    }
+
+    /// Blocks until the job has finished (done or failed), at most `timeout`, without taking its
+    /// value or giving the job up; returns the slot's state then (`DONE`, `FAILED`, or still
+    /// `QUEUED` or `RUNNING` at the timeout). The shutdown wait's blocking form (module `shutdown`).
+    fn settle(&self, timeout: Duration) -> u8 {
         let deadline = Instant::now() + timeout;
         let mut value = lock(&self.slot.value);
         loop {
-            match self.slot.state.load(Ordering::Acquire) {
-                DONE => return value.take(),
-                FAILED => return None,
-                _ => {}
+            let state = self.slot.state.load(Ordering::Acquire);
+            if matches!(state, DONE | FAILED) {
+                return state;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 drop(value);
                 self.host.check();
-                return None;
+                return state;
             }
             value = self.slot.done.wait_timeout(value, left.min(Duration::from_millis(50))).map_or_else(|e| e.into_inner().0, |r| r.0);
         }
@@ -1142,41 +1148,6 @@ impl Host {
     pub fn stuck(&self) -> Vec<StuckCall> {
         lock(&self.inner.workers).iter().filter_map(|w| w.stuck()).collect()
     }
-
-    /// Ends hosting: no new jobs; each live, responsive host thread closes its job gate, drops
-    /// its instances' handles, runs the shutdown hook and ends. Waits at most `timeout` in all; a
-    /// thread still inside a plug-in is left behind. True when every thread finished in time.
-    ///
-    /// True promises that every thread it waited for has closed its gate (issue #420): a job
-    /// sent to such a thread afterwards (an instance dropped late) is refused and leaked by its
-    /// sender, never run and never dropped on the thread, whose plug-in modules have exited.
-    pub fn shutdown(&self, timeout: Duration) -> bool {
-        let deadline = Instant::now() + timeout;
-        let workers: Vec<_> = lock(&self.inner.workers).clone();
-        let mut pending = Vec::new();
-        for w in workers.iter().filter(|w| w.responsive()) {
-            let hook = self.inner.config.hooks.shutdown.clone();
-            pending.push(self.submit_to(w, Busy::any(call::SHUTDOWN), move |ctx| {
-                // First, so the gate is closed before this job can report done (issue #420).
-                if let Some(worker) = &ctx.worker {
-                    worker.close();
-                }
-                // Before the clear: a destructor that panics there still ends the loop (issue #425).
-                ctx.exit = true;
-                ctx.entries.clear();
-                ctx.count_hosted();
-                if let Some(h) = hook {
-                    h();
-                }
-            }));
-        }
-        self.inner.closed.store(true, Ordering::Release);
-        let mut all = true;
-        for p in pending {
-            all &= p.wait(deadline.saturating_duration_since(Instant::now())).is_some();
-        }
-        all
-    }
 }
 
 /// The process's plug-in host, started on first use with [`Hooks::formats`] and the defaults.
@@ -1189,11 +1160,8 @@ fn shared_cell() -> &'static OnceLock<Host> {
     &HOST
 }
 
-/// Shuts the process's plug-in host down if it was started (see [`Host::shutdown`]). Call it at
-/// exit once the instances are gone, before the main thread's own module exits.
-pub fn shutdown_shared(timeout: Duration) -> bool {
-    shared_cell().get().is_none_or(|h| h.shutdown(timeout))
-}
+mod shutdown;
+pub use shutdown::{ShutdownWait, Waiting, begin_shutdown_shared, shutdown_shared};
 
 #[cfg(test)]
 mod editor_capability_tests;
