@@ -242,6 +242,24 @@ fn follow_pitch_changes_moves_only_pressure_inside_the_span_on_the_channel_of_ch
     );
 }
 
+/// The shared operation: an edit through `edit_notes` moves the aftertouch with the pitches it
+/// changed and sorts the sequence. Negative control: drop the `follow_pitch_changes` call in
+/// `edit_notes`.
+#[test]
+fn edit_notes_changes_pitches_with_their_aftertouch_and_sorts() {
+    let mut seq = Sequence { notes: vec![n(60, 480, 480), n(64, 0, 480)], ctrls: vec![poly(500, 0, 60), poly(10, 0, 64)] };
+    let returned = edit_notes(&mut seq, |notes| {
+        notes[0].pitch = 48;
+        notes.len()
+    });
+    assert_eq!(returned, 2);
+    assert_eq!(seq.notes, vec![n(64, 0, 480), n(48, 480, 480)], "sorted");
+    assert_eq!(
+        seq.ctrls.iter().map(|c| (c.tick, c.kind)).collect::<Vec<_>>(),
+        vec![(10, CtrlKind::PolyPressure(64)), (500, CtrlKind::PolyPressure(48))]
+    );
+}
+
 #[test]
 fn split_ctrls_copies_channel_wide_events_and_moves_poly_pressure_in_range() {
     let wide = |kind| CtrlEvent { tick: 0, channel: 0, kind, value: 1 };
