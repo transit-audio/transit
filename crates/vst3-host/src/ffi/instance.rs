@@ -48,6 +48,9 @@ pub(crate) struct Layout {
     pub default_active: u64,
     /// The output buses declared auxiliary (`kAux`; the others are main), bit per bus, for the log.
     pub output_aux: u64,
+    /// The routed output buses the plug-in refused to activate, bit per bus (decision 4.1): each
+    /// stays connected and plays silence.
+    pub refused_outputs: u64,
 }
 
 impl Layout {
@@ -67,6 +70,18 @@ impl Layout {
             })
             .collect();
         format!("{plugin}: {} declared output buses [{}]; active extra outputs {:#x}", self.declared_outputs, buses.join("; "), self.active_outputs)
+    }
+
+    /// One warning per routed output bus the plug-in refused to activate, naming the plug-in and
+    /// the bus.
+    pub fn refusal_warnings(&self, plugin: &str) -> Vec<String> {
+        (1..self.outputs.len())
+            .filter(|&i| u32::try_from(i).ok().and_then(|i| 1u64.checked_shl(i)).is_some_and(|b| self.refused_outputs & b != 0))
+            .map(|i| {
+                let name = self.output_names.get(i).map_or("", String::as_str);
+                format!("{plugin}: the plug-in refused to activate its output bus {i} \"{name}\"; that output plays silence")
+            })
+            .collect()
     }
 
     /// The warning for a component declaring more than `MAX_BUSES` audio buses in either
@@ -534,6 +549,7 @@ impl Instance {
             active_outputs: 0,
             default_active,
             output_aux,
+            refused_outputs: 0,
         };
         // Main buses on, the sidechain bus when it has an arrangement, and the routed output buses
         // (ADR 0068 decision 4.1); the other buses that get buffers off. Buses past `MAX_BUSES` are
@@ -550,7 +566,7 @@ impl Instance {
                     if accepted {
                         layout.active_outputs |= bit;
                     } else {
-                        log::warn!("vst3: the plug-in refused to activate its output bus {i}; that output plays silence");
+                        layout.refused_outputs |= bit;
                     }
                 }
             }

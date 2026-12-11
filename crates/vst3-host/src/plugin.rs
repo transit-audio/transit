@@ -272,6 +272,9 @@ impl Shared {
                     log::warn!("{w}");
                 }
                 log::info!("{}", layout.outputs_line(self.info.name));
+                for w in layout.refusal_warnings(self.info.name) {
+                    log::warn!("{w}");
+                }
                 if layout.default_active & !1 != 0 {
                     log::debug!(
                         "{}: output buses flagged active by default {:#x}; transit activates the routed ones only",
