@@ -85,37 +85,6 @@ fn a_held_host_thread_never_holds_the_ui_and_applies_the_requests_when_it_return
     drop(plugin);
 }
 
-/// A thread given up on (#205) is never sent a grouping request: posting skips it.
-#[test]
-fn a_thread_given_up_on_is_not_sent_the_requests() {
-    let _g = globals();
-    let timeout = Duration::from_millis(200);
-    let host = Host::new(Config { timeout, creation_timeout: timeout, inline: false, ..Config::default() });
-    let log = Arc::new(Log::default());
-    let l = Arc::clone(&log);
-    let mut plugin =
-        host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
-    let (release, gate) = mpsc::channel::<()>();
-    *log.open_gate.lock().unwrap() = Some(gate);
-    let mut editor = plugin.editor().unwrap();
-    editor.open().unwrap();
-    assert!(
-        until(|| {
-            host.check();
-            host.wedged() == 1
-        }),
-        "the held thread wedged"
-    );
-    let gave = host.give_up();
-    assert_eq!(gave.plugins.len(), 1);
-    // The fresh thread that took over is the only one asked.
-    assert_eq!(host.editor_windows(R::Front), 1);
-    editor.raise();
-    drop(release);
-    drop(editor);
-    drop(plugin);
-}
-
 #[cfg(any(windows, target_os = "linux"))]
 mod windows {
     //! The whole path on a real window: a fake plug-in whose editor is an editor window of ours on

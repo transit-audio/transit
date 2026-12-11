@@ -77,9 +77,7 @@ pub struct StuckCall {
     pub call: &'static str,
     /// How long the call has run.
     pub stuck_for: Duration,
-    /// The user gave up on the thread ([`crate::Host::give_up`]): its plug-ins are quarantined.
-    pub given_up: bool,
-    /// How many plug-in instances the thread hosts (a Give up quarantines them all).
+    /// How many plug-in instances the thread hosts (every one of them waits for the call).
     pub hosted: usize,
 }
 
@@ -90,12 +88,11 @@ impl StuckCall {
         if self.call == call::CREATING { self.hosted } else { self.hosted.saturating_sub(1) }
     }
 
-    /// The diagnostics report's line: `Plug-in host: Guitar Rig 7 stuck in a window message (its
+    /// The diagnostics report's line: `Plug-in host: Tape Hiss Pro stuck in a window message (its
     /// editor or a dialog it opened) for 240 s`.
     #[must_use]
     pub fn line(&self) -> String {
-        let given_up = if self.given_up { " (given up: its plug-ins are quarantined until transit restarts)" } else { "" };
-        format!("Plug-in host: {} stuck in {} for {} s{given_up}", self.plugin, self.call, self.stuck_for.as_secs())
+        format!("Plug-in host: {} stuck in {} for {} s", self.plugin, self.call, self.stuck_for.as_secs())
     }
 }
 
@@ -172,16 +169,11 @@ mod tests {
             plugin: Arc::from("Guitar Rig 7"),
             call: call::PRESET_JOB,
             stuck_for: Duration::from_millis(240_900),
-            given_up: false,
             hosted: 6,
         };
         assert_eq!(stuck.others(), 5, "the stuck plug-in is one of them");
         assert_eq!(StuckCall { call: call::CREATING, ..stuck.clone() }.others(), 6, "a creation's is not hosted yet");
         assert_eq!(stuck.line(), "Plug-in host: Guitar Rig 7 stuck in a preset save or load for 240 s");
-        assert_eq!(
-            StuckCall { given_up: true, ..stuck }.line(),
-            "Plug-in host: Guitar Rig 7 stuck in a preset save or load for 240 s (given up: its plug-ins are quarantined until transit restarts)"
-        );
     }
 
     #[test]

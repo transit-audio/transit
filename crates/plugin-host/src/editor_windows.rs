@@ -6,8 +6,8 @@
 //! calls [`Host::editor_windows`], which posts the request to every host thread's queue and
 //! returns: nothing here waits for a host thread. Each thread applies the request to its own
 //! windows ([`transit_rt::editor_window::apply`]) between jobs, as it runs any job. A thread
-//! stuck inside a plug-in simply does not run it (the request waits in its queue, or is dropped
-//! with a thread given up on), so the UI stays responsive: hang isolation is the invariant kept.
+//! stuck inside a plug-in simply does not run it yet (the request waits in its queue until the call
+//! returns), so the UI stays responsive: hang isolation is the invariant kept.
 //!
 //! Each editor learns its window from the open job ([`EditorWindow`] tracks the windows made on
 //! its thread); the thread's tick publishes the window's state ([`publish`]) and a raise is one
@@ -55,8 +55,8 @@ pub(crate) fn decode(byte: u8) -> Option<EditorWindowState> {
 impl Host {
     /// Posts `request` to every live host thread and returns at once (issue #173): each thread
     /// applies it to its own editor windows when it next runs a job. A thread stuck in a plug-in
-    /// does not apply it (the main window stays responsive meanwhile); a thread given up on is not
-    /// sent it. The process-wide part (editors made later follow it too) is recorded here first.
+    /// applies it when the call returns (the main window stays responsive meanwhile). The
+    /// process-wide part (editors made later follow it too) is recorded here first.
     /// Returns how many threads it was posted to (0 in inline mode, where it is applied at once on
     /// the calling thread, which owns the windows there).
     pub fn editor_windows(&self, request: EditorWindowRequest) -> usize {
@@ -68,7 +68,7 @@ impl Host {
         }
         let workers = lock(&self.inner.workers).clone();
         let mut posted = 0;
-        for w in workers.iter().filter(|w| w.running.load(Ordering::Acquire) && !w.is_abandoned()) {
+        for w in workers.iter().filter(|w| w.running.load(Ordering::Acquire)) {
             // Apply only: this call already recorded the request, and a thread that runs it late
             // (it was stuck) must not record it again over what the UI did since (#173 review).
             w.send_or_leak(Busy::any(call::EDITOR_WINDOWS), move |_| {

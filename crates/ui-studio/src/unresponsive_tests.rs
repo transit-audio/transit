@@ -202,26 +202,27 @@ fn a_hung_worker_marks_the_row_the_card_and_the_track_header() {
 
 #[test]
 fn the_hover_text_names_the_cause_and_what_to_do() {
-    let call = |given_up| StuckCall {
+    let call = StuckCall {
         thread: "plugin-host-0".into(),
-        plugin: "Guitar Rig 7".into(),
+        plugin: "Tape Hiss Pro".into(),
         call: "a window message",
         stuck_for: Duration::from_secs(130),
-        given_up,
         hosted: 2,
     };
-    let host = tip(Hang::HostThread, "Guitar Rig 7", &[call(false)]);
+    let host = tip(Hang::HostThread, "Tape Hiss Pro", std::slice::from_ref(&call));
     assert!(
-        host.starts_with("Guitar Rig 7 is unresponsive: its plug-in host thread has not returned from a window message in Guitar Rig 7 for 130 s"),
+        host.starts_with("Tape Hiss Pro is unresponsive: the plug-in host has not returned from a window message in Tape Hiss Pro for 130 s"),
         "{host}"
     );
-    assert!(host.contains("Audio keeps playing") && host.contains("Later or Give up"), "{host}");
-    let gave = tip(Hang::HostThread, "Guitar Rig 7", &[call(true)]);
-    assert!(gave.contains("you gave up") && !gave.contains("Later"), "after Give up the window is gone: {gave}");
-    // Another plug-in's stuck call, or none: no call and no choice is named.
-    for other in [tip(Hang::HostThread, "Amp", &[call(false)]), tip(Hang::HostThread, "Amp", &[call(true)]), tip(Hang::HostThread, "Amp", &[])] {
-        assert_eq!(other, "Amp is unresponsive on its host thread.");
-    }
+    assert!(host.contains("Audio keeps playing") && host.contains("Later or Hide its windows"), "{host}");
+    // ADR 0018 F.1: another plug-in waits for the stuck one, which is named.
+    let other = tip(Hang::HostThread, "Amp", std::slice::from_ref(&call));
+    assert!(
+        other.starts_with("Amp is unresponsive: it waits for Tape Hiss Pro, which has not returned from a window message for 130 s; every plug-in waits"),
+        "{other}"
+    );
+    // No stuck call: no call and no choice is named.
+    assert_eq!(tip(Hang::HostThread, "Amp", &[]), "Amp is unresponsive on its host thread.");
     let worker = tip(Hang::Worker, "Amp", &[]);
     assert!(worker.contains("inside a plug-in on this track") && worker.contains("silent") && worker.contains("Reconnect"), "{worker}");
     assert!(!worker.contains("is unresponsive: a render worker is stuck inside the plug-in"), "no single plug-in is accused: {worker}");
@@ -238,13 +239,14 @@ fn a_stuck_host_thread_marks_its_loaded_plug_in_and_clears_when_it_returns() {
     let (release, gate) = mpsc::channel::<()>();
     t.release = Some(release);
     let _hung = t.host.submit(move |ctx| {
-        ctx.name_job("Guitar Rig 7");
+        ctx.name_job("Tape Hiss Pro");
         let _ = gate.recv();
     });
     assert!(t.frames_until(Duration::from_secs(5), |t| t.marked(track) == [true; 3]), "marked once the call is past its budget");
-    let tip = t.app.hang_tip(Hang::HostThread, "Guitar Rig 7");
-    assert!(tip.contains("in Guitar Rig 7 for") && tip.contains("Later or Give up"), "the live call is named: {tip}");
-    assert_eq!(t.app.hang_tip(Hang::HostThread, "Amp"), "Amp is unresponsive on its host thread.", "another plug-in's call is not named");
+    let tip = t.app.hang_tip(Hang::HostThread, "Tape Hiss Pro");
+    assert!(tip.contains("in Tape Hiss Pro for") && tip.contains("Later or Hide its windows"), "the live call is named: {tip}");
+    let waiting = t.app.hang_tip(Hang::HostThread, "Amp");
+    assert!(waiting.starts_with("Amp is unresponsive: it waits for Tape Hiss Pro"), "another plug-in names the call it waits for: {waiting}");
     t.release.take();
     assert!(t.frames_until(Duration::from_secs(5), |t| t.marked(track) == [false; 3]), "cleared once the call returns");
 }

@@ -20,7 +20,6 @@ fn worker(queue: &MessageQueue) -> Worker {
         thread: OnceLock::new(),
         label: Mutex::new(Busy::any(call::START)),
         logged: Mutex::new((0, Duration::ZERO)),
-        abandoned: AtomicBool::new(false),
         os_thread: AtomicU32::new(0),
         hosted: AtomicUsize::new(0),
     }

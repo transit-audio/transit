@@ -196,42 +196,6 @@ fn a_creation_queued_behind_its_modules_hung_first_moves_when_that_thread_wedges
     assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }
 
-/// Review M1, the Give up variant and the "unrelated slow load" root: a module was made on a thread
-/// that then holds an unrelated creation; the handover makes another thread current; a new
-/// creation of the module is queued on its (slow, still responsive) thread. That thread wedges and
-/// the user gives up on it: the queued creation is made on the current thread (the check that
-/// marks the thread moves it; Give up only quarantines), never quarantined with the given-up
-/// thread, and the given-up creation's late result is not delivered.
-#[test]
-fn a_creation_queued_on_a_thread_given_up_on_is_made_on_the_current_thread() {
-    let host = slow_host();
-    let made = seen();
-    let early = host.submit_for("clap:test.given.module", creation(&made, None));
-    assert!(matches!(poll_until(&early, transit_rt::testing::stall::bound(), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
-    let slow_seen = seen();
-    let (release_slow, slow) = held(&host, "clap:test.given.slow", &slow_seen);
-    let module_thread = thread(&made).unwrap();
-    assert_eq!(thread(&slow_seen), Some(module_thread));
-    let current = handed_over(&host, "clap:test.given.unrelated");
-    let queued_seen = seen();
-    let queued = host.submit_for("clap:test.given.module", creation(&queued_seen, None));
-    assert_eq!(made_now(&host, "clap:test.given.after"), current);
-    assert!(thread(&queued_seen).is_none(), "the creation of the module waits on the module's thread, behind the slow one");
-    assert_eq!(host.wedged(), 0, "queued on the module's thread while it was slow, not wedged");
-    wedge_running_creations(&host);
-    let _ = poll_until(&slow, transit_rt::testing::stall::bound(), |_| !host.stuck().is_empty());
-    long_budget(&host);
-    assert_eq!(host.wedged(), 1, "the unrelated creation wedges its thread");
-    let gave = host.give_up();
-    assert_eq!(gave.plugins.len(), 1, "{gave:?}");
-    let status = poll_until(&queued, transit_rt::testing::stall::bound(), |s| matches!(s, Status::Ready(_)));
-    assert!(matches!(status, Status::Ready(())), "the creation queued on the thread given up on was stranded: {status:?}");
-    assert_eq!(thread(&queued_seen), Some(current), "made on the current thread");
-    drop(release_slow);
-    assert!(slow.wait(Duration::from_secs(5)).is_none(), "the given-up creation's late result is not delivered");
-    assert!(host.shutdown(transit_rt::testing::stall::bound()));
-}
-
 /// Review M1, the parameter-table read (`engine` `hosted_info`): a read of a module's description
 /// queued on the module's thread behind an unrelated creation that wedges it is answered by the
 /// current thread, not left waiting (it would keep the plug-in "still loading" for every command
@@ -406,61 +370,3 @@ fn a_plug_in_stays_on_its_own_thread_when_its_binarys_thread_stops_responding() 
     assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }
 
-/// Review of the module-thread fix (the unconditional failure mark): a creation of a module is
-/// routed to the module's thread, which is not current. Before it is sent there, that thread wedges,
-/// the check moves the creation to the current thread, which starts it, and the user gives up on
-/// the module's thread, so the send fails. The slot must not read failed: the creation is running.
-/// (The current thread is held in a modal dialog meanwhile, whose budget the test leaves long, so
-/// the check that wedges the module's thread cannot catch the current one; it starts the moved
-/// creation once the dialog closes.)
-#[test]
-fn a_creation_moved_and_started_before_its_own_send_fails_does_not_read_failed() {
-    let host = slow_host();
-    let made = seen();
-    let early = host.submit_for("clap:test.send.module", creation(&made, None));
-    assert!(matches!(poll_until(&early, transit_rt::testing::stall::bound(), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
-    let slow_seen = seen();
-    let (release_slow, slow) = held(&host, "clap:test.send.slow", &slow_seen);
-    assert_eq!(thread(&slow_seen), thread(&made));
-    let current = handed_over(&host, "clap:test.send.unrelated");
-    let (in_dialog_tx, in_dialog) = mpsc::channel::<()>();
-    let (close_dialog, dialog_gate) = mpsc::channel::<()>();
-    let dialog = host.submit(move |ctx| {
-        transit_plugin_host::act_as_modal_dialog(ctx);
-        let _ = in_dialog_tx.send(());
-        let _ = dialog_gate.recv();
-    });
-    // timing: stall-bound the limit only ends a wait for the dialog that never opens
-    in_dialog.recv_timeout(transit_rt::testing::stall::bound()).expect("the current thread holds a modal dialog");
-    let (started_tx, started) = mpsc::channel::<()>();
-    let (release_moved, moved_gate) = mpsc::channel::<()>();
-    let h = host.clone();
-    transit_plugin_host::before_creation_send(Box::new(move || {
-        wedge_running_creations(&h);
-        h.check();
-        long_budget(&h);
-        assert_eq!(h.wedged(), 1, "only the module's thread is wedged");
-        assert_eq!(h.give_up().plugins.len(), 1, "the module's thread is given up on");
-        drop(close_dialog);
-        // timing: stall-bound the limit only ends a wait for the moved creation that never starts
-        started.recv_timeout(transit_rt::testing::stall::bound()).expect("the moved creation started on the current thread");
-    }));
-    let moved_seen = seen();
-    let moved = host.submit_for("clap:test.send.module", {
-        let seen = Arc::clone(&moved_seen);
-        move |_| {
-            *seen.lock().unwrap() = Some(std::thread::current().id());
-            let _ = started_tx.send(());
-            let _ = moved_gate.recv();
-        }
-    });
-    let status = moved.poll();
-    assert!(matches!(status, Status::Waiting { running: true }), "a creation running on the current thread reads {status:?}");
-    assert_eq!(thread(&moved_seen), Some(current));
-    drop(release_moved);
-    assert!(matches!(poll_until(&moved, transit_rt::testing::stall::bound(), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
-    assert!(matches!(poll_until(&dialog, transit_rt::testing::stall::bound(), |s| matches!(s, Status::Ready(_))), Status::Ready(())));
-    drop(release_slow);
-    assert!(slow.wait(Duration::from_secs(5)).is_none(), "the given-up creation's late result is not delivered");
-    assert!(host.shutdown(transit_rt::testing::stall::bound()));
-}
