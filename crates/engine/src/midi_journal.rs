@@ -4,14 +4,16 @@
 //! Format: newline-delimited JSON. The first line is the [`Header`] (the record-start latch and
 //! what is needed to rebuild the clip); every other line is one [`Record`], or an overrun mark
 //! (`{"overrun":{"frame":..,"strips":..}}`, [`Overrun`]): a block in which render-worker strips
-//! were silence while the pass recorded (ADR 0029). Marks never change the rebuilt clip. A line
+//! were silence while the pass recorded (ADR 0029). Marks never change the rebuilt clip. The live
+//! controller snapshot taken when the pass's capture started (ADR 0069 section 4.3, S1) is one
+//! line of its own (`{"snapshot":[..]}`, [`Held`] entries), never a timed record. A line
 //! cut off by a crash fails to parse and ends the journal; everything before it is kept.
 //!
 //! The writer runs on the control thread (it is fed from the drained capture queue); the audio
 //! thread never touches it.
 
 use crate::io::{Recording, sanitize_name};
-use crate::midi_take::{Msg, RecEvent};
+use crate::midi_take::{Held, Msg, RecEvent};
 use crate::{Engine, EngineError, Result};
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -51,6 +53,10 @@ pub struct Header {
     /// pickup (#327). Older builds ignore the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_in: Option<Samples>,
+    /// The plan's [`Recording::punch_in`] (ADR 0069 section 4.3, S2), so recovery rebuilds the
+    /// same plan. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub punch_in: bool,
 }
 
 /// The device and session side of a [`Header`].
@@ -77,6 +83,7 @@ impl Header {
             loop_range,
             tracks,
             count_in: plan.count_in,
+            punch_in: plan.punch_in,
         }
     }
 }
@@ -108,6 +115,12 @@ struct OverrunLine {
     overrun: Overrun,
 }
 
+/// The journal line of the pass's live controller snapshot.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SnapshotLine {
+    snapshot: Vec<Held>,
+}
+
 /// Where a journal for the session called `name` goes: next to the audio takes, in `dir`
 /// (`<dir>/<name>_<timestamp>.midijournal`).
 pub fn journal_path(dir: &Path, name: &str) -> PathBuf {
@@ -133,13 +146,15 @@ pub struct Writer {
     consumed: usize,
     /// How many of the pass's overrun marks are written.
     marks: usize,
+    /// The pass's live controller snapshot is written (once per pass).
+    held: bool,
     flushed: Instant,
     failed: bool,
 }
 
 impl Writer {
     pub fn new(path: PathBuf) -> Writer {
-        Writer { path, file: None, consumed: 0, marks: 0, flushed: Instant::now(), failed: false }
+        Writer { path, file: None, consumed: 0, marks: 0, held: false, flushed: Instant::now(), failed: false }
     }
 
     pub fn path(&self) -> &Path {
@@ -191,6 +206,21 @@ impl Writer {
 
     fn write(&mut self, header: &Header, records: &[Record]) -> std::io::Result<()> {
         self.write_lines(header, records)
+    }
+
+    /// Write the pass's live controller snapshot as one line, once per pass (none when it is
+    /// empty), creating the file with `header` first. A failure is returned once, as with
+    /// [`Writer::append`].
+    pub fn snapshot(&mut self, header: &Header, held: &[Held]) -> std::io::Result<()> {
+        if self.failed || self.held || held.is_empty() {
+            return Ok(());
+        }
+        self.held = true;
+        let written = self.write_lines(header, &[SnapshotLine { snapshot: held.to_vec() }]);
+        if written.is_err() {
+            self.failed = true;
+        }
+        written
     }
 
     /// How many of the pass's overrun marks the journal has taken.
@@ -257,6 +287,8 @@ pub struct Journal {
     pub records: Vec<Record>,
     /// The overrun marks, in file order.
     pub overruns: Vec<Overrun>,
+    /// The live controller snapshot, empty when the journal has none.
+    pub snapshot: Vec<Held>,
     /// The journal did not read whole to its end ([`read`] only; [`read_journal`] says which way).
     pub truncated: bool,
 }
@@ -292,6 +324,7 @@ struct Scan {
     header: Option<Header>,
     records: Vec<Record>,
     overruns: Vec<Overrun>,
+    snapshot: Vec<Held>,
     end: End,
 }
 
@@ -300,7 +333,7 @@ struct Scan {
 /// off only when it parses (it then has no records).
 fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
     let shown = path.display();
-    let mut out = Scan { header: None, records: Vec::new(), overruns: Vec::new(), end: End::Complete };
+    let mut out = Scan { header: None, records: Vec::new(), overruns: Vec::new(), snapshot: Vec::new(), end: End::Complete };
     let mut line = Vec::new();
     if let Err(e) = reader.read_until(b'\n', &mut line) {
         out.end = End::ReadError(format!("{shown}: {e}"));
@@ -341,6 +374,8 @@ fn scan(mut reader: impl BufRead, path: &Path) -> Scan {
             out.records.push(r);
         } else if let Ok(m) = serde_json::from_slice::<OverrunLine>(body) {
             out.overruns.push(m.overrun);
+        } else if let Ok(s) = serde_json::from_slice::<SnapshotLine>(body) {
+            out.snapshot.extend(s.snapshot);
         } else {
             out.end = End::Malformed(format!("{shown}: line {n} is not a MIDI journal record"));
             return out;
@@ -361,8 +396,8 @@ pub fn read_journal(path: &Path) -> Reading {
 
 /// What a finished [`scan`] reads as.
 fn reading(scan: Scan) -> Reading {
-    let Scan { header, records, overruns, end } = scan;
-    let journal = |truncated| header.map(|header| Journal { header, records, overruns, truncated });
+    let Scan { header, records, overruns, snapshot, end } = scan;
+    let journal = |truncated| header.map(|header| Journal { header, records, overruns, snapshot, truncated });
     match end {
         End::Complete => journal(false).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::Complete),
         End::CutOff => journal(true).map_or_else(|| Reading::Malformed("no MIDI journal header".into()), Reading::CutOff),
@@ -380,7 +415,7 @@ pub fn read(path: &Path) -> Result<Journal> {
     let scan = scan(BufReader::new(std::fs::File::open(path).map_err(io)?), path);
     let truncated = !matches!(scan.end, End::Complete);
     match (scan.header, scan.end) {
-        (Some(header), _) => Ok(Journal { header, records: scan.records, overruns: scan.overruns, truncated }),
+        (Some(header), _) => Ok(Journal { header, records: scan.records, overruns: scan.overruns, snapshot: scan.snapshot, truncated }),
         (None, End::Malformed(why) | End::ReadError(why)) => Err(EngineError::Io(why)),
         (None, End::Complete | End::CutOff) => Err(EngineError::Io(format!("{}: not a MIDI journal", path.display()))),
     }
@@ -448,12 +483,14 @@ pub struct JournalPass {
     /// The journal was cut off by a crash (O.5.2): how many complete records were read before the
     /// cut-off line. `None` for a complete journal.
     pub cut_off: Option<usize>,
+    /// The pass's live controller snapshot (ADR 0069 section 4.3, S1).
+    pub held: Vec<Held>,
 }
 
 impl JournalPass {
     /// The pass's MIDI side, for [`crate::io::place_pass`].
     pub fn midi(&self) -> crate::io::MidiPass<'_> {
-        crate::io::MidiPass { plan: &self.plan, events: &self.events, stop: self.stop, wrap: self.loop_range, held: &[] }
+        crate::io::MidiPass { plan: &self.plan, events: &self.events, stop: self.stop, wrap: self.loop_range, held: &self.held }
     }
 }
 
@@ -487,9 +524,10 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         end: None,
         count_in: h.count_in,
         pass_id: None,
-        punch_in: false,
+        punch_in: h.punch_in,
     };
-    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off })
+    let held = journal.snapshot.clone();
+    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held })
 }
 
 /// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips
