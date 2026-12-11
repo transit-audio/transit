@@ -21,7 +21,7 @@ fn instance(name: &str) -> Instance {
 /// layout, the block's result and the value each output bus holds afterwards (`None` for a bus
 /// whose channels disagree).
 fn configure_and_run(inst: &mut Instance) -> (Layout, Result<u32, sb::tresult>, Vec<Option<f32>>) {
-    let Configured { layout, mut inputs, mut outputs } = inst.configure(48_000.0, FRAMES, false).unwrap();
+    let Configured { layout, mut inputs, mut outputs } = inst.configure(48_000.0, FRAMES, false, 0).unwrap();
     assert_eq!((inputs.frames, outputs.frames), (FRAMES, FRAMES));
     let status = inst.process(FRAMES, &mut inputs, &mut outputs, &mut [], &[], 0, 0, None);
     let values = (0..layout.outputs.len())
@@ -34,7 +34,7 @@ fn configure_and_run(inst: &mut Instance) -> (Layout, Result<u32, sb::tresult>, 
 }
 
 fn refusal(inst: &mut Instance) -> String {
-    match inst.configure(48_000.0, FRAMES, false) {
+    match inst.configure(48_000.0, FRAMES, false, 0) {
         Err(Vst3Error::Refused(why)) => {
             assert!(!inst.is_active(), "a refused layout leaves the instance inactive");
             why
@@ -120,7 +120,7 @@ fn the_channel_budget_admits_1024_and_refuses_1025_in_either_direction() {
 #[test]
 fn the_strict_fixture_fails_a_block_given_a_short_table_without_touching_it() {
     let mut inst = instance("Fixture Buses 64");
-    let Configured { mut inputs, .. } = inst.configure(48_000.0, FRAMES, false).unwrap();
+    let Configured { mut inputs, .. } = inst.configure(48_000.0, FRAMES, false, 0).unwrap();
     // A table whose last bus has one channel fewer than declared.
     let mut short = vec![2; 64];
     short[63] = 1;

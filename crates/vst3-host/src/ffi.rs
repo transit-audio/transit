@@ -404,7 +404,7 @@ mod tests {
         let mut outputs = BusBuffers::new(&[2], 64);
         for case in 0..4 {
             if case == 1 {
-                inst.configure(48_000.0, 64, false).unwrap();
+                inst.configure(48_000.0, 64, false, 0).unwrap();
             }
             let processor = if case == 2 { inst.processor.take() } else { None };
             if case == 3 {

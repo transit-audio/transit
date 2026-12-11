@@ -202,3 +202,28 @@ fn a_running_instance_whose_re_preparation_fails_is_left_inactive_and_recovers_l
     assert!(plays_once_faded_in(&mut p));
     assert_eq!(activations(&mut p), running + 1);
 }
+
+/// ADR 0068 decision 6 with #298 (installment M3): a 64-bus plug-in offers outputs 2 to 64 (bus
+/// indices 1 to 63), and a routed bus 63 is activated and written; a 65-bus plug-in offers the same
+/// 63, its 65th bus (index 64) cannot be routed and reads silence, and the strict fixture finds the
+/// contract kept with the routed bus active.
+#[test]
+fn the_first_sixty_four_buses_are_outputs_and_the_rest_are_not() {
+    for name in ["Fixture Buses 64", "Fixture Buses 65"] {
+        let mut p = create(name);
+        let outs = p.outputs();
+        assert_eq!(outs.len(), 63, "{name}: outputs 2 to 64");
+        assert_eq!((outs[0].index, outs[62].index, outs[62].channels), (1, 63, 2), "{name}");
+        assert!(!transit_dsp::OutputSet::from_indices([64]).contains(64), "an index past the first 64 cannot be routed");
+        p.route_outputs(transit_dsp::OutputSet::from_indices([63, 64]));
+        prepare(&mut p);
+        let mut io = vec![vec![0.5; FRAMES]; 2];
+        let mut taps: Vec<transit_dsp::OutputTap> =
+            [63u32, 62, 64].iter().map(|&index| transit_dsp::OutputTap { index, buf: vec![vec![0.5; FRAMES]; 2] }).collect();
+        p.process_outputs(&mut io, &mut taps, FRAMES);
+        assert!(io.iter().flatten().all(|&x| x == 1.0), "{name}: the contract kept with bus 63 active");
+        assert!(taps[0].buf.iter().flatten().all(|&x| x == 64.0), "{name}: bus 63 routed and written");
+        assert!(taps[1].buf.iter().flatten().all(|&x| x == 0.0), "{name}: bus 62 not routed: silent");
+        assert!(taps[2].buf.iter().flatten().all(|&x| x == 0.0), "{name}: bus 64 has no buffers: silent");
+    }
+}

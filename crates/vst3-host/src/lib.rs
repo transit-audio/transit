@@ -152,8 +152,12 @@ mod api {
 /// What one [`crate::service_requests`] call did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Serviced {
-    /// Instances deactivated and reactivated (`kLatencyChanged`, `kIoChanged`).
+    /// Instances deactivated and reactivated (`kLatencyChanged`, `kIoChanged`, a changed set of
+    /// routed outputs).
     pub restarted: usize,
+    /// Of those, the ones re-prepared because the outputs the session routes changed (ADR 0068
+    /// decision 4.2: "outputs updated").
+    pub outputs_updated: usize,
     /// Reactivations waiting because the instance was busy on the audio thread.
     pub restarts_waiting: usize,
     /// `IMidiMapping` tables re-read and published (`kMidiCCAssignmentChanged`).
