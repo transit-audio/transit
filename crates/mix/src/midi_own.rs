@@ -345,9 +345,10 @@ impl MidiOwnership {
     }
 
     /// A recording latch on the external output (ADR 0066 sections 5 and 7): [`Self::clear`], and
-    /// a time offset that was not 0 is reported once as a jump ([`Self::take_jumped`]).
+    /// a time offset that was not 0, or cursors in force (their owed offs would go unsent), is
+    /// reported once as a jump ([`Self::take_jumped`]).
     fn clear_latch(&mut self) {
-        let jumped = self.time_offset != 0 || self.jumped;
+        let jumped = self.time_offset != 0 || self.holding || self.jumped;
         self.clear();
         self.jumped = jumped;
     }
@@ -763,13 +764,15 @@ impl MixEngine {
 
     /// A recording latch (ADR 0066 sections 5 and 7): every ownership cursor, time offset, clip
     /// entry and suppression goes, the strips' (a strip a render worker holds clears its own when it
-    /// is back) and the external outputs'. A track that sat offset jumps to its stored place here:
-    /// its clip notes are released and chased as at a seek.
+    /// is back) and the external outputs'. A track that sat offset, or held cursors (an owed drain:
+    /// the offs its cursors still owed would never go), jumps here: its clip notes are released and
+    /// chased as at a seek.
     pub fn clear_continuation(&mut self) {
         if let Some(plan) = self.plan.as_deref_mut() {
             for st in plan.tables.strips.iter_mut() {
+                let held = st.own.holding();
                 st.own.clear();
-                crate::continuation::clear_jumping(st);
+                crate::continuation::clear_jumping(st, held);
             }
             plan.external.iter_mut().for_each(|(_, o)| o.clear_latch());
         }
