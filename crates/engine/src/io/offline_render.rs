@@ -505,17 +505,18 @@ pub fn run_blocking(
 
 /// A print of `track` through its inserts, pre-fader ([`transit_mix::render_track_pre_fader_timed`])
 /// through the plug-in main thread (freeze, flatten, the track and clip bounces, commit): the
-/// audio, the initial latency, and the plug-in report. `what` begins the stop message.
+/// audio, the initial latency, and the plug-in report. `what` begins the stop message; a read of
+/// a streamed take that fails while it renders refuses `cmd` (issue #523).
 ///
 /// Run as a command on its own thread (`transit-cli`, a script), it renders to completion here.
 /// Run inside a [`super::PrintJob`] step, it answers from the prints the job has rendered so far
 /// and, for one it has not, asks the job for it and fails the command (rolled back), so the job
 /// renders that print a frame at a time and runs the command again (module `print_job`).
-pub fn print_track(s: &transit_model::Session, track: TrackId, range: transit_time::Range, what: &'static str) -> Result<super::Print> {
-    if let Some(answer) = super::print_job::from_job(s, track, range, what) {
+pub fn print_track(s: &transit_model::Session, cmd: &str, track: TrackId, range: transit_time::Range, what: &'static str) -> Result<super::Print> {
+    if let Some(answer) = super::print_job::from_job(s, cmd, track, range, what) {
         return answer;
     }
-    let mut print = super::print_job::Printing::start(s, track, range, what);
+    let mut print = super::print_job::Printing::start(s, cmd, track, range, what);
     loop {
         match print.step(&mut || true)? {
             Some(done) => return Ok(done),

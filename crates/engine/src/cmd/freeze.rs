@@ -71,7 +71,7 @@ fn freeze_track(e: &mut Engine, id: &str, t: TrackId) -> Result<bool> {
     refuse_longer(s, id, &tr.name, "freeze", range.len(), render_limit(tr.channels().max(2)))?;
     let reads = crate::io::DiskReads::refuse(s, id, Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
-    let crate::io::Print { audio, latency, .. } = crate::io::offline_render::print_track(s, t, range, "Freeze")?;
+    let crate::io::Print { audio, latency, .. } = crate::io::offline_render::print_track(s, id, t, range, "Freeze")?;
     reads.verify(id)?;
     let name = format!("{}.frz", tr.name);
     let rate = s.sample_rate.hz();

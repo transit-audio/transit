@@ -30,6 +30,17 @@ impl DiskReads {
     /// take the render reads another way (a bus or aux fed by another track) is still caught
     /// afterwards. Reads no audio; a session without streamed takes costs nothing.
     pub fn check(s: &Session, tracks: Option<&[TrackId]>, r: Range) -> (DiskReads, Vec<String>) {
+        Self::marks(s, tracks, r, true)
+    }
+
+    /// [`DiskReads::check`]'s marks without opening anything again: for a render whose command
+    /// already ran the check (a print rendered between frames, ADR 0018 G.2), so a read that fails
+    /// while it renders is still seen ([`DiskReads::verify`]).
+    pub(crate) fn watch(s: &Session, tracks: Option<&[TrackId]>, r: Range) -> DiskReads {
+        Self::marks(s, tracks, r, false).0
+    }
+
+    fn marks(s: &Session, tracks: Option<&[TrackId]>, r: Range, open: bool) -> (DiskReads, Vec<String>) {
         let mut reads: Vec<Read> = Vec::new();
         let mut lines = Vec::new();
         if !s.pool.has_disk() {
@@ -44,7 +55,7 @@ impl DiskReads {
                     continue;
                 }
                 let name = s.sources.iter().find(|m| m.id == id).map_or_else(|| clip.name.clone(), |m| m.name.clone());
-                if let Err(why) = disk.check() {
+                if open && let Err(why) = disk.check() {
                     lines.push(unreadable_line(&name, &disk.path(), &why));
                 }
                 reads.push(Read { mark: disk.sync_failures(), disk, name });

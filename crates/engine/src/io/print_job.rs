@@ -14,6 +14,7 @@
 //! always was. Dropping the job (Cancel) leaves the document as it was: every run before the last
 //! was rolled back.
 
+use super::DiskReads;
 use super::offline_render::{Next, OfflineRender, PluginIssue, WAIT};
 use crate::{Engine, EngineError, Result};
 use serde_json::{Value, json};
@@ -40,21 +41,29 @@ pub struct Printing {
     len: usize,
     out: Vec<Vec<f32>>,
     render: OfflineRender,
+    /// The command that asked for the print, for its refusal.
+    cmd: String,
+    /// The streamed takes' failure counts when the print started: a read that fails while it
+    /// renders refuses the command (issue #523), however many frames the render took.
+    reads: DiskReads,
 }
 
 impl Printing {
-    /// Starts the print of `track` over `range` (its creation jobs are submitted now).
-    pub(crate) fn start(s: &Session, track: TrackId, range: Range, what: &'static str) -> Printing {
+    /// Starts the print of `track` over `range` for command `cmd` (its creation jobs are submitted
+    /// now).
+    pub(crate) fn start(s: &Session, cmd: &str, track: TrackId, range: Range, what: &'static str) -> Printing {
+        let reads = DiskReads::watch(s, Some(&[track]), range);
         let builder = transit_mix::prepare_track_pre_fader(s, track, range);
         let mono = builder.mono();
         let len = usize::try_from(builder.range().len().max(0)).unwrap_or(0);
         let nch = transit_mix::source_channels(builder.session(), None);
         let out = (0..nch).map(|_| Vec::with_capacity(len)).collect();
-        Printing { track, range, mono, len, out, render: OfflineRender::start(builder, what) }
+        Printing { track, range, mono, len, out, render: OfflineRender::start(builder, what), cmd: cmd.to_string(), reads }
     }
 
     /// Renders until `more` says stop (at least one block) or the render waits for the plug-in
-    /// main thread; the print once complete.
+    /// main thread; the print once complete. A read of a streamed take that failed meanwhile
+    /// refuses the command instead, and the print is discarded.
     pub(crate) fn step(&mut self, more: &mut dyn FnMut() -> bool) -> Result<Option<Print>> {
         loop {
             match self.render.next_step().map_err(|e| e.into_engine(""))? {
@@ -66,6 +75,7 @@ impl Printing {
                 Next::RunIn => {}
                 Next::Waiting => return Ok(None),
                 Next::Done => {
+                    self.reads.verify(&self.cmd)?;
                     let mut audio = std::mem::take(&mut self.out);
                     if self.mono {
                         audio.truncate(1);
@@ -109,7 +119,7 @@ const PENDING: &str = "a print is being rendered";
 /// `print_track` inside a [`PrintJob`]'s command run: the print the job rendered for this call, or
 /// (one not rendered yet) the print started for the job and an error that rolls the command back.
 /// `None` outside a job.
-pub(crate) fn from_job(s: &Session, track: TrackId, range: Range, what: &'static str) -> Option<Result<Print>> {
+pub(crate) fn from_job(s: &Session, cmd: &str, track: TrackId, range: Range, what: &'static str) -> Option<Result<Print>> {
     REPLAY.with(|cell| {
         let mut cell = cell.borrow_mut();
         let replay = cell.as_mut()?;
@@ -121,7 +131,7 @@ pub(crate) fn from_job(s: &Session, track: TrackId, range: Range, what: &'static
             }
             return Some(Err(EngineError::Internal("print job".into(), "the command asked for its prints in another order".into())));
         }
-        replay.wanted = Some(Printing::start(s, track, range, what));
+        replay.wanted = Some(Printing::start(s, cmd, track, range, what));
         Some(Err(EngineError::Io(PENDING.into())))
     })
 }

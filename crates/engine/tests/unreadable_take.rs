@@ -146,3 +146,33 @@ fn every_offline_render_refuses_a_take_whose_reads_fail_mid_render_and_discards_
     r.failing.store(true, Ordering::Relaxed);
     all_refused(&mut r, "reading failed: device not ready", None);
 }
+
+/// The same refusal when a print runs as the studio runs it, a stepped job between frames (ADR
+/// 0018 G.2): the print renders outside the command's runs, so the job checks the reads of its
+/// own render. Base failure (44556ccf): every print command applies its edit with the failed span
+/// printed as silence (`rendered the unreadable take`). Negative control: drop the
+/// `self.reads.verify(&self.cmd)?` line in `Printing::step` (print_job.rs).
+#[test]
+fn a_print_job_refuses_a_take_whose_reads_fail_while_it_renders_and_applies_nothing() {
+    let mut r = rig("read-job");
+    r.failing.store(true, Ordering::Relaxed);
+    let (t, c) = (r.t.0, r.clip.0);
+    let prints = [
+        ("track.freeze", json!({"tracks": [t]})),
+        ("track.flatten", json!({"tracks": [t]})),
+        ("track.bounce", json!({"tracks": [t]})),
+        ("track.commit", json!({"tracks": [t]})),
+        ("clip.bounce", json!({"clips": [c]})),
+    ];
+    for (cmd, p) in prints {
+        let before = r.e.session_arc();
+        let job = transit_engine::io::PrintJob::new(&r.e, cmd, p);
+        let err = match job.run(&mut r.e, &|| false) {
+            Ok(v) => panic!("{cmd} rendered the unreadable take as silence: {v}"),
+            Err(err) => err.to_string(),
+        };
+        assert!(err.contains("`Take 3` cannot be read from lost.wav") && err.contains("reading failed: device not ready"), "{cmd}: {err}");
+        assert_eq!(*before, *r.e.session(), "{cmd} changed the session");
+        assert_eq!(files(&r.dir), Vec::<PathBuf>::new(), "{cmd} left a file");
+    }
+}
