@@ -230,7 +230,22 @@ impl External {
             let mut slot = held.iter().position(|h| h.track == track.id.0);
             let mut none = transit_mix::MidiOwnership::default();
             let owned = own.of(track.id).unwrap_or(&mut none);
-            transit_mix::external_midi_events_owned(session, track, owned, block.position, block.frames, frame, chase, |event| {
+            // A recording latch moved a samples-timebase track's clip events back to their stored
+            // place (ADR 0066 sections 5 and 7): what the track holds ends now and what sounds there
+            // is chased, as at a jump, for this track alone.
+            let jumped = owned.take_jumped();
+            if jumped && let Some(h) = slot.and_then(|i| held.get_mut(i)) {
+                for (channel, keys) in (0u8..).zip(h.open.iter_mut()) {
+                    for (key, open) in (0u8..).zip(keys.iter_mut()) {
+                        while *open > 0 {
+                            *open -= 1;
+                            let bytes = [0x80 | channel, key, 64];
+                            out.push(OutEvent { kind: Kind::Message, track: track.id.0, at_ns: at_from(host, 0), bytes, len: 3, delay_ns: 0 });
+                        }
+                    }
+                }
+            }
+            transit_mix::external_midi_events_owned(session, track, owned, block.position, block.frames, frame, chase || jumped, |event| {
                 // A muted track still ends its notes.
                 if silent && !transit_midi_io::is_release(event.message()) {
                     return;
