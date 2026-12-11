@@ -276,8 +276,10 @@ fn events(a: &Abs, t: Ticket, older: Ticket) -> Vec<(Event, Abs)> {
         push(Event::RecordOffRefused, next);
     }
     // The receipt of the record-off that ends the pass (ADR 0069 section 9): it alone is R7 or R8
-    // in RecordEnding.
-    if a.ending {
+    // in RecordEnding. Every start still tracked was submitted before it (RecordEnding defers
+    // every start), and the audio thread applies one lane's commands in order and returns their
+    // receipts in that order, so its receipt comes after theirs.
+    if a.ending && a.starts == 0 {
         let next = Abs { record_off: false, ending: false, ..*a };
         push(Event::EndingRecordOffApplied, next);
         push(Event::EndingRecordOffRefused, next);
