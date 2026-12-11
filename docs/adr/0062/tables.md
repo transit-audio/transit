@@ -81,7 +81,7 @@ For pass-ending transitions that request Stop, including take-safe Locate, `!` m
 
 ### Column RE: RecordEnding (ADR 0069 section 9)
 
-Entered from Recording only, by C7 (Record while recording): the record-off is submitted and tracked as the pass's ending record-off, and playback continues. Payload `{ latch, count_in }`, Recording's unchanged. Capabilities: `record_engaged` true, `finalizing` true, `work_outstanding` true, `exclusive_ok` false. State text none; while commands wait the status line says "Finishing the take" ("Finishing the take: N commands waiting" for more than one). R7 and R8 here are the receipt of the pass's ending record-off only; another record-off's receipt changes nothing in RE. A record-off submission refused without a fault is R8. `!` in this column never submits the record-off again. Deferred commands are released once, in order, in the phase RE leaves to, and each then has that phase's cell.
+Entered from Recording only, by C7 (Record while recording): the record-off is submitted and tracked as the pass's ending record-off, and playback continues. Payload `{ latch, count_in }`, Recording's unchanged. Capabilities: `record_engaged` true, `finalizing` true, `work_outstanding` true, `exclusive_ok` false. State text none; while commands wait the state text reads "Finishing the take" ("Finishing the take: N commands waiting" for more than one), under a newer note by section 12 rule 1. R7 and R8 here are the receipt of the pass's ending record-off only; another record-off's receipt changes nothing in RE. A record-off submission refused without a fault is R8. `!` in this column never submits the record-off again. Deferred commands are released once, in order, in the phase RE leaves to, and each then has that phase's cell.
 
 | Event | RE |
 |---|---|
@@ -101,7 +101,7 @@ Entered from Recording only, by C7 (Record while recording): the record-off is s
 | E2 to E5, W1, T1, H2 | — |
 | V1, V2 | STp!, deferred discarded, msg |
 | V4a | Td: refused with `REFUSED_RECORDING`, phase and facts kept |
-| V5 | as the R column |
+| V5 | as the R column: the row's every-column header discards the deferred commands (ADR 0069 section 9.5's discard list) |
 | V6 | msg |
 | L1 | keep only the latest wanted-loop fact |
 
