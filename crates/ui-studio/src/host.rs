@@ -79,6 +79,8 @@ mod step_tests;
 mod stop_ingress_tests;
 #[cfg(test)]
 mod stopped_position_tests;
+#[cfg(test)]
+mod stopped_tempo_tests;
 mod submit;
 #[cfg(test)]
 mod sync_off_tests;
