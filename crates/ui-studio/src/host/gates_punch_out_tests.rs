@@ -126,10 +126,14 @@ fn play_exact_and_a_ruler_click_while_the_take_finishes_apply_in_order_after_pla
     cmd(&mut app, "transport.record", json!({})).unwrap();
     assert!(ending(&app));
     assert_eq!(cmd(&mut app, "transport.play", json!({"from": 96_000})).unwrap()["transport"], "deferred");
-    assert_eq!(app.status.shown(), "Finishing the take");
+    // The state text; the line shows it under any note written earlier in the pass (ADR 0062
+    // section 12, rule 1: here the device-free Player's "No audio input" note of the punch-in).
+    assert_eq!(app.state_text_now(), Some("Finishing the take"));
+    assert_eq!(app.status.state(), Some("Finishing the take"));
     app.click_ruler(480_000);
     assert_eq!(app.lifecycle.deferred.len(), 2);
-    assert_eq!(app.status.shown(), "Finishing the take: 2 commands waiting");
+    assert_eq!(app.state_text_now(), Some("Finishing the take: 2 commands waiting"));
+    assert_eq!(app.status.state(), Some("Finishing the take: 2 commands waiting"));
     player(&app).hold_notices(false);
     until(&mut app, 40, |a| a.lifecycle.phase == TransportPhase::Playing && a.lifecycle.deferred.is_empty() && a.lifecycle.requests.idle());
     assert_eq!((app.retained(), app.cursor()), (480_000, 480_000), "the click applied after the start");
@@ -179,8 +183,8 @@ fn a_fault_while_the_take_finishes_finalizes_the_pass() {
     cmd(&mut app, "transport.record", json!({})).unwrap();
     assert!(ending(&app));
     player(&app).fault_runtime();
-    steps(&mut app, 2);
-    assert!(app.lifecycle.faulted);
+    // The fault reaches R13 at the first Player call that comes back faulted.
+    until(&mut app, 40, |a| a.lifecycle.faulted);
     assert_eq!(app.lifecycle.phase, TransportPhase::Stopped);
     assert_eq!(midi_clips(&app, t).len(), 1, "the take is placed");
     assert!(!app.take_resources() && !app.record_engaged());
