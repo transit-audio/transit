@@ -344,8 +344,7 @@ fn the_idle_tempo_is_the_session_tempo_at_the_stopped_position() {
         let s = app.engine.session();
         s.tempo.tick_to_samples(8 * quarter, s.sample_rate)
     };
-    app.ui.cursor = bar3;
-    app.cursor_moved();
+    app.set_cursor(bar3, None);
     assert_eq!(app.sync_idle_tempo(), 120.0, "a cursor move does not move the stopped position");
     app.retain(bar3);
     assert_eq!(app.sync_idle_tempo(), 90.0, "a stopped locate into the new tempo");
