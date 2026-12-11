@@ -42,6 +42,9 @@ pub struct MidiTake {
     /// Events lost to a full queue.
     pub dropped: u64,
     pub device_rate: u32,
+    /// The live controller snapshot written when the pass's capture started (ADR 0069 section
+    /// 4.3, S1), in sending order: a record of its own, never timed.
+    pub snapshot: Vec<crate::live_controllers::SnapshotEntry>,
 }
 
 impl MidiTake {

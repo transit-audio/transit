@@ -82,11 +82,12 @@ fn journaled_loop_pass(app: &mut StudioApp, t: TrackId, journal: &Path) {
         end: None,
         count_in: Some(0),
         pass_id: None,
+        punch_in: false,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(7 * BEAT, None, None);
     let start = Point { host_ns: 0, output_frame: LATCH, position: Position { sample: 0, fraction: 0, denominator: 1 } };
-    app.finished_test_midi = Some(MidiTake { tracks: vec![t], start: Some(start), events, dropped: 0, device_rate: 48_000 });
+    app.finished_test_midi = Some(MidiTake { tracks: vec![t], start: Some(start), events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
     app.update_midi_live();
     app.midi_journal.as_mut().unwrap().flush().unwrap();
     assert!(app.write_autosave());
@@ -230,7 +231,7 @@ fn midi_pass(app: &mut StudioApp, tracks: Vec<TrackId>, pass: Option<i64>, stop:
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(stop, None, None);
     let start = Point { host_ns: 0, output_frame: LATCH, position: Position { sample: 0, fraction: 0, denominator: 1 } };
-    app.finished_test_midi = Some(MidiTake { tracks, start: Some(start), events, dropped: 0, device_rate: 48_000 });
+    app.finished_test_midi = Some(MidiTake { tracks, start: Some(start), events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
     app.stop_play();
 }
 
