@@ -445,8 +445,8 @@ in this case, because playback is already running; they apply when you press Rec
 
 Over empty space the recording is simply a new clip. Over clips already on the track it lands as
 a new take: audio keeps the old clips as the previous take, and the new take plays. MIDI merges
-into the clip under it when there is just one; over several clips, those stay as the previous
-take. With Cycle on, each lap is its own take. See [Takes and comping](#takes-and-comping).
+into the clip under it when there is just one and it is not looped; over several clips or a looped
+clip, those stay as the previous take. With Cycle on, each lap is its own take. See [Takes and comping](#takes-and-comping).
 
 Press **Record** again while the take records to punch out: the take ends where you pressed it and
 playback carries on. Press Record once more for another take. **Stop** (**Space**) ends the take and
@@ -460,9 +460,15 @@ cancels both presses ("Record cancelled"), and playback carries on.
 Record does not punch into a selection or a marked range by itself: it starts at the playhead and
 runs until you punch out or stop.
 
-A MIDI take merged into a clip under it ends with that clip's own sustain, sostenuto and soft
-pedals: a pedal you still held when you punched out is released there, and a pedal the clip held
-there is pressed again.
+A MIDI take keeps your controller state at its edges. A pedal, the modulation wheel, pitch bend,
+pressure, any other controller or a program change you held or set before you punched in (also
+when you press Record while a loop plays) is part of the take from its first note, so it plays
+back as you played it. Where older material resumes after the take, in the clip it merged into or
+in the clip it was placed over, that material's own pedals, wheel, bend, pressure, other
+controllers and program are restored: a pedal you still held when you punched out is released
+there, and a pedal the old clip held is pressed again. Over a looped clip the take is a clip of its
+own, and nothing is restored into the loop after it. Transit knows a controller's state from the
+moment a track receives that MIDI input (armed or input-monitored).
 
 ## Takes and comping
 
