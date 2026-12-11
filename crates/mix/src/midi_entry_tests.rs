@@ -441,3 +441,48 @@ fn a_midi_clip_layered_over_a_continued_time_locked_clip_does_not_end_its_entry(
         }
     }
 }
+
+/// A looped time-locked clip continued (review r2: `spans`, `cycles` and `pedals_held` were not
+/// exercised): a two-beat loop (1920 ticks, from the clip's start) holding a note at its start (60),
+/// a note from tick 1800 across the seam (61), and the sustain pedal down at 960 and up at 1440.
+/// 120 to 60 BPM at R = 470 000 (content tick 1520, inside the first pass). The clip goes on from
+/// there through its repeats at the new tempo: each event of each repeat once, at its content tick
+/// (repeat j's tick t at j x 1920 + t) through the record's formula, in order; every note ends
+/// once, after its on; nothing of the first pass before R is sent. Base failure: no entry for a
+/// looped clip (the cursor at R' under the new plan; the first notes lost and the rest at the
+/// document's places). Control: `make_entries` returns false.
+#[test]
+fn a_looped_time_locked_midi_clip_continues_through_its_repeats_with_a_note_across_the_seam_and_a_pedal() {
+    let notes = vec![note(60, 0, 240), note(61, 1_800, 240)];
+    let seq = Sequence { notes, ctrls: vec![cc(960, CC_SUSTAIN, 127), cc(1_440, CC_SUSTAIN, 0)] };
+    let (mut old, t, _) = session(120.0, vec![(432_000, 48_000 * 20, true, seq)]);
+    old.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].looping = Some(transit_model::ClipLoop { start: 0, end: 48_000 });
+    let new = retimed(&old, 60.0);
+    let (r, at) = (470_000, converted(&old, &new, 470_000));
+    assert_eq!(at, 940_000);
+    let place = |k: i64| continued_at(&old, &new, 432_000, r, at, k);
+    for block in BLOCKS {
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        let before = c.got.len();
+        c.re_anchor(&old, &new, r, at);
+        c.play(&new, at, at + 48_000 * 4, block);
+        let after = &c.got[before..];
+        let label = format!("block {block}");
+        // Content ticks 1520 to 5360: 61 at 1800 and 3720, 60 at 1920 and 3840; the pedal down at
+        // 2880 and 4800, up at 3360 and 5280.
+        let when = |e: Ev| after.iter().filter(|g| g.1 == e).map(|g| g.0).collect::<Vec<_>>();
+        assert_eq!(when(Ev::On(61)), vec![place(1_800), place(3_720)], "{label}: the seam note in each repeat");
+        assert_eq!(when(Ev::On(60)), vec![place(1_920), place(3_840)], "{label}: the loop's first note in each repeat");
+        assert_eq!(when(Ev::Cc(CC_SUSTAIN, 127)), vec![place(2_880), place(4_800)], "{label}: the pedal down in each repeat");
+        assert_eq!(when(Ev::Cc(CC_SUSTAIN, 0)), vec![place(3_360), place(5_280)], "{label}: the pedal up in each repeat");
+        for p in [60u8, 61] {
+            let (ons, offs) = (when(Ev::On(p)), when(Ev::Off(p)));
+            assert_eq!(ons.len(), offs.len(), "{label}: note {p} ends as often as it starts: {after:?}");
+            assert!(ons.iter().zip(&offs).all(|(on, off)| on < off), "{label}: note {p}, each off after its on");
+        }
+        let mut sorted = after.to_vec();
+        sorted.sort_by_key(|g| g.0);
+        assert_eq!(sorted.iter().map(|g| g.0).collect::<Vec<_>>(), after.iter().map(|g| g.0).collect::<Vec<_>>(), "{label}: in order");
+    }
+}
