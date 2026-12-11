@@ -527,6 +527,12 @@ fn the_chip_deletes_a_kind_in_one_undo_step_and_shows_bends_in_the_lane() {
 // ---- precision and lane changes (#676, the maintainer's requirements of 2026-12-11) ---------------
 
 impl Harness {
+    fn sequence(&self) -> transit_midi::Sequence {
+        match &self.app.engine.session().find_clip(self.clip).unwrap().1.content {
+            transit_model::ClipContent::Midi { sequence } => sequence.clone(),
+            _ => unreachable!(),
+        }
+    }
     fn bend_lane(&mut self) {
         self.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
         self.frames();
@@ -586,4 +592,42 @@ fn pressing_hovering_moving_in_time_and_copying_a_bend_keep_its_14_bits() {
         .collect();
     assert_eq!(copies.len(), 2, "the clip and its duplicate");
     assert!(copies.iter().all(|c| *c == after), "{copies:?}");
+}
+
+/// "Expanding or collapsing the controller lane does not modify any stored values": opening it
+/// on each kind, switching kind and channel and closing it (the lane is not resizable: its height
+/// is fixed) leave the clip's sequence bit-identical and record no undo step.
+/// Negative control: in `choose`, add a `midi.cc_add` of a bend at tick 0.
+#[test]
+fn opening_switching_and_closing_the_lane_change_no_stored_value_and_record_nothing() {
+    let mut h = Harness::new();
+    let mut held = performance();
+    held.push(CtrlEvent { tick: 7, channel: 0, kind: CtrlKind::Cc(7), value: 101 });
+    h.store(&held);
+    let (before, pushes) = (h.sequence(), h.app.engine.undo_pushes());
+    for kind in [CtrlKind::PitchBend, CtrlKind::Cc(7)] {
+        h.press(h.app.keys.layout.cc.selector);
+        let r = h.app.keys.layout.cc.choices.iter().find(|(k, _)| *k == LaneKind::Ctrl(kind)).unwrap().1;
+        h.press(r);
+        assert_eq!(h.app.keys.cc.kind, LaneKind::Ctrl(kind));
+        let lane = h.lane();
+        h.input("ui.move", json!({"x": lane.center().x, "y": lane.center().y}));
+    }
+    for channel in [3, 0] {
+        h.app.keys.cc.channel = channel;
+        h.frames();
+    }
+    h.press(h.app.keys.layout.cc.selector);
+    let r = h.app.keys.layout.cc.choices.iter().find(|(k, _)| *k == LaneKind::Ctrl(CtrlKind::Cc(64))).unwrap().1;
+    h.press(r);
+    assert_eq!(h.app.keys.cc.kind, LaneKind::Ctrl(CtrlKind::Cc(64)), "a lane with nothing in it");
+    h.app.keys.cc.kind = LaneKind::Velocity;
+    h.frames();
+    h.app.close_keys();
+    h.frames();
+    h.app.open_keys(h.clip);
+    h.frames();
+    h.bend_lane();
+    assert_eq!(h.sequence(), before, "the sequence to the bit");
+    assert_eq!(h.app.engine.undo_pushes(), pushes, "no undo step");
 }
