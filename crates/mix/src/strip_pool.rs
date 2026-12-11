@@ -1195,9 +1195,7 @@ fn apply_pending(st: &mut Strip, flags: u8, events: &EngineEvents) {
         st.cont.clear();
     }
     if flags & PENDING_CONTINUATION != 0 {
-        let held = st.own.holding();
-        st.own.clear();
-        crate::continuation::clear_jumping(st, held);
+        crate::continuation::clear_latched(st);
     }
     if flags & PENDING_RESET != 0 {
         reset_render_state(st);
