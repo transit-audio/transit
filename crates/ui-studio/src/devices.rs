@@ -225,19 +225,6 @@ fn card_body(
         pc.rect_stroke(note, crate::tokens::radius::DISPLAY, Stroke::new(1.0, TOKENS.line_strong), egui::StrokeKind::Inside);
         c.suspended_note = r4(note);
     }
-    if stuck {
-        // Right-click anywhere on the card: Retry. Made first, so the card's own controls keep
-        // their clicks.
-        let body = ui.interact(r.intersect(lane), ui.id().with(("card_retry_menu", t.0, salt)), Sense::click());
-        crate::chrome::context_menu(&body, false).id(body.id.with("ctx")).show(|ui| {
-            let b = ui.add(crate::chrome::MenuRow::new("Retry")).on_hover_text(format!("Retry loading {name}"));
-            menu.push(MenuItem::at(ui, "Retry".into(), "retry".into(), b.rect));
-            if b.clicked() {
-                let _ = app.retry_plugin(t, key_slot);
-                ui.close();
-            }
-        });
-    }
     // Power button (bypass) on inserts; the instrument has none (no instrument bypass command).
     let mut name_x = r.min.x + 8.0;
     if let Some(slot) = slot {
@@ -323,11 +310,6 @@ fn card_body(
         let phase = app.player.as_ref().and_then(|pl| pl.slot_phase(t, key_slot));
         ui.interact(kind_r.intersect(lane), ui.id().with(("load_status", t.0, salt)), Sense::hover())
             .on_hover_text(load_tip(load, &name, phase, last));
-    }
-    if stuck {
-        let rb = Rect::from_center_size(pos2(kind_r.max.x + 10.0, kind_r.center().y), vec2(14.0, 14.0));
-        retry_button(app, ui, &pc, lane, rb, ui.id().with(("card_retry", t.0, salt)), t, key_slot, &name);
-        c.retry_button = r4(rb);
     }
     c.status = kind;
     if c.bypass {
@@ -428,7 +410,7 @@ fn card_body(
     crate::icons::paint(&pc, pos2(x0 + 6.0, eb.center().y), Icon::OpenEditor, 12.0, ink);
     pc.text(pos2(x0 + 16.0, eb.center().y), Align2::LEFT_CENTER, &label, font, ink);
     let tip = if stuck && !builtin {
-        "The plug-in is not responding; Retry (the circular arrow beside \"Not responding\") loads it again".to_string()
+        "The plug-in is not responding; it loads when the plug-in host returns".to_string()
     } else if loading && !builtin {
         "The plug-in is still loading; its editor opens when it is ready".to_string()
     } else if !enabled && app.player.is_some() {
@@ -520,8 +502,8 @@ pub(crate) const LOADING: &str = "Loading…";
 pub(crate) const SLOW: &str = "Loading… (slow)";
 
 /// What a device card and an insert slot say when the plug-in's creation ran past the plug-in
-/// host's creation budget (ADR 0018): the slot is empty, with Retry; if the creation still
-/// returns, the plug-in is taken after all.
+/// host's creation budget (ADR 0018): the slot is empty; when the creation returns, the plug-in is
+/// taken after all (there is no Retry, amendment D.2).
 pub(crate) const NOT_RESPONDING: &str = "Not responding";
 
 /// What the mixer insert row, the device card and the arrange track header say about a loaded
@@ -560,57 +542,9 @@ pub(crate) fn load_tip(load: SlotLoad, name: &str, phase: Option<LoadPhase>, las
             )
         }
         SlotLoad::NotResponding { elapsed } => format!(
-            "{name} has not finished loading after {} s and its plug-in host thread is not responding. Retry loads it again with its stored state",
+            "{name} has not finished loading after {} s and the plug-in host is not responding. It loads by itself when the call returns; every plug-in waits meanwhile",
             elapsed.as_secs()
         ),
-    }
-}
-
-/// The retry glyph: a circular arrow (a 300 degree arc, open at the top, its open arrowhead at
-/// the upper left pointing clockwise), stroked in `color`, in `r`. Drawn with the painter like
-/// the arranger's loop glyph, so it takes the theme's tokens.
-pub(crate) fn retry_glyph(r: Rect, color: egui::Color32) -> Vec<egui::Shape> {
-    let size = r.width().min(r.height());
-    let c = r.center();
-    let rad = size * 0.34;
-    let at = |a: f32| pos2(c.x + rad * a.cos(), c.y + rad * a.sin());
-    // Screen angles run clockwise (y down): start just right of 12 o'clock, sweep 300 degrees.
-    let a0 = -std::f32::consts::FRAC_PI_2 + 0.45;
-    let a1 = a0 + std::f32::consts::PI * 5.0 / 3.0;
-    let n = RETRY_ARC_POINTS - 1;
-    let pts: Vec<egui::Pos2> = (0..=n).map(|i| at(a0 + (a1 - a0) * i as f32 / n as f32)).collect();
-    let end = at(a1);
-    // Unit tangent (direction of travel) and outward normal at the end of the arc.
-    let (tx, ty) = (-a1.sin(), a1.cos());
-    let (nx, ny) = (a1.cos(), a1.sin());
-    let h = size * 0.27;
-    let tip = pos2(end.x + tx * h * 0.7, end.y + ty * h * 0.7);
-    let barb = |s: f32| pos2(tip.x - tx * h + nx * h * s, tip.y - ty * h + ny * h * s);
-    let stroke = Stroke::new(size * 1.4 / 14.0, color);
-    vec![egui::Shape::line(pts, stroke), egui::Shape::line(vec![barb(-1.0), tip, barb(1.0)], stroke)]
-}
-
-/// Points in the retry glyph's arc (the shape signature the render tests look for).
-pub(crate) const RETRY_ARC_POINTS: usize = 15;
-
-/// The Retry button beside "Not responding" (issue #82): the retry glyph in `r`, its tooltip,
-/// and on a click `plugin.retry` for the slot.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn retry_button(
-    app: &mut StudioApp,
-    ui: &mut Ui,
-    p: &egui::Painter,
-    clip: Rect,
-    r: Rect,
-    id: egui::Id,
-    t: TrackId,
-    slot: usize,
-    name: &str,
-) {
-    let resp = ui.interact(r.intersect(clip), id, Sense::click());
-    p.with_clip_rect(clip).extend(retry_glyph(r, if resp.hovered() { TOKENS.text } else { TOKENS.text_dim }));
-    if resp.on_hover_text(format!("Retry loading {name}")).clicked() {
-        let _ = app.retry_plugin(t, slot);
     }
 }
 

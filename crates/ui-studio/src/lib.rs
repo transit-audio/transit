@@ -414,9 +414,6 @@ pub struct StudioApp {
     pub host_hang: host_hang::HostHang,
     /// Slots reading "Not responding", as last reported in the status line (issue #82).
     stuck_shown: usize,
-    /// The status line's "Retry all" (glyph and label) as last drawn: shown while more than one
-    /// slot reads "Not responding" (issue #82).
-    pub retry_all_rect: Option<egui::Rect>,
     /// The hosted editor windows' header strips: preset operations under way (issue #68).
     pub plugin_header: plugin_header::HeaderState,
     /// The arrangement: gesture in progress, scroll, and last frame's layout (for `ui.inspect`).
@@ -588,7 +585,6 @@ impl StudioApp {
             host_wedged_shown: 0,
             host_hang: host_hang::HostHang::default(),
             stuck_shown: 0,
-            retry_all_rect: None,
             plugin_header: plugin_header::HeaderState::default(),
             arrange: arrange::ArrangeState::default(),
             copied: Vec::new(),
@@ -692,61 +688,25 @@ impl StudioApp {
         let wedged = p.plugin_host_wedged();
         let stuck = p.stuck_slots();
         if stuck.len() > self.stuck_shown {
-            // Issue #82: name the plug-in and the way back.
+            // Issue #82, ADR 0018 D.2: name the plug-in; it loads by itself when the call returns.
             let said = match stuck.as_slice() {
                 [(_, slot, id)] => format!(
-                    "{} is not responding (it has not finished loading); Retry on its slot loads it again",
+                    "{} is not responding (it has not finished loading); it loads when the plug-in host returns",
                     self.plugin_name(id, *slot == transit_mix::INSTRUMENT_SLOT)
                 ),
-                many => format!("{} plug-ins are not responding (they have not finished loading); Retry all loads them again", many.len()),
+                many => format!("{} plug-ins are not responding (they have not finished loading); they load when the plug-in host returns", many.len()),
             };
             self.status.set(said);
         } else if wedged > self.host_wedged_shown && stuck.is_empty() {
-            self.status.set("A plug-in is not responding; the live state of the plug-ins on its thread is not saved until it responds again");
+            let plugin = p.plugin_host_stuck().first().map_or_else(|| "A plug-in".to_string(), |s| s.plugin.to_string());
+            self.status.set(format!(
+                "{plugin} is not responding; every plug-in waits for it, and their live state is not saved until it returns"
+            ));
         } else if wedged == 0 && self.host_wedged_shown > 0 {
-            self.status.set("The plug-in that was not responding has returned; its state is saved again");
+            self.status.set("The plug-in that was not responding has returned; every plug-in answers again and its state is saved again");
         }
         self.host_wedged_shown = wedged;
         self.stuck_shown = stuck.len();
-    }
-
-    /// Makes a "Not responding" slot's plug-in again (issue #82): `plugin.retry`, as the slot's
-    /// Retry button and context menu run it.
-    pub fn retry_plugin(&mut self, t: TrackId, slot: usize) -> Result<Value, String> {
-        let slot = if slot == transit_mix::INSTRUMENT_SLOT { json!("instrument") } else { json!(slot) };
-        self.run("plugin.retry", json!({"track": t.0, "slot": slot}))
-    }
-
-    /// `plugin.retry` and `plugin.retry_all`: checked by the engine (the slot exists; not a
-    /// document change), then the player makes the plug-ins again.
-    fn retry_plugins(&mut self, id: &str, params: &Value) -> Result<Value, String> {
-        let checked = self.execute_ui(id, params).map_err(|e| {
-            self.status.set(e.to_string());
-            e.to_string()
-        })?;
-        let Some(p) = &self.player else {
-            self.status.set("Retry: no audio engine is running");
-            return Err(self.status.last_text());
-        };
-        if id == "plugin.retry_all" {
-            let n = p.retry_all_plugins();
-            self.status.set(match n {
-                0 => "No plug-in is waiting for a retry".into(),
-                1 => "Retrying 1 plug-in".into(),
-                n => format!("Retrying {n} plug-ins"),
-            });
-            return Ok(json!({"retried": n}));
-        }
-        let track = TrackId(checked["track"].as_u64().unwrap_or_default());
-        let slot = checked["slot"].as_u64().and_then(|s| usize::try_from(s).ok()).unwrap_or(transit_mix::INSTRUMENT_SLOT);
-        let plugin = checked["plugin"].as_str().unwrap_or_default().to_owned();
-        let name = self.plugin_name(&plugin, slot == transit_mix::INSTRUMENT_SLOT);
-        if !self.player.as_ref().is_some_and(|p| p.retry_plugin(track, slot)) {
-            self.status.set(format!("{name} is not waiting for a retry (only a slot that reads Not responding is)"));
-            return Err(self.status.last_text());
-        }
-        self.status.set(format!("Retrying {name}"));
-        Ok(json!({"retried": 1}))
     }
 
     /// Playback observed, as published (ADR 0062 B9): every readout reads the one published

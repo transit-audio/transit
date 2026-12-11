@@ -12,9 +12,8 @@
 //! (the vacant slot is made again, `PlanCompiler::retry_vacant`). That wait only decides what the
 //! slot shows and how long the request's other edits wait. Only the plug-in host's wedge
 //! detection (its creation budget, ADR 0018) makes the slot read "Not responding", and even then
-//! a creation that returns is adopted. A "Not responding" slot can be retried
-//! ([`Handles::request_retry`]): a new creation on the host's current thread, restoring the state
-//! the session stores for the slot.
+//! a creation that returns is adopted: a "Not responding" slot loads by itself when the call
+//! returns (there is no Retry, ADR 0018 amendment D.2).
 use super::*;
 use crate::{EditorEdit, PluginStates};
 use std::collections::BTreeMap;
@@ -79,7 +78,7 @@ pub enum SlotLoad {
     /// on without it, and it joins the next plan when it is ready.
     Slow { elapsed: Duration },
     /// Its creation ran past the plug-in host's creation budget and its thread is wedged (ADR
-    /// 0018): "Not responding", with Retry. If the creation still returns, it is adopted.
+    /// 0018): "Not responding". When the creation returns, it is adopted.
     NotResponding { elapsed: Duration },
 }
 
@@ -96,8 +95,8 @@ impl SlotLoad {
 /// Which ids go to the plug-in host thread (the rest are made in the compile).
 pub type Deferred = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
-/// Test seams for the hosted-instance path of a real Player (the UI tests drive the slot text and
-/// Retry through them): the host, the factory, which ids go to the host, the display clock and
+/// Test seams for the hosted-instance path of a real Player (the UI tests drive the slot text
+/// through them): the host, the factory, which ids go to the host, the display clock and
 /// budget.
 #[cfg(any(test, feature = "test-hooks"))]
 pub struct PluginTestHooks {
@@ -170,19 +169,20 @@ enum Stage {
 struct Staged {
     spec: InstanceSpec,
     stage: Stage,
-    /// When it was first asked for (or retried), on the handles' clock.
+    /// When it was first asked for (or made again for a new state), on the handles' clock.
     since: Instant,
     /// The phases its creation has passed through (issue #67).
     phases: Arc<PhaseLog>,
     /// Its creation ran past the host's creation budget: the slot reads "Not responding".
     stuck: bool,
-    /// The user asked to retry it ([`Handles::request_retry`]); done on the next service.
-    retry: bool,
+    /// Its slot changed state while it loads: it is made again for the new spec on the next
+    /// service ([`Handles::restart`]).
+    remake: bool,
 }
 
 impl Staged {
     fn new(spec: InstanceSpec, stage: Stage, since: Instant) -> Staged {
-        Staged { spec, stage, since, phases: PhaseLog::new(since), stuck: false, retry: false }
+        Staged { spec, stage, since, phases: PhaseLog::new(since), stuck: false, remake: false }
     }
     fn at(&self, track: TrackId, slot: usize) -> bool {
         self.spec.track == track && self.spec.slot == slot
@@ -390,21 +390,20 @@ impl Handles {
         }
     }
 
-    /// Runs the retries the user asked for ([`Self::request_retry`]): each slot's creation starts
-    /// again on the host's current thread (a fresh one took over from the wedged thread, ADR
-    /// 0018), from the spec the request holds, so the stored state is restored. The abandoned
-    /// creation, if it ever returns, is destroyed on its own thread.
+    /// Makes again the instances whose slot changed state while they load ([`Self::stage`]): each
+    /// creation starts again from the new spec, queued behind the old one on the plug-in host's
+    /// thread. The old creation, when it returns, is destroyed on its thread.
     fn restart(&mut self, factory: &Factory) {
         let now = self.now();
-        for st in self.retrying.iter_mut().filter(|st| st.retry) {
-            log::info!("{}: retrying; a new instance is made with the stored state", st.spec.id);
+        for st in self.retrying.iter_mut().filter(|st| st.remake) {
+            log::info!("{}: made again for its slot's new state", st.spec.id);
             st.phases = PhaseLog::new(now);
             st.stage = Stage::Requested(
                 self.host.submit_for(&st.spec.id, creation(st.spec.clone(), Arc::clone(factory), Arc::clone(&st.phases), Arc::clone(&self.clock))),
             );
             st.since = now;
             st.stuck = false;
-            st.retry = false;
+            st.remake = false;
         }
     }
 
@@ -439,7 +438,7 @@ impl Handles {
                 }
                 Status::Stuck if !st.stuck => {
                     log::error!(
-                        "{}: not responding: not made after {:.0} s; the slot offers Retry, and the instance is still taken if it returns",
+                        "{}: not responding: not made after {:.0} s; the instance is taken when it returns",
                         st.spec.id,
                         elapsed.as_secs_f64()
                     );
@@ -516,7 +515,7 @@ impl Handles {
                     Some(spec) => {
                         log::info!("{}: its slot changed while it loads; it is made again for the new state", spec.id);
                         st.spec = spec.clone();
-                        st.retry = true;
+                        st.remake = true;
                         true
                     }
                 });
@@ -628,7 +627,7 @@ impl Handles {
     }
 
     /// Whether this slot's plug-in did not finish loading within the host's creation budget: the
-    /// slot is empty and the UI says it is not responding, with Retry.
+    /// slot is empty and the UI says it is not responding until the creation returns.
     pub fn stuck(&self, track: TrackId, slot: usize) -> bool {
         self.retrying.iter().any(|st| st.at(track, slot) && st.stuck)
     }
@@ -638,32 +637,9 @@ impl Handles {
         self.retrying.iter().any(|st| st.stuck)
     }
 
-    /// The slots that are not responding: (track, slot, plug-in id), for the status line's
-    /// "Retry all".
+    /// The slots that are not responding: (track, slot, plug-in id), for the status line.
     pub fn stuck_slots(&self) -> Vec<(TrackId, usize, String)> {
         self.retrying.iter().filter(|st| st.stuck).map(|st| (st.spec.track, st.spec.slot, st.spec.id.clone())).collect()
-    }
-
-    /// Asks for a new instance for a slot that is not responding (issue #82): on the next
-    /// service its creation starts again on the host's current thread with the state the session
-    /// stores. Not a document change. False when the slot is not stuck.
-    pub fn request_retry(&mut self, track: TrackId, slot: usize) -> bool {
-        let mut any = false;
-        for st in self.retrying.iter_mut().filter(|st| st.at(track, slot) && st.stuck) {
-            st.retry = true;
-            any = true;
-        }
-        any
-    }
-
-    /// [`Self::request_retry`] for every slot that is not responding; how many.
-    pub fn request_retry_all(&mut self) -> usize {
-        let mut n = 0;
-        for st in self.retrying.iter_mut().filter(|st| st.stuck) {
-            st.retry = true;
-            n += 1;
-        }
-        n
     }
 
     /// How many plug-in host threads are not responding now (the status line says so); it goes
@@ -986,7 +962,7 @@ impl Handles {
     }
 
     /// Whether this slot's live plug-in is unresponsive: its host thread is stuck past the
-    /// watchdog budget or was given up on (#205, #213). Read from the state reader, else the
+    /// watchdog budget (#205, #213). Read from the state reader, else the
     /// editor. A slot with neither, or none live, is not.
     pub fn slot_unresponsive(&self, track: TrackId, slot: usize) -> bool {
         let Some(entry) = self.entry(track, slot) else { return false };

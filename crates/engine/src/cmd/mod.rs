@@ -39,7 +39,6 @@ mod mix_arm;
 mod more_util;
 mod options;
 mod plugin_presets;
-mod plugin_retry;
 mod plugin_scan;
 mod plugin_state;
 mod query;
@@ -206,7 +205,6 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(surround::specs());
         v.extend(plugin_state::specs());
         v.extend(plugin_presets::specs());
-        v.extend(plugin_retry::specs());
         v.extend(instrument::specs());
         v.extend(external_instrument::specs());
         v.extend(sampler::specs());

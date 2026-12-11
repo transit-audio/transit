@@ -457,12 +457,6 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn stuck_slots(&self) -> Vec<(TrackId, usize, String)> {
         self.handles.stuck_slots()
     }
-    pub fn retry_plugin(&mut self, track: TrackId, slot: usize) -> bool {
-        self.handles.request_retry(track, slot)
-    }
-    pub fn retry_all_plugins(&mut self) -> usize {
-        self.handles.request_retry_all()
-    }
     #[cfg(any(test, feature = "test-hooks"))]
     pub fn set_slow_after(&mut self, slow_after: std::time::Duration) {
         self.handles.set_load_clock(std::sync::Arc::new(std::time::Instant::now), slow_after);
