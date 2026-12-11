@@ -30,6 +30,8 @@ toml.workspace = true
 
 [dev-dependencies]
 transit-test-support.workspace = true
+# Offline renders make their hosted instances on a test's host with a test's factory (ADR 0018 G.2).
+transit-engine = { workspace = true, features = ["test-hooks"] }
 transit-playback = { workspace = true, features = ["test-hooks"] }
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }

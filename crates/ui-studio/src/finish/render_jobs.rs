@@ -190,3 +190,7 @@ fn finished(app: &mut StudioApp, then: &Then, v: &Value) {
     }
     app.status.set(said);
 }
+
+#[cfg(test)]
+#[path = "render_jobs_tests.rs"]
+mod tests;
