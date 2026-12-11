@@ -433,14 +433,16 @@ pub(crate) fn copy_allowed(track: &transit_model::Track) -> bool {
 
 /// Build a finished MIDI pass and decide, from the session as it is, where each track's clips go,
 /// placing and saying nothing. `stop` is the samples from the latch to Stop; `wrap` the loop the transport
-/// cycled over.
-pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samples, wrap: Option<Range>) -> PreparedMidi {
+/// cycled over; `held` the live controller snapshot, read only for a piece that starts at a punch
+/// edge (ADR 0069 section 4.3, S2).
+pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[Held], stop: Samples, wrap: Option<Range>) -> PreparedMidi {
     let cut = Cut { start: plan.start, pass: plan.pass, punch: plan.punch, stop, count_in: plan.count_in };
     let end = midi_pass_end(e, plan, events, stop);
-    let (built, merged) = {
+    let (mut built, merged) = {
         let s = e.session();
         build_laps(&s.tempo, s.sample_rate, events, &cut, wrap, end)
     };
+    crate::punch_edges::entry(&mut built, plan, events, held);
     // Said once the pass is placed, never for a refused one (#25).
     let said = if merged > 0 { vec![crate::take_laps::over_limit_note(merged)] } else { Vec::new() };
     let mut tracks: Vec<TrackPlan> = Vec::new();

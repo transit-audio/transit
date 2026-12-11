@@ -466,7 +466,7 @@ fn place_core(
     // The command journal as it is before the pass: a refusal leaves nothing of it there (#25).
     let journal_len = e.journal.len();
     let prepared = prepare_audio(e, plan, audio, new_take, unlist.flatten());
-    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.stop, m.wrap)).filter(|m| !m.is_empty());
+    let midi = midi.map(|m| crate::midi_take::prepare(e, m.plan, m.events, m.held, m.stop, m.wrap)).filter(|m| !m.is_empty());
     let journal = plan_journal(plan, midi.as_ref());
     // The take files become sources first: a placed pass and a refused one keep them alike. The
     // whole pass is one "Record" step against the history as it is now.
