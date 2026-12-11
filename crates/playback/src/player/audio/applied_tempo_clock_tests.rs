@@ -204,13 +204,21 @@ fn repeated_drops_in_a_full_queue_lose_no_clock_through_the_callback_inside_a_lo
         assert_on_the_beat_counting(&name, &trace, 200.0, !song, true, 280, 1.0);
         // The count is exact: once the sweep is over every Clock is on transit's beat again.
         let last_tempo = trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).map(|r| r.0).max().unwrap();
+        let (mut early, mut late) = (0.0f64, 0.0f64);
         for (at, pulse, transit) in counted(&trace, 200.0, !song) {
             let d = pulse as f64 - transit;
             let off = if song { d } else { d - 96.0 * (d / 96.0).round() };
+            (early, late) = (early.max(off), late.max(-off));
             if at > last_tempo + 500_000_000 {
                 assert!(off.abs() < 0.1, "{name}: after the sweep the receiver's pulse {pulse} at {at} against transit's {transit}");
             }
         }
+        // Limit (a) through the callback (a rising sweep, so each dropped span speeds up): a bridge
+        // clock comes early, never late (within the 0.1 pulse of the presentation rounding), and
+        // less than a whole pulse early. Measured: 0.746 early, 0.002 late, both modes.
+        eprintln!("limit (a) through the callback, {name}: {early:.3} of a pulse early at worst, {late:.3} late");
+        assert!(late < 0.1, "{name}: a bridge clock {late} of a pulse late");
+        assert!(early < 1.0, "{name}: a bridge clock {early} of a pulse early");
     }
 }
 
