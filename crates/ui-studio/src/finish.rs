@@ -302,11 +302,19 @@ pub fn rect(r: R4) -> Rect {
 /// Quit ends every render and export under way (#789): the run path's Quit (here, through
 /// [`refuses`]) and the start of closing from any entry path (the control channel's `app.quit` sets
 /// the quit flag directly). Every kind of render job a branch adds is ended here, so closing never
-/// shuts plug-in hosting down under a render still using it.
+/// shuts plug-in hosting down under a render still using it: the stepped render (a print or a
+/// DAWproject export, ADR 0018 G.2) is dropped here, which sends its hosted instances to their host
+/// threads (E.6) before the close's plug-in host step queues the shutdown behind them.
 pub(crate) fn cancel_renders_for_close(app: &mut StudioApp) {
-    if app.finish.job.is_none() && app.finish.path_job.is_none() && app.finish.consolidated_job.is_none() && app.finish.realtime.running.is_none() {
+    if app.finish.render.is_none()
+        && app.finish.job.is_none()
+        && app.finish.path_job.is_none()
+        && app.finish.consolidated_job.is_none()
+        && app.finish.realtime.running.is_none()
+    {
         return;
     }
+    app.cancel_render();
     let _ = app.admit(crate::host::Cause::RenderCancel);
     app.finish.job = None;
     app.finish.path_job = None;
@@ -321,7 +329,7 @@ pub fn refuses(app: &mut StudioApp, id: &str) -> bool {
     // meanwhile (Quit cancels the render, as for an export).
     if app.finish.render.is_some() {
         if id == "app.quit" {
-            app.cancel_render();
+            cancel_renders_for_close(app);
             return false;
         }
         app.status.set("Finish or cancel the render first");

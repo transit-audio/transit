@@ -16,8 +16,16 @@ use transit_plugin_host::{Config, Hooks, Host};
 const STALL: Duration = Duration::from_secs(30);
 const ID: &str = "clap:test.ui-render";
 
-/// A gain standing in for a hosted insert.
-struct Fake(Box<dyn transit_dsp::Plugin>);
+/// A gain standing in for a hosted insert; when it has a sender, it says on which thread it drops.
+struct Fake(Box<dyn transit_dsp::Plugin>, Option<mpsc::Sender<std::thread::ThreadId>>);
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        if let Some(dropped) = &self.1 {
+            let _ = dropped.send(std::thread::current().id());
+        }
+    }
+}
 
 impl transit_dsp::Plugin for Fake {
     fn info(&self) -> &'static transit_dsp::PluginInfo {
@@ -41,9 +49,14 @@ impl transit_dsp::Plugin for Fake {
 }
 
 fn fake(ch: usize) -> NewInstance {
+    told(ch, None)
+}
+
+/// [`fake`], saying on `dropped` the thread it drops on.
+fn told(ch: usize, dropped: Option<mpsc::Sender<std::thread::ThreadId>>) -> NewInstance {
     let mut inner = transit_dsp::create("gain").unwrap();
     inner.prepare(48_000.0, 1024, ch);
-    NewInstance { plugin: Box::new(Fake(inner)), refused_state: false }
+    NewInstance { plugin: Box::new(Fake(inner, dropped)), refused_state: false }
 }
 
 /// The studio with one audio track ("Keys", a second of DC) carrying the fake hosted insert, and a
@@ -145,6 +158,47 @@ fn edits_wait_while_a_print_renders_and_quit_cancels_it() {
     assert!(app.finish.render.is_some());
     assert!(!crate::finish::refuses(&mut app, "app.quit") && app.finish.render.is_none(), "Quit cancels the render");
     release.send(()).unwrap();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
+/// Closing from any entry path ends a stepped render when it begins (#789 with ADR 0018 G.2). The
+/// control channel's `app.quit` sets the quit flag directly, so closing begins without the run
+/// path's `refuses`: the print is dropped there, before the close's plug-in host step, and its
+/// instance, made late by a creation still held when closing began, is destroyed on the host thread
+/// that made it (E.6), before hosting shuts down.
+/// Base failure: `cancel_renders_for_close` did not end `finish.render`: the print is still there
+/// once closing has begun (and every closing frame returns before `step_bounce`).
+/// Negative control: drop `app.cancel_render()` and the `render` line from
+/// `cancel_renders_for_close`.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn closing_ends_a_stepped_render_before_plug_in_hosting_shuts_down() {
+    let (mut app, t, host, release, _) = rig();
+    drop(release);
+    let (release, hold) = mpsc::channel::<()>();
+    let (made_on_tx, made_on) = mpsc::channel::<std::thread::ThreadId>();
+    let (dropped_tx, dropped_on) = mpsc::channel::<std::thread::ThreadId>();
+    let held = Mutex::new(Some((hold, made_on_tx, dropped_tx)));
+    transit_engine::io::offline_render::hooks::install(
+        host.clone(),
+        Arc::new(move |spec: &InstanceSpec, _, _| {
+            let Some((h, made_on, dropped)) = held.lock().unwrap().take() else { return Some(fake(spec.ch)) };
+            made_on.send(std::thread::current().id()).unwrap();
+            let _ = h.recv_timeout(STALL);
+            Some(told(spec.ch, Some(dropped)))
+        }),
+    );
+    app.toggle_freeze(t).unwrap();
+    let host_thread = made_on.recv_timeout(STALL).unwrap();
+    // What the control channel's `app.quit` does, then the frame's first closing work.
+    app.quit_requested = true;
+    app.begin_close();
+    assert!(app.closing());
+    assert!(app.finish.render.is_none(), "closing ended the print before the plug-in host step");
+    release.send(()).unwrap();
+    assert_eq!(dropped_on.recv_timeout(STALL).unwrap(), host_thread, "the late instance is destroyed on its host thread");
+    assert_ne!(host_thread, std::thread::current().id());
     transit_engine::io::offline_render::hooks::clear();
     assert!(host.shutdown(STALL));
 }
