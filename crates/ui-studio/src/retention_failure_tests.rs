@@ -73,7 +73,8 @@ fn pass_refused_by(refuse: Refuse, autosave: Option<PathBuf>, journal: &Path) ->
     }
     let start = Point { host_ns: 0, output_frame: LATCH, position: Position { sample: 0, fraction: 0, denominator: 1 } };
     let frame = LATCH + u64::try_from(BEAT).unwrap();
-    app.finished_test_midi = Some(MidiTake { tracks: vec![t], start: Some(start), events: vec![on(frame, t, 60)], dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
+    app.finished_test_midi =
+        Some(MidiTake { tracks: vec![t], start: Some(start), events: vec![on(frame, t, 60)], dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
     app.update_midi_live();
     app.midi_journal.as_mut().unwrap().flush().unwrap();
     app.stop_play();

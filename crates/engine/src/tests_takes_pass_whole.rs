@@ -154,7 +154,8 @@ fn an_audio_clip_that_does_not_land_rolls_the_whole_pass_back() {
     let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, None, L) };
     let events = notes(m, &[0], 1_000);
     let mark = e.message_pushes();
-    let placed = place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
+    let placed =
+        place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
     let why = "the audio clip could not be placed on B";
     assert_eq!(placed.refused.as_deref(), Some(why), "the whole pass is refused");
     assert_eq!((placed.audio.len(), &placed.midi), (0, &MidiOutcome::Refused), "no audio and no MIDI placed");

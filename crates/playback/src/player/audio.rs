@@ -700,7 +700,8 @@ impl Audio {
             // runs on through the count-in to the latch, so a pickup lands before the latch by
             // the count-in left when it was played. A rack's input is not recorded yet (ADR 0034,
             // slice 1): the rack holds no takes.
-            let admitted = matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate) && packet.target.1 != transit_mix::RACK_SLOT;
+            let admitted =
+                matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate) && packet.target.1 != transit_mix::RACK_SLOT;
             // Every admitted live controller updates the snapshot table, recording or not (S1);
             // after the capture start, so a value sent at the start is an event, not an entry.
             if admitted && let Some(capture) = capture.as_mut() {

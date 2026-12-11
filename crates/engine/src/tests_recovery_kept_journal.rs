@@ -115,7 +115,8 @@ fn recovery_with_a_readable_journal_over_existing_clips_places_as_stop_does_with
     let frames = L + L / 16;
     let p = plan(0, Some(L), frames);
     let events = notes(m, &[0, 1], 1_000);
-    let placed = place_pass(&mut live, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: frames, wrap: None, held: &[] }));
+    let placed =
+        place_pass(&mut live, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: frames, wrap: None, held: &[] }));
     assert_eq!(placed.refused, None);
     let MidiOutcome::Placed(stopped) = placed.midi else { panic!("Stop placed no MIDI: {:?}", placed.midi) };
     assert_eq!(recovered.len(), stopped.len(), "as many MIDI clips as Stop");

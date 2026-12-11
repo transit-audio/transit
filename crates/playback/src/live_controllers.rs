@@ -121,9 +121,11 @@ impl LiveControllers {
             Some(i) => i,
             None => {
                 // An empty slot, else the track whose input sent least recently.
-                let i = self.tracks.iter().position(Option::is_none).unwrap_or_else(|| {
-                    self.last.iter().enumerate().min_by_key(|(_, order)| **order).map_or(0, |(i, _)| i)
-                });
+                let i = self
+                    .tracks
+                    .iter()
+                    .position(Option::is_none)
+                    .unwrap_or_else(|| self.last.iter().enumerate().min_by_key(|(_, order)| **order).map_or(0, |(i, _)| i));
                 self.tracks[i] = Some(track);
                 self.entries[i].fill(Entry::default());
                 i

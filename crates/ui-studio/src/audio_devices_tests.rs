@@ -1143,7 +1143,8 @@ fn a_driver_reset_while_recording_ends_the_take_keeps_it_and_then_reopens() {
         note(9_000, transit_mix::Message::NoteOff { key: 60, velocity: 0, id: transit_mix::NoteId::NONE }),
     ];
     let start = Point { host_ns: 0, output_frame: 0, position: Position { sample: 0, fraction: 0, denominator: 1 } };
-    t.app.finished_test_midi = Some(transit_playback::MidiTake { tracks: vec![track], start: Some(start), events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
+    t.app.finished_test_midi =
+        Some(transit_playback::MidiTake { tracks: vec![track], start: Some(start), events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
     assert!(inject(&driver, ab::Direction::Input, ab::StreamError::ResetRequested));
     assert!(inject(&driver, ab::Direction::Output, ab::StreamError::ResetRequested));
     // The driver goes on calling back until the app stops it at its next frame.

@@ -290,6 +290,7 @@ fn channel_separate_pedals_keep_their_channels() {
     punch_out(&mut app, latch, &[(500, key(0, t, 60, true)), (1_000, key(0, t, 60, false))]);
     let clip = &app.engine.session().track(t).unwrap().clips()[0];
     let transit_model::ClipContent::Midi { sequence } = &clip.content else { panic!("not MIDI") };
-    let first: Vec<(u8, i32)> = sequence.ctrls.iter().filter(|c| c.tick == 0 && c.kind == transit_midi::CtrlKind::Cc(64)).map(|c| (c.channel, c.value)).collect();
+    let first: Vec<(u8, i32)> =
+        sequence.ctrls.iter().filter(|c| c.tick == 0 && c.kind == transit_midi::CtrlKind::Cc(64)).map(|c| (c.channel, c.value)).collect();
     assert_eq!(first, vec![(2, 127), (5, 90)], "the held pedals on their channels; channel 1's was up");
 }

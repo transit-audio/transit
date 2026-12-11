@@ -629,8 +629,13 @@ impl StudioApp {
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is
         // placed (ADR 0039 amendment, B.5).
-        let midi_pass =
-            midi.as_ref().map(|_| transit_engine::io::MidiPass { plan: &plan, events: &events, stop: midi_end - plan.start, wrap: self.take_cycle, held: &held });
+        let midi_pass = midi.as_ref().map(|_| transit_engine::io::MidiPass {
+            plan: &plan,
+            events: &events,
+            stop: midi_end - plan.start,
+            wrap: self.take_cycle,
+            held: &held,
+        });
         let pass = transit_engine::io::place_pass(&mut self.engine, &plan, takes, true, midi_pass);
         let mut placed = Vec::new();
         if audio {
@@ -1044,8 +1049,13 @@ fn held_of(take: &transit_playback::MidiTake) -> Vec<transit_engine::midi_take::
         .iter()
         .filter(|h| take.tracks.contains(&h.track))
         .filter_map(|h| {
-            let as_captured =
-                transit_playback::midi_capture::CapturedEvent { frame: 0, track: h.track, channel: h.channel, message: h.message, approximate: false };
+            let as_captured = transit_playback::midi_capture::CapturedEvent {
+                frame: 0,
+                track: h.track,
+                channel: h.channel,
+                message: h.message,
+                approximate: false,
+            };
             let kept = rec_event(0, &as_captured)?;
             Some(transit_engine::midi_take::Held { track: h.track, channel: h.channel, msg: kept.msg, order: h.order })
         })
