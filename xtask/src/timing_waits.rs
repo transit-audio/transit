@@ -17,46 +17,32 @@
 //! what it waits for. A wait for a named state cannot tell a starved thread from a lost wake or a
 //! lost message: both run out the bound with the same text (E49 recurrence 2026-11-26, where a
 //! starved-looking MIDI handoff wait was a product race). Shrink the list by driving the work from the
-//! test; never grow it without a reason a reviewer can check.
+//! test; never grow it without a reason a reviewer can check. A helper that only calls
+//! `transit_rt::testing::stall` (the shared stall bound, minutes: a deadlock guard no starved but
+//! healthy run reaches) reads no clock itself and needs no entry.
 
 use super::{Hit, parse};
 
 /// The wait helpers kept on real threads: (path, fn, what it waits for).
 pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "crates/playback/src/player/device/external_measure_tests.rs",
-        "until",
-        "a fake-device Player's MIDI output thread and ingress worker reach a named state; 10 s guard",
-    ),
-    (
-        "crates/playback/src/player/device/external_tests.rs",
-        "until",
-        "a fake-device Player's MIDI output thread and ingress worker reach a named state; 10 s guard",
-    ),
-    ("crates/playback/src/player/device/tests/external_converted.rs", "measure", "10 s guard for the MIDI output thread to open the destination"),
     ("crates/playback/src/player/device/tests.rs", "hardware_ping_on_native_asio", "hardware helper, called only from #[ignore] loopback tests"),
-    ("crates/playback/src/player/midi_out/tests.rs", "until", "the MIDI output thread (port polling, opens, sends) is the subject; 10 s guard"),
-    ("crates/playback/src/player/native/tests.rs", "until", "the native MIDI device thread and ingress worker reach a named state; 10 s guard"),
-    ("crates/playback/src/player/runtime/late_tests.rs", "frames_until", "instances made on a non-inline plug-in host thread"),
     (
-        "crates/playback/src/player/runtime/tests.rs",
-        "frames_until_loaded",
-        "the subject: frames never block while a host thread makes an instance; 20 s guard",
+        "crates/playback/src/player/runtime/late_tests.rs",
+        "frames_until",
+        "instances made on a non-inline plug-in host thread; the shared stall bound (transit_rt::testing::stall)",
     ),
     (
         "crates/playback/src/player/runtime/tests.rs",
         "render_while_an_instance_is_made",
-        "the subject: a stand-in audio thread renders while a host thread sits in a slow factory",
+        "only for the ignored hardware-timing companion: a stand-in audio thread renders while a host thread sits in a slow factory",
     ),
-    ("crates/playback/src/player/runtime/tests.rs", "slow_readers", "instances made on a non-inline plug-in host thread; 20 s guard"),
     (
         "crates/playback/src/system_audio_tests.rs",
         "simulate_with",
         "no wait: the Instant is the origin of simulated stamps and the loop steps simulated time",
     ),
-    ("crates/plugin-host/tests/host_thread.rs", "frames", "the host thread is the subject: frames advance while it works; returns at its limit"),
-    ("crates/plugin-host/tests/host_thread.rs", "finish", "a state job on the host thread under test; 5 s guard"),
-    ("crates/plugin-host/tests/presets.rs", "finish", "a state job on the host thread; 10 s guard"),
+    ("crates/plugin-host/tests/host_thread.rs", "finish", "a state job on the host thread under test; the shared stall bound"),
+    ("crates/plugin-host/tests/presets.rs", "finish", "a state job on the host thread; the shared stall bound"),
     (
         "crates/ui-studio/src/audio_devices_tests.rs",
         "frames_until",

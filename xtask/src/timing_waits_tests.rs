@@ -35,7 +35,7 @@ fn tests_ignored_fns_other_crates_and_non_test_code_are_not_wait_helpers() {
 
 #[test]
 fn a_listed_helper_passes_and_only_at_its_path() {
-    let (path, name, reason) = EXCEPTIONS.iter().find(|(_, n, _)| *n == "until").copied().unwrap();
+    let (path, name, reason) = EXCEPTIONS.iter().find(|(_, n, _)| *n == "frames_until").copied().unwrap();
     assert!(!reason.is_empty());
     let helper = HELPER.replace("fn until(", &format!("fn {name}("));
     assert_eq!(lines(path, &helper), Vec::<usize>::new());
