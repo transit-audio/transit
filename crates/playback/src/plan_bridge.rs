@@ -340,30 +340,104 @@ pub struct ReturnReport {
 }
 
 /// Main-thread compiler, publisher and reclaimer. Never held or dropped by a callback.
-/// Plans whose tempo maps a [`MapBook`] keeps besides the active plan's: the newest this many
-/// other plans (so at most this many plus one maps).
+/// Plans whose tempo maps a [`MapBook`] keeps besides the active plan's, whatever its readers have
+/// consumed: the newest this many other plans.
 pub const MAP_BOOK: usize = 8;
+
+/// The most maps besides the active plan's a [`MapBook`] keeps for a reader behind its records
+/// (ADR 0066 section 6, "The map book"): the book's storage is reserved for them when it is made,
+/// and beyond them the oldest is evicted. A count of plan issues, not a span of playback.
+pub const MAP_BOOK_BOUND: usize = 64;
+
+/// Readers (output workers) that can hold a watermark at once.
+const MAP_BOOK_READERS: usize = 8;
+
+/// A watermark slot no reader holds.
+const NO_MARK: u64 = u64::MAX;
 
 /// The tempo maps of issued plans, for the transport sender on the MIDI output worker (ADR 0043
 /// section 5; installment 1d part 2, the part 1 review's finding 7). The control side writes each
 /// plan's map here **before** it publishes the plan to the callback, so by the time the callback
-/// can adopt a plan (and publish a record naming it) its map is here already. The book keeps the
-/// map of the plan the control side knows to be active, however many newer plans are issued, and
-/// the maps of the newest [`MAP_BOOK`] other plans. A reader that asks for an older plan finds
-/// nothing and fails closed.
-#[derive(Default)]
+/// can adopt a plan (and publish a record naming it) its map is here already.
+///
+/// Retention (ADR 0066 section 6, "The map book"): the book keeps a plan's map until the readers
+/// have consumed every record that can name it. Each live reader holds a [`MapWatermark`]: set when
+/// it starts, before it reads its first record, to the plan the control side last named active
+/// (every record it can read names that plan or a newer one), then raised to the newest plan a
+/// record it consumed named; withdrawn when the reader ends. Besides the active plan's map and the
+/// newest [`MAP_BOOK`] others, the book keeps every map at or after the lowest watermark, up to
+/// [`MAP_BOOK_BOUND`] maps besides the active plan's (the oldest go first, never the active plan's).
+/// A reader that asks for an evicted plan finds nothing and fails closed. Records name plans in
+/// nondecreasing generation, so every record not yet consumed names a kept map within the bound.
+/// The book stays off the audio thread: the control side writes it, the readers read it under its
+/// lock, and a watermark is one atomic.
 pub struct MapBook {
     maps: std::sync::Mutex<Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>>,
+    /// The active plan the control side last named in [`Self::issue`].
+    active: AtomicU64,
+    /// Each reader's watermark (a plan generation), [`NO_MARK`] for a free slot.
+    marks: [AtomicU64; MAP_BOOK_READERS],
+}
+
+impl Default for MapBook {
+    fn default() -> Self {
+        Self {
+            // The bound, the active plan's map and the one pushed before an eviction: keeping
+            // them never reallocates.
+            maps: std::sync::Mutex::new(Vec::with_capacity(MAP_BOOK_BOUND + 2)),
+            active: AtomicU64::new(PlanGeneration::EMPTY.get()),
+            marks: std::array::from_fn(|_| AtomicU64::new(NO_MARK)),
+        }
+    }
+}
+
+/// A reader's watermark in a [`MapBook`] ([`MapBook::watch`]): withdrawn when dropped.
+pub struct MapWatermark {
+    book: Arc<MapBook>,
+    slot: usize,
+}
+
+impl MapWatermark {
+    /// The reader has taken the map of a record naming `plan`: maps of older plans are no longer
+    /// kept for it.
+    pub fn consumed(&self, plan: PlanGeneration) {
+        self.book.marks[self.slot].fetch_max(plan.get(), Ordering::SeqCst);
+    }
+}
+
+impl Drop for MapWatermark {
+    fn drop(&mut self) {
+        self.book.marks[self.slot].store(NO_MARK, Ordering::SeqCst);
+    }
 }
 
 impl MapBook {
+    /// A reader starts: its watermark, set before it reads its first record to the plan the control
+    /// side last named active. The slot is claimed at generation 0 first (everything kept), so an
+    /// [`Self::issue`] running meanwhile either sees the claim or named its active plan before the
+    /// watermark reads it. `None` when every slot is held: that reader is kept for by issue order
+    /// only, as before the watermark.
+    pub fn watch(self: &Arc<Self>) -> Option<MapWatermark> {
+        let slot = self.marks.iter().position(|mark| mark.compare_exchange(NO_MARK, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok())?;
+        self.marks[slot].store(self.active.load(Ordering::SeqCst), Ordering::SeqCst);
+        Some(MapWatermark { book: Arc::clone(self), slot })
+    }
+
     /// The plan `plan` was issued with the tempo map `map`, while `active` is the active plan.
     pub fn issue(&self, plan: PlanGeneration, map: Arc<transit_time::TempoMap>, active: PlanGeneration) {
+        self.active.store(active.get(), Ordering::SeqCst);
+        let low = self.marks.iter().map(|mark| mark.load(Ordering::SeqCst)).min().unwrap_or(NO_MARK);
         let mut maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         maps.retain(|(generation, _)| *generation != plan);
         maps.push((plan, map));
-        while maps.iter().filter(|(generation, _)| *generation != active).count() > MAP_BOOK {
+        // Maps are in issue order, so the first one that is not the active plan's is the oldest.
+        loop {
+            let others = maps.iter().filter(|(generation, _)| *generation != active).count();
             let Some(oldest) = maps.iter().position(|(generation, _)| *generation != active) else { break };
+            let wanted = maps[oldest].0.get() >= low;
+            if others <= MAP_BOOK || (wanted && others <= MAP_BOOK_BOUND) {
+                break;
+            }
             maps.remove(oldest);
         }
     }
