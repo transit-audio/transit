@@ -127,10 +127,11 @@ mod tests {
     fn a_routing_folder_reading_a_bus_is_on_the_path() {
         let mut s = Session::default();
         let (_, b2) = aux(&mut s, "Aux 2", Route::Main);
-        let (folder, b1) = aux(&mut s, "Folder", Route::Bus(b2));
+        // "Folder" is a reserved default base name (`Session::unique_track_name` numbers it).
+        let (folder, b1) = aux(&mut s, "Drums Folder", Route::Bus(b2));
         s.track_mut(folder).unwrap().kind = TrackKind::Folder;
         let a = track(&mut s, TrackKind::Audio, "A", Route::Bus(b1));
-        assert_eq!(path(&s, a), ["Aux 2", "Folder"]);
+        assert_eq!(path(&s, a), ["Aux 2", "Drums Folder"]);
     }
 
     #[test]
