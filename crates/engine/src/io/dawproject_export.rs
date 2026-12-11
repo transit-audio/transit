@@ -322,38 +322,14 @@ fn exported_track(track: &transit_model::Track) -> bool {
     !track.inactive && exported_kind(track.kind)
 }
 
-fn bus_outputs(t: &transit_model::Track, busses: &mut HashSet<BusId>) {
-    for route in std::iter::once(&t.mixer.output).chain(t.mixer.sends.iter().flatten().map(|send| &send.target)) {
-        if let transit_model::Route::Bus(bus) = route {
-            busses.insert(*bus);
-        }
-    }
-}
-
-/// Auxes and folders downstream of `source`, through every output/send hop. The mix's implicit-solo
-/// check is one hop; marking the whole chain keeps nested processing audible in an isolated stem.
+/// Auxes and folders downstream of `source`: every one its audio reaches by outputs, sends and bus
+/// inputs, at any depth, as the render plays it. The same route-graph walk resolves implied solo in
+/// the mix (#658), so soloing these with the source is what implied solo already hears; marking them
+/// keeps the stem's chain explicit.
 pub(crate) fn downstream_tracks(s: &Session, source: TrackId) -> HashSet<TrackId> {
-    let mut busses = HashSet::new();
-    let mut tracks = HashSet::new();
-    if let Some(t) = s.track(source) {
-        bus_outputs(t, &mut busses);
-    }
-    loop {
-        let before = tracks.len();
-        for t in &s.tracks {
-            if tracks.contains(&t.id) || !matches!(t.kind, TrackKind::Aux | TrackKind::Folder) {
-                continue;
-            }
-            let transit_model::Route::Bus(input) = &t.mixer.input else { continue };
-            if busses.contains(input) {
-                tracks.insert(t.id);
-                bus_outputs(t, &mut busses);
-            }
-        }
-        if tracks.len() == before {
-            return tracks;
-        }
-    }
+    let Some(src) = s.track_index(source) else { return HashSet::new() };
+    let on = s.route_graph().downstream(|i| i == src, |_| true);
+    s.tracks.iter().zip(on).filter(|(_, on)| *on).map(|(t, _)| t.id).collect()
 }
 
 fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
