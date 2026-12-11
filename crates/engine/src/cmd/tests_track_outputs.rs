@@ -224,8 +224,8 @@ fn the_bounce_note_follows_the_zone_notice() {
     take(&mut e, ret, drums, 2);
     let note = transit_model::audio_from::bounce_note(e.session(), drums).unwrap();
     assert_eq!(note, "Bounce in Place printed the main output; Drums also feeds 1 track");
-    assert_eq!(bounce_notice(Some(ZONE_LEFT_OUT_NOTICE), &[note.clone()]), Some(format!("{ZONE_LEFT_OUT_NOTICE} {note}")));
-    assert_eq!(bounce_notice(None, &[note.clone()]), Some(note));
+    assert_eq!(bounce_notice(Some(ZONE_LEFT_OUT_NOTICE), std::slice::from_ref(&note)), Some(format!("{ZONE_LEFT_OUT_NOTICE} {note}")));
+    assert_eq!(bounce_notice(None, std::slice::from_ref(&note)), Some(note));
     e.session_mut().track_mut(ret).unwrap().audio_from.as_mut().unwrap().parked = true;
     assert_eq!(transit_model::audio_from::bounce_note(e.session(), drums), None);
 }
