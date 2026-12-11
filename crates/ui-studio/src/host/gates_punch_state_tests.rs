@@ -215,7 +215,8 @@ fn sustain_pressed_inside_and_released_after_the_punch_out() {
     let end = punch_out(&mut app, latch, &events);
     let b = latch.position.sample;
     let heard = hear(&app, t, 0, end + 4_096);
-    assert_eq!(pedal_at(&heard, b + 1_999), 0, "up before it was pressed");
+    // Events sit on the tick grid (25 samples here): a tick's margin before the press.
+    assert_eq!(pedal_at(&heard, b + 1_950), 0, "up before it was pressed");
     assert_eq!(pedal_at(&heard, b + 4_500), 127, "down from where it was pressed");
     assert_eq!(pedal_at(&heard, end + 100), 0, "no pedal left down after the take");
 }
