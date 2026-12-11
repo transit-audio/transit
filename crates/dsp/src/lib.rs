@@ -569,6 +569,46 @@ pub struct OutputTap {
     pub buf: Vec<Vec<f32>>,
 }
 
+/// The outputs the session routes from one instance (ADR 0068 decision 4.1), by declared index: bit
+/// `i` is output bus `i`. The main bus (index 0) is never in it, and an index of 64 or more cannot be
+/// (#298: a host takes the first 64 buses per direction, so a route past them stays disconnected).
+/// A plain value: copied to the audio thread with no allocation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct OutputSet(u64);
+
+impl OutputSet {
+    /// No extra output routed.
+    pub const NONE: OutputSet = OutputSet(0);
+
+    /// The set of `indices`, leaving out the main bus (0) and every index past the first 64.
+    pub fn from_indices(indices: impl IntoIterator<Item = u32>) -> OutputSet {
+        OutputSet::from_bits(indices.into_iter().filter_map(|i| 1u64.checked_shl(i)).fold(0, |a, b| a | b))
+    }
+
+    /// The set of the bits of `bits`, the main bus's (bit 0) left out.
+    #[must_use]
+    pub const fn from_bits(bits: u64) -> OutputSet {
+        OutputSet(bits & !1)
+    }
+
+    /// One bit per output bus index (bit 0 always clear).
+    #[must_use]
+    pub const fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// Whether output bus `index` is in the set.
+    #[must_use]
+    pub fn contains(self, index: u32) -> bool {
+        1u64.checked_shl(index).is_some_and(|b| self.0 & b != 0)
+    }
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
+
 /// Zeroes the first `frames` of every channel of every tap (the silence a skipped block writes).
 /// Allocation-free.
 pub fn silence_taps(taps: &mut [OutputTap], frames: usize) {
@@ -640,6 +680,19 @@ pub trait Plugin: Send {
     fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [OutputTap], frames: usize) {
         self.process(io, frames);
         silence_taps(taps, frames);
+    }
+    /// The outputs the session routes from this instance (ADR 0068 decision 4.1): every output some
+    /// track's route names and resolves to this instance, whatever that track's state (connected,
+    /// frozen, inactive, muted), which may hold more than the taps a block is given. A format that
+    /// activates its outputs (VST3) keeps exactly these active beside its main and sidechain buses,
+    /// and applies a changed set by re-preparing the instance on its main thread (decision 4.2),
+    /// silent meanwhile. Called before `prepare` when the instance is made, so its first preparation
+    /// already has the set and no re-preparation follows (decision 4.5), and at the start of every
+    /// block the mix renders the instance's slot. Same real-time contract as `process`: an unchanged
+    /// set costs a comparison. The default, every built-in and CLAP (whose ports stay active,
+    /// decision 4.3): nothing.
+    fn route_outputs(&mut self, outputs: OutputSet) {
+        let _ = outputs;
     }
     /// Processing latency in samples (for delay compensation).
     fn latency(&self) -> usize {
@@ -1268,6 +1321,17 @@ mod trait_default_tests {
         let mut p = Fake;
         p.set_input_silent(true);
         assert_eq!(p.process_status(), ProcessStatus::Continue);
+    }
+
+    /// ADR 0068 decision 4.1 and #298: the main bus and every index past the first 64 are never in
+    /// a routed set.
+    #[test]
+    fn an_output_set_holds_no_main_bus_and_nothing_past_sixty_four() {
+        let s = OutputSet::from_indices([0, 1, 3, 63, 64, 1000]);
+        assert_eq!(s.bits(), (1 << 1) | (1 << 3) | (1 << 63));
+        assert!(!s.contains(0) && s.contains(1) && !s.contains(2) && s.contains(63) && !s.contains(64));
+        assert_eq!(OutputSet::from_bits(1), OutputSet::NONE);
+        assert!(OutputSet::default().is_empty());
     }
 
     #[test]

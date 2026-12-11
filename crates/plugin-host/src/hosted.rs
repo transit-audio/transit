@@ -240,6 +240,11 @@ impl Plugin for Hosted {
     fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
         self.inner.as_ref().map_or_else(Vec::new, |p| p.outputs())
     }
+    fn route_outputs(&mut self, outputs: transit_dsp::OutputSet) {
+        if let Some(p) = &mut self.inner {
+            p.route_outputs(outputs);
+        }
+    }
     fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
         match &mut self.inner {
             Some(p) => p.process_outputs(io, taps, frames),
