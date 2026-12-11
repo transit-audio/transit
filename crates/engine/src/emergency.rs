@@ -40,35 +40,56 @@ const LOG_WAIT: Duration = Duration::from_secs(1);
 /// within `bound`, the watchdog logs it and terminates the process with [`EXIT_WATCHDOG`]. A panic
 /// in `work` counts as unclean. Returns what `work` returned.
 pub fn run_bounded(what: &str, bound: Duration, work: impl FnOnce() -> bool) -> bool {
-    let done = Arc::new((Mutex::new(false), Condvar::new()));
-    let watchdog = {
-        let done = Arc::clone(&done);
-        let what = what.to_owned();
-        std::thread::Builder::new().name("shutdown-watchdog".into()).spawn(move || {
-            let (lock, finished) = &*done;
-            let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            let (guard, _) = finished.wait_timeout_while(guard, bound, |done| !*done).unwrap_or_else(PoisonError::into_inner);
-            if !*guard {
-                drop(guard);
-                log_bounded(format!("{what} did not finish within {} s; ending the process now", bound.as_secs()));
-                transit_rt::terminate_process(EXIT_WATCHDOG);
-            }
-        })
-    };
-    if let Err(e) = &watchdog {
-        log::error!("{what}: no watchdog thread ({e}); the shutdown is not bounded");
-    }
-    let clean = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
+    let _watchdog = Watchdog::arm(what, bound);
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or_else(|_| {
         log::error!("{what}: the shutdown work panicked");
         false
-    });
-    let (lock, finished) = &*done;
-    *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
-    finished.notify_all();
-    if let Ok(watchdog) = watchdog {
-        let _ = watchdog.join();
+    })
+}
+
+/// The watchdog of [`run_bounded`] as a guard, for shutdown work that runs across frames (the
+/// staged quit, issue #789): armed when the work starts, disarmed when dropped. If it is still
+/// armed after `bound`, it logs and terminates the process with [`EXIT_WATCHDOG`].
+pub struct Watchdog {
+    done: Arc<(Mutex<bool>, Condvar)>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watchdog {
+    /// Arms the watchdog for `what` (named in its log line).
+    #[must_use]
+    pub fn arm(what: &str, bound: Duration) -> Watchdog {
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let watchdog = {
+            let done = Arc::clone(&done);
+            let what = what.to_owned();
+            std::thread::Builder::new().name("shutdown-watchdog".into()).spawn(move || {
+                let (lock, finished) = &*done;
+                let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                let (guard, _) = finished.wait_timeout_while(guard, bound, |done| !*done).unwrap_or_else(PoisonError::into_inner);
+                if !*guard {
+                    drop(guard);
+                    log_bounded(format!("{what} did not finish within {} s; ending the process now", bound.as_secs()));
+                    transit_rt::terminate_process(EXIT_WATCHDOG);
+                }
+            })
+        };
+        if let Err(e) = &watchdog {
+            log::error!("{what}: no watchdog thread ({e}); the shutdown is not bounded");
+        }
+        Watchdog { done, thread: watchdog.ok() }
     }
-    clean
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        let (lock, finished) = &*self.done;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        finished.notify_all();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// Ends the process after the shutdown work: a normal exit with [`EXIT_AFTER_SHUTDOWN`] when it
@@ -122,5 +143,14 @@ mod tests {
             std::panic::panic_any("shutdown work failed")
         });
         assert!(ran.load(Ordering::SeqCst) && !clean);
+    }
+
+    /// Issue #789: the guard form disarms when dropped; the process carries on (a watchdog that
+    /// fired would have ended this test binary).
+    #[test]
+    fn a_dropped_watchdog_is_disarmed() {
+        let armed = Watchdog::arm("test", SHUTDOWN_BOUND);
+        drop(armed);
+        assert!(run_bounded("test", SHUTDOWN_BOUND, || true), "a second watchdog arms and disarms as well");
     }
 }
