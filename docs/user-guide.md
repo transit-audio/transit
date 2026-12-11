@@ -288,8 +288,9 @@ under **Send sync to MIDI devices**, each MIDI output has:
   tempo, and never moves it. Press Play at the top and it starts with transit; press Play (or
   resume) anywhere else and transit plays at once while the device waits, stopped, for the next
   bar line, where its pattern starts at step 1; the row says "Waiting for the next bar line" until
-  then, and with Clock on the device gets transit's clock meanwhile. At cycle jumps and locates
-  while playing it gets nothing: its pattern plays straight on, whether or not its length fits the
+  then, and a SYNC chip in the transport bar, left of the MIDI indicator, names the bar it starts on
+  (SYNC · bar 5; hover it for each device), and with Clock on the device gets transit's clock
+  meanwhile. At cycle jumps and locates while playing it gets nothing: its pattern plays straight on, whether or not its length fits the
   cycle. If a cycle holds no bar line, a device started inside it stays stopped. Make sure the
   device is stopped before you press Play: transit does not check or reset the device's own state,
   and a device that is already running may ignore Start and keep its own count, so its step 1 is
