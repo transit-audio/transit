@@ -25,6 +25,7 @@
 //! block is bounded by the clips' events in the spans walked.
 
 use super::*;
+use crate::continuation::ClipFinder;
 use crate::midi::{
     ClipEvent, Destination, RANK_LAST, Rtp, Seed, grid_start, midi_loop_frame, midi_offset, note_spans, pedal_slot_cc, pedal_state_before,
     played_note, visit_clip,
@@ -379,20 +380,24 @@ impl MidiOwnership {
         // The old plan's own and rack tracks, looked up once.
         let old_own = old.track(t.id);
         let old_rack = old_own.and_then(|ot| old.rack_of(ot)).map(|(r, _)| r);
+        // Each slot's clip is found in the old plan through a finder per playlist (own, rack), so
+        // the walk over the slots is linear in the clips while the playlists keep their order.
+        let mut finders = [ClipFinder::default(); 2];
         let lists = Lists::of(new, t);
         // A time-locked clip keeps its sample, so its events do not keep their ticks (revision 6):
         // nothing of it before the new playhead is sent late, so its cursor sits at `at` under the
         // new plan and it never makes a track take cursors.
-        let place = |slot: usize| -> Option<(ClipId, Option<i64>, i64)> {
+        let mut place = |slot: usize| -> Option<(ClipId, Option<i64>, i64)> {
             let (track, clip, rack) = lists.slot(own, slot)?;
             let ot = if rack { old_rack } else { old_own };
             let then = ot.filter(|_| !clip.time_locked).and_then(|ot| {
-                let oc = ot.clips().iter().find(|c| c.id == clip.id)?;
+                let i = if rack { slot - own } else { slot };
+                let (_, oc) = finders.get_mut(usize::from(rack))?.find(ot.clips(), i, clip.id)?;
                 Some(last_tick_before(old, oc, midi_offset(old, ot), was))
             });
             Some((clip.id, then, last_tick_before(new, clip, midi_offset(new, track), at)))
         };
-        let changes = (0..self.slots.len()).filter_map(place).any(|(_, then, now)| then.is_some_and(|then| then != now));
+        let changes = (0..self.slots.len()).filter_map(&mut place).any(|(_, then, now)| then.is_some_and(|then| then != now));
         if !changes && !self.holding {
             return;
         }
@@ -434,12 +439,16 @@ impl MidiOwnership {
         }
         let (Some(ot), Some(nt)) = (old.track(id), new.track(id)) else { return };
         let (olists, nlists) = (Lists::of(old, ot), Lists::of(new, nt));
+        // One finder per playlist (own, rack): linear in the clips while the playlists keep their
+        // order (see [`ClipFinder`]).
+        let mut finders = [ClipFinder::default(); 2];
         for (slot, cursor) in self.slots.iter().enumerate() {
             let Some(cursor) = cursor else { continue };
             let Some((otrack, oclip, rack)) = olists.slot(self.own, slot) else { continue };
             let ntrack = if rack { nlists.rack } else { Some(nlists.own) };
+            let from = if rack { slot - self.own } else { slot };
             let found = ntrack.and_then(|ntrack| {
-                let i = ntrack.clips().iter().position(|c| c.id == cursor.id)?;
+                let (i, _) = finders.get_mut(usize::from(rack))?.find(ntrack.clips(), from, cursor.id)?;
                 Some((ntrack, i))
             });
             let kept = found.filter(|&(ntrack, i)| ntrack.clips().get(i).is_some_and(|nclip| same_music(old, otrack, oclip, new, ntrack, nclip)));

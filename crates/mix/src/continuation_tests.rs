@@ -808,3 +808,29 @@ fn a_bounce_started_while_a_track_is_offset_renders_stored_places() {
     live.play(sec(0.5), 256);
     assert_ne!(live.out[at(0.25)..], bounce[0][..], "the live engine plays on in its own time");
 }
+
+/// Section 7's bounds for continued clips on a ticks-timebase track of 2000 audio clips: the
+/// re-anchor finds the clip sounding at R in the adopted plan with a number of comparisons bounded
+/// by the clips (one when the order is unchanged), and each later block finds an entry's clip in
+/// one comparison (its index is the plan in force's). Step counts, not time. Base failure: a scan
+/// of the playlist per entry per block (about 1000 comparisons per block here). Control:
+/// `render_entries` looks the clip up from index 0 (`e.index` replaced by 0).
+#[test]
+fn a_continued_clip_on_a_track_of_two_thousand_clips_is_found_in_one_step_per_block() {
+    const N: usize = 2_000;
+    let clips: Vec<(f64, f64, f64)> = (0..N).map(|i| (0.01 * i as f64, 0.0, 0.01)).collect();
+    let (s, t) = session(120.0, true, &clips);
+    let mut live = Live::new(&s, sec(10.005));
+    live.play(64, 64);
+    let new = retimed(&s, 60.0);
+    let steps = crate::continuation::find_steps(|| {
+        live.tempo(&new);
+    });
+    assert_eq!(live.continued(t), [Some(clip_id(&s, t, 1_000)), None], "the sounding clip is continued");
+    assert!(steps <= 4, "the adoption: {steps} comparisons");
+    // 176 frames of the clip are left: four blocks of 32 while the entry plays.
+    for _ in 0..4 {
+        let steps = crate::continuation::find_steps(|| live.play(32, 32));
+        assert!(steps <= 1, "a block: {steps} comparisons for one entry");
+    }
+}
