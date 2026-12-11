@@ -14,7 +14,7 @@ use crate::sample_tap::SampleTap;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use transit_dsp::{LiveMod, MOD_SLOTS, PAD_SLOTS, VOICE_SLOTS, VoiceShape};
+use transit_dsp::{BandMeters, LiveMod, MOD_SLOTS, PAD_SLOTS, VOICE_SLOTS, VoiceShape};
 use transit_model::TrackId;
 
 /// The hub key of an instrument (an instrument's instance has no insert uid).
@@ -63,7 +63,15 @@ pub struct ScopeTap {
     /// span is what the voice swept since the panel's last frame.
     live_reads: AtomicU32,
     live_span_at: AtomicU32,
+    /// A band dynamics device's meter values (`Plugin::band_meters`, ADR 0053 decision 6.2): the
+    /// largest of each value since the panel last read it ([`ScopeTap::take_band_meters`]), as
+    /// `f32` bits written with `fetch_max` ([`BAND_CELLS`] cells: each band's boost, reduction,
+    /// input peak and output peak, then the input and the output peaks, left and right).
+    bands: [AtomicU32; BAND_CELLS],
 }
+
+/// The cells of one tap's band meters: three bands of four values, and two channels in and out.
+pub const BAND_CELLS: usize = 16;
 
 /// What a panel reads of an instrument's live modulation ([`ScopeTap::take_live`]): the
 /// destinations routed and, per destination, the newest voice's sum now and the lowest and highest
@@ -121,6 +129,7 @@ impl ScopeTap {
             live_hi: core::array::from_fn(|_| AtomicU32::new(0)),
             live_reads: AtomicU32::new(0),
             live_span_at: AtomicU32::new(0),
+            bands: core::array::from_fn(|_| AtomicU32::new(0)),
         }
     }
 
@@ -135,11 +144,14 @@ impl ScopeTap {
     }
 
     /// Switches the render's writes on or off. Switching on clears the detector level, the voice
-    /// positions and the live modulation, so a panel that opens shows only what the render
-    /// publishes from then on (they are cleared while the render still writes nothing, before the
-    /// flag goes on).
+    /// positions, the live modulation and the band meters, so a panel that opens shows only what
+    /// the render publishes from then on (they are cleared while the render still writes nothing,
+    /// before the flag goes on).
     pub fn set_enabled(&self, on: bool) {
         if on && !self.enabled() {
+            for a in &self.bands {
+                a.store(0, Ordering::Relaxed);
+            }
             for a in self.positions.iter() {
                 a.store(0, Ordering::Relaxed);
             }
@@ -150,6 +162,36 @@ impl ScopeTap {
         if on && !was {
             self.detector.store(NO_LEVEL, Ordering::Relaxed);
         }
+    }
+
+    /// Audio thread: keeps the largest of each band meter value since the last read, while the tap
+    /// is enabled (ADR 0053 decision 6.2). Each value goes in as the bits of itself when it is
+    /// above 0 and of +0.0 otherwise, so NaN, negative values and -0.0 (whose bits would rank above
+    /// every positive value) become +0.0; for finite non-negative `f32` the bit order is the value
+    /// order, so `fetch_max` on the bits keeps the largest value. Lock-free, allocation-free.
+    pub fn push_band_meters(&self, m: &BandMeters) {
+        if !self.enabled() {
+            return;
+        }
+        for (cell, v) in self.bands.iter().zip(band_values(m)) {
+            let v = if v > 0.0 { v } else { 0.0 };
+            cell.fetch_max(v.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// The largest band meter values since the last read, clearing them (`swap(0)`): the panel's
+    /// one read per frame (ADR 0053 decision 6.2: one reader per tap).
+    pub fn take_band_meters(&self) -> BandMeters {
+        let mut v = [0.0f32; BAND_CELLS];
+        for (x, cell) in v.iter_mut().zip(&self.bands) {
+            *x = f32::from_bits(cell.swap(0, Ordering::Relaxed));
+        }
+        let mut m = BandMeters::default();
+        for (b, band) in m.bands.iter_mut().enumerate() {
+            band.copy_from_slice(&v[4 * b..4 * b + 4]);
+        }
+        m.io = [[v[12], v[13]], [v[14], v[15]]];
+        m
     }
 
     /// The gain reduction in dB the render last stored (positive: reducing).
@@ -362,6 +404,13 @@ impl std::fmt::Debug for ScopeHub {
     }
 }
 
+/// A [`BandMeters`] as the tap's sixteen cells in order.
+fn band_values(m: &BandMeters) -> [f32; BAND_CELLS] {
+    let [l, mid, h] = m.bands;
+    let [[il, ir], [ol, or]] = m.io;
+    [l[0], l[1], l[2], l[3], mid[0], mid[1], mid[2], mid[3], h[0], h[1], h[2], h[3], il, ir, ol, or]
+}
+
 impl ScopeHub {
     /// Records `tap` for the insert `uid` of `track`; taps of retired instances are dropped.
     pub fn register(&self, track: TrackId, uid: u64, tap: &Arc<ScopeTap>) {
@@ -461,6 +510,12 @@ impl ScopeHub {
     #[must_use]
     pub fn newest_voice(&self, track: TrackId, uid: u64) -> Option<VoiceShape> {
         self.get(track, uid)?.newest_voice()
+    }
+
+    /// A band dynamics device's largest meter values since the last read, clearing them (see
+    /// [`ScopeTap::take_band_meters`]); `None` with no tap. Once per frame per insert.
+    pub fn band_meters(&self, track: TrackId, uid: u64) -> Option<BandMeters> {
+        self.get(track, uid).map(|t| t.take_band_meters())
     }
 
     /// An instrument's live modulation, ending the span it swept (see [`ScopeTap::take_live`]);
@@ -691,5 +746,53 @@ mod tests {
         drop(t);
         assert!(hub.get(TrackId(1), 7).is_none());
         assert!(!hub.set_enabled(TrackId(1), 7, true));
+    }
+
+    /// A meter record whose every value is `v`.
+    fn meters(v: f32) -> BandMeters {
+        BandMeters { bands: [[v; 4]; 3], io: [[v; 2]; 2] }
+    }
+
+    #[test]
+    fn band_meters_keep_the_largest_value_since_the_last_read_and_a_read_clears_them() {
+        let hub = ScopeHub::default();
+        let t = Arc::new(ScopeTap::new());
+        hub.register(TrackId(2), 5, &t);
+        // Negative control: a disabled tap keeps nothing.
+        t.push_band_meters(&meters(3.0));
+        assert!(hub.set_enabled(TrackId(2), 5, true));
+        assert_eq!(hub.band_meters(TrackId(2), 5), Some(meters(0.0)), "written only while enabled");
+        // Three blocks between two reads: the largest of each cell, whichever block it came in.
+        let mut a = meters(1.0);
+        a.bands[1][2] = 9.0;
+        let mut b = meters(4.0);
+        b.io[1][0] = 0.5;
+        let mut c = meters(2.0);
+        c.bands[2][0] = 30.0;
+        for m in [a, b, c] {
+            t.push_band_meters(&m);
+        }
+        let mut want = meters(4.0);
+        want.bands[1][2] = 9.0;
+        want.bands[2][0] = 30.0;
+        // Out L was 1.0, 0.5 and 2.0 in the three blocks: the largest is 2.0.
+        want.io[1][0] = 2.0;
+        assert_eq!(hub.band_meters(TrackId(2), 5), Some(want));
+        assert_eq!(hub.band_meters(TrackId(2), 5), Some(meters(0.0)), "the read cleared every cell");
+        // NaN, negative values and -0.0 go in as +0.0 (the bits of -0.0 would rank above any value).
+        for v in [f32::NAN, -5.0, -0.0] {
+            t.push_band_meters(&meters(v));
+            t.push_band_meters(&meters(0.25));
+            assert_eq!(hub.band_meters(TrackId(2), 5), Some(meters(0.25)), "{v}");
+            t.push_band_meters(&meters(v));
+            let got = hub.band_meters(TrackId(2), 5).unwrap();
+            assert!(got.bands.iter().flatten().chain(got.io.iter().flatten()).all(|x| x.to_bits() == 0), "{v} reads +0.0");
+        }
+        // Switching on clears what an earlier opening left.
+        t.push_band_meters(&meters(7.0));
+        assert!(hub.set_enabled(TrackId(2), 5, false));
+        assert!(hub.set_enabled(TrackId(2), 5, true));
+        assert_eq!(hub.band_meters(TrackId(2), 5), Some(meters(0.0)), "a panel that opens starts empty");
+        assert_eq!(hub.band_meters(TrackId(3), 5), None, "no tap, no meters");
     }
 }

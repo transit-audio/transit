@@ -396,6 +396,7 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
         }
         if let Some(tap) = &slot.tap {
             tap.push(&strip.buf, frames, slot_gr, slot.plugin.detector_level_db());
+            push_band_meters(tap, &*slot.plugin);
         }
         if let Some(tap) = &slot.sample_tap {
             tap.push(&strip.buf, frames);
@@ -408,6 +409,17 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     }
     strip.gr = gr;
     strip.latency = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
+}
+
+/// A band dynamics device's meter values into its insert's tap (ADR 0053 decision 6.2): only while
+/// the tap is enabled and only when the device reports them; a fixed record on the stack.
+fn push_band_meters(tap: &crate::scope::ScopeTap, plugin: &dyn transit_dsp::Plugin) {
+    if tap.enabled() {
+        let mut m = transit_dsp::BandMeters::default();
+        if plugin.band_meters(&mut m) {
+            tap.push_band_meters(&m);
+        }
+    }
 }
 
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
@@ -513,6 +525,7 @@ pub(crate) fn process_master(
                 strip.failures.record(i);
             } else if let Some(tap) = &slot.tap {
                 tap.push(&strip.buf, frames, slot.plugin.gain_reduction_db(), slot.plugin.detector_level_db());
+                push_band_meters(tap, &*slot.plugin);
                 if let Some(samples) = &slot.sample_tap {
                     samples.push(&strip.buf, frames);
                 }
