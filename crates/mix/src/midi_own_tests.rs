@@ -775,3 +775,47 @@ fn a_time_locked_midi_clip_at_a_second_re_anchor_with_cursors_held_sends_nothing
         }
     }
 }
+
+/// The interim rule for a time-locked MIDI clip that is not continued (revision 6, kept for clips
+/// not sounding at the boundary): a 600-point backlog keeps the track's cursors in force, and a
+/// time-locked clip at 300 000 samples is not sounding at either boundary (96 000 under 120 BPM,
+/// then 192 100 under 60 BPM), so it gets no entry; the second slowdown (to 30 BPM) puts the
+/// playhead at 384 200, inside it. Its cursor follows the newest playhead: its notes the new
+/// playhead has passed (40 and 41, at 300 000 and 348 000 plus the 4 800-sample MIDI Track Offset)
+/// are never sent late, and every later one sounds once at the document's place (a note every
+/// 48 000 samples from 396 000). This restores the test of the advance that the entries' test no
+/// longer exercises (review r2). Base failure (the advance removed): notes 40 and 41 burst late at
+/// the second boundary. Control: the time-locked advance in `MidiOwnership::re_anchor` removed.
+#[test]
+fn a_time_locked_midi_clip_not_sounding_at_a_second_re_anchor_with_cursors_held_sends_nothing_late() {
+    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect();
+    let ctrls = (0..600).map(|i| cc(3_700, 1, i % 128)).collect();
+    let (mut old, t) = session(120.0, 0, 94_000, Sequence { ctrls, ..Default::default() });
+    let id = old.new_clip_id();
+    let mut locked = Clip::midi(id, "locked", 300_000, 480_000, Sequence { notes, ..Default::default() });
+    locked.time_locked = true;
+    old.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(locked);
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let mid = retimed(&old, 60.0);
+    let last = retimed(&mid, 30.0);
+    let (r, at) = (96_000, converted(&old, &mid, 96_000));
+    let (r2, at2) = (at + 100, converted(&mid, &last, at + 100));
+    assert_eq!(at2, 384_200);
+    for block in BLOCKS {
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        c.re_anchor(&old, &mid, r, at);
+        c.play(&mid, at, r2, block);
+        assert!(c.own.holding(), "block {block}: the backlog keeps the cursors");
+        c.re_anchor(&mid, &last, r2, at2);
+        assert_eq!(c.own.entry_ids(), [None, None], "block {block}: not sounding at either boundary, so not continued");
+        c.play(&last, at2, at2 + 300_000, block);
+        let got = c.events();
+        assert!(!got.iter().any(|e| matches!(e, Ev::On(40 | 41) | Ev::Off(40 | 41))), "block {block}: nothing passed sent late: {got:?}");
+        for k in 2..8u8 {
+            let at = 300_000 + 48_000 * i64::from(k) + 4_800;
+            let ons: Vec<Samples> = c.got.iter().filter(|g| g.2 == Ev::On(40 + k)).map(|g| g.0).collect();
+            assert_eq!(ons, vec![at], "block {block}: note {} once at the document's place", 40 + k);
+        }
+    }
+}
