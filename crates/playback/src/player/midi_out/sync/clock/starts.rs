@@ -119,7 +119,7 @@ impl Sender {
         run.offset = lateness;
         run.approximate = approximate;
         if let Some(p) = self.ports.get_mut(i)
-            && p.clock.queue(run)
+            && p.clock.queue(run, p.config.delay_ns(), now_ns)
         {
             p.counts.gaps += 1;
         }
@@ -129,6 +129,7 @@ impl Sender {
     /// the running clock the device waits with (never clearing it), its ticks waiting for that Start
     /// and catching up if it goes late (as [`Self::clock_begin`]'s transport runs do).
     pub(in super::super) fn clock_await(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, k: i64) {
+        let now = self.readout;
         let Some(p) = self.ports.get_mut(i) else { return };
         if !p.config.clock {
             return;
@@ -137,7 +138,7 @@ impl Sender {
         run.awaits = true;
         run.catch_up = true;
         p.clock.hold = false;
-        if p.clock.queue(run) {
+        if p.clock.queue(run, p.config.delay_ns(), now) {
             p.counts.gaps += 1;
         }
     }

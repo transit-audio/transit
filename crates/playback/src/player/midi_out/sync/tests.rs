@@ -396,6 +396,7 @@ fn observing_and_dispatching_allocate_nothing() {
 
 mod clock;
 mod clock_anchor;
+mod clock_bridge;
 mod clock_catch;
 mod clock_continuity;
 mod clock_device;

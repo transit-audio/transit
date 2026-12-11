@@ -486,6 +486,9 @@ pub struct Sender {
     fence: Arc<AtomicU64>,
     /// The idle clock's shared grid.
     grid: grid::Grid,
+    /// The latest worker readout the sender was handed (a record observed, a dispatch, a Resync):
+    /// when a run dropped at the run limit was dropped, for its bridge (ADR 0066 section 6).
+    readout: u64,
 }
 
 impl Sender {
@@ -509,6 +512,7 @@ impl Sender {
             stopped: None,
             fence: Arc::new(AtomicU64::new(0)),
             grid: grid::Grid::default(),
+            readout: 0,
         }
     }
 
@@ -838,6 +842,7 @@ impl Sender {
     /// Take one applied record of the bound runtime, with the tempo map of plan `plan`; `now_ns` is
     /// the host time now.
     pub fn observe(&mut self, event: &AppliedEvent, map: &Arc<TempoMap>, plan: PlanGeneration, now_ns: u64) {
+        self.readout = now_ns;
         self.check_loss();
         if self.runtime != Some(event.runtime) || self.last_publication.is_some_and(|last| event.publication <= last) {
             self.stale += 1;
@@ -910,6 +915,7 @@ impl Sender {
     /// stopped, nothing more (no Start or Continue while transit is stopped). A port that is not
     /// faulted, active and with Transport on is [`ResyncOutcome::Inactive`] and unchanged.
     pub fn resync(&mut self, port: usize, faults: u64, map: &Arc<TempoMap>, plan: PlanGeneration, now_ns: u64) -> ResyncOutcome {
+        self.readout = now_ns;
         self.check_loss();
         let Some(p) = self.ports.get(port).filter(|p| p.hosted) else { return ResyncOutcome::Inactive };
         if !matches!(p.plan, Plan::Fault { .. }) || p.counts.faults != faults {
