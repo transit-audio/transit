@@ -419,6 +419,13 @@ impl PortClock {
         front.started || (self.runs.len > 1 && !fresh)
     }
 
+    /// The current run (the next running tick the port sends belongs to it) was ended by a record
+    /// that stops or jumps (its deadlines capped at that record's boundary): its remaining crossings
+    /// are owed before any transport message ([`Sender::owed_tick`]).
+    pub(super) fn current_ended(&self) -> bool {
+        self.current().is_some_and(|(run, ..)| run.cap.is_some() && !run.awaits)
+    }
+
     /// The port's output delay changed (only while stopped): its idle position is dropped, so it
     /// rejoins the shared grid at the next crossing that keeps the spacing bound after its last tick
     /// under the new delay (review must-fix 3), never a deadline moved closer to that tick.
@@ -521,6 +528,13 @@ impl PortClock {
     /// waiting for its start message.
     fn live(&self) -> bool {
         self.ran_out.is_some() || self.runs.iter().any(|r| !r.awaits && r.cap.is_none())
+    }
+}
+
+impl Tick {
+    /// A running crossing (not an idle grid tick).
+    pub(super) fn is_running(&self) -> bool {
+        self.idle.is_none()
     }
 }
 
