@@ -6,7 +6,7 @@
 //! it, pressing it or moving it in time: a vertical drag changes it by the distance moved (never by
 //! re-reading the pointer's position), and only a drag that crosses the center line or comes into
 //! [`CENTER_SNAP`] of it from outside snaps it to no bend. Alt draws, drags and ramps without the
-//! center snap.
+//! center snap; a double-click on a point types its exact value ([`super::cc_entry`]).
 use super::*;
 use transit_midi::{CtrlEvent, CtrlKind};
 
@@ -88,6 +88,8 @@ pub struct State {
     pub kind: LaneKind,
     pub channel: u8,
     drag: Option<Drag>,
+    /// A point's value being typed ([`super::cc_entry`]).
+    pub entry: Option<super::cc_entry::Entry>,
 }
 
 impl State {
@@ -120,6 +122,8 @@ pub struct Layout {
     /// Points whose grab reaches past the lane's plot (the key column at tick 0) or under the
     /// "also in this clip" chip: each takes its own presses, above both (sequence indices).
     pub over: Vec<usize>,
+    /// The value field, while one is open.
+    pub entry: super::cc_entry::Layout,
     /// The semitones each way of the track's instrument when it reports a Bend Range.
     pub bend_range: Option<f32>,
 }
@@ -216,6 +220,7 @@ pub(super) fn selector(app: &mut StudioApp, ui: &mut Ui, rect: Rect, ctrls: &[Ct
     }
     if current != app.keys.cc.kind {
         app.keys.cc.drag = None;
+        app.keys.cc.entry = None;
     }
     layout.kind = app.keys.cc.kind;
 }
@@ -305,7 +310,7 @@ pub fn bend_text(value: i32, range: Option<f32>) -> String {
 }
 
 /// `kind`'s parameters for the controller commands.
-fn kind_params(kind: CtrlKind, mut p: Value) -> Value {
+pub(super) fn kind_params(kind: CtrlKind, mut p: Value) -> Value {
     p["kind"] = json!(kind.name());
     match kind {
         CtrlKind::Cc(n) => p["controller"] = json!(n),
@@ -409,6 +414,12 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     {
         let _ = app.run("midi.cc_delete", with(json!({"clip": clip.0, "index": index})));
     }
+    if resp.double_clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+        && let Some((index, old)) = near(pos)
+    {
+        app.keys.cc.entry = Some(super::cc_entry::Entry::open(clip, index, old));
+    }
     if resp.drag_started()
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
     {
@@ -490,10 +501,11 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         layout.readout = Some(text);
         layout.snapped = placed.snapped;
     }
+    super::cc_entry::field(app, ui, map, rect, cv, kind, range, &mut layout.entry);
     resp.on_hover_text(if bend {
-        "Click or drag empty space to draw a bend; Shift-drag draws a ramp; Alt draws or drags without the center snap. Drag a point to move it (dragged across or onto the center line it snaps to no bend); right-click a point to delete."
+        "Click or drag empty space to draw a bend; Shift-drag draws a ramp; Alt draws or drags without the center snap. Drag a point to move it (dragged across or onto the center line it snaps to no bend); double-click a point to type its value (raw, semitones or percent); right-click a point to delete."
     } else {
-        "Click or drag empty space to draw a CC point; Shift-drag draws a ramp. Drag a point to move it; right-click a point to delete. Values 64–127 hold sustain."
+        "Click or drag empty space to draw a CC point; Shift-drag draws a ramp. Drag a point to move it; double-click a point to type its value; right-click a point to delete. Values 64–127 hold sustain."
     });
 }
 

@@ -632,6 +632,60 @@ fn opening_switching_and_closing_the_lane_change_no_stored_value_and_record_noth
     assert_eq!(h.app.engine.undo_pushes(), pushes, "no undo step");
 }
 
+/// "Provide precise numeric entry": a double-click on a point types its value: raw, semitones
+/// (nearest 14-bit value) or percent; Enter commits one undo step; the text it opened with writes
+/// nothing; a value out of range is refused and the field stays open; Escape gives it up; a CC
+/// point takes 0..127 the same way. Fails before: a double-click did nothing.
+/// Negative control: in `cc::lane`, drop the `resp.double_clicked()` block.
+#[test]
+fn a_double_click_types_a_points_exact_value_in_one_undo_step() {
+    let mut h = Harness::new();
+    let track = h.app.engine.session().find_clip(h.clip).unwrap().0;
+    h.app.run("mix.instrument", json!({"track": track.0, "plugin": "macro_oscillator", "params": {"bend_range": 12.0}})).unwrap();
+    h.store(&[bend(240, 4097), CtrlEvent { tick: 240, channel: 0, kind: CtrlKind::Cc(1), value: 5 }]);
+    h.bend_lane();
+    let open = |h: &mut Harness, p: Pos2| h.input("ui.click", json!({"x": p.x, "y": p.y, "count": 2}));
+    let pushes = h.app.engine.undo_pushes();
+    let p = h.bend_pos(240, 4097);
+    open(&mut h, p);
+    let entry = h.app.keys.cc.entry.clone().expect("the field opens");
+    assert_eq!(entry.text, "4097", "on the stored value, exactly");
+    assert!(h.app.keys.layout.cc.entry.field.is_some());
+    h.input("ui.key", json!({"key": "enter"}));
+    assert!(h.app.keys.cc.entry.is_none());
+    assert_eq!((h.bends(), h.app.engine.undo_pushes()), (vec![bend(240, 4097)], pushes), "Enter on the opening text writes nothing");
+    let p = h.bend_pos(240, 4097);
+    open(&mut h, p);
+    h.input("ui.text", json!({"text": "1 st"}));
+    assert_eq!(h.app.keys.layout.cc.entry.hint.as_deref(), Some("= 683"), "the value the text stores");
+    h.input("ui.key", json!({"key": "enter"}));
+    assert_eq!(h.bends(), [bend(240, 683)], "one semitone at a range of 12: the nearest 14-bit value");
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 1);
+    let p = h.bend_pos(240, 683);
+    open(&mut h, p);
+    h.input("ui.text", json!({"text": "8192"}));
+    h.input("ui.key", json!({"key": "enter"}));
+    assert_eq!(h.bends(), [bend(240, 683)]);
+    let entry = h.app.keys.cc.entry.clone().expect("a refused value keeps the field open");
+    assert_eq!(entry.error.as_deref(), Some("value must be -8192..8191"));
+    h.input("ui.key", json!({"key": "escape"}));
+    assert!(h.app.keys.cc.entry.is_none());
+    let p = h.bend_pos(240, 683);
+    open(&mut h, p);
+    h.input("ui.text", json!({"text": "-25%"}));
+    h.input("ui.key", json!({"key": "enter"}));
+    assert_eq!(h.bends(), [bend(240, -2048)]);
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 2);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(1));
+    h.frames();
+    let p = h.pos(240, 5);
+    open(&mut h, p);
+    h.input("ui.text", json!({"text": "127"}));
+    h.input("ui.key", json!({"key": "enter"}));
+    assert!(h.points().contains(&CtrlEvent { tick: 240, channel: 0, kind: CtrlKind::Cc(1), value: 127 }));
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 3);
+}
+
 /// A point at tick 0 lies on the lane's left edge, half its grab over the key column's fields; a
 /// point under the "also in this clip" chip lies under the chip. Both take their own presses
 /// (#676 review B4). Fails before: the channel field and the chip took those presses.
