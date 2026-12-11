@@ -373,7 +373,10 @@ fn a_screen_narrower_than_the_table_keeps_the_window_on_it() {
     // A transit window 1500 pixels wide at 150 percent: 1000 points, less than the table's width.
     let mut r = Rig::new(1.5, Some((1000.0, 680.0)));
     r.open();
-    assert_clean(&r, "narrow, empty", &EMPTY);
+    // The empty table is wider than this screen, so its last two columns (Learn, Discard) start
+    // scrolled out of the content and are not drawn until it scrolls; the scrolled-to-the-end
+    // check below shows Discard whole.
+    assert_clean(&r, "narrow, empty", &["Port", "Source", "Choose target", "Session"]);
     r.states(false);
     assert_clean(&r, "narrow, several rows", &["Replace", "Listening...", "Learn"]);
     // Scrolled to its right end, the last column shows whole inside the content.
@@ -397,4 +400,160 @@ fn a_screen_narrower_than_the_table_keeps_the_window_on_it() {
         s.content,
         discard.1
     );
+}
+
+/// What does not move between the window with no mapping and with one: the window, the header
+/// row (the Port header's left edge to the Scope header's right edge) and the pinned row under
+/// the list, as rects in points.
+struct Frame {
+    win: Rect,
+    header: Rect,
+    pinned: Rect,
+}
+
+fn frame_of(r: &Rig) -> Frame {
+    let find = |name: &str| r.texts.iter().filter(|(t, ..)| t == name).map(|t| t.1).reduce(|a, b| if b.min.y < a.min.y { b } else { a });
+    let (port, scope) = (find("Port").expect("the Port header"), find("Scope").expect("the Scope header"));
+    let edit = &r.app.midi_learn.edit;
+    let pinned = edit.hit("add", "row").or_else(|| edit.hit("draft", "row")).expect("a pinned row is drawn");
+    Frame { win: r.window(), header: port.union(scope), pinned: Rect::from_min_max(pos2(pinned[0], pinned[1]), pos2(pinned[2], pinned[3])) }
+}
+
+/// The window opened at the size it opens at (not dragged to its minimum).
+fn open_default(r: &mut Rig) {
+    r.app.ui.midi_mappings.size = [0.0, 0.0];
+    r.app.run("window.midi_mappings", json!({"value": true})).unwrap();
+    r.frames(8);
+}
+
+fn same(a: Rect, b: Rect) -> bool {
+    (a.min - b.min).abs().max_elem() <= TOL && (a.max - b.max).abs().max_elem() <= TOL
+}
+
+/// With the draft dismissed, so the pinned row is the Add mapping row in both states.
+fn show_add_row(r: &mut Rig) {
+    r.app.midi_learn.edit.dismissed = true;
+    r.app.midi_learn.edit.draft = None;
+    r.frames(4);
+}
+
+#[test]
+fn the_window_header_and_add_row_stay_put_between_no_mapping_and_one() {
+    for ppp in [1.0, 1.5, 2.0] {
+        for dragged in [false, true] {
+            let mut empty = Rig::new(ppp, None);
+            if dragged {
+                empty.open();
+            } else {
+                open_default(&mut empty);
+            }
+            show_add_row(&mut empty);
+            let mut one = Rig::new(ppp, None);
+            one.rows(1);
+            if dragged {
+                one.open();
+            } else {
+                open_default(&mut one);
+            }
+            show_add_row(&mut one);
+            let (e, o) = (frame_of(&empty), frame_of(&one));
+            let case = format!("at {ppp} ppp, dragged to the minimum: {dragged}");
+            assert!(same(e.win, o.win), "the window differs {case}: {:?} with none, {:?} with one", e.win, o.win);
+            assert!(same(e.header, o.header), "the header differs {case}: {:?} with none, {:?} with one", e.header, o.header);
+            assert!(same(e.pinned, o.pinned), "the Add mapping row differs {case}: {:?} with none, {:?} with one", e.pinned, o.pinned);
+        }
+    }
+}
+
+#[test]
+fn adding_the_first_mapping_and_deleting_the_last_do_not_move_the_window() {
+    for ppp in [1.0, 1.5, 2.0] {
+        let mut r = Rig::new(ppp, None);
+        open_default(&mut r);
+        show_add_row(&mut r);
+        let before = frame_of(&r);
+        r.rows(1);
+        r.frames(6);
+        let with_one = frame_of(&r);
+        let row = midi_learn::rows(&r.app).pop().expect("the mapping");
+        r.app.mapping_row_action(&row, Action::Delete).unwrap();
+        r.frames(6);
+        let after = frame_of(&r);
+        for (what, f) in [("adding the first mapping", &with_one), ("deleting the last", &after)] {
+            assert!(same(before.win, f.win), "the window moved by {what} at {ppp} ppp: {:?} to {:?}", before.win, f.win);
+            assert!(same(before.header, f.header), "the header moved by {what} at {ppp} ppp: {:?} to {:?}", before.header, f.header);
+            assert!(same(before.pinned, f.pinned), "the Add mapping row moved by {what} at {ppp} ppp: {:?} to {:?}", before.pinned, f.pinned);
+        }
+    }
+}
+
+#[test]
+fn the_draft_row_sits_where_it_does_with_one_mapping() {
+    for ppp in [1.0, 1.5, 2.0] {
+        let mut empty = Rig::new(ppp, None);
+        open_default(&mut empty);
+        let mut one = Rig::new(ppp, None);
+        one.rows(1);
+        open_default(&mut one);
+        one.app.midi_learn.edit.draft = Some(midi_learn::Draft::new());
+        one.frames(4);
+        let (e, o) = (frame_of(&empty), frame_of(&one));
+        assert!(same(e.win, o.win), "the window differs at {ppp} ppp: {:?} with none, {:?} with one", e.win, o.win);
+        assert!(same(e.pinned, o.pinned), "the draft row differs at {ppp} ppp: {:?} with none, {:?} with one", e.pinned, o.pinned);
+    }
+}
+
+#[test]
+fn the_empty_text_lies_in_the_row_area_and_the_padding() {
+    for ppp in [1.0, 1.5, 2.0] {
+        let mut r = Rig::new(ppp, None);
+        open_default(&mut r);
+        show_add_row(&mut r);
+        let s = shot(&r);
+        let area = r.app.midi_learn.edit.hit("list", "viewport").expect("the row area");
+        let area = Rect::from_min_max(pos2(area[0], area[1]), pos2(area[2], area[3]));
+        let header = frame_of(&r).header;
+        let words = midi_learn::EMPTY_TEXT.split_whitespace().next().unwrap();
+        let text: Vec<Rect> = s.texts.iter().filter(|(t, ..)| t.starts_with(words)).map(|t| t.1).collect();
+        assert!(!text.is_empty(), "the empty text is drawn at {ppp} ppp: {:?}", s.texts.iter().map(|t| &t.0).collect::<Vec<_>>());
+        for t in text {
+            assert!(area.expand(TOL).contains_rect(t), "the empty text {t:?} leaves the row area {area:?} at {ppp} ppp");
+            assert!(s.content.expand(TOL).contains_rect(t), "the empty text {t:?} leaves the padding {:?} at {ppp} ppp", s.content);
+            assert!(t.min.y >= header.max.y - TOL, "the empty text {t:?} lies above the header {header:?} at {ppp} ppp");
+        }
+    }
+}
+
+#[test]
+fn choose_target_is_whole_with_no_mapping_and_the_columns_match_one_mapping() {
+    for ppp in [1.0, 1.5, 2.0] {
+        let mut empty = Rig::new(ppp, None);
+        open_default(&mut empty);
+        let text = empty.texts.iter().find(|(t, ..)| t.starts_with("Choose t")).cloned().expect("the target hint is drawn");
+        assert_eq!(text.0, "Choose target", "the hint is cut at {ppp} ppp");
+        assert!(text.2.expand(TOL).contains_rect(text.1), "the hint {:?} is cut by its clip {:?} at {ppp} ppp", text.1, text.2);
+        let mut one = Rig::new(ppp, None);
+        one.rows(1);
+        open_default(&mut one);
+        let x = |r: &Rig, name: &str| r.texts.iter().filter(|(t, ..)| t == name).map(|t| t.1.min.x).fold(f32::INFINITY, f32::min);
+        for header in ["Port", "Source", "Target", "Range", "Scope"] {
+            assert!((x(&empty, header) - x(&one, header)).abs() <= TOL, "the {header} column starts elsewhere at {ppp} ppp");
+        }
+    }
+}
+
+#[test]
+fn the_empty_window_stays_inside_the_padding_at_its_smallest_size() {
+    // At 2 pixels per point the 1920 pixel screen is 960 points, narrower than the table: the
+    // table scrolls sideways and its last two columns start scrolled out.
+    for (ppp, screen) in [(1.0, None), (1.5, None), (2.0, Some((960.0, 540.0)))] {
+        let mut r = Rig::new(ppp, screen);
+        r.open();
+        let labels: &[&str] = if screen.is_some() { &["Port", "Source", "Choose target", "Session"] } else { &EMPTY };
+        assert_clean(&r, "empty, draft row", labels);
+        show_add_row(&mut r);
+        assert_clean(&r, "empty, Add mapping row", &["Add mapping", "Port"]);
+        let area = r.app.midi_learn.edit.hit("list", "viewport").expect("the row area");
+        assert!(area[3] - area[1] >= 3.0 * ROW - TOL, "the row area keeps three rows of room at {ppp} ppp: {area:?}");
+    }
 }

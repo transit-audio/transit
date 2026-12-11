@@ -18,10 +18,13 @@ pub(super) const RANGE_FIELD_W: f32 = 68.0;
 pub(super) const RANGE_GAP: f32 = 8.0;
 const COL_RANGE: f32 = 2.0 * RANGE_FIELD_W + RANGE_GAP;
 const COL_THRU: f32 = 90.0;
-const MIN_PORT: f32 = 70.0;
+/// The stretch columns' least widths, in characters of the table's font, so an empty list and one
+/// with a typical port, source and target share one set of columns (the window does not change
+/// size or move its header and pinned row when the first mapping is added).
+const MIN_PORT_CHARS: usize = 20;
+const MIN_TARGET_CHARS: usize = 20;
 /// Room for the source editor: the CC or Note combo, the number field and the gap.
 const MIN_SOURCE: f32 = cells::KIND_W + 4.0 + cells::NUMBER_W + 4.0;
-const MIN_TARGET: f32 = 130.0;
 /// The widest the content-sized columns grow to fit a long name.
 const MAX_PORT: f32 = 220.0;
 const MAX_SOURCE: f32 = 170.0;
@@ -67,12 +70,13 @@ impl Default for Measured {
 
 /// The window's size limits (outer rectangle, in points) on a screen whose content area is
 /// `content`: the table's natural width up to 1.5 times it; from the lines above the table, the
-/// header, three rows (none while the list is empty) and the pinned row under them, inside the
-/// frame and the body padding, up to the content height under the transport bar.
-pub fn window_bounds(content: egui::Vec2, cols: StretchWidths, m: Measured, empty: bool) -> (egui::Vec2, egui::Vec2) {
+/// header, three rows (the same room with none stored: the empty list keeps its place) and the
+/// pinned row under them, inside the frame and the body padding, up to the content height under
+/// the transport bar.
+pub fn window_bounds(content: egui::Vec2, cols: StretchWidths, m: Measured) -> (egui::Vec2, egui::Vec2) {
     let natural = table_width(cols) + m.chrome.x;
     let gap = crate::theme::SPACE / 2.0;
-    let list = if empty { 0.0 } else { least_list(gap) };
+    let list = least_list(gap);
     let hbar = if natural > content.x { HSCROLL_BAR } else { 0.0 };
     let min = egui::vec2(natural.min(content.x), m.chrome.y + m.top + HEADER_H + gap + list + gap + ROW_H + hbar);
     let max = egui::vec2((natural * 1.5).min(content.x).max(min.x), (content.y - crate::theme::TRANSPORT_H).max(min.y));
@@ -129,6 +133,7 @@ pub struct StretchWidths {
 /// cut at any scale or with any font.
 pub fn stretch_widths(ctx: &egui::Context, rows: &[Row]) -> StretchWidths {
     let font = crate::theme::mono(ctx, 12.0);
+    let chars = |n: usize| ctx.fonts_mut(|fonts| fonts.layout_no_wrap("0".repeat(n), font.clone(), Color32::WHITE).size().x) + 4.0;
     let longest = |f: &dyn Fn(&Row) -> &str, lo: f32, hi: f32| {
         let w = rows
             .iter()
@@ -139,9 +144,9 @@ pub fn stretch_widths(ctx: &egui::Context, rows: &[Row]) -> StretchWidths {
     let widest = |widths: &mut dyn Iterator<Item = f32>| widths.fold(0.0, f32::max).ceil();
     StretchWidths {
         // The first column's text starts at the rows' left inset.
-        port: longest(&|r| r.port.as_str(), MIN_PORT, MAX_PORT) + cells::ROW_INSET,
+        port: longest(&|r| r.port.as_str(), chars(MIN_PORT_CHARS), MAX_PORT) + cells::ROW_INSET,
         source: longest(&|r| r.source.as_str(), MIN_SOURCE, MAX_SOURCE),
-        target: longest(&|r| r.target.as_str(), MIN_TARGET, MAX_TARGET),
+        target: longest(&|r| r.target.as_str(), chars(MIN_TARGET_CHARS), MAX_TARGET),
         scope: widest(&mut SCOPE_LABELS.iter().map(|l| crate::chrome_pick::face_width(ctx, l))),
         learn: widest(&mut LEARN_LABELS.iter().map(|&(l, go)| cells::button_width(ctx, l, go))),
         last: widest(&mut LAST_LABELS.iter().map(|&(l, go)| cells::button_width(ctx, l, go))),
@@ -231,8 +236,8 @@ fn tables(app: &mut StudioApp, ui: &mut egui::Ui, rows: &[Row], cols: StretchWid
         .vscroll(true)
         .auto_shrink([false, false])
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .min_scrolled_height(if rows.is_empty() { 0.0 } else { least })
-        .max_scroll_height(if rows.is_empty() { 0.0 } else { list_h });
+        .min_scrolled_height(least)
+        .max_scroll_height(list_h);
     let e = &mut app.midi_learn.edit;
     if e.scroll_to
         && let Some(i) = e.selected.as_ref().and_then(|k| rows.iter().position(|r| r.key == *k))
@@ -258,6 +263,9 @@ fn tables(app: &mut StudioApp, ui: &mut egui::Ui, rows: &[Row], cols: StretchWid
             });
         });
     app.midi_learn.edit.push("list", "viewport", list.inner_rect);
+    if rows.is_empty() {
+        empty_text(ui, list.inner_rect);
+    }
     if app.midi_learn.edit.draft.is_some() {
         columns(
             egui_extras::TableBuilder::new(ui)
@@ -282,6 +290,14 @@ fn tables(app: &mut StudioApp, ui: &mut egui::Ui, rows: &[Row], cols: StretchWid
             app.midi_learn.edit.draft = Some(Draft::new());
         }
     }
+}
+
+/// The empty list's line, centered in the row area (the design language's empty state).
+fn empty_text(ui: &egui::Ui, area: Rect) {
+    let width = (area.width() - 2.0 * cells::ROW_INSET).max(0.0);
+    let galley = ui.painter().layout(EMPTY_TEXT.to_string(), egui::FontId::proportional(12.0), TOKENS.text_dim, width);
+    let pos = pos2(area.center().x - galley.size().x / 2.0, area.center().y - galley.size().y / 2.0);
+    ui.painter().with_clip_rect(area).galley(pos, galley, TOKENS.text_dim);
 }
 
 /// Window > MIDI Mappings.
@@ -311,7 +327,7 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
     let cols = stretch_widths(ctx, &rows);
     let measured = app.midi_learn.window_measured;
     let screen = ctx.content_rect().size();
-    let bounds = window_bounds(screen, cols, measured, rows.is_empty());
+    let bounds = window_bounds(screen, cols, measured);
     let size = window_size(app.ui.midi_mappings.size, bounds);
     // A screen narrower than the table: the window stays on it and the table scrolls sideways.
     let narrow = table_width(cols) + measured.chrome.x > screen.x;
@@ -370,9 +386,6 @@ pub fn window(app: &mut StudioApp, ctx: &egui::Context) {
                     .truncate(),
                 );
             });
-            if rows.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(EMPTY_TEXT).color(TOKENS.text_dim)).wrap());
-            }
             top = ui.cursor().min.y - content.min.y;
             // The list scrolls; the pinned row under it (the draft or Add mapping) stays in view.
             let gap = ui.spacing().item_spacing.y;
