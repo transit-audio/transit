@@ -430,8 +430,10 @@ impl StudioApp {
             || self.plugin_header.any_busy();
         // A plug-in being made is created one frame after it is announced; come back for it.
         let loading = self.player.as_ref().is_some_and(Player::any_loading);
+        // A stopped write pass waiting for the mix's last reports comes back for them (#614, P.8).
+        let pass = automation::passing(self);
         ctx.request_repaint_after_secs(
-            if editors || plugin_requests || loading || self.work_outstanding() { 0.03 } else { 1.0 } + ctx.input(|i| i.predicted_dt),
+            if editors || plugin_requests || loading || pass || self.work_outstanding() { 0.03 } else { 1.0 } + ctx.input(|i| i.predicted_dt),
         );
         self.player_requests.show_error(&mut self.status);
         control::collect_screenshots(self, ctx);

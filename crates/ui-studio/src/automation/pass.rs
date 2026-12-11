@@ -19,28 +19,22 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     sync_touched(app, held, now);
     let any = app.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
     let may = playing && any;
-    app.engine.hold_merge(may.then_some(PASS));
+    app.engine.hold_merge((may || stamps::waiting(app)).then_some(PASS));
     // The points whose moves the mix has reported go in first: each report is where a value took
     // effect while playing (P.8).
     stamps::receive(app);
     if !may {
-        // Stopped: nothing is written, and a click leaves no pulse for the next Play.
+        // Stopped: nothing new is written, and a click leaves no pulse for the next Play. The
+        // reports of what played before the Stop reached the mix are still written (P.8).
         app.auto.touches.iter_mut().for_each(|x| x.fresh = false);
-        stamps::end(app);
-        if app.auto.writing {
-            app.auto.writing = false;
-            let tracks = std::mem::take(&mut app.auto.passed);
-            thin_after_pass(app, &tracks, true);
-            app.engine.end_merge();
+        if !stamps::wait_for_stop(app) {
+            finish(app);
         }
-        app.auto.passed.clear();
-        app.auto.spans.clear();
-        app.auto.last.clear();
-        app.auto.last_v.clear();
-        app.auto.skipped.clear();
-        app.auto.latched.clear();
-        app.auto.last_at = None;
         return;
+    }
+    if stamps::waiting(app) {
+        // Played again before the last pass's reports were all in: that pass ends first.
+        finish(app);
     }
     // A track whose Write ended while others go on: thin what it wrote.
     let done: Vec<TrackId> = app
@@ -152,6 +146,24 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     }
     drop(s);
     stamps::name(app, &names);
+}
+
+/// The pass ends: what it wrote is thinned as part of its undo step, and nothing of it is kept.
+fn finish(app: &mut StudioApp) {
+    stamps::end(app);
+    if app.auto.writing {
+        app.auto.writing = false;
+        let tracks = std::mem::take(&mut app.auto.passed);
+        thin_after_pass(app, &tracks, true);
+        app.engine.end_merge();
+    }
+    app.auto.passed.clear();
+    app.auto.spans.clear();
+    app.auto.last.clear();
+    app.auto.last_v.clear();
+    app.auto.skipped.clear();
+    app.auto.latched.clear();
+    app.auto.last_at = None;
 }
 
 /// One point of `lane` on track `id` at `pos` with value `v`, after the lane's last point of this
@@ -382,7 +394,8 @@ pub(crate) fn note_pass_edit(app: &mut StudioApp) {
     }
 }
 
-/// Whether a write pass holds the undo merge (the frame must not end it).
+/// Whether a write pass holds the undo merge (the frame must not end it), a stopped pass waiting
+/// for the mix's last reports included.
 pub(crate) fn passing(app: &StudioApp) -> bool {
-    app.auto.writing
+    app.auto.writing || stamps::waiting(app)
 }

@@ -32,6 +32,9 @@
 //!   how far the hold ran, as for every other lane). A transport jump makes the next step name the
 //!   lane again. Only the newest still point waiting for a report is kept: it carries the same
 //!   value as the ones before it.
+//! - **Stop.** When the pass stops, it waits for the reports of the blocks the mix played before
+//!   the Stop reached it: until the engine counts the stop (every such report is then in the
+//!   ring) or for at most [`STOP_WAIT_FRAMES`] frames, whichever comes first, and writes them.
 //! - **Runs.** A report behind the lane's previous one (a loop wrap or a Locate reaching the
 //!   stage) starts a new run, and one more than [`super::WRITE_GAP_STEPS`] write steps ahead
 //!   starts a new segment, as the transport's jumps do for the lanes stamped by the interface.
@@ -98,6 +101,10 @@ pub(crate) struct Stamps {
     /// The ring's dropped count when the pass began, and whether the pass said so.
     dropped_at_start: u64,
     said: bool,
+    /// The engine's stop count when the pass began, and, once the pass has stopped, the frames it
+    /// may still wait for reports.
+    stops_at_start: u64,
+    waiting: Option<u32>,
     tempo: Option<Arc<TempoMap>>,
     inbox: Vec<WriteStamp>,
     /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
@@ -106,7 +113,14 @@ pub(crate) struct Stamps {
     pub(crate) seam: bool,
     #[cfg(test)]
     pub(crate) seam_dropped: u64,
+    #[cfg(test)]
+    pub(crate) seam_stops: u64,
 }
+
+/// The most frames a stopped pass waits for the reports of the blocks played before the Stop
+/// reached the mix (one audio callback and a frame, normally; the engine's stop count ends the wait
+/// as soon as they are all in).
+pub(crate) const STOP_WAIT_FRAMES: u32 = 15;
 
 impl Stamps {
     /// Whether the lane `key` is written from reports (its runs follow the reports, not the
@@ -149,6 +163,12 @@ impl Stamps {
     pub(crate) fn last_named(&self) -> Option<(u64, Samples)> {
         self.named_at.values().copied().max()
     }
+
+    /// A stopped pass is waiting for the mix's last reports (tests).
+    #[cfg(test)]
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
 }
 
 /// The lane the mix stamps for `lane` on `t`, if it stamps it and a Player is open to report it.
@@ -176,6 +196,7 @@ pub(super) fn begin(app: &mut StudioApp) {
     }
     app.auto.stamps.start = Some(app.engine.transport.position.max(0));
     app.auto.stamps.dropped_at_start = dropped(app);
+    app.auto.stamps.stops_at_start = stops(app);
     app.auto.stamps.said = false;
     app.auto.stamps.jumped = false;
 }
@@ -188,6 +209,34 @@ pub(super) fn jump(app: &mut StudioApp, back: bool) {
     st.named_at.clear();
     st.anchor.clear();
     st.jumped |= back;
+}
+
+/// The pass stopped (or its last writing track left its mode): whether it waits this frame for
+/// reports still on their way (writing those that arrive). It waits while points are pending,
+/// until the engine has counted the stop (then every report is in the ring, taken here once more)
+/// or for at most [`STOP_WAIT_FRAMES`] frames.
+pub(super) fn wait_for_stop(app: &mut StudioApp) -> bool {
+    let open = |st: &Stamps| st.start.is_some() && !(st.pending.is_empty() && st.still.is_empty());
+    if !reporting(app) || !open(&app.auto.stamps) {
+        app.auto.stamps.waiting = None;
+        return false;
+    }
+    // The count first: every report pushed before it moved is then in the ring for this drain.
+    let settled = stops(app) > app.auto.stamps.stops_at_start;
+    receive(app);
+    let st = &mut app.auto.stamps;
+    let left = st.waiting.unwrap_or(STOP_WAIT_FRAMES);
+    if settled || left == 0 || !open(st) {
+        st.waiting = None;
+        return false;
+    }
+    st.waiting = Some(left - 1);
+    true
+}
+
+/// A stopped pass is waiting for reports.
+pub(super) fn waiting(app: &StudioApp) -> bool {
+    app.auto.stamps.waiting.is_some()
 }
 
 /// The pass ended: points still pending are not written, nothing stays named.
@@ -204,8 +253,17 @@ pub(super) fn end(app: &mut StudioApp) {
     st.lead_last.clear();
     st.led.clear();
     st.jumped = false;
+    st.waiting = None;
     st.start = None;
     app.engine.set_writing(0, &[]);
+}
+
+fn stops(app: &StudioApp) -> u64 {
+    #[cfg(test)]
+    if app.auto.stamps.seam {
+        return app.auto.stamps.seam_stops;
+    }
+    app.player.as_ref().map_or(0, |p| p.write_stamp_stops())
 }
 
 fn dropped(app: &StudioApp) -> u64 {

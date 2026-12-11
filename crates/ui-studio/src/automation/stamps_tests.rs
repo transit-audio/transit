@@ -3,14 +3,14 @@
 //! its value took effect and is written there; dropped reports write nothing and say so once; a
 //! report under an older tempo map is retimed; nothing goes before the pass start; a report behind
 //! the previous one starts a new run; the lead-in rule holds only until a wrap or a Locate; a still
-//! hand publishes nothing. The reports come through the test seam (`Stamps::deliver`), as a
-//! Player's would.
+//! hand publishes nothing; a Stop waits for the reports still on their way. The reports come
+//! through the test seam (`Stamps::deliver`), as a Player's would.
 //!
 //! Frames that report or move a control run with the clock held ([`T::held`]), so no write step
 //! falls between them and the report positions are the test's own.
 
 use super::*;
-use crate::automation::stamps::DROPPED_NOTE;
+use crate::automation::stamps::{DROPPED_NOTE, STOP_WAIT_FRAMES};
 use transit_mix::{StampLane, WriteStamp};
 
 impl T {
@@ -284,6 +284,41 @@ fn a_still_hand_publishes_nothing_and_its_steps_ride_on_the_last_naming() {
     assert_eq!(pts.len(), 3, "the first point, the hold's end, the move: {pts:?}");
     assert_eq!((pts[0], pts[2]), ((p1, 0.0), (p2, -6.0)));
     assert!(pts[1].0 > p1 + 20_000 && pts[1].0 < p2 && pts[1].1 == 0.0, "the hold ran to the last still step: {pts:?}");
+}
+
+/// G5 (review of A1): a move made just before Stop is written when its report arrives after the
+/// transport stopped. The pass waits while points are pending, until the engine counts the stop
+/// (then every report is in) or for at most `STOP_WAIT_FRAMES` frames, and stays one undo step.
+///
+/// Fails before the fix: the pending point is cleared on the stop frame and the late report writes
+/// nothing. Negative control: `stamps::wait_for_stop` returning false.
+#[test]
+fn a_report_arriving_after_stop_is_written_and_the_wait_is_bounded() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 0);
+    let s = move_to(&mut t, a, -60.0);
+    t.app.run("transport.stop", json!({})).unwrap();
+    t.held(1);
+    assert!(!t.app.is_playing());
+    assert!(t.app.auto.stamps.is_waiting(), "a point is pending: the pass waits");
+    report(&mut t, a, s, 30_000);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(30_000, -60.0)], "the ride's last move is written");
+    t.app.auto.stamps.seam_stops += 1;
+    t.held(1);
+    assert!(!t.app.auto.stamps.is_waiting(), "the engine counted the stop: the wait ends");
+    assert!(t.app.auto.stamps.pending_serials().is_empty());
+    assert_eq!(t.app.engine.session().write_serial, 0, "nothing stays named");
+    t.frames(3);
+    assert_eq!(t.app.engine.undo_label(), Some("Write Automation"), "one pass step: {:?}", t.app.engine.undo_history());
+    // No count: the wait ends by its bound.
+    let a = stamped_pass(&mut t, 0);
+    move_to(&mut t, a, -12.0);
+    t.app.run("transport.stop", json!({})).unwrap();
+    t.held(STOP_WAIT_FRAMES as usize);
+    assert!(t.app.auto.stamps.is_waiting(), "waiting through the bound");
+    t.held(1);
+    assert!(!t.app.auto.stamps.is_waiting(), "the bound ends the wait");
+    assert!(t.app.auto.stamps.pending_serials().is_empty());
 }
 
 /// Review of A1, Touch release with a superseded step: a lane released while its last step is
