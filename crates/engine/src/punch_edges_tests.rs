@@ -621,6 +621,54 @@ fn a_take_over_a_later_repeat_of_a_looped_clip_is_a_clip_of_its_own_and_heard() 
     assert_ne!(ids, vec![id], "not merged into the looped clip");
 }
 
+// ---- the record's remaining U1b tests ----
+
+/// An old note sounding across `b` (25,000 to 75,000): in a take of its own the split at `b` ends
+/// it there; merged it sounds on to its own end (today's behavior, which U1b leaves alone).
+/// Control: none in U1b's code (the split and the merge decide it); the test pins the behavior
+/// the record names.
+#[test]
+fn punch_old_note_across_b_ends_at_b_in_a_clip_of_its_own_and_sounds_on_when_merged() {
+    for own in [true, false] {
+        let (mut e, t) = engine();
+        old_clip(&mut e, t, 0, 192_000, vec![note(48, 1_000, 2_000)], vec![]);
+        if own {
+            old_clip(&mut e, t, 60_000, 4_000, vec![note(50, 0, 40)], vec![]);
+        }
+        record(&mut e, &punch(48_000, 96_000), &[on(t, 2_000, 60), off(t, 3_000, 60)], &[]);
+        let heard = hear(e.session(), t, 0, 120_000, 256);
+        let at = |h: Heard| heard.iter().find(|(_, x)| *x == h).map(|(f, _)| *f);
+        assert_eq!(at(Heard::On(48)), Some(25_000), "own {own}");
+        assert_eq!(at(Heard::Off(48)), Some(if own { 48_000 } else { 75_000 }), "own {own}");
+    }
+}
+
+/// The continuous-play half of the record's external-destination test: a merged take on a track
+/// that sends on channel 4 of an external port; played from before `b` through `e` in one run,
+/// the port receives the player's state at `b` (pedal down, wheel 20) and the old material's at
+/// `e` (pedal up, wheel 90), on the resolved channel. (The locate half needs ADR 0071 C2.)
+/// Control: `entry` not called in `prepare` (no pedal or wheel 20 at `b`).
+#[test]
+fn punch_state_reaches_an_external_destination_in_continuous_play() {
+    use transit_model::{MidiOutChannel, MidiOutPort, MidiOutput};
+    let (mut e, t) = engine();
+    let out = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::Channel(3), offset_ms: 0.0 };
+    e.session_mut().track_mut(t).unwrap().midi_output = out;
+    let id = old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 1, 90)]);
+    let snapshot = [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::Cc { cc: 1, value: 20 })];
+    assert_eq!(record(&mut e, &punch(48_000, 96_000), &[on(t, 2_000, 60), off(t, 3_000, 60)], &snapshot), vec![id], "merged");
+    let s = e.session();
+    let mut got: Vec<(i64, Vec<u8>)> = Vec::new();
+    transit_mix::external_midi_events(s, s.track(t).unwrap(), 0, 120_000, false, |m| {
+        got.push((i64::try_from(m.offset).unwrap(), m.message().to_vec()))
+    });
+    let at = |pos: i64, number: u8| got.iter().rfind(|(f, m)| *f <= pos && m[0] == 0xB3 && m[1] == number).map(|(_, m)| m[2]);
+    assert!(got.iter().all(|(_, m)| m[0] & 0x0F == 3), "every message on channel 4: {got:?}");
+    assert_eq!((at(47_999, 64), at(47_999, 1)), (None, Some(90)), "the old material before b");
+    assert_eq!((at(48_000, 64), at(48_000, 1)), (Some(127), Some(20)), "the player's state at b");
+    assert_eq!((at(96_000, 64), at(96_000, 1)), (Some(0), Some(90)), "the old material's state at e");
+}
+
 #[test]
 fn ticks_are_25_samples_here() {
     let s = Session::default();
