@@ -60,6 +60,10 @@ fn a_wrap_the_take_file_ran_past_after_the_passes_end_makes_no_lap() {
     place_recording_take(&mut e, &plan(1_000, 3_000, Some(Range::new(1_000, 3_000))), vec![(gtr, path)], true);
     let mut placed = clips(&e, gtr);
     placed.sort();
-    assert_eq!(placed, vec![(0, 1_000, 2_000), (2_000, 1_000, 1_000)], "two laps: the whole first and the second to the end");
+    // Two laps, laid out as every cycle pass is (#25): the track plays the second lap over its
+    // range and the rest of the first after it; the first lap's start is the other take. A third
+    // lap (file offset 4,000) would mean the wrap past the end counted.
+    assert_eq!(placed, vec![(0, 1_000, 1_000), (1_000, 2_000, 1_000), (2_000, 1_000, 1_000)]);
+    assert!(placed.iter().all(|&(offset, ..)| offset < 3_000), "nothing of the file past the pass's end is placed");
     let _ = std::fs::remove_dir_all(&dir);
 }
