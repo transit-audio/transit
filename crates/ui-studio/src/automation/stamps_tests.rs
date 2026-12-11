@@ -251,3 +251,47 @@ fn a_ride_across_three_laps_writes_every_lap_where_it_played() {
     assert!(pts.iter().filter(|p| (48_000..60_000).contains(&p.0)).count() >= 3, "laps 2 and 3 below the start: {pts:?}");
     assert!(!pts.contains(&(start, -5.0)) && !pts.contains(&(start, -9.0)), "no point at the start for a later lap: {pts:?}");
 }
+
+/// Review of A1, Touch release with a superseded step: a lane released while its last step is
+/// pending, whose step is then replaced unrendered by a step that does not name it, ends its run
+/// when the later step reports; a touch again shortly after starts a new run and leaves the
+/// automation between the touches alone.
+///
+/// Fails before the fix: the released lane keeps its run, and the new touch's first point clears
+/// back to the old run's last point. Negative control: in `stamps::place`, drop only the same
+/// lane's earlier steps (the rule before the fix).
+#[test]
+fn a_touch_released_with_a_superseded_step_ends_its_run() {
+    let mut t = T::new();
+    t.app.auto.stamps.seam = true;
+    t.app.ui.thin_after_write = false;
+    let a = t.with_lane();
+    t.app.set_automation_mode(a, AutomationMode::Touch).unwrap();
+    let b = t.track("audio", "Bass");
+    t.app.set_automation_mode(b, AutomationMode::Write).unwrap();
+    const X0: i64 = 200_000;
+    set_point(&mut t, a, X0 + 1_000, -20.0);
+    t.frames(3);
+    t.key("Space");
+    let drag = |t: &mut T, dx: f32| {
+        let (x, y) = mid(t.row(a).volume);
+        t.input("ui.drag", json!({"x": x, "y": y, "to_x": x + dx, "to_y": y, "steps": 10}));
+        t.frames(15);
+    };
+    drag(&mut t, 40.0);
+    let first = t.app.auto.stamps.pending_for(a);
+    assert!(first.len() >= 2, "the touch named its moves: {first:?}");
+    report(&mut t, a, first[0], X0);
+    assert!(t.points(a, &AutoParam::Volume).iter().any(|p| p.0 == X0), "the touch's first point");
+    // A later step names only the other track: the released lane's last steps never took effect.
+    let sb = move_to(&mut t, b, -3.0);
+    t.app.auto.stamps.deliver(WriteStamp { serial: sb, track: b, lane: StampLane::Volume, at: X0 + 500 });
+    t.held(1);
+    assert!(t.app.auto.stamps.pending_for(a).is_empty());
+    drag(&mut t, -40.0);
+    let second = t.app.auto.stamps.pending_for(a);
+    assert!(!second.is_empty(), "the second touch named its moves");
+    report(&mut t, a, second[0], X0 + 2_000);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert!(pts.contains(&(X0 + 1_000, -20.0)), "the automation between the touches is left alone: {pts:?}");
+}

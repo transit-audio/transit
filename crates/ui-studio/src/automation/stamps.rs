@@ -8,9 +8,10 @@
 //! under that snapshot, the lane's read position there; [`receive`] writes each pending point at
 //! its report. Rules:
 //!
-//! - **Superseded.** A report for a later step of the same lane means every earlier step's
-//!   snapshot was replaced before it rendered (its value never took effect): those points are not
-//!   written.
+//! - **Superseded.** The ring keeps the mix's order, so a report for a later step means every
+//!   earlier step still pending, of any lane, was replaced before it rendered (its value never took
+//!   effect): those points are not written, and a Touch lane released while one of them was
+//!   pending ends its run there.
 //! - **Dropped.** A report the mix's ring could not hold is never written; the first drop in a pass
 //!   puts "Some automation points could not be written" on the status line, once (limit L9).
 //! - **Tempo.** A report belongs to its snapshot's tempo map. If the document's map has changed
@@ -254,10 +255,13 @@ pub(super) fn receive(app: &mut StudioApp) {
 /// One report: the pending point of its step is written at its position (P.8's rules above).
 fn place(app: &mut StudioApp, x: WriteStamp) {
     let st = &mut app.auto.stamps;
-    let mine = |p: &Pending| p.track == x.track && p.stamp == x.lane;
-    // Earlier steps of the lane never took effect: their snapshots were replaced unrendered.
-    st.pending.retain(|p| !(mine(p) && p.serial < x.serial));
-    let Some(i) = st.pending.iter().position(|p| mine(p) && p.serial == x.serial) else { return };
+    // The ring keeps the mix's order: every earlier step that rendered has reported already, so the
+    // points of earlier steps still pending (any lane) never took effect: their snapshots were
+    // replaced unrendered.
+    st.pending.retain(|p| p.serial >= x.serial);
+    settle_releases(app);
+    let st = &mut app.auto.stamps;
+    let Some(i) = st.pending.iter().position(|p| p.track == x.track && p.stamp == x.lane && p.serial == x.serial) else { return };
     let p = st.pending.remove(i);
     let s = app.engine.session_arc();
     let Some(t) = s.track(p.track) else { return };
@@ -290,10 +294,25 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     // The first point after the start is written too, even at the start's value.
     super::pass::write_point(app, &s, p.track, &p.lane, at, p.value, p.held || first);
     if app.auto.stamps.release_after.get(&key).is_some_and(|s| *s <= x.serial) {
-        app.auto.stamps.release_after.remove(&key);
-        app.auto.stamps.last_x.remove(&key);
-        forget_run(app, &key);
+        end_run(app, &key);
     }
+}
+
+/// A Touch lane released while its points were pending whose points are all gone (written, or
+/// dropped with a step that never took effect): its run ends now, so a new touch starts a new one.
+fn settle_releases(app: &mut StudioApp) {
+    let st = &app.auto.stamps;
+    let done: Vec<(TrackId, String)> =
+        st.release_after.keys().filter(|k| !st.pending.iter().any(|p| p.track == k.0 && p.lane.id() == k.1)).cloned().collect();
+    for k in done {
+        end_run(app, &k);
+    }
+}
+
+fn end_run(app: &mut StudioApp, key: &(TrackId, String)) {
+    app.auto.stamps.release_after.remove(key);
+    app.auto.stamps.last_x.remove(key);
+    forget_run(app, key);
 }
 
 /// Whether a report of lane `key` at `at` falls in the pass's lead-in, before the pass start while
