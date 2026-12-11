@@ -174,8 +174,9 @@ impl StudioApp {
         }
     }
 
-    /// The window's close button or File > Quit: one check for unsaved changes (the save question
-    /// when there are some), then Quit. A close asked for while closing does nothing more.
+    /// The window's close button or File > Quit: the renders under way are ended, then one check for
+    /// unsaved changes (the save question when there are some), then Quit. A close asked for while
+    /// closing does nothing more.
     pub fn request_close(&mut self) {
         if self.close.active.is_some() {
             return;
@@ -183,6 +184,9 @@ impl StudioApp {
         let now = self.close_now();
         self.close.requested_at = Some(now);
         log::info!("close: requested");
+        // Quit ends the renders before the save question goes up: a stepped render refuses every
+        // command meanwhile, the Save the question runs included.
+        crate::finish::cancel_renders_for_close(self);
         let recording = self.record_engaged_flag();
         self.run_or_ask("app.quit", serde_json::json!({}));
         // While a take records, the check stops it first and Quit waits for that Stop: the close is
