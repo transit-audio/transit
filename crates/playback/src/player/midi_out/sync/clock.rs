@@ -132,8 +132,10 @@ struct Bridge {
     sent: i64,
     from: f64,
     to: f64,
-    /// The local period the clamp and the lateness check take for each clock: the spacing (the
-    /// dropped span's mean period), or, when the span has no length, the dropped run's own period.
+    /// The local period the clamp and the lateness check take for each clock: the dropped run's own
+    /// local period at its first unsent crossing (or the period of the bridge it carried), kept
+    /// between the spacing (the dropped span's mean period) and, for two or more clocks, twice the
+    /// spacing; the deadlines keep the spacing ([`Run::bridge_into`]).
     period: f64,
     /// The worker's readout when the run was dropped: no clock of the bridge is due before it.
     read_ns: u64,
@@ -323,8 +325,20 @@ impl Run {
             (deadline as f64, period)
         };
         let to = Progression::new(&incoming.anchor, &incoming.map, delay_ns)?.boundary()? as f64;
+        // The spacing sets the deadlines; the clamp and the lateness check take a real local period:
+        // a lone clock owed just before the boundary has a spacing of a few microseconds, which as
+        // its period would fault the port on any scheduling delay (review r2, B1), so it takes the
+        // dropped run's own period. Two or more clocks take that period too, but never more than
+        // twice the spacing, so the clamp (half a period after the clock before) never moves an
+        // evenly spaced deadline; their spacing exceeds half the span's smallest period anyway.
         let spacing = (to - from) / count as f64;
-        let period = if spacing.is_finite() && spacing >= 1.0 { spacing } else { period };
+        let period = if !(spacing.is_finite() && spacing >= 1.0) {
+            period
+        } else if count == 1 {
+            period.max(spacing)
+        } else {
+            period.clamp(spacing, 2.0 * spacing)
+        };
         Some(Bridge { count, sent: 0, from, to: to.max(from), period, read_ns: now_ns })
     }
 

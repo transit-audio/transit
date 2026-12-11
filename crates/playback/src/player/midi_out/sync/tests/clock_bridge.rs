@@ -48,6 +48,30 @@ impl Play {
         self.now = until;
     }
 
+    /// Like [`Self::run_to`], but the first dispatch due at or after `due` goes `late` ns after its
+    /// deadline: a worker that woke late there.
+    pub fn run_to_late(&mut self, until: u64, due: u64, late: u64) {
+        assert!(until >= self.now);
+        let (mut now, mut held, mut passes) = (self.now, false, 0u32);
+        while let Some(next) = self.rig.sender.next_deadline().filter(|&d| d <= until) {
+            let next = if !held && next >= due {
+                held = true;
+                next + late
+            } else {
+                next
+            };
+            now = now.max(next);
+            let wires = &mut self.wires;
+            self.rig.sender.dispatch(now, &mut |w| {
+                wires.push(*w);
+                Outcome::Sent
+            });
+            passes += 1;
+            assert!(passes < 2_000_000, "dispatch did not settle");
+        }
+        self.now = until;
+    }
+
     /// The deadline of the device frame `frame` with the port's Delay.
     pub fn due(&self, frame: u64, delay_ms: f64) -> u64 {
         at(frame) + (delay_ms * 1e6) as u64
@@ -203,4 +227,37 @@ fn a_dropped_run_before_a_locate_is_bridged_by_its_own_count() {
         assert!(t.abs_diff(want) <= 2, "bridge clock {j} due {t}, not {want}");
     }
     assert!(play.wires[stop..].iter().any(|w| w.message == Message::Continue), "the locate's sequence follows");
+}
+
+/// Review r2, B1: a dropped run that owes one crossing just before the incoming record's boundary
+/// makes a lone bridge clock whose span is about half a millisecond. Its lateness is judged against
+/// the dropped run's own period, not that span: sent 2 ms late (a worker that woke late), it goes,
+/// reported late, and the port does not fault (on a Transport port a fault sends the device a Stop
+/// in the middle of a drag). Before the fix its period was the 0.48 ms span and the port faulted.
+#[test]
+fn a_lone_bridge_clock_sent_late_does_not_fault_the_port() {
+    let delay = 200.0;
+    let mut play = Play::new(delayed(clocked(), delay), None);
+    play.run_to(host(96_000));
+    bases(&mut play, 1, 6, None);
+    // R7 from crossing 55 (position 55 000: frame 103 000).
+    play.feed(record(7, AppliedKind::Basis, 54_600, true, 102_600));
+    // R8 23 frames (0.48 ms) after crossing 55: R7 is dropped owing that one crossing.
+    play.feed(record(8, AppliedKind::Basis, 55_023, true, 103_023));
+    let bridge = play.due(103_000, delay);
+    play.run_to_late(host(103_023) + 1_000_000_000, bridge - 1_000, 2_000_000);
+    let counts = play.rig.sender.counts(0);
+    assert_eq!((counts.faults, counts.missed, counts.gaps), (0, 0, 0), "no fault, nothing missed, no gap");
+    assert!(counts.ticks_late >= 1, "the bridge clock went late");
+    let counted = receive(&play.wires);
+    for (n, &(k, _)) in counted.iter().enumerate() {
+        assert_eq!(k, n as i64, "every Clock once, in order");
+    }
+    let lone = counted_at(&counted, bridge);
+    assert_eq!(counted[lone].0, 55, "the bridge clock is crossing 55");
+    assert!(play.wires.iter().any(|w| w.message == Message::Clock && w.late && w.deadline_ns.abs_diff(bridge) <= 2), "sent late, reported late");
+    // R8's own crossings follow on their grid.
+    assert!(counted[lone + 1].1.abs_diff(play.due(104_000, delay)) <= 2, "crossing 56 on its grid");
+    // Run on for a second less the 200 ms Delay: 38 more crossings.
+    assert!(counted.len() > lone + 30, "the clock runs on");
 }
