@@ -83,6 +83,8 @@ mod submit;
 #[cfg(test)]
 mod sync_off_tests;
 #[cfg(test)]
+mod tempo_fence_tests;
+#[cfg(test)]
 pub(crate) mod testing;
 mod timed_read;
 mod transport;

@@ -28,6 +28,8 @@ pub(in crate::player) use external::MEASURE_NOTE_STAMPS;
 mod midi;
 mod render;
 mod tempo;
+#[cfg(feature = "test-hooks")]
+pub(in crate::player) use tempo::FENCE_BREACHES;
 mod transport;
 
 #[derive(Debug, Clone, Copy)]

@@ -105,6 +105,16 @@ impl Player {
         self.midi.try_borrow().ok().and_then(|m| m.as_ref().map(crate::player::native::Native::ingress_scan_held_for_test)).unwrap_or(false)
     }
 
+    /// ADR 0066 section 5, step 3 (test seam): how many plans with another tempo map the callbacks
+    /// of this process have adopted while a take, a count-in or a waiting start held the transport
+    /// (the admission fence should have kept each back). Process-wide: compare before and after.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn fence_breaches_for_test() -> u64 {
+        crate::player::audio::FENCE_BREACHES.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Consume one complete stereo block for device-free caller integration tests.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
