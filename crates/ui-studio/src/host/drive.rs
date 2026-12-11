@@ -421,6 +421,11 @@ impl StudioApp {
                     Some(transit_playback::ActionResult::RecordingStarted(point)) => ReceiptKind::Started(point),
                     _ => ReceiptKind::Applied,
                 };
+                // The record-off that ended a pass reports the frame it was applied at: that pass's
+                // end (ADR 0069 section 1.5), taken before the receipt is delivered.
+                if let (true, Some(transit_playback::ActionResult::RecordingStopped { ticket, output_frame })) = (ok, r.handler_result) {
+                    self.note_record_off_applied(ticket, output_frame);
+                }
                 let event = self.lifecycle.receipt(runtime, r.sequence, kind);
                 // A Record's refusal after its Failed or Cancelled stage already retired it shows
                 // nothing new for that ticket (section 4): the stage said why.
