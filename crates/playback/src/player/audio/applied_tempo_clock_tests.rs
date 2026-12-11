@@ -186,12 +186,17 @@ fn repeated_drops_in_a_full_queue_lose_no_clock_through_the_callback_inside_a_lo
         let name = format!("{} in a cycle at Delay 200 ms, a step every 10 ms", if song { "Song" } else { "Pattern" });
         let trace = sweep_every(config(song, 200.0), true, 480);
         assert!(trace.counts.bridged > 0, "{name}: the sweep reaches the run limit");
-        // No gap counted for a dropped run (Pattern: nothing at a wrap). A Song wrap's restart
-        // can count one when the next sixteenth leaves no room for its Song Position (seen: one in
-        // this sweep); the song receiver's count below is the check there.
-        if !song {
-            assert_eq!(trace.gaps, 0, "{name}: no counted gap");
-        }
+        // No gap counted for a dropped run. Pattern sends nothing at a wrap, so it counts none. A
+        // Song wrap's restart counts one when the lead before the cycle's first sixteenth no
+        // longer fits and it starts from a later one (`Sender::start`, seen: one in this sweep):
+        // every gap is such a restart, a Song Position past sixteenth 0 after a wrap (the cycle
+        // starts at bar 1), never a dropped run whose clocks could not be bridged.
+        let skipped = trace.sent.iter().filter_map(|s| match s.message {
+            Message::SongPosition(n) => Some(n),
+            _ => None,
+        });
+        let skipped = skipped.skip(1).filter(|&n| n > 0).count() as u64;
+        assert_eq!(trace.gaps, if song { skipped } else { 0 }, "{name}: every counted gap is a Song restart that skipped a sixteenth");
         // Two seconds of sweep from 50 BPM and two at 250: about 320 clocks. The count, not the
         // timing: inside a dropped span the bridge spaces its clocks evenly from the dropped run's
         // first crossing to the incoming record's boundary, which is not on a crossing, so a clock
