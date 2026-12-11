@@ -326,3 +326,13 @@ bullets = [
   "Texture (insert effect) and Time Stretcher: Seed or Trigger held on by automation or a MIDI controller now stays on while the effect's panel is open (#778).",
   "Modal Voice: the String display shows where the string's partials really sit, so a stiff string's stretched overtones are visible; the Mallet strip's marker no longer runs through the range names (#778).",
 ]
+
+[[entries]]
+id = "landing-631294af"
+kind = "landing"
+date = 2026-12-10T23:07:06Z
+url = "https://github.com/transit-audio/transit/compare/466bcd6e50233bd563f49b1c0abc5dd5017137f7...631294afe92e8e9b549bce10d9877ef936a6731f"
+bullets = [
+  "MIDI Mappings: Undo and Redo of a mapping moved to another scope now restore both mappings in one step. An Undo or Redo that would delete a mapping made or changed since then stops and names that mapping instead (#142).",
+  "Tracks can no longer be squeezed below 24 points: the smallest height always shows the name, the buttons and the automation mode letter. Sessions saved with smaller tracks open at 24 (#516).",
+]
