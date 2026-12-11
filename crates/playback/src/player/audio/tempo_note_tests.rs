@@ -99,6 +99,13 @@ fn session(bpm: f64) -> Session {
 /// Plays `s` from 0 in callbacks of `frames`, edits its tempo to `to` once the playhead is past
 /// `edit_at`, plays on until `until` (under the new map), and returns what the instrument heard.
 fn play_through_edit(s: &Session, to: f64, edit_at: Samples, until: Samples, frames: usize) -> Vec<(bool, u8, Samples)> {
+    play_through_edit_seen(s, to, edit_at, until, frames).0
+}
+
+/// [`play_through_edit`], also returning the render position at which the edit was requested and
+/// the render position after the callback that adopted it (the plan is prepared in the control
+/// side's service after the next callback, and adopted at the start of the one after).
+fn play_through_edit_seen(s: &Session, to: f64, edit_at: Samples, until: Samples, frames: usize) -> (Vec<(bool, u8, Samples)>, Samples, Samples) {
     let log = Arc::new(Mutex::new(Log::default()));
     let mut factory = |spec: &InstanceSpec, generation: SlotGen| {
         if spec.id == "clap:test.notes" {
@@ -127,7 +134,11 @@ fn play_through_edit(s: &Session, to: f64, edit_at: Samples, until: Samples, fra
         guard += 1;
         assert!(guard < 100_000, "the transport plays (stall guard)");
     }
+    let was = audio.transport.render_position;
     control.request(Arc::new(retimed(s, to)), None).unwrap();
+    fill(&mut audio, &mut control);
+    fill(&mut audio, &mut control);
+    let after = audio.transport.render_position;
     let mut guard = 0;
     while audio.transport.render_position < until {
         fill(&mut audio, &mut control);
@@ -135,7 +146,7 @@ fn play_through_edit(s: &Session, to: f64, edit_at: Samples, until: Samples, fra
         assert!(guard < 100_000, "the transport plays (stall guard)");
     }
     control.retire(audio.plans, audio.actions);
-    std::mem::take(&mut log.lock().unwrap().heard)
+    (std::mem::take(&mut log.lock().unwrap().heard), was, after)
 }
 
 /// Section 2's first bullet and section 3: a note sounding across a tempo edit during play ends on
@@ -169,5 +180,41 @@ fn a_note_sounding_across_a_speedup_ends_on_its_beat() {
         let heard = play_through_edit(&s, 240.0, on + 12_000, off + 48_000, frames);
         let notes: Vec<_> = heard.iter().filter(|h| h.1 == 60).copied().collect();
         assert_eq!(notes, vec![(true, 60, on), (false, 60, off)], "callback of {frames} frames: {heard:?}");
+    }
+}
+
+/// Section 8's "a note on the boundary sample sounds once at a five-fold step", through the real
+/// callback: at 113 BPM a note-on whose exact sample lies 0.1 to 0.5 samples before a callback
+/// boundary R (so the old plan places it at R, after the boundary), and a five-fold slowdown adopted
+/// at that boundary (requested one callback before it): the new plan places the on at 5R less one or two samples, before the new block
+/// at R' = 5R. It is sent once, at R', and its off follows once. Base failure: the on is never sent
+/// (stateless scheduling: placed before the new block by the new plan, after the old blocks by the
+/// old one), and its off goes alone. Control: the cursors not set at the adoption (`re_anchor_midi`
+/// returns at once).
+#[test]
+fn a_note_on_the_boundary_sample_sounds_once_at_a_five_fold_step() {
+    for frames in [32usize, 97, 512, 1024] {
+        let base = session(113.0);
+        // A tick d before a whole sample R, 0.1 < d < 0.5, R a whole number of callbacks.
+        let (tick, r) = (960..400_000i64)
+            .find_map(|t| {
+                let x = base.tempo.tick_to_samples_f(t, SR);
+                let r = x.ceil();
+                (r - x > 0.1 && r - x < 0.5 && (r as i64) % frames as i64 == 0 && r > 48_000.0).then_some((t, r as Samples))
+            })
+            .expect("a tick on a callback boundary");
+        let mut s = base.clone();
+        if let transit_model::ClipContent::Midi { sequence } = &mut s.track_mut(s.tracks[0].id).unwrap().playlist_mut().unwrap().clips[0].content {
+            sequence.notes = vec![Note { pitch: 62, velocity: 100, release_velocity: 64, channel: 0, start: tick, length: Q / 4 }];
+        }
+        let clip_end = s.tempo.tick_to_samples(tick + 4 * Q, SR);
+        s.track_mut(s.tracks[0].id).unwrap().playlist_mut().unwrap().clips[0].length = clip_end;
+        let (heard, was, after) = play_through_edit_seen(&s, 113.0 / 5.0, r - frames as Samples, 5 * r + 48_000, frames);
+        assert_eq!(was, r - frames as Samples, "callback of {frames}: the edit requested one callback before R");
+        assert_eq!(after, 5 * r + frames as Samples, "callback of {frames}: the next block starts at R' = 5R");
+        let notes: Vec<_> = heard.iter().filter(|h| h.1 == 62).copied().collect();
+        assert_eq!(notes.iter().filter(|h| h.0).count(), 1, "callback of {frames}: one on: {notes:?}");
+        assert_eq!(notes.first(), Some(&(true, 62, 5 * r)), "callback of {frames}: the on at R': {notes:?}");
+        assert_eq!(notes.iter().filter(|h| !h.0).count(), 1, "callback of {frames}: one off: {notes:?}");
     }
 }
