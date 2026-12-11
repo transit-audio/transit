@@ -1136,4 +1136,31 @@ mod tests {
             assert_eq!(built[0].sequence.notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), vec![60]);
         }
     }
+
+    /// ADR 0071 C1: a take that recorded a note, then a modulation value and a program change on
+    /// the same sample plays them back program first, then the controller, then the note.
+    #[test]
+    fn a_recorded_controller_and_note_on_one_tick_play_the_controllers_first() {
+        let (tempo, sr) = tempo();
+        let events = [on(12_000, 60), ev(12_000, Msg::Cc { cc: 1, value: 80 }), ev(12_000, Msg::Program { program: 4 }), off(24_000, 60)];
+        let built = build(&tempo, sr, &events, &cut(0, 48_000));
+        assert_eq!(built.len(), 1);
+        let mut s = transit_model::Session::default();
+        let t = s.add_track(transit_model::TrackKind::Midi, transit_model::ChannelFormat::Mono, None);
+        let cid = s.new_clip_id();
+        let range = built[0].range;
+        let clip = transit_model::Clip::midi(cid, "take", range.start, range.len(), built[0].sequence.clone());
+        let track = s.track_mut(t).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.midi_output = transit_model::MidiOutput::External {
+            port: transit_model::MidiOutPort::default(),
+            channel: transit_model::MidiOutChannel::AsRecorded,
+            offset_ms: 0.0,
+        };
+        // The note sounds 12,000 samples after the latch: offset 224 of the block below.
+        let block = range.start + 12_000 - 224;
+        let mut got = Vec::new();
+        transit_mix::external_midi_events(&s, s.track(t).unwrap(), block, 512, false, |e| got.push((e.offset, e.message().to_vec())));
+        assert_eq!(got, [(224, vec![0xC0, 4]), (224, vec![0xB0, 1, 80]), (224, vec![0x90, 60, 90])]);
+    }
 }

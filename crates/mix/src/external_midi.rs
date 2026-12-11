@@ -1,8 +1,9 @@
 //! A track's clip events for an external MIDI destination (#61), as raw MIDI 1.0 messages.
 //!
 //! The same traversal as the instrument path ([`super::sorted_clip_events`]): MIDI Track Offset,
-//! real-time properties, muted clips, clip-end clamping and off-before-on at one sample all match
-//! what the hosted instrument would have played. Runs on the audio thread: no allocation, no lock.
+//! real-time properties, muted clips, clip-end clamping and the same-time order at one sample
+//! (ADR 0071 C1: offs, then controllers, then ons) all match what the hosted instrument would have
+//! played. Runs on the audio thread: no allocation, no lock.
 
 use super::{ClipEvent, notes_across, sorted_clip_events};
 use transit_model::{MidiOutChannel, MidiOutput, Session, Track};
@@ -124,8 +125,9 @@ mod tests {
             got,
             vec![
                 (0, vec![0x92, 60, 100]),
-                (12_000, vec![0xB2, 64, 127]),
+                // ADR 0071 C1: a program change precedes the other controllers at one sample.
                 (12_000, vec![0xC2, 5]),
+                (12_000, vec![0xB2, 64, 127]),
                 (24_000, vec![0x82, 60, 64]),
                 (24_000, vec![0x92, 64, 90]),
             ]

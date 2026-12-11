@@ -161,6 +161,8 @@ mod plan_tests;
 mod rack;
 mod render_pool;
 mod routing;
+#[cfg(test)]
+mod same_time_order_tests;
 mod sample_tap;
 mod sampler_link;
 #[cfg(test)]

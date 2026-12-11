@@ -420,7 +420,7 @@ fn tick_zero_events_of_an_off_tick_clip_on_a_block_boundary_are_heard_once() {
     let mut rig = Rig::new();
     rig.pos = 0;
     add_pedal_clip(&mut rig, 2560, 2400, None, tick0_seq());
-    assert_eq!(tick0_heard(&mut rig, 24), vec![(2550, "on 60".to_string()), (2550, "cc64 127".to_string())]);
+    assert_eq!(tick0_heard(&mut rig, 24), vec![(2550, "cc64 127".to_string()), (2550, "on 60".to_string())]);
 }
 
 #[test]
@@ -429,7 +429,7 @@ fn tick_zero_events_of_an_off_tick_clip_in_the_middle_of_a_block_are_heard_once(
     rig.pos = 0;
     // 2600 is tick 104 exactly; 2610 is tick 104.4, grid 2600, inside block 10 (2560..2816).
     add_pedal_clip(&mut rig, 2610, 2400, None, tick0_seq());
-    assert_eq!(tick0_heard(&mut rig, 24), vec![(2600, "on 60".to_string()), (2600, "cc64 127".to_string())]);
+    assert_eq!(tick0_heard(&mut rig, 24), vec![(2600, "cc64 127".to_string()), (2600, "on 60".to_string())]);
 }
 
 #[test]

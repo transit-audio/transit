@@ -159,8 +159,8 @@ fn an_unlooped_clip_ending_between_ticks_sounds_its_grid_points_once() {
     assert!(cases > 60, "{cases} ends");
 }
 
-/// The grid end is loop-invariant per clip: a visit takes it once per clip per pass (two passes,
-/// offs then ons), never once per note, so a dense clip costs per note what it did before the grid
+/// The grid end is loop-invariant per clip: a visit takes it once per clip (one pass since ADR
+/// 0071; the bound below still allows the two of the old two-pass visit), never once per note, so a dense clip costs per note what it did before the grid
 /// end existed. Counted, not timed.
 #[test]
 fn a_visit_takes_each_clips_grid_end_once_per_pass_not_per_note() {
