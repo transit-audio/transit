@@ -123,3 +123,212 @@ fn cc_lane_separates_channels_and_controllers_and_bounds_pedal_regions() {
     assert!(h.points().iter().any(|c| c.kind == CtrlKind::Cc(1) && c.tick == 2880 && (c.value - 80).abs() <= 1));
     assert_eq!(h.app.engine.undo_pushes(), before + 1);
 }
+
+// ---- the pitch bend lane (#676) ---------------------------------------------------------------
+
+impl Harness {
+    fn lane(&self) -> Rect {
+        let v = self.app.keys.layout.velocity;
+        Rect::from_min_max(pos2(v[0], v[1]), pos2(v[2], v[3]))
+    }
+    /// The point in the bend lane at `tick` and bend `v`.
+    fn bend_pos(&self, tick: i64, v: i32) -> Pos2 {
+        let l = &self.app.keys.layout;
+        pos2(l.velocity[0] + ((tick as f64 - l.scroll_ticks) * l.px_per_tick) as f32, y_of(self.lane(), CtrlKind::PitchBend, v))
+    }
+    fn bends(&self) -> Vec<CtrlEvent> {
+        self.points().into_iter().filter(|c| c.kind == CtrlKind::PitchBend).collect()
+    }
+    fn store(&mut self, ctrls: &[CtrlEvent]) {
+        if let transit_model::ClipContent::Midi { sequence } = &mut self.app.engine.session_mut().find_clip_mut(self.clip).unwrap().content {
+            sequence.ctrls = ctrls.to_vec();
+            sequence.sort();
+        }
+        self.frames();
+    }
+    fn press(&mut self, r: R4) {
+        self.click(pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0));
+    }
+}
+
+fn bend(tick: i64, value: i32) -> CtrlEvent {
+    CtrlEvent { tick, channel: 0, kind: CtrlKind::PitchBend, value }
+}
+
+/// A recorded bend gesture (a fast rise, a dip below and back to rest) and a mod wheel point.
+fn gesture() -> Vec<CtrlEvent> {
+    let mut c: Vec<CtrlEvent> =
+        [0, 1500, 4096, 8191, 6000, 0, -3000, -8192, -2000, 0].iter().enumerate().map(|(i, v)| bend(i as i64 * 60, *v)).collect();
+    c.push(CtrlEvent { tick: 30, channel: 0, kind: CtrlKind::Cc(1), value: 99 });
+    c
+}
+
+/// Fails on the base: the lane has no pitch bend kind and draws nothing for bends.
+/// Negative control: `CtrlKind::PitchBend => -8192..=8191` becomes `0..=127` in `CtrlKind::values`
+/// (the handles leave the lane and the center moves off the middle).
+#[test]
+fn a_recorded_bend_gesture_shows_around_the_center_line_at_each_scale() {
+    for ppp in [1.0f32, 1.5, 2.0] {
+        let mut h = Harness::new();
+        h.ctx.set_pixels_per_point(ppp);
+        h.store(&gesture());
+        h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
+        h.frames();
+        let lane = h.lane();
+        let l = &h.app.keys.layout.cc;
+        assert_eq!(l.points.len(), 10, "ppp {ppp}: every bend has a handle, the mod wheel point none");
+        let center = l.center.expect("the bend lane draws its center line");
+        assert!((center - (lane.max.y - 4.0 - (lane.height() - 8.0) * 8192.0 / 16383.0)).abs() < 0.01, "ppp {ppp}");
+        assert!((center - lane.center().y).abs() < 0.5, "ppp {ppp}: no bend sits mid-lane");
+        for ((_, r), c) in l.points.iter().zip(gesture().iter().filter(|c| c.kind == CtrlKind::PitchBend)) {
+            let y = (r[1] + r[3]) / 2.0;
+            assert!((y - y_of(lane, CtrlKind::PitchBend, c.value)).abs() < 0.5 / ppp, "ppp {ppp}: {c:?}");
+            assert!(y >= lane.min.y + 4.0 - 0.01 && y <= lane.max.y - 4.0 + 0.01, "ppp {ppp}: inside the lane");
+            assert_eq!(c.value > 0, y < center - 0.01, "ppp {ppp}: up is above the center");
+        }
+        assert_eq!(h.app.keys.cc.channel, 0);
+    }
+}
+
+/// Fails on the base: no Pitch bend choice, and the bend commands are refused.
+/// Negative control: in `dragged`, drop `if pos.y == press.y { return old; }` and compute from the
+/// pointer (`value_at(rect, kind, pos.y)`) for bends too: the time-only move loses the 14-bit value.
+#[test]
+fn bend_lane_pointer_add_move_delete_and_undo_keep_14_bit_values() {
+    let mut h = Harness::new();
+    h.press(h.app.keys.layout.cc.selector);
+    let choice = h.app.keys.layout.cc.choices.iter().find(|(k, _)| *k == LaneKind::Ctrl(CtrlKind::PitchBend)).unwrap().1;
+    h.press(choice);
+    assert_eq!(h.app.keys.cc.kind, LaneKind::Ctrl(CtrlKind::PitchBend));
+    let lane = h.lane();
+    let undo = h.app.engine.undo_pushes();
+    h.click(h.bend_pos(480, 4096));
+    assert_eq!(h.bends().len(), 1);
+    let first = h.bends()[0];
+    assert_eq!(first.tick, 480);
+    assert_eq!(first.value, value_at(lane, CtrlKind::PitchBend, h.bend_pos(480, 4096).y));
+    assert!((first.value - 4096).abs() <= 400, "{first:?}");
+    assert_eq!(h.app.engine.undo_pushes(), undo + 1);
+    // Set an exact 14-bit value, then move it in time only: the value is kept to the bit.
+    h.app.run("midi.cc_edit", json!({"clip": h.clip.0, "kind": "pitch_bend", "index": 0, "value": 4097})).unwrap();
+    h.frames();
+    let (from, to) = (h.bend_pos(480, 4097), h.bend_pos(960, 4097));
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": from.y}));
+    assert_eq!(h.bends(), [bend(960, 4097)]);
+    // A vertical drag moves it by the distance dragged, not by a 7-bit re-reading.
+    let from = h.bend_pos(960, 4097);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": from.y - 10.0}));
+    let want = (4097.0 + 10.0 / (lane.height() - 8.0) * 16383.0).round() as i32;
+    assert_eq!(h.bends(), [bend(960, want)]);
+    // Right-click deletes; undo brings back every value exactly.
+    let before = h.bends();
+    let p = h.bend_pos(960, want);
+    h.input("ui.click", json!({"x": p.x, "y": p.y, "button": "secondary"}));
+    assert_eq!(h.bends().len(), before.len() - 1);
+    assert!(h.app.engine.undo());
+    h.frames();
+    assert_eq!(h.bends(), before);
+    for _ in 0..3 {
+        assert!(h.app.engine.undo());
+    }
+    h.frames();
+    assert_eq!(h.bends(), [bend(480, first.value)]);
+}
+
+/// Fails on the base: no bend lane. Negative control: in `snapped`, `<= CENTER_SNAP` becomes
+/// `< 0.0` (nothing snaps).
+#[test]
+fn a_bend_drawn_or_dragged_near_the_center_snaps_to_no_bend_and_a_time_move_does_not() {
+    let mut h = Harness::new();
+    h.store(&[bend(240, 300)]);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
+    h.frames();
+    let center = h.app.keys.layout.cc.center.unwrap();
+    assert!((h.bend_pos(240, 300).y - center).abs() < CENTER_SNAP, "300 sits inside the snap band");
+    let from = h.bend_pos(240, 300);
+    let to = h.bend_pos(480, 300);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": from.y}));
+    assert_eq!(h.bends(), [bend(480, 300)], "a move in time keeps a small bend");
+    h.click(pos2(h.bend_pos(1440, 0).x, center - (CENTER_SNAP - 1.0)));
+    assert_eq!(h.bends()[1], bend(1440, 0), "drawn inside the band: no bend");
+    h.click(pos2(h.bend_pos(2400, 0).x, center - (CENTER_SNAP + 2.0)));
+    assert!(h.bends()[2].value > 0, "drawn outside the band: a bend up");
+    let from = h.bend_pos(2400, h.bends()[2].value);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": center + 1.0}));
+    assert_eq!(h.bends()[2], bend(2400, 0), "dragged onto the center: no bend");
+}
+
+/// Fails on the base: no `bend_range` or `bend_text`. Negative control: in `bend_text`, drop
+/// `/ 8192.0 * r` for `/ 8192.0 * 2.0` (a 12-semitone range then reads as 2).
+#[test]
+fn the_bend_readout_prints_semitones_from_the_instruments_bend_range_or_a_percentage() {
+    assert_eq!(bend_text(4096, Some(2.0)), "+1.00 st · 4096");
+    assert_eq!(bend_text(-8192, Some(12.0)), "−12.00 st · −8192");
+    assert_eq!(bend_text(0, Some(2.0)), "0.00 st · 0");
+    assert_eq!(bend_text(8191, None), "+100.0% · 8191");
+    assert_eq!(bend_text(-4096, None), "−50.0% · −4096");
+    assert_eq!(bend_text(0, None), "0.0% · 0");
+    let mut h = Harness::new();
+    let track = h.app.engine.session().find_clip(h.clip).unwrap().0;
+    h.app.engine.session_mut().track_mut(track).unwrap().instrument = None;
+    assert_eq!(bend_range(h.app.engine.session(), track), None);
+    h.app.run("mix.instrument", json!({"track": track.0, "plugin": "macro_oscillator"})).unwrap();
+    assert_eq!(bend_range(h.app.engine.session(), track), Some(2.0), "the default Bend Range");
+    h.app.run("mix.instrument", json!({"track": track.0, "plugin": "macro_oscillator", "params": {"bend_range": 12.0}})).unwrap();
+    assert_eq!(bend_range(h.app.engine.session(), track), Some(12.0));
+    h.store(&[bend(0, 4096)]);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
+    h.frames();
+    let p = h.bend_pos(0, 4096);
+    h.input("ui.move", json!({"x": p.x, "y": p.y}));
+    assert_eq!(h.app.keys.layout.cc.readout.as_deref(), Some("+6.00 st · 4096"));
+}
+
+/// Opening the bend lane and pointing at it changes nothing that plays.
+/// Negative control: in `choose`, add `let _ = app.run("midi.cc_add", json!({"clip": app.keys.clip.unwrap().0, "kind": "pitch_bend", "tick": 0, "value": 1}));`.
+#[test]
+fn opening_the_bend_lane_leaves_playback_and_the_undo_history_alone() {
+    let mut h = Harness::new();
+    let track = h.app.engine.session().find_clip(h.clip).unwrap().0;
+    h.app.run("mix.instrument", json!({"track": track.0, "plugin": "macro_oscillator"})).unwrap();
+    h.app.run("midi.note_add", json!({"clip": h.clip.0, "pitch": 60, "start_ticks": 0, "length_ticks": 1920})).unwrap();
+    let mut c = gesture();
+    c.push(CtrlEvent { tick: 0, channel: 1, kind: CtrlKind::PitchBend, value: 77 });
+    h.store(&c);
+    let render = |h: &Harness| transit_mix::render_range(h.app.engine.session(), transit_time::Range::new(0, 24000), 256);
+    let (before, doc, pushes) = (render(&h), h.app.engine.session().clone(), h.app.engine.undo_pushes());
+    h.press(h.app.keys.layout.cc.selector);
+    let held = h.app.keys.layout.cc.held_choices;
+    let choice = h.app.keys.layout.cc.choices[..held].iter().find(|(k, _)| *k == LaneKind::Ctrl(CtrlKind::PitchBend)).unwrap().1;
+    h.press(choice);
+    let p = h.bend_pos(120, 4096);
+    h.input("ui.move", json!({"x": p.x, "y": p.y}));
+    assert_eq!(h.app.keys.cc.kind, LaneKind::Ctrl(CtrlKind::PitchBend));
+    assert_eq!(h.app.engine.undo_pushes(), pushes);
+    assert_eq!(*h.app.engine.session(), doc);
+    assert_eq!(render(&h), before);
+}
+
+/// The selector lists the kinds the clip holds first, with counts, and choosing one moves to a
+/// channel that holds it. Fails on the base: the menu has only the fixed rows.
+/// Negative control: in `selector`, drop the `if !holds.is_empty() { ... }` block.
+#[test]
+fn the_selector_offers_the_kinds_the_clip_holds_first_and_finds_their_channel() {
+    let mut h = Harness::new();
+    h.store(&[
+        CtrlEvent { tick: 0, channel: 2, kind: CtrlKind::PitchBend, value: -100 },
+        CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(7), value: 100 },
+        CtrlEvent { tick: 10, channel: 0, kind: CtrlKind::Cc(7), value: 90 },
+        CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::ChannelPressure, value: 9 },
+    ]);
+    h.press(h.app.keys.layout.cc.selector);
+    let l = &h.app.keys.layout.cc;
+    assert_eq!(l.held_choices, 2);
+    let first: Vec<LaneKind> = l.choices.iter().map(|(k, _)| *k).collect();
+    assert_eq!(first[..2], [LaneKind::Ctrl(CtrlKind::PitchBend), LaneKind::Ctrl(CtrlKind::Cc(7))]);
+    assert_eq!(first.iter().filter(|k| **k == LaneKind::Ctrl(CtrlKind::PitchBend)).count(), 1, "not listed twice");
+    let r = l.choices[0].1;
+    h.press(r);
+    assert_eq!((h.app.keys.cc.kind, h.app.keys.cc.channel), (LaneKind::Ctrl(CtrlKind::PitchBend), 2));
+    assert_eq!(h.app.keys.layout.cc.points.len(), 1);
+}
