@@ -29,6 +29,12 @@ use super::*;
 /// The pieces a history keeps (P.4).
 pub(crate) const PIECES: usize = 64;
 
+#[cfg(test)]
+std::thread_local! {
+    /// Test seam: the fader stage reads at the render position, as before #614 (the base's reads,
+    /// for the in-process comparison of P.14.2).
+    pub(crate) static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// One piece: from ordinal `k0` on, the source position is `x0 + (k - k0)`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

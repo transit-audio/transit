@@ -94,3 +94,99 @@ fn stopped_and_plain_reads_are_the_render_position() {
     assert_eq!(e.at(5), 6_705);
 }
 
+/// A pure delay of `n` samples reporting `n` as its latency.
+struct Delay {
+    n: usize,
+    ring: Vec<Vec<f32>>,
+    w: usize,
+}
+
+impl Delay {
+    fn new(n: usize) -> Self {
+        Delay { n, ring: vec![vec![0.0; n.max(1)]; 2], w: 0 }
+    }
+}
+
+impl transit_dsp::Plugin for Delay {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        transit_dsp::plugin_info("gain").unwrap()
+    }
+    fn prepare(&mut self, _: f32, _: usize, _: usize) {}
+    fn reset(&mut self) {
+        self.ring.iter_mut().for_each(|r| r.fill(0.0));
+    }
+    fn set_param(&mut self, _: &str, _: f32) -> bool {
+        true
+    }
+    fn param(&self, _: &str) -> Option<f32> {
+        None
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        let w0 = self.w;
+        for (c, ch) in io.iter_mut().enumerate() {
+            let Some(r) = self.ring.get_mut(c) else { continue };
+            let mut w = w0;
+            for x in ch.iter_mut().take(frames) {
+                std::mem::swap(&mut r[w], x);
+                w = (w + 1) % self.n;
+            }
+        }
+        self.w = (w0 + frames) % self.n;
+    }
+    fn latency(&self) -> usize {
+        self.n
+    }
+}
+
+/// P.14.2: where the offset is 0 nothing changes, bit for bit, against the base's reads at the
+/// render position (the `PLAIN` seam, in process): a session with no latency; a latent track whose
+/// gains are only its clip gain and a static fader; and a latent track with moving fader lanes when
+/// delay compensation is off (limit L1). Each over a jump and a stopped block. Negative control:
+/// offsetting with compensation off (dropping `fader_offset`'s compensation test) fails the third.
+#[test]
+fn zero_offset_reads_exactly_where_the_base_read() {
+    use crate::fader_tests::lane;
+    use transit_model::{AutoParam, AutomationMode};
+    let lanes = |s: &mut Session, t: TrackId| {
+        let tr = s.track_mut(t).unwrap();
+        tr.mixer.automation_mode = AutomationMode::Read;
+        tr.automation.push(lane(AutoParam::Volume, &[(0, -6.0), (700, 3.0), (1_500, -20.0)]));
+        tr.automation.push(lane(AutoParam::Mute, &[(0, 0.0), (900, 1.0), (1_100, 0.0)]));
+        tr.automation.push(lane(AutoParam::Plugin { slot: u8::MAX, param: "trim".into() }, &[(300, 0.0), (1_900, -9.0)]));
+    };
+    let (mut quiet, t) = crate::tests::session_with_dc(0.5, 48_000);
+    lanes(&mut quiet, t);
+    let (mut clip_only, c) = crate::tests::session_with_dc(0.5, 48_000);
+    clip_only.edit.delay_compensation = true;
+    if let Some(cl) = clip_only.track_mut(c).and_then(|t| t.playlist_mut()).and_then(|p| p.clips.first_mut()) {
+        cl.gain_db = -4.5;
+    }
+    clip_only.track_mut(c).unwrap().mixer.volume_db = -2.0;
+    let (mut off, o) = crate::tests::session_with_dc(0.5, 48_000);
+    off.edit.delay_compensation = false;
+    lanes(&mut off, o);
+    for (name, s, latent) in [("no latency", &quiet, None), ("clip gain behind latency", &clip_only, Some(c)), ("compensation off", &off, Some(o))] {
+        let render = |plain: bool| {
+            PLAIN.with(|p| p.set(plain));
+            let mut rig = crate::tests::PlanRig::new(256);
+            if let Some(t) = latent {
+                rig = rig.fake(t, 0, Delay::new(1_536));
+            }
+            let mut s = s.clone();
+            if let Some(t) = latent {
+                s.track_mut(t).unwrap().mixer.inserts[0] = Some(transit_model::Insert::new("clap:test.delay"));
+            }
+            rig.eng.serial = true;
+            rig.publish(&s);
+            let mut got = Vec::new();
+            for pos in [0i64, 256, 512, 768, 1_024, 1_280, 512, 768, 1_024, 1_280, 1_536, 1_792] {
+                got.extend(rig.render(pos).concat());
+            }
+            rig.eng.monitor_only = true;
+            got.extend(rig.render(900).concat());
+            PLAIN.with(|p| p.set(false));
+            got.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        };
+        assert_eq!(render(false), render(true), "{name}");
+    }
+}

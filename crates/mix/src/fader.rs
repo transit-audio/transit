@@ -43,6 +43,11 @@
 //!   ([`crate::hand`]); the smoothed level `H` multiplies the gate, so a level ramp never stretches a
 //!   mute. While a ramp runs the target is evaluated per sample, as during a Touch return.
 //!
+//! - **Read position** (amendment 2026-12-10, #614): a track's fader stage takes the timeline sample
+//!   `n` as its read position, the source position `Δ_f` samples of render ordinal behind
+//!   ([`crate::read_pos`]), so its lanes act on the audio they were drawn against behind a latent
+//!   chain. A piece boundary inside a block is a new start for the lanes, as a block start is.
+//!
 //! Allocation-free; per sample at most one conversion per moving stage and one group crossing per lane;
 //! on a stepped interval one conversion per anchor and one multiply per sample.
 
@@ -508,30 +513,34 @@ impl<'a> Level<'a> {
         Chain { end, y, r, stepped: true }
     }
 
-    /// Hands `out` the stage's gain over the block of `frames` at `pos` (every sample at `pos` when
-    /// `stopped`), the level smoothed by the hand ramp `ramp` (decision 7): once, when the stage is
-    /// constant over the block; else in chunks of the curves' length, with the per-sample level and
-    /// gate written into `level` and `gate`. Returns the unrounded target at the block's last sample
-    /// and whether the per-sample rule was forced there (stopped, a Touch return or a hand ramp
-    /// running), a function of the live state alone, not of the partition: the hand state keeps it,
-    /// and detection evaluates the target at that sample the same way.
+    /// Hands `out` the stage's gain over the block of `frames` read at `reads` (the stage's read
+    /// positions, #614 P.4: every sample at the parked position when stopped), the level smoothed by
+    /// the hand ramp `ramp` (decision 7): once, when the stage is constant over the block; else in
+    /// chunks of the curves' length, with the per-sample level and gate written into `level` and
+    /// `gate`. Returns the unrounded target at the block's last sample and whether the per-sample
+    /// rule was forced there (stopped, a Touch return or a hand ramp running), a function of the live
+    /// state alone, not of the partition: the hand state keeps it, and detection evaluates the
+    /// target at that sample the same way. A piece boundary inside the block (P.6) is a new start
+    /// for the lanes: the cursors are placed again, the stepping is replayed from its anchor and the
+    /// lane gate counts its window again at the new read position.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn render(
         &mut self,
-        pos: Samples,
+        reads: crate::read_pos::Reads<'_>,
         frames: usize,
-        stopped: bool,
         ramp: RampRun,
         level: &mut [f64],
         gate: &mut [f64],
         mut out: impl FnMut(Gain<'_>),
     ) -> (f64, bool) {
-        let at = |i: usize| if stopped { pos } else { pos.saturating_add(i as i64) };
+        let stopped = reads.stopped();
+        let (pos, mut seg_end) = reads.segment(0, frames);
+        let straight = seg_end >= frames;
         let li = frames.saturating_sub(1);
-        let last = at(li);
+        let last = reads.at(li);
         let mut cursors = [self.terms[0].seek(pos), self.terms[1].seek(pos), self.terms[2].seek(pos)];
         let fixed = self.gate.constant();
-        let level_fixed = ramp.ramp.idle() && fixed != Some(0.0) && self.terms.iter().all(|t| t.constant(pos, last));
+        let level_fixed = straight && ramp.ramp.idle() && fixed != Some(0.0) && self.terms.iter().all(|t| t.constant(pos, last));
         if fixed.is_some() && level_fixed {
             let h = db_to_gain_f64_unrounded(self.db(&mut cursors, pos, 0), FADER_CAP_DB);
             out(Gain::Constant((h * fixed.unwrap_or(0.0)) as f32));
@@ -578,11 +587,23 @@ impl<'a> Level<'a> {
         let mut chain = Chain { end: Samples::MIN, y: 0.0, r: 1.0, stepped: false };
         let mut end = (0.0, true);
         let mut start = 0;
+        // The read position of the current piece's first sample in the block, and that sample.
+        let (mut seg_x, mut seg_i) = (pos, 0usize);
         while start < frames {
             let n = chunk.min(frames - start);
             for (k, (h, m)) in level.iter_mut().zip(gate.iter_mut()).take(n).enumerate() {
                 let i = start + k;
-                let p = at(i);
+                if i >= seg_end {
+                    // A piece boundary (P.6): the lanes start again at the new read position.
+                    let (x, e) = reads.segment(i, frames);
+                    (seg_x, seg_i, seg_end) = (x, i, e);
+                    cursors = [self.terms[0].seek(x), self.terms[1].seek(x), self.terms[2].seek(x)];
+                    chain = Chain { end: Samples::MIN, y: 0.0, r: 1.0, stepped: false };
+                    self.gate.seek(x);
+                }
+                // The parked position when stopped (the test seam's per-sample rule does not move it).
+                let parked = reads.stopped();
+                let p = if parked { pos } else { seg_x.saturating_add((i - seg_i) as i64) };
                 if !stopped {
                     if p >= chain.end {
                         chain = self.chain(&mut cursors, p);
