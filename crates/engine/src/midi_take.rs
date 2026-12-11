@@ -465,10 +465,13 @@ pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[He
                     .collect()
             })
             .unwrap_or_default();
-        // One clip in the way merges (overdub); several, or a loop, keep the old material as the
-        // previous take on a duplicated playlist.
+        // One clip in the way merges (overdub); several, a loop recording, or a looped clip keep
+        // the old material as the previous take on a duplicated playlist (ADR 0069 section 4.1:
+        // over a loop the take is a clip of its own). A looped clip is never merged into: its loop
+        // would hide the take's events past the loop's end and repeat those inside it every cycle.
+        let looped_clip = |id: ClipId| e.session().find_clip(id).is_some_and(|(_, c)| c.looping.is_some_and(|l| l.is_valid()));
         let merge_into = match (looped, covered.as_slice()) {
-            (false, [only]) => Some(*only),
+            (false, [only]) if !looped_clip(*only) => Some(*only),
             _ => None,
         };
         tracks.push(TrackPlan { track, merge_into, duplicate: merge_into.is_none() && !covered.is_empty() });
