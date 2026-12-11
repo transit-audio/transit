@@ -377,7 +377,8 @@ impl MidiOwnership {
     /// its rack) has events that change side, every clip without a cursor gets one at its last event
     /// the old plan placed before `was` (a clip the old plan did not hold: at its last event before
     /// `at` under the new one), recording that value and the last tick `new` places before `at` for
-    /// the note-owed-whole test; a clip with a cursor keeps it unchanged. A track on the samples
+    /// the note-owed-whole test; a clip with a cursor keeps it unchanged, except that a time-locked
+    /// clip's moves up to its last event before `at` under `new`. A track on the samples
     /// timebase reads its material at a position that does not jump: nothing changes side there.
     pub(crate) fn re_anchor(&mut self, old: &Session, new: &Session, t: &Track, was: Samples, at: Samples) {
         if !t.ticks_timebase {
@@ -409,7 +410,15 @@ impl MidiOwnership {
             return;
         }
         for slot in 0..self.slots.len() {
-            if self.slots.get(slot).is_some_and(Option::is_some) {
+            if let Some(Some(cursor)) = self.slots.get_mut(slot) {
+                // A time-locked clip's cursor follows the newest playhead (the interim of revision
+                // 6 while its entries are unbuilt): under this plan its start tick moved again, and
+                // nothing of it the new playhead has passed is sent late. Never moved back, so
+                // nothing is sent twice; a note whose off it passes is released by the #556 edit
+                // release (the off is no longer owed).
+                if let Some((track, clip, _)) = lists.slot(own, slot).filter(|(_, c, _)| c.time_locked) {
+                    cursor.advance(ClipKey::through(last_tick_before(new, clip, midi_offset(new, track), at)));
+                }
                 continue;
             }
             let Some((id, then, now)) = place(slot) else { continue };
