@@ -213,16 +213,17 @@ fn hard_pans() {
 fn fade_curvature_reaches_the_rendered_audio() {
     for fade_in in [true, false] {
         for curvature in [-0.5, 0.0, 0.5] {
-            let (mut s, t) = session_with_dc(1.0, 8192);
+            // 8,193 samples, so sample 4,096 sits at exactly half the fade (ADR 0058 decision 13: k/(m-1)).
+            let (mut s, t) = session_with_dc(1.0, 8193);
             s.track_mut(t).unwrap().mixer.pan = vec![-1.0];
-            let fade = transit_model::Fade { len: 8192, shape: transit_model::FadeShape::SCurve, curvature };
+            let fade = transit_model::Fade { len: 8193, shape: transit_model::FadeShape::SCurve, curvature };
             let c = &mut s.track_mut(t).unwrap().playlist_mut().unwrap().clips[0];
             if fade_in {
                 c.fade_in = fade;
             } else {
                 c.fade_out = fade;
             }
-            let out = render_range(&s, Range::new(0, 8192), 512);
+            let out = render_range(&s, Range::new(0, 8193), 512);
             let expected = if curvature < 0.0 {
                 0.2
             } else if curvature > 0.0 {
@@ -232,7 +233,7 @@ fn fade_curvature_reaches_the_rendered_audio() {
             };
             assert!((out[0][4096] - expected).abs() < 1e-5, "{fade_in}, {curvature}: {} vs {expected}", out[0][4096]);
             assert!(out[1][4096].abs() < 1e-6);
-            assert!(out[0][if fade_in { 0 } else { 8191 }].abs() < 1e-4);
+            assert_eq!(out[0][if fade_in { 0 } else { 8192 }], 0.0, "the fade's silent end is exactly zero");
         }
     }
 }

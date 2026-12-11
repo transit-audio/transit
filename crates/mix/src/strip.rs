@@ -123,7 +123,7 @@ fn audio_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // The clips (and their clip effects) run for exactly the samples their weight is not zero.
     let clip_frames = gate.clip_frames(frames);
     if clip_frames > 0 && !live.monitor_only {
-        render_audio_clips(s, t, strip, pos, clip_frames);
+        render_audio_clips(s, t, strip, pos, clip_frames, live.gains);
     }
     if steady == Some(false) {
         return;

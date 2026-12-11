@@ -1,4 +1,5 @@
 use super::*;
+use transit_model::ClipGain;
 use transit_model::disk::{Memory, StreamMap};
 
 /// Render and sum one clip, reusing the prepared FX buffer in bounded chunks.
@@ -30,7 +31,10 @@ fn mix_clip_fx(
     }
 }
 
-pub(crate) fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, frames: usize) {
+/// The audio clips of `t` into `strip`'s buffer for the block at `pos`. `gains` is the plan's group
+/// index table (from the same plan as `s`): a clip's envelope crosses groups of breakpoints sharing a
+/// time through its index (ADR 0058, decision 13; the index changes cost, never a value).
+pub(crate) fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, frames: usize, gains: &crate::compile::GainIndexes) {
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
     if on_audio_thread() {
         cue_disk_clips(s, t, block);
@@ -46,10 +50,11 @@ pub(crate) fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, pos:
             fx.configure(params);
             fx
         });
+        let index = if clip.gain_env.is_empty() { None } else { gains.envelope(t.id, clip.id) };
         match fx {
-            None => render_clip(s, clip, pos, frames, &mut strip.buf),
+            None => render_clip_with(s, clip, pos, frames, &mut strip.buf, index),
             Some(fx) => mix_clip_fx(frames, &mut strip.buf, &mut strip.clipbuf, fx, |done, n, buf| {
-                render_clip(s, clip, pos.saturating_add(done as i64), n, buf);
+                render_clip_with(s, clip, pos.saturating_add(done as i64), n, buf, index);
             }),
         }
     }
@@ -109,7 +114,15 @@ pub(crate) fn clip_fx_params(s: &Session, clip: u64) -> Option<impl Iterator<Ite
 /// layout-agnostic fold, not a speaker-aware surround matrix: six channels into stereo become
 /// (0 + 2 + 4) / 3 and (1 + 3 + 5) / 3, including LFE if present. Nothing is discarded.
 /// Equal widths map directly; narrower sources retain cyclic duplication (mono to both sides).
+///
+/// The clip's gain is evaluated per sample, anchored to the clip ([`Clip::gain_eval`], ADR 0058
+/// decision 13), so what a sample receives does not depend on how the timeline is cut into blocks.
 pub fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>]) {
+    render_clip_with(s, clip, pos, frames, buf, None);
+}
+
+/// [`render_clip`] with the group index of the clip's envelope, when the plan has one.
+fn render_clip_with(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>], index: Option<&[u32]>) {
     let ClipContent::Audio { source, .. } = clip.content else { return };
     let Some(map) = StreamMap::of(clip) else { return };
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
@@ -127,27 +140,29 @@ pub fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &
         Some(_) => Path::Offline,
     };
     let lp = clip_loop(path, map.stretch == 1.0);
+    let gain = ClipGain::new(clip, clip.fade_in, clip.fade_out, index);
+    let clip = Span { clip, gain: &gain, pos, i0, i1 };
     match (audio.disk.as_deref(), path) {
         (None, _) => match lp {
-            Loop::Direct => mix_clip_direct(clip, pos, i0, i1, buf, &audio.buffer.channels, map.offset),
+            Loop::Direct => mix_clip_direct(&clip, buf, &audio.buffer.channels, map.offset),
             Loop::Channels => {
                 let (mut src, reader) = (Memory(&audio.buffer.channels), map.reader());
-                mix_clip_channels(clip, pos, i0, i1, buf, audio.buffer.channels.len(), |c, k| read_one(&reader, &mut src, c, k));
+                mix_clip_channels(&clip, buf, audio.buffer.channels.len(), |c, k| read_one(&reader, &mut src, c, k));
             }
             Loop::Frames => {
                 let (mut src, reader) = (Memory(&audio.buffer.channels), map.reader());
-                mix_clip(clip, pos, i0, i1, buf, audio.buffer.channels.len(), |k, first, out| reader.read(k, &mut src, first, out));
+                mix_clip(&clip, buf, audio.buffer.channels.len(), |k, first, out| reader.read(k, &mut src, first, out));
             }
         },
         (Some(d), Path::Ring) => {
-            let k0 = isect.start.saturating_sub(clip.start);
+            let k0 = isect.start.saturating_sub(clip.clip.start);
             match d.stream(&map, k0, i1.saturating_sub(i0)) {
-                Some(ring) if lp == Loop::Frames => mix_clip(clip, pos, i0, i1, buf, d.channels(), |k, first, out| {
+                Some(ring) if lp == Loop::Frames => mix_clip(&clip, buf, d.channels(), |k, first, out| {
                     for (c, o) in out.iter_mut().enumerate() {
                         *o = ring.get(first + c, k);
                     }
                 }),
-                Some(ring) => mix_clip_channels(clip, pos, i0, i1, buf, d.channels(), |c, k| ring.get(c, k)),
+                Some(ring) => mix_clip_channels(&clip, buf, d.channels(), |c, k| ring.get(c, k)),
                 None => d.underrun(&map, k0),
             }
         }
@@ -155,9 +170,9 @@ pub fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &
             let reader = map.reader();
             d.with_sync_source(|src| {
                 if lp == Loop::Frames {
-                    mix_clip(clip, pos, i0, i1, buf, d.channels(), |k, first, out| reader.read(k, src, first, out));
+                    mix_clip(&clip, buf, d.channels(), |k, first, out| reader.read(k, src, first, out));
                 } else {
-                    mix_clip_channels(clip, pos, i0, i1, buf, d.channels(), |c, k| read_one(&reader, src, c, k));
+                    mix_clip_channels(&clip, buf, d.channels(), |c, k| read_one(&reader, src, c, k));
                 }
             });
         }
@@ -207,11 +222,58 @@ fn read_one<S: transit_model::disk::ClipSource + ?Sized>(reader: &transit_model:
     one[0]
 }
 
+/// One clip block's frames `i0..i1` of a block at `pos`, with the clip's prepared gain path.
+struct Span<'a> {
+    clip: &'a Clip,
+    gain: &'a ClipGain<'a>,
+    pos: Samples,
+    i0: usize,
+    i1: usize,
+}
+
+#[cfg(test)]
+std::thread_local! {
+    /// Test seam: the most steps a clip envelope's cursor took for one sample on this thread (ADR
+    /// 0058, decision 2's bounded traversal: at most one group crossing per sample).
+    pub(crate) static MOST_CLIP_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The clip gain is computed per sample into a stack buffer this many samples at a time, once for all
+/// of the clip's channels (ADR 0058, decision 13); the length changes cost, never a value.
+const GAIN_CHUNK: usize = 64;
+
+impl Span<'_> {
+    /// For each run of up to [`GAIN_CHUNK`] frames in `i0..i1`: the run's first frame, its first clip
+    /// time and the clip gain of each of its samples (`gains[j]` is the gain of frame `i + j`, at clip
+    /// time `rel0 + j`).
+    #[inline(always)]
+    fn chunks(&self, mut each: impl FnMut(usize, Samples, &[f32])) {
+        let mut gains = [0.0f32; GAIN_CHUNK];
+        let mut i = self.i0;
+        while i < self.i1 {
+            let n = (self.i1 - i).min(GAIN_CHUNK);
+            let rel0 = self.pos.saturating_add(i as i64).saturating_sub(self.clip.start);
+            let g = &mut gains[..n];
+            let _steps = self.gain.fill(rel0, g);
+            #[cfg(test)]
+            MOST_CLIP_STEPS.with(|m| m.set(m.get().max(_steps)));
+            each(i, rel0, g);
+            i += n;
+        }
+    }
+}
+
+/// Clip time `rel0 + j`.
+#[inline(always)]
+fn at_rel(rel0: Samples, j: usize) -> Samples {
+    rel0.saturating_add(j as i64)
+}
+
 /// [`mix_clip_channels`] for an in-memory clip with a stretch of exactly 1: source channel `c` at clip
 /// time `k` is frame `offset + content_pos(k)` of `src[c]` (0 before the first frame and past the
 /// last), the same samples [`transit_model::disk::ClipReader::read`] gives at q = 1 (pinned against the
 /// pre-#604 loop by `clip_direct_tests`). Each channel's slice is taken once per block.
-fn mix_clip_direct(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [Vec<f32>], src: &[Vec<f32>], offset: Samples) {
+fn mix_clip_direct(span: &Span<'_>, buf: &mut [Vec<f32>], src: &[Vec<f32>], offset: Samples) {
     #[inline(always)]
     fn at(s: &[f32], offset: Samples, rel: Samples) -> f32 {
         usize::try_from(offset.saturating_add(rel)).ok().and_then(|i| s.get(i)).copied().unwrap_or(0.0)
@@ -221,80 +283,59 @@ fn mix_clip_direct(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [V
     if nsrc == 0 || ndst == 0 {
         return;
     }
-    if nsrc <= ndst {
+    let clip = span.clip;
+    span.chunks(|i, rel0, gains| {
         for (ch, dst) in buf.iter_mut().enumerate() {
-            let s = src[ch % nsrc].as_slice();
-            gain_segments(clip, pos, i0, i1, |k, rel, gain| {
-                if let Some(d) = dst.get_mut(k) {
-                    *d += at(s, offset, clip.content_pos(rel)) * gain;
+            let Some(dst) = dst.get_mut(i..i + gains.len()) else { continue };
+            if nsrc <= ndst {
+                let s = src[ch % nsrc].as_slice();
+                for (j, (d, &gain)) in dst.iter_mut().zip(gains).enumerate() {
+                    // The summing rule (ADR 0058, decision 5): a zero gain adds nothing.
+                    if gain != 0.0 {
+                        *d += at(s, offset, clip.content_pos(at_rel(rel0, j))) * gain;
+                    }
                 }
-            });
-        }
-    } else {
-        for (ch, dst) in buf.iter_mut().enumerate() {
-            let contributors = (nsrc - 1 - ch) / ndst + 1;
-            gain_segments(clip, pos, i0, i1, |k, rel, gain| {
-                let rel = clip.content_pos(rel);
-                let v = (ch..nsrc).step_by(ndst).map(|c| at(&src[c], offset, rel)).sum::<f32>() / contributors as f32;
-                if let Some(d) = dst.get_mut(k) {
-                    *d += v * gain;
+            } else {
+                let contributors = (nsrc - 1 - ch) / ndst + 1;
+                for (j, (d, &gain)) in dst.iter_mut().zip(gains).enumerate() {
+                    if gain != 0.0 {
+                        let rel = clip.content_pos(at_rel(rel0, j));
+                        let v = (ch..nsrc).step_by(ndst).map(|c| at(&src[c], offset, rel)).sum::<f32>() / contributors as f32;
+                        *d += v * gain;
+                    }
                 }
-            });
+            }
         }
-    }
+    });
 }
 
 /// Sum frames `i0..i1` of a block at `pos` of `clip` into `buf`, with its gain, reading source channel
 /// `c` at clip time `k` through `fetch(c, k)` (`nsrc` channels), one destination channel at a time:
 /// the loop from before #604, for reads that are one sample each (the ring, a direct offline read).
-fn mix_clip_channels(
-    clip: &Clip,
-    pos: Samples,
-    i0: usize,
-    i1: usize,
-    buf: &mut [Vec<f32>],
-    nsrc: usize,
-    mut fetch: impl FnMut(usize, Samples) -> f32,
-) {
+fn mix_clip_channels(span: &Span<'_>, buf: &mut [Vec<f32>], nsrc: usize, mut fetch: impl FnMut(usize, Samples) -> f32) {
     if nsrc == 0 {
         return;
     }
     let ndst = buf.len();
-    for (ch, dst) in buf.iter_mut().enumerate() {
-        let contributors = if nsrc > ndst { (nsrc - 1 - ch) / ndst + 1 } else { 1 };
-        gain_segments(clip, pos, i0, i1, |k, rel, gain| {
-            let v =
-                if nsrc > ndst { (ch..nsrc).step_by(ndst).map(|c| fetch(c, rel)).sum::<f32>() / contributors as f32 } else { fetch(ch % nsrc, rel) };
-            if let Some(d) = dst.get_mut(k) {
+    span.chunks(|i, rel0, gains| {
+        for (ch, dst) in buf.iter_mut().enumerate() {
+            let Some(dst) = dst.get_mut(i..i + gains.len()) else { continue };
+            let contributors = if nsrc > ndst { (nsrc - 1 - ch) / ndst + 1 } else { 1 };
+            for (j, (d, &gain)) in dst.iter_mut().zip(gains).enumerate() {
+                // The summing rule (ADR 0058, decision 5): a zero gain adds nothing.
+                if gain == 0.0 {
+                    continue;
+                }
+                let rel = at_rel(rel0, j);
+                let v = if nsrc > ndst {
+                    (ch..nsrc).step_by(ndst).map(|c| fetch(c, rel)).sum::<f32>() / contributors as f32
+                } else {
+                    fetch(ch % nsrc, rel)
+                };
                 *d += v * gain;
             }
-        });
-    }
-}
-
-/// For each frame `k` in `i0..i1` of a block at `pos`, its clip time and the clip gain there: the gain
-/// is evaluated every 32 samples and interpolated (fades and envelopes stay smooth), as every clip
-/// render does.
-#[inline(always)]
-fn gain_segments(clip: &Clip, pos: Samples, i0: usize, i1: usize, mut each: impl FnMut(usize, Samples, f32)) {
-    const STEP: usize = 32;
-    let mut i = i0;
-    while i < i1 {
-        let seg_end = (i + STEP).min(i1);
-        let rel0 = pos.saturating_add(i as i64).saturating_sub(clip.start);
-        // The last sample of this step, not the first sample of the next one, so a breakpoint
-        // on the boundary does not ramp the audio before it.
-        let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);
-        let g0 = clip.gain_at(rel0);
-        let g1 = clip.gain_at(rel1.min(clip.length));
-        let n = (seg_end - i).saturating_sub(1).max(1) as f32;
-        for k in i..seg_end {
-            let rel = pos.saturating_add(k as i64).saturating_sub(clip.start);
-            let t = (k - i) as f32 / n;
-            each(k, rel, g0 + (g1 - g0) * t);
         }
-        i = seg_end;
-    }
+    });
 }
 
 /// Source channels one read of a clip fetches together (the reader then computes each tap's
@@ -305,30 +346,22 @@ const FRAME: usize = 32;
 /// Sum frames `i0..i1` of a block at `pos` of `clip` into `buf`, with its gain, reading source
 /// channels `first..first + out.len()` at clip time `k` into `out` through `fetch(k, first, out)`
 /// (`nsrc` channels).
-fn mix_clip(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [Vec<f32>], nsrc: usize, mut fetch: impl FnMut(Samples, usize, &mut [f32])) {
+fn mix_clip(span: &Span<'_>, buf: &mut [Vec<f32>], nsrc: usize, mut fetch: impl FnMut(Samples, usize, &mut [f32])) {
     if nsrc == 0 {
         return;
     }
-    // Gain is evaluated every 32 samples and interpolated (fades and envelopes stay smooth).
-    const STEP: usize = 32;
     let ndst = buf.len();
     let mut frame = [0.0f32; FRAME];
-    let mut i = i0;
-    while i < i1 {
-        let seg_end = (i + STEP).min(i1);
-        let rel0 = pos.saturating_add(i as i64).saturating_sub(clip.start);
-        // The last sample of this step, not the first sample of the next one, so a breakpoint
-        // on the boundary does not ramp the audio before it.
-        let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);
-        let g0 = clip.gain_at(rel0);
-        let g1 = clip.gain_at(rel1.min(clip.length));
-        let n = (seg_end - i).saturating_sub(1).max(1) as f32;
-        for k in i..seg_end {
+    let whole = nsrc <= FRAME;
+    span.chunks(|i, rel0, gains| {
+        for (j, &gain) in gains.iter().enumerate() {
+            // The summing rule (ADR 0058, decision 5): a zero gain adds nothing.
+            if gain == 0.0 {
+                continue;
+            }
             // Clip time; a looped clip (ADR 0019) reads its content modulo the loop range.
-            let rel = pos.saturating_add(k as i64).saturating_sub(clip.start);
-            let t = (k - i) as f32 / n;
-            let gain = g0 + (g1 - g0) * t;
-            let whole = nsrc <= FRAME;
+            let rel = at_rel(rel0, j);
+            let k = i + j;
             if whole {
                 fetch(rel, 0, &mut frame[..nsrc]);
             }
@@ -353,8 +386,7 @@ fn mix_clip(clip: &Clip, pos: Samples, i0: usize, i1: usize, buf: &mut [Vec<f32>
                 }
             }
         }
-        i = seg_end;
-    }
+    });
 }
 
 /// Render only one track's clips (no mixer processing) — Consolidate.
@@ -372,7 +404,7 @@ pub fn render_clips(s: &Session, track: TrackId, range: Range) -> Vec<Vec<f32>> 
         match fx {
             None => render_clip(s, c, range.start, len, &mut out),
             Some(fx) => {
-                // Render the full range first to preserve its fade-interpolation boundaries.
+                // The whole range first, then through the clip effect in its bounded chunks.
                 let mut raw = vec![vec![0.0; len]; out.len()];
                 render_clip(s, c, range.start, len, &mut raw);
                 mix_clip_fx(len, &mut out, &mut clipbuf, fx, |done, n, buf| {
