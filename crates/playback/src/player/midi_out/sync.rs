@@ -1021,10 +1021,12 @@ impl Sender {
         }
     }
 
-    /// The first whole sample inside the bar line a port waiting for a bar line
-    /// ([`Status::WaitingForBar`]) will start on (a line within half a sample before a sample is
-    /// on it, as [`timing::on_or_after`] judges), so a tempo map names that sample as the line's
-    /// own bar; `None` in any other state, or when its lap holds no bar line.
+    /// A whole sample inside the bar that starts at the bar line a port waiting for a bar line
+    /// ([`Status::WaitingForBar`]) will start on: the line rounded up past half a sample (a line
+    /// within half a sample before a sample is on it, as [`timing::on_or_after`] judges), so a
+    /// tempo map names that sample as the line's own bar. It is the first or the second sample
+    /// inside the bar (half a sample to one and a half after the line), not always the
+    /// first. `None` in any other state, or when its lap holds no bar line.
     #[must_use]
     pub fn bar_target(&self, port: usize, now_ns: u64) -> Option<i64> {
         if self.status(port, now_ns) != Status::WaitingForBar {
