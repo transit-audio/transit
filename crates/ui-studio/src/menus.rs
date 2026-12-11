@@ -18,9 +18,18 @@ impl StudioApp {
         if self.record_engaged_flag() && matches!(id, "session.new" | "session.open" | "app.quit") {
             let _ = self.admit(crate::host::Cause::Stop);
         }
-        if matches!(id, "session.new" | "session.open" | "app.quit") && self.unsaved_changes() {
-            self.dialog = Some(Dialog::SaveChanges { then: (id.into(), params) });
-            return;
+        if matches!(id, "session.new" | "session.open" | "app.quit") {
+            let checked = std::time::Instant::now();
+            if self.unsaved_changes() {
+                if id == "app.quit" {
+                    self.note_close_asked(checked.elapsed());
+                }
+                self.dialog = Some(Dialog::SaveChanges { then: (id.into(), params) });
+                return;
+            }
+            if id == "app.quit" {
+                log::info!("close: no unsaved changes (checked in {} ms)", checked.elapsed().as_millis());
+            }
         }
         let _ = self.run(id, params);
     }
@@ -93,7 +102,7 @@ pub fn menu_bar(app: &mut StudioApp, ui: &mut egui::Ui) {
                     ui.separator();
                     if ui.add(crate::chrome::MenuRow::new("Quit")).clicked() {
                         ui.close();
-                        app.run_or_ask("app.quit", json!({}));
+                        app.request_close();
                     }
                 });
                 app.arrange.bar_menu.push(crate::mixer::MenuItem::at(ui, "File".into(), String::new(), file_menu.response.rect));
@@ -759,6 +768,15 @@ pub fn dialogs(app: &mut StudioApp, ctx: &egui::Context) {
         Some(crate::chrome::Choice::Cancel) => Some(0),
         None => None,
     };
+    if then.0 == "app.quit"
+        && let Some(n) = choice
+    {
+        app.note_close_answered(match n {
+            1 => "Save",
+            2 => "Don't Save",
+            _ => "Cancel",
+        });
+    }
     let ran = match choice {
         Some(1) => {
             app.dialog = None;

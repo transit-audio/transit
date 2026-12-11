@@ -341,7 +341,7 @@ fn a_queued_sampler_offer_is_refused_behind_a_dialog() {
 fn every_dialog_flag_is_in_the_mask() {
     use crate::sampler_panel::{PadsView, kit_load, kit_presets};
     type Set = fn(&mut StudioApp);
-    let sets: [(&str, Set); 17] = [
+    let sets: [(&str, Set); 18] = [
         ("save changes", |a| a.dialog = Some(Dialog::SaveChanges { then: ("session.new".into(), json!({})) })),
         ("delete tracks", |a| a.dialog = Some(Dialog::DeleteTracks { tracks: Vec::new(), clips: false })),
         ("export audio", |a| a.dialog = Some(Dialog::Bounce)),
@@ -384,6 +384,8 @@ fn every_dialog_flag_is_in_the_mask() {
             v.kit.pending = Some(kit_presets::Pending { file: "k".into(), name: "k".into(), step: false, detail: String::new() });
             a.builtin_editor.devices.sampler.views.insert(1, v);
         }),
+        // #789: closing holds the app from its first frame.
+        ("closing", StudioApp::begin_close),
         ("none", |_| {}),
     ];
     let mut seen = Vec::new();
@@ -400,10 +402,11 @@ fn every_dialog_flag_is_in_the_mask() {
         seen.push(m);
     }
     // The census: every call that draws a dialog, by file. A new one changes a count here.
-    let calls = ["theme::modal_window(", "chrome::modal(", "modal_with(", "chrome::raw_modal("];
-    let expected: [(&str, usize); 12] = [
+    let calls = ["theme::modal_window(", "chrome::modal(", "modal_with(", "chrome::raw_modal(", "chrome::status_modal("];
+    let expected: [(&str, usize); 13] = [
         ("about.rs", 1),
         ("bounce_in_place.rs", 2),
+        ("closing.rs", 1),
         ("dawproject.rs", 1),
         ("finish.rs", 5),
         ("hardware_ui.rs", 1),

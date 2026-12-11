@@ -18,6 +18,7 @@
 mod admission;
 pub(crate) use admission::{Admission, Cause, reply};
 mod autosave;
+pub(crate) use autosave::AutosaveClose;
 #[cfg(test)]
 mod behavior_tests;
 #[cfg(test)]
@@ -96,7 +97,7 @@ use transit_playback::reopen::ReopenCause;
 use transit_playback::{CountIn, OutputTrouble, Player};
 use transit_time::{Range, Samples};
 
-/// What [`StudioApp::shut_down`] achieved (issue #104).
+/// What [`StudioApp::shut_down`] (the quit order, `crate::closing`) achieved (issue #104).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShutDown {
     /// Plug-in hosting shut down cleanly ([`transit_engine::shutdown_plugin_hosts`]).
@@ -133,23 +134,6 @@ impl StudioApp {
         } else {
             self.recorder = None;
         }
-    }
-
-    /// The quit order (E5, issue #104): close the session's autosave (unsaved changes stay in it
-    /// unless the user chose Quit), finish any take and hand the input back to the player, release
-    /// the player and its plug-in instances, shut plug-in hosting down, then end the native ASIO
-    /// host thread (its driver released on that thread). Used by the quit, a
-    /// lost graphics device and a panic on the UI thread, under a watchdog
-    /// ([`transit_engine::emergency`]).
-    pub fn shut_down(&mut self) -> ShutDown {
-        let autosaved = self.close_autosave();
-        let _ = self.admit(admission::Cause::Shutdown);
-        let clean = transit_engine::shutdown_plugin_hosts();
-        // With the streams closed, the native ASIO host releases its driver on its own thread
-        // before the process ends (#363); a no-op when it never started. Last: a driver call it is
-        // blocked in can hold it for up to ten seconds.
-        transit_playback::devices::release_native_drivers();
-        ShutDown { clean, autosaved }
     }
 
     /// The step's receipts (H1): admission steps 2 to 4 (drain, refresh, the queued deliveries)

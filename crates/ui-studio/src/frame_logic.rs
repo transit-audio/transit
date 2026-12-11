@@ -15,6 +15,10 @@ impl StudioApp {
 
     /// Run a command; errors go to the status line. Plug-in state is captured before saves.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // Nothing is edited into a session that is going away (#789).
+        if self.closing() {
+            return Err(crate::closing::REFUSED.into());
+        }
         self.before_height_command(id);
         if matches!(id, "transport.stop" | "transport.pause") {
             if !self.midi_transport.dispatching
@@ -342,6 +346,16 @@ impl StudioApp {
         if ctx.current_pass_index() > 0 {
             return;
         }
+        // Closing is certain (#789): from here every frame runs one step of the quit order and
+        // nothing else, so the window keeps painting and nothing is written after the final save.
+        if self.quit_requested {
+            self.begin_close();
+        }
+        if self.closing() {
+            self.close_frame(ctx);
+            return;
+        }
+        self.retry_close_after_stop();
         self.admission_frame_boundary();
         // The host's monotonic time for this frame (owed-Stop deadlines): an actual monotonic
         // clock, never the window's frame time (ADR 0062 section 4, Timing).
@@ -425,6 +439,11 @@ impl StudioApp {
     /// modifiers a synthetic gesture holds (`ui.drag {alt: true}`) applied to the frame's input.
     pub fn raw_input_hook(&mut self, raw: &mut egui::RawInput) {
         arrange::track_height::bound_raw_wheel(raw);
+        // While closing (#789) no press reaches anything; the closing dialog asks nothing.
+        if self.closing() {
+            raw.events.retain(|e| !crate::modal::opening_drops(e));
+            return;
+        }
         // The frame a dialog opens in takes no input (#770); queued synthetic input waits for the
         // next one.
         if self.modal_input(raw) {
@@ -559,7 +578,7 @@ impl StudioApp {
         // The Instrument view's remove question is a dialog drawn here, before the keys it holds.
         crate::sampler_panel::instrument::keyboard::confirm(self, &ctx);
         self.sync_modal(&ctx);
-        let modal = crate::modal::up(&ctx);
+        let modal = crate::modal::up(&ctx) || self.closing();
         self.background_releases(&ctx, modal);
         if !modal {
             self.background_keys(&ctx);
@@ -585,7 +604,10 @@ impl StudioApp {
             mixer::panes(self, ui);
         }
         clip_inspector::panel(self, ui, roll);
-        splash::advance_open(self, &ctx);
+        // No device opens while transit closes (#789).
+        if !self.closing() {
+            splash::advance_open(self, &ctx);
+        }
         if splash::update(self, &ctx) {
             splash::show(self, ui);
         } else if self.ui.mixer_full {
@@ -608,6 +630,7 @@ impl StudioApp {
         midi_monitor::window(self, &ctx);
         midi_learn::window(self, &ctx);
         builtin_editor::windows(self, &ctx);
+        closing::dialog(self, &ctx); // #789: over the dialogs, once closing has run a moment
         arrange::track_height::boundaries(self, &ctx);
         help::panel(self, &ctx); // last, so it sees the control hovered in this frame
         crate::chrome::focus_ring(&ctx); // over everything, around the widget the keyboard focused

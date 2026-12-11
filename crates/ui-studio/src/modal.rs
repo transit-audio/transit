@@ -215,6 +215,7 @@ impl crate::StudioApp {
         bit(load, 15);
         bit(zone, 16);
         bit(replace, 17);
+        bit(self.closing(), 18);
         // A new dialog: give it a bit here and a row in `modal_hold_tests::every_dialog_flag_is_in_the_mask`
         // (its call-site census fails until both are done).
         m
@@ -231,7 +232,8 @@ impl crate::StudioApp {
     /// that can ask for one).
     pub(crate) fn sync_modal(&self, ctx: &Context) {
         let _ = typed_last_frame(ctx); // installs the field memory `held` reads
-        if self.modal_opening() {
+        // Closing (#789) holds the app from its first frame, before its dialog shows.
+        if self.modal_opening() || self.closing() {
             mark(ctx);
         }
     }

@@ -78,8 +78,9 @@ impl transit_ui_studio::debug_log::LogControl for LoggerControl {
 }
 
 /// The studio, the logger, the preferences checkpoint, the graphics device watch (issue #104)
-/// and, once it has run, whether the quit order shut plug-in hosting down cleanly; last, the main
-/// window's native handle for the cursor query at a file drop (`drop_cursor`; 0: none, off Windows).
+/// and, once it has run, whether the quit order shut plug-in hosting down cleanly; the main
+/// window's native handle for the cursor query at a file drop (`drop_cursor`; 0: none, off Windows);
+/// last, the shutdown watchdog while the staged quit runs across frames (#789).
 struct App(
     StudioApp,
     Option<&'static logging::AppLogger>,
@@ -87,15 +88,45 @@ struct App(
     Arc<shutdown::DeviceWatch>,
     Option<transit_ui_studio::host::ShutDown>,
     isize,
+    Option<transit_engine::emergency::Watchdog>,
 );
 
 impl App {
     fn new(studio: StudioApp, logger: Option<&'static logging::AppLogger>, device_watch: Arc<shutdown::DeviceWatch>) -> App {
-        App(studio, logger, PrefsCheckpoint::default(), device_watch, None, 0)
+        App(studio, logger, PrefsCheckpoint::default(), device_watch, None, 0, None)
     }
 
-    /// The quit order, once, under the shutdown watchdog (issue #104): preferences, then the
-    /// studio's own order (E5: autosave, input, player, plug-in hosting). Says whether plug-in
+    /// The staged quit (#789) runs in the studio's frames while the window paints; this arms the
+    /// shutdown watchdog and saves the preferences when it starts (first, as the one-shot order
+    /// does, so a watchdog exit keeps them) and, when it is done, saves them again only if they
+    /// changed meanwhile (the window can still be moved or resized), records the result and closes
+    /// the window. True once the window may close.
+    fn drive_close(&mut self) -> bool {
+        if !self.0.closing() {
+            return false;
+        }
+        if self.4.is_none() && self.6.is_none() {
+            self.6 = Some(transit_engine::emergency::Watchdog::arm("shutdown", transit_engine::emergency::SHUTDOWN_BOUND));
+            self.2.save_now(&self.0.ui, save_prefs);
+        }
+        let Some(result) = self.0.closed() else { return false };
+        if self.4.is_none() {
+            self.2.save_if_changed(&self.0.ui, save_prefs);
+            if let Some(logger) = self.1 {
+                logger.report_audio_thread();
+            }
+            self.4 = Some(result);
+            shutdown::record(result);
+            // Disarmed only now: the exit hook that follows ends the process (unclean) or returns.
+            self.6 = None;
+        }
+        true
+    }
+
+    /// The quit order, once, under the shutdown watchdog (issue #104), for the paths with no frame
+    /// to come (a lost device, a panic, an exit hook before the staged quit finished): preferences,
+    /// then the studio's own order run blocking (E5: autosave, input, player, plug-in hosting; a
+    /// staged quit under way goes on from its step). Says whether plug-in
     /// hosting shut down cleanly and whether an autosave was written. The watchdog may end the process inside it, cutting an autosave short;
     /// the previous autosave and the last save stand then.
     fn shut_down(&mut self) -> transit_ui_studio::host::ShutDown {
@@ -114,6 +145,7 @@ impl App {
         });
         let result = transit_ui_studio::host::ShutDown { clean, autosaved };
         self.4 = Some(result);
+        self.6 = None;
         shutdown::record(result);
         result
     }
@@ -167,11 +199,13 @@ impl eframe::App for App {
             ctx.data_mut(|d| d.insert_temp(id, true));
             ctx.set_fonts(fonts::definitions());
         }
-        if self.0.quit_requested {
+        // The window closes once the staged quit is done (#789); until then a close request is
+        // held and asks once (the save question when there are unsaved changes, else it starts closing).
+        if self.drive_close() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if ctx.input(|i| i.viewport().close_requested()) && self.0.unsaved_changes() {
+        } else if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.0.run_or_ask("app.quit", serde_json::json!({}));
+            self.0.request_close();
         }
         // Maximize after the window exists: `with_maximized` on Windows only sets the WS_MAXIMIZE
         // style at creation, so the window reports maximized yet keeps its normal size.
@@ -200,8 +234,10 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         // E5 quit order (copied from `apps/soundcraft`, now `StudioApp::shut_down`): finish any
         // take and hand the input back to the player, then release the player's plugin instances,
-        // then shut plugin hosting down. If that was not clean, a normal exit would run the unload
-        // code of plug-in binaries that never had their module exit (issue #104).
+        // then shut plugin hosting down. The staged quit (#789) normally ran it in the frames already
+        // and its result is recorded; otherwise it runs here, blocking. If that was not clean, a
+        // normal exit would run the unload code of plug-in binaries that never had their module
+        // exit (issue #104).
         if !self.shut_down().clean {
             transit_engine::emergency::end_process(false);
         }
@@ -259,6 +295,22 @@ struct PrefsCheckpoint {
 }
 
 impl PrefsCheckpoint {
+    /// Saves now and remembers what was saved (the start of closing, #789).
+    fn save_now(&mut self, ui: &UiState, save: impl FnOnce(&UiState) -> bool) {
+        let current = serde_json::to_value(ui).ok();
+        if save(ui) {
+            self.saved = current;
+        }
+    }
+
+    /// Saves only when the preferences differ from what was last saved (the end of closing).
+    fn save_if_changed(&mut self, ui: &UiState, save: impl FnOnce(&UiState) -> bool) {
+        let Ok(current) = serde_json::to_value(ui) else { return };
+        if self.saved.as_ref() != Some(&current) && save(ui) {
+            self.saved = Some(current);
+        }
+    }
+
     fn poll(&mut self, ui: &UiState, now: f64, save: impl FnOnce(&UiState) -> bool) {
         if now < self.next_attempt {
             return;
@@ -894,5 +946,13 @@ mod issue14_tests {
         assert_eq!(saved.window_size, ui.window_size);
         assert_eq!(saved.recent_files, ui.recent_files);
         checkpoint.poll(&ui, 6.0, |_| panic!("unchanged prefs do not write"));
+        // #789: closing saves first, then at its end only what changed meanwhile.
+        ui.window_size = [1300.0, 800.0];
+        checkpoint.save_now(&ui, |ui| config::save_ui(&path, ui).is_ok());
+        assert_eq!(config::load_ui(&path).unwrap().unwrap().window_size, ui.window_size, "saved when closing starts");
+        checkpoint.save_if_changed(&ui, |_| panic!("unchanged at the end of closing: no second write"));
+        ui.window_size = [1310.0, 810.0];
+        checkpoint.save_if_changed(&ui, |ui| config::save_ui(&path, ui).is_ok());
+        assert_eq!(config::load_ui(&path).unwrap().unwrap().window_size, ui.window_size, "a change during closing is saved at its end");
     }
 }

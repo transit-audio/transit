@@ -296,6 +296,21 @@ pub fn rect(r: R4) -> Rect {
     Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3]))
 }
 
+/// Quit ends every render and export under way (#789): the run path's Quit (here, through
+/// [`refuses`]) and the start of closing from any entry path (the control channel's `app.quit` sets
+/// the quit flag directly). Every kind of render job a branch adds is ended here, so closing never
+/// shuts plug-in hosting down under a render still using it.
+pub(crate) fn cancel_renders_for_close(app: &mut StudioApp) {
+    if app.finish.job.is_none() && app.finish.path_job.is_none() && app.finish.consolidated_job.is_none() && app.finish.realtime.running.is_none() {
+        return;
+    }
+    let _ = app.admit(crate::host::Cause::RenderCancel);
+    app.finish.job = None;
+    app.finish.path_job = None;
+    app.finish.consolidated_job = None;
+    app.dialog = None;
+}
+
 /// A session-replacing command while a bounce holds its own copy of the session is refused (two
 /// large sessions could run out of memory); Quit cancels the bounce.
 pub fn refuses(app: &mut StudioApp, id: &str) -> bool {
@@ -303,11 +318,7 @@ pub fn refuses(app: &mut StudioApp, id: &str) -> bool {
         return false;
     }
     if id == "app.quit" {
-        let _ = app.admit(crate::host::Cause::RenderCancel);
-        app.finish.job = None;
-        app.finish.path_job = None;
-        app.finish.consolidated_job = None;
-        app.dialog = None;
+        cancel_renders_for_close(app);
         return false;
     }
     let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");

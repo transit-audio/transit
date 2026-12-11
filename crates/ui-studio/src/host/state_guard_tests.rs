@@ -523,3 +523,6 @@ mod preset;
 
 #[path = "state_guard_saved_tests.rs"]
 mod saved;
+
+#[path = "state_guard_close_tests.rs"]
+mod close;

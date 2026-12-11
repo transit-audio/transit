@@ -65,6 +65,15 @@ pub fn drain(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
+/// While transit closes (#789) every control request is answered "transit is closing" at once.
+pub(crate) fn refuse_while_closing(app: &mut SoundApp) {
+    let Some(rx) = app.control_rx.take() else { return };
+    while let Ok(req) = rx.try_recv() {
+        let _ = req.reply.send(err(crate::closing::REFUSED));
+    }
+    app.control_rx = Some(rx);
+}
+
 fn key_from(name: &str) -> Option<egui::Key> {
     egui::Key::from_name(name).or(match name.to_ascii_lowercase().as_str() {
         "space" => Some(egui::Key::Space),

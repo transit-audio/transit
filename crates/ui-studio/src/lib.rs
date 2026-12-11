@@ -22,6 +22,7 @@ pub mod chrome;
 pub mod chrome_pick;
 pub mod clip_editor;
 pub mod clip_inspector;
+pub mod closing;
 pub mod compressor_panel;
 pub mod control;
 mod dawproject;
@@ -360,6 +361,8 @@ pub struct StudioApp {
     /// The positions the host owns (ADR 0062 section 9, B11).
     positions: host::Positions,
     pub quit_requested: bool,
+    /// Closing transit once the close is certain (#789): the staged quit and its dialog.
+    pub(crate) close: closing::State,
     pub frame_ms: f32,
     last_frame: Option<f64>,
     last_rev: u64,
@@ -548,6 +551,7 @@ impl StudioApp {
             midi_sync: midi_sync::State::default(),
             positions: host::Positions::default(),
             quit_requested: false,
+            close: closing::State::default(),
             frame_ms: 0.0,
             last_frame: None,
             last_rev: 0,

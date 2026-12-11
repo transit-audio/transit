@@ -143,6 +143,20 @@ impl StudioApp {
     /// launch, unless the user quit with Quit; a take still recording is finished and always stays.
     /// True when an autosave was written now.
     pub fn close_autosave(&mut self) -> bool {
+        let mut close = self.begin_close_autosave();
+        let written = close.wait();
+        if close.keep
+            && let Some(e) = close.failure()
+        {
+            self.status.set(format!("Autosave failed: {e}"));
+        }
+        written
+    }
+
+    /// [`StudioApp::close_autosave`] handed to the writer and returned at once (issue #789): the
+    /// staged quit polls the result while the window keeps painting. The plug-in state capture
+    /// for a kept autosave runs here, on this thread, as before.
+    pub(crate) fn begin_close_autosave(&mut self) -> AutosaveClose {
         // Captured before the Stop: a take still under way or still to finalize stays protected.
         let protect_take = self.record_engaged() || self.finalizing();
         if self.record_engaged() {
@@ -158,19 +172,32 @@ impl StudioApp {
                 held.journal.discard();
             }
         }
-        let written = keep && self.capture_plugin_states().is_ok() && self.write_autosave();
-        self.release_autosave(keep);
-        if let Some(w) = &self.autosaver {
-            let _ = w.flush();
+        // The same jobs in the same order as before: the write and its flush, the close, a flush.
+        let mut write = None;
+        if keep
+            && self.capture_plugin_states().is_ok()
+            && let Some(root) = self.autosave_dir.clone()
+        {
+            self.queue_autosave(root);
+            write = self.autosaver.as_ref().map(transit_engine::autosave::Autosaver::begin_flush);
         }
+        let written = if write.is_some() { None } else { Some(false) };
+        self.release_autosave(keep);
+        let closed = self.autosaver.as_ref().map(transit_engine::autosave::Autosaver::begin_flush);
         self.placed_journal = None;
-        written
+        AutosaveClose { keep, write, written, failure: None, closed }
     }
 
     /// Run part of a frame. If it panics, the session is autosaved (once per change) and the app
     /// carries on instead of quitting.
     pub fn guarded(&mut self, f: impl FnOnce(&mut StudioApp)) {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).is_ok() || self.panic_rev == self.engine.revision {
+            return;
+        }
+        // Closing (#789): the session's autosave is already closed (or deleted on Don't Save);
+        // writing one now would leave a recovery folder the user chose not to keep.
+        if self.closing() {
+            log::error!("close: internal error while closing (see above); closing goes on");
             return;
         }
         self.panic_rev = self.engine.revision;
@@ -282,6 +309,55 @@ fn files_folders(plan: &transit_engine::io::Recording) -> Vec<std::path::PathBuf
 fn recovered_with_missing(name: &str, n: usize) -> String {
     let (count, verb) = (super::recording::counted(n, "audio file"), if n == 1 { "is" } else { "are" });
     format!("Recovered “{name}”, but {count} {verb} missing or unreadable. Save it to keep the changes.")
+}
+
+/// The session's autosave close, handed to the writer ([`StudioApp::begin_close_autosave`]).
+pub(crate) struct AutosaveClose {
+    /// Unsaved changes stay in the folder for the next launch.
+    pub(crate) keep: bool,
+    /// The flush after the kept autosave's write, until it answers.
+    write: Option<transit_engine::autosave::FlushWait>,
+    /// Whether that write landed, once known.
+    written: Option<bool>,
+    /// Why it did not land.
+    failure: Option<String>,
+    /// The flush after the folder's close, until it answers.
+    closed: Option<transit_engine::autosave::FlushWait>,
+}
+
+impl AutosaveClose {
+    /// Non-blocking: `Some(written)` once the writer answered both flushes.
+    pub(crate) fn poll(&mut self) -> Option<bool> {
+        if let Some(answer) = self.write.as_ref().and_then(transit_engine::autosave::FlushWait::poll) {
+            self.settle_write(answer);
+        }
+        if self.closed.as_ref().and_then(transit_engine::autosave::FlushWait::poll).is_some() {
+            self.closed = None;
+        }
+        if self.closed.is_none() { self.written } else { None }
+    }
+
+    fn settle_write(&mut self, answer: transit_engine::Result<()>) {
+        self.written = Some(answer.is_ok());
+        self.failure = answer.err().map(|e| e.to_string());
+        self.write = None;
+    }
+
+    /// Why the kept autosave's write failed, once the writer said so.
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
+    }
+
+    /// Blocks until the writer answered both flushes; true when the kept autosave was written.
+    pub(crate) fn wait(&mut self) -> bool {
+        if let Some(w) = self.write.take() {
+            self.settle_write(w.wait());
+        }
+        if let Some(c) = self.closed.take() {
+            let _ = c.wait();
+        }
+        self.written.unwrap_or(false)
+    }
 }
 
 /// What recovery adds when `n` MIDI clips came back from the interrupted recording.
