@@ -93,6 +93,9 @@ use transit_time::{Samples, TempoMap};
 
 mod starts;
 
+#[cfg(test)]
+mod bridge_only_tests;
+
 /// A required running span is missing when a running tick's device frame lies more than this many
 /// span intervals past the newest record (plus the frames a negative output delay sends ahead): the
 /// publisher republishes at least every interval plus one block, so a tick that far ahead means the
@@ -268,7 +271,14 @@ impl Run {
 
     /// Every crossing of this run, and every clock of its bridge, has been sent.
     fn exhausted(&self) -> bool {
-        self.bridge.left() <= 0 && self.exhausted_at(self.k)
+        self.bridge.left() <= 0 && (self.bridge_only() || self.exhausted_at(self.k))
+    }
+
+    /// What is left of a canceled run: the clocks of its bridge, nothing else ([`Self::into_bridge`]).
+    /// It numbers nothing: no run continues from it, and what the runs before it reached passes
+    /// through it to the runs behind it ([`PortClock::current`], [`PortClock::promote`]).
+    fn bridge_only(&self) -> bool {
+        self.end == f64::NEG_INFINITY
     }
 
     /// A run whose transport start is unsent, canceled: nothing of it is kept but the clocks left of
@@ -282,6 +292,9 @@ impl Run {
         self.awaits = false;
         self.catch_up = false;
         self.end = f64::NEG_INFINITY;
+        // Its start's crossing is no crossing reached: the runs behind it take what the runs before
+        // it reached (review r2, a Pattern start canceled with a bridge).
+        self.k = i64::MIN;
         let end = self.bridge.to.ceil() as i64;
         self.cap = Some(self.cap.map_or(end, |cap| cap.min(end)));
         Some(self)
@@ -307,7 +320,7 @@ impl Run {
     /// cannot be counted or timed (no presentation mapping): a reported gap, as before the record.
     fn bridge_into(&self, incoming: &Run, delay_ns: i64, now_ns: u64) -> Option<Bridge> {
         let carried = self.bridge.left().max(0);
-        let own = if self.awaits {
+        let own = if self.awaits || self.bridge_only() {
             0
         } else {
             let prog = self.prog(delay_ns)?;
@@ -417,6 +430,12 @@ impl Runs {
 
     fn back(&self) -> Option<&Run> {
         self.len.checked_sub(1).and_then(|i| self.get(i))
+    }
+
+    /// The newest run a record continues from: the newest that is not only a canceled run's bridge
+    /// ([`Run::bridge_only`]), else the newest.
+    fn latest(&self) -> Option<&Run> {
+        (0..self.len).rev().filter_map(|i| self.get(i)).find(|r| !r.bridge_only()).or_else(|| self.back())
     }
 
     fn iter(&self) -> impl Iterator<Item = &Run> {
@@ -596,7 +615,12 @@ impl PortClock {
             self.ran_out = Some(done.offset);
         }
         if let (Some(done), Some(next)) = (done, self.runs.front_mut()) {
-            if next.continuous {
+            if next.bridge_only() {
+                // It numbers nothing: what the exhausted run reached passes through it.
+                next.k = done.k;
+                next.catch_up = done.catch_up;
+                next.offset = done.offset;
+            } else if next.continuous {
                 if !next.renumbered {
                     next.k = next.k.max(done.k);
                 }
@@ -615,6 +639,16 @@ impl PortClock {
     fn current(&self) -> Option<(&Run, i64, bool, u64)> {
         let (mut reached, mut catch_up, mut offset) = (i64::MIN, false, 0);
         for run in self.runs.iter() {
+            if run.bridge_only() {
+                // A canceled run's bridge clocks go in their turn; it numbers nothing, so what the
+                // runs before it reached passes through to the runs behind it.
+                let (c, o) = (catch_up || run.catch_up, offset.max(run.offset));
+                if run.bridge.left() > 0 {
+                    return Some((run, run.k, c, o));
+                }
+                (reached, catch_up, offset) = (reached.max(run.k), c, o);
+                continue;
+            }
             let (k, c, o) = if run.continuous {
                 (if run.renumbered { run.k } else { run.k.max(reached) }, run.catch_up || catch_up, run.offset.max(offset))
             } else if run.carried {
@@ -641,8 +675,10 @@ impl PortClock {
             && let Some(dropped) = self.runs.pop_back()
         {
             // The incoming run was numbered against the dropped one; one that began at a
-            // discontinuity started a numbering of its own, which the incoming run continues.
-            run.renumbered = !dropped.continuous || dropped.renumbered;
+            // discontinuity started a numbering of its own, which the incoming run continues. A
+            // canceled run's bridge numbers nothing: the incoming run was numbered against the run
+            // before it, still queued ([`Runs::latest`]).
+            run.renumbered = !dropped.bridge_only() && (!dropped.continuous || dropped.renumbered);
             counts.bridged += 1;
             match dropped.bridge_into(&run, delay_ns, now_ns) {
                 Some(bridge) => run.bridge = bridge,
@@ -674,7 +710,10 @@ impl PortClock {
     /// The constant lateness the newest run carries (a continuous or carried run takes the
     /// lateness of the runs before it).
     fn lateness(&self) -> u64 {
-        self.runs.iter().fold(self.ran_out.unwrap_or(0), |o, r| if r.continuous || r.carried { r.offset.max(o) } else { r.offset })
+        self.runs
+            .iter()
+            .filter(|r| !r.bridge_only())
+            .fold(self.ran_out.unwrap_or(0), |o, r| if r.continuous || r.carried { r.offset.max(o) } else { r.offset })
     }
 
     /// The clock runs on: a run that is neither ended by a Stop or jump (capped at its boundary) nor
@@ -1275,7 +1314,7 @@ impl Sender {
         if !p.config.clock {
             return;
         }
-        let Some(latest) = p.clock.runs.back() else { return };
+        let Some(latest) = p.clock.runs.latest() else { return };
         let (anchor, approximate) = match event.host_ns {
             Some(_) => (*event, false),
             None => match latest.lend(event) {
@@ -1311,7 +1350,7 @@ impl Sender {
         if !p.config.clock {
             return;
         }
-        let Some(latest) = p.clock.runs.back() else { return };
+        let Some(latest) = p.clock.runs.latest() else { return };
         let (anchor, approximate) = match event.host_ns {
             Some(_) => (*event, false),
             None => match latest.lend(event) {
