@@ -278,17 +278,23 @@ pub fn edit_notes<R>(seq: &mut Sequence, edit: impl FnOnce(&mut [Note]) -> R) ->
 ///
 /// `before` and `after` are the same notes (same order, same length) before and after an edit
 /// such as [`transpose`]. A [`CtrlKind::PolyPressure`] event belongs to the first note in `before`
-/// with the same key and channel whose span `start..end` holds the event's tick; when that note's
-/// pitch changed, the event takes the note's new pitch (so it is clamped exactly as the note is).
-/// Pressure no note owns, and pressure of notes that did not change, stays. Does nothing when the
-/// two slices differ in length. Use it through [`edit_notes`].
+/// with the same key and channel whose span `start..end` holds the event's tick; when no span holds
+/// it, to the first such note that ends exactly at the tick (recorded aftertouch often ends with a
+/// 0 at the release, which the half-open span leaves out). When that note's pitch changed, the
+/// event takes the note's new pitch (so it is clamped exactly as the note is). Pressure no note
+/// owns, and pressure of notes that did not change, stays. Does nothing when the two slices differ
+/// in length. Use it through [`edit_notes`].
 pub fn follow_pitch_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[Note]) {
     if before.len() != after.len() || before.iter().zip(after).all(|(b, a)| b.pitch == a.pitch) {
         return;
     }
     for c in ctrls.iter_mut() {
         let CtrlKind::PolyPressure(key) = c.kind else { continue };
-        let owner = before.iter().position(|n| n.pitch == key && n.channel == c.channel && n.start <= c.tick && c.tick < n.end());
+        let same = |n: &Note| n.pitch == key && n.channel == c.channel;
+        let owner = before
+            .iter()
+            .position(|n| same(n) && n.start <= c.tick && c.tick < n.end())
+            .or_else(|| before.iter().position(|n| same(n) && n.end() == c.tick));
         if let Some(i) = owner {
             c.kind = CtrlKind::PolyPressure(after[i].pitch);
         }
