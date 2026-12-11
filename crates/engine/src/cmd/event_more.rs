@@ -283,10 +283,13 @@ fn select_split(e: &mut Engine, p: &Value) -> Result<Value> {
         if !split || hit.is_empty() {
             continue;
         }
+        // Channel-wide controllers are copied; poly aftertouch for the moved pitches moves.
+        let (hit_ctrls, rest_ctrls) = transit_midi::ops::split_ctrls(&sequence.ctrls, from, to);
         if let Some(cl) = s.find_clip_mut(cid)
             && let ClipContent::Midi { sequence } = &mut cl.content
         {
             sequence.notes = rest;
+            sequence.ctrls = rest_ctrls;
         }
         let nt = match new_tracks.get(&t.0) {
             Some(x) => *x,
@@ -299,7 +302,7 @@ fn select_split(e: &mut Engine, p: &Value) -> Result<Value> {
         };
         let mut nc = c.clone();
         nc.id = s.new_clip_id();
-        nc.content = ClipContent::Midi { sequence: transit_midi::Sequence { notes: hit, ctrls: Vec::new() } };
+        nc.content = ClipContent::Midi { sequence: transit_midi::Sequence { notes: hit, ctrls: hit_ctrls } };
         crate::edit::place_clip(s, nt, nc);
     }
     Ok(json!({"matched": matched, "split": split, "tracks": new_tracks.values().collect::<Vec<_>>()}))

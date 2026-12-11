@@ -8,6 +8,10 @@ fn poly(tick: i64, key: u8, value: i32) -> CtrlEvent {
     CtrlEvent { tick, channel: 0, kind: CtrlKind::PolyPressure(key), value }
 }
 
+fn chan(tick: i64, kind: CtrlKind, value: i32) -> CtrlEvent {
+    CtrlEvent { tick, channel: 0, kind, value }
+}
+
 /// Notes 60 (0..480), 64 (0..480) and 60 again (960..1440, a second note on the same key), with
 /// aftertouch on each, one event no note owns (key 72) and one after note 60's first span.
 fn fixture() -> (Engine, u64) {
@@ -84,4 +88,44 @@ fn constrain_moves_pressure_with_the_notes_it_snaps() {
     assert_ne!(snapped, 64);
     assert_eq!(keys(&mut e, clip)[1], (100, CtrlKind::PolyPressure(snapped)));
     assert_eq!(keys(&mut e, clip)[0], (100, CtrlKind::PolyPressure(60)));
+}
+
+fn split_fixture() -> (Engine, u64) {
+    let (mut e, clip) = fixture();
+    let seq = seq_mut(&mut e, ClipId(clip), "test").unwrap();
+    seq.ctrls.push(chan(0, CtrlKind::Program, 5));
+    seq.ctrls.push(chan(50, CtrlKind::PitchBend, 4000));
+    seq.ctrls.push(chan(60, CtrlKind::ChannelPressure, 70));
+    seq.ctrls.push(chan(70, CtrlKind::Cc(64), 127));
+    (e, clip)
+}
+
+#[test]
+fn select_split_copies_channel_wide_controllers_and_moves_poly_pressure() {
+    let (mut e, clip) = split_fixture();
+    e.execute("edit.select", &json!({"clips": [clip]})).unwrap();
+    e.execute("event.select_split_notes", &json!({"pitch_from": 64, "pitch_to": 127, "action": "split"})).unwrap();
+    let new_clip = e.session().tracks.iter().flat_map(|t| t.clips()).find(|c| c.id.0 != clip).unwrap().clone();
+    let ClipContent::Midi { sequence: moved } = &new_clip.content else { panic!() };
+    let is_chan = |c: &&CtrlEvent| !matches!(c.kind, CtrlKind::PolyPressure(_));
+    assert_eq!(moved.ctrls.iter().filter(is_chan).count(), 4, "{:?}", moved.ctrls);
+    let mut got: Vec<_> = moved.ctrls.iter().filter_map(|c| matches!(c.kind, CtrlKind::PolyPressure(_)).then_some((c.tick, c.kind))).collect();
+    got.sort_by_key(|(t, _)| *t);
+    // Keys 64 and 72 moved with the notes; key 72 had no note, but its pitch is in the range.
+    assert_eq!(got, vec![(100, CtrlKind::PolyPressure(64)), (200, CtrlKind::PolyPressure(72))]);
+    let source = seq_mut(&mut e, ClipId(clip), "test").unwrap().ctrls.clone();
+    assert_eq!(source.iter().filter(is_chan).count(), 4, "channel-wide data stays in the source");
+    assert!(source.iter().all(|c| !matches!(c.kind, CtrlKind::PolyPressure(64 | 72))));
+    assert_eq!(source.iter().filter(|c| matches!(c.kind, CtrlKind::PolyPressure(60))).count(), 3);
+}
+
+#[test]
+fn select_split_undo_restores_both_clips_exactly() {
+    let (mut e, clip) = split_fixture();
+    let before = seq_mut(&mut e, ClipId(clip), "test").unwrap().clone();
+    e.execute("edit.select", &json!({"clips": [clip]})).unwrap();
+    e.execute("event.select_split_notes", &json!({"pitch_from": 64, "pitch_to": 127, "action": "split"})).unwrap();
+    e.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(*seq_mut(&mut e, ClipId(clip), "test").unwrap(), before);
+    assert_eq!(e.session().tracks.iter().flat_map(|t| t.clips()).count(), 1);
 }

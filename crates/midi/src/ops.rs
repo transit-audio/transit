@@ -277,3 +277,16 @@ pub fn follow_pitch_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[N
         }
     }
 }
+
+/// Select/Split Notes for controller data: returns `(events for the split-off clip, events left in
+/// the source)`. Channel-wide events (pitch bend, channel pressure, program change, control
+/// change) are copied to the split-off clip and stay in the source, so both sound the same;
+/// polyphonic aftertouch for a key in `pitch_from..=pitch_to` moves with the notes (bounds are
+/// swapped if reversed, as in [`split_notes`]).
+pub fn split_ctrls(ctrls: &[CtrlEvent], pitch_from: u8, pitch_to: u8) -> (Vec<CtrlEvent>, Vec<CtrlEvent>) {
+    let (lo, hi) = if pitch_from <= pitch_to { (pitch_from, pitch_to) } else { (pitch_to, pitch_from) };
+    let moves = |c: &CtrlEvent| matches!(c.kind, CtrlKind::PolyPressure(k) if (lo..=hi).contains(&k));
+    let hit = ctrls.iter().filter(|c| moves(c) || !matches!(c.kind, CtrlKind::PolyPressure(_))).copied().collect();
+    let rest = ctrls.iter().filter(|c| !moves(c)).copied().collect();
+    (hit, rest)
+}
