@@ -211,6 +211,11 @@ impl Continuation {
             self.offset = self.offset.saturating_add(was.saturating_sub(at));
             return;
         }
+        // An edit after the playhead moves nothing (rule 1.5): today's behavior, so no clip is
+        // continued or suppressed, and a later edit of a sounding clip is heard at once.
+        if was == at {
+            return;
+        }
         let delta = at.saturating_sub(was);
         for e in self.entries.iter_mut().flatten() {
             e.start = e.start.saturating_add(delta);
