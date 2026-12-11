@@ -125,6 +125,20 @@ fn track_controller_lanes_go_into_the_clips_that_cover_them() {
 }
 
 #[test]
+fn a_clip_with_controllers_and_no_notes_is_imported() {
+    // The same shape as a MIDI file track with only program changes and controllers (#676).
+    let lanes = r#"<Lanes track="t1"><Clips><Clip time="0" duration="4">
+      <Points unit="normalized"><Target expression="programChange" channel="0"/><RealPoint time="0" value="0.5"/></Points>
+      <Points unit="normalized"><Target expression="channelController" channel="0" controller="1"/><RealPoint time="1" value="0.5"/></Points>
+    </Clip></Clips></Lanes>"#;
+    let (s, _) = read(&project(PIANO, lanes));
+    let c = only_clip(&s);
+    assert!(seq(c).notes.is_empty());
+    assert!(seq(c).ctrls.iter().any(|e| e.kind == CtrlKind::Program), "{:?}", seq(c).ctrls);
+    assert!(seq(c).ctrls.iter().any(|e| e.kind == CtrlKind::Cc(1)));
+}
+
+#[test]
 fn loops_unroll_and_windows_cut() {
     // One beat of content looped over a 3.5-beat clip; the clip starts half a beat into it.
     let lanes = r#"<Lanes track="t1"><Clips>
