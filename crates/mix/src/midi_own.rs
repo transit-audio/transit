@@ -574,9 +574,10 @@ impl MidiOwnership {
     /// with the same musical content (by identity); the cursor of a clip that is gone or whose
     /// content differs is retired: its backlog discarded, the pedals it held down released at the
     /// next block. A change of the track's real-time properties or MIDI Track Offset retires every
-    /// cursor. An entry goes on with its clip's cursor (at the clip's slot in `new`), its next-clip
-    /// limit taken against `new` from render position `at`; a retired clip's entry ends there.
-    /// Bounded by the clips holding cursors and their events.
+    /// cursor, and so does a change of the track's timebase (its state is cleared there, section
+    /// 7). An entry goes on with its clip's cursor (at the clip's slot in `new`), its next-clip limit
+    /// taken against `new` from render position `at`; a retired clip's entry ends there. Bounded by
+    /// the clips holding cursors and their events.
     pub(crate) fn carry_into(&self, shell: &mut MidiOwnership, old: &Session, new: &Session, id: TrackId, at: Samples) {
         shell.window = self.window;
         shell.last_owed = self.last_owed;
@@ -604,7 +605,8 @@ impl MidiOwnership {
                 let (i, _) = finders.get_mut(usize::from(rack))?.find(ntrack.clips(), from, cursor.id)?;
                 Some((ntrack, i))
             });
-            let kept = found.filter(|&(ntrack, i)| ntrack.clips().get(i).is_some_and(|nclip| same_music(old, otrack, oclip, new, ntrack, nclip)));
+            let kept =
+                found.filter(|&(ntrack, i)| same && ntrack.clips().get(i).is_some_and(|nclip| same_music(old, otrack, oclip, new, ntrack, nclip)));
             match kept {
                 Some((_, i)) => {
                     let to = if rack { shell.own + i } else { i };

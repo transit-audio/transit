@@ -486,3 +486,41 @@ fn a_looped_time_locked_midi_clip_continues_through_its_repeats_with_a_note_acro
         assert_eq!(sorted.iter().map(|g| g.0).collect::<Vec<_>>(), after.iter().map(|g| g.0).collect::<Vec<_>>(), "{label}: in order");
     }
 }
+
+/// A timebase change while an entry plays (review r2: the retirement folded into the entries'
+/// commit had no test of its own): a continued time-locked clip holding the sustain pedal down
+/// (down at its tick 960, before R; up at 9600) is on a track switched to the samples timebase two
+/// seconds after the edit. The adoption retires every cursor of the track (section 7: its state is
+/// cleared there): the entry ends, the pedal the clip held goes up once at the next block's start,
+/// and nothing of the entry sounds after it. Base failure (before the retirement): the entry went
+/// on under a track that no longer takes entries. Control: `same` in `carry_into` ignores the
+/// timebase.
+#[test]
+fn a_timebase_change_while_an_entry_plays_ends_it_and_releases_its_pedal_once() {
+    let notes = (0..10).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect();
+    let seq = Sequence { notes, ctrls: vec![cc(960, CC_SUSTAIN, 127), cc(9_600, CC_SUSTAIN, 0)] };
+    let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, seq)]);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (480_000, converted(&old, &new, 480_000));
+    let mut samples = new.clone();
+    samples.track_mut(t).unwrap().ticks_timebase = false;
+    let switch = at + 96_000;
+    for block in BLOCKS {
+        let label = format!("block {block}");
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        assert_eq!(c.count(Ev::Cc(CC_SUSTAIN, 127)), 1, "{label}: the pedal went down before R");
+        c.re_anchor(&old, &new, r, at);
+        assert_eq!(c.own.entry_ids()[0], Some(ids[0]), "{label}: continued");
+        c.play(&new, at, switch, block);
+        let before = c.got.len();
+        let mut shell = MidiOwnership::prepare(&samples, samples.track(t).unwrap(), true);
+        c.own.carry_into(&mut shell, &new, &samples, t, switch);
+        c.own = shell;
+        assert_eq!(c.own.entry_ids(), [None, None], "{label}: the entry ends with the track's cursors");
+        c.play(&samples, switch, switch + 1_024, block);
+        let after = &c.got[before..];
+        let ups: Vec<Samples> = after.iter().filter(|g| g.1 == Ev::Cc(CC_SUSTAIN, 0)).map(|g| g.0).collect();
+        assert_eq!(ups, vec![switch], "{label}: the held pedal goes up once at the switch: {after:?}");
+    }
+}
