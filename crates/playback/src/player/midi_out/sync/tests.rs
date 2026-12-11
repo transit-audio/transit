@@ -406,6 +406,7 @@ mod clock_idle;
 mod clock_jump;
 mod clock_late;
 mod clock_owed;
+mod clock_recovery;
 mod clock_refit;
 mod clock_restart;
 mod clock_review;
