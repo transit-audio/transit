@@ -901,3 +901,37 @@ fn a_window_that_blocks_inside_one_sample_loses_no_note_on() {
         }
     }
 }
+
+/// A recording latch while a time-locked clip's entry holds pedals down (ADR 0066 sections 5 and 7,
+/// the judge's case on review of the latch): the clip at 9 s holds note 60 from its tick 480 and
+/// sustain, sostenuto and soft pedal down from its tick 960, each up at its tick 4800; a 120 to 60
+/// BPM edit at 10 s continues it (R' = 20 s), and a punch-in then clears the ownership. The entry's
+/// pedal-ups lay ahead in it and the plain walk places them before the playhead (at 14 s), so the
+/// latch must release the three pedals itself, at the next block's first frame, on the external
+/// output's consumer, at every block size. Base failure: no pedal-up at all (the device's sustain
+/// held until Stop). Control: `clear_latch` keeps no pedals (`latch_pedals` left 0).
+#[test]
+fn a_recording_latch_while_an_entry_holds_pedals_down_releases_them_at_the_next_block() {
+    let pedals = [CC_SUSTAIN, CC_SOSTENUTO, CC_SOFT];
+    let ctrls = pedals.iter().flat_map(|&p| [cc(960, p, 127), cc(4_800, p, 0)]).collect();
+    let (mut old, t) = session(120.0, 432_000, 48_000 * 20, Sequence { notes: vec![note(60, 480, 5_280)], ctrls });
+    old.track_mut(t).unwrap().playlist_mut().unwrap().clips[0].time_locked = true;
+    let new = retimed(&old, 60.0);
+    let (r, at) = (480_000, converted(&old, &new, 480_000));
+    assert_eq!(at, 960_000);
+    for block in BLOCKS {
+        let mut c = Consumer::new(&old, t, false);
+        c.play(&old, 0, r, block);
+        let downs: Vec<Ev> = pedals.iter().map(|&p| Ev::Cc(p, 127, 0)).collect();
+        assert_eq!(c.events()[1..], downs[..], "block {block}: the pedals went down before the edit");
+        c.re_anchor(&old, &new, r, at);
+        c.play(&new, at, at + 2_048, block);
+        let mark = c.got.len();
+        c.own.clear_latch(&new, new.track(t).unwrap());
+        assert!(c.own.take_latched(), "block {block}: the latch cleared cursors in force");
+        c.play(&new, at + 2_048, at + 48_000, block);
+        let after: Vec<(Samples, Ev)> = c.got[mark..].iter().map(|g| (g.0, g.2)).collect();
+        let ups: Vec<(Samples, Ev)> = pedals.iter().map(|&p| (at + 2_048, Ev::Cc(p, 0, 0))).collect();
+        assert_eq!(after, ups, "block {block}: each pedal up once at the next block's first frame");
+    }
+}
