@@ -11,7 +11,7 @@
 //! ADR 0057's event bound ([`EventWindow`]), the track's later events waiting behind a backlog. A
 //! note owed whole is dropped, both edges.
 //!
-//! Cursors are set inside the adoption that re-anchors ([`MixEngine::re_anchor_midi`]), only on a
+//! Cursors are set inside the adoption that re-anchors ([`MixEngine::re_anchor`]), only on a
 //! track where some clip's events change side; carried across later adoptions by clip identity (a
 //! clip edited or removed meanwhile retires its cursor: its backlog is discarded, its held pedals
 //! are released and the #556 edit release ends its notes); dropped once nothing is owed and nothing
@@ -139,6 +139,10 @@ pub struct MidiOwnership {
     /// Pedal slots a retired clip held down: the track's own, then its rack's. Released at the
     /// first frame of the next block.
     retired: [u64; 2],
+    /// The external output's copy of a samples-timebase track's time offset (ADR 0066 section 2):
+    /// grown by each re-anchor, added where the output reads the track's clip events, so they stay
+    /// with the track's sound. Always 0 in a strip's (the strip reads its own continuation).
+    time_offset: Samples,
 }
 
 /// An event as the owned walk sees it.
@@ -311,6 +315,14 @@ impl MidiOwnership {
         self.slots.iter_mut().for_each(|c| *c = None);
         self.holding = false;
         self.retired = [0; 2];
+        self.time_offset = 0;
+    }
+
+    /// Where the external output reads the track's clip events for a block at render position
+    /// `pos` (ADR 0066 section 2).
+    #[must_use]
+    pub fn material(&self, pos: Samples) -> Samples {
+        pos.saturating_add(self.time_offset)
     }
 
     /// Notes an event this consumer sent at render frame `frame` (every clip event it sends, owned
@@ -376,6 +388,10 @@ impl MidiOwnership {
         shell.window = self.window;
         shell.retired = self.retired;
         shell.holding = false;
+        // The external output's time offset goes on, unless the track left or changed its timebase
+        // (cleared there, ADR 0066 section 7).
+        let same = matches!((old.track(id), new.track(id)), (Some(o), Some(n)) if o.ticks_timebase == n.ticks_timebase);
+        shell.time_offset = if same { self.time_offset } else { 0 };
         if !self.holding {
             return;
         }
@@ -666,13 +682,17 @@ impl MixEngine {
         for (id, own) in plan.external.iter_mut() {
             if let Some(t) = new.track(*id) {
                 own.re_anchor(old, new, t, was, at);
+                // A samples-timebase track's external output keeps its sound's time (section 2).
+                if !t.ticks_timebase {
+                    own.time_offset = own.time_offset.saturating_add(was.saturating_sub(at));
+                }
             }
         }
     }
 
-    /// A recording latch (ADR 0066 sections 5 and 7): every ownership cursor goes, the instrument
-    /// paths' (a strip a render worker holds clears its own when it is back) and the external
-    /// outputs'.
+    /// A recording latch (ADR 0066 sections 5 and 7): every ownership cursor and the external
+    /// outputs' time offsets go, the instrument paths' (a strip a render worker holds clears its own
+    /// when it is back) and the external outputs'.
     pub fn clear_continuation(&mut self) {
         if let Some(plan) = self.plan.as_deref_mut() {
             plan.tables.strips.iter_mut().for_each(|st| st.own.clear());

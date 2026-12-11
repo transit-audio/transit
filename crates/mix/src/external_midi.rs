@@ -70,6 +70,8 @@ pub fn external_midi_events_owned(
 ) {
     let MidiOutput::External { channel, .. } = &t.midi_output else { return };
     let channel = *channel;
+    // A samples-timebase track's events are read where its sound is (ADR 0066 section 2).
+    let pos = own.material(pos);
     let mut chased = !chase;
     crate::midi_own::owned_events(s, t, own, pos, frames, frame, &mut |at, _, event| {
         if !chased && at > 0 {
@@ -100,6 +102,7 @@ pub fn external_notes_across(s: &Session, t: &Track, pos: Samples, visit: impl F
 pub fn external_notes_across_owned(s: &Session, t: &Track, own: &MidiOwnership, pos: Samples, mut visit: impl FnMut(u8, u8)) {
     let MidiOutput::External { channel, .. } = &t.midi_output else { return };
     let channel = *channel;
+    let pos = own.material(pos);
     notes_across(s, t, pos, true, |pitch, _, _, recorded| visit(channel.resolve(recorded), pitch & 0x7F));
     crate::midi_own::owed_offs(s, t, own, |_, pitch, recorded| visit(channel.resolve(recorded), pitch & 0x7F));
 }
