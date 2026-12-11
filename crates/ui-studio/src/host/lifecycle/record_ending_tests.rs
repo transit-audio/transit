@@ -291,6 +291,23 @@ fn deferred_work_is_released_in_stopped_after_a_natural_end_and_discarded_after_
     }
 }
 
+/// MIDI transport lost while the take finishes (V5 in RE, section 9.5's discard list): the row's
+/// every-column header discards the deferred commands, so a ruler click waiting there is never
+/// replayed into a later pass (where C8 in Recording would end that take at its latch). Control:
+/// `DiscardDeferred` removed from V5's header in `matrix::header`.
+#[test]
+fn midi_transport_lost_while_the_take_finishes_discards_the_deferred_commands() {
+    let (mut l, mut port) = (L::default(), Port2::default());
+    l.phase = TransportPhase::Recording { latch: latch(), count_in: None };
+    admit(&mut l, &mut port, Event::Record(record_prep()), Some("record"), playing());
+    admit(&mut l, &mut port, Event::RulerClick(96_000), Some("ruler click"), playing());
+    assert_eq!(l.deferred.commands().copied().collect::<Vec<_>>(), vec!["ruler click"]);
+    let applied = admit(&mut l, &mut port, Event::MidiTransportLost, None, playing());
+    assert!(matches!(l.phase, TransportPhase::StopPending { .. }), "{:?}", l.phase);
+    assert!(applied.released.is_empty() && l.deferred.is_empty(), "discarded, not kept for a later release");
+    assert!(port.calls.contains(&Call::Finish { record_off_sent: true }), "the pass finalized without a second record-off");
+}
+
 /// A record-off submission refused without a fault is handled as R8 (section 9.2): StopPending
 /// Park, its Stop submitted before the finalization, the deferred commands discarded.
 #[test]
