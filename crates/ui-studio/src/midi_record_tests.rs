@@ -35,6 +35,21 @@ fn transport_locate_finalizes_the_pass_before_restart_failure_and_keeps_the_take
     assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 1);
 }
 
+/// ADR 0069 section 9.9 (tables B): on the simulated transport, Record while a pass records punches
+/// out at once: the take is placed and the simulation keeps playing.
+#[test]
+fn simulated_record_while_recording_punches_out_and_keeps_playing() {
+    let (mut app, track) = app();
+    app.record_start = 0;
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.start_play(BEAT, None, None);
+    app.finished_test_midi = Some(pass(track, Some(0), vec![on(LATCH, track, 60), off(LATCH + 12_000, track, 60)]));
+    assert_eq!(app.run("transport.record", json!({})).unwrap()["transport"], "submitted");
+    assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 1, "the take is placed");
+    assert!(app.is_playing(), "the simulation keeps playing");
+    assert!(!app.engine.transport.recording && !app.record_engaged());
+}
+
 #[test]
 fn transport_locate_passes_remain_one_record_undo_operation() {
     let (mut app, track) = app();

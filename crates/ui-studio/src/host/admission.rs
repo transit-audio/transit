@@ -623,7 +623,12 @@ impl StudioApp {
                 }
             }
             TransportRequest::Record => {
-                if self.record_engaged() {
+                if self.engine.transport.recording && self.is_playing() && self.sim_count_in.is_none() {
+                    // Tables B (ADR 0069 section 9.9): Record while a pass records punches out at
+                    // once; the simulation keeps playing.
+                    self.admission.note_submitted();
+                    self.finish_recording();
+                } else if self.record_engaged() {
                     self.stop_play();
                 } else {
                     self.start_recording();
