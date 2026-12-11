@@ -27,6 +27,7 @@ pub use view::{pane, switcher_panel};
 
 mod also;
 mod cc;
+mod cc_entry;
 pub use cc::LaneKind;
 mod edit;
 mod multi;
@@ -729,6 +730,12 @@ pub fn shortcuts(app: &mut StudioApp, ctx: &egui::Context) {
     }
     if ctx.egui_wants_keyboard_input() || app.dialog.is_some() {
         app.keys_focus_cancel();
+        return;
+    }
+    // A controller point's value being typed owns Escape: egui lets go of the field's keyboard on
+    // Escape before these keys run, and the piano roll must not close under it.
+    if app.keys.cc.entry.is_some() && pressed(ctx, A::ReadoutCancel) {
+        app.keys.cc.entry = None;
         return;
     }
     if pressed(ctx, A::ToggleEditor) {
