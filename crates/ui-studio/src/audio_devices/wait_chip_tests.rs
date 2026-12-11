@@ -18,14 +18,7 @@ fn stored(names: &[&str], pattern: bool) -> Value {
 }
 
 fn hosted(name: &str, status: Status, bar_target: Option<i64>) -> SyncPortStatus {
-    SyncPortStatus {
-        port: out_port(&port(name)),
-        status,
-        label: None,
-        bar_target,
-        counts: Counts::default(),
-        open: Some(SyncOpenState::Open),
-    }
+    SyncPortStatus { port: out_port(&port(name)), status, label: None, bar_target, counts: Counts::default(), open: Some(SyncOpenState::Open) }
 }
 
 fn facts(names: &[&str], ports: Vec<SyncPortStatus>) -> World {
@@ -151,10 +144,7 @@ fn the_hover_has_one_line_per_waiting_output_by_its_display_name() {
         ],
     );
     let c = chip(&t).unwrap();
-    assert_eq!(
-        c.hover,
-        "Drum: waiting for the next bar line (bar 2). It starts on step 1 there.\nSynth: waiting for the next sixteenth to start."
-    );
+    assert_eq!(c.hover, "Drum: waiting for the next bar line (bar 2). It starts on step 1 there.\nSynth: waiting for the next sixteenth to start.");
     assert_eq!(c.text, "SYNC · bar 2");
 }
 
@@ -221,11 +211,8 @@ fn the_chip_moves_no_other_control_and_overlaps_none_at_each_zoom_and_sits_right
         assert!(chip_rect[2] <= t.screen.x + 0.5, "{zoom} ppp: inside the window");
         assert!(!c.text.contains("EXT"));
         // It goes again without moving anything.
-        t.app.midi_sync.world.as_mut().unwrap().read = Read::Status(SyncStatus {
-            instance: 7,
-            ports: vec![hosted("Out", Status::Running, None)],
-            ..SyncStatus::default()
-        });
+        t.app.midi_sync.world.as_mut().unwrap().read =
+            Read::Status(SyncStatus { instance: 7, ports: vec![hosted("Out", Status::Running, None)], ..SyncStatus::default() });
         t.frames(3);
         assert_eq!(chip(&t), None, "{zoom} ppp");
         assert_eq!(t.app.arrange.layout.transport, before, "{zoom} ppp: the bar is as it was");

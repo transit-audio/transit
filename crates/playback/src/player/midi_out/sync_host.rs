@@ -751,7 +751,14 @@ impl Worker {
                         matches!(p.state, DestinationState::Failed(_)).then_some(OpenState::Failed)
                     }
                 });
-                SyncPortStatus { port: port.clone(), status: sender.status(i, now), label: sender.label(i, now), bar_target: sender.bar_target(i, now), counts: sender.counts(i), open }
+                SyncPortStatus {
+                    port: port.clone(),
+                    status: sender.status(i, now),
+                    label: sender.label(i, now),
+                    bar_target: sender.bar_target(i, now),
+                    counts: sender.counts(i),
+                    open,
+                }
             })
             .collect();
         SyncStatus {
