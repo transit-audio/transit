@@ -136,3 +136,9 @@ the editor.
 F is Ableton Live's key for Fold in the MIDI editor. It runs the same command as **Fold to scale** in the
 piano roll's Pitch menu, so the menu, the command and the key always agree; with Scale mode off the
 setting is kept and a status line says it applies once Scale mode is on. A typed field keeps F for itself.
+
+The lane under the notes (Velocity, a control change or pitch bend) takes the same pointer gestures in
+every kind: Shift-drag across empty space draws a straight ramp (controller points on each grid step;
+in the Velocity lane, the velocities of the notes the line spans), one undo step. Alt while drawing,
+dragging or ramping a bend leaves out the snap to the center line. Double-click a point to type its
+value; Enter applies, Escape cancels without closing the piano roll.
