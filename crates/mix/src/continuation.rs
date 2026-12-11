@@ -319,7 +319,7 @@ impl Continuations {
             let nt = new.track(st.id);
             let same = matches!((old.track(st.id), nt), (Some(o), Some(n)) if o.ticks_timebase == n.ticks_timebase);
             if !same {
-                clear_jumping(st);
+                clear_jumping(st, false);
             }
             match self.strips.binary_search_by_key(&st.id, |(id, _)| *id) {
                 Ok(i) => {
@@ -374,11 +374,12 @@ impl MixEngine {
     }
 }
 
-/// A clearing change on a strip that held an offset: what a samples-timebase MIDI track's clips
-/// sound was placed by the offset, so its clip notes are released and its controllers chased, as
-/// at a seek. Then everything goes.
-pub(crate) fn clear_jumping(st: &mut Strip) {
-    if st.cont.offset != 0 {
+/// A clearing change on a strip that held an offset, or (`held`) whose MIDI ownership cursors were
+/// in force: what a samples-timebase MIDI track's clips sound was placed by the offset, and what a
+/// track holding cursors sounds may still owe offs its cursors would have sent, so its clip notes
+/// are released and its controllers chased, as at a seek. Then everything goes.
+pub(crate) fn clear_jumping(st: &mut Strip, held: bool) {
+    if st.cont.offset != 0 || held {
         if let Some(i) = &mut st.instrument {
             match i.events.as_deref_mut() {
                 Some(e) => e.release_clips(&mut *i.plugin),

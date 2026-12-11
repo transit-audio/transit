@@ -860,3 +860,35 @@ fn a_tempo_edit_after_the_playhead_continues_nothing_and_a_later_clip_edit_is_he
         same(&live.out[mark..], &heard(&moved, from, sec(0.5), block), &format!("block {block}: the moved clip heard"));
     }
 }
+
+/// Section 5 with section 3: a recording latch (a punch-in on the fly) while a MIDI track's
+/// ownership cursors are in force (an owed drain after a slowdown with a MIDI Track Offset) clears
+/// them, and the offs they still owed would never go: so the latch is a jump for that track, as
+/// for one that sat offset: its instrument path releases its clip notes and chases, and its
+/// external output reports the jump (it ends what it holds of the track and chases it). Base
+/// failure: neither (a note sounding then holds until the next jump). Control: `held` passed as
+/// false in `clear_continuation`, and `self.holding` dropped from `clear_latch`.
+#[test]
+fn a_punch_in_during_an_owed_drain_releases_the_tracks_clip_notes() {
+    use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+    let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+    let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
+    let ctrls = (0..600).map(|i| CtrlEvent { tick: 3_700, channel: 0, kind: CtrlKind::Cc(1), value: i % 128 }).collect();
+    let notes = vec![Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 3_600, length: 400 }];
+    let id = s.new_clip_id();
+    let tr = s.track_mut(t).unwrap();
+    tr.playlist_mut().unwrap().clips.push(Clip::midi(id, "m", 0, sec(30.0), Sequence { notes, ctrls }));
+    tr.midi_output = MidiOutput::External { port: MidiOutPort::default(), channel: MidiOutChannel::AsRecorded, offset_ms: 0.0 };
+    s.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let mut live = Live::new(&s, sec(1.5));
+    live.play_to(sec(2.0), 256);
+    live.tempo(&retimed(&s, 60.0));
+    let strip = |live: &Live| {
+        live.rig.eng.plan.as_deref().unwrap().tables.strips.iter().find(|st| st.id == t).map(|st| (st.own.holding(), st.chase)).unwrap()
+    };
+    assert!(strip(&live).0, "the instrument path holds cursors (the 600 owed points drain)");
+    assert!(live.rig.eng.external_midi().1.of(t).unwrap().holding(), "the external output holds cursors");
+    live.rig.eng.clear_continuation();
+    assert_eq!(strip(&live), (false, true), "the latch released the clip notes and chases");
+    assert!(live.rig.eng.external_midi().1.of(t).unwrap().take_jumped(), "the external output jumps for the track");
+}
