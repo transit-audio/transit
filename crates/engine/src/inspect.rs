@@ -57,6 +57,8 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
         "id": t.id, "name": t.name, "kind": t.kind.id(), "format": t.format.label(),
         "volume_db": t.mixer.volume_db, "pan": t.mixer.pan, "surround": t.mixer.surround, "mute": t.mixer.mute, "solo": t.mixer.solo,
         "record_arm": t.mixer.record_arm, "input": t.mixer.input, "output": t.mixer.output,
+        // ADR 0068 decision 1.7: the input shown is the effective input.
+        "input_label": e.session().track_index(t.id).and_then(|i| e.session().audio_route_label(i)),
         "automation_mode": t.mixer.automation_mode.label(), "inserts": inserts, "sends": sends,
         "clips": t.clips().iter().map(|c| clip_json(e, c)).collect::<Vec<_>>(),
         "playlist": t.playlist().map(|p| p.name.clone()), "playlists": t.playlists.len(),
@@ -65,6 +67,16 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
     });
     if let Some(i) = &t.instrument {
         v["instrument"] = json!(i.plugin);
+    }
+    // ADR 0068 decision 1.6: the instrument output the track takes, named in full, with the reason a
+    // parked or disconnected one plays nothing.
+    if let Some(a) = &t.audio_from {
+        let i = e.session().track_index(t.id);
+        v["from"] = json!({
+            "track": a.track, "slot": a.slot.name(), "output": a.output.number(),
+            "name": transit_model::audio_from::output_name(&a.output), "parked": a.parked,
+            "tip": i.and_then(|i| e.session().audio_route_tip(i)),
+        });
     }
     if !t.comments.is_empty() {
         v["comments"] = json!(t.comments);

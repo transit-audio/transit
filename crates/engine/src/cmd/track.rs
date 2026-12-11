@@ -191,7 +191,15 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"clips": ids}))
             }
         ),
-        cmd!("track.input", "Track Input", [], None, "{tracks?, input: none|bus name|hardware name}", has_selection, |e, p| route(e, p, true)),
+        cmd!(
+            "track.input",
+            "Track Input",
+            [],
+            None,
+            "{tracks?, input: none|bus name|hardware name} or {track, from: {track, slot?: instrument, output: 2 to 64 or name} | null} — an instrument output (ADR 0068)",
+            has_selection,
+            |e, p| if p.get("from").is_some() { super::track_outputs::input_from(e, p) } else { route(e, p, true) }
+        ),
         cmd!("track.output", "Track Output", [], None, "{tracks?, output: main|none|bus name|output path name}", has_selection, |e, p| route(
             e, p, false
         )),
@@ -902,6 +910,8 @@ fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
         if let Some(tr) = s.track_mut(*t) {
             if input {
                 tr.mixer.input = r.clone();
+                // A bus, hardware or no input replaces an instrument output (ADR 0068 decision 1.3).
+                tr.audio_from = None;
             } else {
                 tr.mixer.output = r.clone();
             }

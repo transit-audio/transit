@@ -69,6 +69,7 @@ mod takes;
 pub(crate) mod track;
 mod track_height;
 mod track_more;
+mod track_outputs;
 mod track_preset_kit;
 mod transport;
 mod view;
@@ -87,6 +88,7 @@ pub(crate) use sampler_patch::frames_at;
 pub(crate) use sampler_slice_detect::ready_sampler_patch;
 pub(crate) use sampler_slices::{AtTempo, TempoOrigin, grid_tempo, usable_acid};
 pub(crate) use tab::TransientCache;
+pub(crate) use track_outputs::PluginOutputs;
 
 /// Explicit targets satisfy selection predicates only; command handlers validate their values.
 #[derive(Default)]
@@ -198,6 +200,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(midi_sync::specs());
         v.extend(view_more::specs());
         v.extend(track_more::specs());
+        v.extend(track_outputs::specs());
         v.extend(clip_more::specs());
         v.extend(clip_bounce::specs());
         v.extend(clip_split::specs());

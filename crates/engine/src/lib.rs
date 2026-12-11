@@ -266,6 +266,9 @@ pub struct Engine {
     /// The `acid` tempo of each slice loop file read so far (not part of the document).
     acid_cache: cmd::AcidCache,
     plugin_discovery: cmd::PluginDiscovery,
+    /// The outputs each live instrument declares (ADR 0068), told by the host; per machine, never
+    /// part of the document (`Engine::set_plugin_outputs`).
+    plugin_outputs: cmd::PluginOutputs,
     /// Sampler slice detection candidates (one per track); never part of the document.
     pub(crate) slice_candidates: slice_detect::Candidates,
     /// Hosted plug-in slots whose stored state an undo or redo changed (issue #68: a preset load
@@ -356,6 +359,7 @@ impl Engine {
             transient_cache: cmd::TransientCache::default(),
             acid_cache: cmd::AcidCache::default(),
             plugin_discovery: cmd::PluginDiscovery::default(),
+            plugin_outputs: cmd::PluginOutputs::default(),
             slice_candidates: slice_detect::Candidates::default(),
             state_restores: Vec::new(),
             state_marks: Vec::new(),
