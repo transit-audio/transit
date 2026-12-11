@@ -199,6 +199,41 @@ fn a_sweep_of_two_hundred_steps_stays_within_one_sample_of_its_tick() {
     }
 }
 
+/// The sweep's map-book clause (section 8: "no Tempo record's map evicted from the book"): the 200
+/// steps through the real callback with the control side writing each plan's map into a map book
+/// and one reader (an output worker) holding a watermark from before the sweep that consumes the
+/// records only every 20 steps, so it lags 20 plan issues behind, more than the eight newest maps
+/// the book keeps by issue order: every Tempo record's plan still has its map in the book when the
+/// reader reads it. Base failure: none since the watermark (the fourth pass); before it, the
+/// records 9 or more issues old named evicted maps. Control: `MapBook::issue` ignores the
+/// watermarks (`low` set to `NO_MARK`).
+#[test]
+fn a_sweep_of_two_hundred_steps_evicts_no_tempo_records_map_from_the_book() {
+    let book = Arc::new(plan_bridge::MapBook::default());
+    let mut rig = Rig::new(session(50.0), 48_000);
+    rig.control.sessions.bridge.set_map_book(Arc::clone(&book));
+    let reader = book.watch().expect("a reader slot");
+    rig.play(2 * 96_000, None);
+    rig.fill(512);
+    let mut read = rig.records.len();
+    let mut tempo_records = 0;
+    for step in 0..200 {
+        rig.tempo(map(51.0 + f64::from(step)), None);
+        rig.fill(512);
+        if step % 20 == 19 || step == 199 {
+            for e in &rig.records[read..] {
+                if e.kind == AppliedKind::Tempo {
+                    assert!(book.get(e.plan).is_some(), "step {step}: the map of the Tempo record's plan {:?} is kept", e.plan);
+                    tempo_records += 1;
+                }
+                reader.consumed(e.plan);
+            }
+            read = rig.records.len();
+        }
+    }
+    assert!(tempo_records >= 190, "{tempo_records} Tempo records read");
+}
+
 #[test]
 fn a_tempo_edit_keeps_the_pending_block_and_resets_nothing() {
     let mut rig = Rig::new(session(120.0), 48_000);
