@@ -173,7 +173,7 @@ fn value_at(heard: &[(i64, [u8; 3])], at: i64, status: u8, number: u8) -> Option
     heard
         .iter()
         .filter(|(f, m)| *f <= at && m[0] & 0xF0 == status && (status != 0xB0 || m[1] == number))
-        .last()
+        .next_back()
         .map(|(_, m)| if status == 0xB0 || status == 0xE0 { m[2] } else { m[1] })
 }
 
