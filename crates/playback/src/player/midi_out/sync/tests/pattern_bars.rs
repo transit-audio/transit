@@ -6,7 +6,7 @@
 //! `audio/applied_pattern_bar_tests.rs`.
 #![allow(clippy::unwrap_used, clippy::panic)]
 use super::*;
-use transit_time::SampleRate;
+use transit_time::{SampleRate, TICKS_PER_QUARTER};
 
 /// A record reaches the sender this long before the frame it describes is presented.
 const LATENCY: u64 = 10_000_000;
@@ -199,4 +199,54 @@ fn the_crossing_and_sixteenth_searches_correct_their_estimate_by_at_most_64_step
     assert_eq!(prog.first_at_or_after(6000.5), 2, "a sixteenth is 6000 samples");
     let _ = prog.first_crossing_at_or_after(f64::INFINITY);
     let _ = prog.first_at_or_after(f64::INFINITY);
+}
+
+/// The sample a port waiting for its bar line publishes for the chip (`Sender::bar_target`) is
+/// one the tempo map names as the bar the Start is sent on and that lies on or just after the
+/// bar line (the line falls between samples at 130 BPM, so a floor would land before it), at 4/4
+/// and across a meter change; and there is none in any state but waiting for a bar line.
+#[test]
+fn the_waiting_start_publishes_a_sample_inside_the_bar_it_is_sent_on() {
+    let sr = SampleRate::HZ_48000;
+    let mut map = map_at(130.0);
+    // Bars 1 and 2 in 4/4, then 3/4 from bar 3.
+    map.set_meter(8 * TICKS_PER_QUARTER, 3, 4).unwrap();
+    let mut waits = 0;
+    for from_bar in 1..=5 {
+        let position = bar_sample(&map, 48_000, from_bar) + SIXTEENTH + 1;
+        let mut rig = Rig::new(pattern(false));
+        rig.map = Arc::new(map.clone());
+        assert_eq!(rig.sender.bar_target(0, H0), None, "bar {from_bar}: nothing played yet");
+        rig.feed(record(0, AppliedKind::Start, position, true, 48_000), H0);
+        assert_eq!(rig.sender.status(0, H0), Status::WaitingForBar, "bar {from_bar}");
+        let target = rig.sender.bar_target(0, H0).unwrap_or_else(|| panic!("bar {from_bar}: no target while waiting"));
+        let line = map.tick_to_samples_f(map.bar_start_tick(from_bar + 1), sr);
+        assert!(map.bar_beat_at(position, sr).bar == from_bar, "bar {from_bar}: the start is inside it");
+        assert_eq!(map.bar_beat_at(target, sr).bar, from_bar + 1, "bar {from_bar}: the sample names the bar the Start is sent on");
+        // The map rounds to a tick (23 samples here), so the name alone cannot tell a sample just
+        // before the line from one just after it: the sample itself is held to the line.
+        let t = target as f64;
+        assert!(t >= line && t - line < 2.0, "bar {from_bar}: {target} is on or just after the line at {line}, never before it");
+        waits += 1;
+        // Once the Start is sent the port is running: no target.
+        let start = rig.sender.scheduled()[0];
+        assert_eq!(sent(&rig.run(H0, start.deadline_ns)), [(Message::Start, start.deadline_ns)]);
+        assert_eq!(rig.sender.bar_target(0, start.deadline_ns), None, "bar {from_bar}: running");
+    }
+    assert_eq!(waits, 5);
+}
+
+/// No bar line to wait for, no target: a start on a bar line is only Starting, a Song Position
+/// port waits for a sixteenth, a port nothing has played on is idle.
+#[test]
+fn no_bar_target_is_published_in_any_state_but_waiting_for_a_bar_line() {
+    let mut rig = Rig::new(pattern(false));
+    rig.feed(record(0, AppliedKind::Start, 0, true, 48_000), H0);
+    assert_eq!(rig.sender.status(0, H0), Status::Starting);
+    assert_eq!(rig.sender.bar_target(0, H0), None);
+    let mut song_rig = Rig::new(song());
+    song_rig.feed(record(0, AppliedKind::Start, SIXTEENTH + 1, true, 48_000), H0);
+    assert_eq!(song_rig.sender.status(0, H0), Status::WaitingForSixteenth);
+    assert_eq!(song_rig.sender.bar_target(0, H0), None);
+    assert_eq!(rig.sender.bar_target(1, H0), None, "no such port");
 }
