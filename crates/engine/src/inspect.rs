@@ -73,7 +73,7 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
     if let Some(a) = &t.audio_from {
         let i = e.session().track_index(t.id);
         v["from"] = json!({
-            "track": a.track, "slot": a.slot.name(), "output": a.output.number(),
+            "track": a.track, "slot": a.slot.name(), "output": a.output.has_index().then(|| a.output.number()),
             "name": transit_model::audio_from::output_name(&a.output), "parked": a.parked,
             "tip": i.and_then(|i| e.session().audio_route_tip(i)),
         });

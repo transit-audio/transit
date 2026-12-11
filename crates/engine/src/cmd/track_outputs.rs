@@ -115,7 +115,7 @@ fn reply_of(s: &Session, a: &AudioFrom) -> Value {
         "track": a.track,
         "track_name": s.track(a.track).map(|t| t.name.clone()),
         "slot": a.slot.name(),
-        "output": a.output.number(),
+        "output": a.output.has_index().then(|| a.output.number()),
         "name": audio_from::output_name(&a.output),
         "channels": a.output.channels,
     })

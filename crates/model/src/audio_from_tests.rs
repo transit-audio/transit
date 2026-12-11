@@ -241,3 +241,37 @@ fn refusals_name_the_receivers() {
     assert_eq!(folder_refusal("Drums Snare"), "Drums Snare takes an instrument output: clear its input first");
     assert_eq!(taken_refusal("Snare", "Drums Snare"), "Snare already feeds Drums Snare");
 }
+
+/// A hand-edited file whose route has no output index (or no output at all) names no output: the
+/// route loads disconnected with a load note, plays nothing and takes no output, so it
+/// is never connected to whatever port 0 of the plug-in is; two such routes are not a double; the
+/// file is saved without the index, as it was loaded.
+#[test]
+fn a_route_without_an_output_index_loads_disconnected_with_a_note() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let kick = receiver(&mut s, drums, 1, "Kick");
+    let other = receiver(&mut s, drums, 1, "Other");
+    let mut v: serde_json::Value = serde_json::from_str(&s.to_json().unwrap()).unwrap();
+    let tracks = v["tracks"].as_array_mut().unwrap();
+    let kick_json = tracks.iter_mut().find(|t| t["name"] == "Kick").unwrap();
+    kick_json["audio_from"]["output"].as_object_mut().unwrap().remove("index");
+    let other_json = tracks.iter_mut().find(|t| t["name"] == "Other").unwrap();
+    other_json["audio_from"].as_object_mut().unwrap().remove("output");
+    let back = Session::from_json(&v.to_string()).unwrap();
+    for (t, name) in [(kick, "Kick"), (other, "Other")] {
+        let i = back.track_index(t).unwrap();
+        let from = back.track(t).unwrap().audio_from.as_ref().unwrap();
+        assert!(!from.output.has_index() && !from.parked, "{name}: loaded without an index, not parked as a double");
+        assert_eq!(back.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::NoOutput), "{name}");
+        assert_eq!(back.effective_input(i), EffectiveInput::Nothing, "{name}");
+        assert_eq!(back.audio_route_tip(i).unwrap(), "The session file names no output of Drums", "{name}");
+        assert!(back.load_notes.contains(&format!("{name} has no input: The session file names no output of Drums.")), "{:?}", back.load_notes);
+    }
+    assert_eq!(output_name(&back.track(other).unwrap().audio_from.as_ref().unwrap().output), "no output");
+    assert_eq!(receivers(&back, drums).count(), 2, "still the source's receivers for the refusals");
+    assert!(back.output_taker(drums, SourceSlot::Instrument, &key(1, "Kick", 2)).is_none(), "it takes no output");
+    let saved: serde_json::Value = serde_json::from_str(&back.to_json().unwrap()).unwrap();
+    let kick_saved = saved["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Kick").unwrap();
+    assert!(kick_saved["audio_from"]["output"].get("index").is_none(), "saved without the index: {kick_saved}");
+}

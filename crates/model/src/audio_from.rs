@@ -43,11 +43,14 @@ impl SourceSlot {
 /// One output of a plug-in, as a route stores it (decision 1.5): its bus or element index (output 2
 /// and up; output 1 is the main bus and is never taken), the CLAP port's stable id when the format
 /// has one, and its declared name and width.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct OutputKey {
     /// The output's index among the plug-in's declared output buses, the main one included (the
     /// main is index 0, so a takeable output has index 1 or more; shown to a person as index + 1).
-    #[serde(default)]
+    /// A file without it (a hand edit) loads [`NO_INDEX`]: the route names no output, so it is
+    /// disconnected with a load note, never connected to whatever port 0 is; it is saved without
+    /// the index again, as it was loaded.
+    #[serde(default = "no_index", skip_serializing_if = "is_no_index")]
     pub index: u32,
     /// The CLAP port's stable `id`, resolved first when present (decision 1.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,10 +63,41 @@ pub struct OutputKey {
     pub channels: u16,
 }
 
+/// The index of an output key whose file gave none: no plug-in declares it (decision 6 caps the
+/// outputs at 64), and a route holding it is disconnected ([`Unresolved::NoOutput`]).
+pub const NO_INDEX: u32 = u32::MAX;
+
+fn no_index() -> u32 {
+    NO_INDEX
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_no_index(index: &u32) -> bool {
+    *index == NO_INDEX
+}
+
+/// A key with no index ([`NO_INDEX`]), no id, no name and no width: what a route whose file has no
+/// `output` loads, a route that names no output.
+impl Default for OutputKey {
+    fn default() -> Self {
+        OutputKey { index: NO_INDEX, id: None, name: String::new(), channels: 0 }
+    }
+}
+
 impl OutputKey {
+    /// Whether the key names an output at all (a file without the index names none).
+    #[must_use]
+    pub fn has_index(&self) -> bool {
+        self.index != NO_INDEX
+    }
+
     /// Whether `self` and `other` name one output: by the CLAP id when both have one, else by index.
+    /// A key without an index names no output, so it is the same as none.
     #[must_use]
     pub fn same_output(&self, other: &OutputKey) -> bool {
+        if !self.has_index() || !other.has_index() {
+            return false;
+        }
         match (self.id, other.id) {
             (Some(a), Some(b)) => a == b,
             _ => self.index == other.index,
@@ -239,6 +273,8 @@ pub enum Unresolved {
     NotAux,
     /// The source's slot is empty or holds a different plug-in than the route names.
     Replaced,
+    /// The route names no output: its file has no output index (a hand-edited file).
+    NoOutput,
     /// The source cannot give outputs (decision 1.4), with decision 1.6's reason. A frozen source
     /// (only from a hand-edited file) makes its routes inert (decision 5.3).
     BadSource(&'static str),
@@ -300,8 +336,10 @@ impl Session {
             return AudioRouteState::Disconnected(Unresolved::BadSource(reason));
         }
         match &src.instrument {
-            Some(ins) if ins.plugin == from.plugin => AudioRouteState::Connected { source: k },
-            _ => AudioRouteState::Disconnected(Unresolved::Replaced),
+            Some(ins) if ins.plugin != from.plugin => AudioRouteState::Disconnected(Unresolved::Replaced),
+            None => AudioRouteState::Disconnected(Unresolved::Replaced),
+            Some(_) if !from.output.has_index() => AudioRouteState::Disconnected(Unresolved::NoOutput),
+            Some(_) => AudioRouteState::Connected { source: k },
         }
     }
 
@@ -370,6 +408,7 @@ impl Session {
                 Unresolved::OwnSource => format!("{} cannot take audio from itself", t.name),
                 Unresolved::NotAux => format!("{} is not an aux track", t.name),
                 Unresolved::Replaced => format!("{src} no longer holds {}", plugin_name(&from.plugin)),
+                Unresolved::NoOutput => format!("The session file names no output of {src}"),
                 Unresolved::BadSource("it is frozen") => format!("{src} is frozen; unfreeze it to hear this output"),
                 Unresolved::BadSource(reason) => no_outputs_refusal(&src, reason),
             }),
@@ -452,10 +491,15 @@ pub fn is_output_bus(id: BusId) -> bool {
 
 const OUTPUT_BUS_BIT: u64 = 1 << 61;
 
-/// An output's name for a person: its declared name, else "Output <n>".
+/// An output's name for a person: its declared name, else "Output <n>", or "no output" for a key
+/// whose file gave neither a name nor an index.
 #[must_use]
 pub fn output_name(o: &OutputKey) -> String {
-    if o.name.trim().is_empty() { format!("Output {}", o.number()) } else { o.name.clone() }
+    match (o.name.trim().is_empty(), o.has_index()) {
+        (false, _) => o.name.clone(),
+        (true, true) => format!("Output {}", o.number()),
+        (true, false) => "no output".to_string(),
+    }
 }
 
 /// A plug-in id for a person: the part after the format prefix ("clap:org.x.drums" gives
