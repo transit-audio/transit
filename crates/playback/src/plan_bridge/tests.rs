@@ -869,3 +869,93 @@ fn the_map_book_keeps_the_active_plan_and_the_newest_other_plans() {
     let kept: Vec<u64> = (0..=12).filter(|&n| book.get(g(n)).is_some()).collect();
     assert_eq!(kept, (12 - plan_bridge::MAP_BOOK as u64..=12).collect::<Vec<_>>());
 }
+
+/// The plans of `range` kept by `book`.
+fn kept(book: &plan_bridge::MapBook, range: std::ops::RangeInclusive<u64>) -> Vec<u64> {
+    range.filter(|&n| book.get(PlanGeneration::from_raw(n)).is_some()).collect()
+}
+
+/// ADR 0066 section 6, "The map book": a reader held behind its records across twenty plan issues
+/// (the callback adopting each, so the control side names each active in turn) finds every map
+/// its records can name; once it has consumed a record naming plan 15, the maps of plans before 15
+/// go but for the newest [`plan_bridge::MAP_BOOK`] others; once it ends, its watermark is withdrawn
+/// and the book keeps by issue order alone (expected on the base: maps 2 to 12 evicted at the
+/// twentieth issue, the issue-order rule; negative control: `issue` ignores the watermarks).
+#[test]
+fn the_map_book_keeps_a_map_until_the_sender_has_consumed_its_records() {
+    let g = PlanGeneration::from_raw;
+    let map = || Arc::new(transit_time::TempoMap::default());
+    let book = Arc::new(plan_bridge::MapBook::default());
+    book.issue(g(1), map(), g(1));
+    let reader = book.watch().expect("a free watermark slot");
+    for n in 2..=21 {
+        book.issue(g(n), map(), g(n));
+    }
+    assert_eq!(kept(&book, 1..=21), (1..=21).collect::<Vec<_>>(), "every map a record still to come can name");
+    reader.consumed(g(15));
+    book.issue(g(22), map(), g(22));
+    assert_eq!(kept(&book, 1..=22), (14..=22).collect::<Vec<_>>(), "plans from 15 on, the newest eight others and the active one");
+    drop(reader);
+    for n in 23..=30 {
+        book.issue(g(n), map(), g(n));
+    }
+    assert_eq!(kept(&book, 1..=30), (22..=30).collect::<Vec<_>>(), "no reader: the active plan and the newest eight others");
+}
+
+/// The bound: a reader that never consumes holds the book at [`plan_bridge::MAP_BOOK_BOUND`] maps
+/// besides the active plan's; past it the oldest is evicted and a reader that asks for it finds
+/// nothing (the worker then observes the record under a plan it cannot match and the sender faults
+/// the port: fails closed). The active plan's map is never the one evicted. Expected on the base:
+/// it keeps nine maps; negative control: the bound check dropped from `issue` (every map from the
+/// watermark kept).
+#[test]
+fn a_reader_beyond_the_map_book_bound_fails_closed() {
+    let g = PlanGeneration::from_raw;
+    let map = || Arc::new(transit_time::TempoMap::default());
+    let book = Arc::new(plan_bridge::MapBook::default());
+    book.issue(g(1), map(), g(1));
+    let _reader = book.watch().expect("a free watermark slot");
+    for n in 2..=70 {
+        book.issue(g(n), map(), g(n));
+    }
+    let bound = plan_bridge::MAP_BOOK_BOUND as u64;
+    assert_eq!(kept(&book, 1..=70), (70 - bound..=70).collect::<Vec<_>>(), "the newest {bound} others and the active plan");
+    assert!(book.get(g(1)).is_none(), "the reader's plan 1 is evicted: it fails closed");
+    // The active plan held at 1 (the callback adopted nothing new) while 70 more are issued: its
+    // map stays, the others are bounded.
+    let book = Arc::new(plan_bridge::MapBook::default());
+    book.issue(g(1), map(), g(1));
+    let _reader = book.watch().expect("a free watermark slot");
+    for n in 2..=71 {
+        book.issue(g(n), map(), g(1));
+    }
+    assert_eq!(kept(&book, 1..=71), [vec![1], (72 - bound..=71).collect()].concat(), "the active plan's map is never evicted");
+}
+
+/// A new reader's watermark is set when it starts, before it reads its first record, to the plan
+/// the control side last named active: maps from that plan on are kept however many plans are
+/// issued before its first record, older ones are not; the active plan's map is kept throughout.
+/// Expected on the base: only the newest eight others and the active plan (no watermark);
+/// negative control: `watch` leaves the slot free.
+#[test]
+fn the_map_book_keeps_the_active_map_and_a_new_workers_watermark_before_its_first_record() {
+    let g = PlanGeneration::from_raw;
+    let map = || Arc::new(transit_time::TempoMap::default());
+    let book = Arc::new(plan_bridge::MapBook::default());
+    for n in 1..=5 {
+        book.issue(g(n), map(), g(3));
+    }
+    let reader = book.watch().expect("a free watermark slot");
+    for n in 6..=30 {
+        book.issue(g(n), map(), g(n.min(20)));
+    }
+    assert_eq!(kept(&book, 1..=30), (3..=30).collect::<Vec<_>>(), "from the plan active when the reader started");
+    // Each reader its own watermark: the lowest decides.
+    let second = book.watch().expect("a second slot");
+    second.consumed(g(30));
+    book.issue(g(31), map(), g(31));
+    assert_eq!(kept(&book, 1..=31), (3..=31).collect::<Vec<_>>(), "the first reader still holds plan 3");
+    drop(reader);
+    book.issue(g(32), map(), g(32));
+    assert_eq!(kept(&book, 1..=32), (24..=32).collect::<Vec<_>>(), "the second reader consumed plan 30: the newest eight others");
+}
