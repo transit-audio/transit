@@ -9,8 +9,9 @@ use super::*;
 ///
 /// A lane the mix stamps (Volume, the trim lane, Mute, with a Player open) is not written at the
 /// step's transport position: its point waits for the mix's report of where the value took effect
-/// ([`super::stamps`], ADR 0058 P.8). Such a lane is named by every step, and also by any frame
-/// between steps in which its value changed, so the snapshot that first carries a value reports it.
+/// ([`super::stamps`], ADR 0058 P.8). Such a lane is named by a step, or by any frame between
+/// steps, in which its value changed since its last naming, so the snapshot that first carries a
+/// value reports it; a still lane publishes nothing (its step's point rides on the last naming).
 pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     use AutomationMode as M;
     let playing = app.is_playing();
@@ -132,10 +133,14 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         let v = lane.static_value(t);
         let held_lane = touched.iter().any(|(i, l)| *i == id && *l == lane);
         if let Some(stamp) = stamps::stamp_lane(app, t, &lane) {
-            if !stepping && stamps::named(app, &(id, lane.id())).is_some_and(|n| n.to_bits() == v.to_bits()) {
+            // Unchanged since its last naming: nothing to publish; a step's point rides on that
+            // naming (unless a jump came between: then the step names the lane again).
+            if stamps::named(app, &(id, lane.id())).is_some_and(|n| n.to_bits() == v.to_bits())
+                && (!stepping || stamps::still(app, t, stamp, &lane, v, held_lane, pos))
+            {
                 continue;
             }
-            let param = stamps::keep(app, t, stamp, &lane, v, held_lane);
+            let param = stamps::keep(app, t, stamp, &lane, v, held_lane, pos);
             match names.iter_mut().find(|(i, _)| *i == id) {
                 Some((_, ps)) if !ps.contains(&param) => ps.push(param),
                 Some(_) => {}

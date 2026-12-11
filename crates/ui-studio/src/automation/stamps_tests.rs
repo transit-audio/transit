@@ -2,8 +2,9 @@
 //! interface parts): a point of Volume, the trim lane or Mute waits for the mix's report of where
 //! its value took effect and is written there; dropped reports write nothing and say so once; a
 //! report under an older tempo map is retimed; nothing goes before the pass start; a report behind
-//! the previous one starts a new run; the lead-in rule holds only until a wrap or a Locate. The
-//! reports come through the test seam (`Stamps::deliver`), as a Player's would.
+//! the previous one starts a new run; the lead-in rule holds only until a wrap or a Locate; a still
+//! hand publishes nothing. The reports come through the test seam (`Stamps::deliver`), as a
+//! Player's would.
 //!
 //! Frames that report or move a control run with the clock held ([`T::held`]), so no write step
 //! falls between them and the report positions are the test's own.
@@ -73,7 +74,7 @@ fn a_stamped_lane_is_written_where_the_mix_reports_and_nowhere_else() {
     t.frames(20);
     assert!(t.points(a, &AutoParam::Volume).is_empty(), "nothing before a report");
     let pending = t.app.auto.stamps.pending_serials();
-    assert!(pending.len() > 1, "every step names the lane: {pending:?}");
+    assert_eq!(pending.len(), 1, "a still lane is named once: {pending:?}");
     let s1 = move_to(&mut t, a, -6.0);
     report(&mut t, a, s1, 100_000);
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(100_000, -6.0)]);
@@ -250,6 +251,39 @@ fn a_ride_across_three_laps_writes_every_lap_where_it_played() {
     assert!(!pts.iter().any(|p| p.0 == start - 1_536), "the lead-in is never written: {pts:?}");
     assert!(pts.iter().filter(|p| (48_000..60_000).contains(&p.0)).count() >= 3, "laps 2 and 3 below the start: {pts:?}");
     assert!(!pts.contains(&(start, -5.0)) && !pts.contains(&(start, -9.0)), "no point at the start for a later lap: {pts:?}");
+}
+
+/// G2 (review of A1): a still hand publishes nothing: no new step number, no new document. Its
+/// write steps ride on the step that last named the lane, at that step's report plus the
+/// transport's advance, so the next move still closes the hold at the old value first.
+///
+/// Fails before the fix: every 20 ms step names the lane (a new document each time). Negative
+/// control: in `write_pass`, drop the `stamps::still` branch (every step names the lane again).
+#[test]
+fn a_still_hand_publishes_nothing_and_its_steps_ride_on_the_last_naming() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 0);
+    let (s1, p1) = t.app.auto.stamps.last_named().unwrap();
+    let serial = t.app.engine.session().write_serial;
+    let doc = t.app.engine.session_arc();
+    t.frames(30);
+    assert_eq!(t.app.engine.session().write_serial, serial, "no new step number while still");
+    assert!(std::sync::Arc::ptr_eq(&doc, &t.app.engine.session_arc()), "no new document while still");
+    report(&mut t, a, s1, p1);
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(p1, 0.0)]);
+    let doc = t.app.engine.session_arc();
+    t.frames(30);
+    assert!(std::sync::Arc::ptr_eq(&doc, &t.app.engine.session_arc()), "still steps after the report publish nothing either");
+    // The move's frame moves the transport on, as a hand's would.
+    t.app.run("mix.volume", json!({"tracks": [a.0], "db": -6.0})).unwrap();
+    t.frames(1);
+    let (s2, p2) = t.app.auto.stamps.last_named().unwrap();
+    assert!(s2 > s1 && p2 > p1);
+    report(&mut t, a, s2, p2);
+    let pts = t.points(a, &AutoParam::Volume);
+    assert_eq!(pts.len(), 3, "the first point, the hold's end, the move: {pts:?}");
+    assert_eq!((pts[0], pts[2]), ((p1, 0.0), (p2, -6.0)));
+    assert!(pts[1].0 > p1 + 20_000 && pts[1].0 < p2 && pts[1].1 == 0.0, "the hold ran to the last still step: {pts:?}");
 }
 
 /// Review of A1, Touch release with a superseded step: a lane released while its last step is
