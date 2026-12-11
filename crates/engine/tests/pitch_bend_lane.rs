@@ -170,3 +170,41 @@ fn a_recorded_bend_survives_edit_undo_disk_roundtrip_and_playback() {
     assert_eq!(render(&loaded), recorded);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Fails on the base: `midi.cc_ramp` does not exist. Negative control: in `cc::ramp`, drop
+/// `ticks.push(to);` (the ramp then stops short of its end value).
+#[test]
+fn a_bend_ramp_writes_exact_14_bit_steps_replaces_its_span_and_undoes_in_one_step() {
+    let (mut e, clip) = setup();
+    e.execute("midi.cc_add", &json!({"clip":clip.0,"kind":"pitch_bend","tick":240,"value":77})).unwrap();
+    e.execute("midi.cc_add", &json!({"clip":clip.0,"kind":"pitch_bend","tick":240,"value":55,"channel":1})).unwrap();
+    e.execute("midi.cc_add", &json!({"clip":clip.0,"kind":"pitch_bend","tick":2000,"value":99})).unwrap();
+    let before = points(&e, clip);
+    let undo = e.undo_pushes();
+    let r = e
+        .execute(
+            "midi.cc_ramp",
+            &json!({"clip":clip.0,"kind":"pitch_bend","from_tick":0,"to_tick":960,"from_value":-8192,"to_value":8191,"step":240}),
+        )
+        .unwrap();
+    assert_eq!(r["points"], 5);
+    assert_eq!(e.undo_pushes(), undo + 1);
+    let ch0: Vec<(i64, i32)> = points(&e, clip).iter().filter(|c| c.channel == 0).map(|c| (c.tick, c.value)).collect();
+    // -8192 + 16383 * k / 4, rounded half away from zero: -4096 (-4096.25), -1 (-0.5), 4095 (4095.25).
+    assert_eq!(ch0, [(0, -8192), (240, -4096), (480, -1), (720, 4095), (960, 8191), (2000, 99)]);
+    assert!(points(&e, clip).contains(&CtrlEvent { tick: 240, channel: 1, kind: CtrlKind::PitchBend, value: 55 }), "another channel is kept");
+    let undo = e.undo_pushes();
+    for bad in [
+        json!({"kind":"pitch_bend","from_tick":960,"to_tick":960,"from_value":0,"to_value":0,"step":1}),
+        json!({"kind":"pitch_bend","from_tick":0,"to_tick":960,"from_value":0,"to_value":8192,"step":1}),
+        json!({"kind":"pitch_bend","from_tick":0,"to_tick":960,"from_value":0,"to_value":0,"step":0}),
+        json!({"kind":"pitch_bend","from_tick":0,"to_tick":5_000_000,"from_value":0,"to_value":0,"step":1}),
+    ] {
+        let mut p = bad;
+        p["clip"] = json!(clip.0);
+        assert!(e.execute("midi.cc_ramp", &p).is_err(), "{p} must be refused");
+        assert_eq!(e.undo_pushes(), undo);
+    }
+    assert!(e.undo());
+    assert_eq!(points(&e, clip), before);
+}

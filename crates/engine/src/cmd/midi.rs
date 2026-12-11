@@ -38,6 +38,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             cc::edit
         ),
+        cmd!(
+            "midi.cc_ramp",
+            "Draw Controller Ramp",
+            [],
+            None,
+            "{clip, kind?, controller?, key?, channel?: 0..15, from_tick, to_tick, from_value, to_value, step: ticks}; as midi.cc_add; replaces the kind's points on that channel in the span; at most 4096 points",
+            always,
+            cc::ramp
+        ),
         cmd!("midi.cc_delete", "Delete Controller Point", [], None, "{clip, index, kind?: the point's kind (default cc)}", always, cc::delete),
         cmd!(
             "midi.ctrl_clear",
