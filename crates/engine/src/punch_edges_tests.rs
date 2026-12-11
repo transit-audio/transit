@@ -269,7 +269,8 @@ fn punch_writes_no_parameter_number_controller_at_an_edge() {
 #[test]
 fn punch_controller_state_matches_the_performance_from_before_inside_and_after_the_range() {
     let (mut e, t) = engine();
-    old_clip(&mut e, t, -48_000, 48_000, vec![], vec![cc(1920, 1, 90)]);
+    // The earlier clip writes modulation 90 at -24,000 (its tick 1,920 would be its end, hidden).
+    old_clip(&mut e, t, -48_000, 48_000, vec![], vec![cc(960, 1, 90)]);
     old_clip(&mut e, t, 0, 192_000, vec![note(48, 3_000, 2_000)], vec![cc(960, 64, 127), cc(5_760, 64, 0)]);
     old_clip(&mut e, t, 60_000, 4_000, vec![note(50, 0, 40)], vec![]);
     let snapshot = [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::Cc { cc: 1, value: 20 })];
@@ -335,7 +336,7 @@ fn punch_restores_an_old_held_pedal_the_player_never_touched() {
     let heard = hear(e.session(), t, 0, 192_000, 256);
     assert_eq!(pedal_at(&heard, 50_000), 0, "the player's state inside: up");
     assert_eq!(pedal_at(&heard, 96_000), 127, "the old pedal again from e");
-    assert_eq!(pedal_at(&heard, 168_000), 0, "until its own pedal-up");
+    assert_eq!(pedal_at(&heard, 175_000), 0, "until its own pedal-up (tick 7,000)");
 }
 
 /// No pedal is left held after the take's range by anything the take wrote. Control: the
