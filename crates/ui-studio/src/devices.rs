@@ -392,8 +392,9 @@ fn card_body(
         let mut filter_rect = app.mixer.filter_rect;
         let mut picked = None;
         let mut external = false;
-        // A CLAP instrument's extra outputs (ADR 0068 M1): one new receiving track per output.
-        let outputs = if plugin.starts_with("clap:") { app.engine.plugin_outputs(t) } else { Vec::new() };
+        // A CLAP (M1) or VST3 (M3) instrument's extra outputs (ADR 0068): one new receiving track per
+        // output. The AU host declares none until M4.
+        let outputs = if plugin.starts_with("clap:") || plugin.starts_with("vst3:") { app.engine.plugin_outputs(t) } else { Vec::new() };
         let mut from_output = None;
         crate::chrome::popup_menu(&resp, true).width(260.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             if !outputs.is_empty() {
