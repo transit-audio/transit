@@ -43,13 +43,19 @@ impl Audio {
         // after this boundary: the converter's lead at a converted rate (rule 1.4, as a start's).
         let ahead = self.read.ahead(u64::from(self.sample_rate) * u64::from(self.transport.speed));
         let transport = &mut self.transport;
-        self.plans.service_with(plans, ready, &mut |adopted| transport.adopted(adopted, ahead));
+        let mut continued = None;
+        self.plans.service_with(plans, ready, &mut |adopted| continued = transport.adopted(adopted, ahead));
+        // The external MIDI path continues there too: a re-anchor is not a jump (ADR 0066 section 3).
+        if let (Some(at), Some(external)) = (continued, &mut self.external) {
+            external.continue_at(at);
+        }
     }
 }
 
 impl Transport {
-    /// A plan was adopted (inside the adoption, before anything renders under it).
-    fn adopted(&mut self, a: Adopted<'_>, ahead: u64) {
+    /// A plan was adopted (inside the adoption, before anything renders under it). Returns the
+    /// position the transport continues from when the adoption re-anchored it while playing.
+    fn adopted(&mut self, a: Adopted<'_>, ahead: u64) -> Option<Samples> {
         let (old, new) = (&a.old.tempo, &a.new.tempo);
         let sr = a.new.sample_rate;
         let differs = old.tempos() != new.tempos() && a.old.sample_rate == sr;
@@ -62,18 +68,30 @@ impl Transport {
             FENCE_BREACHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             #[cfg(not(any(test, feature = "test-hooks")))]
             debug_assert!(false, "a plan with another tempo map was adopted while a take, count-in or waiting start holds the transport");
-            self.adopt_loop(plan, a.mix)
+            self.adopt_loop(plan, a.mix).map(|()| None)
         } else if differs && self.playing {
-            self.re_anchor(old, new, sr, plan, a.mix, ahead)
+            let was = self.render_position;
+            self.re_anchor(old, new, sr, plan, a.mix, ahead).inspect(|&continued| {
+                // The boundary ownership of MIDI clip events (ADR 0066 section 3): the next block
+                // continues the clips at `at`, so nothing they sound is released there; a track
+                // whose events change side takes cursors.
+                if let Some(at) = continued {
+                    a.mix.re_anchor_midi(a.old, was, at);
+                }
+            })
         } else if differs {
-            self.re_anchor_parked(old, new, sr, a.mix).and_then(|()| self.adopt_loop(plan, a.mix))
+            self.re_anchor_parked(old, new, sr, a.mix).and_then(|()| self.adopt_loop(plan, a.mix)).map(|()| None)
         } else {
-            self.adopt_loop(plan, a.mix)
+            self.adopt_loop(plan, a.mix).map(|()| None)
         };
-        if let Err(error) = result {
-            self.timeline_fault = Some(error);
-            if let Some(publisher) = &mut self.applied {
-                publisher.lost();
+        match result {
+            Ok(continued) => continued,
+            Err(error) => {
+                self.timeline_fault = Some(error);
+                if let Some(publisher) = &mut self.applied {
+                    publisher.lost();
+                }
+                None
             }
         }
     }
@@ -122,7 +140,8 @@ impl Transport {
         Ok(())
     }
 
-    /// Rules 1.1 to 1.8 and the loop of section 4, while playing.
+    /// Rules 1.1 to 1.8 and the loop of section 4, while playing. Returns the position the next
+    /// block continues from, or `None` when the boundary wraps (a wrap is a jump).
     fn re_anchor(
         &mut self,
         old: &TempoMap,
@@ -131,7 +150,7 @@ impl Transport {
         plan: Option<PlanLoop>,
         mix: &mut transit_mix::MixEngine,
         ahead: u64,
-    ) -> Result<(), timeline_map::MapError> {
+    ) -> Result<Option<Samples>, timeline_map::MapError> {
         let exact = self.render_position as f64 + self.remainder;
         let (mut at, mut remainder) = match convert(old, new, sr, exact) {
             Some(moved) => (to_samples(moved), moved - to_samples(moved) as f64),
@@ -190,10 +209,14 @@ impl Transport {
         let frame = self.hold.map_or(self.timeline.next_output(), |hold| hold.until);
         let kind = if wrap.is_some() { applied::AppliedKind::Wrap } else { applied::AppliedKind::Tempo };
         self.publish(kind, None, Some(target), frame);
-        Ok(())
+        Ok(wrap.is_none().then_some(target))
     }
 }
 
 #[cfg(test)]
 #[path = "tempo_tests.rs"]
 mod tempo_tests;
+
+#[cfg(test)]
+#[path = "tempo_note_tests.rs"]
+mod tempo_note_tests;

@@ -95,7 +95,8 @@ impl Audio {
         let external_block = if self.external.is_some() {
             let block = self.external_block(frames);
             if let Some(external) = &mut self.external {
-                external.block(self.plans.engine().session(), block);
+                let (session, mut own) = self.plans.external_midi();
+                external.block_owned(session, &mut own, block);
             }
             Some(block)
         } else {

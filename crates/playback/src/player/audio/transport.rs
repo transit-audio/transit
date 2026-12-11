@@ -256,6 +256,9 @@ impl Transport {
         }
         // Punching in preserves already-rendered audio and DSP state. Monitoring
         // changes at its next render boundary, while capture uses this consumed D.
+        // A recording latch clears the continuation, so a take is recorded against material at
+        // its stored place (ADR 0066 sections 5 and 7).
+        live.clear_continuation();
         self.recording = true;
         ActionResult::RecordingStarted(point)
     }
