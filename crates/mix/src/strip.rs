@@ -234,12 +234,12 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     let internal = t.midi_output.is_internal();
                     // An edit since the last block: what the new clips no longer sound ends now.
                     if std::mem::take(&mut strip.edited) {
-                        release_edited_clip_notes(s, t, pos, inst);
+                        release_edited_clip_notes(s, t, pos, inst, &strip.own);
                     }
                     if std::mem::take(&mut strip.chase) && internal {
                         chase_controllers(s, t, pos, inst);
                     }
-                    schedule_notes(s, t, pos, frames, live.frame, inst, internal);
+                    schedule_notes(s, t, pos, frames, live.frame, inst, internal, &mut strip.own);
                 }
                 // Deliver the remaining live events, including when stopped (F10).
                 if let Some(e) = inst.events.as_deref_mut() {

@@ -727,6 +727,7 @@ impl PlanCompiler {
             && self.active.desc.as_ref() == Some(&description.desc)
             && self.retry.is_empty()
         {
+            let ownership = crate::midi_own::Ownerships::prepare(&session);
             let plan = PreparedPlan {
                 id,
                 session,
@@ -737,6 +738,7 @@ impl PlanCompiler {
                 dst_claimed: Box::new([]),
                 tracks: self.active.tracks.clone(),
                 gain_indexes,
+                ownership,
             };
             self.drop_pool();
             sync_samplers(&mut self.samplers, &plan.session, &self.active.slots);
@@ -757,6 +759,7 @@ impl PlanCompiler {
         sync_samplers(&mut self.samplers, &session, &shadow.slots);
         let fresh = tables.bindings();
         let tracks = tables.tracks.clone();
+        let ownership = crate::midi_own::Ownerships::prepare(&session);
         let plan = PreparedPlan {
             id,
             session,
@@ -766,6 +769,7 @@ impl PlanCompiler {
             moves: moves.into_boxed_slice(),
             attach: attach.into_boxed_slice(),
             tracks,
+            ownership,
             gain_indexes,
         };
         // The pool goes before the plan is committed: a plug-in destructor that unwinds here

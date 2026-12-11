@@ -1,11 +1,11 @@
 //! A track's clip events for an external MIDI destination (#61), as raw MIDI 1.0 messages.
 //!
-//! The same traversal as the instrument path ([`super::sorted_clip_events`]): MIDI Track Offset,
+//! The same traversal as the instrument path ([`crate::midi::sorted_clip_events`]): MIDI Track Offset,
 //! real-time properties, muted clips, clip-end clamping and the same-time order at one sample
 //! (ADR 0071 C1: offs, then controllers, then ons) all match what the hosted instrument would have
 //! played. Runs on the audio thread: no allocation, no lock.
 
-use super::{ClipEvent, notes_across, sorted_clip_events};
+use super::{ClipEvent, MidiOwnership, notes_across};
 use transit_model::{MidiOutChannel, MidiOutput, Session, Track};
 use transit_time::Samples;
 
@@ -50,11 +50,28 @@ impl ExternalMidi {
 /// With `chase`, every note that sounds across `pos` (started before it, ends after it) is
 /// started again at offset 0, after the block's own offset-0 events: a loop lap or a locate
 /// restarts held notes, as #47 does for recorded laps.
-pub fn external_midi_events(s: &Session, t: &Track, pos: Samples, frames: usize, chase: bool, mut visit: impl FnMut(ExternalMidi)) {
+pub fn external_midi_events(s: &Session, t: &Track, pos: Samples, frames: usize, chase: bool, visit: impl FnMut(ExternalMidi)) {
+    external_midi_events_owned(s, t, &mut MidiOwnership::default(), pos, frames, 0, chase, visit);
+}
+
+/// [`external_midi_events`] through the external output's ownership of the track's clip events
+/// (ADR 0066 section 3): today's events while it holds no cursors, the owned ones across a tempo
+/// re-anchor. `frame` counts the output's played samples (the ownership's event window).
+#[allow(clippy::too_many_arguments)]
+pub fn external_midi_events_owned(
+    s: &Session,
+    t: &Track,
+    own: &mut MidiOwnership,
+    pos: Samples,
+    frames: usize,
+    frame: u64,
+    chase: bool,
+    mut visit: impl FnMut(ExternalMidi),
+) {
     let MidiOutput::External { channel, .. } = &t.midi_output else { return };
     let channel = *channel;
     let mut chased = !chase;
-    sorted_clip_events(s, t, pos, frames, |at, event| {
+    crate::midi_own::owned_events(s, t, own, pos, frames, frame, &mut |at, _, event| {
         if !chased && at > 0 {
             chased = true;
             sounding_notes(s, t, pos, |pitch, velocity, release, recorded| {
@@ -74,10 +91,17 @@ pub fn external_midi_events(s: &Session, t: &Track, pos: Samples, frames: usize,
 /// started before `pos`, with their off at or after it. What the track still holds once an edit is
 /// adopted; a note playback sent that is not here lost its off to the edit (#556). Nothing for an
 /// internal destination. No allocation, no lock: runs on the audio thread.
-pub fn external_notes_across(s: &Session, t: &Track, pos: Samples, mut visit: impl FnMut(u8, u8)) {
+pub fn external_notes_across(s: &Session, t: &Track, pos: Samples, visit: impl FnMut(u8, u8)) {
+    external_notes_across_owned(s, t, &MidiOwnership::default(), pos, visit);
+}
+
+/// [`external_notes_across`], with the notes whose off the output's ownership still owes (ADR 0066
+/// section 3): their offs come in order, so an edit adopted meanwhile keeps them sounding.
+pub fn external_notes_across_owned(s: &Session, t: &Track, own: &MidiOwnership, pos: Samples, mut visit: impl FnMut(u8, u8)) {
     let MidiOutput::External { channel, .. } = &t.midi_output else { return };
     let channel = *channel;
     notes_across(s, t, pos, true, |pitch, _, _, recorded| visit(channel.resolve(recorded), pitch & 0x7F));
+    crate::midi_own::owed_offs(s, t, own, |_, pitch, recorded| visit(channel.resolve(recorded), pitch & 0x7F));
 }
 
 /// Notes of `t` that started before `pos` and are still sounding at it, as playback (loop cycles

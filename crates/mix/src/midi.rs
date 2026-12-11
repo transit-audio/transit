@@ -23,9 +23,22 @@ pub(crate) fn midi_offset(s: &Session, t: &Track) -> i64 {
 /// note-on the member's zones exclude is dropped and one inside a fade range has its velocity
 /// scaled ([`transit_model::RackMember::velocity`]); offs and controllers pass, and an off reaches
 /// the instrument only when its on did (the rack's notes are a source of their own in the table).
-pub(crate) fn schedule_notes(s: &Session, t: &Track, pos: Samples, frames: usize, render_frame: u64, inst: &mut PluginSlot, internal: bool) {
+///
+/// The events come through the track's [`MidiOwnership`] (ADR 0066 section 3): today's events
+/// while it holds no cursors, the owned ones across a tempo re-anchor.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn schedule_notes(
+    s: &Session,
+    t: &Track,
+    pos: Samples,
+    frames: usize,
+    render_frame: u64,
+    inst: &mut PluginSlot,
+    internal: bool,
+    own: &mut MidiOwnership,
+) {
     let rack = s.rack_of(t);
-    sorted_events(s, t, rack.map(|(r, _)| r), pos, frames, |at, from_rack, event| {
+    crate::midi_own::owned_events(s, t, own, pos, frames, render_frame, &mut |at, from_rack, event| {
         let event = match (from_rack, event, rack) {
             (true, ClipEvent::On(key, velocity, release, channel), Some((_, member))) => match member.velocity(key, velocity) {
                 Some(v) => ClipEvent::On(key, v, release, channel),
@@ -43,6 +56,12 @@ pub(crate) fn schedule_notes(s: &Session, t: &Track, pos: Samples, frames: usize
 /// same-time order of ADR 0071 C1 ([`same_time_rank`]). Allocation-free.
 pub(crate) fn sorted_clip_events(s: &Session, t: &Track, pos: Samples, frames: usize, mut deliver: impl FnMut(usize, ClipEvent)) {
     sorted_events(s, t, None, pos, frames, |at, _, event| deliver(at, event));
+}
+
+/// [`sorted_clip_events`] of `t` merged with those of its rack (flagged `true`, ADR 0034): at one
+/// offset, by [`same_time_rank`], and within one rank the track's own events first.
+pub(crate) fn sorted_track_events(s: &Session, t: &Track, pos: Samples, frames: usize, deliver: impl FnMut(usize, bool, ClipEvent)) {
+    sorted_events(s, t, s.rack_of(t).map(|(r, _)| r), pos, frames, deliver);
 }
 
 /// [`sorted_clip_events`] of `t` merged with those of `rack` (flagged `true`): at one offset, by
@@ -109,11 +128,11 @@ fn sorted_events(s: &Session, t: &Track, rack: Option<&Track>, pos: Samples, fra
 /// (CC 0, then CC 32), then program changes, then every other controller, then note-ons, then
 /// polyphonic key pressure (it belongs to a sounding note, so it follows the note's on). A note
 /// whose on and off round to the same sample has both in the note-on rank, on first.
-const RANK_OFF: u8 = 0;
+pub(crate) const RANK_OFF: u8 = 0;
 /// The note-on rank.
-const RANK_ON: u8 = 5;
+pub(crate) const RANK_ON: u8 = 5;
 /// The last rank: polyphonic key pressure.
-const RANK_LAST: u8 = 6;
+pub(crate) const RANK_LAST: u8 = 6;
 
 /// The rank of a clip controller message at its sample (see [`RANK_OFF`]).
 fn same_time_rank(msg: [u8; 3]) -> u8 {
@@ -130,12 +149,12 @@ fn same_time_rank(msg: [u8; 3]) -> u8 {
 /// instrument drops the recorded channel, so every channel arrives as channel 1; an external
 /// destination gets the channel its [`transit_model::MidiOutChannel`] resolves.
 #[derive(Clone, Copy)]
-struct Destination(Option<transit_model::MidiOutChannel>);
+pub(crate) struct Destination(Option<transit_model::MidiOutChannel>);
 
 impl Destination {
-    const INTERNAL: Self = Self(None);
+    pub(crate) const INTERNAL: Self = Self(None);
 
-    fn of(t: &Track) -> Self {
+    pub(crate) fn of(t: &Track) -> Self {
         match &t.midi_output {
             transit_model::MidiOutput::External { channel, .. } => Self(Some(*channel)),
             transit_model::MidiOutput::Internal => Self::INTERNAL,
@@ -143,7 +162,7 @@ impl Destination {
     }
 
     /// The zero-based destination channel of a recorded channel.
-    fn channel(self, recorded: u8) -> u8 {
+    pub(crate) fn channel(self, recorded: u8) -> u8 {
         self.0.map_or(0, |c| c.resolve(recorded))
     }
 }
@@ -253,6 +272,53 @@ pub(crate) enum ClipEvent {
     Control([u8; 3], u8),
 }
 
+/// A clip event's place among the clip's events at one sample (ADR 0066 section 3, "clip order"):
+/// its same-time rank (ADR 0071 C1, [`same_time_rank`]), then its kind and index in the order
+/// [`visit_clip`] visits that rank: note-offs by note, then clip-end pedal releases (rank 0); each
+/// controller rank in stored order (ranks 1 to 4 and 6); notes by index, an on before its
+/// zero-length off (rank 5). The event's tick from its clip's start in front of it makes its key in
+/// clip order ([`crate::midi_own::ClipKey`]), the order in which the walk sends a clip's events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub(crate) struct Seed {
+    rank: u8,
+    kind: u8,
+    index: u64,
+}
+
+impl Seed {
+    pub(crate) const fn note_on(note: u32) -> Self {
+        Self { rank: RANK_ON, kind: 0, index: 2 * note as u64 }
+    }
+    /// A note's off: in the note-off rank, or right after its on for a zero-length note (`zero`).
+    pub(crate) const fn note_off(note: u32, zero: bool) -> Self {
+        if zero { Self { rank: RANK_ON, kind: 0, index: 2 * note as u64 + 1 } } else { Self { rank: RANK_OFF, kind: 0, index: note as u64 } }
+    }
+    /// A clip-end release of a pedal slot: after the note-offs, in their rank.
+    const fn release(slot: usize) -> Self {
+        Self { rank: RANK_OFF, kind: 1, index: slot as u64 }
+    }
+    /// The controller at `index` in the clip's stored order, sending `msg`.
+    fn ctrl(index: u32, msg: [u8; 3]) -> Self {
+        Self { rank: same_time_rank(msg), kind: 0, index: u64::from(index) }
+    }
+    /// After every event at its sample.
+    pub(crate) const MAX: Self = Self { rank: u8::MAX, kind: u8::MAX, index: u64::MAX };
+    /// Its same-time rank.
+    pub(crate) const fn rank(self) -> u8 {
+        self.rank
+    }
+    /// A note edge's other edge (`zero`: the note's on and off share a sample); `None` for
+    /// anything but a note edge.
+    pub(crate) const fn partner(self, zero: bool) -> Option<Self> {
+        match (self.rank, self.kind) {
+            (RANK_ON, 0) if self.index.is_multiple_of(2) => Some(Self::note_off((self.index / 2) as u32, zero)),
+            (RANK_ON, 0) => Some(Self::note_on((self.index / 2) as u32)),
+            (RANK_OFF, 0) => Some(Self::note_on(self.index as u32)),
+            _ => None,
+        }
+    }
+}
+
 fn deliver_clip_event(inst: &mut PluginSlot, render_frame: u64, at: usize, event: ClipEvent, rack: bool) {
     if let Some(e) = inst.events.as_deref_mut() {
         // Only earlier live events: at a tie, chase and clips precede live events. Applying
@@ -274,7 +340,7 @@ fn deliver_clip_event(inst: &mut PluginSlot, render_frame: u64, at: usize, event
 }
 
 /// MIDI Real-Time Properties of a track (non-destructive velocity/transpose/duration/delay).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rtp {
     velocity: i64,
     transpose: i64,
@@ -412,15 +478,21 @@ pub(crate) fn notes_across(s: &Session, t: &Track, pos: Samples, ending: bool, m
 /// moves its clip, its track's real-time properties or offset, or the tempo) would otherwise take
 /// its note-off with it. A note the new session still sounds keeps sounding and gets its off from
 /// the clips as always; the released entry is gone, so a later clip off for it finds nothing.
-pub(crate) fn release_edited_clip_notes(s: &Session, t: &Track, pos: Samples, inst: &mut PluginSlot) {
+///
+/// While the track holds cursors (ADR 0066 section 3), a note whose off a cursor still owes keeps
+/// sounding too: its off comes in order, owed or on time, so it ends on its beat.
+pub(crate) fn release_edited_clip_notes(s: &Session, t: &Track, pos: Samples, inst: &mut PluginSlot, owned: &MidiOwnership) {
     let Some(e) = inst.events.as_deref_mut() else { return };
     let keys = |track: &Track| {
         let mut keys = 0u128;
         notes_across(s, track, pos, true, |pitch, _, _, _| keys |= 1u128 << (pitch & 0x7F));
         keys
     };
-    let own = keys(t);
-    let rack = s.rack_of(t).map_or(0, |(r, _)| keys(r));
+    let (mut own, mut rack) = (keys(t), s.rack_of(t).map_or(0, |(r, _)| keys(r)));
+    crate::midi_own::owed_offs(s, t, owned, |from_rack, pitch, _| {
+        let keys = if from_rack { &mut rack } else { &mut own };
+        *keys |= 1u128 << (pitch & 0x7F);
+    });
     e.release_clip_notes_except(&mut *inst.plugin, own, rack);
 }
 
@@ -445,14 +517,24 @@ fn visit_ranked_clip_events(s: &Session, t: &Track, dest: Destination, pos: Samp
     // pitch) must not have its new note killed by the old one's release, and a program, bend or
     // pedal on a note's own tick reaches the instrument before the note. Allocation-free.
     for clip in t.clips() {
-        visit_clip(s, t, clip, dest, pos, end, &mut visit);
+        visit_clip(s, t, clip, dest, pos, end, &mut |at, _, seed, event| visit(usize::try_from(at - pos).unwrap_or(0), seed.rank(), event));
     }
 }
 
 /// One clip's events in `pos..end` (clip time, before the track's MIDI Track Offset) for
-/// [`visit_ranked_clip_events`], each with its [`same_time_rank`], clip-end releases tested on `dest`;
-/// `visit` gets offsets from `pos`.
-fn visit_clip(s: &Session, t: &Track, clip: &Clip, dest: Destination, pos: Samples, end: Samples, visit: &mut impl FnMut(usize, u8, ClipEvent)) {
+/// [`visit_ranked_clip_events`], clip-end releases tested on `dest`. `visit` gets each event's
+/// sample (clip time), the sample of its note's other edge (its own sample for anything but a note
+/// edge), and its [`Seed`]: its same-time rank and its place in the clip's order at that sample.
+/// Within one rank the visit order is the seed order.
+pub(crate) fn visit_clip(
+    s: &Session,
+    t: &Track,
+    clip: &Clip,
+    dest: Destination,
+    pos: Samples,
+    end: Samples,
+    visit: &mut impl FnMut(Samples, Samples, Seed, ClipEvent),
+) {
     if clip.muted {
         return;
     }
@@ -471,19 +553,16 @@ fn visit_clip(s: &Session, t: &Track, clip: &Clip, dest: Destination, pos: Sampl
     // The clip's grid end, once per clip: every point is tested against it.
     let last = grid_end(s, clip);
     let hides = left_edge_hides(clip);
-    for n0 in &sequence.notes {
+    for (i, n0) in (0u32..).zip(&sequence.notes) {
         let Some((n, on, off)) = played_note(s, last, base, rtp, n0, hides) else { continue };
         note_spans(s, last, looping, on, off, pos, end, |on, off| {
             if on >= pos && on < end {
-                let at = usize::try_from(on - pos).unwrap_or(0);
-                visit(at, RANK_ON, ClipEvent::On(n.pitch, n.velocity, n.release_velocity, n.channel));
+                visit(on, off, Seed::note_on(i), ClipEvent::On(n.pitch, n.velocity, n.release_velocity, n.channel));
             }
             if off >= pos && off < end {
                 // The zero-sample exception: an off on its own on's sample stays right after
                 // that on, in the note-on rank.
-                let rank = if off == on { RANK_ON } else { RANK_OFF };
-                let at = usize::try_from(off - pos).unwrap_or(0);
-                visit(at, rank, ClipEvent::Off(n.pitch, n.release_velocity, n.channel));
+                visit(off, on, Seed::note_off(i, off == on), ClipEvent::Off(n.pitch, n.release_velocity, n.channel));
             }
         });
     }
@@ -514,7 +593,7 @@ fn visit_clip(s: &Session, t: &Track, clip: &Clip, dest: Destination, pos: Sampl
             if !superseded {
                 // Sent on the recorded channel of the clip's last write to this
                 // destination pedal, which resolves back to the same destination channel.
-                visit(usize::try_from(t_end - pos).unwrap_or(0), RANK_OFF, ClipEvent::Control([0xB0, pedal_slot_cc(slot), 0], recorded));
+                visit(t_end, t_end, Seed::release(slot), ClipEvent::Control([0xB0, pedal_slot_cc(slot), 0], recorded));
             }
         }
     }
@@ -522,7 +601,7 @@ fn visit_clip(s: &Session, t: &Track, clip: &Clip, dest: Destination, pos: Sampl
         ..=s.tempo.samples_to_ticks(end, sr).saturating_sub(base).saturating_add(1);
     // Events before tick 0 are what a start trim hid: they don't play, except in a looped
     // clip, where later cycles do (the left-edge rule, ADR 0052 decision 17).
-    for c in sequence.ctrls.iter().filter(|c| !left_hidden(clip, c.tick)) {
+    for (j, c) in (0u32..).zip(&sequence.ctrls).filter(|(_, c)| !left_hidden(clip, c.tick)) {
         let tick = c.tick.saturating_add(delay);
         let tick = if looping.is_some() { tick } else { tick.max(0) };
         if let Some(frame) = looping {
@@ -532,15 +611,15 @@ fn visit_clip(s: &Session, t: &Track, clip: &Clip, dest: Destination, pos: Sampl
                 continue;
             }
             let msg = ctrl_message(c.kind, c.value, dp);
-            let rank = same_time_rank(msg);
+            let seed = Seed::ctrl(j, msg);
             if rel >= 0 && at >= pos && at < end && at < last {
-                visit(usize::try_from(at - pos).unwrap_or(0), rank, ClipEvent::Control(msg, c.channel));
+                visit(at, at, seed, ClipEvent::Control(msg, c.channel));
             }
             if rel >= frame.range.start {
                 for k in frame.cycles_touching(s, rel, rel, pos, end) {
                     let at = frame.cycle_at(s, rel, k);
                     if at >= pos && at < end && at < last {
-                        visit(usize::try_from(at - pos).unwrap_or(0), rank, ClipEvent::Control(msg, c.channel));
+                        visit(at, at, seed, ClipEvent::Control(msg, c.channel));
                     }
                 }
             }
@@ -552,7 +631,7 @@ fn visit_clip(s: &Session, t: &Track, clip: &Clip, dest: Destination, pos: Sampl
         let at = s.tempo.tick_to_samples(base.saturating_add(tick), sr);
         if at >= pos && at < end && at < last {
             let msg = ctrl_message(c.kind, c.value, dp);
-            visit(usize::try_from(at - pos).unwrap_or(0), same_time_rank(msg), ClipEvent::Control(msg, c.channel));
+            visit(at, at, Seed::ctrl(j, msg), ClipEvent::Control(msg, c.channel));
         }
     }
 }
@@ -614,7 +693,7 @@ fn pedal_slot_of(cc: u8, channel: u8) -> Option<usize> {
 }
 
 /// The controller number of a pedal slot.
-fn pedal_slot_cc(slot: usize) -> u8 {
+pub(crate) fn pedal_slot_cc(slot: usize) -> u8 {
     [CC_SUSTAIN, CC_SOSTENUTO, CC_SOFT, CC_HOLD2].get(slot % 4).copied().unwrap_or(CC_SUSTAIN)
 }
 
@@ -623,7 +702,13 @@ fn pedal_slot_cc(slot: usize) -> u8 {
 /// destination channel: its time, whether it holds (value >= 64), and its recorded channel. Looped
 /// cycles count, so a loop that ends on a held pedal is seen at the clip end. Fixed-size and
 /// allocation-free: runs on the audio thread.
-fn pedal_state_before(s: &Session, clip: &Clip, rtp: Rtp, until: Samples, dest: Destination) -> [Option<(Samples, bool, u8)>; PEDAL_SLOTS] {
+pub(crate) fn pedal_state_before(
+    s: &Session,
+    clip: &Clip,
+    rtp: Rtp,
+    until: Samples,
+    dest: Destination,
+) -> [Option<(Samples, bool, u8)>; PEDAL_SLOTS] {
     #[cfg(test)]
     PEDAL_SCANS.with(|n| n.set(n.get() + 1));
     let mut last = [None; PEDAL_SLOTS];
