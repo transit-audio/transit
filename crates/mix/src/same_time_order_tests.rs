@@ -220,6 +220,42 @@ fn a_note_whose_on_and_off_share_a_sample_keeps_on_then_off_after_the_controller
     assert_eq!(at(&got, 1), [Heard::Off(60), Heard::Msg([0xB0, 1, 9]), Heard::On(62), Heard::Off(62)]);
 }
 
+/// The clip events of `t` in `0..frames` in delivery order, with their offsets.
+fn delivered(s: &Session, t: TrackId, frames: usize) -> Vec<(u64, Heard)> {
+    let mut got = Vec::new();
+    sorted_clip_events(s, s.track(t).unwrap(), 0, frames, |at, e| {
+        let what = match e {
+            ClipEvent::On(k, _, _, _) => Heard::On(k),
+            ClipEvent::Off(k, _, _) => Heard::Off(k),
+            ClipEvent::Control(m, _) => Heard::Msg(m),
+        };
+        got.push((at as u64, what));
+    });
+    got
+}
+
+#[test]
+fn a_sample_with_more_events_than_the_scratch_keeps_the_same_time_order() {
+    // At tick 20 (sample 500): a note's off, `ons` note-ons stored before the controllers, and
+    // modulation, program, CC 32 and CC 0 stored in that order. 3 ons fit the 256-slot scratch;
+    // 300 ons overflow it at one sample, which is then streamed rank by rank. Both deliver the
+    // same rule: the off, CC 0, CC 32, program, modulation, then the ons in stored order.
+    for ons in [3usize, 300] {
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
+        let mut notes = vec![note(50, 0, 20)];
+        notes.extend((0..ons).map(|i| note(60 + (i % 8) as u8, 20, 5)));
+        let ctrls = vec![ctrl(20, CtrlKind::Cc(1), 64), ctrl(20, CtrlKind::Program, 5), ctrl(20, CtrlKind::Cc(32), 1), ctrl(20, CtrlKind::Cc(0), 2)];
+        add_clip(&mut s, t, 0, 48_000, Sequence { notes, ctrls });
+        let mut want = vec![Heard::Off(50), Heard::Msg([0xB0, 0, 2]), Heard::Msg([0xB0, 32, 1]), Heard::Msg([0xC0, 5, 0]), Heard::Msg([0xB0, 1, 64])];
+        want.extend((0..ons).map(|i| Heard::On(60 + (i % 8) as u8)));
+        let got = delivered(&s, t, 1024);
+        assert_eq!(at(&got, 500), want, "{ons} note-ons at one sample");
+        assert_eq!(at(&got, 0), [Heard::On(50)]);
+        assert_eq!(got.len(), want.len() + 1 + ons, "and every off at 625: {ons}");
+    }
+}
+
 /// A session with every same-time case, within 2,600 samples: a clip end with a held pedal and
 /// note, butted against a clip that opens with bank, program, bend, pedal and the same pitch, and
 /// a controller stored before a bank select on a later note's tick.

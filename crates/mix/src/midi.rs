@@ -78,8 +78,9 @@ fn sorted_events(s: &Session, t: &Track, rack: Option<&Track>, pos: Samples, fra
             continue;
         }
         if overflow {
-            // One sample holds more events than the scratch: stream it rank by rank, one visit
-            // per rank, each in visit order (the delivery order within a rank).
+            // One sample holds more events than the scratch: stream it rank by rank, each rank in
+            // visit order (the delivery order within a rank). One visit per rank and track: with
+            // the failed fill, at most 1 + 6 x 2 = 13 visits of the block, only for such a sample.
             for rank in 0..=RANK_ON {
                 for (track, from_rack, dest) in tracks {
                     let Some(track) = track else { continue };
