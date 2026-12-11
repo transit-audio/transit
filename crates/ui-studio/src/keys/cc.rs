@@ -65,6 +65,8 @@ pub fn kind_label(kind: CtrlKind) -> &'static str {
 enum Drag {
     /// Moving point `index` of `clip`, pressed at `press`.
     Point { clip: ClipId, index: usize, old: CtrlEvent, press: Pos2 },
+    /// Shift-drawing a straight ramp from `press`.
+    Ramp { clip: ClipId, press: Pos2 },
 }
 
 #[derive(Debug, Default)]
@@ -349,7 +351,11 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     if resp.drag_started()
         && let Some(press) = ui.input(|i| i.pointer.press_origin())
     {
-        app.keys.cc.drag = near(press).map(|(index, old)| Drag::Point { clip, index, old, press });
+        app.keys.cc.drag = match near(press) {
+            Some((index, old)) => Some(Drag::Point { clip, index, old, press }),
+            None if ui.input(|i| i.modifiers.shift) => Some(Drag::Ramp { clip, press }),
+            None => None,
+        };
     }
     let mut shown = None;
     if resp.dragged()
@@ -360,6 +366,12 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
                 let preview = CtrlEvent { tick: tick_at(map, cv, pos.x), channel, kind, value: dragged(rect, kind, old.value, press, pos) };
                 painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
                 shown = Some(preview.value);
+            }
+            Some(Drag::Ramp { press, .. }) => {
+                let a = pos2(map.x(tick_at(map, cv, press.x)), y_of(rect, kind, drawn(rect, kind, press.y)));
+                let value = drawn(rect, kind, pos.y);
+                painter.line_segment([a, pos2(map.x(tick_at(map, cv, pos.x)), y_of(rect, kind, value))], Stroke::new(2.0, TOKENS.accent));
+                shown = Some(value);
             }
             None => {
                 let value = drawn(rect, kind, pos.y);
@@ -382,6 +394,20 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
                     let _ = app.run("midi.cc_edit", with(json!({"clip": clip.0, "index": index, "tick": tick, "value": value})));
                 }
             }
+            Some(Drag::Ramp { clip: drag_clip, press }) => {
+                let (mut a, mut b) = ((tick_at(map, cv, press.x), drawn(rect, kind, press.y)), (tick, drawn(rect, kind, pos.y)));
+                if a.0 > b.0 {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                let mut step = map.step.max(1);
+                while (b.0 - a.0) / step >= 4096 {
+                    step *= 2;
+                }
+                if drag_clip == clip && b.0 > a.0 {
+                    let p = json!({"clip": clip.0, "channel": channel, "from_tick": a.0, "to_tick": b.0, "from_value": a.1, "to_value": b.1, "step": step});
+                    let _ = app.run("midi.cc_ramp", with(p));
+                }
+            }
             None if near(pos).is_none() && cv.len > 0 => {
                 let value = drawn(rect, kind, pos.y);
                 let _ = app.run("midi.cc_add", with(json!({"clip": clip.0, "tick": tick, "channel": channel, "value": value})));
@@ -398,9 +424,9 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         layout.readout = Some(text);
     }
     resp.on_hover_text(if bend {
-        "Click or drag empty space to draw a bend. Drag a point to move it (near the center line it snaps to no bend); right-click a point to delete."
+        "Click or drag empty space to draw a bend; Shift-drag draws a ramp. Drag a point to move it (near the center line it snaps to no bend); right-click a point to delete."
     } else {
-        "Click or drag empty space to draw a CC point. Drag a point to move it; right-click a point to delete. Values 64–127 hold sustain."
+        "Click or drag empty space to draw a CC point; Shift-drag draws a ramp. Drag a point to move it; right-click a point to delete. Values 64–127 hold sustain."
     });
 }
 
