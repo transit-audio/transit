@@ -755,6 +755,12 @@ pub struct Processing<'a> {
 }
 
 impl Processing<'_> {
+    /// A recording latch: the continuation state goes (ADR 0066 section 7).
+    pub fn clear_continuation(&mut self) {
+        if !self.audio.faulted() {
+            self.audio.mix.clear_continuation();
+        }
+    }
     pub fn queue_event(&mut self, event: &transit_mix::InstrumentEvent) -> transit_mix::EventOutcome {
         if self.audio.faulted() { transit_mix::EventOutcome::Faulted } else { self.audio.mix.queue_event(event) }
     }
@@ -796,6 +802,11 @@ impl Processing<'_> {
 impl Audio {
     pub(super) fn processing(&mut self) -> Processing<'_> {
         Processing { audio: self }
+    }
+    /// The active Session and the external MIDI tracks' ownership of their clip events (ADR 0066
+    /// section 3), for the external output path.
+    pub(super) fn external_midi(&mut self) -> (&Session, transit_mix::ExternalOwnership<'_>) {
+        self.mix.external_midi()
     }
     pub(super) fn matches_runtime(&self, identity: &RuntimeIdentity) -> bool {
         Arc::ptr_eq(&self.counters, &identity.0)
