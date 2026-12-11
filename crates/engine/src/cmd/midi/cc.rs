@@ -1,17 +1,61 @@
-//! Undoable CC point operations. Non-CC channel events are never addressed here.
+//! Undoable controller point operations: the piano roll's controller lane (#29) and its pitch bend
+//! lane (#676). Every command names the kind it addresses (`kind`, default `cc`); a point of another
+//! kind is never addressed, so a caller that only knows control changes cannot touch a bend.
 use super::*;
 use transit_midi::{CtrlEvent, CtrlKind};
 
-fn number(p: &Value, key: &str, max: i64, default: Option<i64>, cmd: &str) -> Result<i64> {
+fn ranged(p: &Value, key: &str, range: std::ops::RangeInclusive<i64>, default: Option<i64>, cmd: &str) -> Result<i64> {
     let value = match p.get(key) {
         Some(v) => v.as_i64(),
         None => default,
     };
-    value.filter(|v| (0..=max).contains(v)).ok_or_else(|| bad(cmd, format!("{key} must be 0..{max}")))
+    value.filter(|v| range.contains(v)).ok_or_else(|| bad(cmd, format!("{key} must be {}..{}", range.start(), range.end())))
+}
+
+fn number(p: &Value, key: &str, max: i64, default: Option<i64>, cmd: &str) -> Result<i64> {
+    ranged(p, key, 0..=max, default, cmd)
+}
+
+/// The kind name the command addresses: `kind`, `cc` when absent.
+fn kind_name<'a>(p: &'a Value, cmd: &str) -> Result<&'a str> {
+    match p.get("kind") {
+        None => Ok("cc"),
+        Some(v) => {
+            v.as_str().filter(|k| CtrlKind::NAMES.contains(k)).ok_or_else(|| bad(cmd, format!("kind must be one of {}", CtrlKind::NAMES.join(", "))))
+        }
+    }
+}
+
+/// The kind a new point gets: `cc` takes `controller`, `poly_pressure` takes `key`.
+fn new_kind(p: &Value, cmd: &str) -> Result<CtrlKind> {
+    Ok(match kind_name(p, cmd)? {
+        "cc" => CtrlKind::Cc(number(p, "controller", 127, None, cmd)? as u8),
+        "pitch_bend" => CtrlKind::PitchBend,
+        "channel_pressure" => CtrlKind::ChannelPressure,
+        "poly_pressure" => CtrlKind::PolyPressure(number(p, "key", 127, None, cmd)? as u8),
+        _ => CtrlKind::Program,
+    })
+}
+
+/// `value` within the kind's range ([`CtrlKind::values`]), or `default` when absent.
+fn value(p: &Value, kind: CtrlKind, default: Option<i32>, cmd: &str) -> Result<i32> {
+    let range = kind.values();
+    ranged(p, "value", i64::from(*range.start())..=i64::from(*range.end()), default.map(i64::from), cmd).map(|v| v as i32)
+}
+
+/// What a refusal calls a point of the kind `name`.
+fn noun(name: &str) -> &'static str {
+    match name {
+        "cc" => "a CC point",
+        "pitch_bend" => "a pitch bend point",
+        "channel_pressure" => "a channel aftertouch point",
+        "poly_pressure" => "a poly aftertouch point",
+        _ => "a program change",
+    }
 }
 
 /// Whether point `index` of the clip is hidden by its left edge ([`transit_mix::left_hidden`], ADR
-/// 0052 decision 17): like a non-CC event, it is never addressed here.
+/// 0052 decision 17): like a point of another kind, it is never addressed here.
 fn hidden(e: &Engine, id: ClipId, index: usize) -> bool {
     e.session().find_clip(id).is_some_and(|(_, c)| match &c.content {
         ClipContent::Midi { sequence } => sequence.ctrls.get(index).is_some_and(|p| transit_mix::left_hidden(c, p.tick)),
@@ -22,11 +66,12 @@ fn hidden(e: &Engine, id: ClipId, index: usize) -> bool {
 pub(super) fn add(e: &mut Engine, p: &Value) -> Result<Value> {
     let cmd = "midi.cc_add";
     let id = clip_id(p, cmd)?;
+    let kind = new_kind(p, cmd)?;
     let point = CtrlEvent {
         tick: number(p, "tick", i64::MAX, None, cmd)?,
         channel: number(p, "channel", 15, Some(0), cmd)? as u8,
-        kind: CtrlKind::Cc(number(p, "controller", 127, None, cmd)? as u8),
-        value: number(p, "value", 127, None, cmd)? as i32,
+        kind,
+        value: value(p, kind, None, cmd)?,
     };
     let seq = seq_mut(e, id, cmd)?;
     seq.ctrls.push(point);
@@ -37,19 +82,16 @@ pub(super) fn add(e: &mut Engine, p: &Value) -> Result<Value> {
 pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let cmd = "midi.cc_edit";
     let id = clip_id(p, cmd)?;
+    let name = kind_name(p, cmd)?;
     let index = usize::try_from(number(p, "index", i64::MAX, None, cmd)?).map_err(|_| bad(cmd, "index out of range"))?;
     let old = *seq_mut(e, id, cmd)?.ctrls.get(index).ok_or_else(|| bad(cmd, "index out of range"))?;
-    if !matches!(old.kind, CtrlKind::Cc(_)) {
-        return Err(bad(cmd, "not a CC point"));
+    if old.kind.name() != name {
+        return Err(bad(cmd, format!("not {}", noun(name))));
     }
     if hidden(e, id, index) {
         return Err(bad(cmd, "the point is hidden by the clip's left edge"));
     }
-    let point = CtrlEvent {
-        tick: number(p, "tick", i64::MAX, Some(old.tick), cmd)?,
-        value: number(p, "value", 127, Some(i64::from(old.value)), cmd)? as i32,
-        ..old
-    };
+    let point = CtrlEvent { tick: number(p, "tick", i64::MAX, Some(old.tick), cmd)?, value: value(p, old.kind, Some(old.value), cmd)?, ..old };
     let seq = seq_mut(e, id, cmd)?;
     seq.ctrls[index] = point;
     seq.sort();
@@ -59,10 +101,11 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
 pub(super) fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     let cmd = "midi.cc_delete";
     let id = clip_id(p, cmd)?;
+    let name = kind_name(p, cmd)?;
     let index = usize::try_from(number(p, "index", i64::MAX, None, cmd)?).map_err(|_| bad(cmd, "index out of range"))?;
     let seq = seq_mut(e, id, cmd)?;
-    if !seq.ctrls.get(index).is_some_and(|c| matches!(c.kind, CtrlKind::Cc(_))) {
-        return Err(bad(cmd, "index is not a CC point"));
+    if !seq.ctrls.get(index).is_some_and(|c| c.kind.name() == name) {
+        return Err(bad(cmd, format!("index is not {}", noun(name))));
     }
     if hidden(e, id, index) {
         return Err(bad(cmd, "the point is hidden by the clip's left edge"));

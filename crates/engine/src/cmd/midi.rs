@@ -20,9 +20,25 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             scale_mode
         ),
-        cmd!("midi.cc_add", "Add CC Point", [], None, "{clip, tick, controller: 0..127, value: 0..127, channel?: 0..15}", always, cc::add),
-        cmd!("midi.cc_edit", "Edit CC Point", [], None, "{clip, index, tick?, value?: 0..127}", always, cc::edit),
-        cmd!("midi.cc_delete", "Delete CC Point", [], None, "{clip, index}", always, cc::delete),
+        cmd!(
+            "midi.cc_add",
+            "Add Controller Point",
+            [],
+            None,
+            "{clip, tick, kind?: cc|pitch_bend|channel_pressure|poly_pressure|program (default cc), controller: 0..127 (cc), key: 0..127 (poly_pressure), value: 0..127 (pitch_bend -8192..8191), channel?: 0..15}",
+            always,
+            cc::add
+        ),
+        cmd!(
+            "midi.cc_edit",
+            "Edit Controller Point",
+            [],
+            None,
+            "{clip, index, kind?: the point's kind (default cc), tick?, value?: 0..127 (pitch_bend -8192..8191)}",
+            always,
+            cc::edit
+        ),
+        cmd!("midi.cc_delete", "Delete Controller Point", [], None, "{clip, index, kind?: the point's kind (default cc)}", always, cc::delete),
         cmd!(query "midi.notes", "List MIDI Notes", [], None, "{clip}", always, notes),
         cmd!(
             "midi.new_clip",
