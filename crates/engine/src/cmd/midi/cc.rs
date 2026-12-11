@@ -114,3 +114,31 @@ pub(super) fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     seq.ctrls.remove(index);
     Ok(json!({"deleted": 1}))
 }
+
+/// Deletes every event of one kind the clip shows (#676: data no lane shows must still be
+/// deletable). `kind` is required; `channel` narrows to one channel. Events the left edge hides stay,
+/// as every walker leaves them (ADR 0052 decision 17). Refused when nothing matches, so it never
+/// leaves an empty undo step.
+pub(super) fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "midi.ctrl_clear";
+    let id = clip_id(p, cmd)?;
+    if p.get("kind").is_none() {
+        return Err(bad(cmd, "`kind` required"));
+    }
+    let name = kind_name(p, cmd)?;
+    let channel = match p.get("channel") {
+        None => None,
+        Some(_) => Some(number(p, "channel", 15, None, cmd)? as u8),
+    };
+    seq_mut(e, id, cmd)?;
+    let Some((_, clip)) = e.session().find_clip(id) else { return Err(bad(cmd, "no such clip")) };
+    let ClipContent::Midi { sequence } = &clip.content else { return Err(bad(cmd, "not a MIDI clip")) };
+    let gone = |c: &CtrlEvent| c.kind.name() == name && channel.is_none_or(|ch| c.channel == ch) && !transit_mix::left_hidden(clip, c.tick);
+    let count = sequence.ctrls.iter().filter(|c| gone(c)).count();
+    if count == 0 {
+        return Err(bad(cmd, format!("the clip holds no {name} events to delete")));
+    }
+    let kept: Vec<CtrlEvent> = sequence.ctrls.iter().filter(|c| !gone(c)).copied().collect();
+    seq_mut(e, id, cmd)?.ctrls = kept;
+    Ok(json!({"deleted": count}))
+}
