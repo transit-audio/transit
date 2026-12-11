@@ -1250,8 +1250,8 @@ mod unplaced_recording_tests;
 mod converted_rate_take_tests;
 
 #[cfg(test)]
-#[path = "record_tests.rs"]
-mod record_tests;
-#[cfg(test)]
 #[path = "punch_out_audio_tests.rs"]
 mod punch_out_audio_tests;
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod record_tests;
