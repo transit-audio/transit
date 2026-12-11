@@ -33,6 +33,7 @@ fn keys(e: &mut Engine, clip: u64) -> Vec<(i64, CtrlKind)> {
 #[test]
 fn event_transpose_moves_poly_pressure_with_its_notes_and_leaves_the_orphans() {
     let (mut e, clip) = fixture();
+    let before = seq_mut(&mut e, ClipId(clip), "test").unwrap().clone();
     e.execute("edit.select", &json!({"clips": [clip]})).unwrap();
     e.execute("event.transpose", &json!({"semitones": 2})).unwrap();
     assert_eq!(
@@ -47,7 +48,7 @@ fn event_transpose_moves_poly_pressure_with_its_notes_and_leaves_the_orphans() {
         ]
     );
     e.execute("edit.undo", &json!({})).unwrap();
-    assert!(keys(&mut e, clip).iter().all(|(_, k)| matches!(k, CtrlKind::PolyPressure(60 | 64 | 72))));
+    assert_eq!(*seq_mut(&mut e, ClipId(clip), "test").unwrap(), before, "undo restores the whole sequence");
 }
 
 #[test]
