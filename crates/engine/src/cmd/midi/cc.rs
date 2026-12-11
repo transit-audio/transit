@@ -140,7 +140,10 @@ pub(super) fn ramp(e: &mut Engine, p: &Value) -> Result<Value> {
     if (to - from) / step >= MAX_RAMP_POINTS {
         return Err(bad(cmd, format!("a ramp writes at most {MAX_RAMP_POINTS} points: use a longer step")));
     }
-    let mut ticks: Vec<i64> = (0..).map(|i| from + i * step).take_while(|t| *t < to).collect();
+    // Iterate by count, not by adding a step until `to`: `from + i * step` stays below `to` for
+    // every `i` up to `last`, so no step (up to `i64::MAX`) can overflow.
+    let last = (to - from - 1) / step;
+    let mut ticks: Vec<i64> = (0..=last).map(|i| from + i * step).collect();
     ticks.push(to);
     let span = (to - from) as f64;
     let points: Vec<CtrlEvent> = ticks

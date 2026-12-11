@@ -208,3 +208,27 @@ fn a_bend_ramp_writes_exact_14_bit_steps_replaces_its_span_and_undoes_in_one_ste
     assert!(e.undo());
     assert_eq!(points(&e, clip), before);
 }
+
+/// A step as large as the protocol allows writes the two ends and nothing else; it never
+/// overflows. Fails before the fix: `from + i * step` overflows at `i = 1` (a panic in a debug
+/// build, wrapped hidden-region ticks in a release one). Negative control: restore
+/// `(0..).map(|i| from + i * step).take_while(|t| *t < to)` in `cc::ramp`.
+#[test]
+fn a_ramp_with_the_largest_step_writes_its_two_ends_without_overflow() {
+    let (mut e, clip) = setup();
+    let r = e
+        .execute("midi.cc_ramp", &json!({"clip":clip.0,"kind":"pitch_bend","from_tick":1,"to_tick":2,"from_value":-5,"to_value":5,"step":i64::MAX}))
+        .unwrap();
+    assert_eq!(r["points"], 2);
+    assert_eq!(points(&e, clip), [bend(1, -5), bend(2, 5)]);
+    let far = i64::MAX - 1;
+    e.execute("midi.cc_ramp", &json!({"clip":clip.0,"kind":"pitch_bend","from_tick":far - 10,"to_tick":far,"from_value":0,"to_value":10,"step":i64::MAX}))
+        .unwrap();
+    assert_eq!(points(&e, clip)[2..], [bend(far - 10, 0), bend(far, 10)]);
+    let undo = e.undo_pushes();
+    for step in [0, -1] {
+        let p = json!({"clip":clip.0,"kind":"pitch_bend","from_tick":0,"to_tick":10,"from_value":0,"to_value":0,"step":step});
+        assert!(e.execute("midi.cc_ramp", &p).is_err(), "step {step} must be refused");
+    }
+    assert_eq!(e.undo_pushes(), undo);
+}
