@@ -510,6 +510,28 @@ fn a_crossfade_sounding_at_a_tempo_edit_continues_both_clips() {
     }
 }
 
+/// Section 7, layered clips (review r2): a clip the old plan sounded at the boundary with the
+/// continued clips is a layer, not their next clip, so it never ends them. Three clips overlap at
+/// the edit, A at 0 (10 s), B at 2 s and C at 4 s (10 s each), 120 to 240 BPM at 8 s: A and B are
+/// continued (two entries), C sounds on as the adopted plan places it (no slot is left for it), and
+/// A and B play on through the edit and after it. Base failure: C, under the playhead at R', was
+/// taken as their next clip, so both entries ended at the boundary and A and B fell silent
+/// (suppressed). Control: `layers_of` returns no layers.
+#[test]
+fn a_clip_layered_with_the_continued_clips_at_a_tempo_edit_does_not_end_them() {
+    let (s, t) = session(120.0, true, &[(0.0, 0.0, 10.0), (2.0, 12.0, 10.0), (4.0, 24.0, 10.0)]);
+    let new = retimed(&s, 240.0);
+    let (a, b) = (clip_id(&s, t, 0), clip_id(&s, t, 1));
+    for block in BLOCKS {
+        let mut live = Live::new(&s, sec(7.5));
+        live.play_to(sec(8.0), block);
+        assert_eq!(live.tempo(&new).1, sec(4.0));
+        assert_eq!(live.continued(t), [Some(a), Some(b)], "block {block}: A and B continued");
+        live.play(sec(1.5), block);
+        assert_eq!(live.continued(t), [Some(a), Some(b)], "block {block}: still playing 1.5 s after the edit");
+    }
+}
+
 /// Section 7: an entry ends when its clip leaves the track's active playlist in an adopted plan (a
 /// take chosen, the clip edited away; here the clip is removed): from that adoption nothing of it
 /// sounds. Base failure: the first half (no entry: the jump at the edit is heard). Control:

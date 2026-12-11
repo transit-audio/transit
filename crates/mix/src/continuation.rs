@@ -111,6 +111,9 @@ pub(crate) struct Entry {
     /// How much later the entry's clip time is than the plan in force's clip at the same source
     /// position (where that clip's gain envelope is read).
     pub(crate) shift: Samples,
+    /// The clips the creating plan's playlist sounded at the boundary with it: layers, never its
+    /// next clip ([`next_clip`]).
+    pub(crate) layers: Layers,
 }
 
 impl Entry {
@@ -232,7 +235,8 @@ impl Continuation {
                 let Some(map) = StreamMap::of(c) else { continue };
                 let Some(slot) = self.entries.iter_mut().find(|e| e.is_none()) else { break };
                 let start = at.saturating_sub(was.saturating_sub(c.start));
-                *slot = Some(Entry { id: c.id, index, start, map, fade_in: c.fade_in, fade_out: c.fade_out, until: Samples::MAX, shift: 0 });
+                let layers = layers_of(ot.clips(), c.id, |x| x.start <= was && was < x.end());
+                *slot = Some(Entry { id: c.id, index, start, map, fade_in: c.fade_in, fade_out: c.fade_out, until: Samples::MAX, shift: 0, layers });
                 self.suppressed.set(c.id);
             }
         }
@@ -252,7 +256,7 @@ impl Continuation {
             };
             e.index = index;
             e.shift = env_shift(&e.map, clip);
-            e.until = next_clip(t.clips(), &held, at);
+            e.until = next_clip(t.clips(), &held, &e.layers, at);
         }
     }
 
@@ -281,11 +285,38 @@ impl Continuation {
 }
 
 /// Where a continued clip stops for the next clip (section 7): the first sample at or after `at` at
-/// which `clips` (a track's active playlist under the plan in force) places a clip that is not muted
-/// and not one of the continued ones (`held`, a crossfade's partner); `Samples::MAX` when none does.
-/// Shared by the audio entries and the time-locked MIDI clip entries ([`crate::midi_entry`]).
-pub(crate) fn next_clip(clips: &[Clip], held: &[Option<ClipId>], at: Samples) -> Samples {
-    clips.iter().filter(|c| !c.muted && !held.contains(&Some(c.id)) && c.end() > at).map(|c| c.start.max(at)).min().unwrap_or(Samples::MAX)
+/// which `clips` (a track's active playlist under the plan in force) places a clip that is not muted,
+/// not one of the continued ones (`held`, a crossfade's partner) and not one of the entry's layers
+/// (`layers`: clips the creating plan sounded at the boundary with it, which play on with it and
+/// never end it); `Samples::MAX` when none does. A clip that begins after the boundary ends an entry;
+/// one the new plan places under the playhead that was not sounding at the boundary (a time-locked
+/// clip a slowdown moved the playhead past the start of) ends it at once. Shared by the audio
+/// entries and the time-locked MIDI clip entries ([`crate::midi_entry`]).
+pub(crate) fn next_clip(clips: &[Clip], held: &[Option<ClipId>], layers: &[Option<ClipId>], at: Samples) -> Samples {
+    clips
+        .iter()
+        .filter(|c| !c.muted && !held.contains(&Some(c.id)) && !layers.contains(&Some(c.id)) && c.end() > at)
+        .map(|c| c.start.max(at))
+        .min()
+        .unwrap_or(Samples::MAX)
+}
+
+/// The most layers an entry keeps apart from the next-clip rule; a clip beyond them that sounded
+/// at the boundary is taken as a next clip (the entry ends at once, as before layers were kept).
+pub(crate) const LAYERS: usize = 4;
+
+/// The clips layered with a continued clip ([`next_clip`]).
+pub(crate) type Layers = [Option<ClipId>; LAYERS];
+
+/// The layers of the continued clip `skip`: the first [`LAYERS`] other clips of `clips` (the
+/// creating plan's playlist) that are not muted and that `sounding` holds (sounding at the
+/// boundary). One pass over the playlist, at adoption.
+pub(crate) fn layers_of(clips: &[Clip], skip: ClipId, sounding: impl Fn(&Clip) -> bool) -> Layers {
+    let mut out = [None; LAYERS];
+    for (slot, c) in out.iter_mut().zip(clips.iter().filter(|c| c.id != skip && !c.muted && sounding(c))) {
+        *slot = Some(c.id);
+    }
+    out
 }
 
 /// How much later clip time `map` reads a source position than `clip` does (ADR 0056 decision 5:
