@@ -394,6 +394,12 @@ impl MidiOwnership {
         self.entries.iter().any(Option::is_some) || self.slots.iter().flatten().any(|c| c.quiet)
     }
 
+    /// The clips this consumer continues (ADR 0066 section 7), for tests.
+    #[cfg(test)]
+    pub(crate) fn entry_ids(&self) -> [Option<ClipId>; 2] {
+        self.entries.map(|e| e.map(|e| e.id))
+    }
+
     /// A recording latch on the external output (ADR 0066 sections 5 and 7): [`Self::clear`], and
     /// a time offset that was not 0, or cursors in force (their owed offs would go unsent), is
     /// reported once as a jump ([`Self::take_jumped`]).

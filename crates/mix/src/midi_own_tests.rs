@@ -731,19 +731,23 @@ fn a_dense_block_after_an_owed_backlog_waits_for_the_window_and_keeps_its_order(
     }
 }
 
-/// The interim for time-locked MIDI clips (revision 6, its entries not yet built), at a second
-/// re-anchor while the track still holds cursors: a 600-point backlog keeps them in force, a
-/// time-locked clip the first slowdown's playhead jumped into has its cursor at that playhead, and
-/// a second slowdown moves the clip's start tick back again. Nothing of the clip that the newest
-/// playhead has passed is sent late (its notes at ticks 1920 and 2400 from its start), and its
-/// notes after it sound once. Base failure: the two notes go as a late burst behind the backlog
-/// (the kept cursor owes them). Control: the time-locked advance in `MidiOwnership::re_anchor`
-/// removed.
+/// A time-locked MIDI clip at a second re-anchor while the track still holds cursors: a 600-point
+/// backlog keeps them in force; the first slowdown's playhead jumps into the clip (not sounding
+/// at the first boundary: nothing of it the new playhead passed is sent late, revision 6), and at
+/// the second slowdown it is sounding, so it is continued from its own tick (its entry, section 3):
+/// its notes before that point in its own time (40 to 43) are never sent, and every later one (44
+/// to 47, from its tick 1920) sounds once, on before off, in order. Base failure (before the
+/// fifth builder's interim): a late burst behind the backlog; without the entries: notes 44 and 45
+/// lost. Controls: the time-locked advance in `MidiOwnership::re_anchor` removed (a late burst);
+/// `make_entries` returning false (44 and 45 lost).
 #[test]
 fn a_time_locked_midi_clip_at_a_second_re_anchor_with_cursors_held_sends_nothing_late() {
     let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect();
     let ctrls = (0..600).map(|i| cc(3_700, 1, i % 128)).collect();
-    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { ctrls, ..Default::default() });
+    // The backlog's clip ends before the locked clip's continued read point at the second boundary
+    // under every plan (94 000 samples at 120 BPM, 376 000 at 30), so it does not end the entry
+    // there as a clip under the playhead would (section 7).
+    let (mut old, t) = session(120.0, 0, 94_000, Sequence { ctrls, ..Default::default() });
     let id = old.new_clip_id();
     let mut locked = Clip::midi(id, "locked", 100_000, 480_000, Sequence { notes, ..Default::default() });
     locked.time_locked = true;
@@ -760,12 +764,14 @@ fn a_time_locked_midi_clip_at_a_second_re_anchor_with_cursors_held_sends_nothing
         c.play(&mid, at, r2, block);
         assert!(c.own.holding(), "block {block}: the backlog keeps the cursors");
         c.re_anchor(&mid, &last, r2, at2);
-        c.play(&last, at2, at2 + 96_000, block);
+        c.play(&last, at2, at2 + 288_000, block);
         let got = c.events();
-        assert!(!got.iter().any(|e| matches!(e, Ev::On(44 | 45) | Ev::Off(44 | 45))), "block {block}: nothing passed sent late: {got:?}");
-        for p in [46u8, 47] {
-            assert_eq!(got.iter().filter(|e| **e == Ev::On(p)).count(), 1, "block {block}: note {p} once");
-            assert_eq!(got.iter().filter(|e| **e == Ev::Off(p)).count(), 1, "block {block}: note {p} ends");
+        assert!(!got.iter().any(|e| matches!(e, Ev::On(40..=43) | Ev::Off(40..=43))), "block {block}: nothing passed sent late: {got:?}");
+        let ons: Vec<u8> = got.iter().filter_map(|e| if let Ev::On(p) = e { Some(*p) } else { None }).collect();
+        assert_eq!(ons, vec![44, 45, 46, 47], "block {block}: the continued notes once, in order");
+        for p in 44u8..=47 {
+            let (on, off) = (got.iter().position(|e| *e == Ev::On(p)), got.iter().position(|e| *e == Ev::Off(p)));
+            assert!(on < off && got.iter().filter(|e| **e == Ev::Off(p)).count() == 1, "block {block}: note {p} ends once");
         }
     }
 }

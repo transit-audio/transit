@@ -418,3 +418,7 @@ pub(crate) fn owed_offs(s: &Session, t: &Track, clip: &Clip, e: &MidiEntry, sent
         });
     }
 }
+
+#[cfg(test)]
+#[path = "midi_entry_tests.rs"]
+mod tests;
