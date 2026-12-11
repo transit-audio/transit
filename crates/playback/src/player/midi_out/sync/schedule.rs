@@ -31,6 +31,12 @@ impl Sender {
             // plans nothing; the clock is timed from it.
             return self.clock_span(i, event);
         }
+        // The settling Basis record that follows an adoption, repeating the newest run's own
+        // progression while nothing is held: that run is settled in place, as by a span (ADR 0066
+        // section 6), so one tempo step makes one run, not two.
+        if self.clock_settles(i, event) {
+            return;
+        }
         // The clock run ends at this record's frame; what follows it is planned below. A Pattern
         // wrap or playing locate continues it instead of superseding it.
         let carry = self.pattern_carries(i, event);

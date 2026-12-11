@@ -1211,6 +1211,32 @@ impl Sender {
         }
     }
 
+    /// ADR 0066 section 6, a run settled in place: a settled Basis record that republishes the
+    /// newest run's own progression (its plan, compensation, epoch, rates, speed and loop, with a
+    /// presentation mapping, in the same lap: [`Run::republished_by`]) while port `i` holds no start
+    /// or recovery work is taken as a running span of that run, not as a new run. It changes no
+    /// deadline: the run was timed from its record's progression, which this one repeats, now
+    /// measured (the settling record that follows every adoption, ADR 0043 installment 1d). Work
+    /// held from an unsettled record (`Plan::Unsettled`, an unsent start or recovery) is never
+    /// settled here: its port's plan sends the record down the replan path. Whether it settled.
+    pub(super) fn clock_settles(&mut self, i: usize, event: &AppliedEvent) -> bool {
+        let Some(p) = self.ports.get_mut(i) else { return false };
+        let holds = matches!(
+            p.plan,
+            Plan::Queued | Plan::Waiting { .. } | Plan::WaitingForBar | Plan::Outside | Plan::NoPresentation | Plan::Unsettled { .. }
+        );
+        let settles = event.kind == AppliedKind::Basis
+            && event.settled
+            && event.playing
+            && p.config.clock
+            && !holds
+            && p.clock.runs.back().is_some_and(|run| !run.awaits && run.cap.is_none() && run.end > f64::NEG_INFINITY && run.republished_by(event));
+        if settles {
+            p.clock.runs.for_each(|run| run.respan(event));
+        }
+        settles
+    }
+
     /// A start sequence was scheduled at `boundary` for crossing `k` of `event`: the run that follows
     /// it (behind the runs still sending, else at once). `awaits`: a transport port's run, whose ticks
     /// wait for its Start or Continue to go out and catch up if they go late (an initial start, a

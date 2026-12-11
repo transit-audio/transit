@@ -364,3 +364,43 @@ fn characterization_a_record_between_a_pattern_start_and_its_first_clock() {
         }
     }
 }
+
+/// ADR 0066 section 6, a run settled in place, keeps ADR 0043's settlement rule (installment 1d):
+/// work held from an unsettled record is scheduled by the settling record, never settled away.
+/// Play from bar 1 beat 3 (sample 48 000) with Clock on: the device runs on the waiting clock and
+/// its Start waits for bar 2 (96 000). An unsettled Tempo record at 60 000 (a tempo plan adopted,
+/// its compensation not yet measured) replans the Start and holds it, and continues the waiting
+/// clock in a run of its own; the settling Basis record one block later repeats that run's
+/// progression exactly (the same epoch, plan and compensation), which alone would settle the run
+/// in place. Because a start is held, it takes the replan path instead: nothing goes before it,
+/// and the held Start then goes on bar 2, on time, with the waiting clock unbroken up to it.
+/// Control: drop the `holds` test from `clock_settles` (the Start is never sent).
+#[test]
+fn a_held_start_is_scheduled_by_the_settling_record_not_settled_in_place() {
+    let mut rig = Rig::new(pattern(true));
+    rig.feed(record(0, AppliedKind::Start, 48_000, true, 48_000), H0);
+    let read = host(60_000) - LATENCY;
+    let mut wires = rig.run_all(H0, read);
+    let mut tempo = record(1, AppliedKind::Tempo, 60_000, true, 60_000);
+    tempo.settled = false;
+    rig.feed(tempo, read);
+    let settling = host(60_129) - LATENCY;
+    wires.extend(rig.run_all(read, settling));
+    assert!(transport(&wires).is_empty(), "held: no Start from an unsettled record");
+    let mut basis = record(2, AppliedKind::Basis, 60_129, true, 60_129);
+    basis.epoch = tempo.epoch;
+    rig.feed(basis, settling);
+    wires.extend(rig.run_all(settling, host(144_000)));
+    assert_eq!(transport(&wires), [(Message::Start, host(96_000) - LEAD, false)], "the held Start on bar 2, on time");
+    assert_eq!(first_clock_after_start(&wires, 0), host(96_000), "its first Clock on bar 2");
+    let counts = rig.sender.counts(0);
+    assert_eq!((counts.faults, counts.bridged), (0, 0), "no fault, nothing dropped");
+    // The waiting clock up to the Start: every crossing from the start position (48) to bar 2 (96)
+    // once, on its 120 BPM grid.
+    let start = wires.iter().position(|w| w.message == Message::Start).unwrap();
+    let waiting: Vec<u64> = wires[..start].iter().filter(|w| w.message == Message::Clock).map(|w| w.deadline_ns).collect();
+    // Crossing 95 lands on the Start's deadline (one lead before bar 2, rounded down), which caps it.
+    let start_at = host(96_000) - LEAD;
+    let grid: Vec<u64> = (48..96u64).map(|k| super::clock::at(48_000 + 1_000 * (k - 48)).min(start_at)).collect();
+    assert_eq!(waiting, grid, "the waiting clock, every crossing once up to the Start");
+}
