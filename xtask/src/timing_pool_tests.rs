@@ -82,8 +82,11 @@ fn refusal_1_needs_a_long_give_up_in_a_host_thread_test() {
     assert_eq!(refusals(ph, &marked), vec![]);
     let shared = src.replace("Duration::from_millis(500)", "transit_rt::testing::stall::bound()");
     assert_eq!(refusals(ph, &shared), vec![], "the shared stall bound is a long give-up");
-    let named = format!("const WAIT: Duration = transit_rt::testing::stall::BOUND;
-{}", src.replace("Duration::from_millis(500)", "WAIT"));
+    let named = format!(
+        "const WAIT: Duration = transit_rt::testing::stall::BOUND;
+{}",
+        src.replace("Duration::from_millis(500)", "WAIT")
+    );
     assert_eq!(refusals(ph, &named), vec![], "and so is a name bound to it");
     let inline = test_fn("    let host = Host::new(Config { inline: true, ..Config::default() });\n    host.submit(|_| ()).poll();");
     assert_eq!(refusals(ph, &inline), vec![], "an inline host has no thread");
@@ -321,8 +324,13 @@ fn refusal_4_allows_only_a_long_guard_that_breaks_into_a_failing_assertion() {
     assert_eq!(refusals(MIX, &short), vec![(6, 4)], "a short guard, std::time path");
     let panics = short.replace("            break;", "            panic!(\"no progress\");");
     assert_eq!(refusals(MIX, &panics), vec![], "a guard that fails at once");
-    let shared = guard.replace("    let mut last", "    let no_progress = transit_rt::testing::stall::bound();
-    let mut last").replace("Duration::from_millis(5_000)", "no_progress");
+    let shared = guard
+        .replace(
+            "    let mut last",
+            "    let no_progress = transit_rt::testing::stall::bound();
+    let mut last",
+        )
+        .replace("Duration::from_millis(5_000)", "no_progress");
     assert_eq!(refusals(MIX, &shared), vec![], "the shared stall bound, through a name, with an assertion after it");
 }
 
