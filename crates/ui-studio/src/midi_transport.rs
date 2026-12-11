@@ -318,7 +318,7 @@ impl StudioApp {
                 Action::Stop if running || recording => ("transport.stop", json!({})),
                 Action::Pause if running || recording => ("transport.pause", json!({})),
                 Action::Strobe if !recording => ("transport.record", json!({})),
-                Action::Exit if recording => ("transport.record", json!({})),
+                Action::Exit if recording && !self.record_ending() => ("transport.record", json!({})),
                 Action::Record => ("transport.record", json!({})),
                 Action::FastForward => ("transport.fast_forward", json!({"seconds": 1})),
                 Action::Rewind => ("transport.rewind", json!({"seconds": 1})),
