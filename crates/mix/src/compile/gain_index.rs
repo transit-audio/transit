@@ -42,8 +42,8 @@ pub(crate) struct LaneIx {
 
 /// What one track's gain path reads (ADR 0058, decisions 4, 6, 10 and 11): the track's Volume lane and
 /// trim lane, its Mute lane, its two Pan lanes and each send's SendLevel, SendPan and SendMute lanes
-/// when each has points (the first lane of each, as `Track::lane` finds it), and the index of its VCA
-/// track in the plan's session.
+/// when each has points (the first lane of each, as `Track::lane` finds it), the index of its VCA
+/// track in the plan's session, and whether implied solo hears it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TrackGain {
     pub(crate) volume: Option<LaneIx>,
@@ -52,6 +52,10 @@ pub(crate) struct TrackGain {
     pub(crate) mute: Option<LaneIx>,
     pub(crate) pan: [Option<LaneIx>; 2],
     pub(crate) sends: [SendLanes; SEND_SLOTS],
+    /// Implied solo (ADR 0058 decision 6, amended 2026-12-10 for #658): the track lies on the
+    /// downstream audio path of an active soloed track, so solo does not close its gate. The fader's
+    /// gate reads it; see [`implied_solo`] for the rule.
+    pub(crate) implied_solo: bool,
 }
 
 /// One send's resolved lanes (ADR 0058, decision 11).
@@ -173,7 +177,8 @@ pub(super) fn build(s: &Session) -> GainIndexes {
     let mut entries = Vec::with_capacity(s.tracks.iter().map(|t| lanes(t).count() + envelopes(t).count()).sum());
     let mut tracks = Vec::with_capacity(s.tracks.len());
     let mut start = 0usize;
-    for t in &s.tracks {
+    let implied = implied_solo(s);
+    for (ti, t) in s.tracks.iter().enumerate() {
         let first_entry = entries.len();
         for (i, l) in lanes(t) {
             if data.get_mut(start..).is_some_and(|out| fill_group_index(&l.points, out)) {
@@ -205,9 +210,29 @@ pub(super) fn build(s: &Session) -> GainIndexes {
             mute: of(AutoParam::Mute),
             pan: [of(AutoParam::Pan(0)), of(AutoParam::Pan(1))],
             sends,
+            implied_solo: implied.get(ti).copied().unwrap_or(false),
         });
     }
     GainIndexes { data: data.into_boxed_slice(), entries: entries.into_boxed_slice(), tracks: tracks.into_boxed_slice(), snapshot: 0 }
+}
+
+/// Per track of `s`: whether implied solo hears it. The solo rule (ADR 0058 decision 6, as amended
+/// 2026-12-10 for #658): while any active track is soloed, a strip is heard when it is soloed, is
+/// solo-safe, or lies on the downstream audio path of an active soloed track: every aux and routing
+/// folder that track's audio reaches by its output and its sends (pre- and post-fader), through bus
+/// inputs, at any depth, as the render plays it (`RouteGraph::downstream`: keys and MIDI routes carry
+/// no audio, loop edges the render drops are skipped, the walk ends at an inactive track). Every other
+/// strip is soloed out. Implied solo runs downstream only: a soloed aux does not open its sources.
+/// Solo-safe implies nothing. A mute beats solo (the gate closes on a mute whatever this says).
+///
+/// Computed once per plan on the control thread, from the plan's own session, and read per block
+/// from [`TrackGain`]; the audio thread never walks the graph.
+pub(crate) fn implied_solo(s: &Session) -> Vec<bool> {
+    let active_solo = |i: usize| s.tracks.get(i).is_some_and(|t| t.mixer.solo && !t.inactive);
+    if !s.tracks.iter().enumerate().any(|(i, _)| active_solo(i)) {
+        return vec![false; s.tracks.len()];
+    }
+    s.route_graph().downstream(active_solo, |i| s.tracks.get(i).is_some_and(|t| !t.inactive))
 }
 
 #[cfg(test)]

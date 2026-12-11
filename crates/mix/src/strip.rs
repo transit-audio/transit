@@ -408,7 +408,13 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
 
 fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     let StripRender { s, pos, frames, any_solo, live, .. } = *block;
-    let soloed_out = any_solo && !t.mixer.solo && !t.mixer.solo_safe && !receives_solo(s, t);
+    let gains: &crate::compile::GainIndexes = live.gains;
+    let track = usize::from(strip.track);
+    // Solo (ADR 0058 decision 6, amended for #658): heard when soloed, solo-safe, or on the downstream
+    // path of an active soloed track, resolved once per plan (`compile::gain_index::implied_solo`). A
+    // strip past the plan's table (none in a compiled plan) has no implied solo.
+    let implied = gains.track(track).is_some_and(|e| e.implied_solo);
+    let soloed_out = any_solo && !t.mixer.solo && !t.mixer.solo_safe && !implied;
     if strip.key_pre || t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
             d.clear();
@@ -418,8 +424,6 @@ fn process_strip_fader(t: &Track, strip: &mut Strip, block: &StripRender<'_>) {
     // VCA master: its fader offsets the member's (a term of the fader's dB sum), and its mute mutes
     // the member. The VCA's return ramp lives on its own strip, so a released VCA fader goes back to
     // its lane without one here.
-    let gains: &crate::compile::GainIndexes = live.gains;
-    let track = usize::from(strip.track);
     let vca = match gains.track(track) {
         Some(e) => e.vca.and_then(|i| s.tracks.get(i)),
         None => t.mixer.vca.and_then(|vid| s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)),

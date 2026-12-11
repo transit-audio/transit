@@ -400,14 +400,6 @@ pub(crate) fn path_need(s: &Session, latency: &dyn Fn(&Track) -> usize) -> usize
     need.min(MAX_LATENCY)
 }
 
-/// Implicit solo: an aux is not muted when a soloed track feeds its input bus.
-pub(crate) fn receives_solo(s: &Session, t: &Track) -> bool {
-    let Route::Bus(b) = &t.mixer.input else { return false };
-    s.tracks
-        .iter()
-        .any(|o| o.mixer.solo && (o.mixer.output == Route::Bus(*b) || o.mixer.sends.iter().flatten().any(|sn| sn.target == Route::Bus(*b))))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

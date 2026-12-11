@@ -117,6 +117,8 @@ mod pan_tests;
 mod render_path;
 #[cfg(test)]
 mod send_tests;
+#[cfg(test)]
+mod solo_tests;
 pub use low_latency::{SlotLatencies, low_latency_bypass, low_latency_frames};
 mod matrix;
 mod meter_rms;
@@ -235,9 +237,7 @@ pub use render_pool::{
     mark_audio_thread, on_audio_thread, resolve_strip_deadline_percent, strip_deadline_override, strip_deadline_share, strip_deadline_text,
     unmark_audio_thread,
 };
-use routing::{
-    MixOut, PdcWalk, is_aux, live, log_loops, path_need, pdc_visit, processing_order, receives_solo, route_into, strip_channels, strip_format,
-};
+use routing::{MixOut, PdcWalk, is_aux, live, log_loops, path_need, pdc_visit, processing_order, route_into, strip_channels, strip_format};
 pub use sample_tap::{READ_MARGIN, SAMPLE_FRAMES, SampleTap};
 #[cfg(feature = "testing")]
 pub use sched_seam::Mute;
