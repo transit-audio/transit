@@ -60,6 +60,7 @@ impl Rig {
                 bytes: [if release { 0x80 } else { 0x90 }, 60, 100],
                 len: 3,
             },
+            stream: crate::live_controllers::Stream { slot: 0, id: 1 },
             lookahead: 0,
             deliver: true,
         }
@@ -318,8 +319,11 @@ fn a_pedal_held_before_the_capture_starts_is_in_its_snapshot_not_its_events() {
     rig.lane.send_note(up, action_lane::NoteKind::Off).unwrap();
     rig.render(256);
     rig.capture.poll();
-    let held: Vec<_> = rig.capture.snapshot().iter().map(|e| (e.track, e.channel, e.message)).collect();
-    assert_eq!(held, vec![(rig.target.0, 0, Message::Control { cc: 64, value: 127 })]);
+    let held: Vec<_> = rig.capture.snapshot().iter().map(|e| (e.stream, e.channel, e.message)).collect();
+    assert_eq!(held, vec![(1, 0, Message::Control { cc: 64, value: 127 })], "the packet's stream");
+    let route = crate::live_controllers::Route { track: rig.target.0, stream: 1, channels: u16::MAX };
+    let given: Vec<_> = rig.capture.held(&[route]).iter().map(|e| (e.track, e.message)).collect();
+    assert_eq!(given, vec![(rig.target.0, Message::Control { cc: 64, value: 127 })], "given to the track its route feeds");
     assert!(matches!(rig.capture.events()[..], [crate::midi_capture::CapturedEvent { message: Message::Control { cc: 64, value: 0 }, .. }]));
 }
 

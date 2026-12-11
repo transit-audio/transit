@@ -49,6 +49,7 @@ fn build(routed: bool) -> Rig {
         Vec::new()
     };
     send.send(Update::Input(Box::new(Input {
+        stream: 0,
         buttons: Vec::new(),
         boundary: consumer.boundary(),
         id: PORT,
@@ -304,6 +305,7 @@ fn a_port_the_armed_learn_opens_keeps_its_first_message_when_the_worker_sees_bot
     let (_pads_handle, consumer) = rig.fake.io().open_input(&pads, InputConfig::default()).unwrap();
     rig.send
         .send(Update::Input(Box::new(Input {
+            stream: 0,
             buttons: Vec::new(),
             boundary: consumer.boundary(),
             id: PORT + 1,
@@ -414,6 +416,7 @@ fn a_thousand_ccs_a_second_on_two_ports_against_a_sixty_hertz_apply_loop_lose_no
     let (_h2, consumer2) = fake2.io().open_input(&key2, InputConfig::default()).unwrap();
     rig.send
         .send(Update::Input(Box::new(Input {
+            stream: 0,
             buttons: Vec::new(),
             boundary: consumer2.boundary(),
             id: PORT + 1,
@@ -564,6 +567,7 @@ fn an_input_attached_with_the_mappings_in_one_step_skips_what_preceded_its_mappi
     let port2 = fake2.input_port(&key2).unwrap();
     rig.send
         .send(Update::Input(Box::new(Input {
+            stream: 0,
             buttons: Vec::new(),
             boundary: consumer2.boundary(),
             id: PORT + 1,

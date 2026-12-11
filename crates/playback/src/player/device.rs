@@ -29,6 +29,10 @@ const TEST_PLAYER_INPUT: &str = "this test Player has no audio input device";
 struct MidiPass {
     reader: record::start::Reader,
     tracks: Vec<TrackId>,
+    /// The routes live input reached the pass's tracks through when it was prepared: the
+    /// controller snapshot's entries go to the tracks by them, with the routes at the pass's end
+    /// (ADR 0069 section 4.3, S1).
+    routes: Vec<crate::live_controllers::Route>,
 }
 
 /// What a MIDI recording pass captured.
