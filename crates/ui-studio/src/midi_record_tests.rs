@@ -97,7 +97,7 @@ fn off(frame: u64, track: TrackId, key: u8) -> CapturedEvent {
 /// A finished pass whose latch sits at session sample `sample` (device frame [`LATCH`]).
 fn pass(track: TrackId, sample: Option<i64>, events: Vec<CapturedEvent>) -> MidiTake {
     let start = sample.map(|sample| Point { host_ns: 0, output_frame: LATCH, position: Position { sample, fraction: 0, denominator: 1 } });
-    MidiTake { tracks: vec![track], start, events, dropped: 0, device_rate: 48_000 }
+    MidiTake { tracks: vec![track], start, events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() }
 }
 
 /// Record from `start` to `stop` (session samples) with `take` as what the audio thread captured,
@@ -121,6 +121,7 @@ fn record_counted(app: &mut StudioApp, start: i64, count_in: i64, pass_len: Opti
         end: None,
         count_in: Some(count_in),
         pass_id: None,
+        punch_in: false,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(stop, None, None);
@@ -323,6 +324,7 @@ fn the_lane_shows_a_growing_recording_clip_with_the_notes_played_so_far_until_st
         end: None,
         count_in: None,
         pass_id: None,
+        punch_in: false,
     });
     crate::host::testing::set_guard_recording(&mut app, true);
     app.start_play(4 * BEAT, None, None);
@@ -369,6 +371,7 @@ fn journaled_pass(app: &mut StudioApp, t: TrackId, journal: &std::path::Path) {
         end: None,
         count_in: None,
         pass_id: None,
+        punch_in: false,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(4 * BEAT, None, None);
@@ -547,6 +550,7 @@ fn cycling(app: &mut StudioApp, at: i64) {
         end: None,
         count_in: None,
         pass_id: None,
+        punch_in: false,
     });
     crate::host::testing::set_guard_recording(app, true);
     app.start_play(at, None, None);

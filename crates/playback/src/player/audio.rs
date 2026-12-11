@@ -653,6 +653,12 @@ impl Audio {
     }
 
     fn service_midi(&mut self, budget: &mut action_lane::Budget) {
+        // The capture runs during a record count-in and while recording plays; when it starts,
+        // the live controller table goes into it once (ADR 0069 section 4.3, S1).
+        let capturing = self.transport.count_in.is_some() || (self.transport.recording && self.transport.playing);
+        if let Some(capture) = &mut self.capture {
+            capture.follow_capture(capturing);
+        }
         let Some(midi) = &mut self.midi else { return };
         let sources = &self.sources;
         let state = &self.transport;
@@ -694,8 +700,13 @@ impl Audio {
             // runs on through the count-in to the latch, so a pickup lands before the latch by
             // the count-in left when it was played. A rack's input is not recorded yet (ADR 0034,
             // slice 1): the rack holds no takes.
-            if matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate)
-                && packet.target.1 != transit_mix::RACK_SLOT
+            let admitted = matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate) && packet.target.1 != transit_mix::RACK_SLOT;
+            // Every admitted live controller updates the snapshot table, recording or not (S1);
+            // after the capture start, so a value sent at the start is an event, not an entry.
+            if admitted && let Some(capture) = capture.as_mut() {
+                capture.observe(packet.target.0, packet.source.channel, &packet.message);
+            }
+            if admitted
                 && (state.count_in.is_some() || (state.recording && state.playing))
                 && let Some(capture) = capture
             {

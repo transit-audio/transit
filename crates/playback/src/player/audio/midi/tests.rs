@@ -296,6 +296,33 @@ fn a_recording_pass_captures_admitted_events_at_the_frames_the_instrument_gets_t
     }
 }
 
+/// ADR 0069 section 4.3, S1, on the audio thread: a pedal pressed while the transport only plays
+/// is not an event of the pass, but it is in the snapshot the capture start writes; a value sent
+/// after the start is an event, not an entry. Allocation free (the render asserts it). Base: no
+/// snapshot. Control: the `follow_capture` call removed from `service_midi`.
+#[test]
+fn a_pedal_held_before_the_capture_starts_is_in_its_snapshot_not_its_events() {
+    let mut rig = Rig::new(48_000);
+    rig.audio.transport.playing = true;
+    let mut pedal = rig.packet(100, 0, false);
+    pedal.message = Message::Control { cc: 64, value: 127 };
+    pedal.raw.bytes = [0xb0, 64, 127];
+    rig.lane.send_note(pedal, action_lane::NoteKind::On).unwrap();
+    rig.render(256);
+    rig.capture.poll();
+    assert!(rig.capture.events().is_empty() && rig.capture.snapshot().is_empty(), "nothing records yet");
+    rig.audio.transport.recording = true;
+    let mut up = rig.packet(400, 1, true);
+    up.message = Message::Control { cc: 64, value: 0 };
+    up.raw.bytes = [0xb0, 64, 0];
+    rig.lane.send_note(up, action_lane::NoteKind::Off).unwrap();
+    rig.render(256);
+    rig.capture.poll();
+    let held: Vec<_> = rig.capture.snapshot().iter().map(|e| (e.track, e.channel, e.message)).collect();
+    assert_eq!(held, vec![(rig.target.0, 0, Message::Control { cc: 64, value: 127 })]);
+    assert!(matches!(rig.capture.events()[..], [crate::midi_capture::CapturedEvent { message: Message::Control { cc: 64, value: 0 }, .. }]));
+}
+
 #[test]
 fn an_unclocked_event_is_captured_at_its_approximate_placement_and_flagged() {
     let mut rig = Rig::new(48_000);
@@ -375,7 +402,7 @@ fn offsets(rig: &mut Rig, point: start::Point) -> Vec<i64> {
 fn offsets_on(rig: &mut Rig, point: start::Point, device: u32) -> Vec<i64> {
     rig.capture.poll();
     let take =
-        crate::MidiTake { tracks: vec![rig.target.0], start: Some(point), events: rig.capture.events().to_vec(), dropped: 0, device_rate: device };
+        crate::MidiTake { tracks: vec![rig.target.0], start: Some(point), events: rig.capture.events().to_vec(), dropped: 0, device_rate: device, snapshot: Vec::new() };
     take.timed(48_000).iter().map(|(offset, _)| *offset).collect()
 }
 

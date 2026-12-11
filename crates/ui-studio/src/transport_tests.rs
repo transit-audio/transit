@@ -210,6 +210,7 @@ fn stop_take_marked(tag: &str, approximate: bool, at_finish: bool) -> T {
         end: None,
         count_in: None,
         pass_id: None,
+        punch_in: false,
     });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
     t.app.test_approximate_start = approximate;
@@ -264,6 +265,7 @@ fn recording_stop(count: u32) {
         end: None,
         count_in: None,
         pass_id: None,
+        punch_in: false,
     });
     t.app.finished_test_takes = Some((vec![(track, take.0.to_path_buf())], None));
     crate::host::testing::set_guard_recording(&mut t.app, true);
@@ -464,7 +466,7 @@ fn cycle_recording_ends_at_its_lap_limit_with_every_lap_a_take_issue_522() {
     let events = (0..3u64).flat_map(|k| [note(10_000 + k * 15_950 + 1_000, true), note(10_000 + k * 15_950 + 2_000, false)]).collect();
     let position = transit_playback::timeline_map::Position { sample: 48_000, fraction: 0, denominator: 1 };
     let start = transit_playback::record::start::Point { host_ns: 0, output_frame: 10_000, position };
-    t.app.finished_test_midi = Some(transit_playback::MidiTake { tracks: vec![keys], start: Some(start), events, dropped: 0, device_rate: 48_000 });
+    t.app.finished_test_midi = Some(transit_playback::MidiTake { tracks: vec![keys], start: Some(start), events, dropped: 0, device_rate: 48_000, snapshot: Vec::new() });
     let mut frames = 0;
     while t.app.record_engaged() && frames < 200 {
         t.frames(1);

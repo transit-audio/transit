@@ -110,8 +110,15 @@ impl Player {
         let (Some(capture), Some(pass)) = (capture.as_mut(), pass.as_ref()) else { return Vec::new() };
         capture.poll();
         let Status::Started(point) = pass.reader.status() else { return Vec::new() };
-        MidiTake { tracks: pass.tracks.clone(), start: Some(point), events: capture.events().to_vec(), dropped: 0, device_rate: self.device_rate }
-            .timed(session_rate)
+        MidiTake {
+            tracks: pass.tracks.clone(),
+            start: Some(point),
+            events: capture.events().to_vec(),
+            dropped: 0,
+            device_rate: self.device_rate,
+            snapshot: Vec::new(),
+        }
+        .timed(session_rate)
     }
     /// The pass so far as a take (latch if applied, events captured to now), for drawing the
     /// recording while it runs. Drains the queue into the take list; nothing is consumed.
@@ -123,19 +130,28 @@ impl Player {
             Status::Started(point) => Some(point),
             _ => None,
         };
-        Some(MidiTake { tracks: pass.tracks.clone(), start, events: capture.events().to_vec(), dropped: 0, device_rate: self.device_rate })
+        Some(MidiTake {
+            tracks: pass.tracks.clone(),
+            start,
+            events: capture.events().to_vec(),
+            dropped: 0,
+            device_rate: self.device_rate,
+            snapshot: capture.snapshot().to_vec(),
+        })
     }
     /// End the MIDI pass: everything captured, the latch and the loss count. None when no pass
     /// was prepared.
     pub fn finish_midi_recording(&self) -> Option<MidiTake> {
         let pass = self.midi_pass.try_borrow_mut().ok()?.take()?;
         let mut capture = self.capture.try_borrow_mut().ok()?;
-        let (events, dropped) = capture.as_mut()?.finish();
+        let capture = capture.as_mut()?;
+        let (events, dropped) = capture.finish();
+        let snapshot = capture.take_snapshot();
         let start = match pass.reader.status() {
             Status::Started(point) => Some(point),
             _ => None,
         };
-        Some(MidiTake { tracks: pass.tracks, start, events, dropped, device_rate: self.device_rate })
+        Some(MidiTake { tracks: pass.tracks, start, events, dropped, device_rate: self.device_rate, snapshot })
     }
     /// Stand in for the audio thread: add an event to the capture, as a device-free test.
     #[cfg(feature = "test-hooks")]
@@ -145,6 +161,17 @@ impl Player {
             && let Some(capture) = capture.as_mut()
         {
             capture.inject(event);
+        }
+    }
+    /// Stand in for the audio thread's live controller snapshot (ADR 0069 section 4.3, S1), as a
+    /// device-free test.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn inject_midi_snapshot(&self, entry: crate::live_controllers::SnapshotEntry) {
+        if let Ok(mut capture) = self.capture.try_borrow_mut()
+            && let Some(capture) = capture.as_mut()
+        {
+            capture.inject_snapshot(entry);
         }
     }
     /// Tests: live MIDI events whose capture the audio thread has decided (captured or not) since
