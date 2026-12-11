@@ -719,8 +719,8 @@ pub fn bounce_track_range(
     // The track renders through a main mix of at least two channels.
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
-    let _offline = offline();
-    let audio = transit_mix::render_track_pre_fader(s, t, range);
+    // Through the plug-in main thread (ADR 0018 E), on this command's thread.
+    let (audio, _, _issues) = offline_render::print_track(s, t, range, "Bounce")?;
     reads.verify("track.bounce")?;
     let name = format!("{} bounce", tr.name);
     let fmt = ChannelFormat::for_channels(audio.len().clamp(1, 2));

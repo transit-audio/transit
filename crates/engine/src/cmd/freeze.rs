@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::cmd;
-use crate::io::{add_source, offline, refuse_longer, render_limit};
+use crate::io::{add_source, refuse_longer, render_limit};
 use serde_json::json;
 use transit_audio_io::{AudioBuffer, FileFormat};
 use transit_model::{AutoParam, Clip, Frozen, Playlist, Session, Track, TrackKind};
@@ -70,8 +70,8 @@ fn freeze_track(e: &mut Engine, id: &str, t: TrackId) -> Result<bool> {
     let range = Range::new(0, end + s.sample_rate.samples(TAIL_SECS));
     refuse_longer(s, id, &tr.name, "freeze", range.len(), render_limit(tr.channels().max(2)))?;
     let reads = crate::io::DiskReads::refuse(s, id, Some(&[t]), range)?;
-    let _offline = offline();
-    let (audio, latency) = transit_mix::render_track_pre_fader_timed(s, t, range);
+    // Through the plug-in main thread (ADR 0018 E), on this command's thread.
+    let (audio, latency, _issues) = crate::io::offline_render::print_track(s, t, range, "Freeze")?;
     reads.verify(id)?;
     let name = format!("{}.frz", tr.name);
     let rate = s.sample_rate.hz();
