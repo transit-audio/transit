@@ -574,6 +574,27 @@ impl Engine {
         }
     }
 
+    /// Runtime state (ADR 0058, amendment 2026-12-10, P.8): a write pass step names the lanes it is
+    /// writing on each listed track (`Mixer::writing`; every track not listed names none) and gives
+    /// the snapshot the step's number (`Session::write_serial`), so the mix reports where each named
+    /// lane's new value took effect. Not a document edit, as for [`Engine::set_touched`]: no undo
+    /// step, no journal entry, not dirty, no new revision; the new document pointer reaches the
+    /// audio thread with the next publish.
+    pub fn set_writing(&mut self, serial: u64, names: &[(TrackId, Vec<transit_model::AutoParam>)]) {
+        let named = |id: TrackId| names.iter().find(|(t, _)| *t == id).map_or(&[][..], |(_, ps)| ps.as_slice());
+        if self.doc.write_serial == serial && self.doc.tracks.iter().all(|t| t.mixer.writing == named(t.id)) {
+            return;
+        }
+        let doc = Arc::make_mut(&mut self.doc);
+        doc.write_serial = serial;
+        for t in &mut doc.tracks {
+            let ps = named(t.id);
+            if t.mixer.writing != ps {
+                t.mixer.writing = ps.to_vec();
+            }
+        }
+    }
+
     /// Like `session_mut`, for `edit.zoom` only and without bumping `revision`.
     pub fn zoom_mut(&mut self) -> &mut ZoomState {
         self.dirty = true;
@@ -801,7 +822,10 @@ impl Engine {
         }
         let differs = |t: &transit_model::Track| {
             from.track(t.id).is_some_and(|f| {
-                f.mixer.record_arm != t.mixer.record_arm || f.mixer.input_monitor != t.mixer.input_monitor || f.mixer.touched != t.mixer.touched
+                f.mixer.record_arm != t.mixer.record_arm
+                    || f.mixer.input_monitor != t.mixer.input_monitor
+                    || f.mixer.touched != t.mixer.touched
+                    || f.mixer.writing != t.mixer.writing
             })
         };
         if self.doc.tracks.iter().any(differs) {
@@ -810,8 +834,13 @@ impl Engine {
                     t.mixer.record_arm = f.mixer.record_arm;
                     t.mixer.input_monitor = f.mixer.input_monitor;
                     t.mixer.touched.clone_from(&f.mixer.touched);
+                    t.mixer.writing.clone_from(&f.mixer.writing);
                 }
             }
+        }
+        // A write pass's step number is runtime state too (ADR 0058, amendment 2026-12-10, P.8).
+        if self.doc.write_serial != from.write_serial {
+            Arc::make_mut(&mut self.doc).write_serial = from.write_serial;
         }
     }
 
@@ -1336,5 +1365,35 @@ mod dirty_tests {
         let same = e.session_arc();
         e.set_touched(&[(t, vec![AutoParam::Volume])]);
         assert!(Arc::ptr_eq(&same, &e.session_arc()), "no change, no copy");
+    }
+
+    /// ADR 0058 P.8: the lanes a write pass step names, and its number, are runtime state like a
+    /// held control: no undo step, not dirty, no new revision, a new document pointer for the next
+    /// publish, undo keeps them, every track not named names none, and the same names give no copy.
+    #[test]
+    fn the_lanes_a_write_pass_names_are_runtime_state() {
+        use transit_model::AutoParam;
+        let mut e = crate::demo::demo_engine();
+        let (a, b) = (e.session().tracks[0].id, e.session().tracks[1].id);
+        e.execute_merged("mix.volume", &json!({"tracks": [a.0], "db": -3.0}), "fader").unwrap();
+        e.mark_clean();
+        let (undo, journal, rev) = (e.undo_history().len(), e.journal.len(), e.revision);
+        let before = e.session_arc();
+        e.set_writing(7, &[(a, vec![AutoParam::Volume, AutoParam::Mute])]);
+        assert!(!Arc::ptr_eq(&before, &e.session_arc()), "a new document pointer, so the next publish carries it");
+        assert_eq!(e.session().write_serial, 7);
+        assert_eq!(e.session().track(a).unwrap().mixer.writing, vec![AutoParam::Volume, AutoParam::Mute]);
+        assert_eq!((e.undo_history().len(), e.journal.len(), e.revision), (undo, journal, rev));
+        assert!(!e.is_dirty(), "naming lanes is not an edit");
+        e.set_writing(8, &[(b, vec![AutoParam::Volume])]);
+        assert!(e.session().track(a).unwrap().mixer.writing.is_empty(), "a track not named names none");
+        e.undo();
+        assert_eq!(e.session().write_serial, 8, "undo keeps the step number");
+        assert_eq!(e.session().track(b).unwrap().mixer.writing, vec![AutoParam::Volume], "undo keeps the named lanes");
+        let same = e.session_arc();
+        e.set_writing(8, &[(b, vec![AutoParam::Volume])]);
+        assert!(Arc::ptr_eq(&same, &e.session_arc()), "no change, no copy");
+        let saved = serde_json::to_value(e.session()).unwrap().to_string();
+        assert!(!saved.contains("write_serial") && !saved.contains("\"writing\""), "never saved");
     }
 }
