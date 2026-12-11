@@ -195,3 +195,22 @@ fn after_a_two_hundred_step_merged_tempo_gesture_the_callbacks_loop_equals_the_d
         rig.retire();
     }
 }
+
+/// Section 8's `a_note_at_the_loop_end_does_not_flam_across_a_sweep`: the same cycle through a
+/// 200-step merged gesture from 160 down to 60 BPM, then three laps, in callbacks of 32, 97, 512
+/// and 1024 frames. The note on the loop end never sounds (the loop never reaches it; a callback
+/// loop ending even a sample past the document's plays it just before the wrap, a flam with the
+/// downbeat), and the downbeat sounds once every lap. Base failure: as above, the drifted loop
+/// end. Control: as above (the held loop converted in the callback): the loop-end note sounds.
+#[test]
+fn a_note_at_the_loop_end_does_not_flam_across_a_sweep() {
+    let base = session(160.0);
+    let lap = merged_step(&base, 60.0).edit.loop_range.len() as usize;
+    for frames in [32usize, 97, 512, 1024] {
+        let rig = gesture(&base, (1..=200).map(|i| 160.0 - 0.5 * f64::from(i)), frames, 3 * lap + frames, false);
+        assert!(rig.wraps >= 7, "callbacks of {frames}: {} laps", rig.wraps);
+        assert!(rig.loop_ends.is_empty(), "callbacks of {frames}: the loop-end note sounded at {:?}", rig.loop_ends);
+        assert_eq!(rig.downbeats.len(), rig.wraps, "callbacks of {frames}: one downbeat per lap");
+        rig.retire();
+    }
+}
