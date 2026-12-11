@@ -13,17 +13,14 @@ impl StudioApp {
     fn pick_dawproject_export(&mut self) {
         let start = self.session_start_dir().join(format!("{}.dawproject", self.engine.session().name));
         let Some(path) = self.services.pick_save.as_ref().and_then(|pick| pick(&start.to_string_lossy())) else { return };
-        if let Ok(v) = self.run("file.export_dawproject", json!({"path": path, "replace": true})) {
-            let path = v["path"].as_str().unwrap_or(&path).to_string();
-            let stems = v["stems"].as_u64().unwrap_or(0);
-            let external: Vec<_> = v["left_out"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect();
-            let note = if external.is_empty() { String::new() } else { format!("; External Instrument audio left out: {}", external.join(", ")) };
-            let mut said = format!("Exported DAWproject to {path} ({stems} stems{note})");
-            if let Some(notice) = v["notice"].as_str() {
-                said.push_str(&format!(". {notice}"));
-            }
-            self.status.set(said);
-        }
+        // Rendered a slice per frame in the progress window (ADR 0018 G.2); the status line reports
+        // the archive when it is in place.
+        let _ = self.start_render(
+            "file.export_dawproject",
+            json!({"path": path, "replace": true}),
+            "Exporting DAWproject".into(),
+            crate::finish::render_jobs::Then::Dawproject,
+        );
     }
 }
 
@@ -64,6 +61,8 @@ mod tests {
         app.engine.session_mut().add_marker("Early", transit_model::MarkerKind::Marker, -96_000, -96_000);
         app.services.pick_save = Some(Box::new(move |_| Some(answer.to_string_lossy().into_owned())));
         app.pick_dawproject_export();
+        // The export renders a slice per frame now (ADR 0018 G.2).
+        app.finish_render_now();
         let notice = "1 marker before the export start was moved to the start.";
         assert!(app.status.ends_with(notice), "{}", app.status);
         app.run("file.export_midi", json!({"path": dir.join("early.mid")})).unwrap();
@@ -94,6 +93,8 @@ mod tests {
         app.open_dawproject_export();
         app.dialog = None;
         app.pick_dawproject_export();
+        // The export renders a slice per frame now (ADR 0018 G.2).
+        app.finish_render_now();
         assert!(path.is_file());
         assert_eq!(Path::new(offered.borrow().as_str()).extension().and_then(|e| e.to_str()), Some("dawproject"));
         assert!(app.status.starts_with("Exported DAWproject to "), "{}", app.status);
@@ -111,6 +112,8 @@ mod tests {
         app.engine.session_mut().track_mut(track).unwrap().instrument = Some(transit_model::Insert::external("In 1"));
         app.services.pick_save = Some(Box::new(move |_| Some(answer.to_string_lossy().into_owned())));
         app.pick_dawproject_export();
+        // The export renders a slice per frame now (ADR 0018 G.2).
+        app.finish_render_now();
         assert!(app.status.contains("External Instrument audio left out: Model D"), "{}", app.status);
         let _ = std::fs::remove_dir_all(&dir);
     }

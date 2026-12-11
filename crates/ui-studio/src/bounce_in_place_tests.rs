@@ -139,6 +139,7 @@ fn menu_opens_defaults_enter_prints_and_focuses_the_named_destination() {
     t.click(t.app.bounce_place.layout.sources[2]);
     assert_eq!(t.app.bounce_place.source, Source::MuteDeactivate);
     t.key("Enter");
+    t.app.finish_render_now();
     assert!(t.app.dialog.is_none());
     let s = t.app.engine.session();
     let dest = t.app.focus_track().unwrap();
@@ -274,6 +275,7 @@ fn cancel_button_preserves_the_document_and_source_choices_report_the_result() {
         t.frames();
         t.click(t.app.bounce_place.layout.sources[index]);
         t.click(t.app.bounce_place.layout.bounce);
+        t.app.finish_render_now();
         assert_eq!(t.app.status, format!("Bounced Keys to Keys bounce (source {text})"));
         assert_eq!(t.app.engine.session().track(source).unwrap().hidden, hidden);
         t.app.run("edit.undo", json!({})).unwrap();
@@ -309,6 +311,7 @@ fn existing_dropdown_lists_only_eligible_tracks_and_bounce_uses_the_selection() 
     assert!(t.app.bounce_place.existing);
     assert_eq!(t.app.bounce_place.destination, Some(dest));
     t.click(t.app.bounce_place.layout.bounce);
+    t.app.finish_render_now();
     assert_eq!(t.app.focus_track(), Some(dest));
     assert_eq!(t.app.engine.session().track(dest).unwrap().clips()[0].start, 0);
     assert_eq!(t.app.status, "Bounced Keys to Print (source muted)");
@@ -387,6 +390,7 @@ fn the_default_choice_mutes_only_and_the_inserts_keep_running() {
     t.app.open_bounce_in_place();
     t.frames();
     t.key("Enter");
+    t.app.finish_render_now();
     let track = t.app.engine.session().track(source).unwrap();
     assert!(track.mixer.mute && !track.inactive && !track.hidden);
     assert_eq!(t.app.status, "Bounced Keys to Keys bounce (source muted)");
@@ -482,6 +486,7 @@ fn the_context_menu_item_bounces_the_selected_clips_with_the_chosen_source() {
     assert!(t.app.bounce_span_line().starts_with("1 clip on 1 track, "), "{}", t.app.bounce_span_line());
     t.click(t.app.bounce_place.layout.sources[0]);
     t.key("Enter");
+    t.app.finish_render_now();
     assert!(t.app.dialog.is_none(), "{}", t.app.status);
     let s = t.app.engine.session();
     let dest = t.app.focus_track().unwrap();
@@ -509,6 +514,7 @@ fn the_edit_menu_item_needs_a_selected_clip_and_the_form_hides_existing_for_seve
     t.click(t.app.bounce_place.layout.existing_track);
     assert!(!t.app.bounce_place.existing, "several source tracks: one new track each");
     t.key("Enter");
+    t.app.finish_render_now();
     assert!(t.app.dialog.is_none(), "{}", t.app.status);
     assert_eq!(t.app.engine.undo_history().len(), steps + 1, "both prints are one undo step");
     assert_eq!(t.app.engine.session().tracks.len(), 4);
@@ -526,6 +532,7 @@ fn the_track_form_still_runs_track_bounce_without_a_range() {
     assert!(t.app.bounce_place.clips.is_empty());
     assert_eq!(t.app.bounce_span_line(), "");
     t.key("Enter");
+    t.app.finish_render_now();
     let dest = t.app.focus_track().unwrap();
     let print = &t.app.engine.session().track(dest).unwrap().clips()[0];
     assert_eq!((print.start, print.length), (0, 20_000 + 96_000), "the whole track from the session start");
@@ -546,6 +553,8 @@ fn the_status_line_says_when_the_part_before_bar_1_stops_playing() {
         s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::audio(id, "Keys", src, 0, -48_000, 96_000));
         t.app.bounce_place = crate::bounce_in_place::State { source_track: Some(track), clips: vec![id], source, ..Default::default() };
         t.app.bounce_in_place().unwrap();
+        // The print renders a slice per frame now (ADR 0018 G.2).
+        t.app.finish_render_now();
         assert!(t.app.status.starts_with("Bounced Keys to "), "{}", t.app.status);
         assert_eq!(t.app.status.contains("no longer plays; choose Leave"), said, "{source:?}: {}", t.app.status);
     }
@@ -570,6 +579,8 @@ fn the_track_form_says_when_the_part_before_bar_1_stops_playing() {
         let track = zone_track(&mut t);
         t.app.bounce_place = crate::bounce_in_place::State { source_track: Some(track), source, ..Default::default() };
         t.app.bounce_in_place().unwrap();
+        // The print renders a slice per frame now (ADR 0018 G.2).
+        t.app.finish_render_now();
         assert!(t.app.status.starts_with("Bounced Keys to "), "{}", t.app.status);
         assert_eq!(t.app.status.contains("is not in the print, which starts at bar 1, and no longer plays"), said, "{source:?}: {}", t.app.status);
     }
