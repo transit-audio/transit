@@ -52,6 +52,10 @@ pub(crate) struct LiveInput<'a> {
     /// The plan's group indexes and resolved fader lanes (ADR 0058 G1), from the same plan as the
     /// session the strip renders with.
     pub(crate) gains: &'a Arc<crate::compile::GainIndexes>,
+    /// The mix's source positions and the render ordinal of the block's first sample (ADR 0058,
+    /// amendment 2026-12-10, #614): a stage reads its lanes `Δ` samples of ordinal behind.
+    pub(crate) history: &'a crate::read_pos::History,
+    pub(crate) ordinal: i64,
 }
 
 pub(crate) struct StripRender<'a> {

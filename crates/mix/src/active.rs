@@ -457,6 +457,8 @@ impl MixEngine {
         // The sub-block's number: the delay elements observe themselves against it (ADR 0072
         // definition 4).
         let sub = self.heard.next_sub();
+        // The render ordinal of the block's first sample; a jump starts a new piece (#614, P.4).
+        let ordinal = self.history.begin(pos, frames, !self.monitor_only);
         let Some(plan) = self.plan.as_deref_mut().filter(|p| !p.faulted) else {
             self.events.next_frame = self.events.next_frame.saturating_add(frames as u64);
             for o in out.iter_mut() {
@@ -539,6 +541,8 @@ impl MixEngine {
             marker: self.marker.as_deref(),
             aligned: self.input_aligned,
             gains: gain_indexes,
+            history: &self.history,
+            ordinal,
         };
         let mark = |phase: Phase, strip: Option<u32>| {
             if let Some(m) = live_in.marker {

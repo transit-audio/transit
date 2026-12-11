@@ -609,6 +609,41 @@ fn seek_stop_and_a_volume_only_plan_allocate_nothing() {
     assert_eq!(stop, AllocStats::default(), "stop");
 }
 
+/// ADR 0058, amendment 2026-12-10 (#614), P.14.11: the source positions' history is fixed storage.
+/// Seventy Locates inside one latency length (more than the 64 pieces kept, so the oldest are
+/// dropped and read by backward extension) behind a latent insert, with moving Volume and Mute
+/// lanes, then play on until the fader reads back across all of them: nothing allocated.
+#[test]
+fn seventy_locates_inside_the_latency_allocate_nothing() {
+    use transit_model::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};
+    let (mut s, t, _) = session_with_clip();
+    s.edit.delay_compensation = true;
+    let tr = s.track_mut(t).unwrap();
+    tr.mixer.inserts[0] = Some(Insert::new("clap:test.latent"));
+    tr.mixer.automation_mode = AutomationMode::Read;
+    let lane = |param, points: &[(i64, f32)]| {
+        let mut l = AutomationLane::new(param);
+        l.points = points.iter().map(|&(at, value)| AutomationPoint { at, value }).collect();
+        l
+    };
+    tr.automation.push(lane(AutoParam::Volume, &[(0, 0.0), (20_000, -24.0), (60_000, 3.0)]));
+    tr.automation.push(lane(AutoParam::Mute, &[(0, 0.0), (9_000, 1.0), (9_500, 0.0), (41_000, 1.0)]));
+    let mut rig = Rig::new(&s);
+    rig.shared.latency.store(30_000, Ordering::Relaxed);
+    no_cost("a latent insert", &rig.edit(&s));
+    let (_, locates) = measure(|| {
+        for j in 0..70i64 {
+            rig.pos = (j * 7_919) % 90_000;
+            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
+        }
+        for _ in 0..140 {
+            rig.pos += BLOCK as i64;
+            rig.mix.render_active(rig.pos, BLOCK, &mut rig.out);
+        }
+    });
+    assert_eq!(locates, AllocStats::default(), "seventy Locates inside the latency, and the reads back across them");
+}
+
 /// F05: path-based delay compensation reads every edge from the strip's prepared delay lines.
 /// Latent auxes in a cascade, pre- and post-fader sends, a lookahead change (more delay at
 /// runtime), a send flipped pre/post and a reroute that keeps the render order all render with

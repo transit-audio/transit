@@ -173,6 +173,7 @@ mod plan_render_tests;
 #[cfg(test)]
 mod plan_tests;
 mod rack;
+mod read_pos;
 mod render_pool;
 /// ADR 0068 installment M3: the routed outputs handed to the instrument.
 #[cfg(test)]
@@ -933,6 +934,9 @@ pub struct MixEngine {
     /// The heard position's observation (ADR 0072): the sub-block counter and the host block's
     /// report ([`MixEngine::heard_block`]).
     heard: heard::EngineHeard,
+    /// The render ordinal and the source positions' pieces (ADR 0058, amendment 2026-12-10, #614):
+    /// where each stage reads its lanes behind the latency before it.
+    history: read_pos::History,
     /// Test seam (issue #210): the next serial block's muted strips ([`MixEngine::mute_next_block`]).
     #[cfg(feature = "testing")]
     mutes: sched_seam::Mutes,
@@ -987,6 +991,7 @@ impl MixEngine {
             strip_deadline: None,
             block_deadline: None,
             heard: heard::EngineHeard::default(),
+            history: read_pos::History::default(),
             #[cfg(feature = "testing")]
             mutes: sched_seam::Mutes::default(),
         }
@@ -1062,6 +1067,8 @@ impl MixEngine {
     /// [`MixEngine::set_transport_epoch`] and the position jump in [`MixEngine::render_active`]
     /// instead, which release only what the clips play (see the `events` module).
     pub fn reset(&mut self) {
+        // The render ordinal starts again at 0 and no source position is kept (#614, P.4).
+        self.history.clear();
         if let Some(plan) = self.plan.as_deref_mut() {
             render_pool::panic_checkpoint(&mut plan.tables.strips, self.pool.as_ref());
         }
