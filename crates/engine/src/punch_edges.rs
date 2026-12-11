@@ -63,14 +63,19 @@ fn kind_key(kind: CtrlKind) -> u16 {
 }
 
 /// Where the take's pass has a punch edge at the start of `built`: the latch of a punch-in while
-/// playing, or (a pass with a punch range) the piece's start. Only the first piece of a pass that
-/// is not cut into laps: each lap's own entry is U3's (S4).
+/// playing, or (a pass with a punch range) the piece's start. Only a pass's first piece: the latch
+/// of a punch-in while playing is an edge also when the pass is cut into laps (Record pressed while
+/// a loop plays: the first lap starts with the state held at the latch); a later lap's entry, and
+/// a punch range's under Cycle, are U3's (S4).
 fn edge(plan: &Recording, built: &Built) -> Option<Samples> {
-    if built.pass != 0 || plan.pass.is_some() {
+    if built.pass != 0 {
         return None;
     }
     if plan.punch_in && built.range.start == plan.start {
         return Some(plan.start);
+    }
+    if plan.pass.is_some() {
+        return None;
     }
     plan.punch.map(|_| built.range.start)
 }
