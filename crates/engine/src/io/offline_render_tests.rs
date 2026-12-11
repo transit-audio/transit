@@ -825,3 +825,52 @@ fn a_render_queued_behind_two_sections_waits_shows_them_and_cancels_with_no_file
     }
     assert!(host.shutdown(STALL));
 }
+
+/// H.1 (engine part, every command of B.3's table): with the fake hosted insert on the track, each
+/// offline render command makes its instance on the plug-in host thread, processes it on the
+/// command's thread, and destroys it on the host thread. (The studio's stepped forms run the same
+/// renders; the UI tests cover their thread. `file.bounce_paths` needs a machine I/O table with
+/// output paths, which a default engine has not; it renders through the same `OfflineRender` as
+/// `file.bounce_mix`.)
+/// Base failure: every command created and destroyed its instance on the calling thread
+/// (`create_instance_for` inside `RangeRender::build`). Negative control: `OfflineRender::start`
+/// creating the instances inline on the calling thread (the factory called directly).
+#[test]
+fn every_offline_render_command_makes_and_destroys_its_plugins_on_the_host_thread() {
+    let host = host(Config::default());
+    let main = host_thread(&host);
+    let me = std::thread::current().id();
+    let dir = scratch("offline-render-every-command");
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let commands: Vec<(&str, Value)> = vec![
+        ("file.bounce_mix", json!({"path": path("mix.wav"), "start": 0, "end": 4800})),
+        ("file.bounce_stems", json!({"dir": path("stems"), "start": 0, "end": 4800})),
+        ("file.bounce_consolidated", json!({"dir": path("consolidated")})),
+        ("file.export_dawproject", json!({"path": path("song.dawproject")})),
+        ("track.freeze", json!({"tracks": []})),
+        ("track.flatten", json!({"tracks": []})),
+        ("track.bounce", json!({"tracks": [], "destination": "new", "source": "leave"})),
+        ("track.commit", json!({"tracks": []})),
+        ("clip.bounce", json!({"clips": [], "destination": "new", "source": "leave"})),
+    ];
+    for (id, mut p) in commands {
+        let log = Arc::new(Log::default());
+        hooks::install(host.clone(), factory(&log));
+        let (mut e, t) = engine_with_fake();
+        if p.get("tracks").is_some() {
+            p["tracks"] = json!([t.0]);
+        }
+        if p.get("clips").is_some() {
+            p["clips"] = json!([e.session().track(t).unwrap().clips()[0].id.0]);
+        }
+        e.execute(id, &p).unwrap_or_else(|err| panic!("{id}: {err}"));
+        hooks::clear();
+        host.submit(|_| ()).wait(STALL).unwrap(); // every destroy job queued before this one ran
+        let created = log.created.lock().unwrap().clone();
+        assert!(!created.is_empty() && created.iter().all(|t| *t == main), "{id}: made on the host thread");
+        assert!(log.processed.lock().unwrap().iter().all(|t| *t == me), "{id}: processed on the command's thread");
+        assert_eq!(log.dropped.lock().unwrap().len(), created.len(), "{id}: every instance destroyed");
+        assert!(log.dropped.lock().unwrap().iter().all(|t| *t == main), "{id}: destroyed on the host thread");
+    }
+    assert!(host.shutdown(STALL));
+}
