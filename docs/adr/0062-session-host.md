@@ -43,6 +43,7 @@ pub enum TransportPhase {
     CountIn { ticket: Ticket, from: Samples, plan: CountIn },
     WaitingForClock { ticket: Ticket, from: Option<Samples>, count_in: Option<CountIn> },
     Recording { latch: Point, count_in: Option<CountIn> },
+    RecordEnding { latch: Point, count_in: Option<CountIn> },  // ADR 0069 section 9
     StopPending { then: AfterStop },
     Rendering { job: RenderJob },
 }
@@ -92,7 +93,8 @@ A request becomes a tracked fact when its submission returns a sequence; prepara
 | RecordPending | from stopped nothing, or earlier queued playback still running; punch playback | Count-in when a count-in was sent, else Record pending | off | Toggle, Stop, Pause, Record (cancel); Locate (take-safe) |
 | CountIn | the click | Count-in | pulses while the published counter runs (`transport.rs:193-197`) | the starts, Toggle, Stop, Pause, Record, HalfSpeed cancel; Locate take-safe |
 | WaitingForClock | from stopped nothing, or earlier queued playback still running; punch playback | Record pending (B1) | lit | Toggle, Stop, Pause, Record (cancel); Locate (take-safe) |
-| Recording | playback and capture | none (outcome "Recording") | lit | Toggle, Stop, Pause, Record (take finalized); Locate (take-safe) |
+| Recording | playback and capture | none (outcome "Recording") | lit | Toggle, Stop, Pause (take finalized); Record (punch out: RecordEnding, ADR 0069); Locate (take-safe) |
+| RecordEnding (ADR 0069 section 9) | playback; capture ended where the record-off was applied | none; "Finishing the take" while commands wait | off | Toggle, Stop, Pause (take finalized, deferred discarded); the starts, Record and Locate deferred (up to 32; a second Record cancels a deferred one); the take placed when the record-off's receipt arrives |
 | StopPending Park | playback until the audio thread applies Stop | Stop pending | off | one held start (a newer one, Toggle or Record replaces it); Stop sets return to zero; Locate sets the target; Pause drops the held start |
 | StopPending Resume | as Park | Stop pending | off | Stop, Pause, Record drop the resume; ResetSession turns it into Reset; Locate retargets; AllNotesOff and Scrub at once; HalfSpeed refused; the rest deferred (up to 32) |
 | StopPending Reset | as Park | none | off | Stop re-sends Stop; AllNotesOff is sent; Scrub applies; everything else has no effect |
@@ -162,7 +164,7 @@ The engine gains `capabilities: Option<Capabilities>` and `Engine::capabilities(
 
 | Field | With a host | With no host (`from_status`) |
 |---|---|---|
-| `record_engaged` | RecordPending, CountIn, WaitingForClock, Recording, StopPending Resume | `recording` |
+| `record_engaged` | RecordPending, CountIn, WaitingForClock, Recording, RecordEnding (ADR 0069), StopPending Resume | `recording` |
 | `finalizing` | a take plan, a recorder take pending, a MIDI pass prepared, or record-off tracked | `recording` |
 | `work_outstanding` | any tracked request, owed Stop, held or deferred command | the request queue is not empty |
 | `exclusive_ok` | Stopped, nothing tracked, owed, held or deferred, not `finalizing`, not `faulted`, no render | not (`playing` or `recording`) |
