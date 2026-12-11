@@ -118,10 +118,9 @@ impl Sender {
         // still change theirs): also that of runs that already ran out ([`PortClock::ran_out`]).
         run.offset = lateness;
         run.approximate = approximate;
-        if let Some(p) = self.ports.get_mut(i)
-            && p.clock.queue(run, p.config.delay_ns(), now_ns)
-        {
-            p.counts.gaps += 1;
+        if let Some(p) = self.ports.get_mut(i) {
+            let delay = p.config.delay_ns();
+            p.clock.queue(run, delay, now_ns, &mut p.counts);
         }
     }
 
@@ -138,9 +137,8 @@ impl Sender {
         run.awaits = true;
         run.catch_up = true;
         p.clock.hold = false;
-        if p.clock.queue(run, p.config.delay_ns(), now) {
-            p.counts.gaps += 1;
-        }
+        let delay = p.config.delay_ns();
+        p.clock.queue(run, delay, now, &mut p.counts);
     }
 
     /// What port `i` hands the next output worker at this worker's end, at `now_ns`

@@ -633,24 +633,23 @@ impl PortClock {
     /// Queue `run` behind the others. With the queue full the newest run queued is dropped first,
     /// but not its clocks (ADR 0066 section 6, the run limit): those it would still send before
     /// `run`'s frame, with any bridge it carried, become `run`'s bridge ([`Run::bridge_into`]),
-    /// never a bunched or reordered tick. Returns true only when they could not be counted or timed
-    /// (a reported preparation gap).
-    fn queue(&mut self, mut run: Run, delay_ns: i64, now_ns: u64) -> bool {
+    /// never a bunched or reordered tick. A drop is counted in `counts.bridged`; one whose clocks
+    /// could not be counted or timed is a reported preparation gap (`counts.gaps`).
+    fn queue(&mut self, mut run: Run, delay_ns: i64, now_ns: u64, counts: &mut super::Counts) {
         self.ran_out = None;
-        let mut gap = false;
         if self.runs.len == RUNS
             && let Some(dropped) = self.runs.pop_back()
         {
             // The incoming run was numbered against the dropped one; one that began at a
             // discontinuity started a numbering of its own, which the incoming run continues.
             run.renumbered = !dropped.continuous || dropped.renumbered;
+            counts.bridged += 1;
             match dropped.bridge_into(&run, delay_ns, now_ns) {
                 Some(bridge) => run.bridge = bridge,
-                None => gap = true,
+                None => counts.gaps += 1,
             }
         }
         self.runs.push_back(run);
-        gap
     }
 
     /// The spacing floor of a new run's first tick: half a period after the last tick sent, and
@@ -1232,9 +1231,7 @@ impl Sender {
         p.clock.hold = false;
         let from_stopped = initial && !stop_owed && !p.running && !p.clock.running() && p.clock.last_cross.is_none();
         let delay = p.config.delay_ns();
-        if p.clock.queue(run, delay, now) {
-            p.counts.gaps += 1;
-        }
+        p.clock.queue(run, delay, now, &mut p.counts);
         p.clock.idle_until = from_stopped.then(|| u64::try_from(boundary).unwrap_or(0));
     }
 
@@ -1269,10 +1266,9 @@ impl Sender {
         run.shift = shift;
         run.approximate = approximate;
         run.read_ns = now_ns;
-        if let Some(p) = self.ports.get_mut(i)
-            && p.clock.queue(run, p.config.delay_ns(), now_ns)
-        {
-            p.counts.gaps += 1;
+        if let Some(p) = self.ports.get_mut(i) {
+            let delay = p.config.delay_ns();
+            p.clock.queue(run, delay, now_ns, &mut p.counts);
         }
     }
 
@@ -1302,10 +1298,9 @@ impl Sender {
         let mut run = Run::new(anchor, Arc::clone(map), k, true);
         run.approximate = approximate;
         run.read_ns = now_ns;
-        if let Some(p) = self.ports.get_mut(i)
-            && p.clock.queue(run, p.config.delay_ns(), now_ns)
-        {
-            p.counts.gaps += 1;
+        if let Some(p) = self.ports.get_mut(i) {
+            let delay = p.config.delay_ns();
+            p.clock.queue(run, delay, now_ns, &mut p.counts);
         }
     }
 }
