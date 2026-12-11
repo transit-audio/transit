@@ -20,6 +20,11 @@
 //! (the thread that calls [`MixEngine::render_active`]) is its only producer, and pushes without
 //! waiting, allocating or locking; the render workers never touch it. The consumer, [`WriteStamps`],
 //! belongs to the control or interface thread. The dropped count is one relaxed atomic.
+//!
+//! Stop. The engine counts each time it goes from a playing block to a stopped one
+//! ([`WriteStamps::stops`]), after every report of the playing blocks is in the ring: an interface
+//! that sees the count move past the value it had while playing has every report that will ever
+//! come for that pass in the ring, and drains them before it ends the pass.
 
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -73,6 +78,7 @@ pub struct WriteStamp {
 pub struct WriteStamps {
     rx: rtrb::Consumer<WriteStamp>,
     dropped: Arc<AtomicU64>,
+    stops: Arc<AtomicU64>,
 }
 
 impl WriteStamps {
@@ -88,12 +94,22 @@ impl WriteStamps {
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
+
+    /// The times the engine went from playing to stopped (never reset). Every report of a block
+    /// rendered before such a stop is in the ring once the count shows it.
+    #[must_use]
+    pub fn stops(&self) -> u64 {
+        self.stops.load(Ordering::Acquire)
+    }
 }
 
 /// The producer side, kept by the engine.
 pub(crate) struct StampWriter {
     tx: rtrb::Producer<WriteStamp>,
     dropped: Arc<AtomicU64>,
+    stops: Arc<AtomicU64>,
+    /// The last block rendered was playing.
+    playing: bool,
     /// The step number of the last adopted snapshot.
     serial: u64,
     /// A snapshot with a new step number was adopted and has not rendered a playing block yet.
@@ -105,7 +121,9 @@ impl StampWriter {
     pub(crate) fn new() -> (StampWriter, WriteStamps) {
         let (tx, rx) = rtrb::RingBuffer::new(WRITE_STAMPS);
         let dropped = Arc::new(AtomicU64::new(0));
-        (StampWriter { tx, dropped: Arc::clone(&dropped), serial: 0, due: false }, WriteStamps { rx, dropped })
+        let stops = Arc::new(AtomicU64::new(0));
+        let writer = StampWriter { tx, dropped: Arc::clone(&dropped), stops: Arc::clone(&stops), playing: false, serial: 0, due: false };
+        (writer, WriteStamps { rx, dropped, stops })
     }
 
     /// Audio thread, at adoption: the adopted snapshot's step number. A new nonzero number is due a
@@ -116,6 +134,15 @@ impl StampWriter {
             self.serial = serial;
             self.due = serial != 0;
         }
+    }
+
+    /// Audio thread, after every block of samples (after its report): the first stopped block after
+    /// a playing one counts a stop, released after the playing blocks' reports.
+    pub(crate) fn rendered(&mut self, stopped: bool) {
+        if stopped && self.playing {
+            self.stops.fetch_add(1, Ordering::Release);
+        }
+        self.playing = !stopped;
     }
 
     /// Whether the next block reports.

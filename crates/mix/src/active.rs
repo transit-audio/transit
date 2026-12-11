@@ -824,6 +824,11 @@ impl MixEngine {
             let at = crate::write_stamp::ReportAt { session: s, busses, history: &self.history, ordinal, pos, frames, stopped: self.monitor_only };
             w.report(at, p1.iter().chain(auxes.iter()).chain(others.iter()));
         }
+        // A stop is counted after the playing blocks' reports, so the interface knows when it has
+        // them all (#614, P.8).
+        if let Some(w) = self.stamps.as_mut().filter(|_| frames > 0) {
+            w.rendered(self.monitor_only);
+        }
     }
 }
 
