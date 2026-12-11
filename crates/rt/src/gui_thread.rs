@@ -342,6 +342,14 @@ mod imp {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// The timeout of a wait a wake must end: far longer than [`WAKE_STALL`], so a wait that ran
+    /// to its timeout fails the ceiling, which only a missing wake reaches (E49).
+    const WAKE_WAIT: Duration = Duration::from_secs(120);
+    /// How soon a woken wait must have returned: a stall bound far above any descheduling of a
+    /// healthy run on a loaded machine (a 2 s ceiling failed under load), far below [`WAKE_WAIT`].
+    // timing: stall-bound a wait the wake ended returns long before this; one that ran to its timeout cannot
+    const WAKE_STALL: Duration = Duration::from_secs(30);
     use std::time::Instant;
 
     #[test]
@@ -349,8 +357,8 @@ mod tests {
         let q = MessageQueue::attach();
         q.waker().wake();
         let t = Instant::now();
-        q.wait(Duration::from_secs(5));
-        assert!(t.elapsed() < Duration::from_secs(2));
+        q.wait(WAKE_WAIT);
+        assert!(t.elapsed() < WAKE_STALL);
         // Consumed (and the wake's message dispatched): the next wait runs to its timeout.
         q.dispatch(64);
         let t = Instant::now();
@@ -368,8 +376,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
             w.wake();
         });
-        q.wait(Duration::from_secs(5));
-        assert!(t.elapsed() < Duration::from_secs(2));
+        q.wait(WAKE_WAIT);
+        assert!(t.elapsed() < WAKE_STALL);
         h.join().unwrap();
     }
 
@@ -394,8 +402,8 @@ mod tests {
             w.wake();
         });
         let t = Instant::now();
-        q.wait(Duration::from_secs(5));
-        assert!(t.elapsed() < Duration::from_secs(2));
+        q.wait(WAKE_WAIT);
+        assert!(t.elapsed() < WAKE_STALL);
         h.join().unwrap();
         // The wake was consumed: the next wait, with no wake, runs to its timeout.
         q.dispatch(64);

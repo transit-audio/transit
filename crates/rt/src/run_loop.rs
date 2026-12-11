@@ -288,6 +288,14 @@ fn run_at(max: usize, now: Instant) -> usize {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// The timeout of a wait a wake must end: far longer than [`WAKE_STALL`], so a wait that ran
+    /// to its timeout fails the ceiling, which only a missing wake reaches (E49).
+    const WAKE_WAIT: Duration = Duration::from_secs(120);
+    /// How soon a woken wait must have returned: a stall bound far above any descheduling of a
+    /// healthy run on a loaded machine (a 2 s ceiling failed under load), far below [`WAKE_WAIT`].
+    // timing: stall-bound a wait the wake ended returns long before this; one that ran to its timeout cannot
+    const WAKE_STALL: Duration = Duration::from_secs(30);
     use std::cell::Cell;
     use std::io::Write;
     use std::os::fd::AsRawFd;
@@ -316,9 +324,8 @@ mod tests {
         assert_eq!(run_at(16, due + ms(120)), 1, "due again one period after it last fired");
         assert_eq!(count.get(), 2);
         let start = Instant::now();
-        wait(&[], Duration::from_secs(5));
-        // timing: stall-bound a ceiling far above jitter; the wait ends at the next due timer
-        assert!(start.elapsed() < Duration::from_secs(2), "the wait ends at the timer");
+        wait(&[], WAKE_WAIT);
+        assert!(start.elapsed() < WAKE_STALL, "the wait ends at the timer");
         assert!(remove(t));
         assert!(!remove(t));
         assert_eq!(counts(), (0, 0));
@@ -344,8 +351,8 @@ mod tests {
         assert_eq!(run(16), 0, "nothing to read");
         a.write_all(b"x").unwrap();
         let start = Instant::now();
-        wait(&[], Duration::from_secs(5));
-        assert!(start.elapsed() < Duration::from_secs(2), "the wait ends at the descriptor");
+        wait(&[], WAKE_WAIT);
+        assert!(start.elapsed() < WAKE_STALL, "the wait ends at the descriptor");
         assert_eq!(run(16), 1);
         assert_eq!(seen.get(), 1);
         assert_eq!(counts(), (0, 0), "the handler asked to go");
@@ -398,7 +405,7 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(40), "nothing ready: the timeout");
         a.write_all(b"x").unwrap();
         let start = Instant::now();
-        wait(&[b.as_raw_fd()], Duration::from_secs(5));
-        assert!(start.elapsed() < Duration::from_secs(2));
+        wait(&[b.as_raw_fd()], WAKE_WAIT);
+        assert!(start.elapsed() < WAKE_STALL);
     }
 }
