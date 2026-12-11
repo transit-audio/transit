@@ -268,6 +268,13 @@ pub fn bounce_stems(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions) -> Re
 
 /// [`bounce_stems`] in the main format, or folded down to stereo when `fold_stereo`.
 pub fn bounce_stems_with(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions, fold_stereo: bool) -> Result<Vec<String>> {
+    bounce_stems_reporting(e, dir, r, opts, fold_stereo).map(|(files, _)| files)
+}
+
+/// [`bounce_stems_with`], and the plug-in report's entries of every stem (ADR 0018 E.4, each once).
+/// A stem that stops keeps the stems already written (ADR 0018 D.4): the error names them and the
+/// ones not written.
+pub fn bounce_stems_reporting(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions, fold_stereo: bool) -> Result<(Vec<String>, Vec<String>)> {
     let s = e.session();
     check_bounce_range(s, r, "file.bounce_stems")?;
     let stems: Vec<(TrackId, String)> = s
@@ -282,14 +289,41 @@ pub fn bounce_stems_with(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions, 
     make_dir(dir)?;
     let ext = transit_audio_io::encode_extension(opts.format);
     let mut out = Vec::new();
+    let mut report: Vec<String> = Vec::new();
     let mut solo = Arc::new(s.clone());
-    for (id, name) in stems {
+    let paths: Vec<PathBuf> =
+        stems.iter().map(|(_, name)| Path::new(dir).join(format!("{} - {}.{ext}", sanitize_name(&s.name), sanitize_name(name)))).collect();
+    for (i, ((id, _), path)) in stems.iter().zip(&paths).enumerate() {
         for t in &mut Arc::make_mut(&mut solo).tracks {
-            t.mixer.solo = t.id == id;
+            t.mixer.solo = t.id == *id;
         }
-        let path = Path::new(dir).join(format!("{} - {}.{ext}", sanitize_name(&s.name), sanitize_name(&name)));
-        Bounce::with_options(Arc::clone(&solo), &path, r, opts, BounceOptions { fold_stereo, ..BounceOptions::default() })?.run()?;
-        out.push(path.to_string_lossy().into_owned());
+        let done = Bounce::with_options(Arc::clone(&solo), path, r, opts, BounceOptions { fold_stereo, ..BounceOptions::default() })
+            .and_then(|mut b| b.run_until(&|| false));
+        match done {
+            Ok((_, issues)) => {
+                for x in issues {
+                    let entry = super::offline_render::issue_entry(s, &x);
+                    if !report.contains(&entry) {
+                        report.push(entry);
+                    }
+                }
+                out.push(path.to_string_lossy().into_owned());
+            }
+            Err(err) => return Err(EngineError::Io(stems_stopped(&err.to_string(), &out, paths.get(i..).unwrap_or_default()))),
+        }
     }
-    Ok(out)
+    Ok((out, report))
+}
+
+/// ADR 0018 D.4: the reason, the stems already written (they stay) and the ones not written.
+pub(crate) fn stems_stopped(reason: &str, written: &[String], not_written: &[PathBuf]) -> String {
+    let mut text = reason.to_string();
+    if !written.is_empty() {
+        text.push_str(&format!("; completed files: {}", written.join(", ")));
+    }
+    if !not_written.is_empty() {
+        let names: Vec<String> = not_written.iter().map(|p| p.display().to_string()).collect();
+        text.push_str(&format!("; not written: {}", names.join(", ")));
+    }
+    text
 }

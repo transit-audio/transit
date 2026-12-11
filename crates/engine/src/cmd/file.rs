@@ -98,8 +98,13 @@ pub fn specs() -> Vec<CommandSpec> {
             };
             let opts = transit_audio_io::EncodeOptions { dither: true, ..encode_options(e, "file.bounce_stems", p, format)? };
             let fold = fold_down_param(p, "file.bounce_stems")?;
-            let files = crate::io::bounce_stems_with(e, &dir, r, &opts, fold)?;
-            Ok(json!({"files": files, "left_out": left_out}))
+            let (files, issues) = crate::io::bounce_stems_reporting(e, &dir, r, &opts, fold)?;
+            let mut out = json!({"files": files, "left_out": left_out});
+            // ADR 0018 E.4: only when there is something to report.
+            if !issues.is_empty() {
+                out["plugin_issues"] = json!(issues);
+            }
+            Ok(out)
         }),
         cmd!(noundo "file.bounce_consolidated", "Consolidated Stems from Session Start...", [], None, "{dir, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), fold_down?: stereo, mode?: offline_without_external, without_external?: false} — full-length track stems, one MIDI file per MIDI track and a tempo-only MIDI file", has_tracks, |e, p| {
             let job = bounce_consolidated_job(e, p)?;
