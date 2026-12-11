@@ -533,9 +533,12 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
 /// way: the caller found this the only clip in the range). Every event, existing or incoming, is
 /// rebased onto the final clip start, so the final left edge decides what is hidden (ADR 0052
 /// decisions 8 and 17.11): a hidden event the new start passes sounds, an incoming event before
-/// the final start stays hidden.
+/// the final start stays hidden. Where the clip's own material resumes after the take, each switch
+/// pedal becomes what the clip's own data says it is there (ADR 0069 section 4.3,
+/// [`crate::punch_pedals`]).
 pub(crate) fn merge(s: &mut transit_model::Session, id: ClipId, built: &Built, tempo: &TempoMap, sr: SampleRate) {
     let Some(clip) = s.find_clip_mut(id) else { return };
+    let old_end = clip.end();
     let old_start = clip.start;
     let start = old_start.min(built.range.start);
     let end = clip.end().max(built.range.end);
@@ -549,12 +552,22 @@ pub(crate) fn merge(s: &mut transit_model::Session, id: ClipId, built: &Built, t
     for c in &mut sequence.ctrls {
         c.tick += shift;
     }
+    let own = (built.range.end < old_end).then(|| sequence.ctrls.clone());
     let delta = new_base - tempo.samples_to_ticks(start, sr);
     for n in &built.sequence.notes {
         sequence.notes.push(Note { start: n.start + delta, ..*n });
     }
     for c in &built.sequence.ctrls {
         sequence.ctrls.push(CtrlEvent { tick: c.tick + delta, ..*c });
+    }
+    // ADR 0069 section 4.3: the clip's own material resumes at the take's end, with its own pedal
+    // state, written at the first tick at or after that end.
+    if let Some(own) = own {
+        let end = built.range.end;
+        let tick = tempo.samples_to_ticks(end, sr);
+        let tick = if tempo.tick_to_samples_f(tick, sr) < end as f64 { tick + 1 } else { tick };
+        let restores = crate::punch_pedals::exit_restores(&own, &sequence.ctrls, tick - tempo.samples_to_ticks(start, sr));
+        sequence.ctrls.extend(restores);
     }
     sequence.sort();
     clip.start = start;

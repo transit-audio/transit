@@ -26,6 +26,7 @@ pub mod kept;
 pub mod kept_pass;
 pub mod midi_journal;
 pub mod midi_take;
+mod punch_pedals;
 mod midi_undo;
 pub mod path_latency;
 mod plugin_hosts;
