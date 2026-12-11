@@ -337,6 +337,34 @@ fn a_continued_midi_clip_ending_at_the_next_clip_releases_its_notes_and_pedals()
     }
 }
 
+/// The same cut exactly on a block boundary (review r2): the blocks before the next clip end at it,
+/// at every block size (each size's own blocks within 4096 samples of it), and the next block
+/// begins there. The block ending at the cut sends nothing of A's end (the off lies at the cut, not
+/// before it); the block from the cut sends A's off, then its pedal release, then B's on, once each.
+/// Base failure: as the case above. Control: `settle` drops the entry when its end lies at the
+/// block's end (`stop + o <= end`): the off and the release are never sent.
+#[test]
+fn a_continued_midi_clip_cut_on_a_block_boundary_ends_once_in_order_at_every_block_size() {
+    let notes = vec![note(60, 0, 7_000), note(61, 2_400, 240), note(63, 3_840, 240)];
+    let a = Sequence { notes, ctrls: vec![cc(0, CC_SUSTAIN, 127)] };
+    let b = Sequence { notes: vec![note(62, 0, 480)], ..Default::default() };
+    let (old, t, _) = session(120.0, vec![(48_000, 192_000, true, a), (240_000, 240_000, true, b)]);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (96_000, converted(&old, &new, 96_000));
+    for block in BLOCKS {
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        c.re_anchor(&old, &new, r, at);
+        c.play(&new, at, 240_000, block);
+        assert!(c.got.iter().all(|g| g.0 < 240_000), "block {block}: nothing at or after the cut before it");
+        assert_eq!(c.count(Ev::Off(60)), 0, "block {block}: A's note still sounding at the block's end");
+        c.play(&new, 240_000, 480_000, block);
+        let at_b: Vec<Ev> = c.got.iter().filter(|g| g.0 == 240_000).map(|g| g.1).collect();
+        assert_eq!(at_b, vec![Ev::Off(60), Ev::Cc(CC_SUSTAIN, 0), Ev::On(62)], "block {block}: A ends, then B begins");
+        assert_eq!((c.count(Ev::Off(60)), c.count(Ev::On(63))), (1, 0), "block {block}: cut once, nothing of A after");
+    }
+}
+
 /// The external output's path (`external_midi_events_owned` over its own ownership) continues the
 /// clip as the instrument path does: the finding's first note once at R', the next a second later.
 /// Base failure: the first notes lost. Control: as the finding's case.
