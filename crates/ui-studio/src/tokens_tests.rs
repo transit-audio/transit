@@ -861,3 +861,63 @@ fn the_track_header_column_matches_tokens_json_both_ways() {
     crate::theme::set_current(egui::Theme::Dark);
     assert_eq!((crate::theme::text_on(DARK.record), light), (DARK.ink_dark, LIGHT.ink_light), "the writing chip's ink in each set");
 }
+
+/// One block's numbers and strings both ways: every leaf in the file has its constant and no
+/// constant lacks its leaf.
+fn same_block(v: &Value, key: &str, metrics: &[(&str, f32)], strings: &[(&str, &str)]) {
+    let block = at(v, key);
+    let mut leaves = Vec::new();
+    number_leaves(block, "", &mut leaves);
+    let in_json: BTreeSet<&str> = leaves.iter().map(|(p, _)| p.as_str()).collect();
+    let in_rust: BTreeSet<&str> = metrics.iter().map(|(p, _)| *p).collect();
+    assert_eq!(in_json, in_rust, "{key} paths differ between tokens.json and Rust");
+    for (path, x) in metrics {
+        assert_eq!(num(block, path), *x, "{key}/{path}");
+    }
+    let mut found = Vec::new();
+    string_leaves(block, "", &mut found);
+    let in_json: BTreeSet<(&str, &str)> = found.iter().map(|(p, s)| (p.as_str(), s.as_str())).collect();
+    let in_rust: BTreeSet<(&str, &str)> = strings.iter().copied().collect();
+    assert_eq!(in_json, in_rust, "{key} strings differ between tokens.json and Rust");
+}
+
+/// The frequency axis and strip and Multiband Dynamics (#448): every number and string both ways,
+/// the one flag, and every color the blocks name is a token.
+#[test]
+fn the_frequency_strip_and_multiband_dynamics_match_tokens_json_both_ways() {
+    use tokens::frequency::{axis, strip};
+    use tokens::multiband as mb;
+    let v = json();
+    same_block(&v, "frequencyAxis", axis::METRICS, axis::STRINGS);
+    same_block(&v, "frequencyStrip", strip::METRICS, strip::STRINGS);
+    same_block(&v, "multibandDynamics", mb::METRICS, mb::STRINGS);
+    assert_eq!(at(&v, "multibandDynamics/detail/reserveSubLabel").as_bool(), Some(mb::DETAIL_RESERVE_SUB_LABEL));
+    let known: BTreeSet<String> = ["color", "arrangement"].iter().flat_map(|k| color_names(&v, k)).collect();
+    for path in mb::COLOR_PATHS {
+        let name = at(&v, &format!("multibandDynamics/{path}")).as_str().unwrap();
+        assert!(known.contains(name), "multibandDynamics/{path}: {name} is not a token");
+    }
+    for (key, path) in [
+        ("frequencyAxis", "grid"),
+        ("frequencyStrip", "well"),
+        ("frequencyStrip", "wellLine"),
+        ("frequencyStrip", "response/color"),
+        ("frequencyStrip", "handle/color"),
+        ("frequencyStrip", "tag/fill"),
+        ("frequencyStrip", "stop/color"),
+        ("frequencyStrip", "stop/knockout"),
+        ("frequencyStrip", "storedGhost/color"),
+    ] {
+        let name = at(&v, &format!("{key}/{path}")).as_str().unwrap();
+        assert!(known.contains(name), "{key}/{path}: {name} is not a token");
+    }
+    // The type roles the blocks name are roles of the design.
+    let roles: BTreeSet<&str> = tokens::TYPE_ROLES.iter().map(|(name, _)| *name).collect();
+    for name in [axis::LABEL_FONT, mb::HEADER_NAME, mb::HEADER_RANGE, mb::TM_LABEL_FONT, mb::DETAIL_SUB_LABEL, "value", "label.caption"] {
+        assert!(roles.contains(name), "{name} is not a type role");
+    }
+    // The columns at their token widths and the window's and the hero's paddings add up to the
+    // design width (the window's 1 px frame edge is not counted: inside a 1,120 window Out is 68).
+    let fixed = mb::MAIN + mb::MAIN_GAP + mb::IO + 3.0 * mb::BAND + 2.0 * mb::CROSSOVER + mb::OUT;
+    assert_eq!(fixed + 4.0 * tokens::layout::WINDOW_PADDING, mb::DESIGN_WIDTH, "1,056 of content at 1,120");
+}

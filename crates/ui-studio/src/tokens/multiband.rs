@@ -1,0 +1,343 @@
+//! Multiband Dynamics (`multibandDynamics` in tokens.json, #448, ADR 0053): the window, its
+//! columns, the band header, the meter group, the gain change and threshold meters, the ratio
+//! line, the In and Out meters, the total gain change readout, Band detail and the Devices pane
+//! card. Named constants are the ones the panel draws today (installment 1: the window, the main
+//! column, the band columns with their headers, solo, power and Gain, the gutters, In and Out,
+//! the Band detail bar, every meter an empty well); the rest of the block is listed by path with
+//! its value, so the drift test holds the whole file to this mirror until a later installment
+//! names what it draws. Checked both ways by the drift test.
+
+/// The window's design width.
+pub const DESIGN_WIDTH: f32 = 1120.0;
+/// The hero's columns: main, the gap after it, In, a band, a crossover gutter and Out (the rest).
+pub const MAIN: f32 = 180.0;
+pub const MAIN_GAP: f32 = 16.0;
+pub const IO: f32 = 64.0;
+pub const BAND: f32 = 226.0;
+pub const CROSSOVER: f32 = 24.0;
+pub const OUT: f32 = 70.0;
+/// The main column's knob slots and their gap, and its first row's top below the column's top.
+pub const MAIN_SLOT: f32 = 84.0;
+pub const MAIN_SLOT_GAP: f32 = 12.0;
+pub const MAIN_FIRST_ROW_TOP: f32 = 40.0;
+/// The hero's label row and the room under it.
+pub const LABEL_ROW: f32 = 24.0;
+pub const LABEL_ROW_GAP: f32 = 6.0;
+/// A band's header row, the gap under it, and its solo and power buttons.
+pub const HEADER: f32 = 24.0;
+pub const HEADER_GAP: f32 = 8.0;
+pub const SOLO: f32 = 24.0;
+pub const POWER: f32 = 24.0;
+pub const POWER_GLYPH: f32 = 12.0;
+/// The frequency strip's gap to the band columns.
+pub const STRIP_GAP: f32 = 10.0;
+/// The meter group: its top below the header's top, the wells' height, its size, the wells' and
+/// the clip cell's tops inside it; the knob row's gap under the ratio line.
+pub const METER_TOP: f32 = 36.0;
+pub const METER_HEIGHT: f32 = 160.0;
+pub const GROUP_W: f32 = 199.0;
+pub const GROUP_H: f32 = 178.0;
+pub const WELL_TOP: f32 = 12.0;
+pub const CLIP_TOP: f32 = 2.0;
+pub const KNOB_ROW_GAP: f32 = 12.0;
+/// The gain change meter: the well, its scale, grid lines and labels, the center line, its columns.
+pub const GC_WIDTH: f32 = 14.0;
+pub const GC_RANGE_DB: f32 = 24.0;
+pub const GC_GRID_DB: [f32; 2] = [12.0, -12.0];
+pub const GC_CENTER_WIDTH: f32 = 1.0;
+pub const GC_CENTER_OVERHANG: f32 = 3.0;
+pub const GC_LABELS: [f32; 5] = [24.0, 12.0, 0.0, -12.0, -24.0];
+pub const GC_LABEL_COLUMN: f32 = 26.0;
+pub const GC_LABEL_GAP: f32 = 5.0;
+pub const GC_READOUT_COLUMN: f32 = 40.0;
+pub const GC_GAP_TO_THRESHOLD: f32 = 8.0;
+/// The threshold meter: its value column and gap, the well, the scale column, range, grid and labels.
+pub const TM_VALUE_COLUMN: f32 = 40.0;
+pub const TM_VALUE_GAP: f32 = 4.0;
+pub const TM_WIDTH: f32 = 28.0;
+pub const TM_HEIGHT: f32 = 160.0;
+pub const TM_SCALE_GAP: f32 = 14.0;
+pub const TM_SCALE_COLUMN: f32 = 22.0;
+pub const TM_RANGE_DB: [f32; 2] = [-60.0, 0.0];
+pub const TM_GRID: [f32; 4] = [-12.0, -24.0, -36.0, -48.0];
+pub const TM_LABELS: [f32; 6] = [0.0, -12.0, -24.0, -36.0, -48.0, -60.0];
+pub const TM_RADIUS: f32 = 1.5;
+pub const TM_CLIP_CELL: f32 = 4.0;
+pub const TM_CLIP_GAP: f32 = 6.0;
+/// The ratio line's gap under the meter group and its height.
+pub const RATIO_GAP: f32 = 4.0;
+pub const RATIO_HEIGHT: f32 = 14.0;
+/// The In and Out meters: channels, well width and gap, the labels' column and the wells' top.
+pub const IO_CHANNELS: f32 = 2.0;
+pub const IO_WIDTH: f32 = 10.0;
+pub const IO_GAP: f32 = 3.0;
+pub const IO_LABEL_COLUMN: f32 = 24.0;
+pub const IO_TOP: f32 = 12.0;
+/// The gutters' dividers end this far above the panel's inner bottom.
+pub const DIVIDER_BOTTOM_INSET: f32 = 4.0;
+/// The crossovers' defaults (the frequency strip's handles, installment 2).
+pub const CROSSOVER_DEFAULTS: [f32; 2] = [90.0, 2500.0];
+/// The note row a refused edit opens under the hero.
+pub const NOTE_ROW: f32 = 24.0;
+
+/// Color names and roles the panel draws by name.
+pub const HEADER_NAME: &str = "label.section";
+pub const HEADER_RANGE: &str = "readout.display";
+pub const GC_GRID: &str = "line.inset";
+pub const GC_WELL: &str = "surface.inset";
+pub const GC_WELL_LINE: &str = "line.inset";
+pub const GC_CENTER: &str = "line.strong";
+pub const TM_GRID_COLOR: &str = "line.inset";
+pub const TM_LABEL_FONT: &str = "readout.axis";
+pub const TM_WELL: &str = "surface.inset";
+pub const TM_WELL_LINE: &str = "line.inset";
+pub const DIVIDER: &str = "line";
+pub const DETAIL_SUB_LABEL: &str = "label.caption";
+pub const DIM: &str = "alpha.disabledSection";
+pub const FACTORY_PRESET: &str = "Over the top";
+pub const NOTE: &str = "accepted 2026-11-10; refined 2026-12-10, decided by the maintainer: the threshold meter, the crossover handles on the frequency strip with the band responses, totalGain and the Devices pane card";
+/// Band detail always reserves the knobs' sub-label row (`detail/reserveSubLabel`).
+pub const DETAIL_RESERVE_SUB_LABEL: bool = true;
+
+/// Every number, by its path in `multibandDynamics`.
+pub const METRICS: &[(&str, f32)] = &[
+    ("designWidth", DESIGN_WIDTH),
+    ("columns/main", MAIN),
+    ("columns/mainGap", MAIN_GAP),
+    ("columns/io", IO),
+    ("columns/band", BAND),
+    ("columns/crossover", CROSSOVER),
+    ("columns/out", OUT),
+    ("mainSlot", MAIN_SLOT),
+    ("mainSlotGap", MAIN_SLOT_GAP),
+    ("mainFirstRowTop", MAIN_FIRST_ROW_TOP),
+    ("labelRow/height", LABEL_ROW),
+    ("labelRow/gap", LABEL_ROW_GAP),
+    ("labelRow/metersLabelGap", 8.0),
+    ("bandHeader/height", HEADER),
+    ("bandHeader/gap", HEADER_GAP),
+    ("bandHeader/solo", SOLO),
+    ("bandHeader/power", POWER),
+    ("bandHeader/powerGlyph", POWER_GLYPH),
+    ("strip/gap", STRIP_GAP),
+    ("strip/bandName/font/weight", 500.0),
+    ("strip/bandName/font/size", 10.0),
+    ("strip/bandName/baselineFromBottom", 6.0),
+    ("strip/bandName/edgeLeft", 18.0),
+    ("strip/bandName/edgeRight", 20.0),
+    ("strip/bypassedDash/0", 3.0),
+    ("strip/bypassedDash/1", 3.0),
+    ("strip/defaults/0", CROSSOVER_DEFAULTS[0]),
+    ("strip/defaults/1", CROSSOVER_DEFAULTS[1]),
+    ("strip/stopKnockout/0", 56.0),
+    ("strip/stopKnockout/1", 12.0),
+    ("meterTop", METER_TOP),
+    ("meterHeight", METER_HEIGHT),
+    ("meterGroup/width", GROUP_W),
+    ("meterGroup/height", GROUP_H),
+    ("meterGroup/wellTop", WELL_TOP),
+    ("meterGroup/clipTop", CLIP_TOP),
+    ("knobRowGap", KNOB_ROW_GAP),
+    ("gainChange/width", GC_WIDTH),
+    ("gainChange/rangeDb", GC_RANGE_DB),
+    ("gainChange/gridDb/0", GC_GRID_DB[0]),
+    ("gainChange/gridDb/1", GC_GRID_DB[1]),
+    ("gainChange/center/width", GC_CENTER_WIDTH),
+    ("gainChange/center/overhang", GC_CENTER_OVERHANG),
+    ("gainChange/hold/alpha", 0.7),
+    ("gainChange/hold/height", 2.0),
+    ("gainChange/hold/holdMs", 1000.0),
+    ("gainChange/overRange/height", 2.0),
+    ("gainChange/labels/0", GC_LABELS[0]),
+    ("gainChange/labels/1", GC_LABELS[1]),
+    ("gainChange/labels/2", GC_LABELS[2]),
+    ("gainChange/labels/3", GC_LABELS[3]),
+    ("gainChange/labels/4", GC_LABELS[4]),
+    ("gainChange/labelColumn", GC_LABEL_COLUMN),
+    ("gainChange/labelGap", GC_LABEL_GAP),
+    ("gainChange/readoutColumn", GC_READOUT_COLUMN),
+    ("gainChange/readoutGap", 4.0),
+    ("gainChange/gapToThreshold", GC_GAP_TO_THRESHOLD),
+    ("thresholdMeter/valueColumn", TM_VALUE_COLUMN),
+    ("thresholdMeter/valueGap", TM_VALUE_GAP),
+    ("thresholdMeter/width", TM_WIDTH),
+    ("thresholdMeter/height", TM_HEIGHT),
+    ("thresholdMeter/scaleGap", TM_SCALE_GAP),
+    ("thresholdMeter/scaleColumn", TM_SCALE_COLUMN),
+    ("thresholdMeter/rangeDb/0", TM_RANGE_DB[0]),
+    ("thresholdMeter/rangeDb/1", TM_RANGE_DB[1]),
+    ("thresholdMeter/grid/0", TM_GRID[0]),
+    ("thresholdMeter/grid/1", TM_GRID[1]),
+    ("thresholdMeter/grid/2", TM_GRID[2]),
+    ("thresholdMeter/grid/3", TM_GRID[3]),
+    ("thresholdMeter/labels/0", TM_LABELS[0]),
+    ("thresholdMeter/labels/1", TM_LABELS[1]),
+    ("thresholdMeter/labels/2", TM_LABELS[2]),
+    ("thresholdMeter/labels/3", TM_LABELS[3]),
+    ("thresholdMeter/labels/4", TM_LABELS[4]),
+    ("thresholdMeter/labels/5", TM_LABELS[5]),
+    ("thresholdMeter/radius", TM_RADIUS),
+    ("thresholdMeter/input/alpha", 0.35),
+    ("thresholdMeter/output/width", 10.0),
+    ("thresholdMeter/hold/height", 2.0),
+    ("thresholdMeter/hold/holdMs", 1000.0),
+    ("thresholdMeter/clipCell", TM_CLIP_CELL),
+    ("thresholdMeter/clipGap", TM_CLIP_GAP),
+    ("thresholdMeter/handle/width", 2.0),
+    ("thresholdMeter/handle/hoverWidth", 3.0),
+    ("thresholdMeter/handle/overhang", 4.0),
+    ("thresholdMeter/handle/tab/0", 6.0),
+    ("thresholdMeter/handle/tab/1", 10.0),
+    ("thresholdMeter/handle/tabRadius", 1.0),
+    ("thresholdMeter/handle/mark/size/0", 4.0),
+    ("thresholdMeter/handle/mark/size/1", 2.4),
+    ("thresholdMeter/handle/mark/stroke", 1.5),
+    ("thresholdMeter/handle/hit", 8.0),
+    ("thresholdMeter/handle/valueBaseline", 4.0),
+    ("thresholdMeter/handle/valueMinPitch", 13.0),
+    ("thresholdMeter/handle/dragDbPerPoint", 0.375),
+    ("thresholdMeter/handle/fine", 0.1),
+    ("thresholdMeter/handle/step", 0.1),
+    ("thresholdMeter/handle/keyStepDb", 1.0),
+    ("thresholdMeter/handle/keyStepFineDb", 0.1),
+    ("thresholdMeter/handle/wheelDb", 0.6),
+    ("thresholdMeter/handle/wheelFineDb", 0.06),
+    ("thresholdMeter/chevron/size/0", 8.0),
+    ("thresholdMeter/chevron/size/1", 4.8),
+    ("thresholdMeter/chevron/stroke", 1.5),
+    ("thresholdMeter/chevron/inset", 7.0),
+    ("thresholdMeter/chevron/minZone", 14.0),
+    ("ratioLine/gap", RATIO_GAP),
+    ("ratioLine/height", RATIO_HEIGHT),
+    ("ioMeter/channels", IO_CHANNELS),
+    ("ioMeter/width", IO_WIDTH),
+    ("ioMeter/gap", IO_GAP),
+    ("ioMeter/labelColumn", IO_LABEL_COLUMN),
+    ("ioMeter/top", IO_TOP),
+    ("totalGain/gap", 2.0),
+    ("totalGain/height", 14.0),
+    ("totalGain/smoothingMs", 300.0),
+    ("totalGain/hideBelowDb", -60.0),
+    ("crossover/dividerBottomInset", DIVIDER_BOTTOM_INSET),
+    ("crossover/defaults/0", CROSSOVER_DEFAULTS[0]),
+    ("crossover/defaults/1", CROSSOVER_DEFAULTS[1]),
+    ("detail/knobSlot", 56.0),
+    ("detail/legendColumn", 196.0),
+    ("detail/gap", 12.0),
+    ("detail/padding/0", 12.0),
+    ("detail/padding/1", 16.0),
+    ("detail/padding/2", 14.0),
+    ("detail/padding/3", 16.0),
+    ("detail/card/radius", 6.0),
+    ("detail/card/padding/0", 8.0),
+    ("detail/card/padding/1", 0.0),
+    ("detail/card/padding/2", 4.0),
+    ("detail/card/padding/3", 0.0),
+    ("detail/card/nameInset", 10.0),
+    ("detail/card/nameGap", 4.0),
+    ("noteRow", NOTE_ROW),
+    ("card/width", 268.0),
+    ("card/controlColumn", 56.0),
+    ("card/controlGap", 4.0),
+    ("card/meterHeight", 110.0),
+    ("card/meterTop", 12.0),
+    ("card/meterGap", 2.0),
+    ("card/readoutColumn", 30.0),
+    ("card/readoutGap", 2.0),
+    ("card/readoutFont/weight", 500.0),
+    ("card/readoutFont/size", 9.0),
+    ("card/labelColumn", 22.0),
+    ("card/labelColumnOther", 4.0),
+    ("card/labels/0", 24.0),
+    ("card/labels/1", 0.0),
+    ("card/labels/2", -24.0),
+    ("card/bandLetter/font/weight", 600.0),
+    ("card/bandLetter/font/size", 10.0),
+    ("card/bandLetter/inset", 6.0),
+    ("card/crossoverLine/gap", 4.0),
+];
+
+/// Every string, by its path in `multibandDynamics`.
+pub const STRINGS: &[(&str, &str)] = &[
+    ("note", NOTE),
+    ("bandHeader/name", HEADER_NAME),
+    ("bandHeader/range", HEADER_RANGE),
+    ("strip/bandName/font/font", "mono"),
+    ("strip/bandName/color", "text.muted"),
+    ("strip/soloed", "text"),
+    ("strip/stopLabel", "1 oct min"),
+    ("gainChange/grid", GC_GRID),
+    ("gainChange/well", GC_WELL),
+    ("gainChange/wellLine", GC_WELL_LINE),
+    ("gainChange/center/color", GC_CENTER),
+    ("gainChange/boost", "mod"),
+    ("gainChange/reduction", "mod"),
+    ("gainChange/hold/color", "text"),
+    ("gainChange/overRange/color", "text"),
+    ("gainChange/readoutIdle", "text.faint"),
+    ("thresholdMeter/gridColor", TM_GRID_COLOR),
+    ("thresholdMeter/labelFont", TM_LABEL_FONT),
+    ("thresholdMeter/well", TM_WELL),
+    ("thresholdMeter/wellLine", TM_WELL_LINE),
+    ("thresholdMeter/input/fill", "ink.ghost"),
+    ("thresholdMeter/output/fill", "meter.ok"),
+    ("thresholdMeter/hold/color", "text"),
+    ("thresholdMeter/handle/color", "signal"),
+    ("thresholdMeter/handle/mark/color", "surface.inset"),
+    ("thresholdMeter/handle/tieRule", "at or above the tie point: Down Threshold; below: Up Threshold"),
+    ("thresholdMeter/handle/valueFont", "value"),
+    ("thresholdMeter/zone/fill", "mod"),
+    ("thresholdMeter/zone/alpha", "alpha.modBand"),
+    ("thresholdMeter/chevron/color", "mod"),
+    ("ratioLine/font", "readout.display"),
+    ("ratioLine/hover", "text.muted"),
+    ("totalGain/label", "label.caption"),
+    ("totalGain/number", "value"),
+    ("crossover/divider", DIVIDER),
+    ("crossover/control", "frequencyStrip handle"),
+    ("ballistics/options/0", "peak"),
+    ("ballistics/options/1", "avg"),
+    ("ballistics/default", "peak"),
+    ("ballistics/peak", "meter.ballistics.peak_falloff"),
+    ("ballistics/avg", "meter.ballistics.vu"),
+    ("detail/knob", "S"),
+    ("detail/card/edge", "line.inset"),
+    ("detail/subLabel", DETAIL_SUB_LABEL),
+    ("card/readoutFont/font", "mono"),
+    ("card/ballistics", "peak"),
+    ("card/bandLetter/font/font", "sans"),
+    ("card/bandLetter/color", "text.muted"),
+    ("card/crossoverLine/font", "readout.display"),
+    ("dim", DIM),
+    ("factoryPreset", FACTORY_PRESET),
+];
+
+/// The paths in `multibandDynamics`, `frequencyAxis` and `frequencyStrip` whose string is a color
+/// token of the theme (the drift test checks each names one).
+pub const COLOR_PATHS: &[&str] = &[
+    "strip/bandName/color",
+    "strip/soloed",
+    "gainChange/grid",
+    "gainChange/well",
+    "gainChange/wellLine",
+    "gainChange/center/color",
+    "gainChange/boost",
+    "gainChange/reduction",
+    "gainChange/hold/color",
+    "gainChange/overRange/color",
+    "gainChange/readoutIdle",
+    "thresholdMeter/gridColor",
+    "thresholdMeter/well",
+    "thresholdMeter/wellLine",
+    "thresholdMeter/input/fill",
+    "thresholdMeter/output/fill",
+    "thresholdMeter/hold/color",
+    "thresholdMeter/handle/color",
+    "thresholdMeter/handle/mark/color",
+    "thresholdMeter/zone/fill",
+    "thresholdMeter/chevron/color",
+    "ratioLine/hover",
+    "crossover/divider",
+    "detail/card/edge",
+    "card/bandLetter/color",
+];

@@ -1172,3 +1172,11 @@ pub mod track_header;
 /// The audio clip editor's stack (`clipEditor` in tokens.json, ADR 0067): the strips, the lane
 /// minimums, the region's alphas, the open mark. Checked both ways by the drift test.
 pub mod clip_editor;
+
+/// The shared log frequency axis and the frequency strip (`frequencyAxis`, `frequencyStrip` in
+/// tokens.json; #448, #233). Checked both ways by the drift test.
+pub mod frequency;
+
+/// Multiband Dynamics (`multibandDynamics` in tokens.json, #448). Checked both ways by the drift
+/// test.
+pub mod multiband;
