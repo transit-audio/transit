@@ -1,0 +1,545 @@
+//! ADR 0018, amendment 2026-12-09, installment G.2: an offline render makes, services and destroys
+//! its hosted instances through the plug-in host (tests H.1 engine part, H.2 at render level, H.3,
+//! H.4, H.5, H.7, the two-thread render, the inline host with its wake hook, live instances left
+//! alone, and output unchanged for plug-ins that ask for nothing).
+//!
+//! A fake hosted insert (a gain built-in wrapped to record threads and to ask for main-thread work)
+//! on real host threads. Waits are handshakes with stall guards; the budgets that make a section
+//! "stuck" are the host's own seams (`Config` timeouts), never an assertion on time.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use super::*;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread::ThreadId;
+use transit_dsp::{OfflineService, Plugin};
+use transit_model::{ChannelFormat, Clip, Insert, Session, SourceAudio, SourceId, TrackKind};
+use transit_plugin_host::{Config, Hooks};
+use transit_time::Range;
+
+const ID: &str = "clap:test.offline-render";
+const DC: f32 = 0.5;
+const GAIN_DB: f32 = -6.0;
+/// A stall guard for every handshake: never a measurement.
+const STALL: Duration = Duration::from_secs(30);
+
+/// What the fake records and how it behaves.
+#[derive(Default)]
+struct Log {
+    created: Mutex<Vec<ThreadId>>,
+    processed: Mutex<Vec<ThreadId>>,
+    serviced: Mutex<Vec<(ThreadId, usize)>>,
+    dropped: Mutex<Vec<ThreadId>>,
+    blocks: AtomicUsize,
+    /// Ask for a restart (to `restart_latency`) inside this print block (1-based, run-in counted).
+    ask_at: AtomicUsize,
+    restart_latency: AtomicUsize,
+    latency: AtomicUsize,
+    pending: AtomicBool,
+    /// A block ran while a request was pending (E.3 forbids it).
+    processed_while_pending: AtomicBool,
+    fail_service: AtomicBool,
+    /// The service waits for this before it answers (a stuck service).
+    hold_service: Mutex<Option<mpsc::Receiver<()>>>,
+}
+
+struct Fake {
+    inner: Box<dyn Plugin>,
+    log: Arc<Log>,
+}
+
+impl Plugin for Fake {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.inner.info()
+    }
+    fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+        self.inner.prepare(sr, mb, ch);
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.inner.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.inner.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        let log = &self.log;
+        if log.pending.load(Ordering::Acquire) {
+            log.processed_while_pending.store(true, Ordering::Release);
+        }
+        log.processed.lock().unwrap().push(std::thread::current().id());
+        self.inner.process(io, frames);
+        let n = log.blocks.fetch_add(1, Ordering::AcqRel) + 1;
+        if n == log.ask_at.load(Ordering::Acquire) {
+            log.pending.store(true, Ordering::Release);
+        }
+    }
+    fn latency(&self) -> usize {
+        self.log.latency.load(Ordering::Acquire)
+    }
+    fn offline_service(&mut self) -> Option<Box<dyn OfflineService>> {
+        Some(Box::new(Service(Arc::clone(&self.log))))
+    }
+    fn main_thread_requests_pending(&self) -> bool {
+        self.log.pending.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.log.dropped.lock().unwrap().push(std::thread::current().id());
+    }
+}
+
+struct Service(Arc<Log>);
+
+impl OfflineService for Service {
+    fn service(&mut self) -> transit_dsp::OfflineServiced {
+        let log = &self.0;
+        if let Some(hold) = log.hold_service.lock().unwrap().take() {
+            let _ = hold.recv_timeout(STALL);
+        }
+        log.serviced.lock().unwrap().push((std::thread::current().id(), log.blocks.load(Ordering::Acquire)));
+        log.pending.store(false, Ordering::Release);
+        if log.fail_service.load(Ordering::Acquire) {
+            return transit_dsp::OfflineServiced::Failed;
+        }
+        log.latency.store(log.restart_latency.load(Ordering::Acquire), Ordering::Release);
+        transit_dsp::OfflineServiced::Done
+    }
+}
+
+fn fake(log: &Arc<Log>, ch: usize) -> NewInstance {
+    log.created.lock().unwrap().push(std::thread::current().id());
+    let mut inner = transit_dsp::create("gain").unwrap();
+    inner.set_param("gain", GAIN_DB);
+    inner.prepare(48_000.0, 1024, ch);
+    NewInstance { plugin: Box::new(Fake { inner, log: Arc::clone(log) }), refused_state: false }
+}
+
+fn factory(log: &Arc<Log>) -> OfflineFactory {
+    let log = Arc::clone(log);
+    Arc::new(move |spec: &InstanceSpec, _, _| Some(fake(&log, spec.ch)))
+}
+
+/// A mono DC track with the fake hosted insert on slot 0.
+fn session(frames: usize) -> Session {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Keys"));
+    s.pool.insert(SourceId(900), Arc::new(SourceAudio::new(transit_audio_io::AudioBuffer { sample_rate: 48_000, channels: vec![vec![DC; frames]] })));
+    let id = s.new_clip_id();
+    let tr = s.track_mut(t).unwrap();
+    tr.playlist_mut().unwrap().clips.push(Clip::audio(id, "dc", SourceId(900), 0, 0, frames as i64));
+    tr.mixer.inserts[0] = Some(Insert::new(ID));
+    s
+}
+
+fn host(config: Config) -> Host {
+    Host::new(Config { inline: false, hooks: Hooks::default(), ..config })
+}
+
+fn host_thread(host: &Host) -> ThreadId {
+    host.submit(|_| std::thread::current().id()).wait(STALL).unwrap()
+}
+
+/// Renders to the end on this thread; the left channel.
+fn run(render: &mut OfflineRender) -> Result<Vec<f32>> {
+    let mut out = Vec::new();
+    run_blocking(
+        render,
+        &|| false,
+        |chunk, n| {
+            out.extend_from_slice(&chunk[0][..n]);
+            Ok(())
+        },
+        "",
+    )?;
+    Ok(out)
+}
+
+fn start(host: &Host, log: &Arc<Log>, s: &Session, range: Range) -> OfflineRender {
+    OfflineRender::start_on(Some(host.clone()), factory(log), RangeRender::prepare(s, None, range, 1024), "Export")
+}
+
+/// The run-in's block count (4 s of 1024-frame blocks at 48 kHz).
+fn run_in_blocks() -> usize {
+    (48_000 * transit_mix::RUN_IN_SECONDS as usize).div_ceil(1024)
+}
+
+/// H.1 (engine part) and H.2 at render level: the instance is made, serviced and destroyed on the
+/// host thread and processed on the render's; a restart asked inside a print block is serviced
+/// before the next block, no block runs while it is pending, and the print has no silent block.
+/// Base failure: the render made its instance on this thread (`create_instance_for` in
+/// `RangeRender::build`), and nothing serviced it. Negative control: `service()` returning
+/// `Ok(true)` at once (no servicing check): the restart is never serviced and
+/// `processed_while_pending` is set.
+#[test]
+fn a_restart_asked_mid_render_is_serviced_on_the_host_thread_before_the_next_block() {
+    let host = host(Config::default());
+    let main = host_thread(&host);
+    let log = Arc::new(Log::default());
+    let ask = run_in_blocks() + 3;
+    log.ask_at.store(ask, Ordering::Release);
+    log.restart_latency.store(64, Ordering::Release);
+    let mut render = start(&host, &log, &session(48_000), Range::new(0, 20_000));
+    let out = run(&mut render).unwrap();
+    assert_eq!(out.len(), 20_000);
+    // A settled DC print: every sample the same, before and after the latency change.
+    assert!(out[0].abs() > 0.01);
+    assert!(out.iter().all(|x| (x - out[0]).abs() < 1e-6), "no silent block, nothing lost at the restart");
+    assert_eq!(*log.serviced.lock().unwrap(), vec![(main, ask)], "serviced once, on the host thread, before the block after the one that asked");
+    assert!(!log.processed_while_pending.load(Ordering::Acquire), "nothing processed while the request was pending");
+    assert_eq!(*log.created.lock().unwrap(), vec![main]);
+    let me = std::thread::current().id();
+    assert!(log.processed.lock().unwrap().iter().all(|t| *t == me), "processed on the render's thread");
+    assert!(render.issues().is_empty());
+    drop(render);
+    host.submit(|_| ()).wait(STALL).unwrap(); // the destroy job ran before this one
+    assert_eq!(*log.dropped.lock().unwrap(), vec![main], "destroyed on the host thread");
+    assert!(host.shutdown(STALL));
+}
+
+/// A request made during the run-in is serviced before the next run-in block (E.3: every slice).
+/// Negative control: `stepping_run_in` false: the run-in runs whole inside `next_block` and the
+/// service happens only after it (`serviced` block = the run-in's count).
+#[test]
+fn a_request_made_in_the_run_in_is_serviced_at_the_next_block() {
+    let host = host(Config::default());
+    let log = Arc::new(Log::default());
+    log.ask_at.store(2, Ordering::Release);
+    let mut render = start(&host, &log, &session(48_000), Range::new(0, 4096));
+    run(&mut render).unwrap();
+    assert_eq!(log.serviced.lock().unwrap().iter().map(|x| x.1).collect::<Vec<_>>(), vec![2]);
+    assert!(!log.processed_while_pending.load(Ordering::Acquire));
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// Output unchanged for plug-ins that ask for nothing: the render through the host equals the same
+/// render built on this thread with the same instances (compared in process, not by hash).
+/// Negative control: the build passing `None` for the made instances: the outputs differ.
+#[test]
+fn a_render_whose_plugins_ask_nothing_equals_the_unserviced_render() {
+    let host = host(Config::default());
+    let s = session(48_000);
+    let range = Range::new(100, 30_000);
+    let log = Arc::new(Log::default());
+    let mut render = start(&host, &log, &s, range);
+    let through_host = run(&mut render).unwrap();
+    let plain_log = Arc::new(Log::default());
+    let b = RangeRender::prepare(&s, None, range, 1024);
+    let made = b.hosted().iter().map(|spec| (spec.clone(), Some(fake(&plain_log, spec.ch)))).collect();
+    let mut plain = b.build(made).unwrap();
+    let mut direct = Vec::new();
+    while let Some((chunk, n)) = plain.next_block() {
+        direct.extend_from_slice(&chunk[0][..n]);
+    }
+    assert!(log.serviced.lock().unwrap().is_empty());
+    assert_eq!(through_host, direct);
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// E.4, first class: a service that fails is "could not restart"; the render completes.
+/// Negative control: dropping the `CouldNotRestart` push: `issues()` is empty.
+#[test]
+fn a_plugin_that_cannot_restart_completes_the_render_with_a_report_entry() {
+    let host = host(Config::default());
+    let log = Arc::new(Log::default());
+    log.ask_at.store(run_in_blocks() + 2, Ordering::Release);
+    log.fail_service.store(true, Ordering::Release);
+    let s = session(48_000);
+    let mut render = start(&host, &log, &s, Range::new(0, 8192));
+    assert_eq!(run(&mut render).unwrap().len(), 8192);
+    let issues = render.issues();
+    assert_eq!(issues.iter().map(|x| x.issue).collect::<Vec<_>>(), vec![Issue::CouldNotRestart]);
+    assert_eq!(issue_entry(&s, &issues[0]), format!("Keys: {ID} (insert 1) could not restart; it is silent from that point."));
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// H.5 (render level): a plug-in that could not be made and one that refused its stored state
+/// complete the render, each named, the refused state worded as possibly partial.
+#[test]
+fn plugin_reported_failures_complete_the_render_with_their_entries() {
+    let host = host(Config::default());
+    let mut s = session(48_000);
+    let t = s.tracks[0].id;
+    s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.refuses-state"));
+    s.track_mut(t).unwrap().mixer.inserts[2] = Some(Insert::new("clap:test.not-made"));
+    let log = Arc::new(Log::default());
+    let made = Arc::clone(&log);
+    let factory: OfflineFactory = Arc::new(move |spec: &InstanceSpec, _, _| match spec.id.as_str() {
+        "clap:test.not-made" => None,
+        "clap:test.refuses-state" => Some(NewInstance { refused_state: true, ..fake(&made, spec.ch) }),
+        _ => Some(fake(&made, spec.ch)),
+    });
+    let mut render = OfflineRender::start_on(Some(host.clone()), factory, RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
+    assert_eq!(run(&mut render).unwrap().len(), 4096);
+    let mut entries: Vec<String> = render.issues().iter().map(|x| issue_entry(&s, x)).collect();
+    entries.sort();
+    assert_eq!(entries, vec![
+        "Keys: clap:test.not-made (insert 3) could not be created; its slot rendered silent.".to_string(),
+        "Keys: clap:test.refuses-state (insert 2) did not accept its stored state; it rendered in whatever state it was left in, which may be partly restored."
+            .to_string(),
+    ]);
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// H.4 at render level: the offline servicing entry held past its budget (the host's request
+/// timeout, a seam) stops the render with the class-2 message; once the entry returns, a new
+/// render on the same host completes (the session stays usable).
+/// Negative control: mapping `Status::Stuck` of the service to `Ok(false)` (keep waiting): the
+/// render never stops and the test's stall guard fails it.
+#[test]
+fn a_stuck_service_stops_the_render_and_a_later_render_completes() {
+    let host = host(Config { timeout: Duration::from_millis(100), ..Config::default() });
+    let log = Arc::new(Log::default());
+    log.ask_at.store(run_in_blocks() + 1, Ordering::Release);
+    let (release, hold) = mpsc::channel();
+    *log.hold_service.lock().unwrap() = Some(hold);
+    let s = session(48_000);
+    let mut render = start(&host, &log, &s, Range::new(0, 8192));
+    let err = run(&mut render).unwrap_err().to_string();
+    assert!(err.starts_with("Export stopped: "), "{err}");
+    assert!(err.ends_with("did not finish restarting (the plug-in host is not responding)"), "{err}");
+    release.send(()).unwrap();
+    drop(render);
+    let again = Arc::new(Log::default());
+    let mut render = start(&host, &again, &s, Range::new(0, 4096));
+    assert_eq!(run(&mut render).unwrap().len(), 4096, "the host answers again: a new render completes");
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// H.3 as installment G.2 can build it: the render's own creation held past the creation budget
+/// (a seam) stops the render naming the plug-in and the track. Before G.3, a creation queued
+/// behind ANOTHER wedged section moves to the thread that takes over and completes, so that half of
+/// H.3 waits for G.3 (see the result note).
+/// Negative control: mapping a creation's `Status::Stuck` to waiting: the render never stops.
+#[test]
+fn a_creation_held_past_its_budget_stops_the_render() {
+    let host = host(Config { creation_timeout: Duration::from_millis(100), timeout: Duration::from_millis(100), ..Config::default() });
+    let (release, hold) = mpsc::channel::<()>();
+    let hold = Arc::new(Mutex::new(Some(hold)));
+    let log = Arc::new(Log::default());
+    let made = Arc::clone(&log);
+    let factory: OfflineFactory = Arc::new(move |spec: &InstanceSpec, _, _| {
+        if let Some(h) = hold.lock().unwrap().take() {
+            let _ = h.recv_timeout(STALL);
+        }
+        Some(fake(&made, spec.ch))
+    });
+    let s = session(48_000);
+    let mut render = OfflineRender::start_on(Some(host.clone()), factory, RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
+    let err = run(&mut render).unwrap_err().to_string();
+    assert_eq!(err, format!("Export stopped: {ID} on Keys did not finish loading (the plug-in host is not responding)"));
+    release.send(()).unwrap();
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// H.7: Cancel while preparing ends the wait at once; the instance made afterwards is destroyed on
+/// the host thread, and nothing renders.
+#[test]
+fn cancel_while_preparing_ends_at_once_and_the_late_instance_dies_on_its_thread() {
+    let host = host(Config::default());
+    let main = host_thread(&host);
+    let (release, hold) = mpsc::channel::<()>();
+    let (started_tx, started) = mpsc::channel::<()>();
+    let hold = Mutex::new(Some((hold, started_tx)));
+    let log = Arc::new(Log::default());
+    let made = Arc::clone(&log);
+    let factory: OfflineFactory = Arc::new(move |spec: &InstanceSpec, _, _| {
+        if let Some((h, started)) = hold.lock().unwrap().take() {
+            started.send(()).unwrap();
+            let _ = h.recv_timeout(STALL);
+        }
+        Some(fake(&made, spec.ch))
+    });
+    let s = session(48_000);
+    let mut render = OfflineRender::start_on(Some(host.clone()), factory, RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
+    started.recv_timeout(STALL).unwrap();
+    let err = run_blocking(&mut render, &|| true, |_, _| panic!("nothing renders"), "").unwrap_err().to_string();
+    assert_eq!(err, "Export cancelled");
+    drop(render);
+    release.send(()).unwrap();
+    // The first job runs after the released creation has ended, and so after it queued its late
+    // instance's destroy; the second runs after that destroy.
+    host.submit(|_| ()).wait(STALL).unwrap();
+    host.submit(|_| ()).wait(STALL).unwrap();
+    assert_eq!(*log.created.lock().unwrap(), vec![main]);
+    assert_eq!(*log.dropped.lock().unwrap(), vec![main], "the late instance is destroyed on the host thread");
+    assert!(log.processed.lock().unwrap().is_empty());
+    assert!(host.shutdown(STALL));
+}
+
+/// The inline host (macOS's): a render on a worker thread queues its creation, service and drop to
+/// the plug-in main thread, wakes it through the wake hook, and that thread runs them; never the
+/// worker. The test's main thread runs its queue only when woken (no polling), so the render
+/// completes only through the wake. Base failure: no wake hook exists (does not compile);
+/// negative control: `after_send` not calling the wake: nothing wakes the main thread, its wait
+/// gives up after the stall guard, the creation is never made and the worker's render stops
+/// (`run(..).unwrap()` panics, `worker.join()` fails), and `woken > 0` fails.
+#[test]
+fn an_inline_host_runs_a_workers_render_jobs_on_its_main_thread_through_the_wake_hook() {
+    let host = Host::new(Config { inline: true, hooks: Hooks::default(), ..Config::default() });
+    let (wake_tx, wake_rx) = mpsc::channel::<()>();
+    let stop_wake = wake_tx.clone();
+    let (main_tx, main_rx) = mpsc::channel::<ThreadId>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let ui = {
+        let (host, stop) = (host.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            assert!(host.adopt_main_thread());
+            main_tx.send(std::thread::current().id()).unwrap();
+            // Only a wake runs the queue; a stall guard ends the wait when nothing wakes it.
+            while !stop.load(Ordering::Acquire) {
+                if wake_rx.recv_timeout(STALL).is_err() {
+                    return;
+                }
+                host.run_main_thread_jobs();
+            }
+        })
+    };
+    let main = main_rx.recv_timeout(STALL).unwrap();
+    let woken = Arc::new(AtomicUsize::new(0));
+    let w = Arc::clone(&woken);
+    host.set_main_thread_wake(Arc::new(move || {
+        w.fetch_add(1, Ordering::AcqRel);
+        let _ = wake_tx.send(());
+    }));
+    let log = Arc::new(Log::default());
+    log.ask_at.store(run_in_blocks() + 1, Ordering::Release);
+    let s = session(48_000);
+    let worker = {
+        let (host, log) = (host.clone(), Arc::clone(&log));
+        std::thread::spawn(move || {
+            let mut render = start(&host, &log, &s, Range::new(0, 4096));
+            let out = run(&mut render).unwrap();
+            drop(render);
+            (out.len(), std::thread::current().id())
+        })
+    };
+    let (len, worker_thread) = worker.join().unwrap();
+    assert_eq!(len, 4096);
+    assert!(woken.load(Ordering::Acquire) > 0, "the worker woke the main thread");
+    assert_eq!(*log.created.lock().unwrap(), vec![main]);
+    assert_eq!(log.serviced.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), vec![main]);
+    assert!(log.processed.lock().unwrap().iter().all(|t| *t == worker_thread));
+    // timing: stall-bound the UI thread under test drains the drop the worker queued; STALL guard
+    let deadline = std::time::Instant::now() + STALL;
+    while log.dropped.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "the drop never ran");
+        std::thread::yield_now();
+    }
+    assert_eq!(*log.dropped.lock().unwrap(), vec![main]);
+    stop.store(true, Ordering::Release);
+    let _ = stop_wake.send(());
+    ui.join().unwrap();
+}
+
+/// Live playback untouched while a render runs: a live (not offline) instance of the same plug-in
+/// on the same host keeps processing on its own thread with its own output, its requests are left
+/// to the live servicing (no offline service ever runs for it), and the render's service touches
+/// only the render's instance.
+#[test]
+fn a_live_instance_is_left_alone_while_a_render_services_its_own() {
+    let host = host(Config::default());
+    let live_log = Arc::new(Log::default());
+    let l = Arc::clone(&live_log);
+    let mut live = host.submit(move |ctx| ctx.adopt(fake(&l, 1).plugin)).wait(STALL).unwrap();
+    live_log.pending.store(true, Ordering::Release); // a live request the render must not answer
+    let log = Arc::new(Log::default());
+    log.ask_at.store(run_in_blocks() + 1, Ordering::Release);
+    let mut render = start(&host, &log, &session(48_000), Range::new(0, 8192));
+    let mut rendered = 0;
+    // The same plug-in made here and never hosted: what the live instance must keep playing.
+    let mut alone = fake(&Arc::new(Log::default()), 1).plugin;
+    loop {
+        // One live block per render step, on this thread, interleaved with the render.
+        let (mut io, mut want) = (vec![vec![DC; 256]], vec![vec![DC; 256]]);
+        live.process(&mut io, 256);
+        alone.process(&mut want, 256);
+        assert_eq!(io, want, "live output unchanged");
+        match render.next_step().unwrap() {
+            Next::Block(_, n) => rendered += n,
+            Next::RunIn => {}
+            Next::Waiting => render.settle(WAIT),
+            Next::Done => break,
+        }
+    }
+    assert_eq!(rendered, 8192);
+    assert_eq!(log.serviced.lock().unwrap().len(), 1);
+    assert!(live_log.serviced.lock().unwrap().is_empty(), "no offline service for a live instance");
+    assert!(live_log.pending.load(Ordering::Acquire), "its request is the live servicing's");
+    drop((render, live));
+    assert!(host.shutdown(STALL));
+}
+
+/// Instances on two host threads in one render (before G.3: the slow-load handover put the second
+/// plug-in's creation on a fresh thread): one service splits into one entry per thread, each run on
+/// the thread that made its instance.
+/// Negative control: `Host::service_offline` sending every entry to the first instance's thread:
+/// the second instance is serviced on the wrong thread (and its key is unknown there: Failed).
+#[test]
+fn a_render_with_instances_on_two_host_threads_services_each_on_its_own() {
+    let host = host(Config { timeout: Duration::from_millis(100), ..Config::default() });
+    let mut s = session(48_000);
+    let t = s.tracks[0].id;
+    s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.second-module"));
+    let (first_log, second_log) = (Arc::new(Log::default()), Arc::new(Log::default()));
+    for l in [&first_log, &second_log] {
+        l.ask_at.store(run_in_blocks() + 1, Ordering::Release);
+    }
+    // The first creation waits until the second was made elsewhere (the handover moved it).
+    let (made_tx, made_rx) = mpsc::channel::<()>();
+    let made_rx = Mutex::new(Some(made_rx));
+    let made_tx = Mutex::new(made_tx);
+    let (a, b) = (Arc::clone(&first_log), Arc::clone(&second_log));
+    let factory: OfflineFactory = Arc::new(move |spec: &InstanceSpec, _, _| {
+        if spec.id == ID {
+            if let Some(rx) = made_rx.lock().unwrap().take() {
+                let _ = rx.recv_timeout(STALL);
+            }
+            Some(fake(&a, spec.ch))
+        } else {
+            let made = fake(&b, spec.ch);
+            let _ = made_tx.lock().unwrap().send(());
+            Some(made)
+        }
+    });
+    let mut render = OfflineRender::start_on(Some(host.clone()), factory, RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
+    let mut out = Vec::new();
+    run_blocking(
+        &mut render,
+        &|| false,
+        |c, n| {
+            out.extend_from_slice(&c[0][..n]);
+            Ok(())
+        },
+        "",
+    )
+    .unwrap();
+    assert_eq!(out.len(), 4096);
+    let (t1, t2) = (first_log.created.lock().unwrap()[0], second_log.created.lock().unwrap()[0]);
+    assert_ne!(t1, t2, "the two instances live on two host threads");
+    assert_eq!(first_log.serviced.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), vec![t1]);
+    assert_eq!(second_log.serviced.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), vec![t2]);
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// A session without hosted plug-ins never reaches the plug-in host (`host` stays `None`).
+#[test]
+fn a_render_without_hosted_plugins_builds_at_once_without_a_host() {
+    let mut s = session(48_000);
+    s.tracks[0].mixer.inserts[0] = Some(Insert::new("gain"));
+    let mut render = OfflineRender::start_on(None, hooks::production(), RangeRender::prepare(&s, None, Range::new(0, 2048), 1024), "Export");
+    assert!(matches!(render.next_step(), Ok(Next::RunIn | Next::Block(..))), "built at once, never waiting");
+    assert!(render.host.is_none());
+}

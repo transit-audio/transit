@@ -27,7 +27,7 @@ mod health;
 mod instrument;
 mod midi;
 mod midi_chord;
-mod midi_effect;
+pub(crate) mod midi_effect;
 pub(crate) use midi_effect::{hosted_load_notes, silent_stage_entry};
 mod midi_input;
 mod midi_map;

@@ -375,6 +375,9 @@ pub(crate) use session_data::import_session_data;
 mod paths;
 pub use paths::{PathBounce, PathBounced, PathNormalize, PathStem, bounce_paths, is_routed, routed_paths};
 
+pub mod offline_render;
+pub use offline_render::{Issue as PluginIssueKind, PluginIssue, issue_entry};
+
 mod bounce;
 pub use bounce::{Bounce, BounceOptions, Bounced, bounce_stems, bounce_stems_with};
 mod consolidated;
