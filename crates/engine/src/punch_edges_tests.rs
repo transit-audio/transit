@@ -262,6 +262,48 @@ fn punch_writes_no_parameter_number_controller_at_an_edge() {
     assert_eq!(ctrls(&e, ids[0]), vec![cc(0, 7, 50)]);
 }
 
+/// Record pressed while a loop plays, sustain and a bend held from before (the review's N2): the
+/// first lap starts with the pedal down and the bend where it was, ahead of its first note; the
+/// second lap is as before (no entry events: a later lap's entry is U3's, S4). Both shapes of a
+/// cycle punch-in: pressed inside the loop (laps cut at the loop's wraps) and pressed on the loop
+/// start (laps of the loop's length). Base: the loop-start shape's first lap had no entry.
+/// Control: `edge` returning `None` for every pass with laps.
+#[test]
+fn a_cycle_punch_in_starts_its_first_lap_with_the_held_pedal_and_bend_and_leaves_later_laps_alone() {
+    const L: i64 = 96_000;
+    let cycle = transit_time::Range::new(0, L);
+    for latch in [48_000, 0] {
+        let (mut e, t) = engine();
+        let snapshot = [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::PitchBend { value: 8_192 + 300 })];
+        let pass = (latch == 0).then_some(L);
+        let first = L - latch;
+        let plan = Recording { pass, cycle: Some(cycle), end: None, ..punch(latch, latch + 1) };
+        // One note in the first lap, one in the second; the pass stops inside the second lap.
+        let events = [on(t, 2_000, 60), off(t, 3_000, 60), on(t, first + 10_000, 62), off(t, first + 11_000, 62)];
+        let stop = first + 20_000;
+        let placed =
+            place_pass(&mut e, &plan, Vec::new(), false, Some(MidiPass { plan: &plan, events: &events, stop, wrap: Some(cycle), held: &snapshot }));
+        let crate::io::MidiOutcome::Placed(ids) = placed.midi else { panic!("not placed: {:?}", placed.midi) };
+        // Laps after the first go on playlists of their own: looked up on every playlist.
+        let lap = |pitch: u8| {
+            e.session()
+                .all_clips()
+                .filter(|c| ids.contains(&c.id))
+                .find_map(|c| match &c.content {
+                    ClipContent::Midi { sequence } if sequence.notes.iter().any(|n| n.pitch == pitch) => Some((c.id, sequence.ctrls.clone())),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("latch {latch}: no lap holds pitch {pitch}"))
+        };
+        let ((lap0, first_ctrls), (lap1, second_ctrls)) = (lap(60), lap(62));
+        assert_ne!(lap0, lap1, "latch {latch}: two laps");
+        let at_b: Vec<CtrlEvent> = first_ctrls.into_iter().filter(|c| c.tick == 0).collect();
+        let bend = CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::PitchBend, value: 300 };
+        assert_eq!(at_b, vec![cc(0, 64, 127), bend], "latch {latch}: the first lap starts with the pedal and the bend");
+        assert!(second_ctrls.is_empty(), "latch {latch}: the second lap as before: {second_ctrls:?}");
+    }
+}
+
 // ---- S3: the exit ----
 
 /// The worked example of section 4.3: old clip `[0, 192000)` holding its pedal from 24,000 to
