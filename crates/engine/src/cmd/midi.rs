@@ -195,18 +195,20 @@ fn note_edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let at = origin.checked_add(start).ok_or_else(|| bad("midi.note_edit", "note start is out of range"))?;
     let length = midi_time::param(e, p, "length", at, "midi.note_edit")?.unwrap_or(original.length).max(1);
     start.checked_add(length).ok_or_else(|| bad("midi.note_edit", "note end is out of range"))?;
+    let pitch = p.get("pitch").and_then(Value::as_i64).map(|v| v.clamp(0, 127) as u8);
+    let velocity = p.get("velocity").and_then(Value::as_i64).map(|v| v.clamp(1, 127) as u8);
     let seq = seq_mut(e, id, "midi.note_edit")?;
-    let n = seq.notes.get_mut(idx).ok_or_else(|| bad("midi.note_edit", "index out of range"))?;
-    if let Some(v) = p.get("pitch").and_then(Value::as_i64) {
-        n.pitch = v.clamp(0, 127) as u8;
+    if idx >= seq.notes.len() {
+        return Err(bad("midi.note_edit", "index out of range"));
     }
-    n.start = start;
-    n.length = length;
-    if let Some(v) = p.get("velocity").and_then(Value::as_i64) {
-        n.velocity = v.clamp(1, 127) as u8;
-    }
-    let edited = *n;
-    seq.sort();
+    let edited = transit_midi::ops::edit_notes(seq, |notes| {
+        let n = &mut notes[idx]; // pitch: edit_notes
+        n.pitch = pitch.unwrap_or(n.pitch); // pitch: edit_notes
+        n.start = start;
+        n.length = length;
+        n.velocity = velocity.unwrap_or(n.velocity);
+        *n
+    });
     Ok(json!({"note": edited, "index": seq.notes.iter().position(|x| *x == edited)}))
 }
 
@@ -255,13 +257,14 @@ fn notes_move(e: &mut Engine, p: &Value) -> Result<Value> {
     let dt = i64_or(p, "ticks", 0);
     let ds = i64_or(p, "semitones", 0);
     let seq = seq_mut(e, id, "midi.notes_move")?;
-    for (i, n) in seq.notes.iter_mut().enumerate() {
-        if idx.contains(&i) {
-            n.start = (n.start + dt).max(0);
-            n.pitch = (i64::from(n.pitch) + ds).clamp(0, 127) as u8;
+    transit_midi::ops::edit_notes(seq, |notes| {
+        for (i, n) in notes.iter_mut().enumerate() {
+            if idx.contains(&i) {
+                n.start = (n.start + dt).max(0);
+                n.pitch = (i64::from(n.pitch) + ds).clamp(0, 127) as u8; // pitch: edit_notes
+            }
         }
-    }
-    seq.sort();
+    });
     Ok(json!({"moved": idx.len()}))
 }
 
@@ -297,14 +300,15 @@ fn notes_move_to(e: &mut Engine, p: &Value) -> Result<Value> {
         let pitch = pitch.as_u64().filter(|n| *n < 128).ok_or_else(|| bad(cmd, "pitch must be 0..127"))? as u8;
         let start = original.start.checked_add(ticks).filter(|s| *s >= 0).ok_or_else(|| bad(cmd, "start out of range"))?;
         start.checked_add(original.length).ok_or_else(|| bad(cmd, "end out of range"))?;
-        edits.push((index, Note { pitch, start, ..*original }));
+        edits.push((index, Note { pitch, start, ..*original })); // pitch: edit_notes (applied below)
     }
     if edits.iter().any(|(i, n)| sequence.notes[*i] != *n) {
         let sequence = seq_mut(e, id, cmd)?;
-        for (i, n) in &edits {
-            sequence.notes[*i] = *n;
-        }
-        sequence.sort();
+        transit_midi::ops::edit_notes(sequence, |notes| {
+            for (i, n) in &edits {
+                notes[*i] = *n; // pitch: edit_notes
+            }
+        });
     }
     Ok(json!({"moved": edits.len(), "notes": edits.iter().map(|(_, n)| n).collect::<Vec<_>>()}))
 }
@@ -327,16 +331,17 @@ fn pitch_edit(e: &mut Engine, p: &Value, command: &str, pitch: impl Fn(u8) -> u8
     if selected.iter().any(|&i| i >= seq.notes.len()) {
         return Err(bad(command, "index out of range"));
     }
-    let before = seq.notes.clone();
-    let mut edited = Vec::with_capacity(selected.len());
-    for i in selected {
-        let note = &mut seq.notes[i];
-        note.pitch = pitch(note.pitch);
-        edited.push(*note);
-    }
     // Poly aftertouch follows the selected notes it belongs to; the rest of it stays.
-    transit_midi::ops::follow_pitch_changes(&mut seq.ctrls, &before, &seq.notes);
-    seq.sort();
+    let edited: Vec<Note> = transit_midi::ops::edit_notes(seq, |notes| {
+        selected
+            .iter()
+            .map(|&i| {
+                let note = &mut notes[i]; // pitch: edit_notes
+                note.pitch = pitch(note.pitch); // pitch: edit_notes
+                *note
+            })
+            .collect()
+    });
     Ok(json!({"notes": edited}))
 }
 
