@@ -69,6 +69,11 @@ fn delayed_at_300(delays: &[f64], phase: f64) -> Vec<f64> {
     for (j, d) in delays.iter().enumerate() {
         stamps[1000 + j] = (source[1000 + j] + phase + d).floor() - phase;
     }
+    // Deliveries kept in order: a clock delivered late is stamped no earlier than the one before it
+    // (9 ms late at 300 BPM would otherwise be stamped after the next, on-time clock).
+    for i in 1..stamps.len() {
+        stamps[i] = stamps[i].max(stamps[i - 1]);
+    }
     stamps
 }
 
@@ -98,10 +103,13 @@ fn five_growing_delays_at_300_bpm_are_not_taken_for_a_step() {
 
 /// The adversarial table: runs of 2 to 4 ticks each delayed up to 4 ms, 20 phases times 3 seeds,
 /// 90 s each, with the simulation's own random draws. No step restart, count correction or
-/// uncertainty; the latency-shift restarts the table counts (1 at 60 BPM, 6 at 120, none faster).
+/// uncertainty; the latency-shift restarts as measured on the built estimator (1 at 60 BPM, 5 at
+/// 120, none faster; the table read 6 at 120 until its 2026-12-11 correction: the script banded with
+/// 0.08*b and seeded at the arrival count, where the record says the seed band R and the newest
+/// remaining point; with those two script choices the build gives the script's 6).
 #[test]
 fn adversarial_delivery_never_takes_a_step_or_corrects_the_count() {
-    for (bpm, latency_shifts) in [(60.0, 1), (120.0, 6), (250.0, 0), (300.0, 0)] {
+    for (bpm, latency_shifts) in [(60.0, 1), (120.0, 5), (250.0, 0), (300.0, 0)] {
         let (mut steps, mut corrections, mut shifts) = (0, 0, 0);
         for phase in phases() {
             for seed in 0..3u64 {
@@ -171,11 +179,13 @@ fn ramp(rate: f64, up: bool) -> Vec<f64> {
 }
 
 /// The sweep table (`tempo_ramp_50_to_250`): 2%, 5% and 10% per quarter, up and down, 10 grid
-/// phases: no uncertainty or correction; restarts as the table counts them (none at 2% and 5%; 7
-/// up and 1 down at 10%). At 2% per quarter also the DIN fixture, without a restart.
+/// phases: no uncertainty or correction; restarts as measured on the built estimator (none at 2% and
+/// 5%; 8 up and 1 down at 10%: the table read 7 up until its 2026-12-11 correction, for the same two
+/// script choices as the adversarial row). At 2% per quarter also the DIN fixture, without a restart.
+/// The source times use `ln` and `powf`: these exact counts are to be proven on Linux once.
 #[test]
 fn tempo_sweeps_follow_with_the_tables_restarts_and_never_uncertain() {
-    for (rate, up_restarts, down_restarts) in [(0.02, 0, 0), (0.05, 0, 0), (0.10, 7, 1)] {
+    for (rate, up_restarts, down_restarts) in [(0.02, 0, 0), (0.05, 0, 0), (0.10, 8, 1)] {
         for (up, expected) in [(true, up_restarts), (false, down_restarts)] {
             let source = ramp(rate, up);
             let mut restarts = 0;
@@ -215,7 +225,14 @@ fn a_tempo_step_never_marks_the_count_uncertain_or_corrects_the_count() {
                 assert!(!t.uncertain && t.new_runs == 0, "{what}");
                 assert_eq!((t.restarts.corrections, t.restarts.latency), (0, 0), "{what}: {:?}", t.rules);
                 assert!((lo..=hi).contains(&t.step_restarts()), "{what}: {:?}", t.rules);
-                assert!((bpm_of(t.last.fit.unwrap().b) - after).abs() < 0.002 * after, "{what}");
+                // The record's requirement after a step: re-lock, and the displayed tempo reads the new
+                // tempo. Bound: the shown value is B_long rounded to 0.1 BPM, moved only when 0.08 BPM
+                // away, so it sits within 0.08 + 0.05 of B_long; B_long over the 8 s display window on a
+                // 1 ms grid resolves about B * 1 ms / 8 s (0.02 BPM at 156 BPM): 0.15 BPM in all. The
+                // fit's own period is not bounded here: on a 1 ms grid the slope trend jitters it by
+                // up to about 0.7% (implementation notes, for 3b's phase bounds).
+                assert_eq!(t.last.lock, super::Lock::Locked, "{what}");
+                assert!((t.last.shown.unwrap() - after).abs() <= 0.15, "{what}: shown {:?}", t.last.shown);
             }
         }
     }
