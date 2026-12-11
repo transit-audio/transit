@@ -7,7 +7,6 @@
 use super::*;
 use crate::realtime_render::{FileSink, RealtimeError, RealtimeSpec, RenderSink, StemSpec};
 use ab::fake::{SliceSink, SliceSource};
-use std::time::{Duration, Instant};
 use transit_midi_io::fake::Fake;
 use transit_model::{ChannelFormat, Clip, MidiOutChannel, MidiOutPort, MidiOutput, TrackKind};
 
@@ -23,14 +22,9 @@ const GAIN_DB: f32 = -6.0;
 const START: i64 = 4_800;
 const LEN: u64 = 9_600;
 
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    // timing: stall-bound ten seconds catches a stuck worker; success always requires the named state
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "did not reach: {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+// A wait for a real thread: success needs the named state; the shared stall bound is only a
+// deadlock guard (E49).
+use transit_rt::testing::stall::until;
 
 struct Rig {
     player: Player,

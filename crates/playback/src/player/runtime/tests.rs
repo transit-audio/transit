@@ -379,7 +379,7 @@ struct BlockingPanicPayload {
 impl Drop for BlockingPanicPayload {
     fn drop(&mut self) {
         self.entered.send(()).unwrap();
-        self.resume.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        self.resume.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
     }
 }
 
@@ -398,7 +398,7 @@ fn caught_factory_fault_is_published_before_panic_payload_cleanup() {
     let holder = Arc::new(std::sync::Mutex::new(Some(ports)));
     let worker_holder = Arc::clone(&holder);
     let worker = std::thread::spawn(move || {
-        payload_dropping.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        payload_dropping.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
         let mut guard = worker_holder.lock().unwrap();
         let ports = guard.as_mut().unwrap();
         let audio_faulted = ports.plans.faulted();
@@ -687,27 +687,105 @@ fn play(plans: &mut plan_bridge::Audio, track: transit_model::TrackId) -> f32 {
     total
 }
 
-/// A frame may take this long at most while a plug-in loads. Load-tolerant: a starved runner can
-/// stall a frame, but one that waited for the plug-in takes its full 500 ms.
-// FRAME_BUDGET is a stall bound, not a latency measurement (#87, E49): left as is by the sweep.
-const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(250);
-
-/// Runs 5 ms "frames" of `service_with` until nothing is loading; returns the frames and the
-/// longest one.
-fn frames_until_loaded(
-    runtime: &mut RuntimeControl<u8, u8>,
-    third_party: &dyn Fn(&str) -> bool,
-    factory: &super::handles::Factory,
-) -> (u32, std::time::Duration) {
-    let (start, mut n, mut worst) = (std::time::Instant::now(), 0u32, std::time::Duration::ZERO);
-    while runtime.any_loading() && start.elapsed() < std::time::Duration::from_secs(20) {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        let t = std::time::Instant::now();
+/// Runs 5 ms "frames" of `service_with` until nothing is loading (at most the shared stall bound,
+/// a deadlock guard); returns the frames.
+fn frames_until_loaded(runtime: &mut RuntimeControl<u8, u8>, third_party: &dyn Fn(&str) -> bool, factory: &super::handles::Factory) -> u32 {
+    let mut n = 0u32;
+    transit_rt::testing::stall::until_every(std::time::Duration::from_millis(5), "nothing loading", || {
+        if !runtime.any_loading() {
+            return true;
+        }
         runtime.handles.service_with(&mut runtime.control, third_party, factory);
-        worst = worst.max(t.elapsed());
         n += 1;
+        false
+    });
+    n
+}
+
+/// A plug-in creation the test holds (E49: a handshake instead of a frame-time ceiling). While
+/// armed, a factory call waits inside until [`Held::release`], or until the shared stall bound
+/// runs out. A frame, block or save that returns while a call is still held there provably did not
+/// wait for the creation: one that did would return only once the hold ran out, which
+/// [`Held::holding`] and [`Held::ran_out`] show.
+struct Held {
+    inside: std::sync::atomic::AtomicBool,
+    ran_out: std::sync::atomic::AtomicBool,
+    open: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    thread: std::sync::Mutex<Option<std::thread::ThreadId>>,
+}
+
+impl Held {
+    /// Armed: the next factory call is held.
+    fn armed() -> Arc<Self> {
+        let (open, gate) = std::sync::mpsc::channel();
+        Arc::new(Self {
+            inside: Default::default(),
+            ran_out: Default::default(),
+            open: std::sync::Mutex::new(Some(open)),
+            gate: std::sync::Mutex::new(Some(gate)),
+            thread: std::sync::Mutex::new(None),
+        })
     }
-    (n, worst)
+
+    /// A factory that counts its calls in `made`, records the thread it ran on and is held while
+    /// armed.
+    fn factory(self: &Arc<Self>, made: &Arc<AtomicUsize>) -> super::handles::Factory {
+        let (held, made) = (Arc::clone(self), Arc::clone(made));
+        Arc::new(move |spec: &transit_mix::InstanceSpec| {
+            made.fetch_add(1, Ordering::SeqCst);
+            *held.thread.lock().unwrap() = Some(std::thread::current().id());
+            if let Some(gate) = held.gate.lock().unwrap().take() {
+                held.inside.store(true, Ordering::SeqCst);
+                if gate.recv_timeout(transit_rt::testing::stall::bound()) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                    held.ran_out.store(true, Ordering::SeqCst);
+                }
+                held.inside.store(false, Ordering::SeqCst);
+            }
+            transit_mix::create_instance(&spec.id, spec.state.as_deref(), 48_000.0, 512, spec.ch)
+        })
+    }
+
+    /// Lets the held call (and every later one) through.
+    fn release(&self) {
+        self.open.lock().unwrap().take();
+    }
+
+    /// Arms the hold again for the next factory call.
+    fn arm(&self) {
+        let (open, gate) = std::sync::mpsc::channel();
+        *self.open.lock().unwrap() = Some(open);
+        *self.gate.lock().unwrap() = Some(gate);
+    }
+
+    fn inside(&self) -> bool {
+        self.inside.load(Ordering::SeqCst)
+    }
+
+    /// A call is inside and the test still holds it (it neither was released nor ran out).
+    fn holding(&self) -> bool {
+        self.inside() && !self.ran_out() && self.open.lock().unwrap().is_some()
+    }
+
+    fn ran_out(&self) -> bool {
+        self.ran_out.load(Ordering::SeqCst)
+    }
+
+    fn thread(&self) -> Option<std::thread::ThreadId> {
+        *self.thread.lock().unwrap()
+    }
+}
+
+/// A plug-in host of its own (not the process's shared one) whose budgets are the shared stall
+/// bound, so a creation the test holds never reads slow or stuck on a starved machine.
+fn patient_handles(inline: bool) -> Handles {
+    let bound = transit_rt::testing::stall::bound();
+    Handles::with_host(transit_plugin_host::Host::new(transit_plugin_host::Config {
+        timeout: bound,
+        creation_timeout: bound,
+        inline,
+        ..transit_plugin_host::Config::default()
+    }))
 }
 
 /// A session whose second request adds the instrument; returns the runtime after the first plan.
@@ -728,22 +806,17 @@ fn with_instrument_requested() -> (RuntimeControl<u8, u8>, AudioPorts<u8, u8>, t
 #[test]
 fn a_slow_instance_is_made_on_the_host_thread_while_frames_advance_and_the_plan_waits_for_it() {
     let (mut runtime, mut ports, track, first) = with_instrument_requested();
+    runtime.handles = patient_handles(transit_plugin_host::INLINE_BY_DEFAULT);
     let made = Arc::new(AtomicUsize::new(0));
-    let thread = Arc::new(std::sync::Mutex::new(None));
-    let slow = slow_factory(std::time::Duration::from_millis(500), &made);
-    let seen = Arc::clone(&thread);
-    let factory: super::handles::Factory = Arc::new(move |spec: &transit_mix::InstanceSpec| {
-        *seen.lock().unwrap() = Some(std::thread::current().id());
-        slow(spec)
-    });
+    let held = Held::armed();
+    let factory = held.factory(&made);
     let slot = transit_mix::INSTRUMENT_SLOT;
     let third_party = |id: &str| id == "macro_oscillator";
 
-    // Frame 1: announced, nothing made, nothing compiled, and the slot reads as loading.
-    let started = std::time::Instant::now();
+    // Frame 1: announced, nothing made, nothing compiled, and the slot reads as loading. A frame
+    // that waited for the plug-in would have called the factory (and held there).
     runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
-    assert!(started.elapsed() < FRAME_BUDGET, "the announcing frame does not wait for the plug-in");
-    assert_eq!(made.load(Ordering::SeqCst), 0);
+    assert_eq!(made.load(Ordering::SeqCst), 0, "the announcing frame does not make the plug-in");
     assert!(runtime.loading(track, slot) && runtime.any_loading());
     assert!(runtime.control.sessions.published.is_none(), "the request waits uncompiled");
     assert_eq!(runtime.requested_state().1, RequestState::Preparing);
@@ -752,19 +825,30 @@ fn a_slow_instance_is_made_on_the_host_thread_while_frames_advance_and_the_plan_
     assert_eq!(play(&mut ports.plans, track), 0.0);
     assert_eq!(ports.plans.engine().active().generation, first);
 
-    let (frames, worst) = frames_until_loaded(&mut runtime, &third_party, &factory);
-    assert!(started.elapsed() >= std::time::Duration::from_millis(500));
     if transit_plugin_host::INLINE_BY_DEFAULT {
         // macOS (ADR 0018 section 7): the default host runs inline, so the frame that submits
-        // the instance makes it on this thread and has it at once.
+        // the instance makes it on this thread and has it at once (a held call would hold it).
+        held.release();
+        let frames = frames_until_loaded(&mut runtime, &third_party, &factory);
         assert_eq!(frames, 1, "made in the submitting frame");
-        assert_eq!(*thread.lock().unwrap(), Some(std::thread::current().id()), "made on the calling thread");
+        assert_eq!(held.thread(), Some(std::thread::current().id()), "made on the calling thread");
     } else {
-        // Later frames submit it to the host thread and poll: none of them waits for the 500 ms.
-        // Progress, not throughput (E49): a loop blocked on the creation sees one frame.
-        assert!(frames >= 2, "only {frames} frames ran during a 500 ms creation");
-        assert!(worst < FRAME_BUDGET, "a frame took {worst:?}");
-        assert_ne!(*thread.lock().unwrap(), Some(std::thread::current().id()), "made on the plug-in host thread");
+        // Later frames submit it to the host thread and poll: frames run until the host thread is
+        // inside the held creation, then two more, each returning while the creation is still held
+        // (a frame that waited for it would return only once the hold ran out).
+        transit_rt::testing::stall::until("the host thread entering the held creation", || {
+            runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
+            held.inside()
+        });
+        for _ in 0..2 {
+            runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
+            assert!(held.holding(), "a frame returned only after the creation it waited for ran out its hold");
+            assert!(runtime.loading(track, slot), "the slot reads as loading while it is made");
+        }
+        held.release();
+        frames_until_loaded(&mut runtime, &third_party, &factory);
+        assert!(!held.ran_out(), "no frame waited for the creation");
+        assert_ne!(held.thread(), Some(std::thread::current().id()), "made on the plug-in host thread");
     }
     assert_eq!(made.load(Ordering::SeqCst), 1);
     assert!(!runtime.loading(track, slot) && !runtime.any_loading() && !runtime.stuck(track, slot));
@@ -831,16 +915,32 @@ fn render_while_an_instance_is_made() -> (u32, std::time::Duration, std::time::D
 }
 
 /// The claim: the creation path shares no lock with the callback. Evidence that does not depend on
-/// the scheduler: the callback completed blocks during the 500 ms creation, and no gap between
-/// blocks approached it. A callback waiting on the creation completes one block and then sits for
-/// the full 500 ms. Not a throughput floor (#87, E49): a loaded runner can starve the loop to a
-/// few blocks, so the bounds are at least 2 blocks and a 250 ms stall bound on the longest gap.
-/// The strict timing check is the ignored hardware-timing companion below.
+/// the scheduler (E49: a handshake, not a gap ceiling): with the host thread held inside the
+/// creation, the audio side adopts and renders blocks, and each returns while the creation is still
+/// held. A callback waiting on the creation would return only once the hold ran out. The strict
+/// timing check is the ignored hardware-timing companion below.
 #[test]
 fn the_audio_callback_keeps_rendering_while_an_instance_is_made() {
-    let (during, _, max_gap) = render_while_an_instance_is_made();
-    assert!(during >= 2, "the callback completed only {during} blocks during the 500 ms creation");
-    assert!(max_gap < std::time::Duration::from_millis(250), "the callback stalled for {max_gap:?} (the creation takes 500 ms)");
+    let (mut runtime, mut ports, _, _) = with_instrument_requested();
+    runtime.handles = patient_handles(false);
+    let made = Arc::new(AtomicUsize::new(0));
+    let held = Held::armed();
+    let factory = held.factory(&made);
+    let third_party = |id: &str| id == "macro_oscillator";
+    transit_rt::testing::stall::until("the host thread entering the held creation", || {
+        runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
+        held.inside()
+    });
+    for _ in 0..2 {
+        ports.plans.service(&mut plan_bridge::callback_scope(), true);
+        ports.plans.render(0, 512);
+        assert!(held.holding(), "a block returned only after the creation it waited for ran out its hold");
+    }
+    held.release();
+    frames_until_loaded(&mut runtime, &third_party, &factory);
+    assert!(!held.ran_out(), "no block waited for the creation");
+    assert_ne!(held.thread(), Some(std::thread::current().id()), "made on the plug-in host thread");
+    runtime.retire(ports);
 }
 
 /// Wall-clock companion for quiet hardware (hardware-evidence convention: timing budgets are
@@ -885,26 +985,31 @@ fn a_request_that_no_longer_wants_a_staged_instance_drops_it() {
 #[test]
 fn a_creation_that_never_returns_is_stuck_after_the_timeout_and_the_session_compiles_without_it() {
     let (mut runtime, mut ports, track, _) = with_instrument_requested();
-    runtime.handles = Handles::with_host(transit_plugin_host::Host::new(transit_plugin_host::Config {
-        timeout: std::time::Duration::from_millis(300),
-        creation_timeout: std::time::Duration::from_millis(300),
-        inline: false,
-        ..transit_plugin_host::Config::default()
-    }));
-    let (release, hang) = std::sync::mpsc::channel::<()>();
-    let hang = std::sync::Mutex::new(hang);
-    let factory: super::handles::Factory = Arc::new(move |spec: &transit_mix::InstanceSpec| {
-        let _ = hang.lock().unwrap().recv(); // until the test lets go
-        transit_mix::create_instance(&spec.id, spec.state.as_deref(), 48_000.0, 512, spec.ch)
-    });
+    // The creation budget is the stall bound while the frames are watched, then cut to zero
+    // through the host's seam: no step races the clock (E49).
+    runtime.handles = patient_handles(false);
+    let made = Arc::new(AtomicUsize::new(0));
+    let held = Held::armed(); // "never" returns: until the test lets go
+    let factory = held.factory(&made);
     let slot = transit_mix::INSTRUMENT_SLOT;
     let third_party = |id: &str| id == "macro_oscillator";
     runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
     assert!(runtime.loading(track, slot));
-    let (frames, worst) = frames_until_loaded(&mut runtime, &third_party, &factory);
-    // Progress, not throughput (E49): a loop blocked on the creation sees one frame.
-    assert!(frames >= 2, "frames ran meanwhile ({frames})");
-    assert!(worst < FRAME_BUDGET, "a frame took {worst:?}");
+    // Frames run while the host thread sits in the creation: each returns with it still held (a
+    // frame that waited for it would return only once the hold ran out).
+    transit_rt::testing::stall::until("the host thread entering the held creation", || {
+        runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
+        held.inside()
+    });
+    for _ in 0..2 {
+        runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
+        assert!(held.holding(), "a frame returned only after the creation it waited for ran out its hold");
+        assert!(runtime.loading(track, slot) && !runtime.stuck(track, slot), "within its budget the slot is loading, not stuck");
+    }
+    runtime.handles.host().set_creation_timeout(std::time::Duration::ZERO);
+    frames_until_loaded(&mut runtime, &third_party, &factory);
+    runtime.handles.host().set_creation_timeout(transit_rt::testing::stall::bound());
+    assert!(held.holding(), "the slot read stuck while the creation was still held");
     assert!(runtime.stuck(track, slot) && runtime.any_stuck(), "the slot reads as not responding");
     assert!(!runtime.loading(track, slot));
     assert_eq!(runtime.handles.host_wedged(), 1);
@@ -915,7 +1020,7 @@ fn a_creation_that_never_returns_is_stuck_after_the_timeout_and_the_session_comp
     runtime.update_session(Arc::clone(runtime.requested_session())).unwrap();
     runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
     assert!(runtime.stuck(track, slot) && !runtime.any_loading());
-    drop(release);
+    held.release();
     runtime.retire(ports);
 }
 
@@ -947,16 +1052,12 @@ fn a_save_after_the_host_thread_returns_from_a_stall_carries_the_live_state() {
     // A 700 ms call on the instance's own thread, against a 300 ms timeout.
     let host = runtime.handles.host().clone();
     let stall = host.submit(|_| std::thread::sleep(std::time::Duration::from_millis(700)));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while host.wedged() == 0 && std::time::Instant::now() < deadline {
+    transit_rt::testing::stall::until("the stalled thread reading wedged past its timeout", || {
         let _ = stall.poll();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+        host.wedged() > 0
+    });
     assert_eq!(host.wedged(), 1, "past its timeout the thread reads wedged");
-    while host.wedged() > 0 && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    assert_eq!(host.wedged(), 0, "it returned");
+    transit_rt::testing::stall::until("the stalled thread returning", || host.wedged() == 0);
     assert_eq!(runtime.capture_states(&session).unwrap(), live, "the save carries the live state");
     runtime.retire(ports);
 }
@@ -1025,15 +1126,15 @@ fn slow_readers(
         Some(NewInstance { plugin: Box::new(SlowRead { inner: made.plugin, delay, state }), refused_state: false })
     });
     let third_party = |id: &str| id == "macro_oscillator";
-    let start = std::time::Instant::now();
-    while (runtime.any_loading() || tracks.iter().any(|t| runtime.binding(*t, transit_mix::INSTRUMENT_SLOT).is_none()))
-        && start.elapsed() < std::time::Duration::from_secs(20)
-    {
+    transit_rt::testing::stall::until_every(std::time::Duration::from_millis(5), "every slow reader bound", || {
+        if !runtime.any_loading() && tracks.iter().all(|t| runtime.binding(*t, transit_mix::INSTRUMENT_SLOT).is_some()) {
+            return true;
+        }
         runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
         let _ = runtime.after_service();
         ports.plans.service(&mut plan_bridge::callback_scope(), true);
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+        false
+    });
     runtime.service();
     let session = Arc::clone(runtime.requested_session());
     (runtime, ports, tracks, session)
@@ -1046,18 +1147,16 @@ fn modal_dialog(runtime: &RuntimeControl<u8, u8>, hold: std::time::Duration) -> 
         transit_plugin_host::act_as_modal_dialog(ctx);
         std::thread::sleep(hold);
     });
-    while !matches!(dialog.poll(), transit_plugin_host::Status::Waiting { running: true }) {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    transit_rt::testing::stall::until("the dialog job running", || matches!(dialog.poll(), transit_plugin_host::Status::Waiting { running: true }));
     // Long enough to count as a dialog.
     std::thread::sleep(transit_plugin_host::MODAL_AFTER + std::time::Duration::from_millis(20));
     dialog
 }
 
 fn wait_out(pending: &transit_plugin_host::Pending<()>) {
-    while matches!(pending.poll(), transit_plugin_host::Status::Waiting { .. }) {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    transit_rt::testing::stall::until_every(std::time::Duration::from_millis(5), "the dialog job ending", || {
+        !matches!(pending.poll(), transit_plugin_host::Status::Waiting { .. })
+    });
 }
 
 /// Review B1 of #56: a plug-in that answers slowly (600 ms, past the save deadline) on an idle
@@ -1147,50 +1246,54 @@ fn an_instance_the_compile_did_not_predict_loads_without_blocking_a_frame() {
     let track = session.add_track(TrackKind::Instrument, ChannelFormat::Quad, Some("keys"));
     session.track_mut(track).unwrap().instrument = Some(Insert::new("macro_oscillator"));
     let (mut runtime, mut ports) = RuntimeControl::<u8, u8>::new(Arc::new(session), None, target(), PlanLimits::default()).unwrap();
-    runtime.handles =
-        Handles::with_host(transit_plugin_host::Host::new(transit_plugin_host::Config { inline: false, ..transit_plugin_host::Config::default() }));
+    runtime.handles = patient_handles(false);
     let made = Arc::new(AtomicUsize::new(0));
-    let factory = slow_factory(std::time::Duration::from_millis(500), &made);
+    let held = Held::armed();
+    held.release(); // the first instance is made at once; the late one is held below
+    let factory = held.factory(&made);
     let third_party = |id: &str| id == "macro_oscillator";
     let slot = transit_mix::INSTRUMENT_SLOT;
     // One UI frame: the Player's service (republish included) and an audio block that adopts.
     let frame = |runtime: &mut RuntimeControl<u8, u8>, ports: &mut AudioPorts<u8, u8>| {
-        let t = std::time::Instant::now();
         runtime.handles.service_with(&mut runtime.control, &third_party, &factory);
         let mut report = runtime.after_service();
         runtime.republish(&mut report);
-        let took = t.elapsed();
         ports.plans.service(&mut plan_bridge::callback_scope(), true);
-        took
     };
     let settle = |runtime: &mut RuntimeControl<u8, u8>, ports: &mut AudioPorts<u8, u8>, until: &dyn Fn(&RuntimeControl<u8, u8>) -> bool| {
-        let (start, mut worst, mut loading_frames) = (std::time::Instant::now(), std::time::Duration::ZERO, 0u32);
-        while !until(runtime) && start.elapsed() < std::time::Duration::from_secs(20) {
-            worst = worst.max(frame(runtime, ports));
-            loading_frames += u32::from(runtime.loading(track, slot));
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        (worst, loading_frames)
+        transit_rt::testing::stall::until_every(std::time::Duration::from_millis(5), "the runtime settling", || {
+            until(runtime) || {
+                frame(runtime, ports);
+                false
+            }
+        });
     };
     settle(&mut runtime, &mut ports, &|r| made.load(Ordering::SeqCst) == 1 && !r.any_loading() && r.binding(track, slot).is_some());
     assert!(runtime.binding(track, slot).is_some(), "the first instance is bound");
     assert!(play(&mut ports.plans, track) > 0.0);
 
     // Same channel count, another layout: `reuses` says yes, the compile plans the slot afresh.
+    held.arm();
     let mut edited = (**runtime.requested_session()).clone();
     edited.track_mut(track).unwrap().format = ChannelFormat::Lcrs;
     runtime.update_session(Arc::new(edited)).unwrap();
-    let first = frame(&mut runtime, &mut ports);
-    assert!(first < FRAME_BUDGET, "the compiling frame waited for the plug-in: {first:?}");
+    frame(&mut runtime, &mut ports);
+    assert!(!held.ran_out(), "the compiling frame waited for the plug-in");
     assert_eq!(runtime.handles.retrying(), 1, "staging did not predict it: the compile submitted it");
     assert!(runtime.loading(track, slot), "its slot reads as loading");
-    let (worst, loading_frames) = settle(&mut runtime, &mut ports, &|r| {
+    // Frames run while the host thread sits in the held creation, each returning with it still
+    // held (a frame that waited for it would return only once the hold ran out), the slot loading.
+    settle(&mut runtime, &mut ports, &|_| held.inside());
+    for _ in 0..2 {
+        frame(&mut runtime, &mut ports);
+        assert!(held.holding(), "a frame returned only after the creation it waited for ran out its hold");
+        assert!(runtime.loading(track, slot), "the slot reads as loading while the late instance is made");
+    }
+    held.release();
+    settle(&mut runtime, &mut ports, &|r| {
         made.load(Ordering::SeqCst) == 2 && !r.any_loading() && r.binding(track, slot).is_some() && r.handles.retrying() == 0
     });
-    assert!(loading_frames > 0, "the slot read as loading while the late instance was made");
-    // Progress, not throughput (E49): a frame that waited for the plug-in leaves 1.
-    assert!(loading_frames >= 2, "only {loading_frames} frames ran during the 500 ms creation");
-    assert!(worst < FRAME_BUDGET, "a frame waited for the plug-in: {worst:?}");
+    assert!(!held.ran_out(), "no frame waited for the plug-in");
     assert_eq!(made.load(Ordering::SeqCst), 2, "made once more, for the new layout");
     assert!(!runtime.stuck(track, slot));
     assert!(runtime.binding(track, slot).is_some(), "the late instance is bound after the republish");

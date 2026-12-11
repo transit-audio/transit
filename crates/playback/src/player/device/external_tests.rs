@@ -3,20 +3,15 @@
 //! track's clip into the output thread, which sends on the fake backend. No hardware MIDI.
 use super::*;
 use crate::player::midi_out::stepped::{self, MidiClock};
-use std::time::{Duration, Instant};
 use transit_midi_io::fake::Fake;
 use transit_model::{ChannelFormat, Clip, ClipId, MidiOutChannel, MidiOutPort, MidiOutput, TrackKind};
 use transit_rt::testing::measure;
 
 const QUARTER: i64 = 24_000;
 
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "did not reach: {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+// A wait for a real thread: success needs the named state; the shared stall bound is only a
+// deadlock guard (E49).
+use transit_rt::testing::stall::until;
 
 /// A MIDI track (no instrument) playing to `Synth OUT`: C at 0 for an eighth, E from the eighth
 /// for a quarter, so E sounds across a one-beat loop's end.

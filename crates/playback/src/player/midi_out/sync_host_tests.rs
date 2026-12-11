@@ -22,14 +22,9 @@ fn host(frame: u64) -> u64 {
     T0 + frame / 3 * 62_500
 }
 
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    // timing: stall-bound ten seconds catches a stuck output thread; success always requires the named state
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "MIDI output thread did not reach: {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+// A wait for a real thread: success needs the named state; the shared stall bound is only a
+// deadlock guard (E49).
+use transit_rt::testing::stall::until;
 
 fn port_of(key: &PortKey) -> MidiOutPort {
     MidiOutPort { backend: key.backend.as_str().into(), name: key.name.clone(), ordinal: key.ordinal, id: key.id.clone() }

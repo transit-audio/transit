@@ -44,8 +44,8 @@ fn pump_duplex(
     // A map that has observed the last block covers its end and the 100 ms projection past it.
     let observed_all = |map: &device_clock::ClockMap| *map.frame_range().end() >= BLOCKS * BLOCK as u64 + 4_800;
     // timing: stall-bound the Player's and the recorder's clock workers (real threads) publish a map that has observed the
-    // last block; the stepped clock stands still, so a late worker changes only when; 60 s guard against a hang.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    // last block; the stepped clock stands still, so a late worker changes only when; the shared stall bound guards a hang.
+    let deadline = transit_rt::testing::stall::deadline();
     loop {
         let (out, inp) = (player.clock_report().unwrap(), recorder.clock_report().unwrap());
         if let (Some(out_map), Some(inp_map)) = (out.map.filter(observed_all), inp.map.filter(observed_all)) {

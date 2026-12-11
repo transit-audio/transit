@@ -722,17 +722,16 @@ fn native_worker_ingests_and_shutdown_invalidates_while_main_does_not_service() 
     let (_handle, consumer) = fake.io().open_input(&key, InputConfig::default()).unwrap();
     let _port = worker.attach(consumer, registry.permit(token).unwrap(), route()).unwrap();
     fake.input_port(&key).unwrap().deliver(55_000, &[0x90, 60, 100]);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let mut observed = None;
-    while observed.is_none() && std::time::Instant::now() < deadline {
+    transit_rt::testing::stall::until("the worker thread publishing the packet", || {
         audio.service(&mut action_lane::callback_scope(), &mut plans, &mut |event, _| {
             if let action_lane::Event::Action { payload, .. } = event {
                 observed = Some(payload);
             }
             ActionResult::Event(EventOutcome::Queued)
         });
-        std::thread::yield_now();
-    }
+        observed.is_some()
+    });
     assert_eq!(observed.unwrap().raw.backend_time_us, 55_000);
     drop(worker);
     assert!(!audio_sources.permits(0, token.generation()), "shutdown closes admission synchronously without joining");
@@ -1003,11 +1002,9 @@ fn a_preempted_echo_push_after_a_revocation_is_dropped_by_route_generation() {
         echo: true,
         device: false,
     }]);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !out.status().tracks.iter().all(|t| t.state == super::super::midi_out::DestinationState::Connected) || out.status().tracks.is_empty() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    transit_rt::testing::stall::until("the output thread connecting the destination", || {
+        out.status().tracks.iter().all(|t| t.state == super::super::midi_out::DestinationState::Connected) && !out.status().tracks.is_empty()
+    });
     worker.echo = Some(echo);
     // A note held by the live route before the revocation (untagged).
     assert!(worker.echo.as_mut().unwrap().push(super::super::midi_out::OutEvent {
@@ -1018,11 +1015,7 @@ fn a_preempted_echo_push_after_a_revocation_is_dropped_by_route_generation() {
         len: 3,
         delay_ns: 0,
     }));
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while out_fake.sent(&out_key).is_empty() {
-        assert!(std::time::Instant::now() < deadline);
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    transit_rt::testing::stall::until("the output thread sending the held note", || !out_fake.sent(&out_key).is_empty());
     let out = Arc::new(Mutex::new(out));
     let revoker = Arc::clone(&out);
     let observer = out_fake.clone();
@@ -1030,11 +1023,7 @@ fn a_preempted_echo_push_after_a_revocation_is_dropped_by_route_generation() {
     worker.between_check_and_push = Some(Box::new(move || {
         revoker.lock().unwrap().release_echo(TrackId(7));
         // The preemption lasts until the output thread has ended the held note.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while observer.sent(&observed).len() < 2 {
-            assert!(std::time::Instant::now() < deadline, "the release was not processed");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+        transit_rt::testing::stall::until("the output thread processing the release", || observer.sent(&observed).len() >= 2);
     }));
 
     let fake = Fake::default();
@@ -1056,11 +1045,7 @@ fn a_preempted_echo_push_after_a_revocation_is_dropped_by_route_generation() {
     fake.input_port(&key).unwrap().deliver(1_000, &[0x90, 60, 100]);
     worker.step();
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while out.lock().unwrap().status().stale_echo == 0 {
-        assert!(std::time::Instant::now() < deadline, "the stale note-on was not dropped");
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    transit_rt::testing::stall::until("the output thread dropping the stale note-on", || out.lock().unwrap().status().stale_echo > 0);
     std::thread::sleep(std::time::Duration::from_millis(20));
     assert_eq!(out_fake.sent(&out_key), [vec![0x90, 61, 100], vec![0x80, 61, 64]], "no note-on after the release");
 }

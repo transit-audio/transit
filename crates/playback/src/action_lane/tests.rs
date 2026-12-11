@@ -517,9 +517,10 @@ fn teardown_preserves_finished_receipts_and_cancels_every_waiting_or_queued_acti
 fn concurrent_borrowed_audio_endpoint_preserves_all_twenty_thousand_receipts() {
     use std::sync::Barrier;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     const COUNT: u32 = 20_000;
-    const NO_PROGRESS: Duration = Duration::from_secs(30);
+    // The shared stall bound: a deadlock guard only (E49).
+    let no_progress = transit_rt::testing::stall::bound();
     struct StopOnDrop<'a>(&'a AtomicBool);
     impl Drop for StopOnDrop<'_> {
         fn drop(&mut self) {
@@ -571,7 +572,7 @@ fn concurrent_borrowed_audio_endpoint_preserves_all_twenty_thousand_receipts() {
             }
             if received != before.1 {
                 last_progress = Instant::now();
-            } else if last_progress.elapsed() >= NO_PROGRESS {
+            } else if last_progress.elapsed() >= no_progress {
                 break; // Deadlock guard only: elapsed time never proves completion.
             }
             if before == (sent, received) {

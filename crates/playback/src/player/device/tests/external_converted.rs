@@ -104,11 +104,13 @@ fn measure(session: u32, device: u32, sizes: &[usize]) -> Run {
             centres.push(p + delay);
         }
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while player.midi_status().unwrap().output.track(track) != Some(&crate::player::midi_out::DestinationState::Connected) {
-        assert!(std::time::Instant::now() < deadline, "the destination did not open");
-        pump(&player, &mut frame, &mut centres, &mut stamps);
-    }
+    transit_rt::testing::stall::until("the destination opening", || {
+        let open = player.midi_status().unwrap().output.track(track) == Some(&crate::player::midi_out::DestinationState::Connected);
+        if !open {
+            pump(&player, &mut frame, &mut centres, &mut stamps);
+        }
+        open
+    });
     for _ in 0..ARM_AT {
         pump(&player, &mut frame, &mut centres, &mut stamps);
     }

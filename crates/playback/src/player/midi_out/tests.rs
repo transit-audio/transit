@@ -8,14 +8,9 @@ use transit_midi_io::fake::{Fake, FakeSend};
 const T0: u64 = 1_000_000_000;
 const MS: u64 = 1_000_000;
 
-// A deadline is only a deadlock guard; success always needs the observed state.
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "MIDI output thread did not reach: {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+// A wait for a real thread: success needs the named state; the shared stall bound is only a
+// deadlock guard (E49).
+use transit_rt::testing::stall::until;
 
 fn port_of(key: &PortKey) -> MidiOutPort {
     MidiOutPort { backend: key.backend.as_str().into(), name: key.name.clone(), ordinal: key.ordinal, id: key.id.clone() }

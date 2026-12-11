@@ -107,6 +107,10 @@ struct Shared {
     /// Tests: the worker takes no step (its update queue fills), as a starved thread would.
     #[cfg(test)]
     stall: AtomicBool,
+    /// Tests: the worker is parked on its idle timeout (set just before the park, cleared when it
+    /// returns), so a wake test can deliver to a worker that only the input callback can wake.
+    #[cfg(test)]
+    parked: AtomicBool,
     /// Tests: [`Worker::set_buttons`] refuses every configuration, as an unavailable queue would.
     #[cfg(any(test, feature = "test-hooks"))]
     refuse_buttons: AtomicBool,
@@ -414,7 +418,11 @@ impl Worker {
                     std::thread::sleep(LINGER_PERIOD);
                 } else {
                     // Woken by the input callback (`InputConsumer::wake_on`) or an attach.
+                    #[cfg(test)]
+                    pump.shared.parked.store(true, Ordering::Release);
                     std::thread::park_timeout(idle);
+                    #[cfg(test)]
+                    pump.shared.parked.store(false, Ordering::Release);
                 }
             }
         })?;
@@ -693,6 +701,13 @@ impl Worker {
     #[cfg(test)]
     pub(super) fn disable_storm_detector(&self) {
         self.shared.storm_off.store(true, Ordering::Release);
+    }
+
+    /// Tests: whether the worker is parked on its idle timeout now (an unpark from here on wakes it
+    /// from that park, or makes the park it is entering return at once).
+    #[cfg(test)]
+    pub(super) fn parked_idle(&self) -> bool {
+        self.shared.parked.load(Ordering::Acquire)
     }
 
     /// Tests: holds the worker away from its steps (`true`) or lets it run again.

@@ -121,7 +121,6 @@ fn clear_discards_the_converters_frames_and_incomplete_frames_never_shift_channe
 #[test]
 fn simultaneous_input_and_output_keep_fifo_order() {
     use std::sync::{Arc, mpsc};
-    use std::time::Duration;
     let ring = InputRing::new(1, 48_000);
     ring.push(&(0..256).map(|i| i as f32).collect::<Vec<_>>());
     let (start_tx, start_rx) = mpsc::sync_channel(1);
@@ -134,7 +133,7 @@ fn simultaneous_input_and_output_keep_fifo_order() {
             for (i, x) in input.iter_mut().enumerate() {
                 *x = (block * 256 + i) as f32;
             }
-            if start_rx.recv_timeout(Duration::from_secs(5)).is_err() {
+            if start_rx.recv_timeout(transit_rt::testing::stall::bound()).is_err() {
                 return false;
             }
             let ((), stats) = measure(|| input_ring.push(&input));
@@ -155,7 +154,7 @@ fn simultaneous_input_and_output_keep_fifo_order() {
         for (i, &x) in output[0].iter().enumerate() {
             ordered &= x == (block * 256 + i) as f32;
         }
-        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        done_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
     }
     // Rendezvous is outside measured callback work and has a failure-only watchdog.
     // Disconnect/timeout exits the producer if the test fails on the control thread.
@@ -248,7 +247,7 @@ fn concurrent_publication_reads_and_clears_conserve_aligned_ordered_frames() {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     let ring = InputRing::new(3, 48_000);
     let done = Arc::new(AtomicBool::new(false));
     let input_ring = Arc::clone(&ring);
@@ -286,7 +285,7 @@ fn concurrent_publication_reads_and_clears_conserve_aligned_ordered_frames() {
     let (mut consumed, mut last, mut ordered, mut heap_free) = (0u64, 0.0, true, true);
     // A hang guard only: the producer does finite work, so this is never reached unless it is stuck
     // (a short wall-clock limit made the test fail when the process was starved under load).
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = transit_rt::testing::stall::deadline();
     let mut calls = 0;
     while !done.load(Ordering::Acquire) && Instant::now() < deadline {
         let frames = [53, 1, 255, 7, 400][calls % 5];

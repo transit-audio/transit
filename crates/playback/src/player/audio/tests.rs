@@ -1002,7 +1002,7 @@ fn a_control_failure_during_processing_silences_that_callback_before_it_returns(
     });
     // A deliberately paused test processor establishes this interleaving. Neither
     // the production flag store nor the callback's fault check needs this barrier.
-    in_process.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    in_process.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
     control.sessions.bridge.fault();
     resume.wait();
     worker.join().unwrap();

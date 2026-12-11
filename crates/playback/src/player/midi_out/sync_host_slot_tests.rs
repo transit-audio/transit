@@ -31,12 +31,7 @@ fn book() -> Arc<crate::plan_bridge::MapBook> {
 /// until it is held.
 fn hold(out: &Out) {
     out.shared.stall.store(true, Ordering::Release);
-    // timing: stall-bound ten seconds catches a stuck output thread; success requires the held state
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !out.shared.stalled.load(Ordering::Acquire) {
-        assert!(Instant::now() < deadline, "the worker was not held");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    transit_rt::testing::stall::until("the output thread being held", || out.shared.stalled.load(Ordering::Acquire));
 }
 
 fn on(key: &PortKey) -> SyncOutput {

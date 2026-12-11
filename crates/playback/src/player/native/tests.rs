@@ -8,16 +8,13 @@ use transit_model::{ChannelFormat, Insert, Session, TrackId, TrackKind};
 
 const EPOCH: EngineEpoch = EngineEpoch(41);
 
-// A deadline is only a deadlock guard. Success always requires a published state,
-// received packet, source acknowledgment, or the device owner's completion flag. The guard
-// names the waiting caller's line (E73).
+// Success always requires a published state, received packet, source acknowledgment, or the
+// device owner's completion flag; the wall clock decides nothing on a healthy run, however starved.
+// The shared stall bound is only a deadlock guard (minutes, not seconds: a fixed 10 s guard here
+// failed a healthy run under heavy load, E49), and it names the waiting caller's line (E73).
 #[track_caller]
-fn until(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "native MIDI worker did not reach the required state");
-        std::thread::park_timeout(Duration::from_millis(1));
-    }
+fn until(ready: impl FnMut() -> bool) {
+    transit_rt::testing::stall::until("the native MIDI worker reaching the required state", ready);
 }
 
 fn track(session: &mut Session, selection: MidiInput) -> TrackId {
@@ -198,15 +195,13 @@ fn selections_channels_monitoring_and_disabled_tracks_are_independent() {
 }
 
 /// #62: an idle worker wakes on the input callback instead of polling on a park timeout, which
-/// Windows rounds to the ~15.6 ms system tick. Latency is the worker's own measure: backend
-/// callback entry to the worker popping the event.
+/// Windows rounds to the ~15.6 ms system tick. Proven by a handshake, not a latency ceiling (E49):
+/// each event is delivered only once the worker is parked on an idle timeout far above the stall
+/// bound, so only the input callback's wake can make it pop before the bound runs out. The
+/// wake-on-data latency claim is the ignored `idle_wake_latency_median_is_far_below_the_timer_tick`.
 #[test]
 fn an_idle_ingress_worker_wakes_on_the_input_callback_not_on_a_timer() {
-    let max = idle_wake_ages().1;
-    // Correctness only (E49, #110): every event arrives and the worker's own max is recorded. The
-    // wake-on-data latency claim is the ignored `idle_wake_latency_median_is_far_below_the_timer_tick`.
-    // timing: stall-bound a worker that never wakes on data misses 500 ms; scheduler jitter on a loaded host reaches tens of ms
-    assert!(max < Duration::from_millis(500), "max wake latency {max:?}");
+    idle_wake_ages();
 }
 
 /// The #62 latency claim, run by hand on a quiet machine (`cargo test -p transit-playback -- --ignored
@@ -221,9 +216,16 @@ fn idle_wake_latency_median_is_far_below_the_timer_tick() {
     assert!(median < bound, "median wake latency {median:?} (max {max:?}); a timer poll would show ~15 ms on Windows");
 }
 
-/// The idle park timeout of the wake tests: far above their stall bound, so a worker that waited on
-/// the timer instead of the input callback could not pop in time (E49, #110).
-const WAKE_ONLY_IDLE: Duration = Duration::from_secs(30);
+/// The idle park timeout of the wake tests: far above the shared stall bound, so a worker that
+/// waited on the timer instead of the input callback could not pop in time (E49, #110).
+const WAKE_ONLY_IDLE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Waits until the worker is parked on its idle timeout: from then on only a wake (the input
+/// callback's, or an attach) makes it run.
+#[track_caller]
+fn parked_idle(f: &Fixture) {
+    until(|| f.native.worker.parked_idle());
+}
 
 fn idle_wake_ages() -> (Duration, Duration) {
     let fake = Fake::default();
@@ -235,9 +237,8 @@ fn idle_wake_ages() -> (Duration, Duration) {
     let backend = fake.input_port(&key).unwrap();
     let mut ages = Vec::new();
     for n in 0..25u64 {
-        // Long enough for the worker to leave its post-work stepping and park idle.
-        // timing: sleep-ok lets the worker park idle; the measured age is the worker's own callback-to-pop timestamps
-        std::thread::sleep(Duration::from_millis(30));
+        // The worker has left its post-work stepping and parked idle: the handshake, not a sleep.
+        parked_idle(&f);
         assert!(backend.deliver(n * 1_000, &[0x90, 60, 100]));
         until(|| f.native.status().counts.offered == n + 1);
         ages.push(f.native.status().counts.latency_last_ns);
@@ -254,12 +255,10 @@ fn idle_wake_ages() -> (Duration, Duration) {
 
 #[test]
 fn idle_worker_taps_step_pedal_and_learnable_actions_without_delaying_routes() {
-    let median = step_tap_rounds();
     // Correctness (every round delivered the tap in order and left the routed packets alone) is
-    // asserted in the rounds. The wake latency is a host measurement, kept in the ignored test below
-    // (E49, #110); here only a stall is a failure.
-    // timing: stall-bound a worker that never wakes on data misses 500 ms; a loaded host adds tens of ms
-    assert!(median < Duration::from_millis(500), "idle input must wake with the tap active: {median:?}");
+    // asserted in the rounds, each delivered to a worker parked idle (the wake handshake above).
+    // The wake latency is a host measurement, kept in the ignored test below (E49, #110).
+    step_tap_rounds();
 }
 
 /// The wake-on-data claim with the step tap active, run by hand on a quiet machine (E49, #110).
@@ -292,7 +291,7 @@ fn step_tap_rounds() -> Duration {
     ];
     let mut ages = Vec::new();
     for n in 0..15u64 {
-        std::thread::sleep(Duration::from_millis(30));
+        parked_idle(&f);
         assert!(backend.deliver(n * 1000, &[0xb0, 64, 127, 0x90, 21, 100, 0x80, 21, 0, 0xb0, 65, 127, 0xb0, 64, 0]));
         let mut received = Vec::new();
         until(|| {

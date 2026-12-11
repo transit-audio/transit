@@ -144,14 +144,9 @@ fn the_worker_sends_idle_and_running_clock_after_the_guard_in_wire_order() {
     }
 }
 
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    // timing: stall-bound ten seconds catches a stuck output thread; success always requires the named state
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "MIDI output thread did not reach: {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+// A wait for a real thread: success needs the named state; the shared stall bound is only a
+// deadlock guard (E49).
+use transit_rt::testing::stall::until;
 
 /// An output thread on `fake` reading `clock`, following runtime `runtime`'s sender lane with the
 /// default map, serving `outputs`, with an idle tempo of 120 BPM.

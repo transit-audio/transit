@@ -284,7 +284,7 @@ fn stopped_writer_waits_for_clock_ack_without_another_input_callback() {
             });
             write_takes_started(&shared, takes, 1, Some(gate))
         });
-        let reached = waiting.recv_timeout(Duration::from_secs(30));
+        let reached = waiting.recv_timeout(transit_rt::testing::stall::bound());
         if success {
             assert!(mapping.service(Some(map), Some(now)));
         }
@@ -386,7 +386,7 @@ fn stop_waits_for_an_admitted_push_before_the_final_drain() {
             (i + 1) as f32
         });
     });
-    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    entered_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
     shared.stop_capture();
     let mut block = Vec::new();
     let premature_exit = shared.drain_capture(&mut block);
@@ -470,10 +470,10 @@ fn writer_panic_waits_for_admitted_capture_and_discards_old_debt_before_rearm() 
         // No healthy writer drains this take. Overflow must not become silence in the next.
         producer_shared.capture(&[0.5; 12]);
         admitted_tx.send(()).unwrap();
-        resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        resume_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
         producer_shared.capture(&[0.75; 2]);
     });
-    admitted_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    admitted_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
     r.writer = Some((std::thread::spawn(|| std::panic::panic_any("writer failure with capture in flight")), Vec::new()));
     let hook_resume = resume_tx.clone();
     CAPTURE_WAIT_HOOK.with(|h| {
@@ -589,9 +589,10 @@ fn a_failed_write_is_trouble_while_still_recording() {
     let sh = Arc::clone(&shared);
     let writer = std::thread::spawn(move || write_takes(&sh, vec![take], 1));
     shared.capture(&[0.5; 480]);
-    let trouble = (0..300).find_map(|_| {
-        std::thread::sleep(Duration::from_millis(10));
-        r.trouble()
+    let mut trouble = None;
+    transit_rt::testing::stall::until_every(Duration::from_millis(10), "the writer reporting its trouble", || {
+        trouble = r.trouble();
+        trouble.is_some()
     });
     assert!(matches!(&trouble, Some(Trouble::Disk(e)) if e.contains("Vox_01.wav")), "{trouble:?}");
     assert_eq!(r.trouble(), None, "reported once");

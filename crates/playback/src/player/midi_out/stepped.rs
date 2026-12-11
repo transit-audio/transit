@@ -18,9 +18,6 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
 
-/// A pass the test asked for that has not finished in this long is a hung output thread.
-const STALL: Duration = Duration::from_secs(10);
-
 #[derive(Default)]
 struct State {
     /// Host nanoseconds, as the output thread reads them.
@@ -83,13 +80,13 @@ impl MidiClock {
         if let Some(thread) = &state.thread {
             thread.unpark();
         }
-        let deadline = Instant::now() + STALL;
+        let deadline = transit_rt::testing::stall::deadline();
         // timing: stall-bound waits for the real MIDI output thread to finish one pass of its loop;
-        // a pass does no waiting of its own, so only a hung thread reaches the 10 s bound.
+        // a pass does no waiting of its own, so only a hung thread reaches the shared stall bound.
         while state.done < want {
             let left = deadline
                 .checked_duration_since(Instant::now())
-                .unwrap_or_else(|| panic!("the MIDI output thread did not finish a pass within the {STALL:?} stall bound (hung)"));
+                .unwrap_or_else(|| transit_rt::testing::stall::stalled("the MIDI output thread finishing a pass (hung)"));
             state = done.wait_timeout(state, left).unwrap_or_else(PoisonError::into_inner).0;
         }
     }

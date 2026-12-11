@@ -240,10 +240,11 @@ impl Rig {
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    /// Frames until `done`, at most `limit`; whether it came true.
-    fn frames_until(&mut self, limit: Duration, done: impl Fn(&RuntimeControl<u8, u8>) -> bool) -> bool {
-        let start = Instant::now();
-        while start.elapsed() < limit {
+    /// Frames until `done`, at most the shared stall bound (a deadlock guard, E49); whether it came
+    /// true.
+    fn frames_until(&mut self, done: impl Fn(&RuntimeControl<u8, u8>) -> bool) -> bool {
+        let deadline = transit_rt::testing::stall::deadline();
+        while Instant::now() < deadline {
             if done(&self.runtime) {
                 return true;
             }
@@ -295,7 +296,7 @@ fn a_creation_slower_than_the_display_budget_is_adopted_not_discarded() {
     rig.frame();
     assert!(matches!(rig.runtime.slot_load(t, SLOT), Some(SlotLoad::Loading { .. })), "announced: Loading…");
     let gate = Arc::clone(&rig.gate);
-    assert!(rig.frames_until(Duration::from_secs(5), |_| gate.calls() == 1), "the creation started on the host thread");
+    assert!(rig.frames_until(|_| gate.calls() == 1), "the creation started on the host thread");
     assert!(matches!(rig.runtime.slot_load(t, SLOT), Some(SlotLoad::Loading { .. })));
     assert_eq!(rig.runtime.requested_state().1, RequestState::Preparing, "the request waits for it within the display budget");
 
@@ -308,16 +309,13 @@ fn a_creation_slower_than_the_display_budget_is_adopted_not_discarded() {
     assert!(elapsed >= slow_after, "{elapsed:?}");
     assert!(!rig.runtime.stuck(t, SLOT) && !rig.runtime.any_stuck());
     assert!(rig.runtime.loading(t, SLOT) && rig.runtime.any_loading());
-    assert!(
-        rig.frames_until(Duration::from_secs(5), |r| !matches!(r.requested_state().1, RequestState::Preparing)),
-        "the session compiled without the slow instance"
-    );
+    assert!(rig.frames_until(|r| !matches!(r.requested_state().1, RequestState::Preparing)), "the session compiled without the slow instance");
     assert_eq!(rig.play(t), 0.0, "the vacant slot is silent meanwhile");
     assert_eq!(rig.runtime.plugin_host_wedged(), 0);
 
     // It returns late: adopted into the next plan.
     rig.gate.open();
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the late instance was adopted");
+    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the late instance was adopted");
     assert_eq!(rig.runtime.slot_load(t, SLOT), None, "the slot shows the plug-in");
     assert!(rig.play(t) > 0.0, "the late instance plays");
     assert_eq!(rig.gate.calls(), 1, "the late instance itself was taken; nothing was made again");
@@ -333,10 +331,10 @@ fn a_creation_that_never_returns_reads_not_responding_only_at_the_creation_budge
     let mut rig = rig(1, None, config(Duration::from_millis(200), creation), Arc::new(Instant::now), Duration::from_millis(300), 1);
     let t = rig.tracks[0];
     let gate = Arc::clone(&rig.gate);
-    assert!(rig.frames_until(Duration::from_secs(5), |_| gate.calls() == 1));
+    assert!(rig.frames_until(|_| gate.calls() == 1));
     let started = Instant::now();
     // Past the request timeout and the display budget: slow, not stuck, no thread wedged.
-    assert!(rig.frames_until(Duration::from_secs(5), |r| matches!(r.slot_load(t, SLOT), Some(SlotLoad::Slow { .. }))));
+    assert!(rig.frames_until(|r| matches!(r.slot_load(t, SLOT), Some(SlotLoad::Slow { .. }))));
     while started.elapsed() < Duration::from_millis(700) {
         rig.frame();
     }
@@ -344,7 +342,7 @@ fn a_creation_that_never_returns_reads_not_responding_only_at_the_creation_budge
     assert!(!rig.runtime.stuck(t, SLOT));
     assert_eq!(rig.runtime.plugin_host_wedged(), 0, "a slow creation does not wedge its thread");
     // At the creation budget: Not responding.
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.stuck(t, SLOT)), "it reads Not responding at the creation budget");
+    assert!(rig.frames_until(|r| r.stuck(t, SLOT)), "it reads Not responding at the creation budget");
     assert!(started.elapsed() >= creation - Duration::from_millis(100), "not before the creation budget ({:?})", started.elapsed());
     assert!(matches!(rig.runtime.slot_load(t, SLOT), Some(SlotLoad::NotResponding { .. })));
     assert_eq!(rig.runtime.plugin_host_wedged(), 1);
@@ -352,7 +350,7 @@ fn a_creation_that_never_returns_reads_not_responding_only_at_the_creation_budge
     assert!(!rig.runtime.loading(t, SLOT) && !rig.runtime.any_loading());
     // It returns after all: adopted, not discarded.
     rig.gate.open();
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(t, SLOT).is_some()), "the late instance was adopted after Not responding");
+    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some()), "the late instance was adopted after Not responding");
     assert!(!rig.runtime.stuck(t, SLOT) && rig.runtime.slot_load(t, SLOT).is_none());
     assert!(rig.play(t) > 0.0);
     assert_eq!(rig.gate.calls(), 1);
@@ -369,11 +367,11 @@ fn retry_makes_a_not_responding_plug_in_again_with_its_stored_state() {
         rig(1, Some(&stored), config(Duration::from_millis(100), Duration::from_millis(400)), Arc::new(Instant::now), Duration::from_millis(100), 1);
     let t = rig.tracks[0];
     assert!(!rig.runtime.retry_plugin(t, SLOT), "nothing to retry while it loads");
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.stuck(t, SLOT)), "the held creation reads Not responding");
+    assert!(rig.frames_until(|r| r.stuck(t, SLOT)), "the held creation reads Not responding");
     assert!(rig.runtime.retry_plugin(t, SLOT));
     rig.frame();
     assert!(!rig.runtime.stuck(t, SLOT), "retrying: no longer Not responding");
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the retried instance is bound");
+    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the retried instance is bound");
     assert_eq!(rig.gate.calls(), 2, "one more creation");
     assert_eq!(*rig.gate.states.lock().unwrap(), vec![Some(stored.to_vec()), Some(stored.to_vec())], "both made with the stored state");
     rig.runtime.service();
@@ -390,12 +388,9 @@ fn retry_all_makes_every_not_responding_plug_in_again() {
     let mut rig =
         rig(2, Some(&[7]), config(Duration::from_millis(100), Duration::from_millis(400)), Arc::new(Instant::now), Duration::from_millis(100), 2);
     let tracks = rig.tracks.clone();
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.stuck_slots().len() == 2), "both read Not responding");
+    assert!(rig.frames_until(|r| r.stuck_slots().len() == 2), "both read Not responding");
     assert_eq!(rig.runtime.retry_all_plugins(), 2);
-    assert!(
-        rig.frames_until(Duration::from_secs(10), |r| tracks.iter().all(|t| r.binding(*t, SLOT).is_some()) && !r.any_loading()),
-        "both retried instances are bound"
-    );
+    assert!(rig.frames_until(|r| tracks.iter().all(|t| r.binding(*t, SLOT).is_some()) && !r.any_loading()), "both retried instances are bound");
     assert!(!rig.runtime.any_stuck());
     assert_eq!(rig.gate.calls(), 4);
     for t in &tracks {
@@ -414,14 +409,14 @@ fn an_abandoned_creation_returning_after_retry_is_destroyed_not_bound() {
     let mut rig =
         rig(1, Some(&stored), config(Duration::from_millis(100), Duration::from_millis(400)), Arc::new(Instant::now), Duration::from_millis(100), 1);
     let t = rig.tracks[0];
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.stuck(t, SLOT)));
+    assert!(rig.frames_until(|r| r.stuck(t, SLOT)));
     assert!(rig.runtime.retry_plugin(t, SLOT));
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(t, SLOT).is_some() && !r.any_loading()));
+    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()));
     let drops_before = rig.gate.drops.load(Ordering::SeqCst);
     let binding = rig.runtime.binding(t, SLOT);
     rig.gate.open();
     let drops = Arc::clone(&rig.gate.drops);
-    assert!(rig.frames_until(Duration::from_secs(5), |_| drops.load(Ordering::SeqCst) > drops_before), "the late instance was destroyed");
+    assert!(rig.frames_until(|_| drops.load(Ordering::SeqCst) > drops_before), "the late instance was destroyed");
     for _ in 0..20 {
         rig.frame();
     }
@@ -447,7 +442,7 @@ fn picking_the_same_plug_in_again_on_a_slow_slot_makes_it_again_and_binds_it() {
     let mut rig =
         rig(1, Some(&[1]), config(Duration::from_millis(100), Duration::from_secs(20)), Arc::new(Instant::now), Duration::from_millis(100), 1);
     let t = rig.tracks[0];
-    assert!(rig.frames_until(Duration::from_secs(10), |r| matches!(r.slot_load(t, SLOT), Some(SlotLoad::Slow { .. }))));
+    assert!(rig.frames_until(|r| matches!(r.slot_load(t, SLOT), Some(SlotLoad::Slow { .. }))));
     for _ in 0..20 {
         rig.frame();
     }
@@ -462,12 +457,12 @@ fn picking_the_same_plug_in_again_on_a_slow_slot_makes_it_again_and_binds_it() {
     assert_eq!(rig.gate.calls(), 1, "the new creation waits behind the old one on the module's thread");
     assert!(rig.runtime.any_loading() && rig.runtime.binding(t, SLOT).is_none());
     rig.gate.open();
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the slot was made again and bound");
+    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the slot was made again and bound");
     assert_eq!(rig.gate.calls(), 2);
     assert_eq!(rig.gate.states.lock().unwrap()[1], None, "made again with the new (empty) state");
     assert_eq!(rig.gate.threads_of(HOSTED).len(), 1, "both creations ran on the module's thread");
     let drops = Arc::clone(&rig.gate.drops);
-    assert!(rig.frames_until(Duration::from_secs(5), |_| drops.load(Ordering::SeqCst) == 1), "the late instance for the old state was destroyed");
+    assert!(rig.frames_until(|_| drops.load(Ordering::SeqCst) == 1), "the late instance for the old state was destroyed");
     for _ in 0..20 {
         rig.frame();
     }
@@ -495,18 +490,18 @@ fn a_load_publishes_its_phases_in_order_and_reports_the_time_in_each() {
     rig.frame();
     assert_eq!(rig.runtime.slot_phase(t, SLOT), Some(LoadPhase::Queued), "announced, not yet on the host thread");
     let gate = Arc::clone(&rig.gate);
-    assert!(rig.frames_until(Duration::from_secs(5), |_| gate.calls() == 1));
+    assert!(rig.frames_until(|_| gate.calls() == 1));
     assert_eq!(rig.runtime.slot_phase(t, SLOT), Some(LoadPhase::Creating), "the factory is running");
 
     clock.advance(Duration::from_secs(4));
     rig.gate.open();
-    assert!(rig.frames_until(Duration::from_secs(5), |_| mid.calls.load(Ordering::SeqCst) == 1));
+    assert!(rig.frames_until(|_| mid.calls.load(Ordering::SeqCst) == 1));
     assert_eq!(rig.runtime.slot_phase(t, SLOT), Some(LoadPhase::Restoring), "the stored state is being restored");
     assert!(rig.runtime.take_loaded().is_empty(), "nothing is reported while it loads");
 
     clock.advance(Duration::from_secs(2));
     mid.open();
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(t, SLOT).is_some() && !r.any_loading()));
+    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()));
     assert_eq!(rig.runtime.slot_phase(t, SLOT), None, "loaded");
     let loaded = rig.runtime.take_loaded();
     assert_eq!(loaded.len(), 1, "once per load");
@@ -543,10 +538,10 @@ fn a_second_instance_of_a_slow_plug_in_stays_on_its_module_thread_while_another_
     );
     let (first, second, other) = (rig.tracks[0], rig.tracks[1], rig.tracks[2]);
     let gate = Arc::clone(&rig.gate);
-    assert!(rig.frames_until(Duration::from_secs(5), |_| gate.calls() == 1), "the first instance's creation started");
+    assert!(rig.frames_until(|_| gate.calls() == 1), "the first instance's creation started");
     // Past the request timeout the other plug-in moves to a fresh host thread and is bound while
     // the first instance is still held.
-    assert!(rig.frames_until(Duration::from_secs(10), |r| r.binding(other, SLOT).is_some()), "the other plug-in skipped the slow load");
+    assert!(rig.frames_until(|r| r.binding(other, SLOT).is_some()), "the other plug-in skipped the slow load");
     assert_eq!(rig.runtime.plugin_host_wedged(), 0, "a slow creation does not wedge its thread");
     assert_ne!(rig.gate.threads_of(OTHER), rig.gate.threads_of(HOSTED), "the other plug-in was made on another host thread");
     assert_eq!(rig.gate.threads_of(HOSTED).len(), 1, "the second instance was made on a second thread while the first was held");
@@ -554,7 +549,7 @@ fn a_second_instance_of_a_slow_plug_in_stays_on_its_module_thread_while_another_
     // The first returns: the second is made after it, on the same thread.
     rig.gate.open();
     assert!(
-        rig.frames_until(Duration::from_secs(10), |r| r.binding(first, SLOT).is_some() && r.binding(second, SLOT).is_some() && !r.any_loading()),
+        rig.frames_until(|r| r.binding(first, SLOT).is_some() && r.binding(second, SLOT).is_some() && !r.any_loading()),
         "both instances are bound"
     );
     rig.runtime.service();
@@ -567,11 +562,7 @@ fn a_second_instance_of_a_slow_plug_in_stays_on_its_module_thread_while_another_
     rig.retire();
     // Destruction runs on the instances' host threads after the retire returns.
     let destroyed = || calls.lock().unwrap().iter().filter(|(id, call, _)| id == HOSTED && *call == "destroy").count();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    // timing: stall-bound wait for the two destroy jobs the retire sent; no assertion depends on the time taken
-    while destroyed() < 2 && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    transit_rt::testing::stall::until("the two destroy jobs the retire sent", || destroyed() >= 2);
     assert_eq!(destroyed(), 2, "both instances were destroyed");
     let seen: Vec<_> = calls.lock().unwrap().iter().filter(|(id, _, _)| id == HOSTED).map(|(_, call, _)| *call).collect();
     assert_eq!(gate.threads_of(HOSTED).len(), 1, "every call into the module came from one thread: {seen:?}");

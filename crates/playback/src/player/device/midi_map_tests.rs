@@ -4,18 +4,12 @@
 use super::*;
 use crate::player::MapMsg;
 use crate::player::midi_map::MapSpec;
-use std::time::{Duration, Instant};
 use transit_midi_io::fake::Fake;
 use transit_model::{MapMode, SourceKind};
 
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    // timing: stall-bound thirty seconds catches a stuck worker or port; a loaded host stretches the worker thread's scheduling to seconds, and success always requires the named state
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !ready() {
-        assert!(Instant::now() < deadline, "did not reach: {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+// A wait for a real thread: success needs the named state; the shared stall bound is only a
+// deadlock guard (E49).
+use transit_rt::testing::stall::until;
 
 fn player(fake: &Fake) -> Player {
     let (mut player, _access, _clock) = Player::prepare(Arc::new(Session::default()), 48_000, transit_model::IoMap::default()).unwrap();

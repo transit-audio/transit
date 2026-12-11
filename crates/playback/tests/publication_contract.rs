@@ -5,14 +5,11 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, ThreadId};
-use std::time::Duration;
 use transit_playback::publication::{Service, channel};
 use transit_rt::testing::measure;
 
 #[global_allocator]
 static ALLOC: transit_rt::testing::CountingAlloc = transit_rt::testing::CountingAlloc;
-
-const WATCHDOG: Duration = Duration::from_secs(5);
 
 struct StopOnDrop(Arc<AtomicBool>);
 
@@ -158,14 +155,14 @@ fn shutdown_recovers_queued_returned_and_interrupted_owners_on_control() {
             let fault = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 audio.service_one(|_| {
                     entered_tx.send(()).unwrap();
-                    resume_rx.recv_timeout(WATCHDOG).unwrap();
+                    resume_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
                     panic!("leave one in-flight owner for shutdown");
                 });
             }));
             assert!(fault.is_err());
             audio
         });
-        entered_rx.recv_timeout(WATCHDOG).unwrap();
+        entered_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
         assert_eq!(trace.counts(), (0, 0));
         // The handshake establishes an actual in-progress adoption; no quiet-time assumption.
         resume_tx.send(()).unwrap();
@@ -194,11 +191,11 @@ fn unpublished_dependency_slot_returns_empty_before_producer_resumes() {
         let mut chunk = producer.write_chunk(1).unwrap();
         chunk.as_mut_slices().0[0] = 42;
         ready_tx.send(()).unwrap();
-        resume_rx.recv_timeout(WATCHDOG).unwrap();
+        resume_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
         chunk.commit_all();
         producer
     });
-    ready_rx.recv_timeout(WATCHDOG).unwrap();
+    ready_rx.recv_timeout(transit_rt::testing::stall::bound()).unwrap();
     let (before_publication, stats) = measure(|| consumer.pop());
     resume_tx.send(()).unwrap();
     let _producer = worker.join().unwrap();
@@ -210,7 +207,8 @@ fn unpublished_dependency_slot_returns_empty_before_producer_resumes() {
 #[test]
 fn concurrent_publication_and_reclamation_preserve_credit_fifo_and_drop_affinity() {
     const COUNT: usize = 20_000;
-    const NO_PROGRESS: Duration = Duration::from_secs(30);
+    // The shared stall bound: a deadlock guard only (E49).
+    let no_progress = transit_rt::testing::stall::bound();
     for capacity in [1, 2, 3, 7] {
         let trace = Trace::new();
         let (mut control, mut audio) = channel(NonZeroUsize::new(capacity).unwrap());
@@ -263,7 +261,7 @@ fn concurrent_publication_and_reclamation_preserve_credit_fifo_and_drop_affinity
             assert_eq!(control.credits(), capacity - (submitted - reclaimed));
             if reclaimed != before.1 {
                 last_progress = std::time::Instant::now();
-            } else if last_progress.elapsed() >= NO_PROGRESS {
+            } else if last_progress.elapsed() >= no_progress {
                 break; // Deadlock guard only; a slow but progressing run remains valid.
             }
             if before == (submitted, reclaimed) {

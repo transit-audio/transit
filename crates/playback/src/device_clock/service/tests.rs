@@ -220,11 +220,7 @@ fn native_service_can_stop_with_no_ui_pump_and_wakes_its_worker() {
     assert!(service.take_audio_reader().is_none());
     service.request_stop();
     assert!(audio.poll().map.is_none());
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    while !service.is_finished() {
-        assert!(std::time::Instant::now() < deadline, "stopped clock worker did not finish");
-        std::thread::yield_now();
-    }
+    transit_rt::testing::stall::until("the stopped clock worker finishing", || service.is_finished());
     assert!(service.report().map.is_none());
 }
 
@@ -251,7 +247,7 @@ fn dropping_service_does_not_join_a_worker_paused_by_the_scheduler() {
         drop(service);
         done.send(()).unwrap();
     });
-    let completed = returned.recv_timeout(Duration::from_secs(30));
+    let completed = returned.recv_timeout(transit_rt::testing::stall::bound());
     release.send(()).unwrap(); // Always release, including a mutation that joins.
     owner.join().unwrap();
     assert!(completed.is_ok(), "control waited for the clock worker during drop");
@@ -312,7 +308,8 @@ fn native_worker_fits_without_ui_and_stop_wakes_a_long_park() {
     let mut service = ClockService::start_with(reader, move || Some(now), Duration::from_secs(3600)).unwrap();
     let mut audio = service.take_audio_reader().unwrap();
     let held_ui = service.ui.lock().unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // Far below the 3600 s park, so a worker that only the park timeout wakes cannot pass.
+    let deadline = transit_rt::testing::stall::deadline();
     let mut fitted = false;
     while std::time::Instant::now() < deadline && !service.is_finished() {
         let (report, heap) = measure(|| audio.poll_with(|| Some(now)));
@@ -324,7 +321,7 @@ fn native_worker_fits_without_ui_and_stop_wakes_a_long_park() {
         std::thread::yield_now();
     }
     service.request_stop();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = transit_rt::testing::stall::deadline();
     while !service.is_finished() && std::time::Instant::now() < deadline {
         std::thread::yield_now();
     }

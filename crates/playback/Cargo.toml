@@ -45,8 +45,9 @@ transit-audio-asio.workspace = true
 transit-audio-jack = { workspace = true, optional = true }
 
 [features]
-# Device-free callback probes used only by dependent crates' tests.
-test-hooks = []
+# Device-free callback probes used only by dependent crates' tests (with the shared stall bound
+# their stepped MIDI clock waits on).
+test-hooks = ["transit-rt/testing"]
 # The native JACK backend (ADR 0021; JACK 2 or PipeWire's libjack, loaded at run time): the
 # "Native JACK" choice in Audio Devices on the JACK system. Linux only; off by default; without it
 # the JACK system is not listed and `Backend::NativeJack` opens cpal. The build needs no JACK

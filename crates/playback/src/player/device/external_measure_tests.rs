@@ -6,7 +6,6 @@
 use super::*;
 use crate::external_probe::{self, MeasureError};
 use ab::fake::{SliceSink, SliceSource};
-use std::time::{Duration, Instant};
 use transit_midi_io::fake::Fake;
 use transit_model::{ChannelFormat, MidiOutChannel, MidiOutPort, MidiOutput, TrackKind};
 
@@ -16,13 +15,9 @@ const C: usize = 955;
 /// Blocks pumped before the measurement arms (the plan and the input ring settle).
 const ARM_AT: usize = 20;
 
-fn until(what: &str, mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready() {
-        assert!(Instant::now() < deadline, "did not reach: {what}");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-}
+// A wait for a real thread: success needs the named state; the shared stall bound is only a
+// deadlock guard (E49).
+use transit_rt::testing::stall::until;
 
 struct Rig {
     player: Player,
