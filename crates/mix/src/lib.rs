@@ -203,6 +203,7 @@ mod tests;
 mod touch;
 #[cfg(test)]
 mod touch_tests;
+mod write_stamp;
 
 use automation::{apply_params, transport_at};
 /// One clip into a strip buffer, as the plan renders it: reachable only with the `testing` feature,
@@ -273,6 +274,7 @@ pub use sink::{MAX_SINK_CHANNELS, SinkPlan, SinkSpec, plan_sinks, unresolved_rou
 use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_master, process_strip};
 pub use strip_pool::{HELD_SECS, StripFaultsReader};
 pub use touch::TOUCH_RETURN_S;
+pub use write_stamp::{StampLane, WRITE_STAMPS, WriteStamp, WriteStamps};
 use touch::TouchRamps;
 
 /// Default (stereo) main mix width. The actual width is [`main_channels`].
@@ -937,6 +939,8 @@ pub struct MixEngine {
     /// The render ordinal and the source positions' pieces (ADR 0058, amendment 2026-12-10, #614):
     /// where each stage reads its lanes behind the latency before it.
     history: read_pos::History,
+    /// The write stamp ring's producer, once [`MixEngine::write_stamps`] made it (#614, P.8).
+    stamps: Option<write_stamp::StampWriter>,
     /// Test seam (issue #210): the next serial block's muted strips ([`MixEngine::mute_next_block`]).
     #[cfg(feature = "testing")]
     mutes: sched_seam::Mutes,
@@ -992,6 +996,7 @@ impl MixEngine {
             block_deadline: None,
             heard: heard::EngineHeard::default(),
             history: read_pos::History::default(),
+            stamps: None,
             #[cfg(feature = "testing")]
             mutes: sched_seam::Mutes::default(),
         }

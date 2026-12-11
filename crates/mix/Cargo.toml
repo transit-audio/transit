@@ -19,6 +19,8 @@ transit-au-host.workspace = true
 transit-model.workspace = true
 transit-rt.workspace = true
 log.workspace = true
+# The write stamp ring (ADR 0058 P.8): one wait-free single-producer ring from the audio thread.
+rtrb.workspace = true
 rayon.workspace = true
 # The lossless state record of the testing seams (ADR 0029, #742): enabled only through `testing`.
 transit-state-record = { workspace = true, optional = true }

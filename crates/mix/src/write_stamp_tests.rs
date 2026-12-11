@@ -1,0 +1,80 @@
+use super::*;
+
+fn named(serial: u64, lanes: &[AutoParam]) -> Session {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("A"));
+    s.write_serial = serial;
+    if let Some(tr) = s.track_mut(t) {
+        tr.mixer.writing = lanes.to_vec();
+    }
+    s
+}
+
+fn at<'a>(s: &'a Session, busses: &'a BusTable, pos: Samples, stopped: bool) -> ReportAt<'a> {
+    ReportAt { session: s, busses, history: &crate::read_pos::EMPTY, ordinal: 0, pos, frames: 64, stopped }
+}
+
+/// P.14.10 and L9: a ring filled past 1,024 unconsumed reports keeps the first 1,024, drops the
+/// rest and counts every one; the producer never waits. Draining makes room again.
+///
+/// Negative control: count nothing on a failed push (`dropped` stays 0).
+#[test]
+fn a_full_ring_drops_and_counts_the_reports_past_its_capacity() {
+    let (mut w, mut r) = StampWriter::new();
+    let busses = BusTable::default();
+    let s = named(0, &[AutoParam::Volume, AutoParam::Mute]);
+    let mut serial = 0;
+    for _ in 0..515 {
+        serial += 1;
+        w.adopted(serial);
+        assert!(w.due());
+        w.report(at(&s, &busses, 1_000 + serial as i64, false), std::iter::empty());
+        assert!(!w.due(), "one report per adopted step");
+    }
+    assert_eq!(r.dropped(), 2 * 515 - WRITE_STAMPS as u64);
+    let mut got = Vec::new();
+    r.drain(&mut got);
+    assert_eq!(got.len(), WRITE_STAMPS);
+    assert_eq!((got[0].serial, got[0].lane, got[0].at), (1, StampLane::Volume, 1_001));
+    assert_eq!((got[1].serial, got[1].lane), (1, StampLane::Mute));
+    assert_eq!(got[WRITE_STAMPS - 1].serial, 512, "the oldest are kept, the newest dropped");
+    w.adopted(serial + 1);
+    w.report(at(&s, &busses, 9, false), std::iter::empty());
+    got.clear();
+    r.drain(&mut got);
+    assert_eq!(got.len(), 2, "room again after a drain");
+    assert_eq!(r.dropped(), 2 * 515 - WRITE_STAMPS as u64, "the count is never reset");
+}
+
+/// Only the lanes installment A1 moved are stamped by the mix; the step number 0 and an unchanged
+/// number report nothing; a block of no samples keeps the report due.
+#[test]
+fn only_a1_lanes_and_new_step_numbers_report() {
+    let trim = AutoParam::Plugin { slot: u8::MAX, param: "trim".into() };
+    assert_eq!(StampLane::of(&AutoParam::Volume), Some(StampLane::Volume));
+    assert_eq!(StampLane::of(&AutoParam::Mute), Some(StampLane::Mute));
+    assert_eq!(StampLane::of(&trim), Some(StampLane::Trim));
+    for p in [AutoParam::Pan(0), AutoParam::SendLevel(0), AutoParam::SendMute(1), AutoParam::Plugin { slot: 0, param: "gain".into() }] {
+        assert_eq!(StampLane::of(&p), None, "{p:?} waits for its installment");
+    }
+    for l in [StampLane::Volume, StampLane::Trim, StampLane::Mute] {
+        assert_eq!(StampLane::of(&l.param()), Some(l));
+    }
+    let (mut w, mut r) = StampWriter::new();
+    w.adopted(0);
+    assert!(!w.due(), "no pass step");
+    w.adopted(4);
+    w.adopted(4);
+    let busses = BusTable::default();
+    let s = named(4, &[AutoParam::Pan(0), trim]);
+    let mut empty = at(&s, &busses, 100, false);
+    empty.frames = 0;
+    w.report(empty, std::iter::empty());
+    assert!(w.due(), "a block of no samples renders nothing under the snapshot");
+    w.report(at(&s, &busses, 100, false), std::iter::empty());
+    w.adopted(4);
+    assert!(!w.due(), "the same step adopted again reports nothing");
+    let mut got = Vec::new();
+    r.drain(&mut got);
+    assert_eq!(got.iter().map(|x| (x.serial, x.lane, x.at)).collect::<Vec<_>>(), vec![(4, StampLane::Trim, 100)]);
+}
