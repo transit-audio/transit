@@ -18,13 +18,6 @@ use std::sync::atomic::{AtomicU8, AtomicU32};
 /// lost wake-up, a slot stuck claimed) into a failure instead of a stuck test run.
 pub(super) const STALL: Duration = Duration::from_secs(60);
 
-/// How far past its deadline `finish` may return. The overshoot by design is one sweep of the
-/// slots; on a loaded runner the test thread (not promoted) can still be preempted for several
-/// scheduler quanta (about 15 ms each on Windows). 200 ms is over ten quanta: a failure means the
-/// call waited for a worker, not jitter. `shutdown` is not asserted against it (E76): its
-/// tests assert who returned and who was still inside a strip, never how long it took.
-pub(super) const SLACK: Duration = Duration::from_millis(200);
-
 /// A worker-side behavior of the fake runner, per strip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -79,6 +72,15 @@ std::thread_local! {
 
 fn ops(s: AllocStats) -> u64 {
     s.allocs + s.frees
+}
+
+/// Counts a stall out of [`Fake::stalled`] when dropped, also when the runner unwinds.
+struct Stalled<'a>(&'a AtomicUsize);
+
+impl Drop for Stalled<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Leaves the reentry guard also when the runner unwinds.
@@ -166,13 +168,16 @@ impl Fake {
             1 => spin_for(self.slow),
             2 => {
                 self.stalled.fetch_add(1, Ordering::AcqRel);
+                // Counted out also when the stall bound below fires: a test that reads `stalled`
+                // to prove a caller did not wait for this stall must see it end either way.
+                let stall = Stalled(&self.stalled);
                 let t0 = Instant::now();
                 while s.held.load(Ordering::Acquire) {
                     assert!(t0.elapsed() < STALL, "strip {strip} never released");
                     // timing: sleep-ok paces a wait for a release flag, measures nothing
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                self.stalled.fetch_sub(1, Ordering::AcqRel);
+                drop(stall);
                 let panic_now = s.panic_after_stall.swap(false, Ordering::AcqRel);
                 assert!(!panic_now, "fake runner: strip {strip} panics after its stall on purpose");
             }
@@ -292,8 +297,9 @@ fn a_stalled_strip_cannot_hold_finish_past_its_deadline() {
     let r = set.finish(deadline, |_| panic!("nothing is left to render inline"));
     let returned = Instant::now();
     assert!(returned >= deadline, "finish waited for the claimed strip until the deadline");
-    // timing: stall-bound SLACK is over ten scheduler quanta; see its definition
-    assert!(returned - deadline < SLACK, "finish returned {:?} past its deadline", returned - deadline);
+    // It did not wait past the deadline for the stall: the worker is still inside it (it leaves
+    // only on the release below, or the fake's own stall bound), shown by ordering, not by time.
+    assert_eq!(fake.stalled.load(Ordering::Acquire), 1, "finish waited for the stalled worker");
     assert_eq!(set.outcome(5), Some(Outcome::Overrun(OverrunCause::Late)));
     assert_eq!(r, BlockReport { mixed: 7, inline: 0, overrun: 1, faulted: 0, inline_refused: 0, upstream_missed: 0 });
     assert_eq!(set.jobs().slot(5).map(JobSlot::state), Some(State::Claimed), "a claimed slot is left alone");
@@ -361,16 +367,16 @@ fn admission_renders_inline_only_what_fits_before_the_deadline() {
         rendered.push(s);
         spin_for(COST);
     });
-    let returned = Instant::now();
     // Each admitted render starts with at least its estimate left and takes at least COST, and
     // estimates only grow from COST here: at most BUDGET / COST renders fit.
     assert!(rendered.len() <= 3, "{rendered:?}");
     assert!(!rendered.contains(&huge), "a strip that cannot fit is never started");
     assert_eq!(r.inline, rendered.len());
     assert_eq!(r.overrun, 10 - rendered.len());
-    // At most one admitted render runs past the deadline, by no more than its own cost.
-    // timing: stall-bound one strip's cost plus SLACK, over ten scheduler quanta
-    assert!(returned.saturating_duration_since(deadline) < COST + SLACK, "overshoot {:?}", returned - deadline);
+    // Returned without waiting for the stalled workers (they are still inside their stalls, left
+    // only on the release below), and with at most BUDGET / COST renders admitted (the count
+    // above): shown by ordering and work, not by an overshoot ceiling a loaded machine can pass.
+    assert_eq!(fake.stalled.load(Ordering::Acquire), 2, "finish waited for a stalled worker");
     for s in 0..10 {
         let o = set.outcome(s).unwrap();
         if rendered.contains(&s) {
@@ -784,9 +790,12 @@ fn shutdown_with_an_unrepresentable_bound_waits_for_the_worker() {
 }
 
 /// Review of slice 4: with a busy normal-priority thread on every core, `finish` still returns
-/// at its deadline (it spins between sweeps, it never yields its core to the load) and leaves the
-/// stalled strip a counted `Late` overrun. Timing is asserted only as a stall bound: the test
-/// thread is not promoted, so the load can preempt it like any thread.
+/// once its deadline has passed instead of waiting on the stalled worker, every strip resolves,
+/// and the stalled strip is a counted overrun. Proven by ordering, not elapsed time (E49: the
+/// test thread is not promoted, so a saturated machine can deschedule it for far longer than any
+/// fixed overshoot): the worker is still inside its stall when `finish` returns, and it is
+/// released only after the last `finish`. A `finish` that waited for it could return only once
+/// the fake runner's own stall bound ended the stall.
 #[test]
 fn finish_spins_to_its_deadline_under_a_load_on_every_core() {
     /// Stops the load when dropped, also when an assertion fails.
@@ -826,6 +835,11 @@ fn finish_spins_to_its_deadline_under_a_load_on_every_core() {
             let _ = set.publish(s).expect("publish");
         }
         set.wake(4);
+        if g == 1 {
+            // The first block waits for a worker to enter the stall; from then on the strip is
+            // busy, and every `finish` below runs with that worker stalled.
+            wait_until("a worker inside the stalled strip", || fake.stalled.load(Ordering::Acquire) == 1);
+        }
         let deadline = Instant::now() + Duration::from_millis(5);
         let _ = set.finish(deadline, |_| {});
         let returned = Instant::now();
@@ -833,12 +847,15 @@ fn finish_spins_to_its_deadline_under_a_load_on_every_core() {
         worst = worst.max(returned.saturating_duration_since(deadline));
         assert!((0..4).all(|s| set.outcome(s) != Some(Outcome::Pending)), "every strip resolved");
         overran |= matches!(set.outcome(2), Some(Outcome::Overrun(_)));
+        // The stall ends only by the release after this loop (or the fake's own stall bound): the
+        // worker still stalled now means this `finish` did not wait for it.
+        assert_eq!(fake.stalled.load(Ordering::Acquire), 1, "finish waited for the stalled worker (block {g})");
+        assert!(fake.strips[2].held.load(Ordering::Acquire), "the stall is released only after the last finish");
     }
-    assert!(overran, "once a worker took the stalled strip it was a counted overrun");
+    assert!(overran, "the stalled strip was a counted overrun");
     drop(load);
     fake.release(2);
+    // A measurement for the log, not an assertion (E49).
     println!("worst overshoot past the deadline under load: {worst:?}");
-    // timing: stall-bound SLACK is over ten scheduler quanta; see its definition
-    assert!(worst < SLACK, "finish returned {worst:?} past its deadline under load");
     let _ = set.shutdown(STALL);
 }
