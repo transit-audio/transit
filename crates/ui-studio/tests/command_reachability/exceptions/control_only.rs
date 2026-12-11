@@ -28,5 +28,6 @@ pub const CONTROL_ONLY: &[(&str, &str)] = &[
     ("midi.mappings", "control-channel mapping query: cmd/midi_map.rs returns session/profile resolution, overrides and learn state; window.midi_mappings only opens a window"),
     ("engine.clap_plugins", "control-channel discovery query: cmd/clap.rs and plugin_scan.rs return CLAP metadata and support rescan; adding a plug-in is a mutation, not this query"),
     ("engine.vst3_plugins", "control-channel discovery query: cmd/vst3.rs and plugin_scan.rs return VST3 metadata and support rescan; adding a plug-in is a mutation, not this query"),
+    ("track.new_from_outputs", "its surface, New Tracks for All Unused Outputs at the end of the instrument card's New Track from Output menu, is installment M2 of ADR 0068 (the Installments table puts it with the input picker); M1 draws only the one-output form, track.new_from_output (mixer/actions.rs), and an interim entry is not drawn; remove this entry when M2 lands"),
     ("plugin.preset_list", "control-channel preset listing: cmd/plugin_presets.rs validates plugin/root and returns preset paths; loading a preset mutates plugin state and is not equivalent"),
 ];
