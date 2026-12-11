@@ -631,3 +631,41 @@ fn opening_switching_and_closing_the_lane_change_no_stored_value_and_record_noth
     assert_eq!(h.sequence(), before, "the sequence to the bit");
     assert_eq!(h.app.engine.undo_pushes(), pushes, "no undo step");
 }
+
+/// A point at tick 0 lies on the lane's left edge, half its grab over the key column's fields; a
+/// point under the "also in this clip" chip lies under the chip. Both take their own presses
+/// (#676 review B4). Fails before: the channel field and the chip took those presses.
+/// Negative control: in `cc::lane`, `continue` for every point in the `over` loop.
+#[test]
+fn a_point_at_tick_0_and_a_point_under_the_chip_can_be_dragged() {
+    let mut h = Harness::new();
+    let held = [bend(0, 3000), CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::ChannelPressure, value: 9 }];
+    h.store(&held);
+    h.bend_lane();
+    let lane = h.lane();
+    let p = h.bend_pos(0, 3000);
+    assert!((p.x - lane.min.x).abs() < 0.5, "tick 0 sits on the lane's edge");
+    let from = pos2(lane.min.x - 4.0, p.y);
+    h.input("ui.move", json!({"x": from.x, "y": from.y}));
+    let to = pos2(h.bend_pos(480, 0).x, from.y);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
+    assert_eq!(h.bends(), [bend(480, 3000)], "taken from over the key column");
+    // A point under the chip, at the lane's top right.
+    let chip = h.app.keys.layout.also.chip.expect("the chip names the aftertouch");
+    let x = (chip[0] + chip[2]) / 2.0;
+    let l = &h.app.keys.layout;
+    let tick = (f64::from(x - l.velocity[0]) / l.px_per_tick + l.scroll_ticks).round() as i64;
+    h.app.run("midi.cc_edit", json!({"clip": h.clip.0, "kind": "pitch_bend", "index": 1, "tick": tick, "value": 8191})).unwrap();
+    h.frames();
+    let p = h.bend_pos(tick, 8191);
+    assert!(Rect::from_min_max(pos2(chip[0], chip[1]), pos2(chip[2], chip[3])).expand(GRAB).contains(p));
+    h.input("ui.move", json!({"x": p.x, "y": p.y}));
+    h.input("ui.drag", json!({"x": p.x, "y": p.y, "to_x": p.x, "to_y": p.y + 10.0}));
+    let want = (8191.0 - 10.0 * per_point(lane)).round() as i32;
+    // A point past the clip's end comes back inside it, as every lane drag keeps its tick in the clip.
+    let inside = tick.min(h.app.keys.layout.clip_ticks - 1);
+    assert_eq!(h.bends(), [bend(inside, want)], "taken from under the chip");
+    // The chip itself still opens away from points.
+    h.press(chip);
+    assert!(!h.app.keys.layout.also.delete.is_empty(), "the chip's list opened");
+}

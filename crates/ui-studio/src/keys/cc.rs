@@ -117,6 +117,9 @@ pub struct Layout {
     pub readout: Option<String>,
     /// Whether the value being dragged or drawn snapped to no bend.
     pub snapped: bool,
+    /// Points whose grab reaches past the lane's plot (the key column at tick 0) or under the
+    /// "also in this clip" chip: each takes its own presses, above both (sequence indices).
+    pub over: Vec<usize>,
     /// The semitones each way of the track's instrument when it reports a Bend Range.
     pub bend_range: Option<f32>,
 }
@@ -317,9 +320,13 @@ fn tick_at(map: &Map, cv: &ClipView, x: f32) -> i64 {
     map.round(map.tick(x)).clamp(0, cv.len.saturating_sub(1).max(0))
 }
 
-pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: &ClipView, layout: &mut Layout) {
-    let Some(kind) = app.keys.cc.kind.ctrl().filter(|k| shows(*k)) else { return };
-    let Some(clip) = app.keys.clip else { return };
+/// The controller lane, and the "also in this clip" chip over it (registered between the lane and
+/// the points it covers, so a point under the chip stays reachable).
+pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: &ClipView, layout: &mut Layout, also: &mut super::also::Layout) {
+    let (Some(kind), Some(clip)) = (app.keys.cc.kind.ctrl().filter(|k| shows(*k)), app.keys.clip) else {
+        super::also::chip(app, ui, rect, cv, also);
+        return;
+    };
     let channel = app.keys.cc.channel;
     let bend = kind == CtrlKind::PitchBend;
     // Each shown point with its sequence index, the index `midi.cc_edit` and `midi.cc_delete` address.
@@ -375,7 +382,24 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         }
     }
     let near = |pos: Pos2| points.iter().rev().find(|(_, c)| at(map, rect, *c).distance(pos) <= GRAB).copied();
-    let resp = ui.interact(rect, ui.id().with("keys_cc"), Sense::click_and_drag());
+    let mut resp = ui.interact(rect, ui.id().with("keys_cc"), Sense::click_and_drag());
+    super::also::chip(app, ui, rect, cv, also);
+    // A point whose grab reaches past the plot's left edge (a bend reset at tick 0 lies on it, half
+    // its grab over the key column's fields) or under the chip takes its presses above both.
+    let chip = also.chip.map(|r| Rect::from_min_max(pos2(r[0], r[1]), pos2(r[2], r[3])));
+    for (index, c) in &points {
+        let pos = at(map, rect, *c);
+        let grab = Rect::from_center_size(pos, vec2(2.0 * GRAB, 2.0 * GRAB));
+        let under_chip = chip.is_some_and(|r| r.intersects(grab));
+        if !rect.intersects(grab) || !(grab.min.x < rect.min.x || under_chip) {
+            continue;
+        }
+        resp = resp.union(ui.interact(grab, ui.id().with(("keys_cc_point", *index)), Sense::click_and_drag()));
+        layout.over.push(*index);
+        if under_chip {
+            ui.painter().with_clip_rect(rect).circle_filled(pos, 3.5, TOKENS.accent);
+        }
+    }
     let with = |p: Value| kind_params(kind, p);
     // Alt draws, drags and ramps without the center snap (Alt frees the snap in the piano roll).
     let free = ui.input(|i| i.modifiers.alt);
@@ -390,7 +414,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     {
         app.keys.cc.drag = match near(press) {
             Some((index, old)) => Some(Drag::Point { clip, index, old, press }),
-            None if ui.input(|i| i.modifiers.shift) => Some(Drag::Ramp { clip, press }),
+            None if rect.contains(press) && ui.input(|i| i.modifiers.shift) => Some(Drag::Ramp { clip, press }),
             None => None,
         };
     }
@@ -447,7 +471,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
                     let _ = app.run("midi.cc_ramp", with(p));
                 }
             }
-            None if near(pos).is_none() && cv.len > 0 => {
+            None if near(pos).is_none() && rect.contains(pos) && cv.len > 0 => {
                 let value = drawn(rect, kind, pos.y, free).value;
                 let _ = app.run("midi.cc_add", with(json!({"clip": clip.0, "tick": tick, "channel": channel, "value": value})));
             }
