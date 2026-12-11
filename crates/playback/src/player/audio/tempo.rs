@@ -229,3 +229,7 @@ mod tempo_latch_tests;
 #[cfg(test)]
 #[path = "tempo_audio_tests.rs"]
 mod tempo_audio_tests;
+
+#[cfg(test)]
+#[path = "tempo_loop_tests.rs"]
+mod tempo_loop_tests;

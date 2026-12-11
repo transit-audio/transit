@@ -15,15 +15,15 @@ const SR: SampleRate = SampleRate::HZ_48000;
 
 /// The instrument's clip notes, as (on, pitch, session sample) from the block's transport.
 #[derive(Default)]
-struct Log {
+pub(super) struct Log {
     block: Samples,
     playing: bool,
-    heard: Vec<(bool, u8, Samples)>,
+    pub(super) heard: Vec<(bool, u8, Samples)>,
 }
 
-struct Notes {
-    inner: Box<dyn transit_dsp::Plugin>,
-    log: Arc<Mutex<Log>>,
+pub(super) struct Notes {
+    pub(super) inner: Box<dyn transit_dsp::Plugin>,
+    pub(super) log: Arc<Mutex<Log>>,
 }
 
 impl transit_dsp::Plugin for Notes {
