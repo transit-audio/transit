@@ -640,13 +640,12 @@ impl PortClock {
         let (mut reached, mut catch_up, mut offset) = (i64::MIN, false, 0);
         for run in self.runs.iter() {
             if run.bridge_only() {
-                // A canceled run's bridge clocks go in their turn; it numbers nothing, so what the
-                // runs before it reached passes through to the runs behind it.
-                let (c, o) = (catch_up || run.catch_up, offset.max(run.offset));
+                // A canceled run's bridge clocks go in their turn. It numbers nothing: what the runs
+                // before it reached passes over it to the runs behind it. (One whose last clock went
+                // is never queued here: the send that took it promotes it at once.)
                 if run.bridge.left() > 0 {
-                    return Some((run, run.k, c, o));
+                    return Some((run, run.k, catch_up || run.catch_up, offset.max(run.offset)));
                 }
-                (reached, catch_up, offset) = (reached.max(run.k), c, o);
                 continue;
             }
             let (k, c, o) = if run.continuous {
