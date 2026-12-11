@@ -241,3 +241,21 @@ fn follow_pitch_changes_moves_only_pressure_inside_the_span_on_the_channel_of_ch
         ]
     );
 }
+
+#[test]
+fn split_ctrls_copies_channel_wide_events_and_moves_poly_pressure_in_range() {
+    let wide = |kind| CtrlEvent { tick: 0, channel: 0, kind, value: 1 };
+    let ctrls = vec![
+        wide(CtrlKind::PitchBend),
+        wide(CtrlKind::Program),
+        wide(CtrlKind::ChannelPressure),
+        wide(CtrlKind::Cc(64)),
+        poly(0, 0, 70),
+        poly(0, 0, 50),
+    ];
+    let (hit, rest) = split_ctrls(&ctrls, 127, 60);
+    assert_eq!(hit.len(), 5, "four channel-wide copies and the pressure for key 70");
+    assert!(hit.contains(&poly(0, 0, 70)) && !hit.contains(&poly(0, 0, 50)));
+    assert_eq!(rest.len(), 5, "four channel-wide events stay, with the pressure for key 50");
+    assert!(rest.contains(&poly(0, 0, 50)) && !rest.contains(&poly(0, 0, 70)));
+}
