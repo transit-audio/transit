@@ -364,7 +364,7 @@ pub use midi::{export_midi, import_midi_bytes};
 mod dawproject;
 pub use dawproject::{is_dawproject, open_dawproject, read_dawproject};
 mod dawproject_export;
-pub use dawproject_export::{DawprojectReport, dawproject_file, export_dawproject};
+pub use dawproject_export::{DawprojectJob, DawprojectReport, dawproject_file, export_dawproject};
 
 /// Dropped bytes as a Sampler zone's source (ADR 0041), one undo step.
 pub use crate::cmd::sampler_patch::load_zone_bytes;
