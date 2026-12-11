@@ -109,6 +109,16 @@ impl Player {
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn step_device_free(&self) {
+        self.step_device_free_frames(512);
+    }
+
+    /// [`Self::step_device_free`] with a block of `frames` stereo frames: a caller test steps the
+    /// device at the buffer size it names.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn step_device_free_frames(&self, frames: usize) {
+        // Made before the thread is marked as the audio thread: the block itself allocates nothing.
+        let mut block = vec![0.0f32; frames * 2];
         // The caller's thread is the audio thread for this block only: left marked, its later
         // panics would be swallowed by the engine's audio-thread panic hook (no message at all
         // for a failing test) and its log records deferred.
@@ -121,7 +131,7 @@ impl Player {
             if let Some(preview) = &self.preview {
                 preview.pump();
             }
-            output.fill_f32(&mut [0.0f32; 1024]);
+            output.fill_f32(&mut block);
         }
         if !was {
             transit_mix::unmark_audio_thread();

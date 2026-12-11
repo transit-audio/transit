@@ -78,6 +78,10 @@ pub(crate) struct Admission {
     pub(crate) record_from_stopped: bool,
     /// The record start of the pass under way: its ticket-owned reader, for the stage read.
     pub(crate) pass_reader: Option<transit_playback::record::start::Reader>,
+    /// The pass's end, in session samples since its latch, from the receipt of the record-off that
+    /// ended it while playback continued (ADR 0069 section 1.5): the frame the audio thread applied
+    /// it at. Set only for the pass whose ticket the receipt names; the placement takes it.
+    pub(crate) pass_end: Option<Samples>,
     /// The application evidence reader (ADR 0043 section 5): the runtime it reads and the newest
     /// publication it applied to the ledger.
     pub(crate) evidence: lifecycle::EvidenceIntake,

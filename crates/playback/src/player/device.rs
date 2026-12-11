@@ -419,6 +419,13 @@ impl Player {
     pub fn samples_since(&self, latch: record::start::Point, session_rate: u32) -> Option<Samples> {
         latch_offset(self.shared.output_frame.load(Ordering::Relaxed), latch.output_frame, self.device_rate, session_rate)
     }
+    /// Session samples (at `session_rate`) from the recording latch `latch` to the output frame
+    /// `frame`, by the conversion [`Player::samples_since`] uses: a record-off's applied frame
+    /// ([`ActionResult::RecordingStopped`]) becomes the pass's latch-relative end (ADR 0069
+    /// section 1.5).
+    pub fn samples_to(&self, latch: record::start::Point, frame: u64, session_rate: u32) -> Option<Samples> {
+        latch_offset(frame, latch.output_frame, self.device_rate, session_rate)
+    }
     /// The browser's preview player (#211): outside the plan and the session.
     pub fn preview(&self) -> Option<&crate::preview::Preview> {
         self.preview.as_ref()

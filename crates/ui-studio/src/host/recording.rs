@@ -57,6 +57,7 @@ impl StudioApp {
         let from = play.map(|(from, _, _)| from);
         let start = RecordStart { ticket: reader.ticket(), from, count_in: count_in.filter(|_| from.is_some()) };
         self.admission.pass_reader = Some(reader);
+        self.admission.pass_end = None;
         if let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
         }
@@ -454,9 +455,28 @@ impl StudioApp {
         let Some(p) = &self.player else {
             return Some(RecordClock { start: self.record_start, reach: self.engine.transport.position.saturating_add(self.sim_laps) });
         };
-        let latch = self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).or_else(|| p.midi_recording_latch())?;
+        let latch = self.pass_latch()?;
         let since = p.samples_since(latch, self.engine.session().sample_rate.hz())?;
         Some(RecordClock { start: latch.position.sample, reach: latch.position.sample.saturating_add(since.max(0)) })
+    }
+
+    /// The applied latch of the pass under way (the audio take's, else the MIDI pass's: they share
+    /// one), `None` before it latched or with no Player.
+    fn pass_latch(&self) -> Option<transit_playback::record::start::Point> {
+        let p = self.player.as_ref()?;
+        self.recorder.as_ref().and_then(transit_playback::record::Recorder::applied_start).or_else(|| p.midi_recording_latch())
+    }
+
+    /// The record-off that ended a pass while playback continued was applied at output frame
+    /// `frame` (its receipt, ADR 0069 section 1.5): the pass's end, latch-relative in session
+    /// samples by the conversion the pass clock uses. Only for the pass under way, whose record
+    /// start is `ticket`: a receipt naming another pass's ticket never sets this pass's end.
+    pub(crate) fn note_record_off_applied(&mut self, ticket: transit_playback::record::start::Ticket, frame: u64) {
+        if self.admission.pass_reader.as_ref().map(transit_playback::record::start::Reader::ticket) != Some(ticket) {
+            return;
+        }
+        let (Some(p), Some(latch)) = (&self.player, self.pass_latch()) else { return };
+        self.admission.pass_end = p.samples_to(latch, frame, self.engine.session().sample_rate.hz()).map(|end| end.max(1));
     }
 
     /// Where the pass under way latched and how far it has run, laps included, as of now: the
@@ -557,14 +577,17 @@ impl StudioApp {
         self.punch = None;
         self.autosaved_rev = 0;
         let tracked = self.record_clock.take();
-        let end = tracked.map_or(self.engine.transport.position, |c| c.reach);
+        // A pass punched out while playback continued ends at its record-off's applied frame
+        // (ADR 0069 section 1.5), whatever the clock, the take files or the MIDI captured since.
+        let applied = self.admission.pass_end.take();
+        let end = applied.map_or_else(|| tracked.map_or(self.engine.transport.position, |c| c.reach), |e| plan.start.saturating_add(e));
         // The pass's end, once for every track, audio and MIDI, so they all decide from it whether
         // the transport wrapped (#567). Stop, the take files and the last MIDI event,
-        // whichever is furthest.
+        // whichever is furthest; the applied frame alone for a pass punched out.
         let rate = self.engine.session().sample_rate.hz();
         let files = finished.as_ref().map(|(takes, _)| transit_engine::io::takes_end(&self.engine, takes.iter().map(|(_, p)| p.as_path())));
         let played = midi.as_ref().and_then(|m| m.timed(rate).iter().map(|(offset, _)| offset.saturating_add(1)).max());
-        plan.end = Some([Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max));
+        plan.end = Some(applied.unwrap_or_else(|| [Some(end - plan.start), files.flatten(), played].into_iter().flatten().fold(1, Samples::max)));
         let pushes = self.engine.undo_pushes();
         // The placement's report, built here and said once at the end (tables E).
         let mut report = String::new();
@@ -580,9 +603,17 @@ impl StudioApp {
                 plan.midi_journal = Some(j.path().to_path_buf());
             }
         }
-        let events: Vec<_> =
+        let mut events: Vec<_> =
             midi.as_ref().map(|m| m.timed(rate).iter().filter_map(|(offset, e)| rec_event(*offset, e)).collect()).unwrap_or_default();
-        let midi_end = tracked.map_or_else(|| self.position().max(plan.start), |c| c.reach.max(plan.start));
+        // The MIDI cut and the audio cut use the one end: what was stamped at or after it lies
+        // past the punch-out (ADR 0069 section 1.5).
+        if let Some(applied) = applied {
+            events.retain(|e| e.offset < applied);
+        }
+        let midi_end = match applied {
+            Some(_) => end,
+            None => tracked.map_or_else(|| self.position().max(plan.start), |c| c.reach.max(plan.start)),
+        };
         let (takes, problem) = finished.unwrap_or((Vec::new(), None));
         let new_take = self.takes_over(&plan, &takes, end);
         // The audio and the MIDI are numbered as one pass, from the session before either is
