@@ -179,6 +179,7 @@ fn a_bend_ramp_writes_exact_14_bit_steps_replaces_its_span_and_undoes_in_one_ste
     e.execute("midi.cc_add", &json!({"clip":clip.0,"kind":"pitch_bend","tick":240,"value":77})).unwrap();
     e.execute("midi.cc_add", &json!({"clip":clip.0,"kind":"pitch_bend","tick":240,"value":55,"channel":1})).unwrap();
     e.execute("midi.cc_add", &json!({"clip":clip.0,"kind":"pitch_bend","tick":2000,"value":99})).unwrap();
+    e.execute("midi.cc_add", &json!({"clip":clip.0,"tick":480,"controller":1,"value":42})).unwrap();
     let before = points(&e, clip);
     let undo = e.undo_pushes();
     let r = e
@@ -189,10 +190,11 @@ fn a_bend_ramp_writes_exact_14_bit_steps_replaces_its_span_and_undoes_in_one_ste
         .unwrap();
     assert_eq!(r["points"], 5);
     assert_eq!(e.undo_pushes(), undo + 1);
-    let ch0: Vec<(i64, i32)> = points(&e, clip).iter().filter(|c| c.channel == 0).map(|c| (c.tick, c.value)).collect();
+    let ch0: Vec<(i64, i32)> = points(&e, clip).iter().filter(|c| c.channel == 0 && c.kind == CtrlKind::PitchBend).map(|c| (c.tick, c.value)).collect();
     // -8192 + 16383 * k / 4, rounded half away from zero: -4096 (-4096.25), -1 (-0.5), 4095 (4095.25).
     assert_eq!(ch0, [(0, -8192), (240, -4096), (480, -1), (720, 4095), (960, 8191), (2000, 99)]);
     assert!(points(&e, clip).contains(&CtrlEvent { tick: 240, channel: 1, kind: CtrlKind::PitchBend, value: 55 }), "another channel is kept");
+    assert!(points(&e, clip).contains(&CtrlEvent { tick: 480, channel: 0, kind: CtrlKind::Cc(1), value: 42 }), "another kind in the span is kept");
     let undo = e.undo_pushes();
     for bad in [
         json!({"kind":"pitch_bend","from_tick":960,"to_tick":960,"from_value":0,"to_value":0,"step":1}),
