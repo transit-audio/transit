@@ -342,9 +342,16 @@ impl StudioApp {
                 continue;
             }
             match action {
-                Action::Stop | Action::Pause | Action::Exit => {
+                Action::Stop | Action::Pause => {
                     running = false;
                     recording = false;
+                }
+                // Record Exit follows the Record button (ADR 0069 section 1.4): a latched pass is
+                // punched out and playback continues. It ends recording for the rest of the batch,
+                // so a second Exit there is not taken as a new Record.
+                Action::Exit => {
+                    recording = false;
+                    running = self.running_after_record();
                 }
                 Action::Play | Action::Continue => {
                     running = self.running_after_start();
@@ -506,7 +513,7 @@ pub(crate) fn settings(app: &mut StudioApp, ui: &mut egui::Ui) -> Drawn {
     if changed {
         app.midi_transport_prefs_changed();
     }
-    let note = ui.add(egui::Label::new("MMC Record Exit ends recording and stops playback; it does not punch out and continue playing.").wrap());
+    let note = ui.add(egui::Label::new("MMC Record Exit punches out and playback continues, as Record does while recording.").wrap());
     drawn.push((String::new(), "midi_note", note.rect));
     ui.separator();
     // The outputs (ADR 0043 amendment 2026-12-07 (2), item 5, layout A), then the Learn block.
