@@ -379,7 +379,7 @@ pub mod offline_render;
 pub use offline_render::{Issue as PluginIssueKind, PluginIssue, issue_entry};
 
 mod bounce;
-pub use bounce::{Bounce, BounceOptions, Bounced, bounce_stems, bounce_stems_with};
+pub use bounce::{Bounce, BounceOptions, Bounced, bounce_stems, bounce_stems_reporting, bounce_stems_with};
 mod consolidated;
 pub use consolidated::{ConsolidatedBounce, ConsolidatedBounced, bounce_consolidated, consolidated_range};
 

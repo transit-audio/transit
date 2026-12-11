@@ -143,11 +143,18 @@ impl ConsolidatedBounce {
     /// A stop/error report that names every file already completed.
     pub fn report_stopped(&self, reason: &str) -> String {
         let written = self.written();
-        if written.is_empty() {
+        let mut text = if written.is_empty() {
             reason.to_string()
         } else {
             format!("{reason}; completed files: {}", written.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", "))
+        };
+        // ADR 0018 D.4: and the stems not written. Only once a stem was written, so a stop before
+        // any file reads as it always did.
+        let left: Vec<String> = self.tracks.iter().skip(self.next).filter_map(|t| t.stem.as_ref()).map(|p| p.display().to_string()).collect();
+        if !written.is_empty() && !left.is_empty() {
+            text.push_str(&format!("; not written: {}", left.join(", ")));
         }
+        text
     }
 
     /// What the current stem waits for ("Waiting for <plug-in>: …", ADR 0018 E.2).
