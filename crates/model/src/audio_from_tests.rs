@@ -275,3 +275,27 @@ fn a_route_without_an_output_index_loads_disconnected_with_a_note() {
     let kick_saved = saved["tracks"].as_array().unwrap().iter().find(|t| t["name"] == "Kick").unwrap();
     assert!(kick_saved["audio_from"]["output"].get("index").is_none(), "saved without the index: {kick_saved}");
 }
+
+/// Decision 4.1 (M3): the outputs a host keeps active are every connected route naming the source,
+/// whatever the receiving track's state (muted, inactive, frozen); a parked route, a route of
+/// another source and a disconnected one (the slot holds another plug-in) activate nothing.
+#[test]
+fn the_routed_outputs_follow_the_routes_not_the_receivers_state() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let other = source(&mut s, "Keys");
+    let snare = receiver(&mut s, drums, 1, "Snare");
+    let hat = receiver(&mut s, drums, 2, "Hat");
+    let tom = receiver(&mut s, drums, 3, "Tom");
+    receiver(&mut s, other, 4, "Pad");
+    let parked = receiver(&mut s, drums, 5, "Parked");
+    s.track_mut(parked).unwrap().audio_from.as_mut().unwrap().parked = true;
+    s.track_mut(snare).unwrap().mixer.mute = true;
+    s.track_mut(hat).unwrap().inactive = true;
+    s.track_mut(tom).unwrap().freeze = Some(Frozen { source: SourceId(9), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+    let at = |s: &Session, id| s.track_index(id).unwrap();
+    assert_eq!(s.routed_outputs(at(&s, drums)), vec![1, 2, 3]);
+    assert_eq!(s.routed_outputs(at(&s, other)), vec![4]);
+    s.track_mut(drums).unwrap().instrument = Some(Insert::new("vst3:another"));
+    assert!(s.routed_outputs(at(&s, drums)).is_empty(), "a replaced plug-in disconnects its routes");
+}

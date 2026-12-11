@@ -361,6 +361,19 @@ impl Session {
         self.tracks.iter().find(|t| t.audio_from.as_ref().is_some_and(|a| !a.parked && a.names(source, slot, output)))
     }
 
+    /// The outputs routed from the instrument of the track at index `source` (decision 4.1): the
+    /// output index of every connected route naming it, whatever the receiving track's state
+    /// (frozen, inactive, muted, or its edge cut as a loop on load), in session order. A parked or
+    /// disconnected route activates nothing. What a host keeps active beside its main and sidechain
+    /// buses; the mix's taps are the subset it reads ([`Session::output_taps`]).
+    #[must_use]
+    pub fn routed_outputs(&self, source: usize) -> Vec<u32> {
+        (0..self.tracks.len())
+            .filter(|&i| self.audio_route_state(i) == AudioRouteState::Connected { source })
+            .filter_map(|i| self.tracks.get(i)?.audio_from.as_ref().map(|a| a.output.index))
+            .collect()
+    }
+
     /// Whether any track has the field (the `plugin_outputs` need, decision 1.5).
     #[must_use]
     pub fn has_audio_routes(&self) -> bool {
