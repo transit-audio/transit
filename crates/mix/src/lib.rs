@@ -169,6 +169,9 @@ mod plan_render_tests;
 mod plan_tests;
 mod rack;
 mod render_pool;
+/// ADR 0068 installment M3: the routed outputs handed to the instrument.
+#[cfg(test)]
+mod route_outputs_tests;
 mod routing;
 #[cfg(test)]
 mod same_time_order_tests;
@@ -727,6 +730,11 @@ struct Strip {
     /// track reads. Empty for every strip whose instrument feeds no track.
     outs: Vec<transit_dsp::OutputTap>,
     out_busses: Vec<BusId>,
+    /// Plan mode: every output the session routes from its instrument (ADR 0068 decision 4.1), a
+    /// superset of `outs`' indices (a frozen receiver's or a loop-cut route's output is routed but
+    /// not read). Handed to the instrument at the start of every block it renders
+    /// ([`Plugin::route_outputs`]), so a host that activates outputs follows a route made or cleared.
+    out_set: transit_dsp::OutputSet,
     /// This block's latency at the instrument slot (its MIDI effect chain's provisioned figure and
     /// the instrument's own, ADR 0068 decision 2.5): the arrival of every taken output.
     head: usize,
@@ -999,6 +1007,7 @@ impl Strip {
             ext: None,
             outs: Vec::new(),
             out_busses: Vec::new(),
+            out_set: transit_dsp::OutputSet::NONE,
             head: 0,
             panic: None,
             rendered: strip_pool::Stamp::default(),

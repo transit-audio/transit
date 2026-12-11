@@ -163,6 +163,7 @@ impl PlanCompiler {
                 st.outs.push(transit_dsp::OutputTap { index: key.index, buf: vec![vec![0.0; block]; width] });
                 st.out_busses.push(bus);
             }
+            st.out_set = transit_dsp::OutputSet::from_indices(s.routed_outputs(*ti));
             st.sink_routes = desc.sink_routes.get(si).cloned().unwrap_or_default();
             st.input_route = desc.input_routes.get(si).cloned().flatten();
             st.key_pre = desc.keys.iter().any(|k| k.pre && k.from == KeyEnd::Strip(si as u16));

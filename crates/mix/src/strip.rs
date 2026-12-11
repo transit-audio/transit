@@ -253,6 +253,9 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     e.deliver(&mut *inst.plugin, live.frame, frames);
                     e.flush_fx(&mut *inst.plugin, &mut strip.midi_fx);
                 }
+                // The outputs the session routes from it, before the call (ADR 0068 decision 4.1): a
+                // host that activates outputs (VST3) re-prepares on its main thread when they change.
+                inst.plugin.route_outputs(strip.out_set);
                 // The taken outputs come from the same call as the main output (ADR 0068 decision
                 // 2.3); an instrument whose outputs no track takes is called as before.
                 if strip.buf.len() >= 2 {

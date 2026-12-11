@@ -349,6 +349,8 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // read (silenced, then written by the instrument); their buses and widths are configuration.
         outs,
         out_busses,
+        // The routed set handed to the instrument (ADR 0068 decision 4.1): configuration.
+        out_set,
         // This block's instrument-slot latency, set before any reader in the block.
         head: _,
         // Scope assertion: a retained panic payload fails before any comparison (below).
@@ -418,6 +420,7 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
                 w.usize(o.buf.len());
                 w.u64(b.0);
             }
+            w.u64(out_set.bits());
             w.usize(midi_provision.len());
             for (uid, latency) in midi_provision {
                 w.u64(*uid);
