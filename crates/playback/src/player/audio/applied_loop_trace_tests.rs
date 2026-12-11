@@ -66,6 +66,8 @@ pub(super) struct Trace {
     pub(super) gaps: u64,
     /// The port's counts at the end.
     pub(super) counts: crate::player::midi_out::sync::Counts,
+    /// Every output frame whose left sample is not silent, with that sample.
+    pub(super) heard: Vec<(u64, f32)>,
 }
 
 /// A device clock fit through `frame`: observations every 4 ms (192 frames) on the exact nominal
@@ -110,7 +112,15 @@ pub(super) fn run(config: PortConfig, script: &[(u64, Action)], frames: u64) -> 
 
 /// [`run`] on `session`; each record is scheduled with the tempo map of its own plan.
 pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64) -> Trace {
+    run_compensated(session, config, script, frames, 0)
+}
+
+/// [`run_session`] on a session whose plan has `compensation` samples of delay compensation (the
+/// first Start record must carry exactly that).
+pub(super) fn run_compensated(session: Session, config: PortConfig, script: &[(u64, Action)], frames: u64, compensation: u64) -> Trace {
+    let expected = compensation;
     let mut session = session;
+    let mut heard = Vec::new();
     let mut maps: std::collections::HashMap<transit_mix::PlanGeneration, std::sync::Arc<TempoMap>> = std::collections::HashMap::new();
     let mut records = Vec::new();
     let (control, mut audio, _shared) = super::super::tests::fixture_session(48_000, std::sync::Arc::new(session.clone()));
@@ -189,7 +199,9 @@ pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, 
             }
         }
         clock_through(&mut audio, frame);
-        fill(&mut audio, 128);
+        let mut out = [0.0f32; 256];
+        audio.fill(&mut out, 2, &mut crate::plan_bridge::callback_scope(), &mut crate::action_lane::callback_scope()).unwrap();
+        heard.extend((0..128).filter(|&i| out[2 * i] != 0.0).map(|i| (frame + i as u64, out[2 * i])));
         control.service(&mut super::super::tests::make);
         // The control side's notices, collected so session requests get their credits back.
         let mut notices = [None; 16];
@@ -223,10 +235,10 @@ pub(super) fn run_session(session: Session, config: PortConfig, script: &[(u64, 
     let end = host_of(base + frames);
     advance(&mut sender, &mut now, end, &mut sent);
     let (host, position, compensation) = origin.expect("a Start record");
-    assert_eq!(compensation, 0, "the fixture plan has no delay compensation");
+    assert_eq!(compensation, expected, "the fixture plan's delay compensation");
     let (gaps, counts) = (sender.counts(port).gaps, sender.counts(port));
     control.retire(audio.plans, audio.actions);
-    Trace { sent, origin_ns: host, origin: position, records, gaps, counts }
+    Trace { sent, origin_ns: host, origin: position, records, gaps, counts, heard }
 }
 
 /// What a receiver does: the step (sixteenth, counted from bar 1) it plays and when.
