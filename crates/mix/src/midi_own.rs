@@ -159,6 +159,10 @@ pub struct MidiOwnership {
     /// A recording latch cleared cursors in force (and no offset): the external output ends only
     /// what it holds of the track that the track no longer sounds.
     latched: bool,
+    /// The pedal slots (destination channels, the track's own clips) that what the cursors a
+    /// recording latch cleared had sent holds down: each goes up at the next block unless the
+    /// track's clips hold it down where they play on ([`owned_events`]).
+    latch_pedals: u64,
     /// The continued time-locked MIDI clips (ADR 0066 sections 3 and 7; at most two, as a
     /// crossfade's): each placed by its own fractional base ([`crate::midi_entry`]), its clip's
     /// cursor quiet for the ordinary walk.
@@ -375,6 +379,7 @@ impl MidiOwnership {
         self.time_offset = 0;
         self.jumped = false;
         self.latched = false;
+        self.latch_pedals = 0;
         self.entries = [None; 2];
     }
 
@@ -404,14 +409,37 @@ impl MidiOwnership {
         self.entries.map(|e| e.map(|e| e.id))
     }
 
-    /// A recording latch on the external output (ADR 0066 sections 5 and 7): [`Self::clear`], and
-    /// a time offset that was not 0 is reported once as a jump ([`Self::take_jumped`]); cursors in
-    /// force (offs they owed would go unsent) are reported once as a latch ([`Self::take_latched`]).
-    fn clear_latch(&mut self) {
+    /// A recording latch on the external output of `t` in `s` (ADR 0066 sections 5 and 7):
+    /// [`Self::clear`], and a time offset that was not 0 is reported once as a jump
+    /// ([`Self::take_jumped`]); cursors in force (offs they owed would go unsent) are reported once
+    /// as a latch ([`Self::take_latched`]), and the pedals what they sent holds down are kept, to
+    /// go up at the next block unless the track holds them there (an entry's pedal-up lay ahead in
+    /// it and the plain walk will not send it).
+    fn clear_latch(&mut self, s: &Session, t: &Track) {
         let jumped = self.time_offset != 0 || self.jumped;
         let latched = self.holding || self.latched;
+        let pedals = if self.holding { self.pedals_down(s, t) } else { 0 } | self.latch_pedals;
         self.clear();
         (self.jumped, self.latched) = (jumped, latched && !jumped);
+        self.latch_pedals = pedals;
+    }
+
+    /// The pedal slots of `t`'s destination that what the cursors mark sent holds down, per clip of
+    /// the track's own (the external output plays no rack): through its cursor, an entry's as the
+    /// entry placed it. A suppressed clip whose entry ended released its own at that end.
+    fn pedals_down(&self, s: &Session, t: &Track) -> u64 {
+        let (dest, rtp) = (Destination::of(t), Rtp::of(s, t));
+        let mut bits = 0;
+        for (slot, cursor) in self.slots.iter().enumerate().take(self.own) {
+            let Some(Cursor { sent: Some(k), quiet, .. }) = cursor else { continue };
+            let Some(clip) = t.clips().get(slot) else { continue };
+            bits |= match self.entry(slot) {
+                Some(e) => crate::midi_entry::pedals_through(s, t, clip, e, *k, dest),
+                None if *quiet => 0,
+                None => held_through(s, clip, rtp, Some(*k), dest),
+            };
+        }
+        bits
     }
 
     /// Whether a recording latch cleared the track's cursors since the last call (the external
@@ -742,6 +770,16 @@ fn held_through(s: &Session, clip: &Clip, rtp: Rtp, sent: Option<ClipKey>, dest:
     (0..).zip(held.iter()).filter(|(_, h)| matches!(h, Some((_, true, _)))).fold(0, |bits, (p, _)| bits | (1u64 << p))
 }
 
+/// The pedal slots of `t`'s destination that its clips hold down at `pos` as `s` places them: each
+/// unmuted clip sounding there, through its pedal events before `pos`.
+fn pedals_at(s: &Session, t: &Track, pos: Samples) -> u64 {
+    let (dest, rtp, c) = (Destination::of(t), Rtp::of(s, t), pos.saturating_sub(midi_offset(s, t)));
+    t.clips().iter().filter(|x| !x.muted && grid_start(s, x) <= c && c < x.end()).fold(0, |bits, clip| {
+        let held = pedal_state_before(s, clip, rtp, c.min(crate::midi::grid_end(s, clip)), dest);
+        (0..).zip(held.iter()).filter(|(_, h)| matches!(h, Some((_, true, _)))).fold(bits, |b, (p, _)| b | (1u64 << p))
+    })
+}
+
 /// Whether two plans' clips hold the same music for ownership (ADR 0066 section 3, revisions 8
 /// and 9): compared in musical coordinates, never in the sample fields a tempo edit's retime
 /// rewrites: the events, the mute, the start tick (the start sample for a time-locked clip), the
@@ -797,6 +835,17 @@ pub(crate) fn owned_events(
         }
     }
     own.retired = [0; 2];
+    if own.latch_pedals != 0 {
+        // After a recording latch: the pedals the cleared cursors held down go up, but for those the
+        // track's clips hold down where it plays on.
+        let up = own.latch_pedals & !pedals_at(s, t, pos);
+        own.latch_pedals = 0;
+        for p in (0..64).filter(|p| up & (1u64 << p) != 0) {
+            let event = ClipEvent::Control([0xB0, pedal_slot_cc(p), 0], (p / 4) as u8);
+            deliver(0, false, event);
+            own.note(frame, &event);
+        }
+    }
     let end = pos.saturating_add(frames as i64);
     let n = (own.own, own.rack);
     if own.holding {
@@ -974,7 +1023,13 @@ impl MixEngine {
     pub fn clear_continuation(&mut self) {
         if let Some(plan) = self.plan.as_deref_mut() {
             plan.tables.strips.iter_mut().for_each(crate::continuation::clear_latched);
-            plan.external.iter_mut().for_each(|(_, o)| o.clear_latch());
+            let s = &*plan.session;
+            for (id, o) in plan.external.iter_mut() {
+                match s.track(*id) {
+                    Some(t) => o.clear_latch(s, t),
+                    None => o.clear(),
+                }
+            }
         }
         if let Some(pool) = self.pool.as_mut() {
             pool.mark_away(crate::strip_pool::PENDING_CONTINUATION);

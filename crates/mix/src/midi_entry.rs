@@ -397,6 +397,18 @@ fn pedals_held(
     last.map(|l| l.and_then(|(_, held, recorded)| held.then_some(recorded)))
 }
 
+/// The pedal slots of `dest` that the entry holds down through the cursor key `sent` (its pedal
+/// events up to the last tick the cursor marks sent, as the entry places them).
+pub(crate) fn pedals_through(s: &Session, t: &Track, clip: &Clip, e: &MidiEntry, sent: ClipKey, dest: Destination) -> u64 {
+    let ClipContent::Midi { sequence } = &clip.content else { return 0 };
+    if clip.muted {
+        return 0;
+    }
+    let cut = e.at(s, sent.tick.saturating_add(1) as f64).min(e.cut(s));
+    let held = pedals_held(s, clip, sequence, e, Rtp::of(s, t), cut, dest);
+    (0..).zip(held.iter()).filter(|(_, r)| r.is_some()).fold(0, |bits, (p, _)| bits | (1u64 << p))
+}
+
 /// The notes the entry still owes an off for (its on at or below `sent` in clip order, its off above
 /// it), as (pitch, recorded channel): the #556 edit release keeps them sounding.
 pub(crate) fn owed_offs(s: &Session, t: &Track, clip: &Clip, e: &MidiEntry, sent: ClipKey, mut visit: impl FnMut(u8, u8)) {
