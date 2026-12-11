@@ -58,7 +58,7 @@ impl IPluginFactoryTrait for Factory {
         } else if cid == EVENTS_CID {
             ComWrapper::new(Synth { events: true, ..Synth::new() }).to_com_ptr::<FUnknown>()
         } else {
-            notes::create(&cid)
+            notes::create(&cid).or_else(|| outputs::create(&cid))
         };
         match unknown {
             Some(u) => {

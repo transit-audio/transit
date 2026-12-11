@@ -104,6 +104,9 @@ pub(crate) const CLASSES: [(TUID, &str, &str, &str); 13] = {
     ]
 };
 
+#[cfg(all(feature = "outputs", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses"))))]
+pub(crate) const CLASSES: [(TUID, &str, &str, &str); 1] = [(crate::outputs::MULTI_OUT_CID, MODULE, "Fixture Multi Out", "Instrument|Synth")];
+
 /// The buses a class declares.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Shape {

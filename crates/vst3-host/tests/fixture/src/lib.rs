@@ -61,6 +61,7 @@ mod factory;
 mod generator;
 mod midi_mapping;
 mod notes;
+mod outputs;
 mod plug_view;
 
 use std::ffi::{c_char, c_int, c_void};
@@ -627,13 +628,14 @@ impl Class for Factory {
 
 /// The classes this binary lists: the default four, or the sidechain pair (feature `sidechain`),
 /// or one of the scan-probe sets of `notes.rs` (features `notes`, `note-effects`, `probe-failures`,
-/// `edges`), or the bus-limit pair of `notes.rs` (feature `buses`, #298).
-#[cfg(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses"))]
+/// `edges`), or the bus-limit pair of `notes.rs` (feature `buses`, #298), or the multi-output
+/// instrument of `outputs.rs` (feature `outputs`, ADR 0068).
+#[cfg(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses", feature = "outputs"))]
 use notes::CLASSES;
-#[cfg(all(feature = "sidechain", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses"))))]
+#[cfg(all(feature = "sidechain", not(any(feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses", feature = "outputs"))))]
 const CLASSES: [(TUID, &str, &str, &str); 2] =
     [(KEYED_CID, "Audio Module Class", "Fixture Sidechain", "Fx"), (PICKY_CID, "Audio Module Class", "Fixture Sidechain Picky", "Fx")];
-#[cfg(not(any(feature = "sidechain", feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses")))]
+#[cfg(not(any(feature = "sidechain", feature = "notes", feature = "note-effects", feature = "probe-failures", feature = "edges", feature = "buses", feature = "outputs")))]
 const CLASSES: [(TUID, &str, &str, &str); 4] = [
     (GAIN_CID, "Audio Module Class", "Fixture Gain", "Fx"),
     (GAIN_CTRL_CID, "Component Controller Class", "Fixture Gain", ""),
