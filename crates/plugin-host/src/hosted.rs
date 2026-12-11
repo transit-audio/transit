@@ -237,6 +237,15 @@ impl Plugin for Hosted {
     fn has_key_input(&self) -> bool {
         self.inner.as_ref().is_some_and(|p| p.has_key_input())
     }
+    fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
+        self.inner.as_ref().map_or_else(Vec::new, |p| p.outputs())
+    }
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        match &mut self.inner {
+            Some(p) => p.process_outputs(io, taps, frames),
+            None => transit_dsp::silence_taps(taps, frames),
+        }
+    }
     fn latency(&self) -> usize {
         self.inner.as_ref().map_or(0, |p| p.latency())
     }

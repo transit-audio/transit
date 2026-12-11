@@ -545,6 +545,43 @@ pub fn map_key_channels(src: &[Vec<f32>], dst: &mut [Vec<f32>], start: usize, n:
     }
 }
 
+/// One audio output a plug-in declares beyond its main one (ADR 0068 decision 1.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputDesc {
+    /// Its index among the plug-in's declared output buses, the main one included (the main is 0).
+    pub index: u32,
+    /// The CLAP port's stable id; `None` for formats without one.
+    pub id: Option<u32>,
+    /// Its declared name.
+    pub name: String,
+    /// Its declared width.
+    pub channels: u16,
+}
+
+/// A taken output's buffers for one call of [`Plugin::process_outputs`]: planned by the mix at plan
+/// time (one planar buffer of the output's width and the plan's largest block), never resized on the
+/// audio thread.
+#[derive(Debug, Default)]
+pub struct OutputTap {
+    /// The declared output to write (an [`OutputDesc::index`]).
+    pub index: u32,
+    /// Its channels, each at least the block long.
+    pub buf: Vec<Vec<f32>>,
+}
+
+/// Zeroes the first `frames` of every channel of every tap (the silence a skipped block writes).
+/// Allocation-free.
+pub fn silence_taps(taps: &mut [OutputTap], frames: usize) {
+    for t in taps {
+        for c in &mut t.buf {
+            let n = frames.min(c.len());
+            if let Some(c) = c.get_mut(..n) {
+                c.fill(0.0);
+            }
+        }
+    }
+}
+
 /// A realtime audio processor or instrument.
 ///
 /// Contract: `process` never allocates or panics. It processes `min(frames, io[c].len())` frames
@@ -585,6 +622,24 @@ pub trait Plugin: Send {
     /// detectors and hosted plug-ins that declare an auxiliary input say so; the default is no.
     fn has_key_input(&self) -> bool {
         false
+    }
+    /// The plug-in's declared audio outputs beyond the main one (ADR 0068 decision 2.3), in the
+    /// format's order, each with its key, name and width. Asked on the control thread (it
+    /// allocates), after the instance is prepared and its saved state restored, so the routes are
+    /// resolved against the layout it will play (decision 4.5). The default, and every built-in:
+    /// none.
+    fn outputs(&self) -> Vec<OutputDesc> {
+        Vec::new()
+    }
+    /// [`Plugin::process`] that also writes the taken outputs (ADR 0068 decision 2.3): each tap's
+    /// buffers receive the declared output `tap.index`, `frames` samples per channel, in the same
+    /// call as the main output in `io`. Every tap is written every call: a host that skips the
+    /// block (parked, busy, inactive, failed, contained) writes silence into every tap, as it does
+    /// into the main output. Same real-time contract as `process`. The default processes the main
+    /// output and silences every tap (a plug-in that declares no outputs is never given one).
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [OutputTap], frames: usize) {
+        self.process(io, frames);
+        silence_taps(taps, frames);
     }
     /// Processing latency in samples (for delay compensation).
     fn latency(&self) -> usize {
