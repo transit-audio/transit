@@ -338,6 +338,29 @@ pub fn modal_with(ctx: &egui::Context, id: egui::Id, ask: &Ask<'_>, primary: Pri
     choice.or(keys)
 }
 
+/// A modal that asks nothing (#789, the closing dialog): the modal's frame, width and scrim, the
+/// title (Sans 600 13) and a detail line (Sans 12 `text.muted`, wrapped), no footer and no buttons.
+/// It reads no key: Escape and Enter do nothing, and it stays until the app stops drawing it.
+/// Returns its layout (also stored for [`modal_layout`]).
+pub fn status_modal(ctx: &egui::Context, id: egui::Id, title: &str, detail: &str) -> ModalLayout {
+    let t = &TOKENS;
+    let frame = modal_frame(t);
+    let inner_w = c::MODAL_WIDTH - 2.0 * c::MODAL_PADDING[1] - 2.0 * frame.stroke.width;
+    let mut layout = ModalLayout { fill: t.surface_panel, edge: t.line_strong, scrim: t.overlay, ..ModalLayout::default() };
+    let shown = raw_modal(ctx, id).frame(frame).show(ctx, |ui| {
+        ui.set_width(inner_w);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let q = ui.label(egui::RichText::new(title).font(c::QUESTION_FONT.font_id(ui.ctx())).color(t.text));
+        layout.question = r4(q.rect);
+        let d = ui.add(egui::Label::new(egui::RichText::new(detail).font(c::DETAIL_FONT.font_id(ui.ctx())).color(t.text_muted)).wrap());
+        layout.detail = Some(r4(d.rect));
+        layout.detail_text = Some(detail.to_string());
+    });
+    layout.rect = r4(shown.response.rect);
+    ctx.data_mut(|d| d.insert_temp(modal_key(id), layout.clone()));
+    layout
+}
+
 /// The modal `id`'s keys this frame: Enter is the default button (when there is one), Escape is
 /// Cancel. Only the top modal reads them, and it consumes the key (#770: one press never answers
 /// a second dialog under it).
