@@ -271,6 +271,9 @@ pub struct Counts {
     pub late_runs: u64,
     /// That constant lateness of the latest such run, nanoseconds.
     pub late_run_ns: u64,
+    /// Runs dropped at the run limit, their clocks sent as a bridge before the run of the record
+    /// that dropped them (ADR 0066 section 6).
+    pub bridged: u64,
 }
 
 /// The guard update the caller is to request for the current configuration.

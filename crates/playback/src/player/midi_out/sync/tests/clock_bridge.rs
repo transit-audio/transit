@@ -248,6 +248,7 @@ fn a_lone_bridge_clock_sent_late_does_not_fault_the_port() {
     play.run_to_late(host(103_023) + 1_000_000_000, bridge - 1_000, 2_000_000);
     let counts = play.rig.sender.counts(0);
     assert_eq!((counts.faults, counts.missed, counts.gaps), (0, 0, 0), "no fault, nothing missed, no gap");
+    assert_eq!(counts.bridged, 1, "R7 was dropped and bridged");
     assert!(counts.ticks_late >= 1, "the bridge clock went late");
     let counted = receive(&play.wires);
     for (n, &(k, _)) in counted.iter().enumerate() {
