@@ -834,3 +834,29 @@ fn a_continued_clip_on_a_track_of_two_thousand_clips_is_found_in_one_step_per_bl
         assert!(steps <= 1, "a block: {steps} comparisons for one entry");
     }
 }
+
+/// Rule 1.5 on a ticks-timebase track: a tempo edit after the playhead moves nothing (R' equals R),
+/// so it continues and suppresses nothing, and a later edit of the clip sounding there in the same
+/// pass is heard at once, as today. Base failure: the sounding clip takes an entry and stays
+/// suppressed, so after the move the old copy plays on. Control: the `was == at` return in
+/// `Continuation::re_anchor` removed.
+#[test]
+fn a_tempo_edit_after_the_playhead_continues_nothing_and_a_later_clip_edit_is_heard() {
+    let (s, t) = session(120.0, true, &[(0.0, 0.0, 10.0)]);
+    let mut after = s.clone();
+    after.tempo.set_tempo(16 * 960, 60.0).unwrap();
+    let mut moved = after.clone();
+    clip_mut(&mut moved, t, 0).start = sec(1.0);
+    for block in [1, 97, 1024] {
+        let mut live = Live::new(&s, sec(3.5));
+        live.play_to(sec(4.0), block);
+        let (was, at) = live.tempo(&after);
+        assert_eq!(was, at, "an edit after the playhead moves nothing");
+        assert_eq!(live.continued(t), [None, None], "block {block}: nothing continued");
+        live.play(sec(0.25), block);
+        live.edit(&moved);
+        let (from, mark) = (live.pos, live.out.len());
+        live.play(sec(0.5), block);
+        same(&live.out[mark..], &heard(&moved, from, sec(0.5), block), &format!("block {block}: the moved clip heard"));
+    }
+}
