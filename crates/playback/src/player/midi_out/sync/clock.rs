@@ -346,17 +346,22 @@ impl Run {
     /// speed, loop, plan and compensation, with a presentation mapping, at or after the anchor in
     /// the same lap), it times every crossing not yet sent.
     fn respan(&mut self, span: &AppliedEvent) {
-        let a = &self.anchor;
-        let origin = |e: &AppliedEvent| Progression::new(e, &self.map, 0).map(|prog| prog.origin());
-        let same = span.host_ns.is_some()
-            && (span.epoch, span.speed, span.looped, span.sample_rate, span.device_rate, span.plan, span.compensation)
-                == (a.epoch, a.speed, a.looped, a.sample_rate, a.device_rate, a.plan, a.compensation)
-            && span.output_frame >= a.output_frame
-            && origin(span).zip(origin(a)).is_some_and(|(s, a)| s >= a);
-        if same {
+        if self.republished_by(span) {
             self.anchor = *span;
             self.approximate = false;
         }
+    }
+
+    /// `span` republishes this run's progression: the same transport epoch, rates, speed, loop, plan
+    /// and compensation, with a presentation mapping, at or after the anchor in the same lap.
+    fn republished_by(&self, span: &AppliedEvent) -> bool {
+        let a = &self.anchor;
+        let origin = |e: &AppliedEvent| Progression::new(e, &self.map, 0).map(|prog| prog.origin());
+        span.host_ns.is_some()
+            && (span.epoch, span.speed, span.looped, span.sample_rate, span.device_rate, span.plan, span.compensation)
+                == (a.epoch, a.speed, a.looped, a.sample_rate, a.device_rate, a.plan, a.compensation)
+            && span.output_frame >= a.output_frame
+            && origin(span).zip(origin(a)).is_some_and(|(s, a)| s >= a)
     }
 
     /// The deadline and period of the last tick this run still has to send before its end (its end
