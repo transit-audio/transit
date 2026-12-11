@@ -3,9 +3,9 @@ title: MIDI controller chase and same-time order: at one sample, note-offs and c
 -->
 # ADR 0071: MIDI controller chase and same-time order
 
-- **Status:** proposed 2026-12-10; judged settled 2026-12-10 after three rounds, its final findings corrected; awaiting the maintainer's answers to its three questions (D1 and D2 as limits or a narrow fix; CC 121 before an external chase; pedals in the external chase); not built.
+- **Status:** accepted 2026-12-11; proposed 2026-12-10 and judged settled 2026-12-10 after three rounds, its final findings corrected; the maintainer answered all three questions on 2026-12-11 (see Questions for the maintainer); not built.
 - **Date:** 2026-12-10
-- **Implementation:** not started. Installments in the Installments section.
+- **Implementation:** not started. Installments in the Installments section; installment 2 waits for no decision, only its turn in the table's order.
 - **Reopen when:** the maintainer asks for the narrow split fix named in question 1; clips gain per-note controllers (MPE or note expression); an external device is found to misbehave on a chase burst.
 
 ## Context
@@ -94,8 +94,8 @@ On a locate, a loop wrap and a start of playback (including a render's start), f
 
 **Known limits that stay.** The incumbents document nothing for either of the first two.
 
-- **D1, a split under a held pedal:** the right half plays with the pedal up from the cut. Workaround: draw a pedal-down at the right half's first tick, or move the pedal event so the half that needs it contains it.
-- **D2, a start trim past a controller or program:** the trimmed clip plays with the state in force on the track. Workaround: draw the value at the clip's first tick, or trim less.
+- **D1, a split under a held pedal** (accepted as a known limit for v0.8.0, 2026-12-11; the narrow fix is tracked for v0.8.1): the right half plays with the pedal up from the cut. Workaround: draw a pedal-down at the right half's first tick, or move the pedal event so the half that needs it contains it.
+- **D2, a start trim past a controller or program** (accepted as a known limit for v0.8.0, 2026-12-11; retained as an explicit follow-up): the trimmed clip plays with the state in force on the track. Workaround: draw the value at the clip's first tick, or trim less.
 - **The clip-end release in an exported MIDI file** (amended 2026-12-11): the clip-end release compares writes per destination channel and goes out on the recorded channel of the last write to that destination pedal. An exported MIDI file of an internal track therefore carries one release per pedal, not one per recorded channel: clip A holds sustain on channel 1, an overlapping clip B presses it later on channel 2, A ends first; the export has no CC 64 0 on channel 1, so a multitimbral receiver of the file holds channel 1's sustain. Playback on the instrument is right (one pedal, released at B's end).
 - **Released notes after a locate:** a note already released under a pedal before the locate point is not rebuilt. The chase restores the pedal, not the released note.
 - **Channels on an internal instrument:** every channel arrives on channel 1, so two channels' values of one controller meet there; the chase and, after installment 1, the clip-end release treat them the same way.
@@ -115,9 +115,9 @@ ADR 0069's U1b needs installment 1 (the same-time order and the destination-chan
 
 ## Questions for the maintainer (defaults chosen by what a musician expects)
 
-1. **D1 and D2: a narrow fix later, or expected behavior?** Default: accepted as known limits, since the incumbents document nothing and a secondary report shows the same loss elsewhere. Named here but not designed: a split could write one pedal-down at the right half's first tick when the pedal is down at the cut (one visible, editable event, at tick resolution).
-2. **CC 121 on an external destination before a chase.** Default: no. An internal instrument keeps it, as today.
-3. **Chase kinds.** Default: every kind C2 lists. Alternative: leave the pedals out of the chase on external destinations (one incumbent reportedly skips pedal-type controllers in its chase).
+1. **D1 and D2: a narrow fix later, or expected behavior?** Default: accepted as known limits, since the incumbents document nothing and a secondary report shows the same loss elsewhere. **Resolved 2026-12-11:** both are known limits for v0.8.0; the narrow D1 fix is tracked for v0.8.1 and D2 is retained as an explicit follow-up. Named here but not designed: a split could write one pedal-down at the right half's first tick when the pedal is down at the cut (one visible, editable event, at tick resolution).
+2. **CC 121 on an external destination before a chase.** Default: no. An internal instrument keeps it, as today. **Resolved 2026-12-11:** no.
+3. **Chase kinds.** Default: every kind C2 lists. Alternative: leave the pedals out of the chase on external destinations (one incumbent reportedly skips pedal-type controllers in its chase). **Resolved 2026-12-11:** yes, the chase covers pedals and every other kind C2 lists, to external hardware.
 
 ## History: the withdrawn designs and the judging rounds
 
