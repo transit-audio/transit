@@ -305,3 +305,33 @@ fn the_routed_outputs_follow_the_routes_not_the_receivers_state() {
     s.track_mut(drums).unwrap().instrument = Some(Insert::new("vst3:another"));
     assert!(s.routed_outputs(at(&s, drums)).is_empty(), "a replaced plug-in disconnects its routes");
 }
+
+/// Decision 1.1 (M3): a VST3 output is keyed by its bus index alone (no `id` written), resolves by
+/// index after a save and load, and activates its bus; a route saved with a CLAP instrument names
+/// that plug-in, so the same slot holding a VST3 instrument disconnects it (decision 3) and it
+/// activates nothing there, whatever its output index.
+#[test]
+fn a_vst3_output_is_keyed_by_index_and_a_clap_route_does_not_resolve_to_a_vst3_instrument() {
+    const VST3: &str = "vst3:0123456789ABCDEF0123456789ABCDEF";
+    let mut s = Session::default();
+    let drums = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums"));
+    s.track_mut(drums).unwrap().instrument = Some(Insert::new(VST3));
+    let snare = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Drums Snare"));
+    let key = OutputKey { index: 1, id: None, name: "Snare".into(), channels: 1 };
+    s.track_mut(snare).unwrap().audio_from =
+        Some(AudioFrom { track: drums, slot: SourceSlot::Instrument, plugin: VST3.into(), output: key, parked: false });
+    let text = s.to_json().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let output = &v["tracks"][1]["audio_from"]["output"];
+    assert!(output.get("id").is_none(), "no id written for a VST3 bus: {output}");
+    let back = Session::from_json(&text).unwrap();
+    let at = back.track_index(drums).unwrap();
+    assert_eq!(back.routed_outputs(at), vec![1], "resolved by its index");
+    let mut clap = back.clone();
+    let from = clap.track_mut(snare).unwrap().audio_from.as_mut().unwrap();
+    from.plugin = PLUGIN.into();
+    from.output.id = Some(101);
+    let i = clap.track_index(snare).unwrap();
+    assert_eq!(clap.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::Replaced));
+    assert!(clap.routed_outputs(at).is_empty(), "a CLAP route activates nothing on the VST3 instrument");
+}
