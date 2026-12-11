@@ -435,7 +435,6 @@ pub(crate) fn visit_clip_events(s: &Session, t: &Track, pos: Samples, frames: us
 /// Within one rank at one offset the visit order is the delivery order: clips in track order, a
 /// clip's controllers in stored order, and a note whose on and off share a sample on-then-off.
 fn visit_ranked_clip_events(s: &Session, t: &Track, dest: Destination, pos: Samples, frames: usize, mut visit: impl FnMut(usize, u8, ClipEvent)) {
-    let sr = s.sample_rate;
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
     // the block looks that far back into the clips.
     let offset = midi_offset(s, t);
@@ -446,106 +445,114 @@ fn visit_ranked_clip_events(s: &Session, t: &Track, dest: Destination, pos: Samp
     // pitch) must not have its new note killed by the old one's release, and a program, bend or
     // pedal on a note's own tick reaches the instrument before the note. Allocation-free.
     for clip in t.clips() {
-        if clip.muted {
-            continue;
-        }
-        let ClipContent::Midi { sequence } = &clip.content else { continue };
-        // A note-off is clamped to the grid end (at most `clip.end()`), which the half-open
-        // range excludes: when that sample is the first of this block the clip still has to be visited
-        // or the off is never sent and the note holds forever.
-        if clip.end() < pos || clip.start.min(grid_start(s, clip)) >= end {
-            continue;
-        }
-        let base = s.tempo.samples_to_ticks(clip.start, sr);
-        let rtp = Rtp::of(s, t);
-        let (dp, delay) = (rtp.transpose, rtp.delay);
-        let looping = midi_loop_frame(s, clip);
-        // The clip's grid end, once per clip: every point is tested against it.
-        let last = grid_end(s, clip);
-        let hides = left_edge_hides(clip);
-        for n0 in &sequence.notes {
-            let Some((n, on, off)) = played_note(s, last, base, rtp, n0, hides) else { continue };
-            note_spans(s, last, looping, on, off, pos, end, |on, off| {
-                if on >= pos && on < end {
-                    let at = usize::try_from(on - pos).unwrap_or(0);
-                    visit(at, RANK_ON, ClipEvent::On(n.pitch, n.velocity, n.release_velocity, n.channel));
-                }
-                if off >= pos && off < end {
-                    // The zero-sample exception: an off on its own on's sample stays right after
-                    // that on, in the note-on rank.
-                    let rank = if off == on { RANK_ON } else { RANK_OFF };
-                    let at = usize::try_from(off - pos).unwrap_or(0);
-                    visit(at, rank, ClipEvent::Off(n.pitch, n.release_velocity, n.channel));
+        visit_clip(s, t, clip, dest, pos, end, &mut visit);
+    }
+}
+
+/// One clip's events in `pos..end` (clip time, before the track's MIDI Track Offset) for
+/// [`visit_ranked_clip_events`], each with its [`same_time_rank`], clip-end releases tested on `dest`;
+/// `visit` gets offsets from `pos`.
+fn visit_clip(s: &Session, t: &Track, clip: &Clip, dest: Destination, pos: Samples, end: Samples, visit: &mut impl FnMut(usize, u8, ClipEvent)) {
+    if clip.muted {
+        return;
+    }
+    let ClipContent::Midi { sequence } = &clip.content else { return };
+    // A note-off is clamped to the grid end (at most `clip.end()`), which the half-open
+    // range excludes: when that sample is the first of this block the clip still has to be visited
+    // or the off is never sent and the note holds forever.
+    if clip.end() < pos || clip.start.min(grid_start(s, clip)) >= end {
+        return;
+    }
+    let sr = s.sample_rate;
+    let base = s.tempo.samples_to_ticks(clip.start, sr);
+    let rtp = Rtp::of(s, t);
+    let (dp, delay) = (rtp.transpose, rtp.delay);
+    let looping = midi_loop_frame(s, clip);
+    // The clip's grid end, once per clip: every point is tested against it.
+    let last = grid_end(s, clip);
+    let hides = left_edge_hides(clip);
+    for n0 in &sequence.notes {
+        let Some((n, on, off)) = played_note(s, last, base, rtp, n0, hides) else { continue };
+        note_spans(s, last, looping, on, off, pos, end, |on, off| {
+            if on >= pos && on < end {
+                let at = usize::try_from(on - pos).unwrap_or(0);
+                visit(at, RANK_ON, ClipEvent::On(n.pitch, n.velocity, n.release_velocity, n.channel));
+            }
+            if off >= pos && off < end {
+                // The zero-sample exception: an off on its own on's sample stays right after
+                // that on, in the note-on rank.
+                let rank = if off == on { RANK_ON } else { RANK_OFF };
+                let at = usize::try_from(off - pos).unwrap_or(0);
+                visit(at, rank, ClipEvent::Off(n.pitch, n.release_velocity, n.channel));
+            }
+        });
+    }
+    // A pedal the clip leaves held is released at its end, in the note-off rank, so a
+    // pedal-down at the same sample (the next clip's) follows it. Its own state is what
+    // it sounded: its points before its grid end. Pedals are compared per destination
+    // channel (ADR 0071): writes on two recorded channels that reach one destination
+    // channel are one pedal there.
+    let t_end = clip.end();
+    if t_end >= pos && t_end < end {
+        let mine = pedal_state_before(s, clip, rtp, last, dest);
+        for (slot, held) in mine.iter().enumerate() {
+            let Some((at, true, recorded)) = *held else { continue };
+            // The destination's pedal belongs to whichever clip wrote it last: only
+            // that clip's end releases it. Otherwise a later write (an up, or a down
+            // some overlapping clip will release itself) already decided the state.
+            let superseded = t.clips().iter().any(|other| {
+                let other_midi = matches!(other.content, ClipContent::Midi { .. });
+                // A clip whose tick grid starts at or after this end (its events sit on the grid, up to half a
+                // tick before `start`), or that ended before the press, cannot
+                // have written the pedal after it: not scanned. A scanned clip counts
+                // with what it sounds: its points before its grid end.
+                !std::ptr::eq(other, clip) && !other.muted && other_midi && grid_start(s, other) < t_end && other.end() > at && {
+                    let theirs = pedal_state_before(s, other, rtp, t_end.min(grid_end(s, other)), dest);
+                    matches!(theirs.get(slot), Some(Some((a, _, _))) if *a > at)
                 }
             });
-        }
-        // A pedal the clip leaves held is released at its end, in the note-off rank, so a
-        // pedal-down at the same sample (the next clip's) follows it. Its own state is what
-        // it sounded: its points before its grid end. Pedals are compared per destination
-        // channel (ADR 0071): writes on two recorded channels that reach one destination
-        // channel are one pedal there.
-        let t_end = clip.end();
-        if t_end >= pos && t_end < end {
-            let mine = pedal_state_before(s, clip, rtp, last, dest);
-            for (slot, held) in mine.iter().enumerate() {
-                let Some((at, true, recorded)) = *held else { continue };
-                // The destination's pedal belongs to whichever clip wrote it last: only
-                // that clip's end releases it. Otherwise a later write (an up, or a down
-                // some overlapping clip will release itself) already decided the state.
-                let superseded = t.clips().iter().any(|other| {
-                    let other_midi = matches!(other.content, ClipContent::Midi { .. });
-                    // A clip whose tick grid starts at or after this end (its events sit on the grid, up to half a
-                    // tick before `start`), or that ended before the press, cannot
-                    // have written the pedal after it: not scanned. A scanned clip counts
-                    // with what it sounds: its points before its grid end.
-                    !std::ptr::eq(other, clip) && !other.muted && other_midi && grid_start(s, other) < t_end && other.end() > at && {
-                        let theirs = pedal_state_before(s, other, rtp, t_end.min(grid_end(s, other)), dest);
-                        matches!(theirs.get(slot), Some(Some((a, _, _))) if *a > at)
-                    }
-                });
-                if !superseded {
-                    // Sent on the recorded channel of the clip's last write to this
-                    // destination pedal, which resolves back to the same destination channel.
-                    visit(usize::try_from(t_end - pos).unwrap_or(0), RANK_OFF, ClipEvent::Control([0xB0, pedal_slot_cc(slot), 0], recorded));
-                }
+            if !superseded {
+                // Sent on the recorded channel of the clip's last write to this
+                // destination pedal, which resolves back to the same destination channel.
+                visit(usize::try_from(t_end - pos).unwrap_or(0), RANK_OFF, ClipEvent::Control([0xB0, pedal_slot_cc(slot), 0], recorded));
             }
         }
-        let near = s.tempo.samples_to_ticks(pos, sr).saturating_sub(base).saturating_sub(1)
-            ..=s.tempo.samples_to_ticks(end, sr).saturating_sub(base).saturating_add(1);
-        // Events before tick 0 are what a start trim hid: they don't play, except in a looped
-        // clip, where later cycles do (the left-edge rule, ADR 0052 decision 17).
-        for c in sequence.ctrls.iter().filter(|c| !left_hidden(clip, c.tick)) {
-            let tick = c.tick.saturating_add(delay);
-            let tick = if looping.is_some() { tick } else { tick.max(0) };
-            if let Some(frame) = looping {
-                let at = s.tempo.tick_to_samples(base.saturating_add(tick), sr);
-                let rel = at.saturating_sub(frame.origin);
-                if rel >= frame.range.end {
-                    continue;
-                }
-                let msg = ctrl_message(c.kind, c.value, dp);
-                let rank = same_time_rank(msg);
-                if rel >= 0 && at >= pos && at < end && at < last {
-                    visit(usize::try_from(at - pos).unwrap_or(0), rank, ClipEvent::Control(msg, c.channel));
-                }
-                if rel >= frame.range.start {
-                    for k in frame.cycles_touching(s, rel, rel, pos, end) {
-                        let at = frame.cycle_at(s, rel, k);
-                        if at >= pos && at < end && at < last {
-                            visit(usize::try_from(at - pos).unwrap_or(0), rank, ClipEvent::Control(msg, c.channel));
-                        }
-                    }
-                }
-                continue;
-            }
-            if !near.contains(&tick) {
-                continue;
-            }
+    }
+    let near = s.tempo.samples_to_ticks(pos, sr).saturating_sub(base).saturating_sub(1)
+        ..=s.tempo.samples_to_ticks(end, sr).saturating_sub(base).saturating_add(1);
+    // Events before tick 0 are what a start trim hid: they don't play, except in a looped
+    // clip, where later cycles do (the left-edge rule, ADR 0052 decision 17).
+    for c in sequence.ctrls.iter().filter(|c| !left_hidden(clip, c.tick)) {
+        let tick = c.tick.saturating_add(delay);
+        let tick = if looping.is_some() { tick } else { tick.max(0) };
+        if let Some(frame) = looping {
             let at = s.tempo.tick_to_samples(base.saturating_add(tick), sr);
-            if at >= pos && at < end && at < last {
-                let msg = ctrl_message(c.kind, c.value, dp);
-                visit(usize::try_from(at - pos).unwrap_or(0), same_time_rank(msg), ClipEvent::Control(msg, c.channel));
+            let rel = at.saturating_sub(frame.origin);
+            if rel >= frame.range.end {
+                continue;
             }
+            let msg = ctrl_message(c.kind, c.value, dp);
+            let rank = same_time_rank(msg);
+            if rel >= 0 && at >= pos && at < end && at < last {
+                visit(usize::try_from(at - pos).unwrap_or(0), rank, ClipEvent::Control(msg, c.channel));
+            }
+            if rel >= frame.range.start {
+                for k in frame.cycles_touching(s, rel, rel, pos, end) {
+                    let at = frame.cycle_at(s, rel, k);
+                    if at >= pos && at < end && at < last {
+                        visit(usize::try_from(at - pos).unwrap_or(0), rank, ClipEvent::Control(msg, c.channel));
+                    }
+                }
+            }
+            continue;
+        }
+        if !near.contains(&tick) {
+            continue;
+        }
+        let at = s.tempo.tick_to_samples(base.saturating_add(tick), sr);
+        if at >= pos && at < end && at < last {
+            let msg = ctrl_message(c.kind, c.value, dp);
+            visit(usize::try_from(at - pos).unwrap_or(0), same_time_rank(msg), ClipEvent::Control(msg, c.channel));
         }
     }
 }
