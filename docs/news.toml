@@ -348,3 +348,14 @@ bullets = [
   "Moving a fader, pan, send level or trim by hand, or the master, now glides to the new value over 20 milliseconds instead of stepping, the same at every buffer size and in a bounce; pressing a fader in Touch glides to the held value (#526).",
   "A modulated knob's amber ring now covers everything its routes can reach: an LFO, key tracking, pitch bend or random rings both sides of the knob's value, envelopes, velocity and the wheel one side; Pitch, Cutoff, Filter env amount, LFO rates and Level show the distance the sound actually moves, so the live dot stays on the ring (#653).",
 ]
+
+[[entries]]
+id = "landing-692a4744"
+kind = "landing"
+date = 2026-12-11T05:44:01Z
+url = "https://github.com/transit-audio/transit/compare/4219dea2e887fcc85f88bb1ff31ed8e09669b8ee...692a4744c03de8d0cba101e52149ef67a690c4ac"
+bullets = [
+  "The MIDI Mappings window keeps everything inside its padding at every scale: the Add mapping row is no longer cut at the bottom, every button shows its whole label (no more \"Disc...\"), three rows show whole at the smallest size, the scroll bar stays off the row buttons, and on a narrow screen the table scrolls sideways instead of running off the screen (#142).",
+  "Double-click an audio clip (or select it and press Ctrl+Alt+K) to see it in the new audio editor: the clip's file on the song's timeline, the part that plays bright and the rest of the file dimmed, with bar and file-position rulers, one lane per channel (up to eight), and the file's own format (sample rate, bit depth or codec, channels) in the header. This first step shows the clip; editing comes next (#515).",
+  "The Piano Roll tab is now Editor, and it follows your selection: click another clip while it is open and it shows that one, MIDI or audio (#515).",
+]
