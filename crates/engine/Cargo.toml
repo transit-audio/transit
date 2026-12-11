@@ -45,6 +45,8 @@ transit-test-support.workspace = true
 # A test session naming a hosted plug-in no scan lists: the hosts look in the test's folders only
 # (ADR 0064 HM3), never in the machine's plug-in folders.
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
+# The same for VST3 (the multi-output fixture, ADR 0068 M3).
+transit-vst3-host = { workspace = true, features = ["test-hooks"] }
 proptest.workspace = true
 transit-rt = { workspace = true, features = ["testing"] }
 # The Cross Modulator's keyed test renders the C++ oracle (dev-only, ADR 0033).
