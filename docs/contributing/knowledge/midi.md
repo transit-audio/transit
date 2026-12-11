@@ -163,7 +163,8 @@ other kind 0..=127 (`CtrlKind::values`). `CtrlKind::name` gives the command name
   the kind's range; a bend is never reduced to 7 bits.
 - `midi.cc_ramp` writes a straight run of points of one kind and channel (one every `step` ticks and
   one at the end, rounded to whole values), replacing that kind's points on the channel in the span;
-  at most 4096 points.
+  at most 4096 points. `step` is at least 1 and the ticks are counted, never summed, so no step
+  overflows.
 - `midi.ctrl_clear` deletes every visible event of one kind (all channels, or one with `channel`):
   the piano roll's "Also in this clip" chip uses it so nothing recorded is undeletable. Events the
   clip's left edge hides stay (ADR 0052 decision 17). With nothing to delete it is refused, so it
@@ -171,3 +172,9 @@ other kind 0..=127 (`CtrlKind::values`). `CtrlKind::name` gives the command name
 
 The piano roll's lane is `keys::LaneKind` (Velocity, or `Ctrl(CtrlKind)` on one channel); it shows
 control changes and pitch bend in this version, and the type admits the other kinds for their lanes.
+A stored value changes only by an explicit edit: a hover, a press, a drag in time (less than
+`cc::VERTICAL_HOLD` up or down) and opening, switching or closing the lane keep it bit for bit. A
+bend snaps to no bend only when drawn on the center line (`DRAW_SNAP`) or dragged across it or into
+`CENTER_SNAP` from outside; Alt bypasses the center snap for draw, drag and ramp. A double-click on
+a point types its value (`keys/cc_entry.rs`: raw, semitones to the nearest 14-bit value, percent).
+Shift-drag is the ramp in every lane kind, Velocity included (`cc::velocity_ramp`).
