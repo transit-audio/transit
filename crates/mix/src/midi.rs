@@ -294,11 +294,11 @@ impl Seed {
         if zero { Self { rank: RANK_ON, kind: 0, index: 2 * note as u64 + 1 } } else { Self { rank: RANK_OFF, kind: 0, index: note as u64 } }
     }
     /// A clip-end release of a pedal slot: after the note-offs, in their rank.
-    const fn release(slot: usize) -> Self {
+    pub(crate) const fn release(slot: usize) -> Self {
         Self { rank: RANK_OFF, kind: 1, index: slot as u64 }
     }
     /// The controller at `index` in the clip's stored order, sending `msg`.
-    fn ctrl(index: u32, msg: [u8; 3]) -> Self {
+    pub(crate) fn ctrl(index: u32, msg: [u8; 3]) -> Self {
         Self { rank: same_time_rank(msg), kind: 0, index: u64::from(index) }
     }
     /// After every event at its sample.
@@ -342,10 +342,10 @@ fn deliver_clip_event(inst: &mut PluginSlot, render_frame: u64, at: usize, event
 /// MIDI Real-Time Properties of a track (non-destructive velocity/transpose/duration/delay).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Rtp {
-    velocity: i64,
-    transpose: i64,
-    duration: f64,
-    delay: i64,
+    pub(crate) velocity: i64,
+    pub(crate) transpose: i64,
+    pub(crate) duration: f64,
+    pub(crate) delay: i64,
 }
 
 impl Rtp {
@@ -681,7 +681,7 @@ pub fn left_hidden(clip: &Clip, tick: i64) -> bool {
 /// 2. The clip-end release indexes them by destination channel, the chase by controller only.
 const PEDAL_SLOTS: usize = 64;
 
-fn pedal_slot_of(cc: u8, channel: u8) -> Option<usize> {
+pub(crate) fn pedal_slot_of(cc: u8, channel: u8) -> Option<usize> {
     let kind = match cc {
         CC_SUSTAIN => 0,
         CC_SOSTENUTO => 1,
@@ -1000,7 +1000,7 @@ pub fn loop_frame_in(tempo: &transit_time::TempoMap, sr: transit_time::SampleRat
 
 /// A controller event as a MIDI 1.0 message on channel 1 (where the notes go), with `transpose`
 /// applied to a poly-pressure key.
-fn ctrl_message(kind: CtrlKind, value: i32, transpose: i64) -> [u8; 3] {
+pub(crate) fn ctrl_message(kind: CtrlKind, value: i32, transpose: i64) -> [u8; 3] {
     let v7 = value.clamp(0, 127) as u8;
     match kind {
         CtrlKind::Cc(n) => [0xB0, n & 0x7F, v7],
