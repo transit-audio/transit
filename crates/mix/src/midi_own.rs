@@ -625,18 +625,10 @@ impl MidiOwnership {
                 }
                 None => {
                     // Retired (section 3, revision 8): the pedals it held down go up at the next block.
-                    let rtp = Rtp::of(old, otrack);
-                    let until = cursor.sent.map_or(i64::MIN, |k| {
-                        let base = old.tempo.samples_to_ticks(oclip.start, old.sample_rate);
-                        old.tempo.tick_to_samples(base.saturating_add(k.tick).saturating_add(1), old.sample_rate)
-                    });
                     // Per destination channel (ADR 0071): the rack's clips reach an internal one.
                     let dest = if rack { Destination::INTERNAL } else { Destination::of(otrack) };
-                    let held = pedal_state_before(old, oclip, rtp, until.min(crate::midi::grid_end(old, oclip)), dest);
-                    for (p, state) in held.iter().enumerate() {
-                        if let (Some((_, true, _)), Some(bits)) = (state, shell.retired.get_mut(usize::from(rack))) {
-                            *bits |= 1u64 << p;
-                        }
+                    if let Some(bits) = shell.retired.get_mut(usize::from(rack)) {
+                        *bits |= held_through(old, oclip, Rtp::of(old, otrack), cursor.sent, dest);
                     }
                 }
             }
@@ -736,6 +728,18 @@ impl MidiOwnership {
         let unsent = |k: ClipKey| made.is_none_or(|m| k > m);
         item.at != item.pair_at && unsent(item.key) && unsent(pair) && item.key.tick <= *last && pair.tick <= *last
     }
+}
+
+/// The pedal slots of `dest` (destination channels, ADR 0071) that `clip` holds down through the
+/// cursor key `sent` under `s`: its pedal events up to the last tick the cursor marks sent, before
+/// its grid end (looped cycles counted).
+fn held_through(s: &Session, clip: &Clip, rtp: Rtp, sent: Option<ClipKey>, dest: Destination) -> u64 {
+    let until = sent.map_or(i64::MIN, |k| {
+        let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+        s.tempo.tick_to_samples(base.saturating_add(k.tick).saturating_add(1), s.sample_rate)
+    });
+    let held = pedal_state_before(s, clip, rtp, until.min(crate::midi::grid_end(s, clip)), dest);
+    (0..).zip(held.iter()).filter(|(_, h)| matches!(h, Some((_, true, _)))).fold(0, |bits, (p, _)| bits | (1u64 << p))
 }
 
 /// Whether two plans' clips hold the same music for ownership (ADR 0066 section 3, revisions 8
