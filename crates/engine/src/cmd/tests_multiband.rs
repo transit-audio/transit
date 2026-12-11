@@ -1,12 +1,13 @@
 //! Multiband Dynamics in the insert commands (ADR 0053, registered with the panel's first
 //! installment, slice 3a): the crossover spacing checked when set (decision 2.4: `mix.insert_param`
 //! refuses a crossover that breaks the one-octave spacing against the other stored one, and
-//! `mix.insert` and `mix.insert_params` refuse a breaking pair whole, the document unchanged) and the
-//! factory default preset named on a fresh insert (decision 9).
+//! `mix.insert` and `mix.insert_params` refuse a breaking pair whole, the document unchanged), the
+//! factory default preset named on a fresh insert (decision 9), and an insert of an id this build
+//! does not know kept as saved (decision 13).
 
 use crate::Engine;
 use serde_json::json;
-use transit_model::Insert;
+use transit_model::{ChannelFormat, Insert, Session, TrackKind};
 
 const MB: &str = "multiband_dynamics";
 
@@ -120,4 +121,24 @@ fn a_fresh_insert_names_its_factory_default_preset_and_one_with_params_does_not(
     assert_eq!(unnamed, "<factory default>");
     assert_eq!(tr.mixer.inserts[1].as_ref().unwrap().preset, unnamed, "values given: they may differ from the preset");
     assert_eq!(tr.mixer.inserts[2].as_ref().unwrap().preset, unnamed, "no other device names one");
+}
+
+#[test]
+fn an_insert_of_an_unknown_built_in_id_round_trips_with_its_parameters() {
+    // What an older build sees of this device: an id it does not know, with stored values.
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Bus"));
+    let mut ins = Insert::new("a_device_from_a_newer_build");
+    ins.params.insert("xover_low".into(), 110.0);
+    ins.params.insert("xover_high".into(), 200.0);
+    ins.params.insert("low_gain".into(), -3.5);
+    s.track_mut(t).unwrap().mixer.inserts[0] = Some(ins.clone());
+    let text = s.to_json().unwrap();
+    let mut e = Engine::default();
+    crate::io::open_session_bytes(&mut e, "newer.transit", text.as_bytes()).unwrap();
+    let saved = e.session().to_json().unwrap();
+    let back = Session::from_json(&saved).unwrap();
+    let kept = back.track(t).unwrap().mixer.inserts[0].clone().expect("the slot keeps the insert");
+    assert_eq!(kept.plugin, ins.plugin);
+    assert_eq!(kept.params, ins.params, "the stored values are written back unchanged, even a pair the spacing would refuse");
 }
