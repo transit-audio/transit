@@ -24,6 +24,7 @@ pub mod devices;
 pub mod external_probe;
 pub mod hardware_probe;
 pub mod loop_probe;
+pub mod live_controllers;
 pub mod midi_capture;
 pub mod monitor_path;
 pub mod onset;
