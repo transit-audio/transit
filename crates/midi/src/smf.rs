@@ -321,8 +321,9 @@ fn read_track(body: &[u8], base: usize, conv: TickConv, g: &mut Globals, budget:
                     0
                 };
                 match status & 0xF0 {
+                    // pitch: kept the reader builds new notes
                     0x80 => close_note(&mut open, &mut seq.notes, channel, d1, tick, d2),
-                    0x90 if d2 == 0 => close_note(&mut open, &mut seq.notes, channel, d1, tick, DEFAULT_RELEASE),
+                    0x90 if d2 == 0 => close_note(&mut open, &mut seq.notes, channel, d1, tick, DEFAULT_RELEASE), // pitch: kept the reader builds new notes
                     0x90 => {
                         if let Some(stack) = open.get_mut(usize::from(channel) * 128 + usize::from(d1)) {
                             stack.push_back((tick, d2));

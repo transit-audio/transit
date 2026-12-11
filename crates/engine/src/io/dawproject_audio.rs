@@ -138,7 +138,7 @@ pub(super) fn held<'a>(lanes: Option<Node<'a, '_>>, audio_ids: &BTreeSet<&str>) 
                         if is_audio(k, audio_ids) {
                             h.audio = true;
                         } else if !secs && k.attribute("contentTimeUnit") != Some("seconds") {
-                            h.notes = true;
+                            h.notes = true; // pitch: kept a flag, not a note list
                         }
                     }
                 }

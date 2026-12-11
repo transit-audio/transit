@@ -543,6 +543,7 @@ pub(crate) fn merge(s: &mut transit_model::Session, id: ClipId, built: &Built, t
     let ClipContent::Midi { sequence } = &mut clip.content else { return };
     // Existing material moves with the clip start; the new material is relative to its own start.
     let shift = (old_base - tempo.samples_to_ticks(start, sr)).max(0);
+    // pitch: kept a take shifts time only
     for n in &mut sequence.notes {
         n.start += shift;
     }
