@@ -13,6 +13,9 @@ use crate::{BandMeters, Category, PageInfo, PageSlot, ParamInfo, Plugin, PluginI
 use transit_multiband_dynamics as core;
 use transit_multiband_dynamics::{BAND_DEFAULTS, Control};
 
+/// The used crossover pair (ADR 0053 2.4: clamped when used), for the panel's band headers.
+pub use transit_multiband_dynamics::used_crossovers;
+
 /// The table: the eight global parameters, then each band's nine with ids prefixed by the band name
 /// (decision 5).
 macro_rules! params_table {
