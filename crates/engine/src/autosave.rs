@@ -83,13 +83,15 @@ impl Autosaver {
     /// Wait until everything handed over so far is done. A failure returned here isn't reported
     /// again by `failure`.
     pub fn flush(&self) -> Result<()> {
+        self.begin_flush().wait()
+    }
+
+    /// [`Autosaver::flush`] started and then polled (issue #789: the staged quit keeps painting
+    /// while the writer finishes): it answers once everything handed over before it is done.
+    pub fn begin_flush(&self) -> FlushWait {
         let (tx, rx) = channel();
         self.send(Job::Flush(tx));
-        let done = rx.recv().unwrap_or_else(|_| Err(STOPPED.into()));
-        if done.is_err() {
-            self.failure();
-        }
-        done.map_err(EngineError::Io)
+        FlushWait { reply: rx, failure: Arc::clone(&self.failure) }
     }
 
     /// The newest failure since the last call.
@@ -101,6 +103,37 @@ impl Autosaver {
         if self.jobs.as_ref().is_none_or(|tx| tx.send(job).is_err()) {
             report(&self.failure, STOPPED.into());
         }
+    }
+}
+
+/// A flush handed to the writer ([`Autosaver::begin_flush`]). A failure it returns is not reported
+/// again by [`Autosaver::failure`].
+pub struct FlushWait {
+    reply: Receiver<std::result::Result<(), String>>,
+    failure: Arc<Mutex<Option<String>>>,
+}
+
+impl FlushWait {
+    /// Non-blocking: the flush's answer once the writer gave it.
+    pub fn poll(&self) -> Option<Result<()>> {
+        match self.reply.try_recv() {
+            Ok(done) => Some(self.settle(done)),
+            Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(self.settle(Err(STOPPED.into()))),
+        }
+    }
+
+    /// Blocks until the writer answers.
+    pub fn wait(self) -> Result<()> {
+        let done = self.reply.recv().unwrap_or_else(|_| Err(STOPPED.into()));
+        self.settle(done)
+    }
+
+    fn settle(&self, done: std::result::Result<(), String>) -> Result<()> {
+        if done.is_err() {
+            self.failure.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
+        done.map_err(EngineError::Io)
     }
 }
 
