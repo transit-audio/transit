@@ -25,6 +25,7 @@
 pub(crate) mod view;
 pub use view::{pane, switcher_panel};
 
+mod also;
 mod cc;
 pub use cc::LaneKind;
 mod edit;

@@ -342,3 +342,80 @@ fn the_selector_offers_the_kinds_the_clip_holds_first_and_finds_their_channel() 
     assert_eq!((h.app.keys.cc.kind, h.app.keys.cc.channel), (LaneKind::Ctrl(CtrlKind::PitchBend), 2));
     assert_eq!(h.app.keys.layout.cc.points.len(), 1);
 }
+
+// ---- "also in this clip" (#676) ----------------------------------------------------------------
+
+fn performance() -> Vec<CtrlEvent> {
+    let e = |tick, kind, value| CtrlEvent { tick, channel: 0, kind, value };
+    vec![
+        bend(0, 100),
+        bend(60, 200),
+        CtrlEvent { tick: 90, channel: 3, kind: CtrlKind::PitchBend, value: -5 },
+        e(0, CtrlKind::ChannelPressure, 40),
+        CtrlEvent { tick: 30, channel: 1, kind: CtrlKind::ChannelPressure, value: 50 },
+        e(0, CtrlKind::PolyPressure(60), 10),
+        e(0, CtrlKind::PolyPressure(64), 11),
+        e(0, CtrlKind::Program, 5),
+        e(0, CtrlKind::Cc(1), 64),
+    ]
+}
+
+/// Fails on the base: there is no chip, and nothing deletes these kinds.
+/// Negative control: in `also::unshown`, drop `.filter(|(kind, _)| lane.ctrl() != Some(*kind))`
+/// (the bend lane then still lists bends).
+#[test]
+fn the_chip_names_each_kind_no_lane_shows_with_its_count_at_each_scale() {
+    for ppp in [1.0f32, 1.5, 2.0] {
+        let mut h = Harness::new();
+        h.ctx.set_pixels_per_point(ppp);
+        h.store(&performance());
+        let a = &h.app.keys.layout.also;
+        assert_eq!(a.kinds, [("pitch_bend", 3), ("channel_pressure", 2), ("poly_pressure", 2), ("program", 1)], "ppp {ppp}");
+        assert_eq!(a.text, "Also: Bend 3 · Aftertouch 2 · Poly AT 2 · Program 1");
+        let chip = a.chip.unwrap();
+        let lane = h.lane();
+        assert!((chip[2] - (lane.max.x - 4.0)).abs() <= 1.0 / ppp, "ppp {ppp}: right-aligned in the lane");
+        assert!((chip[1] - (lane.min.y + 4.0)).abs() <= 1.0 / ppp, "ppp {ppp}: at the lane's top");
+        assert!((chip[3] - chip[1] - also::CHIP_H).abs() <= 1.0 / ppp, "ppp {ppp}: chip {chip:?} lane {lane:?}");
+        assert!(chip[0] > lane.min.x && chip[3] <= lane.max.y, "ppp {ppp}: inside the lane");
+        h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
+        h.frames();
+        assert_eq!(h.app.keys.layout.also.kinds, [("channel_pressure", 2), ("poly_pressure", 2), ("program", 1)], "ppp {ppp}: the lane shows bends");
+    }
+    let mut h = Harness::new();
+    h.store(&[CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(1), value: 1 }]);
+    assert!(h.app.keys.layout.also.chip.is_none(), "control changes are offered by the selector, not the chip");
+}
+
+/// Fails on the base: no chip, no `midi.ctrl_clear`. Negative control: in `also::chip`, send
+/// `"kind": "cc"` instead of `kind.name()`.
+#[test]
+fn the_chip_deletes_a_kind_in_one_undo_step_and_shows_bends_in_the_lane() {
+    let mut h = Harness::new();
+    h.store(&performance());
+    let pushes = h.app.engine.undo_pushes();
+    h.press(h.app.keys.layout.also.chip.unwrap());
+    let r = h.app.keys.layout.also.delete.iter().find(|(k, _)| *k == "channel_pressure").unwrap().1;
+    h.press(r);
+    assert!(!h.points().iter().any(|c| c.kind == CtrlKind::ChannelPressure), "on every channel");
+    assert_eq!(h.points().len(), performance().len() - 2);
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 1);
+    assert_eq!(h.app.keys.layout.also.kinds, [("pitch_bend", 3), ("poly_pressure", 2), ("program", 1)]);
+    for kind in ["poly_pressure", "program"] {
+        h.press(h.app.keys.layout.also.chip.unwrap());
+        let r = h.app.keys.layout.also.delete.iter().find(|(k, _)| *k == kind).unwrap().1;
+        h.press(r);
+    }
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 3);
+    for _ in 0..3 {
+        assert!(h.app.engine.undo());
+    }
+    h.frames();
+    let mut want = performance();
+    want.sort_by_key(|c| c.tick);
+    assert_eq!(h.points(), want, "undo restores every event");
+    h.press(h.app.keys.layout.also.chip.unwrap());
+    h.press(h.app.keys.layout.also.show.unwrap());
+    assert_eq!((h.app.keys.cc.kind, h.app.keys.cc.channel), (LaneKind::Ctrl(CtrlKind::PitchBend), 0));
+    assert_eq!(h.app.keys.layout.cc.points.len(), 2);
+}

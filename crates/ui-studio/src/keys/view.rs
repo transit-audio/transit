@@ -243,6 +243,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
     lp.rect_filled(vel_label, 0.0, TOKENS.panel);
     lp.line_segment([pos2(area.min.x, vel.min.y - 0.5), pos2(area.max.x, vel.min.y - 0.5)], Stroke::new(1.0, TOKENS.line));
     cc::selector(app, ui, vel_label, &cv.ctrls, &mut layout.cc);
+    also::chip(app, ui, vel, &cv, &mut layout.also);
 
     layout.active = app.keys.active;
     layout.ruler = r4(ruler);
