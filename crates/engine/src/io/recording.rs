@@ -129,6 +129,11 @@ pub struct Recording {
     /// `None` in a plan an older build wrote; `pass` stays the loop length.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_id: Option<transit_model::PassId>,
+    /// The pass punched in while playing, at its latch (ADR 0069 section 4.3, S2): its first piece
+    /// starts at a punch edge and gets the player's controller state there. `false` in a plan an
+    /// older build wrote.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub punch_in: bool,
 }
 
 impl Recording {
@@ -146,6 +151,7 @@ impl Recording {
             end: None,
             count_in: None,
             pass_id: None,
+            punch_in: false,
         }
     }
 }
@@ -232,6 +238,9 @@ pub struct MidiPass<'a> {
     pub events: &'a [crate::midi_take::RecEvent],
     pub stop: Samples,
     pub wrap: Option<Range>,
+    /// The live controller snapshot taken when the pass's capture started (ADR 0069 section 4.3,
+    /// S1), read only at a punch edge.
+    pub held: &'a [crate::midi_take::Held],
 }
 
 /// How the MIDI side of a pass came out (ADR 0039 amendment, A.4).

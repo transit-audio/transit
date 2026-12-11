@@ -59,7 +59,7 @@ fn an_audio_take_whose_track_was_deleted_refuses_the_whole_pass() {
         let journal = dir.join(format!("Audio Files/Song_{n}.midijournal"));
         let p = Recording { midi_journal: midi.then(|| journal.clone()), ..plan(0, None, L) };
         let events = notes(m, &[0], 1_000);
-        let pass = midi.then(|| MidiPass { plan: &p, events: &events, stop: L, wrap: None });
+        let pass = midi.then(|| MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] });
         let placed = place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, pass);
         assert_eq!(placed.refused.as_deref(), Some(AUDIO_GONE), "MIDI {midi}: the whole pass is refused");
         let refused = if midi { MidiOutcome::Refused } else { MidiOutcome::Empty };
@@ -97,7 +97,7 @@ fn an_audio_playlist_that_cannot_be_copied_refuses_the_whole_pass() {
         let journal = dir.join(format!("Audio Files/Song_{n}.midijournal"));
         let p = Recording { midi_journal: midi.then(|| journal.clone()), ..plan(0, None, L) };
         let events = notes(m, &[0], 1_000);
-        let pass = midi.then(|| MidiPass { plan: &p, events: &events, stop: L, wrap: None });
+        let pass = midi.then(|| MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] });
         let placed = place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, pass);
         assert_eq!(placed.refused.as_deref(), Some(A_FROZEN), "MIDI {midi}: the whole pass is refused");
         let refused = if midi { MidiOutcome::Refused } else { MidiOutcome::Empty };
@@ -154,7 +154,7 @@ fn an_audio_clip_that_does_not_land_rolls_the_whole_pass_back() {
     let p = Recording { midi_journal: Some(journal.clone()), ..plan(0, None, L) };
     let events = notes(m, &[0], 1_000);
     let mark = e.message_pushes();
-    let placed = place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None }));
+    let placed = place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
     let why = "the audio clip could not be placed on B";
     assert_eq!(placed.refused.as_deref(), Some(why), "the whole pass is refused");
     assert_eq!((placed.audio.len(), &placed.midi), (0, &MidiOutcome::Refused), "no audio and no MIDI placed");

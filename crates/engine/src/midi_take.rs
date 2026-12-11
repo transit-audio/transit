@@ -68,6 +68,17 @@ pub struct RecEvent {
     pub msg: Msg,
 }
 
+/// One entry of the live controller snapshot (ADR 0069 section 4.3, S1): the last value `track`'s
+/// live input sent for one controller kind on `channel` before the pass's capture started, and
+/// the order it was sent in (larger is later). A record of its own, never a timed event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Held {
+    pub track: TrackId,
+    pub channel: u8,
+    pub msg: Msg,
+    pub order: u64,
+}
+
 /// What one recording pass is cut to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
@@ -301,7 +312,7 @@ fn midi_pass_end(e: &Engine, plan: &Recording, events: &[RecEvent], stop: Sample
 /// while a take records does not change the loop that take was recorded with (#81). Numbered as a
 /// pass of its own ([`crate::takes::pass`]); a refused pass places nothing.
 pub fn place_midi_recording_wrapping(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samples, wrap: Option<Range>) -> Vec<ClipId> {
-    let midi = crate::io::MidiPass { plan, events, stop, wrap };
+    let midi = crate::io::MidiPass { plan, events, stop, wrap, held: &[] };
     match crate::io::place_pass(e, plan, Vec::new(), false, Some(midi)).midi {
         crate::io::MidiOutcome::Placed(ids) => ids,
         crate::io::MidiOutcome::Empty | crate::io::MidiOutcome::Refused => Vec::new(),
@@ -771,6 +782,7 @@ mod tests {
             end: None,
             count_in: None,
             pass_id: None,
+            punch_in: false,
         }
     }
     fn two_notes(t: TrackId) -> Vec<RecEvent> {
