@@ -724,7 +724,7 @@ pub fn bounce_track_range(
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
-    let Print { audio, .. } = offline_render::print_track(s, t, range, "Bounce")?;
+    let Print { audio, .. } = offline_render::print_track(s, "track.bounce", t, range, "Bounce")?;
     reads.verify("track.bounce")?;
     let name = format!("{} bounce", tr.name);
     let fmt = ChannelFormat::for_channels(audio.len().clamp(1, 2));
