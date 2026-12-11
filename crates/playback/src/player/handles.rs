@@ -30,6 +30,11 @@ use transit_plugin_host::{Ctx, Host, LoadPhase, Pending, PhaseLog, Status};
 /// however long it takes (up to the host's request timeout).
 pub const DEFAULT_SAVE_DEADLINE: Duration = Duration::from_millis(500);
 
+/// A state read at least this long is logged at info, a faster one at debug (#789: the log of a slow
+/// close or save names the plug-in that held it).
+// timing: value a log threshold, not a measurement
+const SLOW_STATE_READ: Duration = Duration::from_millis(100);
+
 /// How long a session request waits for a new instance before it is compiled without it (the
 /// slot vacant until the instance is ready), and after which the slot reads "Loading… (slow)"
 /// (issue #82). It never abandons the creation.
@@ -874,7 +879,20 @@ impl Handles {
                     return None;
                 }
                 let busy = if entry.stored { deadline.saturating_duration_since(Instant::now()) } else { Duration::MAX };
-                match entry.state.as_mut()?.save_state_within(busy) {
+                let read = Instant::now();
+                let answer = entry.state.as_mut()?.save_state_within(busy);
+                // #789: each read's time, so a slow close or save names the plug-in that held it.
+                let took = read.elapsed();
+                let bytes = answer.as_ref().ok().and_then(|s| s.as_ref().map(Vec::len));
+                let level = if took >= SLOW_STATE_READ { log::Level::Info } else { log::Level::Debug };
+                log::log!(
+                    level,
+                    "state read: {} in {} ms ({})",
+                    entry.name,
+                    took.as_millis(),
+                    bytes.map_or_else(|| "no state".to_owned(), |b| format!("{b} bytes"))
+                );
+                match answer {
                     Ok(state) => {
                         let state = state?;
                         entry.stored = true;
