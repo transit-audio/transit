@@ -225,12 +225,16 @@ fn punch_snapshot_keeps_the_live_holder_value_not_the_combined_maximum() {
 #[test]
 fn punch_entry_events_precede_the_first_note_at_b() {
     let (mut e, t) = engine();
-    let snapshot = [held(t, 1, Msg::Cc { cc: 1, value: 40 }), held(t, 2, Msg::PitchBend { value: 8_192 + 300 }), held(t, 3, Msg::Cc { cc: 64, value: 127 })];
+    let snapshot =
+        [held(t, 1, Msg::Cc { cc: 1, value: 40 }), held(t, 2, Msg::PitchBend { value: 8_192 + 300 }), held(t, 3, Msg::Cc { cc: 64, value: 127 })];
     record(&mut e, &punch(48_000, 72_000), &[on(t, 0, 60), off(t, 6_000, 60)], &snapshot);
     let heard = hear(e.session(), t, 0, 72_000, 512);
     let at: Vec<Heard> = heard.iter().filter(|(f, _)| *f == 48_000).map(|(_, h)| *h).collect();
     assert_eq!(at.last(), Some(&Heard::On(60)), "{at:?}");
-    assert!(at.contains(&Heard::Msg([0xB0, 64, 127])) && at.contains(&Heard::Msg([0xB0, 1, 40])) && at.contains(&Heard::Msg([0xE0, 44, 66])), "{at:?}");
+    assert!(
+        at.contains(&Heard::Msg([0xB0, 64, 127])) && at.contains(&Heard::Msg([0xB0, 1, 40])) && at.contains(&Heard::Msg([0xE0, 44, 66])),
+        "{at:?}"
+    );
 }
 
 /// A recording from a stop has no punch edge: nothing of the snapshot is placed, and no
@@ -252,7 +256,8 @@ fn a_recording_from_stopped_places_nothing_from_the_snapshot_with_a_96k_device_a
 #[test]
 fn punch_writes_no_parameter_number_controller_at_an_edge() {
     let (mut e, t) = engine();
-    let snapshot: Vec<Held> = [6u8, 38, 96, 101, 120, 123, 7].iter().enumerate().map(|(k, &n)| held(t, k as u64 + 1, Msg::Cc { cc: n, value: 50 })).collect();
+    let snapshot: Vec<Held> =
+        [6u8, 38, 96, 101, 120, 123, 7].iter().enumerate().map(|(k, &n)| held(t, k as u64 + 1, Msg::Cc { cc: n, value: 50 })).collect();
     let ids = record(&mut e, &punch(48_000, 72_000), &[on(t, 0, 60), off(t, 100, 60)], &snapshot);
     assert_eq!(ctrls(&e, ids[0]), vec![cc(0, 7, 50)]);
 }
@@ -345,7 +350,8 @@ fn punch_restores_an_old_held_pedal_the_player_never_touched() {
 fn punch_leaves_no_pedal_held_after_the_range() {
     let (mut e, t) = engine();
     old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![]);
-    let snapshot = [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::Cc { cc: 66, value: 127 }), held(t, 3, Msg::Cc { cc: 67, value: 127 })];
+    let snapshot =
+        [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::Cc { cc: 66, value: 127 }), held(t, 3, Msg::Cc { cc: 67, value: 127 })];
     record(&mut e, &punch(48_000, 96_000), &[on(t, 2_000, 60), off(t, 3_000, 60)], &snapshot);
     let heard = hear(e.session(), t, 0, 192_000, 256);
     let s = state(&heard, 96_000);
@@ -440,7 +446,13 @@ fn punch_half_pedal_value_is_restored_as_written() {
 fn punch_restored_values_at_one_tick_keep_their_write_order() {
     let (mut e, t) = engine();
     old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 74, 10), cc(5, 1, 20), cc(9, 11, 30)]);
-    let events = [ev(t, 0, Msg::Cc { cc: 1, value: 0 }), ev(t, 0, Msg::Cc { cc: 11, value: 0 }), ev(t, 0, Msg::Cc { cc: 74, value: 0 }), on(t, 100, 60), off(t, 200, 60)];
+    let events = [
+        ev(t, 0, Msg::Cc { cc: 1, value: 0 }),
+        ev(t, 0, Msg::Cc { cc: 11, value: 0 }),
+        ev(t, 0, Msg::Cc { cc: 74, value: 0 }),
+        on(t, 100, 60),
+        off(t, 200, 60),
+    ];
     let ids = record(&mut e, &punch(48_000, 96_000), &events, &[]);
     let at_e: Vec<u8> =
         ctrls(&e, ids[0]).iter().filter(|c| c.tick == 3_840).filter_map(|c| if let CtrlKind::Cc(n) = c.kind { Some(n) } else { None }).collect();

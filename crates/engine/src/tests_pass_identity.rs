@@ -448,7 +448,9 @@ fn a_refused_pass_is_listed_once_with_one_journal_entry() {
     write_journal(&journal, m, &p, 2);
     let events = notes(m, &[0], 1_000);
     assert!(
-        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] })).refused.is_some()
+        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }))
+            .refused
+            .is_some()
     );
     let kept = crate::autosave::retain(&root.join("Autosave"), e.session(), None, &p).unwrap();
     let copy = kept.join("Untitled_1.midijournal");
@@ -477,7 +479,9 @@ fn placing_a_pass_removes_every_entry_of_its_identity_and_no_other() {
     write_journal(&journal, m, &p, 2);
     let events = notes(m, &[0], 1_000);
     assert!(
-        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] })).refused.is_some()
+        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }))
+            .refused
+            .is_some()
     );
     let other = UnplacedTake::new("/elsewhere/Other_01.wav".into(), "refused".into(), None, false).tagged(Q);
     let untagged = UnplacedTake::new("/elsewhere/Old_01.wav".into(), "refused".into(), None, false);
@@ -488,7 +492,8 @@ fn placing_a_pass_removes_every_entry_of_its_identity_and_no_other() {
     std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
     std::fs::copy(&journal, &copy).unwrap();
     let midi_plan = Recording { midi_journal: Some(copy), ..p.clone() };
-    let placed = place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &midi_plan, events: &events, stop: L, wrap: None, held: &[] }));
+    let placed =
+        place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &midi_plan, events: &events, stop: L, wrap: None, held: &[] }));
     assert!(placed.refused.is_none(), "{placed:?}");
     assert!(of_pass(&e, P).is_empty(), "every entry of the pass goes: {:?}", listing(&e));
     assert_eq!(e.session().unplaced_takes, vec![other, untagged], "and no other");
@@ -694,7 +699,8 @@ fn a_placed_pass_unlists_an_untagged_journal_entry_by_path_and_never_a_tagged_on
         let other = untagged.clone().tagged(Q);
         e.session_mut().unplaced_takes.extend([untagged, other.clone()]);
         let events = notes(m, &[0], 1_000);
-        let placed = place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
+        let placed =
+            place_pass(&mut e, &p, vec![(a, audio.clone())], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }));
         assert!(placed.refused.is_none(), "{pass:?}: {placed:?}");
         assert_eq!(e.session().unplaced_takes, vec![other], "{pass:?}: the untagged entry goes by its path, the tagged one stays");
     }

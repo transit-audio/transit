@@ -131,7 +131,13 @@ fn stop_checks_destinations_of_unreadable_and_empty_takes() {
             let before = e.session().clone();
             let events = notes(m, &[0], 1_000);
             let placed = crate::file_access::confine(roots.as_ref(), || {
-                place_pass(&mut e, &p, vec![fa.clone(), fb.clone()], true, Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }))
+                place_pass(
+                    &mut e,
+                    &p,
+                    vec![fa.clone(), fb.clone()],
+                    true,
+                    Some(MidiPass { plan: &p, events: &events, stop: L, wrap: None, held: &[] }),
+                )
             });
             if frozen {
                 assert_eq!(e.session().tracks, before.tracks, "all playlists, clips and take numbers stay unchanged");

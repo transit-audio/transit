@@ -233,9 +233,8 @@ pub(crate) fn exit(s: &mut Session, before: &Track, track: TrackId, e: Samples, 
     }
     let (tempo, sr) = (s.tempo.clone(), s.sample_rate);
     let Some(after) = s.track(track) else { return };
-    let target = merged_into.or_else(|| {
-        after.clips().iter().find(|c| c.start == e && Some(c.id) != new && matches!(c.content, ClipContent::Midi { .. })).map(|c| c.id)
-    });
+    let target = merged_into
+        .or_else(|| after.clips().iter().find(|c| c.start == e && Some(c.id) != new && matches!(c.content, ClipContent::Midi { .. })).map(|c| c.id));
     let Some(target) = target else { return };
     let old = state_at(before, e, &tempo, sr);
     let new_state = state_at(after, e, &tempo, sr);

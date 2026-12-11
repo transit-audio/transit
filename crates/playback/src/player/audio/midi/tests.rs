@@ -401,8 +401,14 @@ fn offsets(rig: &mut Rig, point: start::Point) -> Vec<i64> {
 /// [`offsets`] on a device at `device` Hz.
 fn offsets_on(rig: &mut Rig, point: start::Point, device: u32) -> Vec<i64> {
     rig.capture.poll();
-    let take =
-        crate::MidiTake { tracks: vec![rig.target.0], start: Some(point), events: rig.capture.events().to_vec(), dropped: 0, device_rate: device, snapshot: Vec::new() };
+    let take = crate::MidiTake {
+        tracks: vec![rig.target.0],
+        start: Some(point),
+        events: rig.capture.events().to_vec(),
+        dropped: 0,
+        device_rate: device,
+        snapshot: Vec::new(),
+    };
     take.timed(48_000).iter().map(|(offset, _)| *offset).collect()
 }
 
