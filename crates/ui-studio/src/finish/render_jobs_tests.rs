@@ -203,6 +203,32 @@ fn closing_ends_a_stepped_render_before_plug_in_hosting_shuts_down() {
     assert!(host.shutdown(STALL));
 }
 
+/// Quit with unsaved changes while a print renders (File > Quit or the window's close button):
+/// the render ends before the save question goes up, so the Save that answers it writes the
+/// session instead of being refused with "Finish or cancel the render first" (review N4).
+/// Base failure: `request_close` left the print running; `save()` was refused and returned false.
+/// Negative control: drop the `cancel_renders_for_close` call from `request_close`.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn quit_ends_a_render_before_the_save_question_and_save_writes() {
+    let (mut app, t, host, release, started) = rig();
+    let dir = transit_test_support::TestDir::new("ui-render-quit-save");
+    let path = dir.join("Quit.transit");
+    app.engine.path = Some(path.to_string_lossy().into_owned());
+    app.run("mix.volume", serde_json::json!({"tracks": [t.0], "db": -3.0})).unwrap();
+    app.toggle_freeze(t).unwrap();
+    started.recv_timeout(STALL).unwrap();
+    assert!(app.finish.render.is_some());
+    app.request_close();
+    assert!(app.finish.render.is_none(), "Quit ended the render first");
+    assert!(matches!(app.dialog, Some(crate::Dialog::SaveChanges { .. })), "the save question is up");
+    assert!(app.save(), "Save in the quit flow writes: {}", app.status);
+    assert!(path.exists());
+    release.send(()).unwrap();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
 /// A print is not started while a real-time bounce runs: the frame loop steps the real-time render
 /// alone, so the print would wait unstepped and hold every edit. The existing message, and nothing
 /// is submitted or changed. Negative control: drop `realtime.running` from `start_render`'s busy
