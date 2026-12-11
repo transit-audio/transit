@@ -8,6 +8,7 @@
 //! Every file therefore starts at the range start, sample-aligned with the others and with a
 //! plain main bounce of the same session.
 
+use super::offline_render::{Next, OfflineRender};
 use super::{DiskReads, Out, bounce_layout, check_bounce_range, make_dir, sanitize_name};
 use crate::{EngineError, Result};
 use std::path::{Path, PathBuf};
@@ -90,14 +91,14 @@ struct Stem {
 /// can show progress. The files appear only once the whole render is complete; a bounce that
 /// fails, or is dropped unfinished, leaves any older files alone.
 pub struct PathBounce {
-    _offline: transit_vst3_host::OfflineScope,
     session: Arc<Session>,
     io: IoMap,
     range: Range,
     normalize: PathNormalize,
     /// Measuring the peaks to normalize to, the first of two passes.
     measuring: bool,
-    render: transit_mix::RangeRender,
+    /// Through the plug-in main thread (ADR 0018 E).
+    render: OfflineRender,
     stems: Vec<Stem>,
     done: usize,
     joint_gain: f32,
@@ -137,27 +138,27 @@ impl PathBounce {
         }
         make_dir(dir)?;
         let ext = transit_audio_io::encode_extension(opts.format);
-        // Hosted plug-ins are created while the render is compiled: offline mode must already be on.
-        let offline = transit_vst3_host::offline_scope();
-        let render = transit_mix::RangeRender::try_new_paths(&s, r, 1024, io)
-            .map_err(|err| EngineError::Io(format!("the session could not be prepared for rendering: {err:?}")))?;
+        // Hosted plug-ins are made on the plug-in main thread, in offline mode there (ADR 0018 E.1,
+        // E.7). The sinks of the plan the render compiles are known before they are made.
+        let builder = transit_mix::RangeRender::prepare_paths(&s, r, 1024, io);
+        let sinks = builder.sinks();
         let (main_fmt, main_n, _) = bounce_layout(&s, None, false);
         let mut offsets = Vec::new();
         let mut first = main_n;
-        for k in render.sinks() {
+        for k in &sinks {
             offsets.push((first, k.dest.len()));
             first += k.dest.len();
         }
         let mut stems: Vec<Stem> = Vec::new();
         for name in names {
             let is_main = name.eq_ignore_ascii_case(&io.main);
-            let sink = render.sinks().iter().position(|k| k.name.eq_ignore_ascii_case(&name));
+            let sink = sinks.iter().position(|k| k.name.eq_ignore_ascii_case(&name));
             let spec = io.path(&name);
             let width = spec.map_or(2, |p| p.channels.len().max(1));
             let (format, at, extra, routed) = match (is_main, sink) {
                 (true, k) => (main_fmt, Some((0, main_n)), k.and_then(|k| offsets.get(k).copied()), true),
                 (false, Some(k)) => {
-                    let format = render.sinks().get(k).map_or_else(|| ChannelFormat::for_channels(width), |x| x.format);
+                    let format = sinks.get(k).map_or_else(|| ChannelFormat::for_channels(width), |x| x.format);
                     (format, offsets.get(k).copied(), None, true)
                 }
                 (false, None) => (spec.map_or_else(|| ChannelFormat::for_channels(width), |p| p.format), None, None, is_routed(&s, &name)),
@@ -184,8 +185,8 @@ impl PathBounce {
             })?;
             stems.push(Stem { name, file, part, routed, at, extra, channels, block: Vec::new(), peak: 0.0, gain: 1.0, enc: Some(enc), bytes: 0 });
         }
+        let render = OfflineRender::start(builder, "Export");
         Ok(PathBounce {
-            _offline: offline,
             session: s,
             io: io.clone(),
             range: r,
@@ -224,12 +225,26 @@ impl PathBounce {
         }
     }
 
-    /// Renders blocks until `more` returns false (at least one per call). Returns the finished
-    /// set once every file is complete.
+    /// What the bounce waits for ("Waiting for <plug-in>: …"), while it prepares or its instances
+    /// are serviced (ADR 0018 E.2).
+    pub fn waiting_for(&self) -> Option<String> {
+        self.render.waiting_for()
+    }
+
+    /// What the hosted inserts and instruments reported (ADR 0018 E.4): read after it finished.
+    pub fn plugin_issues(&self) -> Vec<super::PluginIssue> {
+        self.render.issues()
+    }
+
+    /// Renders blocks until `more` returns false (at least one per call, unless the render waits
+    /// for the plug-in main thread: then it returns at once). Returns the finished set once every
+    /// file is complete.
     pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<PathBounced>> {
         loop {
-            match self.render.next_block() {
-                Some((chunk, n)) => {
+            match self.render.next_step().map_err(|e| e.into_engine(""))? {
+                Next::Waiting => return Ok(None),
+                Next::RunIn => {}
+                Next::Block(chunk, n) => {
                     let measuring = self.measuring;
                     for st in &mut self.stems {
                         st.fill(chunk, n, if measuring { 1.0 } else { st.gain });
@@ -240,7 +255,7 @@ impl PathBounce {
                     }
                     self.done += n;
                 }
-                None if self.measuring => {
+                Next::Done if self.measuring => {
                     let target = transit_dsp::db_to_gain(-0.1);
                     let loudest = self.stems.iter().map(|s| s.peak).fold(0.0f32, f32::max);
                     self.joint_gain = if loudest > 0.0 { target / loudest } else { 1.0 };
@@ -254,10 +269,10 @@ impl PathBounce {
                     }
                     self.done = 0;
                     self.measuring = false;
-                    self.render = transit_mix::RangeRender::try_new_paths(&self.session, self.range, 1024, &self.io)
-                        .map_err(|err| EngineError::Io(format!("the session could not be prepared for rendering: {err:?}")))?;
+                    // A second render with its own instances (one render id per render).
+                    self.render = OfflineRender::start(transit_mix::RangeRender::prepare_paths(&self.session, self.range, 1024, &self.io), "Export");
                 }
-                None => return self.finish().map(Some),
+                Next::Done => return self.finish().map(Some),
             }
             if !more() {
                 return Ok(None);
@@ -265,12 +280,14 @@ impl PathBounce {
         }
     }
 
-    /// Renders the whole bounce (see [`PathBounce::step`]).
+    /// Renders the whole bounce on this thread (see [`PathBounce::step`]), waiting for the plug-in
+    /// main thread in waits of at most 50 ms (ADR 0018 E.2). Not for the studio's UI thread.
     pub fn run(mut self) -> Result<PathBounced> {
         loop {
             if let Some(done) = self.step(|| true)? {
                 return Ok(done);
             }
+            self.render.settle(super::offline_render::WAIT);
         }
     }
 

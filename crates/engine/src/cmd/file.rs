@@ -439,13 +439,11 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut job = bounce_job(e, p)?;
     let left_out = super::external_instrument::external_in_render(e.session());
     let (path, seconds) = (job.path().to_string_lossy().into_owned(), e.session().sample_rate.seconds(job.range().len()));
-    let done = loop {
-        if let Some(done) = job.step(|| true)? {
-            break done;
-        }
-    };
+    // On the command's thread, waiting for the plug-in main thread between polls (ADR 0018 E.2).
+    let (done, issues) = job.run_until(&|| false)?;
     // ADR 0064, 7.5: one entry per hosted MIDI effect stage that was silent for part of the render.
     let silent: Vec<String> = job.silent_midi_effects().iter().map(|st| super::silent_stage_entry(e.session(), st)).collect();
+    let issues: Vec<String> = issues.iter().map(|x| crate::io::issue_entry(e.session(), x)).collect();
     let mut out = json!({
         "path": path,
         "bytes": done.bytes,
@@ -458,6 +456,10 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     // Only when there is something to report: otherwise the result is the object it always was.
     if !silent.is_empty() {
         out["silent_midi_effects"] = json!(silent);
+    }
+    // ADR 0018 E.4: the hosted inserts and instruments, likewise.
+    if !issues.is_empty() {
+        out["plugin_issues"] = json!(issues);
     }
     Ok(out)
 }
