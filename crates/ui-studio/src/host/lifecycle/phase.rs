@@ -34,6 +34,14 @@ pub enum TransportPhase {
         latch: Point,
         count_in: Option<CountIn>,
     },
+    /// The pass is punched out while playback continues (ADR 0069 section 9): its record-off is
+    /// tracked, and the take is placed when its receipt reports the frame it was applied at.
+    /// Entered from Recording only, with Recording's payload unchanged; it owns the pass's
+    /// prepared resources until finalization.
+    RecordEnding {
+        latch: Point,
+        count_in: Option<CountIn>,
+    },
     /// A Stop is tracked; `then` is what follows its completion.
     StopPending {
         then: AfterStop,
@@ -185,6 +193,50 @@ impl TransportPhase {
     }
 }
 
+/// RecordEnding's status text while commands wait for the take to be placed (ADR 0069 section
+/// 9.5): "Finishing the take", with the count when more than one waits. `None` when none waits.
+/// The count is bounded by the deferred list's 32 entries, so every text is a literal.
+pub fn finishing_text(waiting: usize) -> Option<&'static str> {
+    const TEXTS: [&str; 31] = [
+        "Finishing the take: 2 commands waiting",
+        "Finishing the take: 3 commands waiting",
+        "Finishing the take: 4 commands waiting",
+        "Finishing the take: 5 commands waiting",
+        "Finishing the take: 6 commands waiting",
+        "Finishing the take: 7 commands waiting",
+        "Finishing the take: 8 commands waiting",
+        "Finishing the take: 9 commands waiting",
+        "Finishing the take: 10 commands waiting",
+        "Finishing the take: 11 commands waiting",
+        "Finishing the take: 12 commands waiting",
+        "Finishing the take: 13 commands waiting",
+        "Finishing the take: 14 commands waiting",
+        "Finishing the take: 15 commands waiting",
+        "Finishing the take: 16 commands waiting",
+        "Finishing the take: 17 commands waiting",
+        "Finishing the take: 18 commands waiting",
+        "Finishing the take: 19 commands waiting",
+        "Finishing the take: 20 commands waiting",
+        "Finishing the take: 21 commands waiting",
+        "Finishing the take: 22 commands waiting",
+        "Finishing the take: 23 commands waiting",
+        "Finishing the take: 24 commands waiting",
+        "Finishing the take: 25 commands waiting",
+        "Finishing the take: 26 commands waiting",
+        "Finishing the take: 27 commands waiting",
+        "Finishing the take: 28 commands waiting",
+        "Finishing the take: 29 commands waiting",
+        "Finishing the take: 30 commands waiting",
+        "Finishing the take: 31 commands waiting",
+        "Finishing the take: 32 commands waiting",
+    ];
+    match waiting {
+        0 => None,
+        1 => Some("Finishing the take"),
+        n => TEXTS.get(n - 2).copied().or(TEXTS.last().copied()),
+    }
+}
+
 /// The state text the phase names (ADR 0062 sections 5 and 12): the phase's own text over "All
 /// MIDI notes off pending" while a release is tracked. The status line presents it
 /// ([`super::StatusLine::transition`], from slice S2f).
@@ -197,6 +249,7 @@ pub fn state_text(phase: &TransportPhase, release_tracked: bool) -> Option<&'sta
         TransportPhase::Stopped
         | TransportPhase::Playing
         | TransportPhase::Recording { .. }
+        | TransportPhase::RecordEnding { .. }
         | TransportPhase::StopPending { then: AfterStop::Reset }
         | TransportPhase::Rendering { .. } => None,
     };

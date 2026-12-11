@@ -1,7 +1,9 @@
 //! ADR 0062 appendix section A, the transition matrix, as a literal table (slice S2a).
 //!
-//! [`row`] has one line per event row of tables.md section A, in the same order, and eleven cells
-//! per line in the same column order: S, SP, P, RP, CI, W, R, STp, STr, STz, RND. Each cell is the
+//! [`row`] has one line per event row of tables.md section A, in the same order, and twelve cells
+//! per line in the same column order: S, SP, P, RP, CI, W, R, STp, STr, STz, RND, and RE
+//! (RecordEnding, ADR 0069 section 9, which amends ADR 0062 with that column and the changed C7
+//! cell of R). Each cell is the
 //! list of [`Op`]s its text names, in the order the text names them; `—` is written [`Op::Dash`],
 //! so no cell is ever empty. A merged "every column" cell is written in all eleven columns. The
 //! text in an event name that applies to every column (R13, V3, V5) is [`header`]; the conditions
@@ -28,11 +30,13 @@ pub enum Col {
     Str,
     Stz,
     Rnd,
+    /// RecordEnding (ADR 0069 section 9).
+    Re,
 }
 
 impl Col {
     /// Every column, in tables.md order.
-    pub const ALL: [Col; 11] = [Col::S, Col::Sp, Col::P, Col::Rp, Col::Ci, Col::W, Col::R, Col::Stp, Col::Str, Col::Stz, Col::Rnd];
+    pub const ALL: [Col; 12] = [Col::S, Col::Sp, Col::P, Col::Rp, Col::Ci, Col::W, Col::R, Col::Stp, Col::Str, Col::Stz, Col::Rnd, Col::Re];
 
     /// The column a phase reads.
     pub fn of(phase: &TransportPhase) -> Col {
@@ -48,6 +52,7 @@ impl Col {
             TransportPhase::StopPending { then: AfterStop::Resume(_) } => Col::Str,
             TransportPhase::StopPending { then: AfterStop::Reset } => Col::Stz,
             TransportPhase::Rendering { .. } => Col::Rnd,
+            TransportPhase::RecordEnding { .. } => Col::Re,
         }
     }
 
@@ -65,6 +70,7 @@ impl Col {
             Col::Str => 8,
             Col::Stz => 9,
             Col::Rnd => 10,
+            Col::Re => 11,
         }
     }
 }
@@ -318,6 +324,14 @@ pub enum Op {
     ResumeStart,
     /// R9: `refused: Tp`.
     LocateReceipt,
+    /// C7 in R (ADR 0069 section 9.6): `RE; record-off submitted and tracked`.
+    EndPass,
+    /// C7 in RE (ADR 0069 section 9.5): deferred as a Record, or, when a Record is already
+    /// deferred, both removed with "Record cancelled".
+    DeferRecord,
+    /// R7 in RE (ADR 0069 section 9.6): `then Playing when fresh playback is observed, else
+    /// Stopped`, with the outcome "Playing" (section 9.4) or "Stopped".
+    Placed,
 }
 
 use Op::*;
@@ -343,72 +357,72 @@ pub fn header(row: Row) -> &'static [Op] {
     }
 }
 
-/// The cells of one event row, in column order S, SP, P, RP, CI, W, R, STp, STr, STz, RND.
+/// The cells of one event row, in column order S, SP, P, RP, CI, W, R, STp, STr, STz, RND, RE.
 #[rustfmt::skip]
-pub fn row(row: Row) -> [&'static [Op]; 11] {
+pub fn row(row: Row) -> [&'static [Op]; 12] {
     match row {
-        //                  S                              SP                     P                       RP                    CI                    W                     R                     STp                         STr                        STz                    RND
+        //                  S                              SP                     P                       RP                    CI                    W                     R                     STp                         STr                        STz                    RND, RE
         // Commands
-        Row::C1  => [&[Tr, Sp],                     D,                     D,                      D,                    &[Finish, Park, DiscardDeferred],      D /* D1 */,           D,                    &[Hold] /* D4 */,           &[Defer],                  D,                     TN],
-        Row::C2  => [&[Tr, Sp, Retained],           &[Join, Retained],     &[NewGroup, Retained],        D /* D2 */,           &[Finish, Park, DiscardDeferred] /* D2 */, D /* D2 */,       D /* D2 */,           &[Hold] /* D4 */,           &[Defer],                  D,                     TN],
-        Row::C3  => [&[Tr, Sp],                     &[Join],               &[NewGroup],            D /* D2 */,           &[Finish, Park, DiscardDeferred],      D /* D2 */,           D /* D2 */,           &[Hold] /* D4 */,           &[Defer],                  D,                     TN],
-        Row::C4  => [&[Tr, Sp],                     &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred] /* D1 */, &[Finish, Park, DiscardDeferred],  &[Hold] /* a start, D4 */,  &[Defer],                  D,                     TN],
+        Row::C1  => [&[Tr, Sp],                     D,                     D,                      D,                    &[Finish, Park, DiscardDeferred],      D /* D1 */,           D,                    &[Hold] /* D4 */,           &[Defer],                  D,                     TN, &[Defer]],
+        Row::C2  => [&[Tr, Sp, Retained],           &[Join, Retained],     &[NewGroup, Retained],        D /* D2 */,           &[Finish, Park, DiscardDeferred] /* D2 */, D /* D2 */,       D /* D2 */,           &[Hold] /* D4 */,           &[Defer],                  D,                     TN, &[Defer]],
+        Row::C3  => [&[Tr, Sp],                     &[Join],               &[NewGroup],            D /* D2 */,           &[Finish, Park, DiscardDeferred],      D /* D2 */,           D /* D2 */,           &[Hold] /* D4 */,           &[Defer],                  D,                     TN, &[Defer]],
+        Row::C4  => [&[Tr, Sp],                     &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred] /* D1 */, &[Finish, Park, DiscardDeferred],  &[Hold] /* a start, D4 */,  &[Defer],                  D,                     TN, &[Finish, Park, DiscardDeferred]],
         // C5, C6, C7 in STr; C12 in STp and STr; V1, V2, V5 in STr: "submit Stop or owe it by W1"
         // (a new Stop even when one is tracked or owed, record section 4): Park and Reset submit it.
-        Row::C5  => [&[ParkRtz],                    &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[EndRtz, DropHeld] /* D9 */, &[Park],                 &[ResendStop],         TN],
-        Row::C6  => [D /* D6 */,                    &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[DropHeld],                &[Park],                   D,                     TN],
+        Row::C5  => [&[ParkRtz],                    &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[EndRtz, DropHeld] /* D9 */, &[Park],                 &[ResendStop],         TN, &[Finish, Park, DiscardDeferred]],
+        Row::C6  => [D /* D6 */,                    &[Park, CloseGroup],   &[Park],                &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[DropHeld],                &[Park],                   D,                     TN, &[Finish, Park, DiscardDeferred]],
         // C7 in STr: the restart is disabled before the drain; the Record is consumed here.
-        Row::C7  => [&[Tr, Ta, Te, Rp],             &[Ts, Ta, Te, Rp],     &[Ts, Ta, Te, RpPunch],     &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Hold] /* D4 */,           &[Park, DiscardDeferred],  D,                     TN],
-        Row::C8  => [&[Cursor, Position, Retained], &[Cursor, Retained],   &[LocatePlayer, Cursor, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[EndTarget, Cursor] /* D5 */, &[Retarget, Retained], D,                     TN],
-        Row::C9  => [&[Tr, Half, Sp] /* B7 */,      &[Half, Join],         &[Half, NewGroup],      TH,                   &[Finish, Park, DiscardDeferred],      TH,                   TH,                   &[Hold] /* D4 */,           TH,                        D,                     TN],
-        Row::C10 => [&[Position],                   &[Position],           &[Position],            &[Position],          &[Position],          &[Position],          &[Position],          &[Position],                &[Position],               &[Position],           &[Position]],
-        Row::C11 => [&[Release],                    &[Release],            &[Release],             &[Release],           &[Release],           &[Release],           &[Release],           &[Release],                 &[Release],                &[Release],            &[CancelRender, Release]],
-        Row::C12 => [&[Reset],                      &[Reset, CloseGroup],  &[Reset],               &[Finish, Reset],     &[Finish, Reset],     &[Finish, Reset],     &[Finish, Reset],     &[Reset, DropHeld],         &[Reset, DiscardDeferred] /* D3 */, &[Same],      &[CancelRender, ThenReset] /* D8 */],
-        Row::C13 => [&[AsC8] /* B14 */,             &[AsC8] /* B14 */,     &[AsC8] /* B14 */,      &[AsC8] /* B14 */,    &[AsC8],              &[AsC8],              &[AsC8],              &[AsC8] /* B14 */,          &[AsC8] /* B14 */,         D,                     TN /* B14 */],
+        Row::C7  => [&[Tr, Ta, Te, Rp],             &[Ts, Ta, Te, Rp],     &[Ts, Ta, Te, RpPunch],     &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[Finish, Park, DiscardDeferred],      &[EndPass],      &[Hold] /* D4 */,           &[Park, DiscardDeferred],  D,                     TN, &[DeferRecord]],
+        Row::C8  => [&[Cursor, Position, Retained], &[Cursor, Retained],   &[LocatePlayer, Cursor, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[Finish, TakeSafe, Retained], &[EndTarget, Cursor] /* D5 */, &[Retarget, Retained], D,                     TN, &[Defer]],
+        Row::C9  => [&[Tr, Half, Sp] /* B7 */,      &[Half, Join],         &[Half, NewGroup],      TH,                   &[Finish, Park, DiscardDeferred],      TH,                   TH,                   &[Hold] /* D4 */,           TH,                        D,                     TN, TH],
+        Row::C10 => [&[Position],                   &[Position],           &[Position],            &[Position],          &[Position],          &[Position],          &[Position],          &[Position],                &[Position],               &[Position],           &[Position], &[Position]],
+        Row::C11 => [&[Release],                    &[Release],            &[Release],             &[Release],           &[Release],           &[Release],           &[Release],           &[Release],                 &[Release],                &[Release],            &[CancelRender, Release], &[Release]],
+        Row::C12 => [&[Reset],                      &[Reset, CloseGroup],  &[Reset],               &[Finish, Reset],     &[Finish, Reset],     &[Finish, Reset],     &[Finish, Reset],     &[Reset, DropHeld],         &[Reset, DiscardDeferred] /* D3 */, &[Same],      &[CancelRender, ThenReset] /* D8 */, &[Finish, Reset]],
+        Row::C13 => [&[AsC8] /* B14 */,             &[AsC8] /* B14 */,     &[AsC8] /* B14 */,      &[AsC8] /* B14 */,    &[AsC8],              &[AsC8],              &[AsC8],              &[AsC8] /* B14 */,          &[AsC8] /* B14 */,         D,                     TN /* B14 */, &[AsC8]],
         // Receipts
-        Row::R1  => [D,                             &[GroupApplied],       D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[Retired]],
-        Row::R2  => [&[Tp],                         &[Tp, GroupRefused],   &[Tp],                  &[Tp],                &[Tp],                &[Tp],                &[Tp],                &[Tp],                      &[Tp],                     &[Tp],                 &[Tp, DisposeRender]],
-        Row::R3  => [D,                             D,                     D,                      &[Admitted, ReleaseDeferred], D,            D,                    D,                    D,                          D,                         D,                     D],
-        Row::R4  => [D,                             D,                     D,                      &[Latch, ReleaseDeferred], &[Latch],        &[Latch],             D /* never regresses */, D,                       D,                         D,                     D],
-        Row::R5  => [D,                             D,                     D,                      &[UnlessStageRetired, Finish, ByFour, Tp, ReleaseDeferred], &[UnlessStageRetired, Finish, ByFour, Tp, ReleaseDeferred], &[UnlessStageRetired, Finish, ByFour, Tp, ReleaseDeferred], D, D, D, D, D],
-        Row::R6  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    &[StopsSettled, ApplyEnd, ToStopped, Stopped, AdmitHeld], &[ResumeCheck], &[StopsSettled, ToStopped], &[Retired, Settle]],
-        Row::R7  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          &[ResumeCheck],            D,                     D],
-        Row::R8  => [&[Tp],                         &[Tp],                 &[Tp],                  &[Tp],                &[Tp],                &[Tp],                &[Tp],                &[Tp],                      &[ResumeCheck, Tp],        &[Tp],                 &[Tp]],
-        Row::R9  => [&[LocateReceipt],              &[LocateReceipt],      &[LocateReceipt],       &[LocateReceipt],     &[LocateReceipt],     &[LocateReceipt],     &[LocateReceipt],     &[LocateReceipt],           &[LocateReceipt],          &[LocateReceipt],      &[LocateReceipt]],
-        Row::R10 => [&[NotesOff],                   &[NotesOff],           &[NotesOff],            &[NotesOff],          &[NotesOff],          &[NotesOff],          &[NotesOff],          &[NotesOff],                &[NotesOff],               &[NotesOff],           &[NotesOff]],
-        Row::R11 => [&[Msg],                        &[Msg],                &[Msg],                 &[Msg],               &[Msg],               &[Msg],               &[Msg],               &[Msg],                     &[Msg],                    &[Msg],                &[Msg]],
-        Row::R12 => [&[Tp],                         &[Tp],                 &[Tp],                  &[Tp],                &[Tp],                &[Tp],                &[Tp],                &[Tp],                      &[Tp],                     &[Tp],                 &[Tp]],
-        Row::R13 => [&[ToStopped, Msg],             &[ToStopped, Msg],     &[ToStopped, Msg],      &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[CancelRender, ToStopped, Msg]],
+        Row::R1  => [D,                             &[GroupApplied],       D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[Retired], D],
+        Row::R2  => [&[Tp],                         &[Tp, GroupRefused],   &[Tp],                  &[Tp],                &[Tp],                &[Tp],                &[Tp],                &[Tp],                      &[Tp],                     &[Tp],                 &[Tp, DisposeRender], &[Tp]],
+        Row::R3  => [D,                             D,                     D,                      &[Admitted, ReleaseDeferred], D,            D,                    D,                    D,                          D,                         D,                     D, D],
+        Row::R4  => [D,                             D,                     D,                      &[Latch, ReleaseDeferred], &[Latch],        &[Latch],             D /* never regresses */, D,                       D,                         D,                     D, D],
+        Row::R5  => [D,                             D,                     D,                      &[UnlessStageRetired, Finish, ByFour, Tp, ReleaseDeferred], &[UnlessStageRetired, Finish, ByFour, Tp, ReleaseDeferred], &[UnlessStageRetired, Finish, ByFour, Tp, ReleaseDeferred], D, D, D, D, D, D],
+        Row::R6  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    &[StopsSettled, ApplyEnd, ToStopped, Stopped, AdmitHeld], &[ResumeCheck], &[StopsSettled, ToStopped], &[Retired, Settle], D],
+        Row::R7  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          &[ResumeCheck],            D,                     D, &[Finish, Placed, ReleaseDeferred]],
+        Row::R8  => [&[Tp],                         &[Tp],                 &[Tp],                  &[Tp],                &[Tp],                &[Tp],                &[Tp],                &[Tp],                      &[ResumeCheck, Tp],        &[Tp],                 &[Tp], &[Finish, Park, Tp, DiscardDeferred]],
+        Row::R9  => [&[LocateReceipt],              &[LocateReceipt],      &[LocateReceipt],       &[LocateReceipt],     &[LocateReceipt],     &[LocateReceipt],     &[LocateReceipt],     &[LocateReceipt],           &[LocateReceipt],          &[LocateReceipt],      &[LocateReceipt], &[LocateReceipt]],
+        Row::R10 => [&[NotesOff],                   &[NotesOff],           &[NotesOff],            &[NotesOff],          &[NotesOff],          &[NotesOff],          &[NotesOff],          &[NotesOff],                &[NotesOff],               &[NotesOff],           &[NotesOff], &[NotesOff]],
+        Row::R11 => [&[Msg],                        &[Msg],                &[Msg],                 &[Msg],               &[Msg],               &[Msg],               &[Msg],               &[Msg],                     &[Msg],                    &[Msg],                &[Msg], &[Msg]],
+        Row::R12 => [&[Tp],                         &[Tp],                 &[Tp],                  &[Tp],                &[Tp],                &[Tp],                &[Tp],                &[Tp],                      &[Tp],                     &[Tp],                 &[Tp], &[Tp]],
+        Row::R13 => [&[ToStopped, Msg],             &[ToStopped, Msg],     &[ToStopped, Msg],      &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[CancelRender, ToStopped, Msg], &[Finish, ToStopped, Msg]],
         // Observations
         // R3 and O1 in RP: CountIn only with both `from` and the count-in (the preparation contract,
         // record section 3); otherwise no effect.
-        Row::O1  => [D,                             D,                     D,                      &[CountIn, ReleaseDeferred], D,             D,                    D,                    D,                          D,                         D,                     D],
-        Row::O2  => [D,                             D,                     D,                      &[Wait, ReleaseDeferred], &[Wait] /* B3 */, D,                    D,                    D,                          D,                         D,                     D],
-        Row::O3  => [D,                             D,                     D,                      &[Latch, ReleaseDeferred], &[Latch],        &[Latch] /* B1 */,    D,                    D,                          D,                         D,                     D],
-        Row::O4  => [D,                             D,                     D,                      &[Finish, ByFour, Tf, ReleaseDeferred], &[Finish, ByFour, Tf, ReleaseDeferred], &[Finish, ByFour, Tf, ReleaseDeferred], D, D, D, D, D],
-        Row::O5  => [D,                             D,                     D,                      &[Finish, ByFour, ReleaseDeferred], &[Finish, ByFour, ReleaseDeferred], &[Finish, ByFour, ReleaseDeferred], D, D, D, D, D],
+        Row::O1  => [D,                             D,                     D,                      &[CountIn, ReleaseDeferred], D,             D,                    D,                    D,                          D,                         D,                     D, D],
+        Row::O2  => [D,                             D,                     D,                      &[Wait, ReleaseDeferred], &[Wait] /* B3 */, D,                    D,                    D,                          D,                         D,                     D, D],
+        Row::O3  => [D,                             D,                     D,                      &[Latch, ReleaseDeferred], &[Latch],        &[Latch] /* B1 */,    D,                    D,                          D,                         D,                     D, D],
+        Row::O4  => [D,                             D,                     D,                      &[Finish, ByFour, Tf, ReleaseDeferred], &[Finish, ByFour, Tf, ReleaseDeferred], &[Finish, ByFour, Tf, ReleaseDeferred], D, D, D, D, D, D],
+        Row::O5  => [D,                             D,                     D,                      &[Finish, ByFour, ReleaseDeferred], &[Finish, ByFour, ReleaseDeferred], &[Finish, ByFour, ReleaseDeferred], D, D, D, D, D, D],
         // O6 in S: an earlier receipt or terminal stage of the same admission already reached
         // Stopped; the endpoint is still retained, and nothing is finalized again.
-        Row::O6  => [&[RetainObserved],             &[RetainObserved] /* the group decides */, &[RetainObserved, ToStopped, Normal], &[RetainObserved, Finish, ByFour, ReleaseDeferred], D, &[RetainObserved, Finish, ByFour, ReleaseDeferred], &[RetainObserved, Finish, ToStopped], D, D,                  D,                     D],
-        Row::O7  => [&[Adopt],                      D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     D],
+        Row::O6  => [&[RetainObserved],             &[RetainObserved] /* the group decides */, &[RetainObserved, ToStopped, Normal], &[RetainObserved, Finish, ByFour, ReleaseDeferred], D, &[RetainObserved, Finish, ByFour, ReleaseDeferred], &[RetainObserved, Finish, ToStopped], D, D,                  D,                     D, &[RetainObserved, Finish, ToStopped, ReleaseDeferred]],
+        Row::O7  => [&[Adopt],                      D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     D, D],
         // Render, device, loop, timers, owed Stops, Resume
-        Row::E1  => [&[RenderStart],                TX,                    TX,                     TX,                   TX,                   TX,                   TX,                   TX,                         TX,                        TX,                    &[Refuse(Refusal::RenderRunning)]],
-        Row::E2  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[CancelRender]],
-        Row::E3a => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[RenderPoll]],
-        Row::E3  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[RenderResult]],
-        Row::E5  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[Settle]],
-        Row::W1  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    &[RetryOwed],               &[RetryOwed],              &[RetryOwed],          &[RetryOwed]],
-        Row::V1  => [&[Msg],                        &[Msg] /* today */,    &[Park, Msg],           &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Msg],                     &[Park, DiscardDeferred, Msg] /* resume dropped */, &[Msg],        &[CancelRender, Msg]],
-        Row::V2  => [&[Msg],                        &[Msg],                &[Msg],                 &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Msg],                     &[Park, DiscardDeferred, Msg],              &[Msg],                &[Msg]],
-        Row::V3  => [&[Msg],                        &[ToStopped, Msg] /* B5 */, &[ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[CancelRender, ToStopped, Msg]],
+        Row::E1  => [&[RenderStart],                TX,                    TX,                     TX,                   TX,                   TX,                   TX,                   TX,                         TX,                        TX,                    &[Refuse(Refusal::RenderRunning)], TX],
+        Row::E2  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[CancelRender], D],
+        Row::E3a => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[RenderPoll], D],
+        Row::E3  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[RenderResult], D],
+        Row::E5  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          D,                         D,                     &[Settle], D],
+        Row::W1  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    &[RetryOwed],               &[RetryOwed],              &[RetryOwed],          &[RetryOwed], D],
+        Row::V1  => [&[Msg],                        &[Msg] /* today */,    &[Park, Msg],           &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Msg],                     &[Park, DiscardDeferred, Msg] /* resume dropped */, &[Msg],        &[CancelRender, Msg], &[Finish, Park, DiscardDeferred, Msg]],
+        Row::V2  => [&[Msg],                        &[Msg],                &[Msg],                 &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Finish, Park, DiscardDeferred, Msg], &[Msg],                     &[Park, DiscardDeferred, Msg],              &[Msg],                &[Msg], &[Finish, Park, DiscardDeferred, Msg]],
+        Row::V3  => [&[Msg],                        &[ToStopped, Msg] /* B5 */, &[ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[Finish, ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[ToStopped, Msg], &[CancelRender, ToStopped, Msg], &[Finish, ToStopped, Msg]],
         // V4a: "Preserve the phase and remaining obligations while replacement proceeds" is Same;
         // in S every fact, owed Stop and `faulted` are preserved too (V4b at the actual retirement).
-        Row::V4a => [&[Same],                       &[Park],               &[Park],                TD,                   TD,                   TD,                   TD,                   &[Same] /* B2, B5 */,       TD,                        &[Same],               &[CancelRender]],
-        Row::V4b => [&[NewPlayer],                  &[NewPlayer],          &[NewPlayer],           &[NewPlayer],         &[NewPlayer],         &[NewPlayer],         &[NewPlayer],         &[NewPlayer],               &[NewPlayer],              &[NewPlayer],          &[NewPlayer]],
-        Row::V5  => [&[Park] /* today sends Stop */, &[Park, CloseGroup],  &[Park],                &[Finish, Park],      &[Finish, Park],      &[Finish, Park],      &[Finish, Park],      &[ResendStop],              &[Park, Msg],              &[ResendStop],         &[Msg]],
-        Row::V6  => [&[Msg],                        &[Msg],                &[Msg],                 &[Msg],               &[Msg],               &[Msg],               &[Msg],               &[Msg],                     &[Msg],                    &[Msg],                &[Msg]],
-        Row::L1  => [&[LoopSeen],                   &[SetLoop],            &[SetLoop],             &[KeepLoop],          &[KeepLoop],          &[KeepLoop],          &[KeepLoop],          &[LoopSeen] /* D5 */,       &[KeepLoop],               D,                     D],
-        Row::T1  => [D,                             D,                     D,                      D,                    D,                    D,                    &[Finish, Park, DiscardDeferred, LapNote], D,                      D,                         D,                     D],
-        Row::H2  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          &[ResumeStart],            D,                     D],
+        Row::V4a => [&[Same],                       &[Park],               &[Park],                TD,                   TD,                   TD,                   TD,                   &[Same] /* B2, B5 */,       TD,                        &[Same],               &[CancelRender], TD],
+        Row::V4b => [&[NewPlayer],                  &[NewPlayer],          &[NewPlayer],           &[NewPlayer],         &[NewPlayer],         &[NewPlayer],         &[NewPlayer],         &[NewPlayer],               &[NewPlayer],              &[NewPlayer],          &[NewPlayer], &[NewPlayer]],
+        Row::V5  => [&[Park] /* today sends Stop */, &[Park, CloseGroup],  &[Park],                &[Finish, Park],      &[Finish, Park],      &[Finish, Park],      &[Finish, Park],      &[ResendStop],              &[Park, Msg],              &[ResendStop],         &[Msg], &[Finish, Park]],
+        Row::V6  => [&[Msg],                        &[Msg],                &[Msg],                 &[Msg],               &[Msg],               &[Msg],               &[Msg],               &[Msg],                     &[Msg],                    &[Msg],                &[Msg], &[Msg]],
+        Row::L1  => [&[LoopSeen],                   &[SetLoop],            &[SetLoop],             &[KeepLoop],          &[KeepLoop],          &[KeepLoop],          &[KeepLoop],          &[LoopSeen] /* D5 */,       &[KeepLoop],               D,                     D, &[KeepLoop]],
+        Row::T1  => [D,                             D,                     D,                      D,                    D,                    D,                    &[Finish, Park, DiscardDeferred, LapNote], D,                      D,                         D,                     D, D],
+        Row::H2  => [D,                             D,                     D,                      D,                    D,                    D,                    D,                    D,                          &[ResumeStart],            D,                     D, D],
     }
 }

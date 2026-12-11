@@ -50,6 +50,9 @@ pub struct Ledger<S> {
     /// Record requests, each with its ticket (an older pass's Record can still be tracked).
     records: Vec<(S, Ticket)>,
     record_offs: Vec<S>,
+    /// The record-off RecordEnding submitted to end the current pass (ADR 0069 section 9.2),
+    /// tracked among `record_offs`: its receipt alone is R7 or R8 in RecordEnding.
+    ending: Option<S>,
     stops: Vec<S>,
     /// Each tracked Locate with its target, oldest first.
     locates: Vec<(S, Samples)>,
@@ -81,6 +84,7 @@ impl<S> Default for Ledger<S> {
             closed: Vec::new(),
             records: Vec::new(),
             record_offs: Vec::new(),
+            ending: None,
             stops: Vec::new(),
             locates: Vec::new(),
             releases: Vec::new(),
@@ -107,6 +111,8 @@ pub enum Retired {
     /// A Record, with its ticket.
     Record(Ticket),
     RecordOff,
+    /// The record-off RecordEnding submitted to end the current pass (ADR 0069 section 9.2).
+    EndingRecordOff,
     Locate,
     SetLoop,
     RenderPlay,
@@ -166,6 +172,18 @@ impl<S: Copy + Ord> Ledger<S> {
         {
             self.newest_submitted_record_off = self.newest_submitted_record_off.max(Some(s));
         }
+    }
+
+    /// The record-off entering RecordEnding submitted is tracked as the one that ends the current
+    /// pass (ADR 0069 section 9.2), replacing any earlier one so marked.
+    pub fn ending_record_off(&mut self, s: S) {
+        self.record_off(s);
+        self.ending = Some(s);
+    }
+
+    /// The record-off that ends the current pass is still tracked.
+    pub fn ending_tracked(&self) -> bool {
+        self.ending.is_some()
     }
 
     /// A submitted Locate is tracked with its target (a local one of reset generation zero; the
@@ -245,6 +263,10 @@ impl<S: Copy + Ord> Ledger<S> {
             return Retired::Record(self.records.remove(i).1);
         }
         if take(&mut self.record_offs, &s) {
+            if self.ending == Some(s) {
+                self.ending = None;
+                return Retired::EndingRecordOff;
+            }
             return Retired::RecordOff;
         }
         if let Some(i) = self.locates.iter().position(|(x, _)| *x == s) {

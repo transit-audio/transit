@@ -35,11 +35,14 @@ pub(super) struct Applied {
     /// The runtime faulted (`FaultRuntime`, `SetFaulted`) and no new Player was installed since
     /// (`ClearFaulted`).
     pub(super) faulted: bool,
+    /// RecordEnding submitted the pass's record-off (ADR 0069 section 9.2): the pass's
+    /// finalization submits none again.
+    pub(super) record_off_sent: bool,
 }
 
 impl Default for Applied {
     fn default() -> Self {
-        Self { ledger: Ledger::default(), next_sequence: 1, refuse_stops: false, now: Duration::ZERO, faulted: false }
+        Self { ledger: Ledger::default(), next_sequence: 1, refuse_stops: false, now: Duration::ZERO, faulted: false, record_off_sent: false }
     }
 }
 
@@ -58,6 +61,7 @@ impl Applied {
                 effect,
                 Effect::SubmitStart(_)
                     | Effect::SubmitRecord(_)
+                    | Effect::SubmitRecordOff
                     | Effect::SubmitStop
                     | Effect::RetryOwedStop
                     | Effect::SubmitLocate(_)
@@ -82,11 +86,17 @@ impl Applied {
                 // `finish_recording` submits the record-off (with a Player); on a faulted runtime
                 // that cleanup call fails and creates no fact.
                 Effect::FinishPass => {
-                    if !self.faulted {
+                    if !self.faulted && !std::mem::take(&mut self.record_off_sent) {
                         let s = self.submit();
                         self.ledger.record_off(s);
                         submitted.push(s);
                     }
+                }
+                Effect::SubmitRecordOff => {
+                    let s = self.submit();
+                    self.ledger.ending_record_off(s);
+                    self.record_off_sent = true;
+                    submitted.push(s);
                 }
                 Effect::SubmitStop | Effect::RetryOwedStop => {
                     if self.refuse_stops {
@@ -131,6 +141,8 @@ impl Applied {
                 | Effect::Hold(_)
                 | Effect::DropHeld
                 | Effect::Defer
+                | Effect::DeferRecord
+                | Effect::CancelDeferredRecord
                 | Effect::DiscardDeferred
                 | Effect::MarkLoopSeen
                 | Effect::KeepWantedLoop

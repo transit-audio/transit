@@ -61,7 +61,7 @@ fn a_stop_is_submitted_before_the_finalization_and_its_record_off_with_a_block_b
     let stop = tracked(port.submit(Submission::Stop));
     // A callback between the two submissions.
     port.app.player.as_ref().unwrap().step_device_free();
-    let record_off = tracked(port.finish_pass(false, None).unwrap());
+    let record_off = tracked(port.finish_pass(false, None, false).unwrap());
     assert!(stop < record_off, "the Stop is submitted first");
     assert!(app.take_plan.is_none(), "the take is finalized");
     let clips_after = app.engine.session().tracks.iter().map(|t| t.clips().len()).sum::<usize>();
@@ -93,7 +93,7 @@ fn the_stop_family_is_faulted_on_a_faulted_runtime() {
     for submission in [Submission::Stop, Submission::Locate(48_000), Submission::Release, Submission::SetLoop, Submission::RecordOff] {
         assert_eq!(port.submit(submission), Submitted::Faulted, "{submission:?}");
     }
-    assert_eq!(port.finish_pass(true, None), Some(Submitted::Faulted));
+    assert_eq!(port.finish_pass(true, None, false), Some(Submitted::Faulted));
 }
 
 /// A session publication that refuses with `Faulted` inside the Start preconditions comes back
@@ -233,7 +233,7 @@ fn midi_pass(through_port: bool) -> Vec<(u8, i64, i64)> {
         let mut port = PlayerPort::new(&mut app);
         tracked(port.submit(Submission::Stop));
         between(port.app);
-        tracked(port.finish_pass(false, None).unwrap());
+        tracked(port.finish_pass(false, None, false).unwrap());
     } else {
         app.test_before_finish = Some(Box::new(between));
         app.run("transport.stop", json!({})).unwrap();

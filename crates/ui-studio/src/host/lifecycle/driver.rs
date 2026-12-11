@@ -73,6 +73,9 @@ pub enum Submission {
     Record(RecordStart),
     /// The record-off `finish_recording` submits.
     RecordOff,
+    /// The record-off entering RecordEnding submits to end the pass while playback continues
+    /// (ADR 0069 section 9.2), tracked as the pass's ending record-off.
+    EndingRecordOff,
     Stop,
     Locate(Samples),
     Release,
@@ -105,8 +108,9 @@ pub trait Port<S> {
     /// Finalize the pass (`finish_recording`), in its own internal order; returns its record-off
     /// submission when it made one. `faulted`: the runtime faulted, Player errors are ignored.
     /// `count_in`: the count-in the pass phase carried (B10: the plan lives in the phase), for the
-    /// take's plan fallback.
-    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>) -> Option<Submitted<S>>;
+    /// take's plan fallback. `record_off_sent`: the pass's record-off was already submitted (the
+    /// pass is finalized from RecordEnding, ADR 0069 section 9.6), so none is submitted again.
+    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>, record_off_sent: bool) -> Option<Submitted<S>>;
     /// Clean up the prepared resources of a Record whose submission was refused (preparation is
     /// not a fact, section 4).
     fn record_refused(&mut self, start: RecordStart);
@@ -134,8 +138,8 @@ impl<S, C, P: Port<S>> Port<S> for Pair<'_, S, C, P> {
     fn host(&mut self, effect: Effect, requests: &Ledger<S>) -> Vec<Submitted<S>> {
         self.port.host(effect, requests)
     }
-    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>) -> Option<Submitted<S>> {
-        self.port.finish_pass(faulted, count_in)
+    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>, record_off_sent: bool) -> Option<Submitted<S>> {
+        self.port.finish_pass(faulted, count_in, record_off_sent)
     }
     fn record_refused(&mut self, start: RecordStart) {
         self.port.record_refused(start);
@@ -197,6 +201,8 @@ impl HostEvent {
                 | Event::StopFrontier
                 | Event::RecordOffApplied
                 | Event::RecordOffRefused
+                | Event::EndingRecordOffApplied
+                | Event::EndingRecordOffRefused
                 | Event::LocateOrLoopReceipt { .. }
                 | Event::ReleaseFrontier
                 | Event::SessionRejected
@@ -303,6 +309,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             faulted: self.faulted,
             finalizing: o.take_resources || self.requests.tracked().record_off,
             reopen_pending: o.reopen_pending,
+            record_deferred: self.deferred.has_record(),
         }
     }
 
@@ -343,7 +350,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
     /// Test only: apply a step decided earlier (the driver's unit tests build steps by hand).
     #[cfg(test)]
     pub(super) fn apply(&mut self, step: Step, command: Option<C>, now: Duration, port: &mut impl Port<S>) -> Applied<C> {
-        apply(&mut Pair { lifecycle: self, port }, step, command, now)
+        apply(&mut Pair { lifecycle: self, port }, step, command, now, Observed::default())
     }
 
     fn track(&mut self, submission: Submission, s: S) {
@@ -351,6 +358,7 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             Submission::Start(_) => self.requests.start(s),
             Submission::Record(start) => self.requests.record(s, start.ticket),
             Submission::RecordOff => self.requests.record_off(s),
+            Submission::EndingRecordOff => self.requests.ending_record_off(s),
             Submission::Stop => self.requests.stop(s),
             Submission::Locate(at) => {
                 // ADR 0043 slice 1: the Locate's position intention is kept with its reset
@@ -382,6 +390,8 @@ impl<S: Copy + Ord, C> Lifecycle<S, C> {
             },
             Retired::RecordOff if applied => Event::RecordOffApplied,
             Retired::RecordOff => Event::RecordOffRefused,
+            Retired::EndingRecordOff if applied => Event::EndingRecordOffApplied,
+            Retired::EndingRecordOff => Event::EndingRecordOffRefused,
             Retired::Locate | Retired::SetLoop => Event::LocateOrLoopReceipt { applied },
             Retired::Nothing if applied => return None,
             Retired::Nothing => Event::UntrackedRefusal,
@@ -449,7 +459,8 @@ fn pass_count_in(phase: &TransportPhase) -> Option<CountIn> {
     match *phase {
         TransportPhase::RecordPending { count_in, .. }
         | TransportPhase::WaitingForClock { count_in, .. }
-        | TransportPhase::Recording { count_in, .. } => count_in,
+        | TransportPhase::Recording { count_in, .. }
+        | TransportPhase::RecordEnding { count_in, .. } => count_in,
         TransportPhase::CountIn { plan, .. } => Some(plan),
         _ => None,
     }
@@ -459,7 +470,7 @@ fn pass_count_in(phase: &TransportPhase) -> Option<CountIn> {
 /// host command it admits (deferred when the step defers it); `now` stamps an owed Stop.
 pub fn admit_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, event: HostEvent, o: Observed, command: Option<C>, now: Duration) -> Applied<C> {
     let step = h.lifecycle().step(&event.0, o);
-    apply(h, step, command, now)
+    apply(h, step, command, now, o)
 }
 
 /// Admit the source-aware event `action` on the lifecycle `h` holds (ADR 0043 slice 1; the host's
@@ -472,7 +483,7 @@ pub fn admit_source_on<S: Copy + Ord, C, H: Host<S, C>>(
     now: Duration,
 ) -> Applied<C> {
     let step = h.lifecycle().next_source(&action, &targets, o);
-    apply(h, step, None, now)
+    apply(h, step, None, now, o)
 }
 
 /// Deliver an event drained from a Player on the lifecycle `h` holds: checked against the current
@@ -483,15 +494,16 @@ pub fn deliver_on<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, tagged: Tagged<Eve
         return None;
     }
     let step = h.lifecycle().step(&tagged.event, o);
-    Some(apply(h, step, None, now))
+    Some(apply(h, step, None, now, o))
 }
 
 /// Apply `step` in order, each effect completing before the next, then keep the speed invariant
 /// (B7, module notes). Private: a step is applied only by [`admit_on`] and [`deliver_on`], right
 /// where it is decided. The lifecycle is read through the host at every effect, so what a nested
-/// admission inside an effect changed is what the next effect sees.
-fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration) -> Applied<C> {
-    let out = apply_effects(h, step, command, now);
+/// admission inside an effect changed is what the next effect sees. `o`: what the step was decided
+/// with, for a transition the application itself requires (R8 after a refused ending record-off).
+fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration, o: Observed) -> Applied<C> {
+    let out = apply_effects(h, step, command, now, o);
     let l = h.lifecycle();
     // ADR 0043 slice 1, observational: the continuation (Park's or Resume's target) the phase now
     // carries; it changes nothing the ledger submits, retires, counts or blocks on.
@@ -504,7 +516,7 @@ fn apply<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option
 }
 
 /// The effects of `step`, in order (see [`apply`]).
-fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration) -> Applied<C> {
+fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command: Option<C>, now: Duration, o: Observed) -> Applied<C> {
     let mut out =
         Applied { released: Vec::new(), refused: Vec::new(), first_refusal: None, faulted: false, overflow: Vec::new(), step: step.clone() };
     if step.result.is_err() {
@@ -528,6 +540,7 @@ fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command
             Effect::SubmitStart(start) => Some(Submission::Start(start)),
             Effect::SubmitRecord(start) => Some(Submission::Record(start)),
             Effect::SubmitStop | Effect::RetryOwedStop => Some(Submission::Stop),
+            Effect::SubmitRecordOff => Some(Submission::EndingRecordOff),
             Effect::SubmitLocate(at) => Some(Submission::Locate(at)),
             Effect::SubmitRelease => Some(Submission::Release),
             Effect::SubmitSetLoop => Some(Submission::SetLoop),
@@ -577,7 +590,23 @@ fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command
                             }
                             return out;
                         }
-                        Submission::RecordOff | Submission::Locate(_) | Submission::Release | Submission::SetLoop => {}
+                        Submission::EndingRecordOff if !replaced => {
+                            // ADR 0069 section 9.2: a record-off submission that fails without a
+                            // fault is handled as R8 in RecordEnding (STp!, Tp; deferred
+                            // discarded), applied here, in the phase this transition entered.
+                            let r8 = h.lifecycle().step(&Event::EndingRecordOffRefused, o);
+                            let nested = apply_effects(h, r8, None, now, o);
+                            out.released.extend(nested.released);
+                            out.refused.extend(nested.refused);
+                            out.overflow.extend(nested.overflow);
+                            out.faulted |= nested.faulted;
+                            return out;
+                        }
+                        Submission::RecordOff
+                        | Submission::EndingRecordOff
+                        | Submission::Locate(_)
+                        | Submission::Release
+                        | Submission::SetLoop => {}
                     }
                 }
                 Submitted::Faulted if retirement => out.faulted |= !fault_path,
@@ -594,7 +623,10 @@ fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command
         match effect {
             Effect::FinishPass => {
                 let faulted = h.lifecycle().faulted;
-                match h.finish_pass(faulted, count_in) {
+                // From RecordEnding the pass's record-off is submitted already (ADR 0069 section
+                // 9.6: "the record-off already tracked is not submitted again").
+                let record_off_sent = matches!(began, TransportPhase::RecordEnding { .. });
+                match h.finish_pass(faulted, count_in, record_off_sent) {
                     Some(Submitted::Tracked(s)) if !faulted => h.lifecycle().requests.record_off(s),
                     Some(Submitted::Refused(text)) => {
                         out.refused.push(Submission::RecordOff);
@@ -636,6 +668,16 @@ fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command
                     out.overflow.extend(l.deferred.defer_all([c], generation));
                 }
             }
+            Effect::DeferRecord => {
+                if let Some(c) = command.take() {
+                    let l = h.lifecycle();
+                    let generation = l.reset_generation;
+                    if let Err((_, c)) = l.deferred.defer_record(c, generation) {
+                        out.overflow.push(c);
+                    }
+                }
+            }
+            Effect::CancelDeferredRecord => h.lifecycle().deferred.cancel_record(),
             Effect::DiscardDeferred => h.lifecycle().deferred.discard(),
             Effect::ReleaseDeferred => {
                 let l = h.lifecycle();

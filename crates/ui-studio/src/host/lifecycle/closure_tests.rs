@@ -84,6 +84,8 @@ struct Abs {
     applied: bool,
     record: bool,
     record_off: bool,
+    /// The record-off RecordEnding submitted is tracked (ADR 0069 section 9.2).
+    ending: bool,
     stops: u8,
     owed: bool,
     locates: bool,
@@ -93,6 +95,8 @@ struct Abs {
     /// Park's held start (an index into `STARTS`) and whether its reset generation is current.
     held: Option<(u8, bool)>,
     deferred: u8,
+    /// A Record is among the deferred commands (ADR 0069 section 9.5).
+    record_deferred: bool,
     half: bool,
     faulted: bool,
     /// Capability model: the current group's starts can still execute.
@@ -149,6 +153,7 @@ fn facts(a: &Abs, env: Env) -> Facts {
         faulted: a.faulted,
         finalizing: env.finalizing,
         reopen_pending: env.reopen,
+        record_deferred: a.record_deferred,
     }
 }
 
@@ -270,6 +275,13 @@ fn events(a: &Abs, t: Ticket, older: Ticket) -> Vec<(Event, Abs)> {
         push(Event::RecordOffApplied, next);
         push(Event::RecordOffRefused, next);
     }
+    // The receipt of the record-off that ends the pass (ADR 0069 section 9): it alone is R7 or R8
+    // in RecordEnding.
+    if a.ending {
+        let next = Abs { record_off: false, ending: false, ..*a };
+        push(Event::EndingRecordOffApplied, next);
+        push(Event::EndingRecordOffRefused, next);
+    }
     if a.locates {
         let next = Abs { locates: false, ..*a };
         push(Event::LocateOrLoopReceipt { applied: true }, next);
@@ -337,8 +349,19 @@ fn carry(effects: &[Effect], start: Abs, rendering: bool) -> Vec<Abs> {
                     next.push(Abs { deferred: 1.max(a.deferred), ..a });
                     next.push(Abs { deferred: 2, ..a });
                 }
+                Effect::DeferRecord => {
+                    next.push(Abs { deferred: 1.max(a.deferred), record_deferred: true, ..a });
+                    next.push(Abs { deferred: 2, record_deferred: true, ..a });
+                }
+                // The deferred Record is removed: what else waits stays (none, some, or full).
+                Effect::CancelDeferredRecord => {
+                    for deferred in [0, 1, 2].into_iter().filter(|d| *d <= a.deferred) {
+                        next.push(Abs { deferred, record_deferred: false, ..a });
+                    }
+                }
+                Effect::SubmitRecordOff => next.push(Abs { record_off: true, ending: true, ..a }),
                 // Released deferred commands are admitted later as ordinary events.
-                Effect::DiscardDeferred | Effect::ReleaseDeferred => next.push(Abs { deferred: 0, ..a }),
+                Effect::DiscardDeferred | Effect::ReleaseDeferred => next.push(Abs { deferred: 0, record_deferred: false, ..a }),
                 _ => next.push(a),
             }
         }
@@ -511,7 +534,7 @@ fn explore(t: Ticket, older: Ticket) -> Closure {
             // StopPending Resume, supersedes the held start and the deferred commands.
             let supersedes = matches!(event, Event::Stop | Event::Pause | Event::ResetSession)
                 || (matches!(event, Event::Record(_)) && matches!(phase, TransportPhase::StopPending { then: AfterStop::Resume(_) }));
-            let a = if supersedes { Abs { held: None, deferred: 0, ..a } } else { a };
+            let a = if supersedes { Abs { held: None, deferred: 0, record_deferred: false, ..a } } else { a };
             for playing in [false, true] {
                 for reopen in [false, true] {
                     for finalizing in [false, true] {
