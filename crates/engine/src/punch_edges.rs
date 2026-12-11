@@ -7,15 +7,21 @@
 //!   player's state there: the live controller snapshot taken when the capture started (S1),
 //!   folded with the live events captured before `b`. A pedal is written only when held, at its
 //!   held value; every other kind at its last sent value; a kind never sent is not written.
+//! - **S3, exit at `e`:** where old material resumes after the take (the clip it merged into, or
+//!   the right half of the clip its placement split), every kind whose state at `e` as the
+//!   destination hears it differs between the track as placed and the track before placement is
+//!   restored to the old state: pedals at the first tick at or after `e`, every other kind at the
+//!   tick of `e`, bank select and program as one group.
 //!
-//! Kinds: every controller number except CC 6, 38, 96 to 101 and 120 to 127, pitch
+//! Kinds (both edges): every controller number except CC 6, 38, 96 to 101 and 120 to 127, pitch
 //! bend, channel pressure, program; poly pressure is not carried.
 
 use crate::io::Recording;
 use crate::midi_take::{Built, Held, Msg, RecEvent};
 use std::collections::BTreeMap;
 use transit_midi::{CtrlEvent, CtrlKind};
-use transit_time::Samples;
+use transit_model::{ClipContent, ClipId, Session, Track, TrackId};
+use transit_time::{SampleRate, Samples, TempoMap};
 
 /// The switch pedals: sustain, sostenuto and soft.
 const PEDALS: [u8; 3] = [64, 66, 67];
@@ -102,6 +108,159 @@ pub(crate) fn entry(built: &mut [Built], plan: &Recording, events: &[RecEvent], 
         b.sequence.ctrls = ctrls;
         b.sequence.sort();
     }
+}
+
+/// One write in force: its value, the recorded channel it was written on, and its place in time
+/// (sample, clip index, event index), so the later of two writes is the one in force.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Write {
+    value: i32,
+    channel: u8,
+    at: (Samples, usize, usize),
+}
+
+/// The destination channel `track` sends recorded channel `channel` on (ADR 0071 C2): channel 1
+/// (0) for an internal instrument, the resolved channel for an external destination.
+fn destination(track: &Track, channel: u8) -> u8 {
+    match &track.midi_output {
+        transit_model::MidiOutput::External { channel: out, .. } => out.resolve(channel),
+        transit_model::MidiOutput::Internal => 0,
+    }
+}
+
+/// The state in force at `pos` on `track`'s visible content, per destination channel and kind:
+/// the last write before `pos`; a pedal left held by a clip that ended at or before `pos` is up
+/// (its clip end released it), as the chase does.
+fn state_at(track: &Track, pos: Samples, tempo: &TempoMap, sr: SampleRate) -> BTreeMap<(u8, u16), (CtrlKind, Write)> {
+    let mut out: BTreeMap<(u8, u16), (CtrlKind, Write)> = BTreeMap::new();
+    for (k, clip) in track.clips().iter().enumerate() {
+        let ClipContent::Midi { sequence } = &clip.content else { continue };
+        if clip.muted || clip.start >= pos {
+            continue;
+        }
+        let base = tempo.samples_to_ticks(clip.start, sr);
+        let end = clip.end();
+        for (i, c) in sequence.ctrls.iter().enumerate() {
+            if !carried(c.kind) || transit_mix::left_hidden(clip, c.tick) {
+                continue;
+            }
+            let at = tempo.tick_to_samples(base.saturating_add(c.tick), sr);
+            if at >= pos || at >= end {
+                continue;
+            }
+            let ended = end <= pos;
+            let value = if ended && pedal(c.kind) && c.value >= 64 { 0 } else { c.value };
+            let key = (destination(track, c.channel), kind_key(c.kind));
+            let w = Write { value, channel: c.channel, at: (at, k, i) };
+            if out.get(&key).is_none_or(|(_, old)| old.at <= w.at) {
+                out.insert(key, (c.kind, w));
+            }
+        }
+    }
+    out
+}
+
+/// One restore: the event to write and the key that orders restores at one tick (the old write's
+/// place in time, else the new pedal's).
+type Restore = (CtrlEvent, (Samples, usize, usize));
+
+/// The restores at `e` from the old state (`old`, the track before placement) and the new
+/// (`new`, the track as placed), by S3's rule.
+fn restores(old: &BTreeMap<(u8, u16), (CtrlKind, Write)>, new: &BTreeMap<(u8, u16), (CtrlKind, Write)>) -> Vec<(Restore, bool)> {
+    let mut out = Vec::new();
+    let mut keys: Vec<&(u8, u16)> = old.keys().chain(new.keys()).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let bank = |k: u16| matches!(k, 0 | 32 | 202);
+    let mut group_dests: Vec<u8> = Vec::new();
+    for &&(dest, k) in &keys {
+        let (o, n) = (old.get(&(dest, k)), new.get(&(dest, k)));
+        let kind = o.or(n).map(|(kind, _)| *kind);
+        let Some(kind) = kind else { continue };
+        if bank(k) {
+            if o.map(|(_, w)| w.value) != n.map(|(_, w)| w.value) && !group_dests.contains(&dest) {
+                group_dests.push(dest);
+            }
+            continue;
+        }
+        if pedal(kind) {
+            let old_value = o.map_or(0, |(_, w)| w.value);
+            let new_value = n.map_or(0, |(_, w)| w.value);
+            if old_value != new_value {
+                let (channel, at) = match (o, n) {
+                    (Some((_, w)), _) | (None, Some((_, w))) => (w.channel, w.at),
+                    (None, None) => continue,
+                };
+                out.push(((CtrlEvent { tick: 0, channel, kind, value: old_value }, at), true));
+            }
+            continue;
+        }
+        // Any other kind with no old write is not restored: the take's value persists.
+        if let Some((_, w)) = o
+            && n.is_none_or(|(_, nw)| nw.value != w.value)
+        {
+            out.push(((CtrlEvent { tick: 0, channel: w.channel, kind, value: w.value }, w.at), false));
+        }
+    }
+    // Bank select and program as one group, when the old material has a program in force.
+    for dest in group_dests {
+        let Some((_, program)) = old.get(&(dest, 202)) else { continue };
+        for (k, kind) in [(0, CtrlKind::Cc(0)), (32, CtrlKind::Cc(32))] {
+            if let Some((_, w)) = old.get(&(dest, k)) {
+                out.push(((CtrlEvent { tick: 0, channel: w.channel, kind, value: w.value }, (program.at.0, 0, 0)), false));
+            }
+        }
+        out.push(((CtrlEvent { tick: 0, channel: program.channel, kind: CtrlKind::Program, value: program.value }, (program.at.0, 0, 1)), false));
+    }
+    out
+}
+
+/// The first tick at or after sample `at`, and the tick of `at` (the nearest).
+fn ticks_of(at: Samples, tempo: &TempoMap, sr: SampleRate) -> (i64, i64) {
+    let nearest = tempo.samples_to_ticks(at, sr);
+    let first = if tempo.tick_to_samples_f(nearest, sr) < at as f64 { nearest + 1 } else { nearest };
+    (first, nearest)
+}
+
+/// S3 after one piece of a take was placed on `track` ending at `e`: `before` is the track as it
+/// stood before the pass placed anything; `merged_into` the clip the take merged into, `None` for
+/// a clip of its own (`new`), whose split left the old material's right half starting at `e`.
+pub(crate) fn exit(s: &mut Session, before: &Track, track: TrackId, e: Samples, merged_into: Option<ClipId>, new: Option<ClipId>) {
+    // Old material resumes at `e` only where a MIDI clip of the track spanned it.
+    let spanned = before.clips().iter().any(|c| matches!(c.content, ClipContent::Midi { .. }) && c.start < e && c.end() > e);
+    if !spanned {
+        return;
+    }
+    let (tempo, sr) = (s.tempo.clone(), s.sample_rate);
+    let Some(after) = s.track(track) else { return };
+    let target = merged_into.or_else(|| {
+        after.clips().iter().find(|c| c.start == e && Some(c.id) != new && matches!(c.content, ClipContent::Midi { .. })).map(|c| c.id)
+    });
+    let Some(target) = target else { return };
+    let old = state_at(before, e, &tempo, sr);
+    let new_state = state_at(after, e, &tempo, sr);
+    let mut restores = restores(&old, &new_state);
+    restores.sort_by_key(|((_, at), _)| *at);
+    let (first, nearest) = ticks_of(e, &tempo, sr);
+    let Some(clip) = s.find_clip_mut(target) else { return };
+    let base = tempo.samples_to_ticks(clip.start, sr);
+    let ClipContent::Midi { sequence } = &mut clip.content else { return };
+    let mut written: Vec<CtrlEvent> = Vec::new();
+    for ((mut c, _), is_pedal) in restores {
+        c.tick = if is_pedal { first } else { nearest } - base;
+        // The clip's own event for that kind at that tick acts there: nothing is written.
+        if sequence.ctrls.iter().any(|own| own.tick == c.tick && own.kind == c.kind && own.channel == c.channel) {
+            continue;
+        }
+        written.push(c);
+    }
+    if written.is_empty() {
+        return;
+    }
+    // Ahead of the clip's own events at the same tick, in the order of the writes they stand for.
+    written.append(&mut sequence.ctrls);
+    sequence.ctrls = written;
+    sequence.sort();
 }
 
 #[cfg(test)]

@@ -490,6 +490,8 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
     let mut laps = Vec::new();
     for TrackPlan { track, merge_into, duplicate } in tracks {
         let name = e.session().track(track).map(|t| t.name.clone()).ok_or_else(|| TRACK_GONE.to_string())?;
+        // The track as it stood before the pass placed anything: the old state at each end (S3).
+        let before = e.session().track(track).cloned();
         let mine: Vec<&Built> = built.iter().filter(|b| b.track == track).collect();
         let coverage: Vec<Range> = mine.iter().map(|b| b.range).collect();
         if merge_into.is_none() {
@@ -519,6 +521,9 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
                     return Err(overdub_gone(&name));
                 }
                 merge(s, id, b, &tempo, sr);
+                if let Some(before) = &before {
+                    crate::punch_edges::exit(s, before, track, b.range.end, Some(id), None);
+                }
                 ids.push(id);
             } else {
                 let cid = s.new_clip_id();
@@ -527,6 +532,12 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
                 crate::edit::place_clip(s, track, Clip::midi(cid, clip_name, b.range.start, b.range.len(), b.sequence.clone()));
                 if !s.track(track).is_some_and(|t| t.clips().iter().any(|c| c.id == cid)) {
                     return Err(format!("the MIDI clip could not be placed on {name}"));
+                }
+                // Laps after the first go on playlists of their own, with no old material to resume.
+                if k == 0
+                    && let Some(before) = &before
+                {
+                    crate::punch_edges::exit(s, before, track, b.range.end, None, Some(cid));
                 }
                 ids.push(cid);
                 let lap = i64::try_from(b.pass).unwrap_or(i64::MAX);
@@ -546,12 +557,10 @@ pub fn commit(e: &mut Engine, prepared: PreparedMidi, numbers: &crate::takes::pa
 /// way: the caller found this the only clip in the range). Every event, existing or incoming, is
 /// rebased onto the final clip start, so the final left edge decides what is hidden (ADR 0052
 /// decisions 8 and 17.11): a hidden event the new start passes sounds, an incoming event before
-/// the final start stays hidden. Where the clip's own material resumes after the take, each switch
-/// pedal becomes what the clip's own data says it is there (ADR 0069 section 4.3,
-/// [`crate::punch_pedals`]).
+/// the final start stays hidden. The controller state where the clip's own material resumes after
+/// the take is the caller's ([`crate::punch_edges::exit`], ADR 0069 section 4.3, S3).
 pub(crate) fn merge(s: &mut transit_model::Session, id: ClipId, built: &Built, tempo: &TempoMap, sr: SampleRate) {
     let Some(clip) = s.find_clip_mut(id) else { return };
-    let old_end = clip.end();
     let old_start = clip.start;
     let start = old_start.min(built.range.start);
     let end = clip.end().max(built.range.end);
@@ -565,22 +574,12 @@ pub(crate) fn merge(s: &mut transit_model::Session, id: ClipId, built: &Built, t
     for c in &mut sequence.ctrls {
         c.tick += shift;
     }
-    let own = (built.range.end < old_end).then(|| sequence.ctrls.clone());
     let delta = new_base - tempo.samples_to_ticks(start, sr);
     for n in &built.sequence.notes {
         sequence.notes.push(Note { start: n.start + delta, ..*n });
     }
     for c in &built.sequence.ctrls {
         sequence.ctrls.push(CtrlEvent { tick: c.tick + delta, ..*c });
-    }
-    // ADR 0069 section 4.3: the clip's own material resumes at the take's end, with its own pedal
-    // state, written at the first tick at or after that end.
-    if let Some(own) = own {
-        let end = built.range.end;
-        let tick = tempo.samples_to_ticks(end, sr);
-        let tick = if tempo.tick_to_samples_f(tick, sr) < end as f64 { tick + 1 } else { tick };
-        let restores = crate::punch_pedals::exit_restores(&own, &sequence.ctrls, tick - tempo.samples_to_ticks(start, sr));
-        sequence.ctrls.extend(restores);
     }
     sequence.sort();
     clip.start = start;
