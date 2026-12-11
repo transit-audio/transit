@@ -151,9 +151,20 @@ pub struct PrintJob {
 pub const PRINT_COMMANDS: [&str; 5] = ["track.freeze", "track.flatten", "track.bounce", "track.commit", "clip.bounce"];
 
 impl PrintJob {
-    /// The job for command `id` with `params` on `e`'s document. Nothing runs until the first step.
+    /// The job for command `id` with `params` on `e`'s document. Nothing runs until
+    /// [`PrintJob::start`] or the first step.
     pub fn new(e: &Engine, id: &str, params: Value) -> PrintJob {
         PrintJob { id: id.to_string(), params, doc: e.session_arc(), done: Vec::new(), current: None }
+    }
+
+    /// The job's first command run, rendering nothing: its first print is started (the creation
+    /// jobs of its hosted plug-ins submitted, as an export's are when it is built) and the run
+    /// rolled back. The command's result or error when it asked for no print.
+    pub fn start(&mut self, e: &mut Engine) -> Result<Option<Value>> {
+        debug_assert!(self.current.is_none() && self.done.is_empty(), "a print job starts once");
+        // With no print in progress, a step runs the command before anything renders, and a
+        // budget that is already spent returns as soon as it asked for a print.
+        self.step(e, || false)
     }
 
     /// The command this job runs.
