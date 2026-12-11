@@ -66,6 +66,9 @@ fn controller_commands_address_only_the_kind_they_name_and_refuse_out_of_range_b
         ("midi.cc_edit", json!({"index":1,"value":0})),
         ("midi.cc_delete", json!({"kind":"pitch_bend","index":0})),
         ("midi.cc_delete", json!({"index":1})),
+        ("midi.ctrl_clear", json!({})),
+        ("midi.ctrl_clear", json!({"kind":"program"})),
+        ("midi.ctrl_clear", json!({"kind":"pitch_bend","channel":16})),
     ] {
         let mut p = params;
         p["clip"] = json!(clip.0);
@@ -73,6 +76,41 @@ fn controller_commands_address_only_the_kind_they_name_and_refuse_out_of_range_b
         assert_eq!(points(&e, clip), original);
         assert_eq!(e.undo_pushes(), undo);
     }
+}
+
+/// Fails on the base: `midi.ctrl_clear` does not exist. Negative control: drop
+/// `&& !transit_mix::left_hidden(clip, c.tick)` from `cc::clear`'s filter.
+#[test]
+fn ctrl_clear_deletes_one_kind_per_step_and_leaves_hidden_and_other_events() {
+    let (mut e, clip) = setup();
+    let events = [
+        CtrlEvent { tick: -10, channel: 0, kind: CtrlKind::ChannelPressure, value: 9 },
+        CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(1), value: 5 },
+        CtrlEvent { tick: 10, channel: 0, kind: CtrlKind::ChannelPressure, value: 90 },
+        CtrlEvent { tick: 20, channel: 1, kind: CtrlKind::ChannelPressure, value: 80 },
+        CtrlEvent { tick: 30, channel: 0, kind: CtrlKind::PolyPressure(60), value: 70 },
+        CtrlEvent { tick: 40, channel: 0, kind: CtrlKind::Program, value: 12 },
+        bend(50, 2000),
+    ];
+    if let ClipContent::Midi { sequence } = &mut e.session_mut().find_clip_mut(clip).unwrap().content {
+        sequence.ctrls = events.to_vec();
+    }
+    let undo = e.undo_pushes();
+    let r = e.execute("midi.ctrl_clear", &json!({"clip":clip.0,"kind":"channel_pressure","channel":1})).unwrap();
+    assert_eq!(r["deleted"], 1);
+    let r = e.execute("midi.ctrl_clear", &json!({"clip":clip.0,"kind":"channel_pressure"})).unwrap();
+    assert_eq!(r["deleted"], 1, "the hidden event at -10 stays");
+    assert_eq!(e.undo_pushes(), undo + 2);
+    let left = points(&e, clip);
+    assert_eq!(left, [events[0], events[1], events[4], events[5], events[6]]);
+    for kind in ["poly_pressure", "program", "pitch_bend"] {
+        e.execute("midi.ctrl_clear", &json!({"clip":clip.0,"kind":kind})).unwrap();
+    }
+    assert_eq!(points(&e, clip), [events[0], events[1]]);
+    for _ in 0..5 {
+        assert!(e.undo());
+    }
+    assert_eq!(points(&e, clip), events);
 }
 
 /// A recorded bend gesture keeps every 14-bit value through record, edit, undo, save and load, and

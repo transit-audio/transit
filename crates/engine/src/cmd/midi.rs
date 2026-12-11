@@ -39,6 +39,15 @@ pub fn specs() -> Vec<CommandSpec> {
             cc::edit
         ),
         cmd!("midi.cc_delete", "Delete Controller Point", [], None, "{clip, index, kind?: the point's kind (default cc)}", always, cc::delete),
+        cmd!(
+            "midi.ctrl_clear",
+            "Delete Controller Data",
+            [],
+            None,
+            "{clip, kind: cc|pitch_bend|channel_pressure|poly_pressure|program, channel?: 0..15}; deletes every event of the kind the clip shows",
+            always,
+            cc::clear
+        ),
         cmd!(query "midi.notes", "List MIDI Notes", [], None, "{clip}", always, notes),
         cmd!(
             "midi.new_clip",
