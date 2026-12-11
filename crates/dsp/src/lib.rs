@@ -455,6 +455,14 @@ pub fn builtin_takes_key(id: &str) -> bool {
     id == plugins::dynamics::COMP_INFO.id || id == plugins::dynamics::GATE_INFO.id || id == plugins::modulator::MODULATOR_INFO.id
 }
 
+/// The factory preset built-in `id` loads on insert (ADR 0053 decision 9): its values are the
+/// parameter defaults, so a fresh insert is that preset with no preset load, and `mix.insert` without
+/// `params` names it in the insert's `preset`. `Some("Over the top")` for Multiband Dynamics, `None`
+/// for every other device.
+pub fn builtin_default_preset(id: &str) -> Option<&'static str> {
+    (id == plugins::multiband::MULTIBAND_INFO.id).then_some("Over the top")
+}
+
 /// A device-specific check of one parameter write (ADR 0053 decision 2.4, "checked when set"): `Err`
 /// with a message naming the limit when built-in `id` refuses `value` for `param` against the other
 /// stored values in `params` (a missing value reads as its default). Only Multiband Dynamics checks

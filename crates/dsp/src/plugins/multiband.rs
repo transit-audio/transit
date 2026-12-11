@@ -3,10 +3,9 @@
 //! the parameter table and pages (decision 5), the per-parameter routing into the core, and the meter
 //! hook (decision 6.2).
 //!
-//! Not in the registry yet: the device has no designed panel (ADR 0053 slices 3 to 5), and exposing it
-//! with the generic editor first would be an interim surface the recorded panel replaces. The
-//! registry entry, the factory preset file, the default preset name on insert and the crossover
-//! spacing refusal in the insert commands arrive with the panel.
+//! Registered with the panel's first installment (ADR 0053 slice 3a), with the factory preset it
+//! loads on insert ([`crate::builtin_default_preset`]) and the crossover spacing refusal of the
+//! insert commands ([`crate::builtin_check_param`]).
 
 use crate::params::{Params, lin, log, toggle};
 use crate::util::{sane_channels, sane_sr};

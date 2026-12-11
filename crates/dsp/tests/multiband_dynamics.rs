@@ -101,8 +101,10 @@ fn the_table_is_the_records_thirty_five_parameters_with_the_cores_ranges() {
     let time = MULTIBAND_INFO.param("time").unwrap();
     assert_eq!(time.unit, Unit::None);
     assert!((time.from_normalized(0.5) - 1.0).abs() < 1e-6, "Time is x1.00 at the center");
-    // Not in the registry until its panel lands (no interim generic-editor surface).
-    assert!(transit_dsp::create("multiband_dynamics").is_none());
+    // In the registry since the panel's first installment (ADR 0053 slice 3a), its default preset named.
+    assert!(transit_dsp::create("multiband_dynamics").is_some());
+    assert_eq!(transit_dsp::builtin_default_preset("multiband_dynamics"), Some("Over the top"));
+    assert_eq!(transit_dsp::builtin_default_preset("compressor"), None, "no other device names one");
     assert_eq!(MultibandDynamics::new().latency(), 0);
 }
 

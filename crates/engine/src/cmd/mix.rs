@@ -414,6 +414,10 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
             let val = v.as_f64().map_or(pi.default, |f| (f as f32).clamp(pi.min, pi.max));
             ins.params.insert(k.clone(), val);
         }
+    } else if let Some(name) = transit_dsp::builtin_default_preset(&ins.plugin) {
+        // Without `params` the insert is the device's default values: its factory default preset
+        // (ADR 0053 decision 9), which the title bar names.
+        ins.preset = name.to_string();
     }
     if let Some(sl) = tr.mixer.inserts.get_mut(slot) {
         *sl = Some(ins);
