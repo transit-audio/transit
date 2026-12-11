@@ -451,6 +451,12 @@ pub struct Session {
     /// Shown to the user once; never saved.
     #[serde(skip)]
     pub load_notes: Vec<String>,
+    /// Runtime state: the automation write pass step this snapshot carries (0: none). Each step
+    /// that names lanes in `Mixer::writing` takes a new number, and the mix reports, at the first
+    /// sample it renders under a snapshot with a new number, each named lane's read position there
+    /// (ADR 0058, amendment 2026-12-10, P.8). Never saved.
+    #[serde(skip)]
+    pub write_serial: u64,
 }
 
 impl Default for Session {
@@ -585,6 +591,7 @@ impl Session {
             pool: SourcePool::default(),
             folder: None,
             load_notes: Vec::new(),
+            write_serial: 0,
         };
         s.edit.pre_roll = sample_rate.samples(2.0);
         s.edit.post_roll = sample_rate.samples(2.0);

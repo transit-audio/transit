@@ -724,6 +724,12 @@ pub struct Mixer {
     /// Read by nothing yet (step S1): every take is placed as today until activation.
     #[serde(default, skip_serializing_if = "Placement::is_auto")]
     pub placement: Placement,
+    /// Runtime state, like `record_arm`: the lanes a running automation write pass is writing on
+    /// this track, named in the snapshot that carries the hand values, so the mix can report where
+    /// each one took effect (ADR 0058, amendment 2026-12-10, P.8). Never saved; the UI sets it
+    /// through `Engine::set_writing`, with the pass step in [`crate::Session::write_serial`].
+    #[serde(skip)]
+    pub writing: Vec<AutoParam>,
 }
 
 /// A track's recording timing (ADR 0073 rule 3.1): `Auto` resolves when a pass is prepared;
@@ -771,6 +777,7 @@ impl Mixer {
             surround: None,
             touched: Vec::new(),
             placement: Placement::Auto,
+            writing: Vec::new(),
         }
     }
 
