@@ -70,6 +70,22 @@ fn sending_a_strip_away_keeps_its_routing_state_and_identity_in_the_table() {
     assert!(cell.sink_routes.is_empty() && cell.buf.is_empty());
 }
 
+/// ADR 0068 decision 2.5: an overrun source's taken-output busses and its instrument-slot latency
+/// stay in the table while it is away, so its receiving tracks keep their arrival for that block
+/// (their edge delays do not jump), and come home with it.
+#[test]
+fn sending_a_source_away_keeps_its_taken_outputs_arrival_in_the_table() {
+    let mut table = Strip::new();
+    table.out_busses = vec![BusId(1 << 61 | 5)];
+    table.head = 64;
+    let mut cell = Strip::new();
+    send_away(&mut table, &mut cell);
+    assert_eq!((table.out_busses.as_slice(), table.head), (&[BusId(1 << 61 | 5)][..], 64), "the delay walk reads the table");
+    take_home(&mut table, &mut cell);
+    assert_eq!(table.out_busses, [BusId(1 << 61 | 5)]);
+    assert!(cell.out_busses.is_empty(), "the spare carries none");
+}
+
 /// Test hook: the strip index whose every worker render panics (a runner fault). `usize::MAX`:
 /// none. While [`LATE_HOLD`] is set the render first waits for its release, so the panic comes
 /// after the block's deadline by construction (a late result that is also a runner fault), not

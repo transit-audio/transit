@@ -203,6 +203,8 @@ fn swap_routing(a: &mut Strip, b: &mut Strip) {
     std::mem::swap(&mut a.meter, &mut b.meter);
     std::mem::swap(&mut a.pdc_out, &mut b.pdc_out);
     std::mem::swap(&mut a.pdc_pos, &mut b.pdc_pos);
+    // The taken outputs' busses (ADR 0068): the delay walk gives each its arrival.
+    std::mem::swap(&mut a.out_busses, &mut b.out_busses);
 }
 
 /// Sends `table`'s strip into the cell: the cell holds the strip, the table the spare with the
@@ -211,6 +213,8 @@ fn send_away(table: &mut Strip, cell: &mut Strip) {
     std::mem::swap(table, cell);
     swap_routing(table, cell);
     table.latency = cell.latency;
+    // What a taken output's receiving track arrives at (ADR 0068 decision 2.5), read as `latency` is.
+    table.head = cell.head;
     table.generation = cell.generation;
     table.track = cell.track;
     table.id = cell.id;
