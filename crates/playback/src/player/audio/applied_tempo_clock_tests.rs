@@ -69,8 +69,14 @@ fn assert_on_the_beat(name: &str, trace: &Trace, delay_ms: f64, pattern: bool, l
 /// seconds, not ten), each within `tolerance` pulses of transit's (under 1: the count only, for
 /// clocks a run-limit bridge spaced evenly instead of on their beats, section 6).
 fn assert_on_the_beat_counting(name: &str, trace: &Trace, delay_ms: f64, pattern: bool, looped: bool, min: usize, tolerance: f64) {
+    assert_on_the_beat_after(name, trace, delay_ms, pattern, looped, min, tolerance, 200);
+}
+
+/// [`assert_on_the_beat_counting`] for a sweep of `steps` tempo steps.
+#[allow(clippy::too_many_arguments)]
+fn assert_on_the_beat_after(name: &str, trace: &Trace, delay_ms: f64, pattern: bool, looped: bool, min: usize, tolerance: f64, steps: usize) {
     assert_eq!(trace.counts.faults, 0, "{name}: no port fault");
-    assert_eq!(trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).count(), 200, "{name}: one Tempo record per step");
+    assert_eq!(trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).count(), steps, "{name}: one Tempo record per step");
     let counted = counted(trace, delay_ms, pattern);
     // In 50 ms steps: about 20 clocks a second at 50 BPM for the first second, 60 on average
     // through the sweep, 100 at 250 BPM after it.
@@ -168,9 +174,8 @@ fn a_50_to_250_bpm_sweep_during_play_keeps_the_receiver_on_transits_beats_inside
 /// loop"): the sweep with a step every 10 ms (480 frames, one plan adopted per step) at Delay +200
 /// ms, inside the four-bar cycle, so each Tempo run waits about 210 ms (the record lead plus the
 /// Delay) for its first clock and some twenty records are queued at once, past the eight-run limit:
-/// the newest queued run is dropped again and again (inferred from that lifetime; the sender keeps
-/// no count of drops; each step publishes a Tempo and a settling Basis record, two runs), and the
-/// receiver's count still equals transit's: within a pulse at every Clock (the bridge's clocks are
+/// the newest queued run is dropped again and again (counted: `bridged`; each step makes one run,
+/// its settling Basis record settling it in place), and the receiver's count still equals transit's: within a pulse at every Clock (the bridge's clocks are
 /// evenly spaced, not on their beats) and on the beat once the sweep is over, with no fault in both
 /// modes and no counted gap in Pattern. Base failure (before the bridge): each drop lost the
 /// dropped run's crossings and counted a gap, and the receiver fell behind. Control: `queue`
@@ -180,6 +185,7 @@ fn repeated_drops_in_a_full_queue_lose_no_clock_through_the_callback_inside_a_lo
     for song in [false, true] {
         let name = format!("{} in a cycle at Delay 200 ms, a step every 10 ms", if song { "Song" } else { "Pattern" });
         let trace = sweep_every(config(song, 200.0), true, 480);
+        assert!(trace.counts.bridged > 0, "{name}: the sweep reaches the run limit");
         // No gap counted for a dropped run (Pattern: nothing at a wrap). A Song wrap's restart
         // can count one when the next sixteenth leaves no room for its Song Position (seen: one in
         // this sweep); the song receiver's count below is the check there.
@@ -200,5 +206,35 @@ fn repeated_drops_in_a_full_queue_lose_no_clock_through_the_callback_inside_a_lo
                 assert!(off.abs() < 0.1, "{name}: after the sweep the receiver's pulse {pulse} at {at} against transit's {transit}");
             }
         }
+    }
+}
+
+/// The settling record settles its run in place (ADR 0066 section 6; review r2, question 2, the
+/// reviewer's worked case): a drag from 120 to 140 BPM in a third of a BPM per step, one plan per
+/// interface frame (800 frames, about 16.7 ms: sixty plans in a second), at Delay +50 ms. Each
+/// adopted plan publishes its Tempo record (unsettled) and, one block later, the settling Basis
+/// record of ADR 0043's settlement rule; that record repeats the Tempo run's own progression, so it
+/// settles that run instead of queuing a second one. The run lifetime (the 10 ms record lead plus
+/// the Delay) then holds about four runs, so no run is dropped at the eight-run limit, and every
+/// Clock is on transit's beat (within a tenth of a pulse), in both modes, with no fault or gap.
+/// Base failure (two runs per step, about eight to nine queued): runs are dropped and bridged
+/// (`bridged` above zero), and a merged bridge sends a clock up to (n-1)/n of a pulse early.
+/// Control: `clock_settles` returns false.
+#[test]
+fn a_drag_of_sixty_plans_a_second_at_delay_50_ms_drops_no_run_and_keeps_every_clock_on_its_beat() {
+    for song in [false, true] {
+        let name = format!("{} at Delay 50 ms, sixty plans a second", if song { "Song" } else { "Pattern" });
+        let mut session = Session::default();
+        session.tempo.set_tempo(0, 120.0).unwrap();
+        let bar3 = session.tempo.tick_to_samples(8 * Q, session.sample_rate);
+        let mut script = vec![(0, Action::Play { from: bar3, looped: None })];
+        for j in 1..=60u32 {
+            script.push((48_000 + u64::from(j - 1) * 800, Action::Tempo { bpm: 120.0 + f64::from(j) / 3.0, cycle_bars: None }));
+        }
+        let trace = run_session(session, config(song, 50.0), &script, 48_000 + 60 * 800 + 2 * 48_000);
+        assert_eq!(trace.gaps, 0, "{name}: no counted gap");
+        assert_eq!(trace.counts.bridged, 0, "{name}: no run dropped at the run limit");
+        assert!(trace.records.iter().filter(|r| r.3 == AppliedKind::Basis && r.4).count() >= 60, "{name}: a settling Basis record per step");
+        assert_on_the_beat_after(&name, &trace, 50.0, !song, false, 150, 0.1, 60);
     }
 }
