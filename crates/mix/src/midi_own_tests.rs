@@ -506,7 +506,7 @@ fn a_200_step_sweep_over_a_drum_pattern_doubles_and_drops_no_one_shot() {
     let notes: Vec<Note> = (0..160).map(|k| note(20 + (k % 100) as u8, 240 * k as i64, 30)).collect();
     let (mut base, t) = session(120.0, 0, 48_000 * 60, Sequence { notes, ..Default::default() });
     base.edit.values.insert(format!("midi.offset.{}", t.0), 9_600.0);
-    let bpm = |i: usize| if i % 2 == 0 { 80.0 } else { 120.0 };
+    let bpm = |i: usize| if i.is_multiple_of(2) { 80.0 } else { 120.0 };
     for rack in [true, false] {
         for block in BLOCKS {
             let mut c = Consumer::new(&base, t, rack);
