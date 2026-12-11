@@ -345,7 +345,23 @@ following transit's clock gets its clock pulses numbered straight on at the new 
 in step through a sweep from 50 to 250 BPM, in every output mode, with no Stop and no Song Position.
 With a negative Delay, pulses already sent ahead at the old speed stay sent; after a large jump the
 next few pulses come closer together (at most twice the new rate) or further apart (at most twice
-the period) until they are back on the beat, and the device's count never slips.
+the period) until they are back on the beat, and the device's count never slips. When tempo changes
+arrive faster than the clock can keep up with them (a fast drag with a large positive Delay or a
+large plug-in delay), the pulses of the skipped stretch still all go, evenly spaced instead of on
+their beats, and are back on the beat from the newest change; the count never slips. A Stop, Song
+Position or Continue that follows such pulses waits until they have gone.
+
+Audio keeps playing unbroken through a tempo change. A track whose **Track Timebase** is samples
+(the default for audio tracks) plays on in its own time, as if no tempo had changed, until the next
+Play, Locate, loop wrap, Stop, end of play, count-in or punch-in; from then on it plays where its
+clips are stored again. Until then it sits off the bar grid by as far as the playhead moved, and the
+arrangement keeps drawing its clips where they are stored, so what it sounds is not under the
+playhead. Its plug-ins still follow the new tempo. On a track whose timebase is ticks, an audio clip
+that does not follow tempo and is sounding at the change plays on in its own time from where it
+was, until its audio ends, the next clip on the track begins (where it stops as at an edit point,
+which can click) or the next jump; a clip that has run out stays silent until the next jump or loop
+lap rather than playing again. A MIDI note sounding across the change ends on its beat, and no note
+is sent twice or left hanging.
 
 Tempo is fixed while a take records (from Record through the count-in to Stop) and while a
 real-time render runs: a tempo edit, an undo or redo of one, or a MIDI file imported with a tempo

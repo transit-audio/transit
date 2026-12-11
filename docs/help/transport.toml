@@ -106,7 +106,7 @@ text = "The playhead as minutes, seconds and milliseconds from the start of the 
 [[entry]]
 id = "transport.tempo"
 name = "Tempo"
-text = "The tempo at the playhead. Drag to change it, double-click to type a value, or use the mouse wheel to nudge it by 1 BPM. Hold Ctrl (Cmd on macOS) for steps of 0.1 and Shift for steps of 0.01, with the wheel or the drag."
+text = "The tempo at the playhead; a change while playing keeps the playhead on its bar and beat, and the tempo is fixed while recording. Drag to change it, double-click to type a value, or use the mouse wheel to nudge it by 1 BPM. Hold Ctrl (Cmd on macOS) for steps of 0.1 and Shift for steps of 0.01, with the wheel or the drag."
 
 [[entry]]
 id = "transport.meter"
