@@ -37,7 +37,7 @@ pub(super) fn fixture_session(device_rate: u32, session: Arc<Session>) -> (Contr
     (control, audio, shared)
 }
 pub(super) fn make(spec: &InstanceSpec, _: SlotGen) -> Option<NewInstance> {
-    transit_mix::create_instance(&spec.id, spec.state.as_deref(), 48_000.0, 512, spec.ch)
+    fakes::make(spec).or_else(|| transit_mix::create_instance(&spec.id, spec.state.as_deref(), 48_000.0, 512, spec.ch))
 }
 pub(super) fn fill(audio: &mut Audio, out: &mut [f32]) {
     audio.fill(out, 2, &mut plan_bridge::callback_scope(), &mut action_lane::callback_scope()).unwrap();
@@ -1436,6 +1436,7 @@ fn an_external_instruments_notes_are_not_stamped_with_the_mixs_delay() {
 
 mod converter;
 mod count_in;
+pub(super) mod fakes;
 mod loop_wrap;
 mod monitor_path;
 mod plain_start;

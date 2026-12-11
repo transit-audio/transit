@@ -5,7 +5,7 @@
 //! transit's beats, with no Stop, no Song Position and no port fault. Time is injected: no device,
 //! no wall clock.
 #![allow(clippy::unwrap_used, clippy::panic)]
-use super::loop_trace_tests::{Action, LATENCY, Trace, run_session, transit_pulse};
+use super::loop_trace_tests::{Action, LATENCY, Trace, host_of, run_compensated, run_session, transit_pulse};
 use super::*;
 use crate::player::midi_out::sync::{Message, PortConfig};
 use transit_model::Session;
@@ -242,4 +242,73 @@ fn a_drag_of_sixty_plans_a_second_at_delay_50_ms_drops_no_run_and_keeps_every_cl
         assert!(trace.records.iter().filter(|r| r.3 == AppliedKind::Basis && r.4).count() >= 60, "{name}: a settling Basis record per step");
         assert_on_the_beat_after(&name, &trace, 50.0, !song, false, 150, 0.1, 60);
     }
+}
+
+/// Section 8's `a_tempo_edit_with_delay_compensation_keeps_audio_and_clock_on_the_same_beat`
+/// (compensation above zero, the clock receiver model against the rendered audio): an instrument
+/// track whose impulse fake sounds a note on every beat, and an audio track holding the latent fake
+/// (20 ms), so the plan's delay compensation A is 960 samples and the instrument track waits that
+/// long in its delay line: what the callback renders at position p is heard A after the frame
+/// presenting p. Play from bar 3 at 120 BPM, a second later 90 BPM, then up to 150 in ten steps of
+/// 50 ms, each a plan the callback re-anchors at; Delay 0, both modes. Every beat the output sounds
+/// has a receiver beat (a Clock on a quarter of the receiver's count) within one frame of it, every
+/// such Clock between the first and the last sounded beat has a sounded beat within one frame of it,
+/// and every Clock's count is transit's beat at the frame it stands for (its deadline less A), with
+/// no port fault. Base failure: none since the Tempo record (a guard of rule 1.7's compensation: a
+/// record of the re-anchor carries the adopted plan's A, as any record does). Control: `name_plan`
+/// in tempo.rs names the plan with compensation 0 (the Tempo record then tells the sender A = 0, so
+/// the clocks after the edit go A early against the audio).
+#[test]
+fn a_tempo_edit_with_delay_compensation_keeps_audio_and_clock_on_the_same_beat() {
+    use transit_midi::{Note, Sequence};
+    use transit_model::{ChannelFormat, Clip, ClipId, Insert, TrackKind};
+    let latent = super::super::tests::fakes::LATENT as u64;
+    let a_ns = latent as f64 * 1e9 / 48_000.0;
+    for song in [false, true] {
+        let name = format!("{} with {latent} samples of compensation", if song { "Song" } else { "Pattern" });
+        let mut session = Session::default();
+        session.tempo.set_tempo(0, 120.0).unwrap();
+        let sr = session.sample_rate;
+        let t = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let notes = (0..256).map(|b| Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: b * Q, length: Q / 4 }).collect();
+        let end = session.tempo.tick_to_samples(256 * Q, sr);
+        let tr = session.track_mut(t).unwrap();
+        tr.playlist_mut().unwrap().clips.push(Clip::midi(ClipId(1), "beats", 0, end, Sequence { notes, ..Default::default() }));
+        tr.instrument = Some(Insert::new("clap:test.impulse"));
+        let held = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+        session.track_mut(held).unwrap().mixer.inserts.push(Some(Insert::new("clap:test.latent")));
+        let bar3 = session.tempo.tick_to_samples(8 * Q, sr);
+        let mut script = vec![(0, Action::Play { from: bar3, looped: None }), (48_000, Action::Tempo { bpm: 90.0, cycle_bars: None })];
+        for j in 1..=10u32 {
+            script.push((72_000 + u64::from(j) * STEP, Action::Tempo { bpm: 90.0 + 6.0 * f64::from(j), cycle_bars: None }));
+        }
+        let trace = run_compensated(session, config(song, 0.0), &script, 6 * 48_000, latent);
+        assert_eq!(trace.counts.faults, 0, "{name}: no port fault");
+        assert_eq!(trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).count(), 11, "{name}: one Tempo record per edit");
+        // The beats the output sounds (each a unit sample) and the receiver's beats.
+        let sounded: Vec<u64> = trace.heard.iter().filter(|h| h.1 > 0.5).map(|h| host_of(h.0)).collect();
+        let beats: Vec<(u64, i64)> = counted_compensated(&trace, a_ns, !song).into_iter().filter(|c| c.1 % 24 == 0).map(|c| (c.0, c.1)).collect();
+        assert!(sounded.len() >= 12, "{name}: {} beats sounded", sounded.len());
+        let frame = 20_834;
+        for &at in &sounded {
+            let near = beats.iter().map(|b| b.0.abs_diff(at)).min().unwrap_or(u64::MAX);
+            assert!(near <= frame, "{name}: a beat sounded at {at} ns has no receiver beat within a frame ({near} ns)");
+        }
+        let (first, last) = (sounded[0], *sounded.last().unwrap());
+        for &(at, pulse) in beats.iter().filter(|b| b.0 + frame >= first && b.0 <= last + frame) {
+            let near = sounded.iter().map(|s| s.abs_diff(at)).min().unwrap();
+            assert!(near <= frame, "{name}: the receiver's beat (pulse {pulse}) at {at} ns has no sounded beat within a frame ({near} ns)");
+        }
+        for (at, pulse, transit) in counted_compensated(&trace, a_ns, !song) {
+            let d = pulse as f64 - transit;
+            let off = if song { d } else { d - 96.0 * (d / 96.0).round() };
+            assert!(off.abs() < 0.1, "{name}: the receiver's pulse {pulse} at {at} against transit's {transit}");
+        }
+    }
+}
+
+/// Every running Clock a receiver counts: `(sent at, receiver pulse, transit pulse)`, transit's
+/// taken at the frame the Clock stands for, its deadline less the compensation `a_ns` (Delay 0).
+fn counted_compensated(trace: &Trace, a_ns: f64, pattern: bool) -> Vec<(u64, i64, f64)> {
+    counted(trace, a_ns / 1e6, pattern)
 }
