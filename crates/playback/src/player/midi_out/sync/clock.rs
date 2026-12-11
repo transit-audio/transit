@@ -755,7 +755,11 @@ impl Sender {
                 mandated: None,
                 ends_recovery: false,
             })
-            .map(|tick| Self::clamped(p, r, k, delay, tick))
+            .map(|tick| {
+                // The grid deadline of the run's own previous crossing, under the same progression.
+                let g_prev = r.tick(k.saturating_sub(1), delay).map(|(d, ..)| d as f64);
+                Self::clamped(p, tick, g_prev, r.read_ns, !r.continuous && !r.started)
+            })
         });
         let idle = p.clock.idle.filter(|_| self.idle_eligible(i)).and_then(|j| {
             let deadline = self.grid.deadline(j, delay)?;
@@ -797,10 +801,13 @@ impl Sender {
         Some(Tick { due, ..tick })
     }
 
-    /// ADR 0066 section 6, the clamp and the recovery, for crossing `k` of the running `run` on port
-    /// `p` (`tick` as its grid gives it). Every crossing of a run that continues the run before it
-    /// (a Tempo, Basis, speed or loop run), and every later crossing of a run that began at a
-    /// discontinuity, is due at its clamped deadline: never earlier than half the smaller of the two
+    /// ADR 0066 section 6, the clamp and the recovery, for a running tick on port `p` (`tick` as its
+    /// grid gives it; `g_prev` the grid deadline of the crossing before it under the same
+    /// progression, `read_ns` when the record that gave it was read, `first_of_jump` the first
+    /// crossing of a run that began at a discontinuity, which keeps ADR 0043's rules). Every crossing
+    /// of a run that continues the run before it (a Tempo, Basis, speed or loop run), and every later
+    /// crossing of a run that began at a discontinuity, is due at its clamped deadline: never earlier
+    /// than half the smaller of the two
     /// local periods after the last tick sent, and, while the last tick sent was ahead of its grid,
     /// never later than twice the larger. A crossing that cannot be sent by its grid deadline (its
     /// clamped deadline, or the time its record was read, is later) begins a recovery; during it each
@@ -808,13 +815,12 @@ impl Sender {
     /// (the previous crossing's actual send plus the minimum spacing, not before the record was
     /// read), from which its lateness is measured. The first crossing whose mandated deadline is its
     /// grid deadline ends it. A run catching up after a late start keeps its own rule.
-    fn clamped(p: &super::Port, run: &Run, k: i64, delay: i64, tick: Tick) -> Tick {
-        let first_of_jump = !run.continuous && !run.started;
+    fn clamped(p: &super::Port, tick: Tick, g_prev: Option<f64>, read_ns: u64, first_of_jump: bool) -> Tick {
         let Some((d_prev, p_prev)) = p.clock.last.filter(|_| !tick.catch_up && !first_of_jump && !tick.jump) else { return tick };
         let grid = tick.deadline as f64;
         let low = d_prev as f64 + p_prev.min(tick.period) / 2.0;
-        // The lag of the last tick sent against its grid under this run's progression.
-        let g_prev = run.tick(k.saturating_sub(1), delay).map_or(d_prev as f64, |(d, ..)| d as f64);
+        // The lag of the last tick sent against its grid under this tick's progression.
+        let g_prev = g_prev.unwrap_or(d_prev as f64);
         let ahead = (d_prev as f64) < g_prev;
         let mut clamped = grid.max(low);
         if ahead {
@@ -823,12 +829,12 @@ impl Sender {
         let deadline = clamped.ceil() as u64;
         // Send times carry the run's constant lateness after a late start; deadlines do not.
         let grid_send = tick.deadline.saturating_add(tick.offset);
-        let behind = deadline > tick.deadline || run.read_ns > grid_send;
+        let behind = deadline > tick.deadline || read_ns > grid_send;
         if !(p.clock.recovering || behind) {
             return Tick { deadline, ..tick };
         }
         let spacing = p.clock.sent_at.map_or(0, |at| at.saturating_add((p_prev.min(tick.period) / 2.0).ceil() as u64));
-        let recovery = spacing.max(run.read_ns);
+        let recovery = spacing.max(read_ns);
         let mandated = recovery.max(deadline.saturating_add(tick.offset));
         Tick { deadline, mandated: Some(mandated), ends_recovery: recovery <= grid_send && deadline == tick.deadline, ..tick }
     }
