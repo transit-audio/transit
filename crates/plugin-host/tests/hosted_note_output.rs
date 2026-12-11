@@ -7,7 +7,6 @@ mod common;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 use transit_dsp::hosted_out::{CallRecord, CallReport, HostedOut, Lifecycle, NoteOutputInfo, OutForm, OutKind, OutValues};
 use transit_dsp::{Plugin, PluginInfo};
 use transit_plugin_host::{Config, Host};
@@ -68,7 +67,7 @@ fn the_wrapper_forwards_the_note_output_seam() {
     let host = Host::new(Config { inline: false, ..Config::default() });
     let resets = Arc::new(AtomicU32::new(0));
     let r = Arc::clone(&resets);
-    let mut p = host.submit(move |ctx| ctx.adopt(Box::new(Notes { resets: r }))).wait(Duration::from_secs(10)).expect("adopted");
+    let mut p = host.submit(move |ctx| ctx.adopt(Box::new(Notes { resets: r }))).wait(transit_rt::testing::stall::bound()).expect("adopted");
     assert_eq!(p.note_output(), Some(NoteOutputInfo { read: 1, declared: 2 }));
     assert_eq!(p.lifecycle(), Lifecycle { generation: 9, active: true });
     let mut got = Vec::new();
@@ -87,5 +86,5 @@ fn the_wrapper_forwards_the_note_output_seam() {
     p.collect_note_output(true);
     assert_eq!(resets.load(Ordering::SeqCst), 11, "the collection switch reached the instance");
     drop(p);
-    assert!(host.shutdown(Duration::from_secs(10)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }

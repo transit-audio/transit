@@ -26,10 +26,10 @@ fn jobs_run_inside_a_host_call_and_ticks_outside_one() {
     let l = Arc::clone(&log);
     let (in_creation, mut plugin) = host
         .submit(move |ctx| (transit_dsp::host_call::active(), ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))))
-        .wait(Duration::from_secs(5))
+        .wait(transit_rt::testing::stall::bound())
         .unwrap();
     assert!(in_creation, "a creation is a host call into plug-in code");
-    assert!(!ticks.recv_timeout(Duration::from_secs(5)).expect("a tick ran"), "the tick runs outside any host call");
+    assert!(!ticks.recv_timeout(transit_rt::testing::stall::bound()).expect("a tick ran"), "the tick runs outside any host call");
     // A request for the instance (a preset load) runs inside one too.
     let mut reader = plugin.state_reader().unwrap();
     let mut job = reader.begin_save();
@@ -42,13 +42,13 @@ fn jobs_run_inside_a_host_call_and_ticks_outside_one() {
     assert!(matches!(saved, transit_dsp::JobPoll::Ready(_)));
     assert!(!transit_dsp::host_call::active(), "the caller's thread has no call on its stack");
     drop((reader, plugin));
-    assert!(host.shutdown(Duration::from_secs(5)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }
 
 #[test]
 fn an_inline_job_runs_inside_a_host_call() {
     let host = Host::new(Config { inline: true, ..Config::default() });
-    let inside = host.submit(|_| transit_dsp::host_call::active()).wait(Duration::from_secs(5));
+    let inside = host.submit(|_| transit_dsp::host_call::active()).wait(transit_rt::testing::stall::bound());
     assert_eq!(inside, Some(true));
     assert!(!transit_dsp::host_call::active(), "and the scope ends with the job");
 }

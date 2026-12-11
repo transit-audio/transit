@@ -19,7 +19,7 @@ fn host() -> Host {
 
 /// Runs the watchdog once per 5 ms frame until `done` holds (a 5 s stall bound).
 fn watch(host: &Host, done: impl Fn(&[StuckCall]) -> bool) -> Vec<StuckCall> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = transit_rt::testing::stall::deadline();
     loop {
         host.check();
         let stuck = host.stuck();
@@ -36,12 +36,13 @@ fn giving_up_quarantines_the_stuck_threads_plug_ins_and_new_ones_load_elsewhere(
     let host = host();
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
-    let mut plugin = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(5)).unwrap();
+    let mut plugin =
+        host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
     let old = log.thread_of("create");
     // A second plug-in on the same thread: Give up quarantines it too (#205 review).
     let other_log = Arc::new(Log::default());
     let o = Arc::clone(&other_log);
-    let other = host.submit(move |ctx| ctx.adopt(Fake::make(&o, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(5)).unwrap();
+    let other = host.submit(move |ctx| ctx.adopt(Fake::make(&o, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
     assert_eq!(other_log.thread_of("create"), old, "on the same thread");
     assert_eq!(host.give_up(), transit_plugin_host::GaveUp::default(), "nothing is stuck: nothing to give up on");
     // Its editor open never returns (a preset browse that hangs inside the plug-in).
@@ -68,7 +69,7 @@ fn giving_up_quarantines_the_stuck_threads_plug_ins_and_new_ones_load_elsewhere(
     assert!(editor.available().is_err());
     // New plug-ins load on the fresh thread.
     let l = Arc::clone(&log);
-    let fresh = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(5));
+    let fresh = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound());
     assert!(fresh.is_some(), "a new plug-in loads");
     let made = log.calls.lock().unwrap().iter().filter(|(c, _)| *c == "create").map(|(_, t)| *t).collect::<Vec<_>>();
     assert_ne!(made.last().copied(), old, "on another thread");
@@ -91,7 +92,7 @@ fn giving_up_quarantines_the_stuck_threads_plug_ins_and_new_ones_load_elsewhere(
         "the quarantined instance is never destroyed"
     );
     drop(fresh);
-    assert!(host.shutdown(Duration::from_secs(5)), "shutdown does not wait for the given-up thread");
+    assert!(host.shutdown(transit_rt::testing::stall::bound()), "shutdown does not wait for the given-up thread");
 }
 
 #[test]
@@ -109,13 +110,13 @@ fn a_hung_creation_given_up_on_is_named_and_leaves_the_host_working() {
     assert_eq!((&*stuck[0].plugin, stuck[0].call), ("Guitar Rig 7", call::CREATING));
     let gave = host.give_up();
     assert_eq!(gave.plugins.iter().map(|p| &**p).collect::<Vec<_>>(), ["Guitar Rig 7"]);
-    assert_eq!(host.submit(|_| 7).wait(Duration::from_secs(5)), Some(7), "the host goes on");
+    assert_eq!(host.submit(|_| 7).wait(transit_rt::testing::stall::bound()), Some(7), "the host goes on");
     // The creation returns after all: its instance stays quarantined, never delivered.
     drop(release);
     assert!(hung.wait(Duration::from_secs(5)).is_none(), "a late instance of a given-up thread is not delivered");
     assert!(log.thread_of("create").is_some(), "it was made");
     assert_eq!(log.thread_of("destroy"), None, "and never freed");
-    assert!(host.shutdown(Duration::from_secs(5)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }
 
 /// Windows and Linux: the stuck thread's editor window is asked to hide from the thread that
@@ -138,7 +139,7 @@ fn giving_up_asks_the_stuck_threads_windows_to_hide() {
             // destructor: when it goes, the window stays open).
             win.raise();
         })
-        .wait(Duration::from_secs(5));
+        .wait(transit_rt::testing::stall::bound());
     assert!(shown.is_some());
     let (release, gate) = mpsc::channel::<()>();
     let _hung = host.submit(move |_| {

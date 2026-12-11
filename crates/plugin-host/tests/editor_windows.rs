@@ -30,7 +30,7 @@ fn host() -> Host {
 
 /// Waits (a stall bound, polling once per 5 ms frame) until `done` holds; false if it never did.
 fn until(mut done: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = transit_rt::testing::stall::deadline();
     // timing: stall-bound ten seconds for the host thread's next tick to publish the state
     while !done() {
         if Instant::now() > deadline {
@@ -51,7 +51,8 @@ fn a_held_host_thread_never_holds_the_ui_and_applies_the_requests_when_it_return
     let host = host();
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
-    let mut plugin = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(10)).unwrap();
+    let mut plugin =
+        host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
     let (release, gate) = mpsc::channel::<()>();
     *log.open_gate.lock().unwrap() = Some(gate);
     let mut editor = plugin.editor().unwrap();
@@ -68,7 +69,7 @@ fn a_held_host_thread_never_holds_the_ui_and_applies_the_requests_when_it_return
         let seen = (editor.window_state(), editor.is_open());
         let _ = done.send((posted, seen, editor));
     });
-    let (posted, seen, editor) = finished.recv_timeout(Duration::from_secs(10)).expect("a UI call waited for the held host thread");
+    let (posted, seen, editor) = finished.recv_timeout(transit_rt::testing::stall::bound()).expect("a UI call waited for the held host thread");
     assert_eq!(posted, [1; 5], "each posted to the one host thread");
     assert_eq!(seen, (None, true), "nothing published yet; the open on its way counts as open");
     // A request queued behind them (a completion signal, not a clock): it runs after them.
@@ -78,7 +79,7 @@ fn a_held_host_thread_never_holds_the_ui_and_applies_the_requests_when_it_return
     });
     assert!(log.thread_of("behind").is_none(), "held: nothing behind the open has run");
     drop(release);
-    assert!(behind.wait(Duration::from_secs(10)).is_some(), "the thread returned and ran the queue in order");
+    assert!(behind.wait(transit_rt::testing::stall::bound()).is_some(), "the thread returned and ran the queue in order");
     assert_eq!(host.wedged(), 0);
     drop(editor);
     drop(plugin);
@@ -92,7 +93,8 @@ fn a_thread_given_up_on_is_not_sent_the_requests() {
     let host = Host::new(Config { timeout, creation_timeout: timeout, inline: false, ..Config::default() });
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
-    let mut plugin = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(10)).unwrap();
+    let mut plugin =
+        host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
     let (release, gate) = mpsc::channel::<()>();
     *log.open_gate.lock().unwrap() = Some(gate);
     let mut editor = plugin.editor().unwrap();
@@ -221,7 +223,8 @@ mod windows {
         // to a fresh thread B (issue #82), which becomes current.
         let log = Arc::new(Log::default());
         let l = Arc::clone(&log);
-        let mut on_a = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(10)).unwrap();
+        let mut on_a =
+            host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
         let (release_a, held_a) = mpsc::channel::<()>();
         let slow = host.submit(move |_| {
             let _ = held_a.recv();
@@ -256,16 +259,16 @@ mod windows {
         // An editor opening on B now is shown.
         let made = Arc::new(AtomicUsize::new(0));
         let m = Arc::clone(&made);
-        let mut on_b = host.submit(move |ctx| ctx.adopt(Box::new(Windowed(m)))).wait(Duration::from_secs(10)).unwrap();
+        let mut on_b = host.submit(move |ctx| ctx.adopt(Box::new(Windowed(m)))).wait(transit_rt::testing::stall::bound()).unwrap();
         let mut b_editor = on_b.editor().unwrap();
         b_editor.open().unwrap();
         assert!(until(|| b_editor.window_state() == Some(S::Shown)), "shown, not parked: {:?}", b_editor.window_state());
         drop(release_open);
-        assert!(slow.wait(Duration::from_secs(10)).is_some());
+        assert!(slow.wait(transit_rt::testing::stall::bound()).is_some());
         b_editor.close();
         host.editor_windows(R::Follow(false));
         drop((editor, b_editor, on_a, on_b));
-        assert!(host.shutdown(Duration::from_secs(10)));
+        assert!(host.shutdown(transit_rt::testing::stall::bound()));
     }
 
     #[test]
@@ -278,7 +281,7 @@ mod windows {
         host.editor_windows(R::Follow(true));
         let made = Arc::new(AtomicUsize::new(0));
         let m = Arc::clone(&made);
-        let mut plugin = host.submit(move |ctx| ctx.adopt(Box::new(Windowed(m)))).wait(Duration::from_secs(10)).unwrap();
+        let mut plugin = host.submit(move |ctx| ctx.adopt(Box::new(Windowed(m)))).wait(transit_rt::testing::stall::bound()).unwrap();
         let mut editor = plugin.editor().unwrap();
         editor.open().unwrap();
         assert!(until(|| editor.window_state() == Some(S::Shown)), "opened and shown: {:?}", editor.window_state());
@@ -294,7 +297,7 @@ mod windows {
         host.editor_windows(R::Front);
         editor.open().unwrap();
         // A completion signal: the job queued behind the second open has run, so the open has.
-        assert!(host.submit(|_| ()).wait(Duration::from_secs(10)).is_some());
+        assert!(host.submit(|_| ()).wait(transit_rt::testing::stall::bound()).is_some());
         assert_eq!(made.load(Ordering::SeqCst), 1, "no second window: the existing one was raised");
         assert!(until(|| editor.window_state() == Some(S::Shown)));
         // Closing the editor: no window state, and nothing else goes with it.
@@ -303,6 +306,6 @@ mod windows {
         host.editor_windows(R::Follow(false));
         drop(editor);
         drop(plugin);
-        assert!(host.shutdown(Duration::from_secs(10)));
+        assert!(host.shutdown(transit_rt::testing::stall::bound()));
     }
 }

@@ -42,6 +42,50 @@ pub struct Log {
     /// Runs inside the editor's next close, on the host thread (issue #153: the UI's close
     /// requested while a reopen runs).
     pub on_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// The next destruction waits in this hold before it is noted.
+    pub destroy_hold: Mutex<Option<Arc<Hold>>>,
+}
+
+/// Plug-in code the test holds (E49: a handshake instead of a frame-time ceiling): a job or
+/// destructor calls [`Hold::wait`] and stays there until [`Hold::release`], or until the shared
+/// stall bound runs out. A caller that returns while the hold is still held provably did not wait
+/// for that code: one that did would return only once the hold ran out ([`Hold::ran_out`]).
+pub struct Hold {
+    release: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    inside: std::sync::atomic::AtomicBool,
+    ran_out: std::sync::atomic::AtomicBool,
+}
+
+impl Hold {
+    pub fn new() -> Arc<Self> {
+        let (release, gate) = std::sync::mpsc::channel();
+        Arc::new(Self { release: Mutex::new(Some(release)), gate: Mutex::new(Some(gate)), inside: Default::default(), ran_out: Default::default() })
+    }
+
+    /// Called by the held code: waits until released (or the stall bound runs out).
+    pub fn wait(&self) {
+        let Some(gate) = self.gate.lock().unwrap().take() else { return };
+        self.inside.store(true, std::sync::atomic::Ordering::SeqCst);
+        if gate.recv_timeout(transit_rt::testing::stall::bound()) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            self.ran_out.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        self.inside.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn release(&self) {
+        self.release.lock().unwrap().take();
+    }
+
+    /// The held code is inside its wait now.
+    pub fn inside(&self) -> bool {
+        self.inside.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The hold ran out before the test released it.
+    pub fn ran_out(&self) -> bool {
+        self.ran_out.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Log {
@@ -78,6 +122,10 @@ impl Fake {
 
 impl Drop for Fake {
     fn drop(&mut self) {
+        let hold = self.log.destroy_hold.lock().unwrap().take();
+        if let Some(hold) = hold {
+            hold.wait();
+        }
         std::thread::sleep(self.destroy);
         self.log.note("destroy");
     }

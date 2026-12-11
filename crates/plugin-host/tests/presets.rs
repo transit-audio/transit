@@ -76,7 +76,7 @@ fn vst3_fixture() -> String {
 }
 
 fn finish<T>(mut job: StateJob<T>) -> T {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = transit_rt::testing::stall::deadline();
     loop {
         match job.poll() {
             JobPoll::Ready(v) => return v,
@@ -94,7 +94,7 @@ fn make(host: &Host, id: &'static str, create: fn(&str) -> Option<Box<dyn Plugin
         p.prepare(48_000.0, 64, 2);
         ctx.adopt(p)
     })
-    .wait(Duration::from_secs(10))
+    .wait(transit_rt::testing::stall::bound())
     .expect("made on the host thread")
 }
 
@@ -163,5 +163,5 @@ fn clap_and_vst3_presets_round_trip_through_the_host_thread() {
     let file = transit_vst3_host::preset::file_from_state(id, &finish(a.state_reader().unwrap().begin_save()).unwrap()).unwrap();
     assert_eq!(&file[..4], b"VST3", "a standard .vstpreset");
     drop((a, b));
-    assert!(host.shutdown(Duration::from_secs(10)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }

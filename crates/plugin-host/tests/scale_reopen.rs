@@ -15,7 +15,8 @@ use std::time::Duration;
 use transit_dsp::EditorHeader;
 use transit_plugin_host::{Config, Host};
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Every wait for the host thread: the shared stall bound, a deadlock guard only (E49).
+const WAIT: Duration = transit_rt::testing::stall::BOUND;
 
 /// A host thread without ticks. The tick idles every open editor on a wall-clock period
 /// ([`Config::tick`]), between jobs; the fake's first idle while open is a recorded call, so a
@@ -34,7 +35,7 @@ fn calls(log: &Log) -> Vec<&'static str> {
 /// Waits until every job sent so far has run on the host thread (one queue, in order): a completion
 /// signal with a stall bound, never a measured time.
 fn settle(host: &Host) {
-    assert!(host.submit(|_| ()).wait(Duration::from_secs(10)).is_some(), "the host thread ran the queue");
+    assert!(host.submit(|_| ()).wait(transit_rt::testing::stall::bound()).is_some(), "the host thread ran the queue");
 }
 
 fn header(title: &str) -> EditorHeader {

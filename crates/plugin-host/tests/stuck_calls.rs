@@ -18,7 +18,7 @@ fn host(timeout: Duration) -> Host {
 /// Runs the watchdog once per 5 ms frame until `done` holds of what it reports (at most 5 s, a
 /// stall bound: the blocked call is released by the test, not by time).
 fn watch(host: &Host, done: impl Fn(&[StuckCall]) -> bool) -> Vec<StuckCall> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = transit_rt::testing::stall::deadline();
     loop {
         host.check();
         let stuck = host.stuck();
@@ -35,7 +35,8 @@ fn a_hung_editor_open_is_named_with_its_plug_in_and_its_call() {
     let host = host(Duration::from_millis(200));
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
-    let mut plugin = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(5)).unwrap();
+    let mut plugin =
+        host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
     assert!(host.stuck().is_empty(), "nothing is stuck yet");
     let (release, gate) = mpsc::channel::<()>();
     *log.open_gate.lock().unwrap() = Some(gate);
@@ -52,7 +53,7 @@ fn a_hung_editor_open_is_named_with_its_plug_in_and_its_call() {
     let after = watch(&host, <[StuckCall]>::is_empty);
     assert!(after.is_empty(), "the call returned: nothing is stuck ({after:?})");
     drop((editor, plugin));
-    assert!(host.shutdown(Duration::from_secs(5)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }
 
 #[test]
@@ -68,14 +69,14 @@ fn a_hung_creation_is_named_with_the_plug_in_it_was_making() {
     let [s] = stuck.as_slice() else { panic!("one stuck call: {stuck:?}") };
     assert_eq!((&*s.plugin, s.call), ("clap:com.example.never-returns", call::CREATING), "{s:?}");
     // The fresh thread that took over is not stuck: only the wedged one is listed.
-    let fresh = host.submit(|_| ()).wait(Duration::from_secs(5));
+    let fresh = host.submit(|_| ()).wait(transit_rt::testing::stall::bound());
     assert!(fresh.is_some(), "new creations run on the fresh thread");
     assert_eq!(host.stuck().len(), 1);
     drop(release);
     drop(creating);
     let after = watch(&host, <[StuckCall]>::is_empty);
     assert!(after.is_empty(), "{after:?}");
-    assert!(host.shutdown(Duration::from_secs(5)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }
 
 #[test]
@@ -83,7 +84,8 @@ fn a_hung_preset_load_is_named_as_a_preset_job() {
     let host = host(Duration::from_millis(200));
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
-    let mut plugin = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(5)).unwrap();
+    let mut plugin =
+        host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
     let (release, hang) = mpsc::channel::<()>();
     *log.hang.lock().unwrap() = Some(hang);
     let mut reader = plugin.state_reader().unwrap();
@@ -96,5 +98,5 @@ fn a_hung_preset_load_is_named_as_a_preset_job() {
     let after = watch(&host, <[StuckCall]>::is_empty);
     assert!(after.is_empty(), "{after:?}");
     drop((reader, plugin));
-    assert!(host.shutdown(Duration::from_secs(5)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }

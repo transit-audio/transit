@@ -29,7 +29,8 @@ use std::time::{Duration, Instant};
 use transit_dsp::{EditorHeader, EditorScale, JobPoll, Plugin, PluginEditor, ScaleMode, ScaleStep};
 use transit_plugin_host::{Config, Hooks, Host};
 
-const WAIT: Duration = Duration::from_secs(10);
+/// Every wait for the host thread: the shared stall bound, a deadlock guard only (E49).
+const WAIT: Duration = transit_rt::testing::stall::BOUND;
 const CLAP_GAIN: &str = "clap:org.soundcraft.test.gain";
 
 /// When the plug-in makes the edit.
@@ -136,7 +137,7 @@ fn hold(host: &Host) -> (mpsc::Sender<()>, transit_plugin_host::Pending<()>) {
         let _ = held.recv();
     });
     // timing: stall-bound the host thread starts the hold job once the jobs and the tick before it ran; 10 s only ends a broken test
-    has_started.recv_timeout(Duration::from_secs(10)).expect("the host thread runs the hold");
+    has_started.recv_timeout(transit_rt::testing::stall::bound()).expect("the host thread runs the hold");
     (release, hold)
 }
 
@@ -311,7 +312,7 @@ fn a_clap_editors_reopen_keeps_the_edits_it_had_queued_or_got_while_closing() {
     // CLAP only: no VST3 module is loaded on this thread.
     let (host, ticks) = host(None, None);
     every_case(|case| clap_case(&host, &ticks, case));
-    assert!(host.shutdown(Duration::from_secs(10)), "the host thread ends");
+    assert!(host.shutdown(transit_rt::testing::stall::bound()), "the host thread ends");
 }
 
 // ---- VST3 -----------------------------------------------------------------------------------
@@ -422,5 +423,5 @@ fn a_vst3_editors_reopen_keeps_the_edits_it_had_queued_or_got_while_closing() {
     let formats = Hooks::formats();
     let (host, ticks) = host(formats.start, formats.shutdown);
     every_case(|case| vst3_case(&host, &ticks, id, case));
-    assert!(host.shutdown(Duration::from_secs(10)), "the host thread ends");
+    assert!(host.shutdown(transit_rt::testing::stall::bound()), "the host thread ends");
 }

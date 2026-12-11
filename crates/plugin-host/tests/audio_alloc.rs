@@ -20,7 +20,8 @@ fn the_forwarder_allocates_nothing_on_the_audio_side() {
     let host = Host::new(Config { inline: false, ..Config::default() });
     let log = Arc::new(Log::default());
     let l = Arc::clone(&log);
-    let mut plugin = host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(Duration::from_secs(5)).unwrap();
+    let mut plugin =
+        host.submit(move |ctx| ctx.adopt(Fake::make(&l, Duration::ZERO, Duration::ZERO))).wait(transit_rt::testing::stall::bound()).unwrap();
     plugin.prepare(48_000.0, 64, 2);
     let mut io = vec![vec![0.5f32; 64]; 2];
     let key = vec![vec![0.0f32; 64]; 2];
@@ -43,5 +44,5 @@ fn the_forwarder_allocates_nothing_on_the_audio_side() {
     assert!(stats.is_zero(), "the forwarder allocated on the audio side: {stats:?}");
     assert!(io[0][0] < 0.25, "the instance did the processing");
     drop(plugin);
-    assert!(host.shutdown(Duration::from_secs(5)));
+    assert!(host.shutdown(transit_rt::testing::stall::bound()));
 }
