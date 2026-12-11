@@ -53,6 +53,8 @@ pub struct GhostNote {
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct KeysLayout {
     pub cc: cc::Layout,
+    /// The "also in this clip" chip (#676).
+    pub also: also::Layout,
     pub visible: bool,
     /// The clip being edited: the foreground clip when several are open.
     pub clip: Option<u64>,
