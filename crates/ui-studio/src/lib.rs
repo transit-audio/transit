@@ -309,6 +309,9 @@ pub struct StudioApp {
     #[cfg(test)]
     pub(crate) test_pass_ids: std::collections::VecDeque<Result<transit_model::PassId, String>>,
     pub ui: UiState,
+    /// The tempo map `ui.cursor` was placed under: a tempo edit keeps the cursor on its bar and
+    /// beat (ADR 0066 rule 1.9), so [`Self::cursor`] reads it converted to the document's map.
+    cursor_map: transit_time::TempoMap,
     /// The status line (ADR 0062 section 12): the message and the transport's derived state.
     pub status: host::lifecycle::StatusLine,
     /// The report the last placed pass said (its placement, warnings and lap notes), for the lap
@@ -468,6 +471,7 @@ pub struct StudioApp {
 
 impl StudioApp {
     pub fn new(engine: Engine, player: Option<Player>, services: Services) -> Self {
+        let cursor_map = engine.session().tempo.clone();
         let mut app = StudioApp {
             engine,
             player,
@@ -518,6 +522,7 @@ impl StudioApp {
             #[cfg(test)]
             test_pass_ids: std::collections::VecDeque::new(),
             ui: UiState::default(),
+            cursor_map,
             status: host::lifecycle::StatusLine::default(),
             pass_report: None,
             // The crate's tests hold status messages: their harnesses frame through wall-clock
@@ -621,8 +626,11 @@ impl StudioApp {
     /// The edit cursor: where Play starts and Paste lands. Distinct from the selection
     /// (`edit.selection`); view state in [`UiState`], never in the document. Floored at the
     /// session start when read, so a cursor left in a pre-count zone that has gone reads bar 1.
+    /// A tempo edit keeps it on its bar and beat, as it keeps the stopped playhead (ADR 0066 rule
+    /// 1.9): read under the map it was placed with, converted to the document's.
     pub fn cursor(&self) -> Samples {
-        at_or_after_start(self.engine.session(), self.ui.cursor)
+        let s = self.engine.session();
+        at_or_after_start(s, host::kept_on_its_beat(&self.cursor_map, s, self.ui.cursor))
     }
 
     /// The track the cursor was last set on (paste target), if it still exists.
@@ -633,7 +641,7 @@ impl StudioApp {
 
     /// Set the cursor (and its track). View state only: the document is untouched.
     pub fn set_cursor(&mut self, at: Samples, track: Option<TrackId>) {
-        self.ui.cursor = at_or_after_start(self.engine.session(), at);
+        self.place_cursor(at_or_after_start(self.engine.session(), at));
         if let Some(t) = track {
             self.ui.cursor_track = Some(t);
         }

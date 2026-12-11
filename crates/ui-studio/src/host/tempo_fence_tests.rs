@@ -171,6 +171,35 @@ fn a_tempo_edit_and_record_in_the_same_interface_step_record_under_the_edited_ma
     assert_eq!(Player::fence_breaches_for_test(), breaches, "punch-in: no plan adopted against the fence");
 }
 
+/// The real path while stopped: a click on the ruler at bar 2 (2 s at 120 BPM), host steps, then a
+/// tempo edit from bar 1 to 60 BPM in a later step. The edit cursor stays on bar 2 (ADR 0066 rule
+/// 1.9: the stopped playhead keeps its beat), at 4 s; the Bars|Beats readout does not change; undo
+/// puts the cursor back on its sample; and Play after redo starts on bar 2, where the cursor says (a
+/// stopped click does not locate the Player: Play takes its start from the cursor) (negative
+/// control: `cursor` reads `ui.cursor` without `kept_on_its_beat`).
+#[test]
+fn a_tempo_edit_while_stopped_keeps_the_clicked_cursor_on_its_beat_and_play_starts_there() {
+    let mut app = app();
+    let sr = rate(&app);
+    app.click_ruler(2 * sr);
+    steps(&mut app, 3);
+    assert_eq!(app.cursor(), 2 * sr, "the click put the cursor at bar 2");
+    let readout = crate::transport::bars_beats(&app, app.position());
+    halve_the_tempo(&mut app);
+    steps(&mut app, 3);
+    assert_eq!(app.cursor(), 4 * sr, "the cursor kept its beat");
+    assert_eq!(crate::transport::bars_beats(&app, app.position()), readout, "the readout still shows bar 2");
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(app.cursor(), 2 * sr, "undo puts the cursor back on its sample");
+    app.run("edit.redo", json!({})).unwrap();
+    steps(&mut app, 3);
+    let breaches = Player::fence_breaches_for_test();
+    app.run("transport.play", json!({})).unwrap();
+    until(&mut app, 40, StudioApp::is_playing);
+    assert_plays_on_from(&mut app, 4 * sr, "Play");
+    assert_eq!(Player::fence_breaches_for_test(), breaches, "no plan adopted against the fence");
+}
+
 /// A tempo plan published in an earlier step (requested, not yet adopted) before Record with a
 /// count-in: Record's plan prerequisite is that plan, so the callback adopts it before the count-in
 /// parks, and the count-in and the take run under the edited map (negative control: the action
