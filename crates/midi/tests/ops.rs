@@ -228,17 +228,44 @@ fn follow_pitch_changes_moves_only_pressure_inside_the_span_on_the_channel_of_ch
     let mut ctrls = vec![poly(10, 0, 60), poly(10, 1, 60), poly(10, 0, 64), poly(480, 0, 60), poly(10, 0, 99)];
     follow_pitch_changes(&mut ctrls, &before, &after);
     let keys: Vec<_> = ctrls.iter().map(|c| c.kind).collect();
-    // Channel 0 key 60 and key 64 follow; channel 1 (note unchanged), the event at the note's end
-    // tick and the event no note owns stay.
+    // Channel 0 key 60 and key 64 follow, and the event at the note's end tick (the release's 0,
+    // owned by the note that ends there); channel 1 (note unchanged) and the event no note owns stay.
     assert_eq!(
         keys,
         vec![
             CtrlKind::PolyPressure(62),
             CtrlKind::PolyPressure(60),
             CtrlKind::PolyPressure(127),
-            CtrlKind::PolyPressure(60),
+            CtrlKind::PolyPressure(62),
             CtrlKind::PolyPressure(99)
         ]
+    );
+}
+
+/// Pressure at exactly a note's end tick belongs to that note when no note's span holds the tick
+/// (#676 review A2); when the next note on the key starts there, it is that note's.
+/// Fails before the fallback: the release's 0 stayed on the old key. Negative control: drop the
+/// `.or_else(..)` in `follow_pitch_changes`.
+#[test]
+fn pressure_at_a_notes_end_tick_follows_that_note_unless_the_next_note_starts_there() {
+    let before = vec![n(60, 0, 480), n(60, 480, 480), n(64, 0, 240), Note { channel: 2, ..n(64, 0, 240) }];
+    let mut after = before.clone();
+    after[0].pitch = 61;
+    after[1].pitch = 72;
+    after[2].pitch = 65;
+    let mut ctrls = vec![poly(480, 0, 60), poly(960, 0, 60), poly(240, 0, 64), poly(240, 2, 64), poly(241, 0, 64)];
+    follow_pitch_changes(&mut ctrls, &before, &after);
+    let keys: Vec<_> = ctrls.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        keys,
+        vec![
+            CtrlKind::PolyPressure(72),
+            CtrlKind::PolyPressure(72),
+            CtrlKind::PolyPressure(65),
+            CtrlKind::PolyPressure(64),
+            CtrlKind::PolyPressure(64)
+        ],
+        "480: the second note's start; 960 and 240: their notes' ends; channel 2 unchanged; 241: no owner"
     );
 }
 
