@@ -1,0 +1,543 @@
+//! An offline render through the plug-in main thread (ADR 0018, amendment 2026-12-09, section E).
+//!
+//! - **Preparing (E.1, E.2).** The render does not create its hosted plug-ins: it submits one
+//!   creation job per hosted instance to the plug-in host (`submit_for`: the module's thread until
+//!   the single main thread of installment G.3), which creates, restores and prepares it there and
+//!   adopts it offline. The render is in its preparing phase until every job finished or failed,
+//!   and never blocks while it polls ([`OfflineRender::next_step`] answers [`Next::Waiting`]); a caller
+//!   off the UI thread waits between polls in waits of at most [`WAIT`] that check its cancel flag
+//!   ([`OfflineRender::settle`]). A session without hosted plug-ins builds at once and never
+//!   reaches the host.
+//! - **Servicing (E.3).** Between two slices (run-in blocks included) the render asks its plan
+//!   whether an instance has main-thread requests pending; if one has, it processes nothing more
+//!   until one offline service of its instances ([`transit_plugin_host::Host::service_offline`],
+//!   one [`RenderId`] per render, the render's [`OfflineInstance`]s kept for its whole life) has
+//!   answered, and after a service it renders at least one slice before it asks for another.
+//! - **Failures (E.4).** What the plug-in reports (not installed, not created, a refused state, a
+//!   refused restart, a processing error) completes the render with an entry in its report
+//!   ([`OfflineRender::issues`]). What the host's thread does not answer (a creation or a service
+//!   still waiting when its thread is wedged, parked or shut down, or running past its budget)
+//!   stops the render with [`RenderError::Stopped`], naming the plug-in and the call.
+//! - **Destruction (E.6).** Dropping the render drops its instances, each sent back to its thread;
+//!   nothing waits for them.
+
+use super::{EngineError, Result};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::time::Duration;
+use transit_dsp::OfflineServiced;
+use transit_mix::{InstanceSpec, NewInstance, RangeRender, RenderBuilder};
+use transit_model::TrackId;
+use transit_plugin_host::{Host, OfflineInstance, OfflineServicing, Pending, RenderId, Status};
+
+/// The longest single wait of a render that blocks between polls (ADR 0018 E.2): it checks its
+/// cancel flag at least this often.
+pub const WAIT: Duration = Duration::from_millis(50);
+
+/// What makes a hosted instance for an offline render, on the plug-in main thread: the production
+/// one is [`transit_mix::create_instance_for`]; tests stand in fixture or fake plug-ins.
+pub type OfflineFactory = Arc<dyn Fn(&InstanceSpec, f32, usize) -> Option<NewInstance> + Send + Sync>;
+
+/// What a plug-in of an offline render reported (ADR 0018 E.4, first class; ADR 0064 7.5): the
+/// render completes, and its result names each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Issue {
+    /// No scan lists it.
+    NotInstalled,
+    /// Its factory or initialization failed (or panicked).
+    NotCreated,
+    /// It refused its stored state, possibly after applying part of it.
+    RefusedState,
+    /// It refused to activate again after a restart it asked for during the render.
+    CouldNotRestart,
+    /// It reported a processing error (ADR 0064 7.4).
+    ProcessingError,
+}
+
+/// One entry of an offline render's report: a hosted insert or instrument and what it reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginIssue {
+    pub track: TrackId,
+    /// The insert slot, or [`transit_mix::INSTRUMENT_SLOT`].
+    pub slot: usize,
+    pub plugin: String,
+    pub issue: Issue,
+}
+
+/// Why an offline render did not complete.
+#[derive(Debug)]
+pub enum RenderError {
+    /// The session could not be compiled into a render plan.
+    Compile(transit_mix::CompileError),
+    /// The plug-in host's thread did not answer (ADR 0018 E.4, second class): the render stops and
+    /// writes nothing. The message names the plug-in and the call.
+    Stopped(String),
+}
+
+impl RenderError {
+    /// The engine error a command returns: `context` names the file for a compile failure.
+    pub fn into_engine(self, context: &str) -> EngineError {
+        match self {
+            RenderError::Compile(err) if context.is_empty() => EngineError::Io(format!("the session could not be prepared for rendering: {err:?}")),
+            RenderError::Compile(err) => EngineError::Io(format!("{context}: the session could not be prepared for rendering: {err:?}")),
+            RenderError::Stopped(message) => EngineError::Io(message),
+        }
+    }
+}
+
+/// What [`OfflineRender::next_step`] produced.
+pub enum Next<'a> {
+    /// The next block of the render, as [`RangeRender::next_block`] gives it (`n` may be 0 while
+    /// the latency is skipped).
+    Block(&'a [Vec<f32>], usize),
+    /// A block of the run-in ran ([`RangeRender::run_in_block`]): nothing to write.
+    RunIn,
+    /// Preparing or servicing: nothing to write yet; poll again (next frame, or after
+    /// [`OfflineRender::settle`]).
+    Waiting,
+    /// The range is done.
+    Done,
+}
+
+/// What a creation job hands back: the instance adopted offline and its handle, `None` when the
+/// plug-in could not be made, `Err` when the factory panicked.
+type Made = std::result::Result<Option<(NewInstance, Option<OfflineInstance>)>, ()>;
+
+struct Creation {
+    spec: InstanceSpec,
+    pending: Option<Pending<Made>>,
+    made: Option<Option<NewInstance>>,
+}
+
+enum Phase {
+    Preparing { builder: Option<Box<RenderBuilder>>, jobs: Vec<Creation> },
+    Rendering(Box<Rendering>),
+}
+
+struct Rendering {
+    render: RangeRender,
+    servicing: Option<OfflineServicing>,
+    /// The slice count when the last service answered: the next one waits for another slice.
+    serviced_at: Option<usize>,
+    /// The render's run-in is stepped one block per call, so a request made in it is serviced.
+    stepping_run_in: bool,
+}
+
+/// One offline render through the plug-in main thread (see the module docs).
+pub struct OfflineRender {
+    host: Option<Host>,
+    factory: OfflineFactory,
+    id: RenderId,
+    /// "Export", "Freeze", "Bounce": the first word of the stop message.
+    what: &'static str,
+    phase: Phase,
+    /// The render's offline instances, kept for its whole life, and the spec of each.
+    instances: Vec<OfflineInstance>,
+    specs: Vec<InstanceSpec>,
+    issues: Vec<PluginIssue>,
+    /// Track names, for the messages.
+    tracks: Vec<(TrackId, String)>,
+}
+
+impl OfflineRender {
+    /// Starts the render `builder` describes, on the process's plug-in host (or the test hooks'):
+    /// its creation jobs are submitted now. `what` begins the stop message ("Export stopped: …").
+    pub fn start(builder: RenderBuilder, what: &'static str) -> OfflineRender {
+        let (host, factory) = hooks::current();
+        Self::start_on(host, factory, builder, what)
+    }
+
+    /// [`OfflineRender::start`] on `host` (`None`: the process's, reached only when the session has
+    /// a hosted plug-in) with `factory`.
+    pub fn start_on(host: Option<Host>, factory: OfflineFactory, builder: RenderBuilder, what: &'static str) -> OfflineRender {
+        let tracks = builder.session().tracks.iter().map(|t| (t.id, t.name.clone())).collect();
+        let mut me = OfflineRender {
+            host,
+            factory,
+            id: RenderId::new(),
+            what,
+            phase: Phase::Preparing { builder: None, jobs: Vec::new() },
+            instances: Vec::new(),
+            specs: Vec::new(),
+            issues: Vec::new(),
+            tracks,
+        };
+        let jobs = if builder.hosted().is_empty() {
+            Vec::new()
+        } else {
+            let host = me.host();
+            let (sr, max_block) = (builder.sample_rate(), builder.max_block());
+            builder
+                .hosted()
+                .iter()
+                .map(|spec| Creation {
+                    spec: spec.clone(),
+                    pending: Some(host.submit_for(&spec.id, creation(spec.clone(), sr, max_block, &me.factory))),
+                    made: None,
+                })
+                .collect()
+        };
+        me.phase = Phase::Preparing { builder: Some(Box::new(builder)), jobs };
+        me
+    }
+
+    fn host(&mut self) -> Host {
+        self.host.get_or_insert_with(|| transit_plugin_host::shared().clone()).clone()
+    }
+
+    /// Whether the render still waits for its instances to be made.
+    #[must_use]
+    pub fn is_preparing(&self) -> bool {
+        matches!(self.phase, Phase::Preparing { .. })
+    }
+
+    /// The render, once built.
+    #[must_use]
+    pub fn render(&self) -> Option<&RangeRender> {
+        match &self.phase {
+            Phase::Rendering(r) => Some(&r.render),
+            Phase::Preparing { .. } => None,
+        }
+    }
+
+    /// The next block, or [`Next::Waiting`] while the render prepares or its instances are being
+    /// serviced, or [`Next::Done`]. Never blocks (see [`OfflineRender::settle`]).
+    pub fn next_step(&mut self) -> std::result::Result<Next<'_>, RenderError> {
+        if let Phase::Preparing { .. } = self.phase
+            && !self.prepare()?
+        {
+            return Ok(Next::Waiting);
+        }
+        if !self.service()? {
+            return Ok(Next::Waiting);
+        }
+        let Phase::Rendering(r) = &mut self.phase else { return Ok(Next::Waiting) };
+        if r.stepping_run_in && r.render.run_in_block() {
+            return Ok(Next::RunIn);
+        }
+        r.stepping_run_in = false;
+        Ok(match r.render.next_block() {
+            Some((chunk, n)) => Next::Block(chunk, n),
+            None => Next::Done,
+        })
+    }
+
+    /// Polls the creation jobs; builds the render once all are in. False while one is waiting.
+    fn prepare(&mut self) -> std::result::Result<bool, RenderError> {
+        let answers = self.host.as_ref().is_none_or(Host::creation_thread_answers);
+        let Phase::Preparing { builder, jobs } = &mut self.phase else { return Ok(true) };
+        let mut waiting = None;
+        for (i, job) in jobs.iter_mut().enumerate() {
+            let Some(pending) = &job.pending else { continue };
+            match pending.poll() {
+                Status::Ready(made) => {
+                    job.pending = None;
+                    job.made = Some(match made {
+                        Ok(Some((made, inst))) => {
+                            if made.refused_state {
+                                self.issues.push(issue(&job.spec, Issue::RefusedState));
+                            }
+                            if let Some(inst) = inst {
+                                self.instances.push(inst);
+                                self.specs.push(job.spec.clone());
+                            }
+                            Some(made)
+                        }
+                        Ok(None) => {
+                            let what =
+                                if crate::cmd::midi_effect::listed(&job.spec.id) == Some(None) { Issue::NotInstalled } else { Issue::NotCreated };
+                            self.issues.push(issue(&job.spec, what));
+                            None
+                        }
+                        Err(()) => {
+                            self.issues.push(issue(&job.spec, Issue::NotCreated));
+                            None
+                        }
+                    });
+                }
+                Status::Waiting { .. } if answers => waiting = waiting.or(Some(i)),
+                // Waiting on a thread that does not answer, running past its budget, or its thread
+                // is gone or shut down: the host does not answer (E.4, second class).
+                Status::Waiting { .. } | Status::Stuck | Status::Failed => {
+                    let spec = job.spec.clone();
+                    return Err(RenderError::Stopped(self.stop_line(&spec, "did not finish loading")));
+                }
+            }
+        }
+        if waiting.is_some() {
+            return Ok(false);
+        }
+        let Some(builder) = builder.take() else { return Ok(true) };
+        let made = jobs.iter_mut().map(|j| (j.spec.clone(), j.made.take().flatten())).collect();
+        let render = builder.build(made).map_err(RenderError::Compile)?;
+        let stepping_run_in = !self.instances.is_empty();
+        self.phase = Phase::Rendering(Box::new(Rendering { render, servicing: None, serviced_at: None, stepping_run_in }));
+        Ok(true)
+    }
+
+    /// The servicing check between two slices. False while a service is waiting.
+    fn service(&mut self) -> std::result::Result<bool, RenderError> {
+        if self.instances.is_empty() {
+            return Ok(true);
+        }
+        let host = self.host();
+        let Phase::Rendering(r) = &mut self.phase else { return Ok(true) };
+        for _ in 0..2 {
+            if let Some(servicing) = &mut r.servicing {
+                match servicing.poll() {
+                    Status::Ready(results) => {
+                        for (spec, result) in self.specs.iter().zip(results) {
+                            if result == OfflineServiced::Failed && !self.issues.iter().any(|x| same(x, spec, Issue::CouldNotRestart)) {
+                                self.issues.push(issue(spec, Issue::CouldNotRestart));
+                            }
+                        }
+                        r.servicing = None;
+                        r.serviced_at = Some(r.render.slices_rendered());
+                        return Ok(true);
+                    }
+                    Status::Waiting { .. } if servicing.thread_answers() => return Ok(false),
+                    Status::Waiting { .. } | Status::Stuck | Status::Failed => {
+                        let names = servicing.running_now().map_or_else(|| names(&self.instances), |b| b.plugin.to_string());
+                        return Err(RenderError::Stopped(format!(
+                            "{} stopped: {names} did not finish restarting (the plug-in host is not responding)",
+                            self.what
+                        )));
+                    }
+                }
+            }
+            // After a service, one slice first (E.3): a plug-in that keeps asking cannot hold it.
+            let rendered = r.serviced_at.is_none_or(|at| r.render.slices_rendered() > at);
+            if !rendered || !r.render.main_thread_requests_pending() {
+                return Ok(true);
+            }
+            // Polled at once: an inline host on its main thread has run it already.
+            r.servicing = Some(host.service_offline(self.id, &self.instances));
+        }
+        Ok(false)
+    }
+
+    /// Blocks until what the render waits for settles, or `max` (at most [`WAIT`]) has passed.
+    /// Returns at once when it waits for nothing. For a render off the UI thread (E.2).
+    pub fn settle(&self, max: Duration) {
+        let max = max.min(WAIT);
+        match &self.phase {
+            Phase::Preparing { jobs, .. } => {
+                if let Some(p) = jobs.iter().find_map(|j| j.pending.as_ref()) {
+                    p.settle_within(max);
+                }
+            }
+            Phase::Rendering(r) => {
+                if let Some(s) = &r.servicing {
+                    s.settle_within(max);
+                }
+            }
+        }
+    }
+
+    /// What the render waits for, for the progress line: "Waiting for <plug-in>: <the running
+    /// section's plug-in and call>" (ADR 0018 E.2), or `None` while it renders.
+    #[must_use]
+    pub fn waiting_for(&self) -> Option<String> {
+        match &self.phase {
+            Phase::Preparing { jobs, .. } => {
+                let job = jobs.iter().find(|j| j.pending.is_some())?;
+                let name = transit_plugin_host::plugin_name(&job.spec.id);
+                let running = self.host.as_ref().and_then(Host::creation_thread_running);
+                Some(match running {
+                    Some(busy) => format!("Waiting for {name}: {}, {}", busy.plugin, busy.call),
+                    None => format!("Waiting for {name}"),
+                })
+            }
+            Phase::Rendering(r) => {
+                let s = r.servicing.as_ref()?;
+                Some(match s.running_now() {
+                    Some(busy) => format!("Waiting for {}: {}, {}", names(&self.instances), busy.plugin, busy.call),
+                    None => format!("Waiting for {}", names(&self.instances)),
+                })
+            }
+        }
+    }
+
+    /// What the render's hosted inserts and instruments reported so far (E.4, first class), each
+    /// once; read after the last block for the whole render. Hosted MIDI effect stages report
+    /// through [`RangeRender::silent_midi_effects`].
+    #[must_use]
+    pub fn issues(&self) -> Vec<PluginIssue> {
+        let mut out = self.issues.clone();
+        if let Phase::Rendering(r) = &self.phase {
+            for (track, slot) in r.render.failed_hosted_slots() {
+                let plugin = self.specs.iter().find(|x| x.track == track && x.slot == slot).map_or_else(String::new, |x| x.id.clone());
+                out.push(PluginIssue { track, slot, plugin, issue: Issue::ProcessingError });
+            }
+        }
+        // MIDI effect stages report through their own entries.
+        out.retain(|x| transit_mix::midi_fx_of_slot(x.slot).is_none());
+        out
+    }
+
+    /// "<What> stopped: <plug-in> on <track> <happened> (the plug-in host is not responding)".
+    fn stop_line(&self, spec: &InstanceSpec, happened: &str) -> String {
+        let name = transit_plugin_host::plugin_name(&spec.id);
+        let track = self.tracks.iter().find(|(id, _)| *id == spec.track).map_or("a track", |(_, n)| n.as_str());
+        format!("{} stopped: {name} on {track} {happened} (the plug-in host is not responding)", self.what)
+    }
+}
+
+/// The creation job of one hosted instance: made, restored and prepared on the plug-in main thread
+/// by `factory` with VST3 offline parameter sampling on (E.7), and adopted offline there.
+fn creation(
+    spec: InstanceSpec,
+    sr: f32,
+    max_block: usize,
+    factory: &OfflineFactory,
+) -> impl FnOnce(&mut transit_plugin_host::Ctx) -> Made + Send + 'static {
+    let factory = Arc::clone(factory);
+    move |ctx| {
+        // A creation that never returns is logged with its plug-in (issue #205).
+        ctx.name_job(&spec.id);
+        catch_unwind(AssertUnwindSafe(|| {
+            let _offline = transit_vst3_host::offline_scope();
+            factory(&spec, sr, max_block).map(|mut made| {
+                let (plugin, inst) = ctx.adopt_offline(made.plugin);
+                made.plugin = plugin;
+                (made, inst)
+            })
+        }))
+        .map_err(|payload| {
+            log::error!("offline render: creating {} panicked", spec.id);
+            if let Err(secondary) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                std::mem::forget(secondary);
+            }
+        })
+    }
+}
+
+fn issue(spec: &InstanceSpec, issue: Issue) -> PluginIssue {
+    PluginIssue { track: spec.track, slot: spec.slot, plugin: spec.id.clone(), issue }
+}
+
+fn same(x: &PluginIssue, spec: &InstanceSpec, issue: Issue) -> bool {
+    x.track == spec.track && x.slot == spec.slot && x.issue == issue
+}
+
+fn names(instances: &[OfflineInstance]) -> String {
+    let mut names: Vec<&str> = instances.iter().map(OfflineInstance::name).collect();
+    names.dedup();
+    names.join(", ")
+}
+
+/// A report entry's text: "Bass: <plug-in> (instrument) could not be created; its slot rendered
+/// silent." (ADR 0018 E.4; the refused state worded as possibly partial).
+#[must_use]
+pub fn issue_entry(s: &transit_model::Session, x: &PluginIssue) -> String {
+    let track = s.track(x.track).map_or("A track", |t| t.name.as_str());
+    let name = crate::cmd::midi_effect::hosted_name(&x.plugin);
+    let place = if x.slot == transit_mix::INSTRUMENT_SLOT { "instrument".to_string() } else { format!("insert {}", x.slot + 1) };
+    let state = match x.issue {
+        Issue::NotInstalled => "is not installed; its slot rendered silent",
+        Issue::NotCreated => "could not be created; its slot rendered silent",
+        Issue::RefusedState => "did not accept its stored state; it rendered in whatever state it was left in, which may be partly restored",
+        Issue::CouldNotRestart => "could not restart; it is silent from that point",
+        Issue::ProcessingError => "reported a processing error; those blocks are silent",
+    };
+    format!("{track}: {name} ({place}) {state}.")
+}
+
+/// The engine's production factory, or (tests) the hooks'.
+pub mod hooks {
+    use super::*;
+
+    /// The production factory: [`transit_mix::create_instance_for`].
+    #[must_use]
+    pub fn production() -> OfflineFactory {
+        Arc::new(|spec: &InstanceSpec, sr: f32, max_block: usize| transit_mix::create_instance_for(spec, sr, max_block, || {}))
+    }
+
+    #[cfg(any(test, feature = "test-hooks"))]
+    thread_local! {
+        static HOOKS: std::cell::RefCell<Option<(Host, OfflineFactory)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Test seam (feature `test-hooks`): offline renders started on this thread make their hosted
+    /// instances on `host` with `factory` until [`clear`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn install(host: Host, factory: OfflineFactory) {
+        HOOKS.with(|h| *h.borrow_mut() = Some((host, factory)));
+    }
+
+    /// Ends [`install`].
+    #[cfg(any(test, feature = "test-hooks"))]
+    pub fn clear() {
+        HOOKS.with(|h| *h.borrow_mut() = None);
+    }
+
+    pub(super) fn current() -> (Option<Host>, OfflineFactory) {
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some((host, factory)) = HOOKS.with(|h| h.borrow().clone()) {
+            return (Some(host), factory);
+        }
+        (None, production())
+    }
+}
+
+/// Runs `render` to completion on this thread (a command's form, `transit-cli`, a script, a
+/// worker), calling `block` with each block; between polls it waits at most [`WAIT`] at a time and
+/// checks `cancelled` (ADR 0018 E.2). Never call it on the studio's UI thread on Windows or Linux:
+/// step the render per frame there.
+pub fn run_blocking(
+    render: &mut OfflineRender,
+    cancelled: &dyn Fn() -> bool,
+    mut block: impl FnMut(&[Vec<f32>], usize) -> Result<()>,
+    context: &str,
+) -> Result<()> {
+    loop {
+        if cancelled() {
+            return Err(EngineError::Io(format!("{} cancelled", render.what)));
+        }
+        match render.next_step().map_err(|e| e.into_engine(context))? {
+            Next::Block(chunk, n) => block(chunk, n)?,
+            Next::RunIn => {}
+            Next::Waiting => render.settle(WAIT),
+            Next::Done => return Ok(()),
+        }
+    }
+}
+
+/// A print of `track` through its inserts, pre-fader ([`transit_mix::render_track_pre_fader_timed`])
+/// through the plug-in main thread, run to completion on this thread (freeze, flatten, the track
+/// and clip bounces, commit): the audio, the initial latency, and the plug-in report. `what` begins
+/// the stop message.
+pub fn print_track(
+    s: &transit_model::Session,
+    track: TrackId,
+    range: transit_time::Range,
+    what: &'static str,
+) -> Result<(Vec<Vec<f32>>, usize, Vec<PluginIssue>)> {
+    let builder = transit_mix::prepare_track_pre_fader(s, track, range);
+    let mono = builder.mono();
+    let len = usize::try_from(builder.range().len().max(0)).unwrap_or(0);
+    let nch = transit_mix::source_channels(builder.session(), None);
+    let mut out: Vec<Vec<f32>> = (0..nch).map(|_| Vec::with_capacity(len)).collect();
+    let mut render = OfflineRender::start(builder, what);
+    run_blocking(
+        &mut render,
+        &|| false,
+        |chunk, n| {
+            for (o, c) in out.iter_mut().zip(chunk) {
+                o.extend_from_slice(c.get(..n).unwrap_or_default());
+            }
+            Ok(())
+        },
+        "",
+    )?;
+    // Mono tracks: the left channel is the print (panned hard left).
+    if mono {
+        out.truncate(1);
+    }
+    let latency = render.render().map_or(0, RangeRender::initial_latency);
+    Ok((out, latency, render.issues()))
+}
+
+#[cfg(test)]
+#[path = "offline_render_tests.rs"]
+mod tests;

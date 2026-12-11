@@ -296,7 +296,7 @@ fn params(e: &mut Engine, p: &Value) -> Result<Value> {
 /// class, `Some(false)` when its format's scan has published and lists no such class, `None` before
 /// that format's scan has published anything (nothing can be said yet). With the class's name when
 /// it is listed.
-fn listed(id: &str) -> Option<Option<String>> {
+pub(crate) fn listed(id: &str) -> Option<Option<String>> {
     #[cfg(test)]
     {
         tests::LISTED.with(|l| l.borrow().as_ref().map(|all| all.iter().find(|(x, _)| x == id).map(|(_, name)| name.clone())))
@@ -315,7 +315,7 @@ fn listed(id: &str) -> Option<Option<String>> {
 
 /// What a note calls hosted plug-in `id`: its scanned name, else its id (a plug-in that is not
 /// installed has no name this build knows).
-fn hosted_name(id: &str) -> String {
+pub(crate) fn hosted_name(id: &str) -> String {
     listed(id).flatten().unwrap_or_else(|| id.to_string())
 }
 

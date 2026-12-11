@@ -32,7 +32,13 @@ transit-rt.workspace = true
 # The 128 random bits of a kept recording pass's identity (ADR 0039 amendment, A.4).
 getrandom.workspace = true
 
+[features]
+# Test seam: offline renders make their hosted instances on a test's host with a test's factory
+# (`io::offline_render::hooks`).
+test-hooks = []
+
 [dev-dependencies]
+transit-engine = { path = ".", features = ["test-hooks"] }
 transit-test-support.workspace = true
 # A test session naming a hosted plug-in no scan lists: the hosts look in the test's folders only
 # (ADR 0064 HM3), never in the machine's plug-in folders.
