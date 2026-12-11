@@ -154,12 +154,13 @@ fn classify(expr: &str, names: &dyn Fn(&str) -> Option<String>) -> Deadline {
     Deadline::Other
 }
 
-/// Same-file `const`/`static`/`let` bindings of a name to a `Duration` expression.
+/// Same-file `const`/`static`/`let` bindings of a name to a `Duration` expression (or to the shared
+/// stall bound).
 fn bindings(p: &Parsed) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for code in &p.code {
         let Some((lhs, rhs)) = code.split_once(" = ") else { continue };
-        if !rhs.contains("Duration::") {
+        if !rhs.contains("Duration::") && !shared_stall(rhs) {
             continue;
         }
         let mut words = tokens(lhs).skip_while(|t| !matches!(*t, "const" | "static" | "let")).skip(1);
@@ -327,13 +328,23 @@ fn serial(lines: &[String]) -> bool {
 /// for a named state (`frames_until(`, `until(`, a `.wait(`): a fixed count of frames is no wait, and
 /// a long duration in its fixture (a display budget) is no give-up. The other crates: a give-up of 5 s
 /// or more.
-fn gives_up(krate: &str, ev: &[String]) -> bool {
-    if krate == "ui-studio" { any(ev, &["until(", ".wait("]) } else { long_give_up(ev) }
+fn gives_up(krate: &str, ev: &[String], binds: &[(String, String)]) -> bool {
+    if krate == "ui-studio" { any(ev, &["until(", ".wait("]) } else { long_give_up(ev, binds) }
 }
 
-/// A give-up of 5 s or more (a wait, a poll's stall bound, a shutdown).
-fn long_give_up(lines: &[String]) -> bool {
+/// The shared stall bound of `transit_rt::testing::stall` (minutes): a give-up far above 5 s.
+fn shared_stall(code: &str) -> bool {
+    ["stall::bound()", "stall::deadline()", "stall::BOUND", "stall::until", "stall::recv"].iter().any(|s| code.contains(s))
+}
+
+/// A give-up of 5 s or more (a wait, a poll's stall bound, a shutdown), or the shared stall bound,
+/// written inline or through a same-file name bound to it.
+fn long_give_up(lines: &[String], binds: &[(String, String)]) -> bool {
+    let stall_names: Vec<&str> = binds.iter().filter(|(_, v)| shared_stall(v)).map(|(n, _)| n.as_str()).collect();
     lines.iter().any(|l| {
+        if shared_stall(l) || tokens(l).any(|t| stall_names.contains(&t)) {
+            return true;
+        }
         let mut rest = l.as_str();
         while let Some(at) = rest.find("from_secs(") {
             let arg = &rest[at + "from_secs(".len()..];
@@ -390,6 +401,9 @@ fn quiet_period(body: &[String], binds: &[(String, String)]) -> Option<usize> {
 /// A duration of 5 s or more, written inline or bound to a same-file name.
 fn long(expr: &str, binds: &[(String, String)]) -> bool {
     let e = binds.iter().find(|(n, _)| n == expr).map_or(expr, |(_, v)| v.as_str());
+    if shared_stall(e) {
+        return true;
+    }
     let arg = |f: &str| e.split_once(f).and_then(|(_, r)| r.split(')').next()).and_then(|d| d.replace('_', "").trim().parse::<u64>().ok());
     arg("from_secs(").is_some_and(|n| n >= 5) || arg("from_millis(").is_some_and(|n| n >= 5_000)
 }
@@ -432,7 +446,7 @@ pub fn scan(path: &str, src: &str, test_file: bool) -> Vec<Hit> {
             if ev.deadlines.contains(&Deadline::Short) && !(held || zero || explicit) {
                 refuse(2, f.start);
             }
-        } else if host_test(&ev, krate) && !gives_up(krate, &ev.lines) {
+        } else if host_test(&ev, krate) && !gives_up(krate, &ev.lines, &binds) {
             refuse(1, f.start);
         }
         // 6: a hole count with no baseline for the instruments' first block.
