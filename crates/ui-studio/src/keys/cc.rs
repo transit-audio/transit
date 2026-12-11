@@ -2,14 +2,28 @@
 //! release, one undo step per gesture.
 //!
 //! A control change runs 0..127 from the lane's floor. Pitch bend is drawn around a center line
-//! (no bend) at its full 14-bit range, -8192..8191: a point keeps its exact value when it is moved
-//! only in time, a vertical drag changes it by the distance moved (never by re-reading a 7-bit
-//! position), and a value that ends within [`CENTER_SNAP`] of the center line snaps to no bend.
+//! (no bend) at its full 14-bit range, -8192..8191. A stored value is never changed by looking at
+//! it, pressing it or moving it in time: a vertical drag changes it by the distance moved (never by
+//! re-reading the pointer's position), and only a drag that crosses the center line or comes into
+//! [`CENTER_SNAP`] of it from outside snaps it to no bend. Alt draws, drags and ramps without the
+//! center snap.
 use super::*;
 use transit_midi::{CtrlEvent, CtrlKind};
 
-/// A bend drawn or dragged to within this many points of the center line snaps to no bend.
+/// A bend dragged across the center line, or into this many points of it from farther out, snaps
+/// to no bend. A value already inside the band is never snapped for being small: a nudge keeps it.
 pub const CENTER_SNAP: f32 = 3.0;
+
+/// A new bend drawn within this many points of the center line is no bend: the press lands on the
+/// center line itself (it is drawn one point thick). The lane holds about 372 values per point
+/// (16383 over its 44 points of travel), so the band is about ±186 and the smallest bend drawn
+/// without Alt is 187: 0.05 semitone at a Bend Range of 2, 0.27 at 12 and 0.55 at 24 (a semitone
+/// at 12 is 683, at 24 it is 341).
+pub const DRAW_SNAP: f32 = 0.5;
+
+/// A drag that moves a point less than this many points up or down keeps its value exactly: a
+/// drag in time with a hand's wobble is a move in time.
+pub const VERTICAL_HOLD: f32 = 1.0;
 
 /// What the lane under the piano roll shows (#676): note velocities, or one kind of controller
 /// data on the lane's channel. `Ctrl` admits every kind a clip holds, so aftertouch and program
@@ -82,6 +96,9 @@ impl State {
     }
 }
 
+/// How far from a point's center a press still takes the point.
+pub const GRAB: f32 = 7.0;
+
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct Layout {
     pub selector: R4,
@@ -98,6 +115,8 @@ pub struct Layout {
     pub center: Option<f32>,
     /// The bend under the pointer or being dragged, as the lane prints it.
     pub readout: Option<String>,
+    /// Whether the value being dragged or drawn snapped to no bend.
+    pub snapped: bool,
     /// The semitones each way of the track's instrument when it reports a Bend Range.
     pub bend_range: Option<f32>,
 }
@@ -217,29 +236,45 @@ fn value_at(rect: Rect, kind: CtrlKind, y: f32) -> i32 {
     (lo as f32 + (rect.max.y - 4.0 - y) / (rect.height() - 8.0).max(1.0) * (hi - lo) as f32).round().clamp(lo as f32, hi as f32) as i32
 }
 
-/// A bend whose y is within [`CENTER_SNAP`] of the center line becomes no bend.
-fn snapped(rect: Rect, kind: CtrlKind, value: i32) -> i32 {
-    if kind == CtrlKind::PitchBend && (y_of(rect, kind, value) - y_of(rect, kind, 0)).abs() <= CENTER_SNAP { 0 } else { value }
+/// Whether a bend's y is within `band` points of the center line.
+fn within(rect: Rect, kind: CtrlKind, value: i32, band: f32) -> bool {
+    kind == CtrlKind::PitchBend && (y_of(rect, kind, value) - y_of(rect, kind, 0)).abs() <= band
 }
 
-/// The value a new point gets from a press at `y`.
-fn drawn(rect: Rect, kind: CtrlKind, y: f32) -> i32 {
-    snapped(rect, kind, value_at(rect, kind, y))
+/// A value the lane computed, and whether the center snap made it no bend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Placed {
+    pub value: i32,
+    pub snapped: bool,
 }
 
-/// The value point `old` gets from a drag `press` → `pos`. A control change takes the pointer's
-/// value, as it always has. A bend moves by the distance dragged, so a drag in time alone keeps all
-/// 14 bits, and snaps to the center only when the drag moved it up or down.
-fn dragged(rect: Rect, kind: CtrlKind, old: i32, press: Pos2, pos: Pos2) -> i32 {
-    if kind != CtrlKind::PitchBend {
-        return value_at(rect, kind, pos.y);
+impl Placed {
+    fn kept(value: i32) -> Self {
+        Self { value, snapped: false }
     }
-    if pos.y == press.y {
-        return old;
+}
+
+/// The value a new point gets from a press at `y`: a bend on the center line ([`DRAW_SNAP`]) is no
+/// bend unless `free` (Alt).
+fn drawn(rect: Rect, kind: CtrlKind, y: f32, free: bool) -> Placed {
+    let value = value_at(rect, kind, y);
+    if !free && value != 0 && within(rect, kind, value, DRAW_SNAP) { Placed { value: 0, snapped: true } } else { Placed::kept(value) }
+}
+
+/// The value point `old` gets from a drag `press` → `pos`: it moves by the distance dragged, so a
+/// drag in time ([`VERTICAL_HOLD`]) keeps every bit. A bend snaps to no bend only when the drag
+/// crosses the center line or comes into [`CENTER_SNAP`] from outside it, never for being small,
+/// and never when `free` (Alt).
+fn dragged(rect: Rect, kind: CtrlKind, old: i32, press: Pos2, pos: Pos2, free: bool) -> Placed {
+    let dy = press.y - pos.y;
+    if dy.abs() < VERTICAL_HOLD {
+        return Placed::kept(old);
     }
     let (lo, hi) = bounds(kind);
-    let by = (press.y - pos.y) / (rect.height() - 8.0).max(1.0) * (hi - lo) as f32;
-    snapped(rect, kind, (old as f32 + by).round().clamp(lo as f32, hi as f32) as i32)
+    let new = (old as f32 + dy / (rect.height() - 8.0).max(1.0) * (hi - lo) as f32).round().clamp(lo as f32, hi as f32) as i32;
+    let crossed = (old > 0 && new < 0) || (old < 0 && new > 0);
+    let band = |v: i32| within(rect, kind, v, CENTER_SNAP);
+    if !free && new != 0 && band(new) && (crossed || !band(old)) { Placed { value: 0, snapped: true } } else { Placed::kept(new) }
 }
 
 fn at(map: &Map, rect: Rect, point: CtrlEvent) -> Pos2 {
@@ -339,9 +374,11 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
             }
         }
     }
-    let near = |pos: Pos2| points.iter().rev().find(|(_, c)| at(map, rect, *c).distance(pos) <= 7.0).copied();
+    let near = |pos: Pos2| points.iter().rev().find(|(_, c)| at(map, rect, *c).distance(pos) <= GRAB).copied();
     let resp = ui.interact(rect, ui.id().with("keys_cc"), Sense::click_and_drag());
     let with = |p: Value| kind_params(kind, p);
+    // Alt draws, drags and ramps without the center snap (Alt frees the snap in the piano roll).
+    let free = ui.input(|i| i.modifiers.alt);
     if resp.secondary_clicked()
         && let Some(pos) = resp.interact_pointer_pos()
         && let Some((index, _)) = near(pos)
@@ -357,30 +394,31 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
             None => None,
         };
     }
-    let mut shown = None;
+    let mut shown: Option<Placed> = None;
     if resp.dragged()
         && let Some(pos) = resp.interact_pointer_pos()
     {
         match app.keys.cc.drag {
             Some(Drag::Point { old, press, .. }) => {
-                let preview = CtrlEvent { tick: tick_at(map, cv, pos.x), channel, kind, value: dragged(rect, kind, old.value, press, pos) };
+                let placed = dragged(rect, kind, old.value, press, pos, free);
+                let preview = CtrlEvent { tick: tick_at(map, cv, pos.x), channel, kind, value: placed.value };
                 painter.circle_stroke(at(map, rect, preview), 5.0, Stroke::new(2.0, TOKENS.accent));
-                shown = Some(preview.value);
+                shown = Some(placed);
             }
             Some(Drag::Ramp { press, .. }) => {
-                let a = pos2(map.x(tick_at(map, cv, press.x)), y_of(rect, kind, drawn(rect, kind, press.y)));
-                let value = drawn(rect, kind, pos.y);
-                painter.line_segment([a, pos2(map.x(tick_at(map, cv, pos.x)), y_of(rect, kind, value))], Stroke::new(2.0, TOKENS.accent));
-                shown = Some(value);
+                let a = pos2(map.x(tick_at(map, cv, press.x)), y_of(rect, kind, drawn(rect, kind, press.y, free).value));
+                let placed = drawn(rect, kind, pos.y, free);
+                painter.line_segment([a, pos2(map.x(tick_at(map, cv, pos.x)), y_of(rect, kind, placed.value))], Stroke::new(2.0, TOKENS.accent));
+                shown = Some(placed);
             }
             None => {
-                let value = drawn(rect, kind, pos.y);
-                painter.circle_stroke(pos2(map.x(tick_at(map, cv, pos.x)), y_of(rect, kind, value)), 5.0, Stroke::new(2.0, TOKENS.accent));
-                shown = Some(value);
+                let placed = drawn(rect, kind, pos.y, free);
+                painter.circle_stroke(pos2(map.x(tick_at(map, cv, pos.x)), y_of(rect, kind, placed.value)), 5.0, Stroke::new(2.0, TOKENS.accent));
+                shown = Some(placed);
             }
         }
     } else if let Some(pos) = resp.hover_pos() {
-        shown = Some(near(pos).map_or_else(|| drawn(rect, kind, pos.y), |(_, c)| c.value));
+        shown = Some(near(pos).map_or_else(|| drawn(rect, kind, pos.y, free), |(_, c)| Placed::kept(c.value)));
     }
     if (resp.clicked() || resp.drag_stopped())
         && let Some(pos) = resp.interact_pointer_pos()
@@ -389,13 +427,14 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
         match app.keys.cc.drag.take() {
             // A clip switch or external edit during a drag must never edit a different point.
             Some(Drag::Point { clip: drag_clip, index, old, press }) => {
-                let value = dragged(rect, kind, old.value, press, pos);
+                let value = dragged(rect, kind, old.value, press, pos, free).value;
                 if drag_clip == clip && cv.ctrl_at(index) == Some(&old) && (tick != old.tick || value != old.value) {
                     let _ = app.run("midi.cc_edit", with(json!({"clip": clip.0, "index": index, "tick": tick, "value": value})));
                 }
             }
             Some(Drag::Ramp { clip: drag_clip, press }) => {
-                let (mut a, mut b) = ((tick_at(map, cv, press.x), drawn(rect, kind, press.y)), (tick, drawn(rect, kind, pos.y)));
+                let (mut a, mut b) =
+                    ((tick_at(map, cv, press.x), drawn(rect, kind, press.y, free).value), (tick, drawn(rect, kind, pos.y, free).value));
                 if a.0 > b.0 {
                     std::mem::swap(&mut a, &mut b);
                 }
@@ -409,7 +448,7 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
                 }
             }
             None if near(pos).is_none() && cv.len > 0 => {
-                let value = drawn(rect, kind, pos.y);
+                let value = drawn(rect, kind, pos.y, free).value;
                 let _ = app.run("midi.cc_add", with(json!({"clip": clip.0, "tick": tick, "channel": channel, "value": value})));
             }
             None => {}
@@ -418,13 +457,17 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     if resp.drag_stopped() {
         app.keys.cc.cancel();
     }
-    if bend && let Some(value) = shown {
-        let text = bend_text(value, range);
+    if bend && let Some(placed) = shown {
+        let mut text = bend_text(placed.value, range);
+        if placed.snapped {
+            text.push_str(" · snapped to center");
+        }
         painter.text(pos2(rect.min.x + 6.0, rect.min.y + 3.0), Align2::LEFT_TOP, &text, FontId::monospace(10.0), TOKENS.text_dim);
         layout.readout = Some(text);
+        layout.snapped = placed.snapped;
     }
     resp.on_hover_text(if bend {
-        "Click or drag empty space to draw a bend; Shift-drag draws a ramp. Drag a point to move it (near the center line it snaps to no bend); right-click a point to delete."
+        "Click or drag empty space to draw a bend; Shift-drag draws a ramp; Alt draws or drags without the center snap. Drag a point to move it (dragged across or onto the center line it snaps to no bend); right-click a point to delete."
     } else {
         "Click or drag empty space to draw a CC point; Shift-drag draws a ramp. Drag a point to move it; right-click a point to delete. Values 64–127 hold sustain."
     });
