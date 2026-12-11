@@ -336,3 +336,15 @@ bullets = [
   "MIDI Mappings: Undo and Redo of a mapping moved to another scope now restore both mappings in one step. An Undo or Redo that would delete a mapping made or changed since then stops and names that mapping instead (#142).",
   "Tracks can no longer be squeezed below 24 points: the smallest height always shows the name, the buttons and the automation mode letter. Sessions saved with smaller tracks open at 24 (#516).",
 ]
+
+[[entries]]
+id = "landing-ac9d5af4"
+kind = "landing"
+date = 2026-12-11T03:53:29Z
+url = "https://github.com/transit-audio/transit/compare/15b5e6b75dddff0bb32d7e5dad6e09fcaa89aa6e...ac9d5af4b659c414faaed0526d6b3d5b91af3599"
+bullets = [
+  "Typing a pan on a stereo track's mixer strip now shows the same value when you open the field again (R14 stays R14, where it read R13.9), and the External Instrument's Latency and Gain show the value you typed instead of a rounded one (#778).",
+  "A value field never shows a cut-off number: when the exact value does not fit, it opens on the rounded value you see (a dragged pan reads R12), with the exact value one hover away, and opening and leaving it never changes anything (#778).",
+  "Moving a fader, pan, send level or trim by hand, or the master, now glides to the new value over 20 milliseconds instead of stepping, the same at every buffer size and in a bounce; pressing a fader in Touch glides to the held value (#526).",
+  "A modulated knob's amber ring now covers everything its routes can reach: an LFO, key tracking, pitch bend or random rings both sides of the knob's value, envelopes, velocity and the wheel one side; Pitch, Cutoff, Filter env amount, LFO rates and Level show the distance the sound actually moves, so the live dot stays on the ring (#653).",
+]
