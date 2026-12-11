@@ -139,6 +139,37 @@ pub(crate) fn add_device_menu(app: &mut StudioApp, resp: &egui::Response, tid: T
     }
 }
 
+/// The rows of the instrument card's New Track from Output submenu (ADR 0068 decision 7): "2 · Snare
+/// (stereo)" per output; an output already taken shows the track it feeds and is disabled. The output
+/// number picked, if any.
+fn output_rows(app: &StudioApp, ui: &mut Ui, t: TrackId, outputs: &[transit_dsp::OutputDesc], menu: &mut Vec<MenuItem>) -> Option<u32> {
+    let s = app.engine.session();
+    let mut picked = None;
+    for o in outputs {
+        let key = transit_model::OutputKey { index: o.index, id: o.id, name: o.name.clone(), channels: o.channels };
+        let number = key.number();
+        let width = match o.channels {
+            1 => "mono".to_string(),
+            2 => "stereo".to_string(),
+            n => format!("{n} channels"),
+        };
+        let label = format!("{number} · {} ({width})", transit_model::audio_from::output_name(&key));
+        let taker = s.output_taker(t, transit_model::SourceSlot::Instrument, &key).map(|x| x.name.clone());
+        let row = crate::chrome::MenuRow::new(label.clone());
+        let row = match &taker {
+            Some(name) => row.right_text(name.clone()),
+            None => row,
+        };
+        let b = ui.add_enabled(taker.is_none(), row);
+        menu.push(MenuItem::at(ui, label, format!("output:{number}"), b.rect));
+        if b.clicked() {
+            picked = Some(number);
+            ui.close();
+        }
+    }
+    picked
+}
+
 /// One device card: bypass (power), name, remove; kind; "Open editor". The instrument card has
 /// no bypass or remove (plan 06, L17); its name opens the instrument menu, and with no
 /// instrument it offers "Choose…".
@@ -361,7 +392,16 @@ fn card_body(
         let mut filter_rect = app.mixer.filter_rect;
         let mut picked = None;
         let mut external = false;
+        // A CLAP instrument's extra outputs (ADR 0068 M1): one new receiving track per output.
+        let outputs = if plugin.starts_with("clap:") { app.engine.plugin_outputs(t) } else { Vec::new() };
+        let mut from_output = None;
         crate::chrome::popup_menu(&resp, true).width(260.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            if !outputs.is_empty() {
+                crate::chrome::submenu(ui, "New Track from Output", false, |ui| {
+                    from_output = output_rows(app, ui, t, &outputs, menu);
+                });
+                ui.separator();
+            }
             // A hardware synth (ADR 0020): MIDI out to its port, its audio back on an input path.
             let label = crate::external_instrument::MENU_LABEL;
             let b = ui
@@ -379,6 +419,9 @@ fn card_body(
         });
         app.mixer.instrument_filter = filter;
         app.mixer.filter_rect = filter_rect;
+        if let Some(number) = from_output {
+            let _ = app.new_track_from_output(t, number);
+        }
         if external {
             let _ = app.set_external_instrument(t);
         }

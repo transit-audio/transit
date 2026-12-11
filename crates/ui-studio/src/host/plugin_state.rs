@@ -276,6 +276,15 @@ impl StudioApp {
         }
         // Taken even when discarded: a notice from the document being replaced is not the next one's.
         let state_changed = p.take_plugin_state_changed();
+        // The outputs each live instrument declares (ADR 0068): the engine's commands and the input
+        // picker read them from its table, refreshed when an instance that declares any comes or goes.
+        if p.take_plugin_outputs_changed() {
+            let slots: Vec<(transit_model::TrackId, String)> =
+                self.engine.session().tracks.iter().filter_map(|t| t.instrument.as_ref().map(|i| (t.id, i.plugin.clone()))).collect();
+            for (t, plugin) in slots {
+                self.engine.set_plugin_outputs(t, &plugin, p.plugin_outputs(t, transit_mix::INSTRUMENT_SLOT));
+            }
+        }
         if discard {
             return;
         }

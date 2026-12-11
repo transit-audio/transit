@@ -188,6 +188,11 @@ pub fn route_label(s: &Session, r: &Route, input: bool, format_channels: usize) 
 /// stereo audio track with no input set records input 1 on both sides when the device has one
 /// input channel (#681), so it reads "In 1" there, the entry the dropdown lists.
 pub fn input_route_label(s: &Session, t: &Track, device_inputs: usize) -> String {
+    // A track that takes an instrument output shows its source, "Drums · Snare", or "No input"
+    // while its route is parked or disconnected (ADR 0068 decisions 1.7 and 7).
+    if let Some(label) = s.track_index(t.id).and_then(|i| s.audio_route_label(i)) {
+        return label;
+    }
     let channels = match t.kind {
         TrackKind::Audio if device_inputs == 1 && t.channels() == 2 => 1,
         TrackKind::Audio => t.channels(),

@@ -206,6 +206,11 @@ impl StudioApp {
         self.run("track.output", json!({"tracks": [t.0], "output": value}))
     }
 
+    /// A new aux track taking output `number` of `t`'s instrument (`track.new_from_output`, ADR 0068).
+    pub fn new_track_from_output(&mut self, t: TrackId, number: u32) -> Result<Value, String> {
+        self.run("track.new_from_output", json!({"track": t.0, "output": number}))
+    }
+
     /// Route a track's input (`track.input`). Picking what the input already reads as (an audio
     /// track's default "In 1-2", L15) changes nothing.
     pub fn set_input(&mut self, t: TrackId, value: &str) -> Result<Value, String> {
@@ -219,7 +224,9 @@ impl StudioApp {
                     _ => None,
                 })
                 .unwrap_or_else(|| value.to_string());
-            if same_route(&s, &tr.mixer.input, &cur, value, &label) {
+            // A track that takes an instrument output reads no bus (its `mixer.input` is `None`, ADR
+            // 0068 decision 1.3): any choice, "No input" included, replaces the output.
+            if tr.audio_from.is_none() && same_route(&s, &tr.mixer.input, &cur, value, &label) {
                 return Ok(json!({"unchanged": true}));
             }
         }
