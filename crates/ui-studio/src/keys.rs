@@ -1138,6 +1138,9 @@ fn finish(app: &mut StudioApp, ui: &Ui, map: &Map, vel: Rect, all: &Composite, l
 /// The velocity lane: drag a note's stem (or click at a height) to set its velocity.
 fn lane_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, vel: Rect, all: &Composite, layout: &KeysLayout) {
     let resp = ui.interact(vel, ui.id().with("keys_vel"), Sense::click_and_drag());
+    if cc::velocity_ramp(app, ui, vel, all, layout, &resp) {
+        return;
+    }
     let notes = &all.notes;
     // The note whose stem is nearest the press (within 6 points).
     let near = |x: f32| -> Option<usize> {
@@ -1173,6 +1176,9 @@ fn lane_input(app: &mut StudioApp, ui: &mut Ui, map: &Map, vel: Rect, all: &Comp
     {
         finish(app, ui, map, vel, all, layout);
     }
+    resp.on_hover_text(
+        "Drag a note's stem, or click at a height, to set its velocity; Shift-drag across empty space draws a velocity ramp over the notes it spans.",
+    );
 }
 
 /// The keyboard column: a press plays the key; dragging sideways zooms the rows, up and down scrolls.

@@ -509,6 +509,53 @@ pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: 
     });
 }
 
+/// The velocity lane's ramp: Shift-drag across empty space draws a straight line, and every note
+/// whose stem lies between its ends takes the line's velocity at its stem (one undo step), as a
+/// ramp in a controller lane replaces the points under it. A press on a stem still drags that
+/// note's velocity. Returns whether the gesture is the ramp's.
+pub(super) fn velocity_ramp(app: &mut StudioApp, ui: &Ui, vel: Rect, all: &Composite, layout: &KeysLayout, resp: &egui::Response) -> bool {
+    let Some(clip) = app.keys.clip else { return false };
+    let shown = |x: f32| layout.notes.iter().filter(|n| n.dimmed != Some(true)).any(|n| (n.vel_rect[0] + 1.5 - x).abs() <= 6.0);
+    if resp.drag_started()
+        && let Some(press) = ui.input(|i| i.pointer.press_origin())
+        && ui.input(|i| i.modifiers.shift)
+        && !shown(press.x)
+    {
+        app.keys.cc.drag = Some(Drag::Ramp { clip, press });
+    }
+    let Some(Drag::Ramp { clip: drag_clip, press }) = app.keys.cc.drag else { return false };
+    let velocity = |y: f32| ((vel.max.y - y) / (vel.height() - 6.0) * 127.0).round().clamp(1.0, 127.0);
+    if resp.dragged()
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        ui.painter().with_clip_rect(vel).line_segment([press, pos], Stroke::new(2.0, TOKENS.accent));
+    }
+    if resp.drag_stopped() {
+        app.keys.cc.drag = None;
+        let Some(pos) = resp.interact_pointer_pos() else { return true };
+        let (a, b) = if press.x <= pos.x { (press, pos) } else { (pos, press) };
+        if drag_clip != clip || b.x <= a.x {
+            return true;
+        }
+        let pairs: Vec<(Note, Note)> = layout
+            .notes
+            .iter()
+            .filter(|n| n.dimmed != Some(true))
+            .filter_map(|n| {
+                let x = n.vel_rect[0] + 1.5;
+                let old = *all.notes.get(n.index)?;
+                (a.x..=b.x).contains(&x).then(|| (old, Note { velocity: velocity(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)) as u8, ..old }))
+            })
+            .collect();
+        if !pairs.is_empty()
+            && let Ok(sel) = app.keys_edit(&pairs)
+        {
+            app.keys.selection = sel;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 #[path = "cc_tests.rs"]
 mod tests;

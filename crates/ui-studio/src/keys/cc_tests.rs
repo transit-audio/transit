@@ -723,3 +723,57 @@ fn a_point_at_tick_0_and_a_point_under_the_chip_can_be_dragged() {
     h.press(chip);
     assert!(!h.app.keys.layout.also.delete.is_empty(), "the chip's list opened");
 }
+
+// ---- Shift-drag ramps in every lane kind (#676: "keep it consistent across applicable lanes") -----
+
+/// A control change lane ramps as the bend lane does: exact ends, one point per grid step, one
+/// undo step, the kind's other points outside the span kept. Fails before the ramp gesture existed.
+/// Negative control: in `cc::lane`, drop the `Drag::Ramp` arm of `drag_started`.
+#[test]
+fn shift_drag_draws_a_ramp_in_a_control_change_lane() {
+    let mut h = Harness::new();
+    h.store(&[CtrlEvent { tick: 3000, channel: 0, kind: CtrlKind::Cc(1), value: 9 }]);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(1));
+    h.frames();
+    let pushes = h.app.engine.undo_pushes();
+    let (a, b) = (h.pos(480, 0), h.pos(1440, 127));
+    h.input("ui.drag", json!({"x": a.x, "y": a.y, "to_x": b.x, "to_y": b.y, "shift": true}));
+    assert_eq!(h.app.engine.undo_pushes(), pushes + 1);
+    let ramp: Vec<(i64, i32)> = h.points().iter().filter(|c| c.kind == CtrlKind::Cc(1)).map(|c| (c.tick, c.value)).collect();
+    assert_eq!(ramp.first(), Some(&(480, 0)));
+    assert!(ramp.contains(&(1440, 127)) && ramp.contains(&(3000, 9)), "{ramp:?}");
+    assert!(ramp.len() >= 4 && ramp.windows(2).all(|w| w[0].0 < w[1].0), "{ramp:?}");
+}
+
+/// The velocity lane's ramp: every note whose stem lies between the line's ends takes the line's
+/// velocity at its stem, in one undo step; a note outside it keeps its velocity; a Shift-press on a
+/// stem still drags that note. Fails before: Shift-drag on empty space did nothing there.
+/// Negative control: in `lane_input`, drop the `cc::velocity_ramp` call.
+#[test]
+fn shift_drag_draws_a_velocity_ramp_over_the_notes_it_spans() {
+    let mut h = Harness::new();
+    for start in [480, 960, 1440, 1920, 3360] {
+        h.app.run("midi.note_add", json!({"clip": h.clip.0, "pitch": 60, "start_ticks": start, "length_ticks": 240, "velocity": 100})).unwrap();
+    }
+    h.frames();
+    assert_eq!(h.app.keys.cc.kind, LaneKind::Velocity);
+    let lane = h.lane();
+    let stems: Vec<(i64, f32)> = h.app.keys.layout.notes.iter().map(|n| (n.start, n.vel_rect[0] + 1.5)).collect();
+    let x = |tick: i64| h.bend_pos(tick, 0).x;
+    let (a, b) = (pos2(x(240), lane.max.y - 6.0), pos2(x(2160), lane.min.y + 6.0));
+    h.input("ui.drag", json!({"x": a.x, "y": a.y, "to_x": b.x, "to_y": b.y, "shift": true}));
+    let at =
+        |sx: f32| (((lane.max.y - (a.y + (b.y - a.y) * (sx - a.x) / (b.x - a.x))) / (lane.height() - 6.0)) * 127.0).round().clamp(1.0, 127.0) as u8;
+    let mut notes = h.sequence().notes;
+    notes.sort_by_key(|n| n.start);
+    for (n, (start, sx)) in notes.iter().zip(&stems) {
+        assert_eq!(n.start, *start);
+        let want = if *start <= 1920 { at(*sx) } else { 100 };
+        assert_eq!(n.velocity, want, "the note at {start}");
+    }
+    assert!(notes[0].velocity < notes[3].velocity, "a rising line: {notes:?}");
+    // The note edits merge into one undo step: one undo gives every velocity back.
+    assert!(h.app.engine.undo());
+    h.frames();
+    assert!(h.sequence().notes.iter().all(|n| n.velocity == 100), "{:?}", h.sequence().notes);
+}
