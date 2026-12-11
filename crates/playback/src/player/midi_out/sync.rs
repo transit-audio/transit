@@ -358,6 +358,9 @@ struct Port {
     /// own later position, and as the same kind of start (a Wrap or Locate restart stays one, never
     /// a recovery that could skip its first crossing).
     start_from: Option<(bool, bool, AppliedEvent)>,
+    /// The tempo map of `start_from`'s plan (ADR 0066 section 6: a Song start whose chosen sixteenth
+    /// was presented before a later Tempo record's boundary keeps its deadline under this map).
+    start_map: Option<Arc<TempoMap>>,
     /// A Pattern start's queued Start deadline while it is unsent ([`Plan::WaitingForBar`]): the
     /// running clock the waiting device receives sends no crossing after it, so no Clock falls
     /// between that Start and the first Clock of the run it starts.
@@ -395,6 +398,7 @@ impl Port {
             last_sent: None,
             clock: clock::PortClock::default(),
             start_from: None,
+            start_map: None,
             bar_start: None,
             bar_target: None,
             reach: None,

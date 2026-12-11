@@ -131,12 +131,13 @@ fn a_50_to_250_bpm_sweep_during_play_keeps_the_receiver_on_transits_beats() {
 
 /// The same inside a four-bar cycle that each step keeps on its bars (the brief's sweep: the bar
 /// and beat stay inside the cycle, the clock count stays on transit's, no late-backlog fault).
-/// Not yet covered: Song mode at a positive Delay, where a wrap's restart waits longer than the
-/// interval between Tempo records and each record replans it (see the T2 result note).
+/// Song mode at a positive Delay included: a wrap's restart whose bytes are due after the next
+/// Tempo record keeps its sixteenth and its old-map deadline when that sixteenth was presented
+/// before the record's boundary, so Tempo records arriving faster than the Delay never move it.
 #[test]
 fn a_50_to_250_bpm_sweep_during_play_keeps_the_receiver_on_transits_beats_inside_a_loop() {
-    for (song, delays) in [(false, &[0.0, -100.0, 100.0][..]), (true, &[0.0, -100.0][..])] {
-        for &delay in delays {
+    for song in [false, true] {
+        for delay in [0.0, -100.0, 100.0] {
             let name = format!("{} in a cycle at Delay {delay} ms", if song { "Song" } else { "Pattern" });
             let trace = sweep(config(song, delay), true);
             assert_on_the_beat(&name, &trace, delay, !song, true);

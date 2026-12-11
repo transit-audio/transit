@@ -983,6 +983,18 @@ impl Sender {
         });
     }
 
+    /// Every run of port `i` ends at output frame `frame` (crossings at or after the position each
+    /// run's progression presents there belong to a later record), nothing canceled: the run a
+    /// replanned start just began, before the Tempo run that continues it (ADR 0066 section 6).
+    pub(super) fn clock_end_at(&mut self, i: usize, frame: u64) {
+        let Some(p) = self.ports.get_mut(i) else { return };
+        p.clock.runs.for_each(|run| {
+            if let Some(at) = run.prog(0).map(|prog| prog.position_at_frame(frame)) {
+                run.end = run.end.min(at);
+            }
+        });
+    }
+
     /// A running span for port `i`: the runs of its progression are timed from it (it ends no run and
     /// plans nothing).
     pub(super) fn clock_span(&mut self, i: usize, span: &AppliedEvent) {
