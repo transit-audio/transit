@@ -742,16 +742,20 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     let silenced = !matches!(source, crate::io::BounceSource::Leave);
     let (mut out, mut issues) = (Vec::new(), Vec::new());
     let mut left_out = false;
+    let mut taken = Vec::new();
     for t in tracks {
         let zone = silenced && e.session().track(t).is_some_and(super::clip_bounce::has_unmuted_zone);
+        let note = transit_model::audio_from::bounce_note(e.session(), t);
         if let Some(id) = crate::io::bounce_track_range(e, t, destination, source, span, &mut issues)? {
             out.push(id);
             left_out |= zone;
+            taken.extend(note);
         }
     }
     let mut reply = json!({"tracks": out});
-    if left_out {
-        reply["notice"] = json!(super::clip_bounce::ZONE_LEFT_OUT_NOTICE);
+    let zone = left_out.then_some(super::clip_bounce::ZONE_LEFT_OUT_NOTICE);
+    if let Some(notice) = super::clip_bounce::bounce_notice(zone, &taken) {
+        reply["notice"] = json!(notice);
     }
     Ok(crate::io::offline_render::with_entries(reply, &issues))
 }

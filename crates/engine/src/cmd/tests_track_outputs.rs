@@ -214,6 +214,22 @@ fn deactivating_bounce_options_are_refused_for_a_source() {
     assert_eq!(e.session().to_json().unwrap(), before);
 }
 
+/// Decision 5.5: Bounce in Place's note for a source whose outputs are taken follows the zone notice
+/// in the reply (ADR 0052 decision 10), one note per printed source; a parked route counts for none.
+#[test]
+fn the_bounce_note_follows_the_zone_notice() {
+    use crate::cmd::clip_bounce::{ZONE_LEFT_OUT_NOTICE, bounce_notice};
+    let (mut e, drums, ret, _) = engine();
+    assert_eq!(bounce_notice(None, &[]), None);
+    take(&mut e, ret, drums, 2);
+    let note = transit_model::audio_from::bounce_note(e.session(), drums).unwrap();
+    assert_eq!(note, "Bounce in Place printed the main output; Drums also feeds 1 track");
+    assert_eq!(bounce_notice(Some(ZONE_LEFT_OUT_NOTICE), &[note.clone()]), Some(format!("{ZONE_LEFT_OUT_NOTICE} {note}")));
+    assert_eq!(bounce_notice(None, &[note.clone()]), Some(note));
+    e.session_mut().track_mut(ret).unwrap().audio_from.as_mut().unwrap().parked = true;
+    assert_eq!(transit_model::audio_from::bounce_note(e.session(), drums), None);
+}
+
 /// Decision 3a: a receiving track duplicated alone is parked (the original keeps its route); a
 /// source duplicated alone gets no receivers; a source and its receivers duplicated together form
 /// their own set; undo removes the copies.

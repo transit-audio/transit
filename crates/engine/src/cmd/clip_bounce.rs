@@ -118,17 +118,30 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     // Check before printing changes the source state, regardless of the selected span (#713).
     let silenced_zone = !matches!(source, BounceSource::Leave) && spans.iter().any(|(t, _, _)| s.track(*t).is_some_and(has_unmuted_zone));
     let (mut out, mut issues) = (Vec::new(), Vec::new());
+    let mut taken = Vec::new();
     for (t, start, end) in spans {
         let span = Range::new(start, end.saturating_add(tail));
+        let note = transit_model::audio_from::bounce_note(e.session(), t);
         if let Some(nt) = crate::io::bounce_track_range(e, t, destination, source, Some(span), &mut issues)? {
             out.push(nt);
+            taken.extend(note);
         }
     }
     let mut reply = json!({"tracks": out, "clips": clips.iter().map(|c| c.0).collect::<Vec<_>>()});
-    if silenced_zone && !out.is_empty() {
-        reply["notice"] = json!(ZONE_SILENCED_NOTICE);
+    let zone = (silenced_zone && !out.is_empty()).then_some(ZONE_SILENCED_NOTICE);
+    if let Some(notice) = bounce_notice(zone, &taken) {
+        reply["notice"] = json!(notice);
     }
     Ok(crate::io::offline_render::with_entries(reply, &issues))
+}
+
+/// The reply's `notice` after a Bounce in Place or Commit: the zone notice (ADR 0052 decision 10),
+/// then one note per printed source whose outputs are taken (ADR 0068 decision 5.5: "Bounce in
+/// Place printed the main output; Drums also feeds 4 tracks"), joined by a space. `None` when
+/// there is neither.
+pub(crate) fn bounce_notice(zone: Option<&str>, taken: &[String]) -> Option<String> {
+    let parts: Vec<&str> = zone.into_iter().chain(taken.iter().map(String::as_str)).collect();
+    (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// Check the source before printing changes its mute state. Muted clips cannot lose audible

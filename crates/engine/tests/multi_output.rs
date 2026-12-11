@@ -5,7 +5,7 @@
 //! 5.5 on all three stem paths (four files and four usable tracks; the source's stem its main output
 //! alone; a receiver's stem with nothing of its source's main output, a solo-safe source or a bus it
 //! no longer reads; a receiver of a muted source still gets its stem; a receiver's stem equals its
-//! playback) and Bounce in Place with `mute` leaving the receiving tracks as they were.
+//! playback), Bounce in Place with `mute` leaving the receiving tracks as they were, and its note.
 //!
 //! Every receiving track is panned so its first channel reaches Main's left at unity (mono hard
 //! left, stereo straight), and the source likewise, so a stem's left channel is exactly the levels
@@ -303,4 +303,24 @@ fn bounce_in_place_with_mute_leaves_the_receivers_as_they_were() {
     assert!(e.session().track(drums).unwrap().mixer.mute);
     let after = transit_mix::render_range(&only(e.session(), rs[1]), Range::new(0, LEN), 512);
     assert_eq!(after, before);
+}
+
+/// Decision 5.5: Bounce in Place of a source whose outputs are taken prints its main output only and
+/// says so in the reply's notice (the status line), on the track and the clip form; a source whose
+/// outputs no track takes gets no such notice.
+#[test]
+fn bounce_in_place_of_a_source_notes_the_outputs_it_did_not_print() {
+    let _g = serial();
+    let (mut e, drums, rs) = scene();
+    let note = "Bounce in Place printed the main output; Drums also feeds 3 tracks";
+    let r = e.execute("track.bounce", &serde_json::json!({"tracks": [drums.0], "source": "leave"})).unwrap();
+    assert_eq!(r["notice"], note, "track.bounce");
+    let cid = e.session().track(drums).unwrap().clips()[0].id;
+    let r = e.execute("clip.bounce", &serde_json::json!({"clips": [cid.0], "source": "mute"})).unwrap();
+    assert_eq!(r["notice"], note, "clip.bounce");
+    for t in rs {
+        e.execute("track.input", &serde_json::json!({"track": t.0, "from": null})).unwrap();
+    }
+    let r = e.execute("track.bounce", &serde_json::json!({"tracks": [drums.0], "source": "leave"})).unwrap();
+    assert!(r.get("notice").is_none(), "no output taken: {r}");
 }
