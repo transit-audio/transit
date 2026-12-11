@@ -1,0 +1,278 @@
+//! Where the write pass puts a point of a lane the mix stamps (ADR 0058, amendment 2026-12-10,
+//! #614, section P.8).
+//!
+//! The lanes installment A1 moved (Volume, the trim lane, Mute; `transit_mix::StampLane`) are not
+//! given a position by the interface while a Player is open. A pass step keeps each such point
+//! **pending** with its value and names the lane in the snapshot it publishes
+//! (`Engine::set_writing`, under a new step number). The mix reports, at the first sample it renders
+//! under that snapshot, the lane's read position there; [`receive`] writes each pending point at
+//! its report. Rules:
+//!
+//! - **Superseded.** A report for a later step of the same lane means every earlier step's
+//!   snapshot was replaced before it rendered (its value never took effect): those points are not
+//!   written.
+//! - **Dropped.** A report the mix's ring could not hold is never written; the first drop in a pass
+//!   puts "Some automation points could not be written" on the status line, once (limit L9).
+//! - **Tempo.** A report belongs to its snapshot's tempo map. If the document's map has changed
+//!   since (a tempo edit while writing), the point on a bar-timebase track is moved by the same
+//!   retime the edit applied to the lane's points (`retime::Conversion`, the old map's tick at the
+//!   new map's sample); a samples-timebase track's point keeps its sample.
+//! - **Before the pass start** (the drawn playhead where the pass began, at least 0): a point
+//!   reported before it is not written; the first point of that lane at or after it is also
+//!   written once at the pass start, so the ride begins exactly there.
+//! - **Runs.** A report behind the lane's previous one (a loop wrap or a Locate reaching the
+//!   stage) starts a new run, and one more than [`super::WRITE_GAP_STEPS`] write steps ahead
+//!   starts a new segment, as the transport's jumps do for the lanes stamped by the interface.
+//!
+//! With no Player (the simulated clock, which renders nothing) the pass stamps these lanes as it
+//! stamps every other lane: at the transport position of the step.
+
+use super::*;
+use std::collections::HashSet;
+use std::sync::Arc;
+use transit_mix::{StampLane, WriteStamp};
+use transit_time::TempoMap;
+
+/// The pass's status line when its ring dropped a report (P.8, L9).
+pub(crate) const DROPPED_NOTE: &str = "Some automation points could not be written";
+
+/// One point waiting for the mix's report.
+#[derive(Debug, Clone)]
+struct Pending {
+    serial: u64,
+    track: TrackId,
+    stamp: StampLane,
+    lane: Lane,
+    value: f32,
+    /// The control was held at the step (a held control writes even when still).
+    held: bool,
+    /// The tempo map of the snapshot that carries the step.
+    tempo: Arc<TempoMap>,
+}
+
+/// The stamping state of a write pass.
+#[derive(Debug, Default)]
+pub(crate) struct Stamps {
+    /// The last step number given (never reset, so a late report of an earlier pass matches
+    /// nothing).
+    serial: u64,
+    pending: Vec<Pending>,
+    /// Per lane: the value the last step named, so a frame between write steps names a lane only
+    /// when its value changed.
+    named: HashMap<(TrackId, String), f32>,
+    /// Per lane: the position of the last report written, for its runs.
+    last_x: HashMap<(TrackId, String), Samples>,
+    /// Lanes released in Touch while points were pending: the run ends after this step's point.
+    release_after: HashMap<(TrackId, String), u64>,
+    /// The pass start, while a pass runs.
+    start: Option<Samples>,
+    /// Lanes that had a point before the pass start, waiting for their first point at or after it.
+    before_start: HashSet<(TrackId, String)>,
+    /// The ring's dropped count when the pass began, and whether the pass said so.
+    dropped_at_start: u64,
+    said: bool,
+    tempo: Option<Arc<TempoMap>>,
+    inbox: Vec<WriteStamp>,
+    /// Test seam: the reports come from [`Stamps::deliver`], as if a Player were open, and the
+    /// ring's dropped count is `seam_dropped`.
+    #[cfg(test)]
+    pub(crate) seam: bool,
+    #[cfg(test)]
+    pub(crate) seam_dropped: u64,
+}
+
+impl Stamps {
+    /// Whether the lane `key` is written from reports (its runs follow the reports, not the
+    /// transport).
+    pub(super) fn stamped(&self, key: &(TrackId, String)) -> bool {
+        self.last_x.contains_key(key) || self.named.contains_key(key)
+    }
+
+    /// The stamped lanes the pass has named.
+    pub(super) fn named_keys(&self) -> impl Iterator<Item = (TrackId, String)> + '_ {
+        self.named.keys().cloned()
+    }
+
+    /// Test seam: reports as the mix would send them.
+    #[cfg(test)]
+    pub(crate) fn deliver(&mut self, x: WriteStamp) {
+        self.inbox.push(x);
+    }
+
+    /// The step numbers of the pending points, oldest first (tests).
+    #[cfg(test)]
+    pub(crate) fn pending_serials(&self) -> Vec<u64> {
+        self.pending.iter().map(|p| p.serial).collect()
+    }
+
+    /// The running pass's start (tests).
+    #[cfg(test)]
+    pub(crate) fn pass_start(&self) -> Option<Samples> {
+        self.start
+    }
+}
+
+/// The lane the mix stamps for `lane` on `t`, if it stamps it and a Player is open to report it.
+pub(super) fn stamp_lane(app: &StudioApp, t: &Track, lane: &Lane) -> Option<StampLane> {
+    if !reporting(app) {
+        return None;
+    }
+    lane.params(t).first().and_then(StampLane::of)
+}
+
+/// Whether a mix reports where the named lanes took effect: a Player is open (or, in tests, the
+/// seam delivers the reports).
+fn reporting(app: &StudioApp) -> bool {
+    #[cfg(test)]
+    if app.auto.stamps.seam {
+        return true;
+    }
+    app.player.is_some()
+}
+
+/// A pass is running: its start (the first time) and the dropped count's base.
+pub(super) fn begin(app: &mut StudioApp) {
+    if app.auto.stamps.start.is_some() {
+        return;
+    }
+    app.auto.stamps.start = Some(app.engine.transport.position.max(0));
+    app.auto.stamps.dropped_at_start = dropped(app);
+    app.auto.stamps.said = false;
+}
+
+/// The pass ended: points still pending are not written, nothing stays named.
+pub(super) fn end(app: &mut StudioApp) {
+    let st = &mut app.auto.stamps;
+    st.pending.clear();
+    st.named.clear();
+    st.last_x.clear();
+    st.release_after.clear();
+    st.before_start.clear();
+    st.start = None;
+    app.engine.set_writing(0, &[]);
+}
+
+fn dropped(app: &StudioApp) -> u64 {
+    #[cfg(test)]
+    if app.auto.stamps.seam {
+        return app.auto.stamps.seam_dropped;
+    }
+    app.player.as_ref().map_or(0, |p| p.write_stamps_dropped())
+}
+
+/// Keeps a point of `lane` (value `value`) pending and returns the parameter to name for it.
+pub(super) fn keep(app: &mut StudioApp, t: &Track, stamp: StampLane, lane: &Lane, value: f32, held: bool) -> AutoParam {
+    let tempo = match &app.auto.stamps.tempo {
+        Some(m) if **m == app.engine.session().tempo => Arc::clone(m),
+        _ => {
+            let m = Arc::new(app.engine.session().tempo.clone());
+            app.auto.stamps.tempo = Some(Arc::clone(&m));
+            m
+        }
+    };
+    let st = &mut app.auto.stamps;
+    let serial = st.serial.wrapping_add(1);
+    st.named.insert((t.id, lane.id()), value);
+    st.pending.push(Pending { serial, track: t.id, stamp, lane: lane.clone(), value, held, tempo });
+    stamp.param()
+}
+
+/// The value the last step named for `key`.
+pub(super) fn named(app: &StudioApp, key: &(TrackId, String)) -> Option<f32> {
+    app.auto.stamps.named.get(key).copied()
+}
+
+/// Publishes this step's names under a new step number (nothing when `names` is empty).
+pub(super) fn name(app: &mut StudioApp, names: &[(TrackId, Vec<AutoParam>)]) {
+    if names.is_empty() {
+        return;
+    }
+    app.auto.stamps.serial = app.auto.stamps.serial.wrapping_add(1);
+    app.engine.set_writing(app.auto.stamps.serial, names);
+}
+
+/// A lane released in Touch: its run ends after its pending points are written (now, when none is
+/// pending). Returns true when it ended now.
+pub(super) fn release(app: &mut StudioApp, key: &(TrackId, String)) -> bool {
+    let st = &mut app.auto.stamps;
+    st.named.remove(key);
+    match st.pending.iter().filter(|p| p.track == key.0 && p.lane.id() == key.1).map(|p| p.serial).max() {
+        Some(s) => {
+            st.release_after.insert(key.clone(), s);
+            false
+        }
+        None => {
+            st.last_x.remove(key);
+            true
+        }
+    }
+}
+
+/// Writes every pending point the mix has reported since the last frame, and says once per pass
+/// when the ring dropped a report.
+pub(super) fn receive(app: &mut StudioApp) {
+    let mut inbox = std::mem::take(&mut app.auto.stamps.inbox);
+    if let Some(p) = &app.player {
+        p.take_write_stamps(&mut inbox);
+    }
+    for x in inbox.drain(..) {
+        place(app, x);
+    }
+    app.auto.stamps.inbox = inbox;
+    if app.auto.stamps.start.is_some() && !app.auto.stamps.said && dropped(app) > app.auto.stamps.dropped_at_start {
+        app.auto.stamps.said = true;
+        app.status.set(DROPPED_NOTE);
+    }
+}
+
+/// One report: the pending point of its step is written at its position (P.8's rules above).
+fn place(app: &mut StudioApp, x: WriteStamp) {
+    let st = &mut app.auto.stamps;
+    let mine = |p: &Pending| p.track == x.track && p.stamp == x.lane;
+    // Earlier steps of the lane never took effect: their snapshots were replaced unrendered.
+    st.pending.retain(|p| !(mine(p) && p.serial < x.serial));
+    let Some(i) = st.pending.iter().position(|p| mine(p) && p.serial == x.serial) else { return };
+    let p = st.pending.remove(i);
+    let s = app.engine.session_arc();
+    let Some(t) = s.track(p.track) else { return };
+    if !p.lane.valid(t) {
+        return;
+    }
+    let key = (p.track, p.lane.id());
+    let mut at = x.at;
+    if *p.tempo != s.tempo && t.ticks_timebase {
+        at = transit_engine::retime::Conversion::new(&p.tempo, &s.tempo, s.sample_rate).at(at);
+    }
+    let step = s.sample_rate.samples(WRITE_STEP_S);
+    let start = app.auto.stamps.start.unwrap_or(0);
+    if at < start {
+        app.auto.stamps.before_start.insert(key);
+        return;
+    }
+    let first = app.auto.stamps.before_start.remove(&key);
+    if first {
+        // The ride begins exactly at the pass start, holding the value of its first point there.
+        forget_run(app, &key);
+        super::pass::write_point(app, &s, p.track, &p.lane, start, p.value, true);
+        app.auto.stamps.last_x.insert(key.clone(), start);
+    }
+    match app.auto.stamps.last_x.get(&key).copied() {
+        Some(last) if at < last || at - last > step * WRITE_GAP_STEPS => forget_run(app, &key),
+        _ => {}
+    }
+    app.auto.stamps.last_x.insert(key.clone(), at);
+    // The first point after the start is written too, even at the start's value.
+    super::pass::write_point(app, &s, p.track, &p.lane, at, p.value, p.held || first);
+    if app.auto.stamps.release_after.get(&key).is_some_and(|s| *s <= x.serial) {
+        app.auto.stamps.release_after.remove(&key);
+        app.auto.stamps.last_x.remove(&key);
+        forget_run(app, &key);
+    }
+}
+
+/// The lane's next point starts a new run: nothing between its last point and the next is cleared.
+fn forget_run(app: &mut StudioApp, key: &(TrackId, String)) {
+    app.auto.last.remove(key);
+    app.auto.last_v.remove(key);
+    app.auto.skipped.remove(key);
+}

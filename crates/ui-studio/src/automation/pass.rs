@@ -6,6 +6,11 @@ use super::*;
 /// pass runs over. The whole pass, and whatever is dragged during it, is one undo step.
 /// `held`: a pointer button is down this frame; `now`: the frame time (seconds). Taken as values,
 /// not from the window, so the device-free step runs it too (ADR 0062 section 2).
+///
+/// A lane the mix stamps (Volume, the trim lane, Mute, with a Player open) is not written at the
+/// step's transport position: its point waits for the mix's report of where the value took effect
+/// ([`super::stamps`], ADR 0058 P.8). Such a lane is named by every step, and also by any frame
+/// between steps in which its value changed, so the snapshot that first carries a value reports it.
 pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     use AutomationMode as M;
     let playing = app.is_playing();
@@ -14,9 +19,13 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     let any = app.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
     let may = playing && any;
     app.engine.hold_merge(may.then_some(PASS));
+    // The points whose moves the mix has reported go in first: each report is where a value took
+    // effect while playing (P.8).
+    stamps::receive(app);
     if !may {
         // Stopped: nothing is written, and a click leaves no pulse for the next Play.
         app.auto.touches.iter_mut().for_each(|x| x.fresh = false);
+        stamps::end(app);
         if app.auto.writing {
             app.auto.writing = false;
             let tracks = std::mem::take(&mut app.auto.passed);
@@ -46,45 +55,52 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         app.auto.passed.retain(|id| !done.contains(id));
         thin_after_pass(app, &done, true);
     }
+    stamps::begin(app);
     let pos = app.engine.transport.position;
     let step = app.engine.session().sample_rate.samples(WRITE_STEP_S);
+    // A step writes (or names) every lane the pass writes; a frame between steps names only the
+    // stamped lanes whose value changed.
+    let mut stepping = true;
     if let Some(last) = app.auto.last_at {
-        if pos < last {
-            // A loop or a locate: the next points start a new run.
-            app.auto.last.clear();
-            app.auto.last_v.clear();
-            app.auto.skipped.clear();
+        if pos < last || pos - last > step * WRITE_GAP_STEPS {
+            // A loop or a locate (forward: a new segment, so the skipped range is not cleared):
+            // the next points start a new run. A stamped lane's runs follow its reports instead,
+            // which reach the jump only when the audio does.
+            let stamped: Vec<(TrackId, String)> = app.auto.last.keys().filter(|k| app.auto.stamps.stamped(k)).cloned().collect();
+            app.auto.last.retain(|k, _| stamped.contains(k));
+            app.auto.last_v.retain(|k, _| stamped.contains(k));
+            app.auto.skipped.retain(|k, _| stamped.contains(k));
         } else if pos - last < step {
-            return;
-        } else if pos - last > step * WRITE_GAP_STEPS {
-            // A forward locate: a new segment, so the skipped range is not cleared.
-            app.auto.last.clear();
-            app.auto.last_v.clear();
-            app.auto.skipped.clear();
+            stepping = false;
         }
     }
-    app.auto.last_at = Some(pos);
+    if stepping {
+        app.auto.last_at = Some(pos);
+    }
     let mut touched: Vec<(TrackId, Lane)> = gesture_lane(app).filter(|_| held).into_iter().collect();
     touched.extend(app.auto.touches.iter().map(|x| (x.track, x.lane.clone())));
-    for x in &mut app.auto.touches {
-        x.fresh = false;
-    }
     let s = app.engine.session_arc();
-    // Touch stops writing on release: the next touch is a new segment, so the automation between
-    // the touches is not cleared and the written span ends here.
-    let released: Vec<(TrackId, String)> = app
-        .auto
-        .last
-        .keys()
-        .filter(|(id, lane)| {
+    if stepping {
+        for x in &mut app.auto.touches {
+            x.fresh = false;
+        }
+        // Touch stops writing on release: the next touch is a new segment, so the automation
+        // between the touches is not cleared and the written span ends here (for a stamped lane,
+        // after the points still waiting for their reports).
+        let mut released: Vec<(TrackId, String)> = app.auto.last.keys().cloned().collect();
+        released.extend(app.auto.stamps.named_keys());
+        released.sort_unstable();
+        released.dedup();
+        released.retain(|(id, lane)| {
             s.track(*id).is_some_and(|t| t.mixer.automation_mode == M::Touch) && !touched.iter().any(|(i, l)| i == id && l.id() == *lane)
-        })
-        .cloned()
-        .collect();
-    for k in released {
-        app.auto.last.remove(&k);
-        app.auto.last_v.remove(&k);
-        app.auto.skipped.remove(&k);
+        });
+        for k in released {
+            if !app.auto.stamps.stamped(&k) || stamps::release(app, &k) {
+                app.auto.last.remove(&k);
+                app.auto.last_v.remove(&k);
+                app.auto.skipped.remove(&k);
+            }
+        }
     }
     let mut writes: Vec<(TrackId, Lane)> = Vec::new();
     for t in &s.tracks {
@@ -106,56 +122,79 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
             _ => {}
         }
     }
-    let mut wrote = false;
+    let mut names: Vec<(TrackId, Vec<AutoParam>)> = Vec::new();
     for (id, lane) in writes {
         let Some(t) = s.track(id) else { continue };
         if !lane.valid(t) {
             continue;
         }
-        let key = (id, lane.id());
-        let mut from = app.auto.last.get(&key).copied();
-        let started = from.is_none();
         let v = lane.static_value(t);
         let held_lane = touched.iter().any(|(i, l)| *i == id && *l == lane);
-        let mut ok = true;
-        if let Some(old) = app.auto.last_v.get(&key).copied() {
-            if !held_lane && (old - v).abs() <= f32::EPSILON {
-                // Still: no point, but remember where the hold ran to.
-                app.auto.skipped.insert(key, pos);
+        if let Some(stamp) = stamps::stamp_lane(app, t, &lane) {
+            if !stepping && stamps::named(app, &(id, lane.id())).is_some_and(|n| n.to_bits() == v.to_bits()) {
                 continue;
             }
-            if let Some(hold) = app.auto.skipped.remove(&key) {
-                // The value moved after a hold: close the hold at its old value first.
-                for (cmd, p) in lane.set_cmds(t, hold, old, from) {
-                    ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
-                }
-                from = Some(hold);
+            let param = stamps::keep(app, t, stamp, &lane, v, held_lane);
+            match names.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, ps)) if !ps.contains(&param) => ps.push(param),
+                Some(_) => {}
+                None => names.push((id, vec![param])),
             }
-        }
-        app.auto.skipped.remove(&key);
-        for (cmd, p) in lane.set_cmds(t, pos, v, from) {
-            ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
-        }
-        if ok {
-            app.auto.last_v.insert(key.clone(), v);
-            app.auto.writing = true;
-            let segs = app.auto.spans.entry(key.clone()).or_default();
-            match segs.last_mut() {
-                Some(seg) if !started => seg.1 = pos,
-                _ => segs.push((pos, pos)),
-            }
-            wrote = true;
-            open_plugin_lane(app, id, &lane);
-            if !app.auto.passed.contains(&id) {
-                app.auto.passed.push(id);
-            }
-            app.auto.points_written += 1;
-            app.auto.last.insert(key, pos);
+        } else if stepping {
+            write_point(app, &s, id, &lane, pos, v, held_lane);
         }
     }
-    if wrote {
-        app.auto.pass_mark = app.engine.revision;
+    drop(s);
+    stamps::name(app, &names);
+}
+
+/// One point of `lane` on track `id` at `pos` with value `v`, after the lane's last point of this
+/// run (`from`, which the point's command clears up to it). A value that has not moved since the
+/// last point writes nothing unless the control is `held`, and remembers where the hold ran to;
+/// the first move after a hold closes the hold at its old value first. Returns whether a point
+/// was written.
+pub(super) fn write_point(app: &mut StudioApp, s: &Session, id: TrackId, lane: &Lane, pos: Samples, v: f32, held: bool) -> bool {
+    let Some(t) = s.track(id) else { return false };
+    let key = (id, lane.id());
+    let mut from = app.auto.last.get(&key).copied();
+    let started = from.is_none();
+    let mut ok = true;
+    if let Some(old) = app.auto.last_v.get(&key).copied() {
+        if !held && (old - v).abs() <= f32::EPSILON {
+            // Still: no point, but remember where the hold ran to.
+            app.auto.skipped.insert(key, pos);
+            return false;
+        }
+        if let Some(hold) = app.auto.skipped.remove(&key) {
+            // The value moved after a hold: close the hold at its old value first.
+            for (cmd, p) in lane.set_cmds(t, hold, old, from) {
+                ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
+            }
+            from = Some(hold);
+        }
     }
+    app.auto.skipped.remove(&key);
+    for (cmd, p) in lane.set_cmds(t, pos, v, from) {
+        ok &= app.execute_ui_merged(cmd, &p, PASS).is_ok();
+    }
+    if !ok {
+        return false;
+    }
+    app.auto.last_v.insert(key.clone(), v);
+    app.auto.writing = true;
+    let segs = app.auto.spans.entry(key.clone()).or_default();
+    match segs.last_mut() {
+        Some(seg) if !started => seg.1 = pos,
+        _ => segs.push((pos, pos)),
+    }
+    open_plugin_lane(app, id, lane);
+    if !app.auto.passed.contains(&id) {
+        app.auto.passed.push(id);
+    }
+    app.auto.points_written += 1;
+    app.auto.last.insert(key, pos);
+    app.auto.pass_mark = app.engine.revision;
+    true
 }
 
 /// The lane of the mixer control or track-header volume being dragged, if any.
