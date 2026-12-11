@@ -443,17 +443,21 @@ fn write_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
             // no hidden notes and no clamp, as playback plays it.
             let hides = transit_mix::left_edge_hides(c);
             let ClipContent::Midi { sequence } = &mut c.content else { continue };
-            for n in sequence.notes.iter_mut().filter(|n| !(hides && n.start < 0)) {
-                n.velocity = (i64::from(n.velocity) + r.velocity).clamp(1, 127) as u8;
-                n.pitch = (i64::from(n.pitch) + r.transpose).clamp(0, 127) as u8;
-                n.length = ((n.length as f64 * r.duration_pct / 100.0).round() as i64).max(1);
-                n.start = n.start.saturating_add(r.delay_ticks);
-                if hides {
-                    n.start = n.start.max(0);
+            // The baked Transpose moves each note's poly aftertouch with it, as playback did.
+            notes += transit_midi::ops::edit_notes(sequence, |all| {
+                let mut baked = 0;
+                for n in all.iter_mut().filter(|n| !(hides && n.start < 0)) {
+                    n.velocity = (i64::from(n.velocity) + r.velocity).clamp(1, 127) as u8;
+                    n.pitch = (i64::from(n.pitch) + r.transpose).clamp(0, 127) as u8; // pitch: edit_notes
+                    n.length = ((n.length as f64 * r.duration_pct / 100.0).round() as i64).max(1);
+                    n.start = n.start.saturating_add(r.delay_ticks);
+                    if hides {
+                        n.start = n.start.max(0);
+                    }
+                    baked += 1;
                 }
-                notes += 1;
-            }
-            sequence.sort();
+                baked
+            });
         }
         let pre = format!("rtp.{}.", t.0);
         s.edit.values.retain(|k, _| !k.starts_with(&pre));

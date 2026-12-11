@@ -221,15 +221,16 @@ fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [transit_midi::Note])) -> 
             let hides = transit_mix::left_edge_hides(c);
             let ClipContent::Midi { sequence } = &mut c.content else { continue };
             // Only the visible notes (ADR 0052 decision 17): what the left edge hides is untouched.
-            let (hidden, mut visible): (Vec<_>, Vec<_>) = std::mem::take(&mut sequence.notes).into_iter().partition(|x| hides && x.start < 0);
-            let before = visible.clone();
-            f(&mut visible);
             // Poly aftertouch follows the notes whose pitch changed (a transpose).
-            transit_midi::ops::follow_pitch_changes(&mut sequence.ctrls, &before, &visible);
-            n += visible.len();
-            sequence.notes = hidden;
-            sequence.notes.extend(visible);
-            sequence.sort();
+            n += transit_midi::ops::edit_notes(sequence, |notes| {
+                let shown: Vec<usize> = (0..notes.len()).filter(|&i| !(hides && notes[i].start < 0)).collect();
+                let mut visible: Vec<_> = shown.iter().map(|&i| notes[i]).collect();
+                f(&mut visible);
+                for (&i, v) in shown.iter().zip(&visible) {
+                    notes[i] = *v; // pitch: edit_notes
+                }
+                visible.len()
+            });
         }
     }
     Ok(json!({"notes": n}))
@@ -293,10 +294,11 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
             && let Some(clip) = e.session_mut().find_clip_mut(clips[0])
             && let ClipContent::Midi { sequence } = &mut clip.content
         {
-            for (index, note) in indices.iter().zip(&notes) {
-                sequence.notes[*index] = *note;
-            }
-            sequence.sort();
+            transit_midi::ops::edit_notes(sequence, |all| {
+                for (index, note) in indices.iter().zip(&notes) {
+                    all[*index] = *note; // pitch: edit_notes
+                }
+            });
         }
         return Ok(json!({"notes": notes.len(), "selected_notes": notes}));
     }

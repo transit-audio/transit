@@ -129,3 +129,58 @@ fn select_split_undo_restores_both_clips_exactly() {
     assert_eq!(*seq_mut(&mut e, ClipId(clip), "test").unwrap(), before);
     assert_eq!(e.session().tracks.iter().flat_map(|t| t.clips()).count(), 1);
 }
+
+// ---- every other pitch-changing command goes through `ops::edit_notes` (#676 review A1) --------
+
+/// `(tick, key)` of each poly aftertouch event, in order.
+fn pressure(e: &mut Engine, clip: u64) -> Vec<(i64, u8)> {
+    keys(e, clip).into_iter().filter_map(|(t, k)| if let CtrlKind::PolyPressure(key) = k { Some((t, key)) } else { None }).collect()
+}
+
+/// The piano roll's drag up or down and its arrow keys (`midi.notes_move` with `semitones`).
+/// Fails before: the notes moved, the pressure stayed on 60 and 64.
+/// Negative control: in `notes_move`, edit `seq.notes` directly instead of through `edit_notes`.
+#[test]
+fn moving_notes_up_moves_their_pressure_and_undo_restores_it() {
+    let (mut e, clip) = fixture();
+    let before = seq_mut(&mut e, ClipId(clip), "test").unwrap().clone();
+    e.execute("midi.notes_move", &json!({"clip": clip, "indices": [0, 1], "semitones": 3, "ticks": 0})).unwrap();
+    assert_eq!(pressure(&mut e, clip), vec![(100, 63), (100, 67), (200, 72), (700, 60), (1000, 60)]);
+    e.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(*seq_mut(&mut e, ClipId(clip), "test").unwrap(), before);
+}
+
+/// Scale-mode moves, Ctrl+Up/Down with Scale mode on included (`midi.notes_move` with `pitches`).
+/// Fails before: the pressure stayed. Negative control: in `notes_move_to`, write the notes
+/// directly instead of through `edit_notes`.
+#[test]
+fn a_scale_move_to_new_pitches_moves_their_pressure() {
+    let (mut e, clip) = fixture();
+    e.execute("midi.notes_move", &json!({"clip": clip, "indices": [0, 2], "pitches": [62, 59]})).unwrap();
+    assert_eq!(pressure(&mut e, clip), vec![(100, 62), (100, 64), (200, 72), (700, 60), (1000, 59)]);
+}
+
+/// A note edit with a pitch (the piano roll's note inspector and its pitch field).
+/// Fails before: the pressure stayed. Negative control: in `note_edit`, write the note directly.
+#[test]
+fn editing_a_notes_pitch_moves_its_pressure() {
+    let (mut e, clip) = fixture();
+    e.execute("midi.note_edit", &json!({"clip": clip, "index": 1, "pitch": 70})).unwrap();
+    assert_eq!(pressure(&mut e, clip), vec![(100, 60), (100, 70), (200, 72), (700, 60), (1000, 60)]);
+    // A note edit without a pitch moves no pressure.
+    e.execute("midi.note_edit", &json!({"clip": clip, "index": 0, "velocity": 3})).unwrap();
+    assert_eq!(pressure(&mut e, clip), vec![(100, 60), (100, 70), (200, 72), (700, 60), (1000, 60)]);
+}
+
+/// Writing the track's MIDI real-time properties bakes its Transpose into the notes: the
+/// aftertouch keys go with them, as playback transposed them (crates/mix `PolyPressure` + transpose).
+/// Fails before: the pressure stayed on the untransposed keys, which then sounded on keys no note
+/// held. Negative control: in `write_rtp`, edit the notes directly.
+#[test]
+fn writing_the_tracks_transpose_into_the_notes_moves_their_pressure() {
+    let (mut e, clip) = fixture();
+    let track = e.session().find_clip(ClipId(clip)).unwrap().0;
+    e.session_mut().edit.values.insert(crate::cmd::more_util::track_key("rtp", track, "transpose"), -12.0);
+    e.execute("track.write_midi_rtp", &json!({"tracks": [track.0]})).unwrap();
+    assert_eq!(pressure(&mut e, clip), vec![(100, 48), (100, 52), (200, 72), (700, 60), (1000, 48)]);
+}
