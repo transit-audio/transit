@@ -261,7 +261,7 @@ and Locate move without starting. Clock messages do not change tempo.
 In **Audio > Audio Devices > MIDI**, **Transport buttons** turns this off for one device.
 **MMC device ID** selects an addressed ID from 0 to 126; broadcast 127 is always accepted.
 Record still needs an armed track and uses the ordinary count-in and pre-roll.
-**MMC Record Exit ends recording and stops playback; it does not punch out and continue playing.**
+**MMC Record Exit punches out and playback continues, as Record does while recording.**
 
 For a controller that sends notes or CCs, choose **Learn Play**, **Learn Stop**, or another
 transport target in that MIDI section, then press the controller button. You can also right-click
@@ -448,14 +448,26 @@ a new take: audio keeps the old clips as the previous take, and the new take pla
 into the clip under it when there is just one; over several clips, those stay as the previous
 take. With Cycle on, each lap is its own take. See [Takes and comping](#takes-and-comping).
 
-**Stop** (**Space**), or **Record** again, ends the take and stops playback. There is no punch out
-that keeps playing. Record does not punch into a selection or a marked range by itself: it starts at
-the playhead and runs until you stop it.
+Press **Record** again while the take records to punch out: the take ends where you pressed it and
+playback carries on. Press Record once more for another take. **Stop** (**Space**) ends the take and
+stops playback.
+
+Placing the take takes a moment after you punch out. A command you give in that moment, such as
+Play from a position or a click in the ruler, waits for it and then applies, in the order you gave
+it; the status line says "Finishing the take" meanwhile. Pressing Record twice in that moment
+cancels both presses ("Record cancelled"), and playback carries on.
+
+Record does not punch into a selection or a marked range by itself: it starts at the playhead and
+runs until you punch out or stop.
+
+A MIDI take merged into a clip under it ends with that clip's own sustain, sostenuto and soft
+pedals: a pedal you still held when you punched out is released there, and a pedal the clip held
+there is pressed again.
 
 ## Takes and comping
 
-With Cycle on, Record keeps a take per lap until Stop; recording over clips keeps the old clips as
-the previous take. Press Record while the loop is already playing, anywhere in it, and the first
+With Cycle on, Record keeps a take per lap until you press Record again (playback carries on) or
+Stop; recording over clips keeps the old clips as the previous take. Press Record while the loop is already playing, anywhere in it, and the first
 take runs from where you pressed it to the loop end, then each full lap is a take; audio and MIDI
 are cut the same way. One recording records up to 10,000 laps (over five hours of a one-bar loop
 in 4/4 at 120 BPM): when it completes its 10,000th lap, recording stops by itself as if you had
