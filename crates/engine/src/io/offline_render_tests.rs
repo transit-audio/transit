@@ -770,3 +770,51 @@ fn a_bounce_job_prints_what_the_command_prints() {
     assert_eq!(audio(&by_command, &a), audio(&by_job, &b));
     assert!(host.shutdown(STALL));
 }
+
+/// H.15 (engine side): a render queued behind two sections on the plug-in host thread that each
+/// stay within their budget waits without failing, shows the running section's plug-in and call,
+/// and ends at once on Cancel with no file.
+/// Negative control: `creation_thread_answers` returning false while the thread is busy (treating a
+/// busy thread as one that does not answer): the render stops instead of waiting.
+#[test]
+fn a_render_queued_behind_two_sections_waits_shows_them_and_cancels_with_no_file() {
+    let host = host(Config::default());
+    let (mut releases, mut holds) = (Vec::new(), Vec::new());
+    for i in 0..2 {
+        let (release, hold) = mpsc::channel::<()>();
+        let (started_tx, started) = mpsc::channel::<()>();
+        releases.push(release);
+        holds.push(host.submit(move |ctx| {
+            ctx.name_job(&format!("clap:test.holder-{i}"));
+            // Only the first holder's start is awaited; the second's receiver is gone by then.
+            let _ = started_tx.send(());
+            let _ = hold.recv_timeout(STALL);
+        }));
+        if i == 0 {
+            started.recv_timeout(STALL).unwrap();
+        }
+    }
+    let log = Arc::new(Log::default());
+    hooks::install(host.clone(), factory(&log));
+    let dir = scratch("offline-render-queue");
+    let path = dir.join("Mix.wav");
+    let mut bounce =
+        super::super::Bounce::new(Arc::new(session(48_000)), &path, Range::new(0, 4096), &transit_audio_io::EncodeOptions::default(), None, false, false)
+            .unwrap();
+    hooks::clear();
+    for _ in 0..5 {
+        assert!(bounce.step(|| false).unwrap().is_none(), "it waits, it does not fail");
+        let waiting = bounce.waiting_for().unwrap();
+        assert!(waiting.contains("clap:test.holder-0") && waiting.contains(transit_plugin_host::call::CREATING), "{waiting}");
+    }
+    drop(bounce); // Cancel
+    assert!(!path.exists());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "no part file");
+    for r in releases {
+        r.send(()).unwrap();
+    }
+    for h in holds {
+        h.wait(STALL).unwrap();
+    }
+    assert!(host.shutdown(STALL));
+}
