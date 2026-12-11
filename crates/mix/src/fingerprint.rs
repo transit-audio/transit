@@ -309,6 +309,10 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         midi_checked,
         chase,
         edited,
+        // A scope assertion: the boundary ownership of clip events holds cursors only after a
+        // tempo re-anchor (ADR 0066 section 3), which no scheduling-gate scene makes; without
+        // cursors its event window is read by nothing.
+        own: _,
         gains,
         ramps,
         // Scratch for one block's summing stages: written before it is read, sample chunk by chunk.

@@ -14,6 +14,11 @@ static NO_KEYS: KeyBank = KeyBank::EMPTY;
 static NO_METER: std::sync::LazyLock<StripMeter> = std::sync::LazyLock::new(StripMeter::default);
 static NO_SESSION: std::sync::LazyLock<Arc<Session>> = std::sync::LazyLock::new(|| Arc::new(Session::default()));
 
+/// The Session of an engine without a plan.
+pub(crate) fn no_session() -> &'static Session {
+    &NO_SESSION
+}
+
 /// The identity of an engine without a plan.
 const NO_PLAN: PlanIdentity = PlanIdentity {
     generation: PlanGeneration::EMPTY,
@@ -58,6 +63,8 @@ fn slot_shape(kind: CellKind, s: &PluginSlot) -> Shape {
 /// them. Only swaps and copies; what the shell had goes back with the old strip.
 fn move_strip(old: &mut Strip, new: &mut Strip) {
     new.chase = old.chase;
+    // The boundary ownership goes on (ADR 0066 section 3); the adopted plan's shell then takes it.
+    std::mem::swap(&mut old.own, &mut new.own);
     // The hand gates go on: a mute, a solo or a send mute in the same publish ramps from where the
     // old strip's counters were (ADR 0058, decision 15).
     new.gains = old.gains;
@@ -215,6 +222,7 @@ impl MixEngine {
             session: Arc::new(Session::default()),
             gain_indexes: Arc::default(),
             tables: PlanTables::default(),
+            external: Box::new([]),
             status: PlanStatus::default(),
             faulted: false,
         }));
@@ -299,6 +307,10 @@ impl MixEngine {
             MixEngine::retire_events(&mut self.events.status, &mut new.strips);
         }
         std::mem::swap(&mut active.session, &mut plan.session);
+        // The boundary ownership of MIDI clip events goes into the adopted plan's shells, sized by
+        // its own session, cursors carried by clip identity (ADR 0066 section 3); the displaced
+        // shells return in the envelope.
+        plan.ownership.adopt(&mut active.tables.strips, &mut active.external, &plan.session, &active.session);
         // The session's group indexes and resolved fader lanes go with it (ADR 0058 G1), so the
         // displaced table returns in the envelope and is freed off the audio thread.
         std::mem::swap(&mut active.gain_indexes, &mut plan.gain_indexes);
@@ -439,6 +451,8 @@ impl MixEngine {
                     }
                 }
                 st.chase = true;
+                // A jump clears the boundary ownership (ADR 0066 section 7).
+                st.own.clear();
             }
             if let Some(pool) = self.pool.as_mut() {
                 pool.mark_away(strip_pool::PENDING_SEEK);

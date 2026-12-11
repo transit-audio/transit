@@ -284,6 +284,10 @@ pub struct PreparedPlan {
     /// or not, from the plan's own session. Adoption swaps it into the active plan together with the
     /// session, so the displaced table returns in the envelope.
     pub(crate) gain_indexes: Arc<crate::compile::GainIndexes>,
+    /// Each MIDI track's empty ownership shells (ADR 0066 section 3), made from the plan's own
+    /// session with every plan, structural or not; adoption fills and swaps them in, and the
+    /// displaced ones return here.
+    pub(crate) ownership: crate::midi_own::Ownerships,
 }
 
 impl PreparedPlan {
@@ -509,6 +513,9 @@ pub(crate) struct ActivePlan {
     /// workers hold a clone only while they hold a strip, as they hold the session).
     pub(crate) gain_indexes: Arc<crate::compile::GainIndexes>,
     pub(crate) tables: PlanTables,
+    /// Each MIDI track's ownership of its clip events on its external output (ADR 0066 section 3),
+    /// sorted by track; the instrument path's lives in the strips.
+    pub(crate) external: Box<[(TrackId, crate::midi_own::MidiOwnership)]>,
     pub(crate) status: PlanStatus,
     /// Set while a commit runs; still set after an unwind out of one. Render and adoption stop.
     pub(crate) faulted: bool,
