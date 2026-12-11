@@ -168,10 +168,13 @@ fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Resu
         audio.push((to(m.track), KeptSource { src: id, frames, path, name }));
     }
     let events: Vec<_> = v.events.iter().map(|ev| crate::midi_take::RecEvent { track: to(ev.track), ..*ev }).collect();
+    // The live controller snapshot the folder's journal kept (ADR 0069 section 4.3, S1), on the
+    // tracks the pass goes to, so a punch-in's entry state is placed as Stop would have placed it.
+    let held: Vec<_> = v.journal.iter().flat_map(|j| &j.snapshot).map(|h| crate::midi_take::Held { track: to(h.track), ..*h }).collect();
     // The retained plan's timing only: its take paths and journal path are not used.
     let plan = Recording { end: v.manifest.end, takes: Vec::new(), midi_journal: None, midi_placed: false, ..v.plan.clone() };
     let midi = match (&v.manifest.journal, v.manifest.midi_stop) {
-        (Some(_), Some(stop)) => Some(MidiPass { plan: &plan, events: &events, stop, wrap: plan.cycle, held: &[] }),
+        (Some(_), Some(stop)) => Some(MidiPass { plan: &plan, events: &events, stop, wrap: plan.cycle, held: &held }),
         (Some(_), None) => return Err(Stop::Damaged(Damage("the Stop held notes end at is not set".into()))),
         (None, _) => None,
     };

@@ -440,3 +440,34 @@ fn failed_save_never_releases_kept_material() {
     assert_eq!(standing(k.e.session(), P, &idx), Standing::Offered);
     place(&mut k.e, &k.root, &idx, P, Target::Again).unwrap();
 }
+
+/// A pass punched in while playing with sustain held from before its latch, refused because A was
+/// frozen and kept, places again once A is unfrozen with the pedal down at its first tick, as Stop
+/// would have placed it: the folder's journal keeps the live controller snapshot (ADR 0069 section
+/// 4.3, S1) and placement reads it. Base: no pedal (the kept placement passed no snapshot).
+/// Control: `held` emptied in `kept_pass_place::transact`.
+#[test]
+fn a_kept_punch_in_places_again_with_the_pedal_held_at_its_latch() {
+    use crate::midi_journal::{Writer, read};
+    use crate::midi_take::{Held, Msg};
+    use transit_midi::{CtrlEvent, CtrlKind};
+    let dir = transit_test_support::TestDir::created("kept-place-punch-state");
+    let mut sc = scene(&dir.join("Takes"), Cause::Frozen, Timing::Plain);
+    sc.plan.punch_in = true;
+    // The scene's journal again, with the plan's punch_in and the snapshot line before its records.
+    let mut journal = read(&sc.journal).unwrap();
+    journal.header.punch_in = true;
+    std::fs::remove_file(&sc.journal).unwrap();
+    let mut w = Writer::new(sc.journal.clone());
+    w.snapshot(&journal.header, &[Held { track: sc.m, channel: 0, msg: Msg::Cc { cc: 64, value: 127 }, order: 1 }]).unwrap();
+    w.append(&journal.header, &journal.records, journal.records.len()).unwrap();
+    w.flush().unwrap();
+    let mut k = keep(sc, &dir.join("Autosave"), P);
+    k.e.session_mut().track_mut(k.a).unwrap().freeze = None;
+    let idx = index(&k.root);
+    let placed = place(&mut k.e, &k.root, &idx, P, Target::Again).unwrap();
+    let clip = k.e.session().find_clip(placed.midi[0]).unwrap().1;
+    let transit_model::ClipContent::Midi { sequence } = &clip.content else { panic!("not MIDI") };
+    let first: Vec<CtrlEvent> = sequence.ctrls.iter().filter(|c| c.tick == 0).copied().collect();
+    assert_eq!(first, vec![CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Cc(64), value: 127 }], "{:?}", sequence.ctrls);
+}
