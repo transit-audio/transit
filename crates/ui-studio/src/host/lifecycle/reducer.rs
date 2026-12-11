@@ -128,7 +128,7 @@ impl Run<'_> {
                 let has = |f: fn(&Effect) -> bool| self.effects.iter().any(f);
                 let disposition = if has(|e| matches!(e, Effect::Hold(_))) {
                     Disposition::Held
-                } else if has(|e| matches!(e, Effect::Defer)) {
+                } else if has(|e| matches!(e, Effect::Defer | Effect::DeferRecord)) {
                     Disposition::Deferred
                 } else if has(|e| {
                     matches!(
@@ -136,6 +136,7 @@ impl Run<'_> {
                         Effect::SubmitStart(_)
                             | Effect::SubmitStop
                             | Effect::SubmitRecord(_)
+                            | Effect::SubmitRecordOff
                             | Effect::SubmitLocate(_)
                             | Effect::SubmitRelease
                             | Effect::SubmitSetLoop
@@ -164,6 +165,11 @@ impl Run<'_> {
         if let (Some(event), Some(pass)) = (self.event.ticket(), pass_ticket(&self.phase))
             && event != pass
         {
+            return false;
+        }
+        // ADR 0069 section 9: in RecordEnding only the receipt of the record-off that ends the
+        // pass is R7 or R8; another record-off's receipt changes nothing there.
+        if self.col == Col::Re && matches!(self.event, Event::RecordOffApplied | Event::RecordOffRefused) {
             return false;
         }
         match self.event {
@@ -557,6 +563,42 @@ impl Run<'_> {
             Op::LocateReceipt => {
                 if let Event::LocateOrLoopReceipt { applied: false } = self.event {
                     self.push(Effect::Message(Message::PlayerRefusal));
+                }
+            }
+            Op::EndPass => {
+                // C7 in Recording (ADR 0069 section 9.6): the pass is punched out, its record-off
+                // submitted and tracked; playback continues.
+                if let TransportPhase::Recording { latch, count_in } = self.phase {
+                    self.phase = TransportPhase::RecordEnding { latch, count_in };
+                    self.push(Effect::SubmitRecordOff);
+                }
+            }
+            Op::DeferRecord => {
+                // C7 in RecordEnding (section 9.5): deferred, unless a Record already waits, when
+                // both go ("Record cancelled"), so the pair never replays as Record in
+                // RecordPending, which would stop the transport.
+                self.start_allowed()?;
+                if f.record_deferred {
+                    self.push(Effect::CancelDeferredRecord);
+                    self.push(Effect::Message(Message::RecordCancelled));
+                } else {
+                    if f.deferred >= DEFERRED_LIMIT {
+                        return Err(Refusal::DeferredFull);
+                    }
+                    self.push(Effect::DeferRecord);
+                }
+            }
+            Op::Placed => {
+                // R7 in RecordEnding (section 9.6): after the placement, Playing when fresh
+                // playback is observed, else Stopped.
+                if f.playing {
+                    self.phase = TransportPhase::Playing;
+                    self.push(Effect::Outcome(Outcome::Playing));
+                } else {
+                    self.phase = TransportPhase::Stopped;
+                    if !f.tracked.release {
+                        self.push(Effect::Outcome(Outcome::Stopped));
+                    }
                 }
             }
         }

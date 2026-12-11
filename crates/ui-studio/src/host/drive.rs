@@ -22,6 +22,8 @@ pub(crate) type HostLifecycle = lc::Lifecycle<Sequence, TransportRequest>;
 
 /// The 33rd deferred command's refusal (record section 4, U-3).
 pub(crate) const DEFERRED_FULL: &str = "The transport is finishing a take; try again in a moment.";
+/// Two Records while a take is finishing cancel each other (ADR 0069 section 9.5).
+pub(crate) const RECORD_CANCELLED: &str = "Record cancelled";
 /// E1 in Rendering (D-3).
 const RENDER_RUNNING: &str = "A real-time render is already running.";
 /// Tx.
@@ -228,6 +230,7 @@ impl StudioApp {
                     self.player_requests.fail(&mut self.status, transit_playback::PlayerError::Faulted.to_string());
                 }
                 Effect::Message(Message::MidiTransportLost) => self.status.set(self.midi_transport_lost_text()),
+                Effect::Message(Message::RecordCancelled) => self.status.set(RECORD_CANCELLED),
                 _ => {}
             }
         }
@@ -243,6 +246,13 @@ impl StudioApp {
     pub(crate) fn state_text_now(&self) -> Option<&'static str> {
         if self.player.is_none() {
             return self.sim_count_in.is_some().then_some("Count-in");
+        }
+        // RecordEnding has no state text of its own; while commands wait for the take to be
+        // placed the line says so (ADR 0069 section 9.5).
+        if let TransportPhase::RecordEnding { .. } = self.lifecycle.phase
+            && let Some(text) = lc::finishing_text(self.lifecycle.deferred.len())
+        {
+            return Some(text);
         }
         lc::state_text(&self.lifecycle.phase, self.lifecycle.requests.tracked().release)
     }
@@ -544,7 +554,7 @@ impl StudioApp {
         match self.lifecycle.phase {
             TransportPhase::RecordPending { count_in, from: Some(_), .. } | TransportPhase::WaitingForClock { count_in, .. } => count_in,
             TransportPhase::CountIn { plan, .. } => Some(plan),
-            TransportPhase::Recording { count_in, .. } => count_in,
+            TransportPhase::Recording { count_in, .. } | TransportPhase::RecordEnding { count_in, .. } => count_in,
             _ => None,
         }
     }

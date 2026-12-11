@@ -76,7 +76,7 @@ impl Port<u64> for FakePort {
         if matches!(effect, Effect::CancelRender(_) | Effect::TrackRenderObligations) { std::mem::take(&mut self.render_stops) } else { Vec::new() }
     }
 
-    fn finish_pass(&mut self, faulted: bool, _count_in: Option<CountIn>) -> Option<Submitted<u64>> {
+    fn finish_pass(&mut self, faulted: bool, _count_in: Option<CountIn>, _record_off_sent: bool) -> Option<Submitted<u64>> {
         self.calls.push(Call::Finish { faulted });
         let answer = self.answer();
         self.calls.push(Call::Submit(Submission::RecordOff, answer.clone()));

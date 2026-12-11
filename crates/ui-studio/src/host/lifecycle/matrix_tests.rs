@@ -46,6 +46,7 @@ fn abbr(phase: &TransportPhase) -> &'static str {
         TransportPhase::StopPending { then: AfterStop::Resume(_) } => "STr",
         TransportPhase::StopPending { then: AfterStop::Reset } => "STz",
         TransportPhase::Rendering { .. } => "RND",
+        TransportPhase::RecordEnding { .. } => "RE",
     }
 }
 
@@ -245,6 +246,7 @@ fn kind(phase: &TransportPhase) -> &'static str {
         | TransportPhase::CountIn { .. }
         | TransportPhase::WaitingForClock { .. }
         | TransportPhase::Recording { .. }
+        | TransportPhase::RecordEnding { .. }
         | TransportPhase::StopPending { then: AfterStop::Resume(_) | AfterStop::Reset } => abbr(phase),
     }
 }
@@ -263,6 +265,8 @@ fn phases() -> Vec<TransportPhase> {
         TransportPhase::WaitingForClock { ticket: t, from: Some(0), count_in: None },
         TransportPhase::WaitingForClock { ticket: t, from: Some(0), count_in: Some(PLAN) },
         TransportPhase::Recording { latch: point(), count_in: None },
+        TransportPhase::RecordEnding { latch: point(), count_in: None },
+        TransportPhase::RecordEnding { latch: point(), count_in: Some(PLAN) },
         park(ParkEnd::AtCursor),
         park(ParkEnd::Target(AT)),
         park(ParkEnd::ReturnToZero),
@@ -309,6 +313,8 @@ fn events(t: Ticket, older: Ticket) -> Vec<Event> {
         Event::StopFrontier,
         Event::RecordOffApplied,
         Event::RecordOffRefused,
+        Event::EndingRecordOffApplied,
+        Event::EndingRecordOffRefused,
         Event::LocateOrLoopReceipt { applied: true },
         Event::LocateOrLoopReceipt { applied: false },
         Event::ReleaseFrontier,
@@ -402,6 +408,7 @@ fn worlds(phase: &TransportPhase) -> Vec<Facts> {
                                                         faulted,
                                                         finalizing: false,
                                                         reopen_pending: false,
+                                                        record_deferred: false,
                                                     };
                                                     out.push(facts);
                                                 }
@@ -448,6 +455,7 @@ fn the_matrix_has_no_empty_cell() {
         "STz",
         "Rendering Live",
         "Rendering Retired",
+        "RE",
     ];
     assert_eq!(kinds, want.into_iter().collect::<HashSet<_>>(), "every phase the record defines");
     assert_eq!(phases.iter().map(Col::of).collect::<HashSet<_>>(), Col::ALL.into_iter().collect::<HashSet<_>>());

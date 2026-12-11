@@ -117,6 +117,11 @@ pub enum Event {
     StopFrontier,
     RecordOffApplied,
     RecordOffRefused,
+    /// The receipt of the record-off RecordEnding submitted to end the current pass, applied (R7;
+    /// ADR 0069 section 9). Another record-off's receipt is [`Event::RecordOffApplied`].
+    EndingRecordOffApplied,
+    /// That record-off refused, by its receipt or at its submission (R8; ADR 0069 section 9.2).
+    EndingRecordOffRefused,
     LocateOrLoopReceipt {
         applied: bool,
     },
@@ -182,8 +187,8 @@ impl Event {
             Event::RecordStarted { .. } => Row::R4,
             Event::RecordRefused { .. } => Row::R5,
             Event::StopFrontier => Row::R6,
-            Event::RecordOffApplied => Row::R7,
-            Event::RecordOffRefused => Row::R8,
+            Event::RecordOffApplied | Event::EndingRecordOffApplied => Row::R7,
+            Event::RecordOffRefused | Event::EndingRecordOffRefused => Row::R8,
             Event::LocateOrLoopReceipt { .. } => Row::R9,
             Event::ReleaseFrontier => Row::R10,
             Event::SessionRejected => Row::R11,
@@ -340,6 +345,8 @@ pub struct Facts {
     pub finalizing: bool,
     /// A device reopen is pending (refusal Tr).
     pub reopen_pending: bool,
+    /// A Record is among the deferred commands (ADR 0069 section 9.5: a second one cancels both).
+    pub record_deferred: bool,
 }
 
 impl Facts {
@@ -382,6 +389,9 @@ pub enum Message {
     },
     /// The Resume's record start was refused locally (H2): the reason shown.
     ResumeRefused(Refusal),
+    /// A Record arrived in RecordEnding while a Record was deferred: both are removed (ADR 0069
+    /// section 9.5), "Record cancelled".
+    RecordCancelled,
 }
 
 /// What a transition does besides the phase, in the order its cell names it.
@@ -399,10 +409,18 @@ pub enum Effect {
     Hold(Held),
     DropHeld,
     Defer,
+    /// Defer the Record being admitted, marked as a Record (ADR 0069 section 9.5).
+    DeferRecord,
+    /// Remove the deferred Record: a second Record in RecordEnding cancels the first (ADR 0069
+    /// section 9.5).
+    CancelDeferredRecord,
     DiscardDeferred,
     ReleaseDeferred,
     /// `finish_recording`: a take with content is placed, an empty one discarded.
     FinishPass,
+    /// Submit the record-off that ends the pass while playback continues, tracked as the pass's
+    /// ending record-off (RecordEnding's entry, ADR 0069 section 9.2).
+    SubmitRecordOff,
     /// Submit a Stop; the host owes it (W1) if the Player refuses it without faulting.
     SubmitStop,
     /// Submit the prepared record start (its punch is [`RecordStart::punch`]).

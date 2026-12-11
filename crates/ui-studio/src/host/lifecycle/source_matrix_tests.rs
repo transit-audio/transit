@@ -18,13 +18,14 @@ use super::*;
 const TAKE_SAFE: &str = "Finish TakeSafe Retained";
 const PASS_STOP: &str = "Finish Park DiscardDeferred";
 
-/// Columns S, SP, P, RP, CI, W, R, STp, STr, STz, RND.
+/// Columns S, SP, P, RP, CI, W, R, STp, STr, STz, RND, RE (ADR 0069: as Recording, a source Stop is a
+/// Stop; RecordEnding's C8 defers).
 #[rustfmt::skip]
-const GRID: [(SourceRow, [&str; 11]); 4] = [
-    (SourceRow::Start,        ["start Start",              "—",               "—",                            "—",       "—",       "—",       "—",       "hold Start",       "—",                 "—",          "Tn"]),
-    (SourceRow::Continue,     ["start Continue",           "—",               "—",                            "—",       "—",       "—",       "—",       "hold Continue",    "—",                 "—",          "Tn"]),
-    (SourceRow::Stop,         ["—",                        "Park CloseGroup", "Park",                         PASS_STOP, PASS_STOP, PASS_STOP, PASS_STOP, "DropHeld",         "Park",              "ResendStop", "Tn"]),
-    (SourceRow::SongPosition, ["Cursor Position Retained", "Cursor Retained", "LocatePlayer Cursor Retained", TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, "EndTarget Cursor", "Retarget Retained", "—",          "Tn"]),
+const GRID: [(SourceRow, [&str; 12]); 4] = [
+    (SourceRow::Start,        ["start Start",              "—",               "—",                            "—",       "—",       "—",       "—",       "hold Start",       "—",                 "—",          "Tn", "—"]),
+    (SourceRow::Continue,     ["start Continue",           "—",               "—",                            "—",       "—",       "—",       "—",       "hold Continue",    "—",                 "—",          "Tn", "—"]),
+    (SourceRow::Stop,         ["—",                        "Park CloseGroup", "Park",                         PASS_STOP, PASS_STOP, PASS_STOP, PASS_STOP, "DropHeld",         "Park",              "ResendStop", "Tn", PASS_STOP]),
+    (SourceRow::SongPosition, ["Cursor Position Retained", "Cursor Retained", "LocatePlayer Cursor Retained", TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, "EndTarget Cursor", "Retarget Retained", "—",          "Tn", "Defer"]),
 ];
 
 /// The same with `faulted`, from "A fault refuses every start with the existing fault text" and
@@ -32,11 +33,11 @@ const GRID: [(SourceRow, [&str; 11]); 4] = [
 /// Continue outside Rendering refuses with the fault, in Reset and in the phases whose cell is no
 /// effect too; Stop and Song Position are unchanged.
 #[rustfmt::skip]
-const FAULTED: [(SourceRow, [&str; 11]); 4] = [
-    (SourceRow::Start,        ["Faulted",                  "Faulted",         "Faulted",                      "Faulted", "Faulted", "Faulted", "Faulted", "Faulted",          "Faulted",           "Faulted",    "Tn"]),
-    (SourceRow::Continue,     ["Faulted",                  "Faulted",         "Faulted",                      "Faulted", "Faulted", "Faulted", "Faulted", "Faulted",          "Faulted",           "Faulted",    "Tn"]),
-    (SourceRow::Stop,         ["—",                        "Park CloseGroup", "Park",                         PASS_STOP, PASS_STOP, PASS_STOP, PASS_STOP, "DropHeld",         "Park",              "ResendStop", "Tn"]),
-    (SourceRow::SongPosition, ["Cursor Position Retained", "Cursor Retained", "LocatePlayer Cursor Retained", TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, "EndTarget Cursor", "Retarget Retained", "—",          "Tn"]),
+const FAULTED: [(SourceRow, [&str; 12]); 4] = [
+    (SourceRow::Start,        ["Faulted",                  "Faulted",         "Faulted",                      "Faulted", "Faulted", "Faulted", "Faulted", "Faulted",          "Faulted",           "Faulted",    "Tn", "Faulted"]),
+    (SourceRow::Continue,     ["Faulted",                  "Faulted",         "Faulted",                      "Faulted", "Faulted", "Faulted", "Faulted", "Faulted",          "Faulted",           "Faulted",    "Tn", "Faulted"]),
+    (SourceRow::Stop,         ["—",                        "Park CloseGroup", "Park",                         PASS_STOP, PASS_STOP, PASS_STOP, PASS_STOP, "DropHeld",         "Park",              "ResendStop", "Tn", PASS_STOP]),
+    (SourceRow::SongPosition, ["Cursor Position Retained", "Cursor Retained", "LocatePlayer Cursor Retained", TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, TAKE_SAFE, "EndTarget Cursor", "Retarget Retained", "—",          "Tn", "Defer"]),
 ];
 
 fn render(resolved: Resolved) -> String {
@@ -76,6 +77,14 @@ fn every_phase_and_message_has_a_cell() {
         TransportPhase::CountIn { ticket, from: 0, plan: transit_playback::CountIn { frames: 96_000, beat: 24_000, per_bar: 4 } },
         TransportPhase::WaitingForClock { ticket, from: None, count_in: None },
         TransportPhase::Recording {
+            latch: transit_playback::record::start::Point {
+                host_ns: 1,
+                output_frame: 2,
+                position: transit_playback::timeline_map::Position { sample: 3, fraction: 0, denominator: 1 },
+            },
+            count_in: None,
+        },
+        TransportPhase::RecordEnding {
             latch: transit_playback::record::start::Point {
                 host_ns: 1,
                 output_frame: 2,

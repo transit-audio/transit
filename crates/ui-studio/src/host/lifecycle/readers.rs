@@ -19,7 +19,8 @@ pub struct Beside {
     pub faulted: bool,
 }
 
-/// `record_engaged`: RecordPending, CountIn, WaitingForClock, Recording, StopPending Resume.
+/// `record_engaged`: RecordPending, CountIn, WaitingForClock, Recording, RecordEnding (ADR 0069
+/// section 9.3: until the take is placed), StopPending Resume.
 pub fn record_engaged(phase: &TransportPhase) -> bool {
     matches!(
         phase,
@@ -27,6 +28,7 @@ pub fn record_engaged(phase: &TransportPhase) -> bool {
             | TransportPhase::CountIn { .. }
             | TransportPhase::WaitingForClock { .. }
             | TransportPhase::Recording { .. }
+            | TransportPhase::RecordEnding { .. }
             | TransportPhase::StopPending { then: AfterStop::Resume(_) }
     )
 }

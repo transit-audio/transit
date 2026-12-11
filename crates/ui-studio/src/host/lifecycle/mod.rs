@@ -22,6 +22,9 @@
 //! Installment 1c: application evidence into the ledger, consumed before the receipts of the same
 //! drain pass retire their operations (`evidence`).
 //!
+//! ADR 0069 section 9 (installment U1): the RecordEnding phase, the matrix's RE column and the
+//! changed C7 cell of Recording (punch out on the fly).
+//!
 //! The module names no window type and reads no `StudioApp` field of a window type, and it reads
 //! no clock, so it can move into its own crate unchanged (ADR 0062 section 2).
 
@@ -52,7 +55,9 @@ pub use intent::{
 };
 pub use ledger::{FrontierRetired, Ledger, Retired};
 pub use matrix::{Col, Op, Refusal, Row, header, row};
-pub use phase::{AfterStop, CancelReason, Observation, ParkEnd, PassObservation, RenderJob, RenderOutcome, StopReason, TransportPhase, state_text};
+pub use phase::{
+    AfterStop, CancelReason, Observation, ParkEnd, PassObservation, RenderJob, RenderOutcome, StopReason, TransportPhase, finishing_text, state_text,
+};
 pub use readers::{Beside, capabilities, record_engaged, resume_ready, running, sync_allowed, transport_active};
 // The raw reducer is the lifecycle's own: outside this module a transition is made only by
 // `Lifecycle::admit` (host events) and `Lifecycle::deliver` (drained events, runtime-checked).
@@ -80,6 +85,8 @@ mod effects_testing;
 mod grid_tests;
 #[cfg(test)]
 mod matrix_tests;
+#[cfg(test)]
+mod record_ending_tests;
 #[cfg(test)]
 mod sync_settings_tests;
 #[cfg(test)]

@@ -180,7 +180,7 @@ impl Port<u64> for Recorder {
         self.calls.push(format!("host {effect:?} {:?} idle={}", requests.tracked(), requests.idle()));
         Vec::new()
     }
-    fn finish_pass(&mut self, faulted: bool, _count_in: Option<CountIn>) -> Option<Submitted<u64>> {
+    fn finish_pass(&mut self, faulted: bool, _count_in: Option<CountIn>, _record_off_sent: bool) -> Option<Submitted<u64>> {
         let answer = self.tracked();
         self.calls.push(format!("finish {faulted} {answer:?}"));
         Some(answer)

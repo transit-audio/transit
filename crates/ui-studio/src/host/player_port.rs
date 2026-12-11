@@ -152,6 +152,9 @@ impl Port<Sequence> for PlayerPort<'_> {
                 }
             }
             Submission::RecordOff => submit::record_off(p),
+            // RecordEnding's entry (ADR 0069 section 9.2): the record-off that ends the pass while
+            // playback continues; the take waits for its receipt's applied frame.
+            Submission::EndingRecordOff => submit::record_off(p),
             Submission::Stop => {
                 let result = submit::stop(p);
                 if result.is_ok() {
@@ -219,11 +222,13 @@ impl Port<Sequence> for PlayerPort<'_> {
         Vec::new()
     }
 
-    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>) -> Option<Submitted<Sequence>> {
+    fn finish_pass(&mut self, faulted: bool, count_in: Option<CountIn>, record_off_sent: bool) -> Option<Submitted<Sequence>> {
         // `finish_recording`'s own order: the capture's end, its record-off, the take's placement.
         // With nothing left to finalize (a retirement's host part already did, V3 and V4b) no
         // record-off is submitted: cleanup driven by finalizing is idempotent (section 8). On a
-        // faulted runtime the record-off is attempted and its result ignored (section 6).
+        // faulted runtime the record-off is attempted and its result ignored (section 6). From
+        // RecordEnding the pass's record-off was submitted on entry and is not submitted again
+        // (ADR 0069 section 9.6).
         let app = &mut *self.app;
         // The placement's report is a Note written during the transition: the "Stop pending" the
         // arbitration derives after it stays under it (record section 12, rule 1), as the report
@@ -237,7 +242,8 @@ impl Port<Sequence> for PlayerPort<'_> {
             return None;
         }
         app.end_pass_capture();
-        let record_off = app.player.as_ref().map(submit::record_off).map(|result| map(app, result));
+        let record_off =
+            if record_off_sent { None } else { app.player.as_ref().map(submit::record_off).map(|result| map(app, result)) };
         app.place_pass(count_in);
         app.admission.pass_reader = None;
         record_off
