@@ -150,3 +150,24 @@ replaced while others stay. A rebuild that keeps the same routes sends nothing.
 Opening a different clip in the piano roll clears Step state entirely: Step turns off and the
 pending chord, pedal and learn state are discarded (the live keyboard keys are kept), so re-enable Step on the new clip.
 A step longer than the cap, such as a held chord, is refused with a status message rather than clamped.
+
+## Controller lane commands (#29, #676)
+
+A clip's controller events are `transit_midi::CtrlEvent`s with a `CtrlKind`: `Cc(n)`, `PitchBend`
+(centered, -8192..=8191, 0 is no bend), `ChannelPressure`, `PolyPressure(key)` and `Program`, each
+other kind 0..=127 (`CtrlKind::values`). `CtrlKind::name` gives the command name without the number
+(`cc`, `pitch_bend`, `channel_pressure`, `poly_pressure`, `program`).
+
+- `midi.cc_add`, `midi.cc_edit` and `midi.cc_delete` take `kind` (default `cc`) and address only a
+  point of that kind: a caller that names no kind can never touch a bend. Values are checked against
+  the kind's range; a bend is never reduced to 7 bits.
+- `midi.cc_ramp` writes a straight run of points of one kind and channel (one every `step` ticks and
+  one at the end, rounded to whole values), replacing that kind's points on the channel in the span;
+  at most 4096 points.
+- `midi.ctrl_clear` deletes every visible event of one kind (all channels, or one with `channel`):
+  the piano roll's "Also in this clip" chip uses it so nothing recorded is undeletable. Events the
+  clip's left edge hides stay (ADR 0052 decision 17). With nothing to delete it is refused, so it
+  never makes an empty undo step.
+
+The piano roll's lane is `keys::LaneKind` (Velocity, or `Ctrl(CtrlKind)` on one channel); it shows
+control changes and pitch bend in this version, and the type admits the other kinds for their lanes.
