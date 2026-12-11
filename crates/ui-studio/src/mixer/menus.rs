@@ -37,7 +37,8 @@ pub(super) fn arrow_rect(r: Rect) -> Rect {
 }
 
 /// A dropdown field: its current value, and a menu of `choices` when clicked. Returns the value
-/// picked. The open menu's entries go to `menu` for `ui.inspect`.
+/// picked. The open menu's entries go to `menu` for `ui.inspect`. `tip` is its hover text and
+/// whether the face leads with the error glyph (a route that cannot resolve).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dropdown(
     ui: &mut Ui,
@@ -45,17 +46,18 @@ pub(super) fn dropdown(
     r: Rect,
     id: egui::Id,
     current: &str,
-    tip: Option<&str>,
+    tip: Option<(&str, bool)>,
     choices: &[RoutingChoice],
     menu: &mut Vec<MenuItem>,
     arrow: bool,
 ) -> Option<String> {
     let mut resp = ui.interact(r.intersect(clip), id, Sense::click());
-    if let Some(tip) = tip {
-        resp = resp.on_hover_text(tip);
+    if let Some((text, _)) = tip {
+        resp = resp.on_hover_text(text);
     }
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    paint_dropdown(&ui.painter().with_clip_rect(clip), r, current, resp.hovered() || open, tip, arrow);
+    let alert = tip.filter(|(_, alert)| *alert).map(|(text, _)| text);
+    paint_dropdown(&ui.painter().with_clip_rect(clip), r, current, resp.hovered() || open, alert, arrow);
     choice_menu(&resp, current, choices, menu)
 }
 

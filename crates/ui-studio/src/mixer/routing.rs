@@ -201,6 +201,17 @@ pub fn input_route_label(s: &Session, t: &Track, device_inputs: usize) -> String
     route_label(s, &t.mixer.input, true, channels)
 }
 
+/// The input field's tip for a track that takes an instrument output (ADR 0068 decisions 3, 3a and
+/// 7), with whether it marks the field as an alert: a disconnected route's reason is an alert, as
+/// an output path not on this device is (the route cannot resolve); a parked route's explanation
+/// and "Drums is inactive" for a connected route of an inactive source are plain hover text (the
+/// route is as the person left it). `None` for a playing route or a track without one.
+pub fn input_route_tip(s: &Session, t: &Track) -> Option<(String, bool)> {
+    let i = s.track_index(t.id)?;
+    let tip = s.audio_route_tip(i)?;
+    Some((tip, matches!(s.audio_route_state(i), transit_model::AudioRouteState::Disconnected(_))))
+}
+
 /// The outputs a track can pick, with values for `track.output`.
 pub fn output_choices(s: &Session, t: &Track, io: &IoMap) -> Vec<RoutingChoice> {
     let mut v = vec![RoutingChoice::Entry { label: "Main".into(), value: "main".into() }];
@@ -283,4 +294,43 @@ pub fn input_choices_with(s: &Session, t: &Track, device_inputs: usize, io: &IoM
         v.push(RoutingChoice::Entry { label: "No input".into(), value: "none".into() });
     }
     v
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use transit_model::ChannelFormat;
+
+    /// ADR 0068 decisions 3 and 7: a receiving track's input field shows its source; its tip is the
+    /// reason while disconnected (an alert), the explanation while parked and "<source> is
+    /// inactive" while its source is inactive (hover text alone); a playing route has none.
+    #[test]
+    fn a_receiving_track_input_field_tips_its_route_state() {
+        let mut s = Session::default();
+        let drums = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums"));
+        s.track_mut(drums).unwrap().instrument = Some(transit_model::Insert::new("clap:x.drums"));
+        let snare = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Drums Snare"));
+        let output = transit_model::OutputKey { index: 1, id: Some(2), name: "Snare".into(), channels: 2 };
+        s.track_mut(snare).unwrap().audio_from = Some(transit_model::AudioFrom {
+            track: drums,
+            slot: transit_model::SourceSlot::Instrument,
+            plugin: "clap:x.drums".into(),
+            output,
+            parked: false,
+        });
+        let tip = |s: &Session| input_route_tip(s, s.track(snare).unwrap());
+        assert_eq!(input_route_label(&s, s.track(snare).unwrap(), 2), "Drums · Snare");
+        assert_eq!(tip(&s), None, "playing");
+        s.track_mut(drums).unwrap().inactive = true;
+        assert_eq!(tip(&s), Some(("Drums is inactive".into(), false)));
+        s.track_mut(drums).unwrap().inactive = false;
+        s.track_mut(drums).unwrap().instrument = Some(transit_model::Insert::new("clap:x.other"));
+        assert_eq!(tip(&s), Some(("Drums no longer holds x.drums".into(), true)), "disconnected: an alert");
+        s.track_mut(drums).unwrap().instrument = Some(transit_model::Insert::new("clap:x.drums"));
+        s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().parked = true;
+        assert_eq!(tip(&s), Some(("Drums · Snare is free: choose it again to take it".into(), false)), "parked: hover text");
+        let plain = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return"));
+        assert_eq!(input_route_tip(&s, s.track(plain).unwrap()), None, "no route, no tip");
+    }
 }

@@ -251,9 +251,21 @@ fn input_row(
     let in_r = a.input;
     if matches!(t.kind, TrackKind::Audio | TrackKind::Aux) {
         let cur = input_route_label(s, t, app.device_inputs());
+        // A receiving track's route, parked, disconnected or of an inactive source (ADR 0068).
+        let tip = input_route_tip(s, t);
         let mut choices = input_choices_with(s, t, app.device_inputs(), app.engine.io_map(), app.system_audio_on());
         push_unused_entry(s, &mut choices);
-        if let Some(v) = dropdown(ui, clip, in_r, ui.id().with(("input", id.0)), &cur, None, &choices, menu, false) {
+        if let Some(v) = dropdown(
+            ui,
+            clip,
+            in_r,
+            ui.id().with(("input", id.0)),
+            &cur,
+            tip.as_ref().map(|(text, alert)| (text.as_str(), *alert)),
+            &choices,
+            menu,
+            false,
+        ) {
             if v == REMOVE_UNUSED {
                 let _ = app.remove_unused_busses();
             } else {
@@ -335,7 +347,7 @@ fn output_row(app: &mut StudioApp, ui: &mut Ui, clip: Rect, s: &Session, t: &Tra
     let cur = if t.kind == TrackKind::Master { main_path(app, s, t) } else { route_label(s, &m.output, false, t.channels()) };
     let mut choices = output_choices(s, t, app.engine.io_map());
     push_unused_entry(s, &mut choices);
-    let tip = unresolved_output(app.engine.io_map(), &m.output).then_some(NOT_HERE);
+    let tip = unresolved_output(app.engine.io_map(), &m.output).then_some((NOT_HERE, true));
     if let Some(v) = dropdown(ui, clip, out_r, ui.id().with(("output", t.id.0)), &cur, tip, &choices, menu, true) {
         if v == REMOVE_UNUSED {
             let _ = app.remove_unused_busses();
