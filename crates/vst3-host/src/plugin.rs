@@ -1357,7 +1357,7 @@ impl Plugin for Vst3Plugin {
     }
 
     fn main_thread_requests_pending(&self) -> bool {
-        offline::pending(&self.shared.host)
+        offline::pending(&self.shared)
     }
 }
 

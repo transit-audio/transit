@@ -202,3 +202,23 @@ fn a_refused_bus_and_a_silence_flagged_bus_read_silence() {
     let (_, active, _) = report(&mut p);
     assert_eq!(active, 0b10, "only Snare active");
 }
+
+/// Decision 4.2 for an offline instance: a changed routed set is a pending request of its own, and
+/// its offline service re-prepares the instance exactly as a live service does.
+#[test]
+fn an_offline_instance_is_reactivated_when_its_routed_set_changes() {
+    let _g = serial();
+    let mut p = create();
+    p.prepare(48_000.0, 64, 2);
+    let mut service = p.offline_service().expect("adopted on the instance's main thread");
+    assert!(!p.main_thread_requests_pending(), "nothing asked yet");
+    let (base, _, _) = report(&mut p);
+    p.route_outputs(set(&[1]));
+    assert!(p.main_thread_requests_pending(), "a changed set is pending");
+    assert!(matches!(service.service(), transit_dsp::OfflineServiced::Done));
+    assert!(!p.main_thread_requests_pending(), "answered");
+    let (activations, active, violation) = report(&mut p);
+    assert_eq!((activations - base, active, violation.as_str()), (1, 0b10, "none"), "one re-preparation, Snare active");
+    let (main, taps) = block(&mut p, 64, &[1]);
+    assert!(main.iter().all(|x| *x == 8.0) && all(&taps[0], 2.0), "Snare on its output");
+}
