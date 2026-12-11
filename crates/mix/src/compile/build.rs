@@ -156,6 +156,13 @@ impl PlanCompiler {
             st.hw = desc.hardware.iter().filter(|(id, _)| *id == t.id).map(|(_, sp)| crate::hardware::HwSlot::new(sp.clone(), block)).collect();
             st.ext = desc.external.iter().find(|(id, _)| *id == t.id).map(|(_, sp)| crate::external::ExtSlot::new(sp.clone()));
             st.clipbuf = vec![vec![0.0; block]; ch];
+            // The taken outputs of its instrument (ADR 0068 decision 2.2), each as wide as the bus its
+            // receiving track reads in the plan's session (`Session::with_output_busses`).
+            for (key, bus) in s.output_taps(*ti) {
+                let width = s.busses.iter().find(|b| b.id == bus).map_or(1, |b| b.format.channels().clamp(1, MAX_CHANNELS));
+                st.outs.push(transit_dsp::OutputTap { index: key.index, buf: vec![vec![0.0; block]; width] });
+                st.out_busses.push(bus);
+            }
             st.sink_routes = desc.sink_routes.get(si).cloned().unwrap_or_default();
             st.input_route = desc.input_routes.get(si).cloned().flatten();
             st.key_pre = desc.keys.iter().any(|k| k.pre && k.from == KeyEnd::Strip(si as u16));

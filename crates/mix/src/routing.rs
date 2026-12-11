@@ -42,6 +42,13 @@ pub(crate) fn pdc_visit(t: &Track, st: &mut Strip, at: usize, live: bool, walk: 
     if !live {
         return;
     }
+    // A taken output's bus (ADR 0068 decision 2.5): its one writer is this strip's instrument, so
+    // what reads it starts at the instrument slot's latency.
+    for b in &st.out_busses {
+        if let Some(x) = busses.bus_mut(*b) {
+            x.arrival = if pdc { st.head } else { 0 };
+        }
+    }
     let out = arrive.saturating_add(if pdc { st.latency } else { 0 });
     st.pdc_out = out;
     st.pdc_pos = at;
@@ -80,6 +87,19 @@ pub(crate) fn route_into(t: &Track, strip: &mut Strip, pos: Samples, frames: usi
     // Hardware inserts: what the strip sent goes into its send path's sink, where the device plays it.
     for h in &strip.hw {
         h.flush(sinks, frames);
+    }
+    // The taken outputs (ADR 0068): each bus has this strip as its only writer, before its reader
+    // in the render order, so it is filled here whatever the strip's gate, fader or output route
+    // (decision 5.1: none of them applies to an output, which is taken at the instrument slot).
+    for (o, b) in strip.outs.iter().zip(&strip.out_busses) {
+        let Some(dst) = busses.bus_mut(*b) else { continue };
+        for (c, d) in dst.buf.iter_mut().enumerate() {
+            let n = frames.min(d.len());
+            match o.buf.get(c).and_then(|x| x.get(..n)) {
+                Some(src) => d[..n].copy_from_slice(src),
+                None => d[..n].fill(0.0),
+            }
+        }
     }
     let Strip { buf, pre, tap, tap_pre, outbuf, gains: live, ramps, chunk, pdc_out, pdc_pos, edges, sink_routes, touch, track, .. } = strip;
     let touch = *touch;
@@ -381,6 +401,13 @@ pub(crate) fn path_need(s: &Session, latency: &dyn Fn(&Track) -> usize) -> usize
         need = need.max(out);
         if let Some(x) = bus.get_mut(nbus + i) {
             x.0 = out;
+        }
+        // A taken output's bus (ADR 0068) arrives at the source's instrument slot, which is at most
+        // its whole latency: bounded by that here, so the receiving track's lines are never short.
+        for (_, b) in s.output_taps(i) {
+            if let Some(x) = route.bus_slot(b).and_then(|k| bus.get_mut(k)) {
+                x.0 = x.0.max(out);
+            }
         }
         let targets = std::iter::once(&t.mixer.output).chain(t.mixer.sends.iter().flatten().map(|x| &x.target));
         for r in targets {

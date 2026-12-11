@@ -435,8 +435,10 @@ fn key_feeders(s: &Session, track: TrackId) -> (Vec<bool>, Vec<bool>) {
     let mut work = vec![RouteNode::Track(start)];
     while let Some(n) = work.pop() {
         for e in graph.edges().iter().filter(|e| e.to == n) {
-            // The frozen track's own chain is rendered live; only its keys reach beyond it.
-            if n == RouteNode::Track(start) && !matches!(e.kind, EdgeKind::Key { .. }) {
+            // The frozen track's own chain is rendered live; only its keys reach beyond it, and the
+            // instrument output it takes (ADR 0068 decision 5.3: its source runs as a feeder, its
+            // own strip cut, so the render holds the output's signal).
+            if n == RouteNode::Track(start) && !matches!(e.kind, EdgeKind::Key { .. } | EdgeKind::InstrumentOutput) {
                 continue;
             }
             let seen = match e.from {

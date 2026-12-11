@@ -162,6 +162,9 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
     for c in strip.buf.iter_mut() {
         c.iter_mut().take(frames).for_each(|x| *x = 0.0);
     }
+    // The taken outputs (ADR 0068 decision 2.3) are silent unless the instrument writes them below:
+    // no instrument, a failed or contained one, an External Instrument.
+    transit_dsp::silence_taps(&mut strip.outs, frames);
     match t.kind {
         TrackKind::Audio => audio_source(t, strip, block),
         TrackKind::Aux | TrackKind::Folder => {
@@ -250,12 +253,22 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                     e.deliver(&mut *inst.plugin, live.frame, frames);
                     e.flush_fx(&mut *inst.plugin, &mut strip.midi_fx);
                 }
+                // The taken outputs come from the same call as the main output (ADR 0068 decision
+                // 2.3); an instrument whose outputs no track takes is called as before.
                 if strip.buf.len() >= 2 {
-                    inst.plugin.process(&mut strip.buf, frames);
+                    if strip.outs.is_empty() {
+                        inst.plugin.process(&mut strip.buf, frames);
+                    } else {
+                        inst.plugin.process_outputs(&mut strip.buf, &mut strip.outs, frames);
+                    }
                 } else if let Some(c0) = strip.buf.first_mut() {
                     // Mono MIDI track: render the instrument in stereo and fold.
                     let mut st = [std::mem::take(c0), std::mem::take(&mut strip.scratch)];
-                    inst.plugin.process(&mut st, frames);
+                    if strip.outs.is_empty() {
+                        inst.plugin.process(&mut st, frames);
+                    } else {
+                        inst.plugin.process_outputs(&mut st, &mut strip.outs, frames);
+                    }
                     let [a, b] = st;
                     *c0 = a;
                     strip.scratch = b;
@@ -288,12 +301,21 @@ fn process_strip_source(t: &Track, strip: &mut Strip, block: &StripRender<'_>, t
                         tap.push_positions(at.get(..n).unwrap_or(&[]));
                     }
                 }
-                let invalid = contain_failure(inst, &mut strip.buf, frames);
+                let mut invalid = contain_failure(inst, &mut strip.buf, frames);
+                // A non-finite taken output contains the instrument as its main output would.
+                if !invalid && strip.outs.iter().any(|o| !finite(&o.buf, frames)) {
+                    silence(&mut strip.buf, frames);
+                    inst.failed = true;
+                    invalid = true;
+                }
                 if invalid {
                     strip.failures.record(INSTRUMENT_SLOT);
                 } else if errored {
                     silence(&mut strip.buf, frames);
                     inst.failed = true;
+                }
+                if invalid || errored {
+                    transit_dsp::silence_taps(&mut strip.outs, frames);
                 }
                 if invalid || errored {
                     // Out until the next reset: its queue is voided and what it held released at
@@ -337,6 +359,8 @@ fn process_strip_inserts(t: &Track, strip: &mut Strip, block: &StripRender<'_>, 
     // The MIDI effect chain's latency is not in it: the note readers' view is after the chain, so
     // their alignment never counts it; the strip's compensation does, below (ADR 0057, decision 7).
     let mut latency = head_latency(t, strip, !live.input.is_empty(), live.aligned);
+    // Every taken output arrives at the instrument slot's latency (ADR 0068 decision 2.5).
+    strip.head = latency.saturating_add(midi_latency(strip)).min(MAX_LATENCY);
     strip.key_in.iter_mut().for_each(|k| k.ran = false);
     strip.hw.iter_mut().for_each(hardware::HwSlot::rest);
     // What the track's instrument accepted this block, for the inserts that read notes (#242,
@@ -644,6 +668,11 @@ fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frames: usize) -
     silence(buf, frames);
     slot.failed = true;
     true
+}
+
+/// Whether the first `frames` of every channel are finite (the fold `contain_failure` uses).
+fn finite(buf: &[Vec<f32>], frames: usize) -> bool {
+    buf.iter().all(|c| c.get(..frames).unwrap_or(c).iter().fold(true, |ok, x| ok & x.is_finite()))
 }
 
 /// Zeroes the first `frames` of every channel.

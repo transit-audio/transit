@@ -345,6 +345,12 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
         // (`HwSlot::record_state` says why an idle send is unobservable).
         hw,
         ext,
+        // The taken outputs (ADR 0068): their buffers are overwritten every block before they are
+        // read (silenced, then written by the instrument); their buses and widths are configuration.
+        outs,
+        out_busses,
+        // This block's instrument-slot latency, set before any reader in the block.
+        head: _,
         // Scope assertion: a retained panic payload fails before any comparison (below).
         panic,
         // The pool's protocol stamp: legitimately different between the graph and the serial
@@ -406,6 +412,12 @@ fn strip_print(st: &Strip, i: usize, keys: &key::KeyBank, cx: &MidiContext<'_>) 
             w.usize(hw.len());
             hw.iter().for_each(|h| h.record_config(w));
             w.present(ext.as_ref(), |w, x| x.record_config(w));
+            w.usize(outs.len());
+            for (o, b) in outs.iter().zip(out_busses) {
+                w.u64(u64::from(o.index));
+                w.usize(o.buf.len());
+                w.u64(b.0);
+            }
             w.usize(midi_provision.len());
             for (uid, latency) in midi_provision {
                 w.u64(*uid);

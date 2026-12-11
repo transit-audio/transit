@@ -686,6 +686,9 @@ impl PlanCompiler {
         // A frozen track plays its render: no instrument or inserts to instance (the plan's session
         // is the one the mix plays).
         let session = session.with_frozen_audio();
+        // A receiving track reads its taken output as a bus of its own (ADR 0068; the plan's session
+        // only, `Session::with_output_busses`): counted, allocated and rendered as busses are.
+        let session = session.with_output_busses();
         let block = self.target.block();
         // Every count, and the bytes with the smallest delay lines (a lower bound), before anything
         // is allocated: walking the route graph below allocates its scratch.
@@ -1314,3 +1317,6 @@ fn sync_samplers(links: &mut crate::sampler_link::Links, s: &Session, slots: &Ha
 
 #[cfg(test)]
 mod tail_tests;
+
+#[cfg(test)]
+mod outputs_tests;

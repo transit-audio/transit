@@ -71,6 +71,19 @@ pub(super) fn measure(
             bytes = add(bytes, add(size_of::<(usize, Option<(BusId, BusBuf)>)>(), mul(channels, size_of::<Vec<f32>>())?)?)?;
         }
         bytes = add(bytes, mul(add(t.mixer.sends.len(), 1)?, size_of::<Option<usize>>())?)?;
+        // A receiving track's taken output (ADR 0068 decision 2.2): its source strip holds one planar
+        // buffer of the bus's width for the instrument to write (`Strip::outs`); the bus itself is
+        // counted with the busses below.
+        if let Some(from) = t.audio_from.as_ref().filter(|a| !a.parked)
+            && from.source().is_some()
+            && let Route::Bus(id) = t.mixer.input
+            && transit_model::audio_from::is_output_bus(id)
+            && let Some(bus) = s.busses.iter().find(|b| b.id == id)
+        {
+            let channels = bus.format.channels().clamp(1, MAX_CHANNELS);
+            bytes = add(bytes, mul(mul(channels, block)?, size_of::<f32>())?)?;
+            bytes = add(bytes, add(size_of::<(transit_dsp::OutputTap, BusId)>(), mul(channels, size_of::<Vec<f32>>())?)?)?;
+        }
         // Each keyed insert holds two delay lines (its signal's and the key's), as wide as the strip.
         let keyed = t.mixer.inserts.iter().flatten().filter(|i| i.key.is_some()).count();
         if keyed > 0 {

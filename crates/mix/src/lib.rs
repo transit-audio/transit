@@ -146,6 +146,9 @@ pub use parameter_delivery::ParameterDelivery;
 mod device_pages_tests;
 #[cfg(test)]
 mod midi_latency_tests;
+/// ADR 0068 installment M1: taken instrument outputs in the mix.
+#[cfg(test)]
+mod outputs_tests;
 #[cfg(test)]
 mod parameter_delivery_tests;
 mod plan;
@@ -714,6 +717,16 @@ struct Strip {
     hw: Vec<hardware::HwSlot>,
     /// Plan mode: the External Instrument in the instrument slot (ADR 0020), made by the compiler.
     ext: Option<external::ExtSlot>,
+    /// Plan mode: the instrument's taken outputs (ADR 0068 decision 2.2), one planar buffer of the
+    /// receiving bus's width and the plan's largest block each, made by the compiler and counted in
+    /// its storage measure. The instrument writes them in the same call as its main output; the
+    /// strip's routing copies each into the bus in `out_busses` (same order) that its receiving
+    /// track reads. Empty for every strip whose instrument feeds no track.
+    outs: Vec<transit_dsp::OutputTap>,
+    out_busses: Vec<BusId>,
+    /// This block's latency at the instrument slot (its MIDI effect chain's provisioned figure and
+    /// the instrument's own, ADR 0068 decision 2.5): the arrival of every taken output.
+    head: usize,
     /// A panic out of this strip's processing in phase 1, caught by [`guarded`] on the thread that
     /// rendered the strip (moving the box allocates nothing). The render re-raises the first one to
     /// its caller; any other stays here until a later render re-raises it, or leaves with the
@@ -981,6 +994,9 @@ impl Strip {
             meter: StripMeter::default(),
             hw: Vec::new(),
             ext: None,
+            outs: Vec::new(),
+            out_busses: Vec::new(),
+            head: 0,
             panic: None,
             rendered: strip_pool::Stamp::default(),
             touch: TouchRamps::default(),
