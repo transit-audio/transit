@@ -100,7 +100,10 @@ impl StudioApp {
     pub(crate) fn capture_states_checked(&mut self, recheck: bool) -> Result<(), String> {
         // Saving must not supersede the prerequisite of an admitted Play/Locate.
         let action_pending = !self.sync_allowed();
-        let changed = self.player.as_ref().is_some_and(|p| !p.has_requested_session(&self.engine.session_arc()));
+        // A Low Latency change still waiting for `sync_allowed()` (ADR 0062, ruling of 2026-12-11)
+        // counts as a change: the sync below would publish it and supersede that prerequisite.
+        let changed = self.player.as_ref().is_some_and(|p| !p.has_requested_session(&self.engine.session_arc()))
+            || self.low_latency.revision != self.low_latency.published;
         if (action_pending && changed) || !self.sync_player_session() {
             return Err(STILL_UPDATING.into());
         }

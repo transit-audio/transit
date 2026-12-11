@@ -2,7 +2,8 @@
 //! while a start, Locate, Record or record-off is tracked, a Stop is owed or a real-time render
 //! runs, the command records the preference and shows it pending, publishes nothing, and so never
 //! supersedes the plan a pending request awaits; the frame step's session sync publishes it once
-//! `sync_allowed()` holds. On the base the command published at once: the pending start and Record were refused ("the session
+//! `sync_allowed()` holds. A capture for a save in that window does not publish it either. On the
+//! base the command published at once: the pending start and Record were refused ("the session
 //! changed under it") and the Player held the new limit while the request was still tracked.
 //! Commands, the device-free Player and its seams only, on stepped blocks.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -172,4 +173,21 @@ fn a_low_latency_change_waits_for_a_real_time_render() {
     }
     assert!(!t.app.low_latency.pending);
     assert_eq!(player(&t.app).requested_low_latency(), Some(0.0));
+}
+
+/// A capture for a save while a start is pending and the option is waiting: refused as still
+/// updating, so the capture's own session sync does not publish the option under the start; once
+/// the start retires the capture succeeds and the option applies.
+#[test]
+fn a_capture_does_not_publish_a_waiting_low_latency_change() {
+    let mut app = app();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    turn_on_while_waiting(&mut app);
+    assert_eq!(app.capture_plugin_states(), Err(super::plugin_state::STILL_UPDATING.to_string()));
+    assert_eq!(player(&app).requested_low_latency(), None, "the capture published nothing");
+    until(&mut app, 20, |a| a.lifecycle.phase == TransportPhase::Playing);
+    assert_ne!(app.status, SUPERSEDED);
+    applied_once_allowed(&mut app);
+    assert_eq!(app.capture_plugin_states(), Ok(()));
 }
