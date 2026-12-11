@@ -119,7 +119,7 @@ See the [user guide](user-guide.md) for display scaling and plug-in editor behav
 | Audio editor | Return to the Arrangement | Escape |
 
 Ctrl+Alt+K shows or hides the Editor tab for the selected clip: the piano roll for MIDI, the audio
-editor for audio. The audio editor's keys apply while it has the keyboard (after a click in it) and
+editor for audio. The audio editor's keys apply while it has the keyboard (after opening it or clicking in it) and
 no text field does; they run before the arrangement's, so + and − zoom the editor there. + and −
 zoom about the playhead when it is in view, else about the view's center. Z fits the clip (Ableton
 Live's Z, which zooms to the selection; the editor has no range yet) and X returns to the view

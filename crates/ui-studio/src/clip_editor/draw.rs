@@ -29,6 +29,8 @@ const TAG_ROLE: tokens::TypeRole =
     tokens::TypeRole { family: tokens::Family::Mono, weight: 500, size: 10.0, tracking: 0.0, uppercase: false, ink: Some(tokens::Ink::TextMuted) };
 /// The brace's range: Mono 9 (`loopbar::BRACE_TEXT`).
 const BRACE_ROLE: tokens::TypeRole = tokens::TypeRole { size: crate::loopbar::BRACE_TEXT, ..TAG_ROLE };
+/// How long a pending format read keeps the pane repainting (seconds of UI time).
+pub const PROBE_REPAINT_SECS: f64 = 5.0;
 /// Between two status tags.
 const TAG_GAP: f32 = 4.0;
 /// The drag strip on the pane's top edge (the piano roll's).
@@ -88,8 +90,19 @@ pub fn pane(app: &mut StudioApp, ui: &mut Ui) -> bool {
         .show_separator_line(false)
         .frame(egui::Frame::NONE.fill(TOKENS.panel))
         .show(ui, |ui| editor(app, ui));
+    // A read on its way repaints at 20 frames a second for a bounded time only (N1): a hung file
+    // (a stalled network share) must not keep the window repainting; past the bound the header
+    // keeps its pending state and the answer shows at the next frame anything else draws.
     if app.clip_editor.probes.pending() {
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        let now = ui.input(|i| i.time);
+        let since = *app.clip_editor.probe_since.get_or_insert(now);
+        let repaint = now - since < PROBE_REPAINT_SECS;
+        if repaint {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        app.clip_editor.layout.probe_repaint = repaint;
+    } else {
+        app.clip_editor.probe_since = None;
     }
     true
 }
@@ -252,11 +265,10 @@ fn stack_view(app: &mut StudioApp, ui: &mut Ui, s: &Session, area: Rect, o: &Ope
             0.0,
             t.loop_region.gamma_multiply(tokens::sampler::WAVE_LOOP_BAND_ALPHA),
         );
-        for k in c.cycle_starts(0, c.length).take(4096) {
+        // Each later cycle's start, from the first one in view (N3).
+        let (lo, hi) = ((v.scroll - c.start as f64).floor() as Samples, (v.pos(x0, well_rect.max.x) - c.start as f64).ceil() as Samples);
+        for k in visible_cycle_starts(c, lo, hi) {
             let x = v.x(x0, (c.start + k) as f64);
-            if x > well_rect.max.x {
-                break;
-            }
             wp.line_segment([pos2(x, well_rect.min.y), pos2(x, well_rect.max.y)], Stroke::new(1.0, t.loop_region.gamma_multiply(alpha::LOOP_EDGE)));
             l.cycle_lines.push(x);
         }
@@ -334,31 +346,52 @@ fn bar_width(s: &Session, map: crate::arrange::Map, bar: i64) -> f32 {
     map.x(at(bar + 1)) - map.x(at(bar))
 }
 
+/// The most cycle lines one frame draws: past it the lines would be closer than a pixel apart in
+/// any pane (more than 4096 cycle starts across the well), so the rest are not drawn.
+pub(super) const MAX_CYCLE_LINES: usize = 4096;
+
+/// The cycle starts of a looped clip between clip times `lo` and `hi`, from the first one in that
+/// range (not from cycle 0), at most [`MAX_CYCLE_LINES`].
+pub(super) fn visible_cycle_starts(c: &Clip, lo: Samples, hi: Samples) -> Vec<Samples> {
+    c.cycle_starts(lo.max(0), hi).take(MAX_CYCLE_LINES).collect()
+}
+
 /// One run of columns whose frames follow one axis: the region's (one per loop cycle) or the
 /// source's outside it.
 struct Run {
     first: usize,
     len: usize,
     axis: SourceAxis,
-    /// The loop segment of a region run (0 for an unlooped region), `None` outside the region.
-    seg: Option<usize>,
+    /// The loop segment of a region run (0 for an unlooped region or a loop's first pass, `k` for
+    /// its `k`-th repeat), `None` outside the region.
+    seg: Option<i64>,
 }
 
-/// A looped clip's cycle segments (ADR 0019): the first pass `0..loop.end`, then a cycle each,
-/// each `(clip-relative start, end, content position at its start)`, cut at the clip's length.
-fn segments(c: &Clip, lp: ClipLoop) -> Vec<(Samples, Samples, Samples)> {
-    let mut out = vec![(0, lp.end.min(c.length), 0)];
-    let mut a = lp.end;
-    while a < c.length && out.len() < 1 << 16 {
-        out.push((a, a.saturating_add(lp.cycle()).min(c.length), lp.start));
-        a = a.saturating_add(lp.cycle());
+/// The cycle segment of a clip looping over `lp` that holds clip time `rel` (inside the clip):
+/// `(index, clip-relative start, end, content position at its start)`, the first pass `0..loop.end`
+/// being segment 0 and each later cycle the next. Computed, so a loop of any number of cycles
+/// draws each one right (N3).
+pub(super) fn segment_at(c: &Clip, lp: ClipLoop, rel: Samples) -> (i64, Samples, Samples, Samples) {
+    if rel < lp.end {
+        return (0, 0, lp.end.min(c.length), 0);
     }
-    out
+    let cycle = lp.cycle().max(1);
+    let k = (rel - lp.end) / cycle;
+    let a = lp.end + k * cycle;
+    (k + 1, a, a.saturating_add(cycle).min(c.length), lp.start)
+}
+
+/// The segment holding `rel`, the whole clip as one segment when it does not loop.
+fn segment_of(c: &Clip, rel: Samples) -> (i64, Samples, Samples, Samples) {
+    match c.looping.filter(|lp| lp.is_valid()) {
+        Some(lp) => segment_at(c, lp, rel),
+        None => (0, 0, c.length, 0),
+    }
 }
 
 /// The axis a cycle segment plays through: the segment as a clip of its own that reads the file
 /// from its cycle phase (`anchor − phase`, ADR 0056 decision 4.4), as the arrangement draws it.
-fn segment_axis(c: &Clip, (a, _, phase): (Samples, Samples, Samples)) -> SourceAxis {
+pub(super) fn segment_axis(c: &Clip, (_, a, _, phase): (i64, Samples, Samples, Samples)) -> SourceAxis {
     let mut g = c.clone();
     g.start = c.start.saturating_add(a);
     g.looping = None;
@@ -371,29 +404,16 @@ fn segment_axis(c: &Clip, (a, _, phase): (Samples, Samples, Samples)) -> SourceA
 
 /// The runs of `cols` columns from `pos0`, `step` samples each, by each column's center.
 fn runs(c: &Clip, axis: SourceAxis, pos0: f64, step: f64, cols: usize) -> Vec<Run> {
-    let segs = c.looping.filter(|lp| lp.is_valid()).map(|lp| segments(c, lp));
     let mut out: Vec<Run> = Vec::new();
-    let mut at = 0usize;
     for col in 0..cols {
         let center = pos0 + (col as f64 + 0.5) * step;
         let rel = (center - c.start as f64).floor() as i64;
-        let seg = (rel >= 0 && rel < c.length).then(|| match &segs {
-            None => 0,
-            Some(segs) => {
-                while at + 1 < segs.len() && rel >= segs[at].1 {
-                    at += 1;
-                }
-                at
-            }
-        });
+        let seg = (rel >= 0 && rel < c.length).then(|| segment_of(c, rel));
         match out.last_mut() {
-            Some(r) if r.seg == seg => r.len += 1,
+            Some(r) if r.seg == seg.map(|s| s.0) => r.len += 1,
             _ => {
-                let axis = match (&segs, seg) {
-                    (Some(segs), Some(k)) => segment_axis(c, segs[k]),
-                    _ => axis,
-                };
-                out.push(Run { first: col, len: 1, axis, seg });
+                let axis = seg.map_or(axis, |s| segment_axis(c, s));
+                out.push(Run { first: col, len: 1, axis, seg: seg.map(|s| s.0) });
             }
         }
     }
@@ -501,17 +521,33 @@ fn polylines(
     }
     well::polyline(p, ppp, before, outside_ink);
     well::polyline(p, ppp, after, outside_ink);
-    // The region at its own samples, through the loop wrap.
+    // The region: each segment's source frames at their mapped positions, as the arrangement
+    // draws them (at any rate), through the loop wrap and the clip gain.
     let k0 = ((pa - start).floor() as Samples).clamp(0, c.length);
     let k1 = ((pb - start).ceil() as Samples + 1).clamp(0, c.length);
-    let pts: Vec<Pos2> = (k0..k1)
-        .filter_map(|k| {
-            let f = c.source_pos(c.content_pos(k)).floor();
-            (f >= 0.0).then(|| samples.get(f as usize)).flatten().map(|&s| pos2(v.x(x0, start + k as f64), y(s * c.gain_at(k))))
-        })
-        .collect();
+    let mut pts: Vec<Pos2> = Vec::new();
+    let mut s = k0;
+    while s < k1 {
+        let seg = segment_of(c, s);
+        let (a, b) = (seg.1.max(s), seg.2.min(k1));
+        let ax = segment_axis(c, seg);
+        let (f0, f1) = (ax.frame_at(start + a as f64), ax.frame_at(start + b as f64));
+        let (lo, hi) = (f0.min(f1).floor().max(0.0) as usize, (f0.max(f1).ceil().max(0.0) as usize).min(samples.len()));
+        for (i, &value) in samples.iter().enumerate().take(hi).skip(lo) {
+            let pos = ax.pos_of(i as f64);
+            if pos >= start + a as f64 && pos < start + b as f64 {
+                let rel = ((pos - start).floor() as Samples).clamp(0, c.length.saturating_sub(1));
+                pts.push(pos2(v.x(x0, pos), y(value * c.gain_at(rel))));
+            }
+        }
+        s = seg.2.max(s + 1);
+    }
     well::polyline(p, ppp, pts, region_ink);
 }
+
+#[cfg(test)]
+#[path = "draw_tests.rs"]
+mod tests;
 
 /// The source ruler: `source` at its left, ticks and Min:Secs labels where the mapping places the
 /// source's seconds (it moves with a slip and scales with the rate).

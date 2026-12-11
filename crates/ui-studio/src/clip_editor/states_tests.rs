@@ -161,6 +161,13 @@ fn the_header_format_follows_the_probe_state() {
         assert_eq!((r.l().probe.as_str(), r.l().format.as_str()), ("pending", "stereo"), "{ppp}x: pending");
         assert_eq!(r.l().file_full, "breaks_120.wav · stereo · 0:08.000", "{ppp}x: channels and length only");
         assert!(r.app.clip_editor.probes.pending(), "the editor asked nothing more: the held read is the one");
+        assert!(r.l().probe_repaint, "{ppp}x: a pending read repaints at first");
+        // N1: past the bound (stepped UI time, 1/60 s a frame) the pane stops asking for repaints
+        // and keeps showing the pending state.
+        let mut r = r;
+        r.frames((super::draw::PROBE_REPAINT_SECS * 60.0) as usize + 30);
+        assert!(!r.l().probe_repaint, "{ppp}x: no repaint loop on a held read");
+        assert_eq!(r.l().probe, "pending", "{ppp}x: still pending");
         drop(release);
     }
 }

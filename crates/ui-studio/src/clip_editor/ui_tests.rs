@@ -58,25 +58,93 @@ fn mixed() -> (R, ClipId, ClipId) {
 /// (several selected) leaves the editor where it is.
 #[test]
 fn the_editor_follows_a_single_clip_selection() {
-    let (r, b, m) = mixed();
-    let mut r = r.open();
-    let rb = r.clip_rect(b);
-    r.frames(40);
-    r.click(mid(rb));
-    assert_eq!(r.l().clip, Some(b.0), "a click on another audio clip shows it");
-    let rm = r.clip_rect(m);
-    r.frames(40);
-    r.click(mid(rm));
-    assert!(r.app.keys_shown() && r.app.keys.clip == Some(m), "a MIDI clip switches to the piano roll");
-    assert!(!r.app.audio_editor_shown());
-    let ra = r.clip_rect(r.clip);
-    r.frames(40);
-    r.click(mid(ra));
-    assert!(r.app.audio_editor_shown() && r.l().clip == Some(r.clip.0), "back to the audio editor");
-    r.frames(40);
-    r.click_mods(mid(rb), 1, json!({"shift": true}));
-    assert_eq!(r.app.engine.session().edit.selected_clips.len(), 2);
-    assert_eq!(r.l().clip, Some(r.clip.0), "several selected: the editor stays");
+    for ppp in SCALES {
+        let (r, b, m) = mixed();
+        let mut r = r.ppp(ppp).open();
+        assert!(r.l().active, "{ppp}x: a double-click gives the editor the keyboard");
+        let rb = r.clip_rect(b);
+        r.frames(40);
+        r.click(mid(rb));
+        assert_eq!(r.l().clip, Some(b.0), "{ppp}x: a click on another audio clip shows it");
+        // The content follows; the keyboard stays with the arrangement (ADR 0067 7.1, B1).
+        assert!(!r.l().active, "{ppp}x: following does not take the keyboard");
+        let (view, spp) = (r.l().view, r.app.engine.session().edit.zoom.samples_per_px);
+        r.key("Plus", json!({}));
+        assert_eq!(r.l().view, view, "{ppp}x: + is not the editor's after a follow");
+        assert!(r.app.engine.session().edit.zoom.samples_per_px < spp, "{ppp}x: + zooms the arrangement");
+        // And back, so the clips stay where the clicks below expect them.
+        r.key("Minus", json!({}));
+        assert_eq!(r.app.engine.session().edit.zoom.samples_per_px, spp, "{ppp}x: − zooms the arrangement back");
+        r.key("Escape", json!({}));
+        assert!(r.app.engine.session().edit.selected_clips.is_empty(), "{ppp}x: Escape is the arrangement's Select None");
+        let rm = r.clip_rect(m);
+        r.frames(40);
+        r.click(mid(rm));
+        assert!(r.app.keys_shown() && r.app.keys.clip == Some(m), "{ppp}x: a MIDI clip switches to the piano roll");
+        assert!(!r.app.audio_editor_shown());
+        assert!(!r.app.keys.active, "{ppp}x: the piano roll does not take the keyboard on a follow");
+        let ra = r.clip_rect(r.clip);
+        r.frames(40);
+        r.click(mid(ra));
+        assert!(r.app.audio_editor_shown() && r.l().clip == Some(r.clip.0), "{ppp}x: back to the audio editor");
+        assert!(!r.l().active);
+        r.frames(40);
+        r.click_mods(mid(rb), 1, json!({"shift": true}));
+        assert_eq!(r.app.engine.session().edit.selected_clips.len(), 2);
+        assert_eq!(r.l().clip, Some(r.clip.0), "{ppp}x: several selected: the editor stays");
+        // Delete after a follow to the MIDI clip removes that clip from the session.
+        r.frames(40);
+        r.click(mid(r.clip_rect(m)));
+        r.key("Delete", json!({}));
+        assert!(r.app.engine.session().find_clip(m).is_none(), "{ppp}x: Delete removes the clicked MIDI clip");
+    }
+}
+
+/// The piano roll's own regression (B1): with the roll on MIDI clip A, a click on MIDI clip B in
+/// the arrangement shows B, and Delete, Ctrl+A, Ctrl+D, Up and Escape go to the arrangement.
+#[test]
+fn a_followed_piano_roll_leaves_the_arrangement_its_keys() {
+    for ppp in SCALES {
+        let mut s = Session::default();
+        let inst = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+        let mut ids = Vec::new();
+        for k in 0..2 {
+            let id = s.new_clip_id();
+            let mut seq = transit_midi::Sequence::default();
+            seq.notes.push(transit_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 240 });
+            transit_engine::edit::place_clip(&mut s, inst, Clip::midi(id, "m", (1 + 2 * k) * BAR, BAR, seq));
+            ids.push(id);
+        }
+        let src = super::rig::add_source(&mut s, "x.wav", super::rig::ramp(1, 1000));
+        let mut r = R::with(s, inst, ids[0], src).ppp(ppp);
+        r.double_click(ids[0]);
+        assert!(r.app.keys_shown() && r.app.keys.active, "{ppp}x: the double-click gives the roll the keyboard");
+        r.frames(40);
+        r.click(mid(r.clip_rect(ids[1])));
+        assert_eq!(r.app.keys.clip, Some(ids[1]), "{ppp}x: the roll follows to B");
+        assert!(!r.app.keys.active, "{ppp}x: and leaves the keyboard with the arrangement");
+        // Up: a note selected in the roll does not move.
+        let notes = |r: &R| match &r.app.engine.session().find_clip(ids[1]).unwrap().1.content {
+            transit_model::ClipContent::Midi { sequence } => sequence.notes.clone(),
+            _ => Vec::new(),
+        };
+        let before = notes(&r);
+        r.app.keys.selection = before.clone();
+        r.key("ArrowUp", json!({}));
+        assert_eq!(notes(&r), before, "{ppp}x: Up is not the roll's");
+        r.app.keys.selection.clear();
+        let count = |r: &R| r.app.engine.session().tracks.iter().map(|t| t.clips().len()).sum::<usize>();
+        r.key("D", json!({"cmd": true}));
+        assert_eq!(count(&r), 3, "{ppp}x: Ctrl+D duplicates the selected clip");
+        r.key("A", json!({"cmd": true}));
+        assert_eq!(r.app.engine.session().edit.selected_clips.len(), 3, "{ppp}x: Ctrl+A selects every clip");
+        r.key("Escape", json!({}));
+        assert!(r.app.engine.session().edit.selected_clips.is_empty() && r.app.keys_shown(), "{ppp}x: Escape is Select None; the roll stays");
+        r.frames(40);
+        r.click(mid(r.clip_rect(ids[1])));
+        r.key("Delete", json!({}));
+        assert!(r.app.engine.session().find_clip(ids[1]).is_none(), "{ppp}x: Delete removes B");
+    }
 }
 
 /// The open mark (ADR 0067 decision 8): a 2 point bar inside the bottom of the clip the audio

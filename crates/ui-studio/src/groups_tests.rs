@@ -546,6 +546,10 @@ fn two_group_headers_are_refused_and_grouping_keeps_every_group_contiguous() {
     t.click(c, json!({"cmd": true}));
     t.key("G", json!({"cmd": true}));
     assert_eq!(t.groups().len(), 3, "{:?} {}", t.order(), t.app.status);
+    // The new group holds exactly B and C (the click now reaches C's header).
+    let g3 = t.groups().into_iter().find(|g| *g != g1 && *g != g2).unwrap();
+    let members: Vec<TrackId> = t.app.engine.session().tracks.iter().filter(|x| x.folder == Some(g3)).map(|x| x.id).collect();
+    assert_eq!(members, [t.b, t.c], "the third group's members");
     assert!(
         t.app.engine.session().tracks.iter().all(|x| x.folder.is_none_or(|f| t.app.engine.session().track(f).is_some_and(|f| f.folder.is_none())))
     );

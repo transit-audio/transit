@@ -61,6 +61,8 @@ pub struct ClipEditorState {
     pub reveal: bool,
     pub gesture: Option<Gesture>,
     pub probes: Probes,
+    /// When the pane first saw a format read pending (UI time), for the repaint bound (N1).
+    pub probe_since: Option<f64>,
     pub layout: Layout,
 }
 
@@ -112,6 +114,8 @@ pub struct Layout {
     /// `missing`, `unsaved`).
     pub format: String,
     pub probe: String,
+    /// The pane asks for repaints while a read is pending (only for a bounded time).
+    pub probe_repaint: bool,
     pub zoom_button: Option<R4>,
     pub snap: R4,
     pub snap_text: String,
@@ -269,7 +273,7 @@ impl StudioApp {
 
     /// A click selected exactly `clip`: while the Editor is open it shows that clip, by its kind
     /// (ADR 0056 decision 1.4). A MIDI clip already open among several comes to the front and the
-    /// group stays.
+    /// group stays. Neither editor takes the keyboard on a follow.
     pub fn editor_follow(&mut self, clip: ClipId) {
         if !self.editor_shown() {
             return;
@@ -289,6 +293,12 @@ impl StudioApp {
             self.clip_editor.empty = false;
             self.open_keys(clip);
         }
+        // The content follows, the keyboard does not: the click was in the arrangement, which
+        // keeps its keys (ADR 0067 decision 7.1, "leave the editor: click the arrangement"). The
+        // open paths hand an editor the keyboard for a double-click or Ctrl+Alt+K; a follow takes
+        // it back here, after them.
+        self.clip_editor.active = false;
+        self.keys.active = false;
     }
 }
 

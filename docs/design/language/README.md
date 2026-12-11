@@ -403,6 +403,7 @@ Every icon the app draws is a Lucide glyph (lucide-static 1.50.0, ISC, unmodifie
 | Dices | `dices` | The Sampler's round-robin seed reroll | 14 | `text.muted` |
 | Link | `link` | MIDI Mappings target picker: a target that already has a mapping | 11 | `text.faint` |
 | Unlink | `unlink` | MIDI Mappings Target cell: a mapping whose device is gone from its slot | 13 | `text.muted` |
+| Scan | `scan` | The audio clip editor's Zoom to Clip (26 square button) | 14 | `text.muted` |
 
 The unsaved-changes marker in the menu bar is a 6 px dot painted in `text`, not a glyph.
 
