@@ -10,6 +10,7 @@ impl Sender {
     /// counting clock ticks sent successfully (a tick that faults its port counts).
     pub fn dispatch(&mut self, now_ns: u64, send: &mut dyn FnMut(&Wire) -> Outcome) -> usize {
         let mut attempts = 0;
+        self.readout = now_ns;
         for i in 0..self.ports.len() {
             self.prepare_clock(i, now_ns);
         }

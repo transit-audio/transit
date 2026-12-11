@@ -101,8 +101,8 @@ const SPAN_REACH: u64 = 4;
 
 /// The most runs a port keeps: the current one and the records behind it whose crossings are still
 /// to come (records arrive up to one output latency plus compensation plus output delay before
-/// their frame). A record that would exceed it drops the newest run queued before it, a reported
-/// preparation gap ([`PortClock::queue`]).
+/// their frame). A record that would exceed it drops the newest run queued before it, whose clocks
+/// it then sends as a bridge (ADR 0066 section 6, [`PortClock::queue`]).
 const RUNS: usize = 8;
 
 /// A crossing of the running clock a waiting Pattern device receives may lie this far after the
@@ -118,6 +118,38 @@ const CATCH_UP: u32 = 6;
 
 /// One crossing of a run: deadline, local period, device frame.
 type RunTick = (u64, f64, u64);
+
+/// ADR 0066 section 6, the run limit: the clocks of a span whose run was dropped at the [`RUNS`]
+/// limit, sent before the crossings of the run that carries them (the one whose record dropped
+/// it), so the receiver's count is kept. Their deadlines are evenly spaced from `from` (the
+/// dropped run's first unsent crossing, or the next clock of a bridge it carried) to `to` (the
+/// carrier's record boundary), each then clamped as any running crossing. They belong to the span
+/// before the carrier: no unsent start of the carrier holds them, and a transport byte waits behind
+/// them ([`PortClock::current_ended`]).
+#[derive(Clone, Copy, Debug, Default)]
+struct Bridge {
+    count: i64,
+    sent: i64,
+    from: f64,
+    to: f64,
+    /// The local period the clamp and the lateness check take for each clock: the spacing (the
+    /// dropped span's mean period), or, when the span has no length, the dropped run's own period.
+    period: f64,
+    /// The worker's readout when the run was dropped: no clock of the bridge is due before it.
+    read_ns: u64,
+}
+
+impl Bridge {
+    /// Clocks still to send.
+    fn left(&self) -> i64 {
+        self.count - self.sent
+    }
+
+    /// The grid deadline of clock `j` (0-based).
+    fn deadline(&self, j: i64) -> f64 {
+        self.from + (self.to - self.from) * j as f64 / self.count as f64
+    }
+}
 
 /// The crossings of one applied record.
 pub(super) struct Run {
@@ -143,6 +175,11 @@ pub(super) struct Run {
     cap: Option<i64>,
     /// It continues the run before it: it never sends a crossing that run reached.
     continuous: bool,
+    /// A continuous run whose numbering continued a run dropped at the run limit that had begun at
+    /// a discontinuity (a carried, start, locate or wrap run, or one renumbered so itself): it
+    /// continues that run's numbering, carried by its bridge, not the runs still before it in the
+    /// queue (ADR 0066 section 6).
+    renumbered: bool,
     /// It continues the clock across a discontinuity that sends no transport byte (a Pattern wrap or
     /// playing locate, ADR 0043 amendment 2026-12-09 (2), item 3, "At a discontinuity with no
     /// transport byte"): its crossings are its own record's from the first at or after the new
@@ -170,6 +207,8 @@ pub(super) struct Run {
     /// The worker's readout when the record that began the run was read (ADR 0066 section 6: no
     /// crossing of a recovery is due before the record that put the run behind was read).
     read_ns: u64,
+    /// The clocks of a dropped run's span it sends before its own crossings ([`Bridge`]).
+    bridge: Bridge,
 }
 
 impl Run {
@@ -189,6 +228,7 @@ impl Run {
             end,
             cap: None,
             continuous,
+            renumbered: false,
             carried: false,
             grow: false,
             started: false,
@@ -196,6 +236,7 @@ impl Run {
             catch_up: false,
             offset: 0,
             read_ns: 0,
+            bridge: Bridge::default(),
         }
     }
 
@@ -223,9 +264,52 @@ impl Run {
         self.prog(0).is_none_or(|prog| prog.crossing(k) >= self.end)
     }
 
-    /// Every crossing of this run has been sent.
+    /// Every crossing of this run, and every clock of its bridge, has been sent.
     fn exhausted(&self) -> bool {
-        self.exhausted_at(self.k)
+        self.bridge.left() <= 0 && self.exhausted_at(self.k)
+    }
+
+    /// The next clock of its bridge, if one is left: deadline (capped as the run's crossings are)
+    /// and the period it is checked with ([`Bridge`]).
+    fn bridge_tick(&self) -> Option<(u64, f64)> {
+        let b = &self.bridge;
+        if b.left() <= 0 {
+            return None;
+        }
+        let deadline = b.deadline(b.sent).ceil();
+        let deadline = self.cap.map_or(deadline, |cap| deadline.min(cap as f64));
+        Some((deadline.max(0.0) as u64, b.period))
+    }
+
+    /// ADR 0066 section 6, the run limit: this run (the newest queued) is dropped to make room for
+    /// `incoming`. The crossings it would still send before `incoming`'s frame under its own
+    /// progression (none for a run whose transport start is unsent: they were never to be counted),
+    /// plus the clocks left of a bridge it carries, become `incoming`'s bridge: as many clocks,
+    /// evenly spaced from its first unsent one to `incoming`'s boundary deadline. `None` when they
+    /// cannot be counted or timed (no presentation mapping): a reported gap, as before the record.
+    fn bridge_into(&self, incoming: &Run, delay_ns: i64, now_ns: u64) -> Option<Bridge> {
+        let carried = self.bridge.left().max(0);
+        let own = if self.awaits {
+            0
+        } else {
+            let prog = self.prog(delay_ns)?;
+            let end = self.end.min(prog.position_at_frame(incoming.anchor.output_frame));
+            (prog.first_crossing_at_or_after(end) - self.k).max(0)
+        };
+        let count = carried + own;
+        if count == 0 {
+            return Some(Bridge::default());
+        }
+        let (from, period) = if carried > 0 {
+            (self.bridge.deadline(self.bridge.sent), self.bridge.period)
+        } else {
+            let (deadline, period, _) = self.tick(self.k, delay_ns)?;
+            (deadline as f64, period)
+        };
+        let to = Progression::new(&incoming.anchor, &incoming.map, delay_ns)?.boundary()? as f64;
+        let spacing = (to - from) / count as f64;
+        let period = if spacing.is_finite() && spacing >= 1.0 { spacing } else { period };
+        Some(Bridge { count, sent: 0, from, to: to.max(from), period, read_ns: now_ns })
     }
 
     /// A running span: when it republishes this run's progression (the same transport epoch, rates,
@@ -246,16 +330,19 @@ impl Run {
     }
 
     /// The deadline and period of the last tick this run still has to send before its end (its end
-    /// set by a record), if any.
+    /// set by a record), if any: its own last crossing, else the last clock of its bridge.
     fn last_tick(&self, delay_ns: i64) -> Option<(u64, f64)> {
+        let b = &self.bridge;
+        let bridged = (b.left() > 0).then(|| (b.deadline(b.count - 1).ceil().max(0.0) as u64, b.period));
         if !self.end.is_finite() {
-            return None;
+            return bridged;
         }
-        let last = self.prog(0)?.first_crossing_at_or_after(self.end).saturating_sub(1);
+        let Some(prog) = self.prog(0) else { return bridged };
+        let last = prog.first_crossing_at_or_after(self.end).saturating_sub(1);
         if last < self.k {
-            return None;
+            return bridged;
         }
-        self.tick(last, delay_ns).map(|(deadline, period, _)| (deadline, period))
+        self.tick(last, delay_ns).map(|(deadline, period, _)| (deadline, period)).or(bridged)
     }
 
     /// `event` (a record with no presentation mapping) with an approximate one: its frame mapped
@@ -338,6 +425,13 @@ impl Runs {
         self.head = 0;
     }
 
+    /// The first run (in order) with clocks of its bridge left: the one whose bridge clock the port
+    /// sends next.
+    fn bridging_mut(&mut self) -> Option<&mut Run> {
+        let index = (0..self.len).find(|&i| self.get(i).is_some_and(|r| r.bridge.left() > 0))?;
+        self.slots[(self.head + index) % RUNS].as_mut()
+    }
+
     fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -416,14 +510,15 @@ impl PortClock {
     pub(super) fn running(&self) -> bool {
         let Some(front) = self.runs.front() else { return false };
         let fresh = !front.started && !front.continuous && !front.carried && self.last_cross.is_none();
-        front.started || (self.runs.len > 1 && !fresh)
+        front.started || front.bridge.sent > 0 || (self.runs.len > 1 && !fresh)
     }
 
     /// The current run (the next running tick the port sends belongs to it) was ended by a record
-    /// that stops or jumps (its deadlines capped at that record's boundary): its remaining crossings
-    /// are owed before any transport message ([`Sender::owed_tick`]).
+    /// that stops or jumps (its deadlines capped at that record's boundary), or its next tick is a
+    /// clock of its bridge (the span before its own record): its remaining crossings are owed before
+    /// any transport message ([`Sender::owed_tick`]).
     pub(super) fn current_ended(&self) -> bool {
-        self.current().is_some_and(|(run, ..)| run.cap.is_some() && !run.awaits)
+        self.current().is_some_and(|(run, ..)| (run.cap.is_some() && !run.awaits) || run.bridge.left() > 0)
     }
 
     /// The port's output delay changed (only while stopped): its idle position is dropped, so it
@@ -456,7 +551,9 @@ impl PortClock {
         }
         if let (Some(done), Some(next)) = (done, self.runs.front_mut()) {
             if next.continuous {
-                next.k = next.k.max(done.k);
+                if !next.renumbered {
+                    next.k = next.k.max(done.k);
+                }
                 next.catch_up |= done.catch_up;
                 next.offset = next.offset.max(done.offset);
             } else if next.carried {
@@ -466,20 +563,20 @@ impl PortClock {
         self.idle_until = None;
     }
 
-    /// The current run (the first one with a crossing left), the crossing it sends next, and what a
-    /// continuous run takes over from the runs before it ([`Self::promote`]): whether it catches up,
-    /// and its constant lateness.
+    /// The current run (the first one with a bridge clock or a crossing left: a bridge's clocks go
+    /// first), the crossing it sends next, and what a continuous run takes over from the runs before
+    /// it ([`Self::promote`]): whether it catches up, and its constant lateness.
     fn current(&self) -> Option<(&Run, i64, bool, u64)> {
         let (mut reached, mut catch_up, mut offset) = (i64::MIN, false, 0);
         for run in self.runs.iter() {
             let (k, c, o) = if run.continuous {
-                (run.k.max(reached), run.catch_up || catch_up, run.offset.max(offset))
+                (if run.renumbered { run.k } else { run.k.max(reached) }, run.catch_up || catch_up, run.offset.max(offset))
             } else if run.carried {
                 (run.k, run.catch_up, run.offset.max(offset))
             } else {
                 (run.k, run.catch_up, run.offset)
             };
-            if !run.exhausted_at(k) {
+            if run.bridge.left() > 0 || !run.exhausted_at(k) {
                 return Some((run, k, c, o));
             }
             (reached, catch_up, offset) = (k, c, o);
@@ -487,16 +584,27 @@ impl PortClock {
         None
     }
 
-    /// Queue `run` behind the others. With the queue full the newest run queued is dropped first:
-    /// its crossings are a preparation gap (returns true), never a bunched or reordered tick.
-    fn queue(&mut self, run: Run) -> bool {
+    /// Queue `run` behind the others. With the queue full the newest run queued is dropped first,
+    /// but not its clocks (ADR 0066 section 6, the run limit): those it would still send before
+    /// `run`'s frame, with any bridge it carried, become `run`'s bridge ([`Run::bridge_into`]),
+    /// never a bunched or reordered tick. Returns true only when they could not be counted or timed
+    /// (a reported preparation gap).
+    fn queue(&mut self, mut run: Run, delay_ns: i64, now_ns: u64) -> bool {
         self.ran_out = None;
-        let full = self.runs.len == RUNS;
-        if full {
-            self.runs.pop_back();
+        let mut gap = false;
+        if self.runs.len == RUNS
+            && let Some(dropped) = self.runs.pop_back()
+        {
+            // The incoming run was numbered against the dropped one; one that began at a
+            // discontinuity started a numbering of its own, which the incoming run continues.
+            run.renumbered = !dropped.continuous || dropped.renumbered;
+            match dropped.bridge_into(&run, delay_ns, now_ns) {
+                Some(bridge) => run.bridge = bridge,
+                None => gap = true,
+            }
         }
         self.runs.push_back(run);
-        full
+        gap
     }
 
     /// The spacing floor of a new run's first tick: half a period after the last tick sent, and
@@ -565,6 +673,8 @@ pub(super) struct Tick {
     mandated: Option<u64>,
     /// Sending it ends the recovery: its mandated deadline is its grid deadline.
     ends_recovery: bool,
+    /// A clock of a run's bridge ([`Bridge`]), not one of its own crossings.
+    bridge: bool,
 }
 
 impl Sender {
@@ -730,9 +840,15 @@ impl Sender {
             return None;
         }
         let delay = p.config.delay_ns();
-        // The current run (one behind exhausted runs is promoted at the next preparation).
-        let run = p.clock.current().filter(|(r, ..)| !r.awaits).and_then(|(r, k, catch_up, offset)| {
-            let (deadline, period, frame) = r.tick(k, delay)?;
+        // The current run (one behind exhausted runs is promoted at the next preparation): a clock of
+        // its bridge first (never held by its own unsent start: it belongs to the span before), then
+        // its own crossings.
+        let run = p.clock.current().filter(|(r, ..)| !r.awaits || r.bridge.left() > 0).and_then(|(r, k, catch_up, offset)| {
+            let bridge = r.bridge_tick();
+            let (deadline, period, frame) = match bridge {
+                Some((deadline, period)) => (deadline, period, None),
+                None => r.tick(k, delay).map(|(deadline, period, frame)| (deadline, period, Some(frame)))?,
+            };
             // While a Pattern start's Start is unsent, the running clock its device waits with sends
             // no crossing after that Start (a crossing within a frame's rounding of it goes just
             // before it); its later crossings end with that Start ([`PortClock::end_waiting`]).
@@ -741,24 +857,31 @@ impl Sender {
                 Some(start) => deadline.min(start),
                 None => deadline,
             };
-            Some(Tick {
+            let own = bridge.is_none();
+            let tick = Tick {
                 deadline,
                 due: deadline,
                 period,
                 idle: None,
-                frame: Some(frame),
-                catch_up,
+                frame,
+                catch_up: catch_up && own,
                 offset,
                 approximate: r.approximate,
-                jump: r.carried && !r.started,
-                grow: r.grow && !r.started,
+                jump: own && r.carried && !r.started,
+                grow: own && r.grow && !r.started,
                 mandated: None,
                 ends_recovery: false,
-            })
-            .map(|tick| {
-                // The grid deadline of the run's own previous crossing, under the same progression.
+                bridge: !own,
+            };
+            // The grid deadline before this tick's, under the same progression: the bridge's previous
+            // clock (one spacing before its first), or the run's own previous crossing.
+            Some(if own {
                 let g_prev = r.tick(k.saturating_sub(1), delay).map(|(d, ..)| d as f64);
                 Self::clamped(p, tick, g_prev, r.read_ns, !r.continuous && !r.started)
+            } else {
+                let b = &r.bridge;
+                let g_prev = b.deadline(b.sent) - (b.to - b.from) / b.count as f64;
+                Self::clamped(p, tick, Some(g_prev), b.read_ns, false)
             })
         });
         let idle = p.clock.idle.filter(|_| self.idle_eligible(i)).and_then(|j| {
@@ -776,6 +899,7 @@ impl Sender {
                 grow: false,
                 mandated: None,
                 ends_recovery: false,
+                bridge: false,
             })
         });
         let tick = match (run, idle) {
@@ -805,9 +929,9 @@ impl Sender {
     /// grid gives it; `g_prev` the grid deadline of the crossing before it under the same
     /// progression, `read_ns` when the record that gave it was read, `first_of_jump` the first
     /// crossing of a run that began at a discontinuity, which keeps ADR 0043's rules). Every crossing
-    /// of a run that continues the run before it (a Tempo, Basis, speed or loop run), and every later
-    /// crossing of a run that began at a discontinuity, is due at its clamped deadline: never earlier
-    /// than half the smaller of the two
+    /// of a run that continues the run before it (a Tempo, Basis, speed or loop run, or a bridge),
+    /// and every later crossing of a run that began at a discontinuity, is due at its clamped
+    /// deadline: never earlier than half the smaller of the two
     /// local periods after the last tick sent, and, while the last tick sent was ahead of its grid,
     /// never later than twice the larger. A crossing that cannot be sent by its grid deadline (its
     /// clamped deadline, or the time its record was read, is later) begins a recovery; during it each
@@ -943,6 +1067,17 @@ impl Sender {
         if let Some(j) = tick.idle {
             p.clock.idle = Some(j + 1);
             p.clock.last_cross = None;
+        } else if tick.bridge {
+            // A bridge clock: its run's own crossings and start are untouched. Its instant is its
+            // deadline less the output delay (an evenly spaced clock has no session position).
+            if let Some(run) = p.clock.runs.bridging_mut() {
+                run.bridge.sent += 1;
+            }
+            p.clock.last_cross = Some((i128::from(tick.deadline) - i128::from(delay)) * FX + i128::from(offset) * FX);
+            p.clock.idle = None;
+            while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) {
+                p.clock.promote();
+            }
         } else {
             while p.clock.runs.len > 1 && p.clock.runs.front().is_some_and(Run::exhausted) {
                 p.clock.promote();
@@ -1034,6 +1169,7 @@ impl Sender {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn clock_begin(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, k: i64, boundary: i64, awaits: bool, initial: bool) {
         let stop_owed = self.queued_stop(i).is_some();
+        let now = self.readout;
         let Some(p) = self.ports.get_mut(i) else { return };
         if !p.config.clock {
             return;
@@ -1046,7 +1182,8 @@ impl Sender {
         if !p.clock.runs.front().is_some_and(|r| r.started) {
             p.clock.runs.clear();
         }
-        if p.clock.queue(run) {
+        let delay = p.config.delay_ns();
+        if p.clock.queue(run, delay, now) {
             p.counts.gaps += 1;
         }
         p.clock.idle_until = from_stopped.then(|| u64::try_from(boundary).unwrap_or(0));
@@ -1084,7 +1221,7 @@ impl Sender {
         run.approximate = approximate;
         run.read_ns = now_ns;
         if let Some(p) = self.ports.get_mut(i)
-            && p.clock.queue(run)
+            && p.clock.queue(run, p.config.delay_ns(), now_ns)
         {
             p.counts.gaps += 1;
         }
@@ -1117,7 +1254,7 @@ impl Sender {
         run.approximate = approximate;
         run.read_ns = now_ns;
         if let Some(p) = self.ports.get_mut(i)
-            && p.clock.queue(run)
+            && p.clock.queue(run, p.config.delay_ns(), now_ns)
         {
             p.counts.gaps += 1;
         }
