@@ -684,3 +684,49 @@ fn a_re_anchor_and_a_carry_on_a_track_of_two_thousand_midi_clips_are_linear_in_i
     assert!(c.own.holding());
     assert!(steps <= 2 * N as u64 + 2, "the carry over an inserted clip: {steps} comparisons for {N} clips");
 }
+
+/// ADR 0057's bound over what a consumer got: in any 512 frames at most 512 events, at most 384 of
+/// them not releases (note-offs and pedal values below 64 here).
+fn within_the_event_bound(got: &Got, label: &str) {
+    let release =
+        |e: &Ev| matches!(e, Ev::Off(_)) || matches!(e, Ev::Cc(cc, v, _) if *v < 64 && matches!(*cc, CC_SUSTAIN | CC_SOSTENUTO | CC_SOFT | CC_HOLD2));
+    for &(_, f, _) in got {
+        let window = got.iter().filter(|g| g.1 <= f && g.1 + 512 > f);
+        let (all, non) = window.fold((0, 0), |(a, n), g| (a + 1, n + usize::from(!release(&g.2))));
+        assert!(all <= 512 && non <= 384, "{label}: {all} events, {non} not releases, in the 512 frames to {f}");
+    }
+}
+
+/// Section 3: the owed delivery counts the block's own events. 384 owed controller points fill the
+/// window's non-release room at the boundary; notes the new plan places in the next 300 frames
+/// (on time) then wait, in order, until the window has room, instead of going past ADR 0057's
+/// bound: every note once, on before off, after the points, the bound held in every 512 frames.
+/// Base failure: the on-time note-ons go in the window that holds the 384 points (385 or more non
+/// releases in 512 frames). Control: the room test in `owned_events`' on-time walk removed.
+#[test]
+fn a_dense_block_after_an_owed_backlog_waits_for_the_window_and_keeps_its_order() {
+    let ctrls = (0..384).map(|i| cc(3_700, 1, i % 128)).collect();
+    // On time under the new plan: its edge R' - o is tick 3744, a tick is 50 samples at 60 BPM.
+    let notes = (0..6).map(|k| note(70 + k as u8, 3_746 + k, 1)).collect();
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (96_000, converted(&old, &new, 96_000));
+    for block in BLOCKS {
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        c.re_anchor(&old, &new, r, at);
+        c.play(&new, at, at + 4096, block);
+        let label = format!("block {block}");
+        within_the_event_bound(&c.got, &label);
+        let got = c.events();
+        assert_eq!(got.iter().filter(|e| matches!(e, Ev::Cc(1, ..))).count(), 384, "{label}: every point");
+        let last_point = got.iter().rposition(|e| matches!(e, Ev::Cc(1, ..))).unwrap();
+        for k in 0..6u8 {
+            let on: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::On(70 + k)).map(|(i, _)| i).collect();
+            let off: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::Off(70 + k)).map(|(i, _)| i).collect();
+            assert_eq!((on.len(), off.len()), (1, 1), "{label}: note {} once: {got:?}", 70 + k);
+            assert!(last_point < on[0] && on[0] < off[0], "{label}: note {} after the points, on before off", 70 + k);
+        }
+    }
+}

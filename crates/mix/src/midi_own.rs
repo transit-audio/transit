@@ -14,8 +14,10 @@
 //! Cursors are set inside the adoption that re-anchors ([`MixEngine::re_anchor`]), only on a
 //! track where some clip's events change side; carried across later adoptions by clip identity (a
 //! clip edited or removed meanwhile retires its cursor: its backlog is discarded, its held pedals
-//! are released and the #556 edit release ends its notes); dropped once nothing is owed and nothing
-//! sent lies ahead of the render position; cleared by a jump, a Stop or a recording latch.
+//! are released and the #556 edit release ends its notes); dropped once nothing is owed, nothing
+//! sent lies ahead of the render position and a window has passed since the last owed event (so
+//! the events after a backlog are counted in the window too); cleared by a jump, a Stop or a
+//! recording latch.
 //!
 //! Storage: one [`MidiOwnership`] per consumer of a track's clip events: the instrument path's
 //! (with its MIDI effect chain, and a rack member's view of its rack's clips) in the track's strip,
@@ -137,6 +139,9 @@ pub struct MidiOwnership {
     /// Cursors are in force.
     holding: bool,
     window: EventWindow,
+    /// The render frame of the last owed event sent: the cursors stay in force until a whole window
+    /// has passed after it, so the events that follow a backlog stay within the window's bound.
+    last_owed: Option<u64>,
     /// Pedal slots a retired clip held down: the track's own, then its rack's. Released at the
     /// first frame of the next block.
     retired: [u64; 2],
@@ -333,6 +338,7 @@ impl MidiOwnership {
     pub fn clear(&mut self) {
         self.slots.iter_mut().for_each(|c| *c = None);
         self.holding = false;
+        self.last_owed = None;
         self.retired = [0; 2];
         self.time_offset = 0;
         self.jumped = false;
@@ -428,6 +434,7 @@ impl MidiOwnership {
     /// cursor. Bounded by the clips holding cursors and their events.
     pub(crate) fn carry_into(&self, shell: &mut MidiOwnership, old: &Session, new: &Session, id: TrackId) {
         shell.window = self.window;
+        shell.last_owed = self.last_owed;
         shell.retired = self.retired;
         shell.holding = false;
         // The external output's time offset goes on, unless the track left or changed its timebase
@@ -585,7 +592,8 @@ fn same_music(old: &Session, ot: &Track, oc: &Clip, new: &Session, nt: &Track, n
 /// exactly today's events ([`crate::midi::sorted_clip_events`] with the rack's merged). With
 /// cursors: first the pending releases of a retired clip's pedals, then the owed events at offset
 /// 0 as the event window allows, then (when nothing owed waits) the block's unsent events at their
-/// offsets. `frame` is the render frame of offset 0. No allocation, no lock: the audio thread.
+/// offsets as the window allows at each one's frame (the first it has no room for, and everything
+/// after it, owed at the next block). `frame` is the render frame of offset 0. No allocation, no lock: the audio thread.
 pub(crate) fn owned_events(
     s: &Session,
     t: &Track,
@@ -638,6 +646,7 @@ pub(crate) fn owned_events(
                         }
                         deliver(0, item.rack, item.event);
                         o.note(frame, &item.event);
+                        o.last_owed = Some(frame);
                     }
                     if let Some(Some(c)) = o.slots.get_mut(item.slot) {
                         c.advance(item.key);
@@ -650,7 +659,8 @@ pub(crate) fn owned_events(
             // The rest of the backlog waits, and the track's later events behind it.
             return;
         }
-        if !found && own.sent_behind(s, t, pos) {
+        let window_passed = own.last_owed.is_none_or(|f| frame >= f.saturating_add(WINDOW));
+        if !found && window_passed && own.sent_behind(s, t, pos) {
             own.clear();
         }
     }
@@ -659,15 +669,26 @@ pub(crate) fn owned_events(
             Some(Some(c)) => !c.sent(item.key),
             _ => true,
         };
-        walk(s, t, n, pos, end, own, keep, |o, item| {
-            deliver(usize::try_from(item.at - pos).unwrap_or(0), item.rack, item.event);
-            o.note(frame.saturating_add(u64::try_from(item.at - pos).unwrap_or(0)), &item.event);
+        // The block's own events count in the window too (section 3: "the block's other events
+        // counted"): one the window has no room for at its frame stops the walk, and it and the
+        // track's later events become owed at the next block, in order.
+        let all_went = walk(s, t, n, pos, end, own, keep, |o, item| {
+            let at = usize::try_from(item.at - pos).unwrap_or(0);
+            let f = frame.saturating_add(at as u64);
+            let (all, non) = o.window.room(f);
+            if all == 0 || (non == 0 && !is_release(&item.event)) {
+                return false;
+            }
+            deliver(at, item.rack, item.event);
+            o.note(f, &item.event);
             if let Some(Some(c)) = o.slots.get_mut(item.slot) {
                 c.advance(item.key);
             }
             true
         });
-        own.settle(s, t, end);
+        if all_went {
+            own.settle(s, t, end);
+        }
         return;
     }
     let mut plain = |at: usize, rack: bool, event: ClipEvent| {
