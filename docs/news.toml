@@ -370,3 +370,12 @@ bullets = [
   "Controllers now come before notes at the same position: a program change, bank select, pitch bend or sustain pedal on a note's tick reaches built-in instruments, CLAP and AU plug-ins and hardware synths before the note, in playback and every bounce, so a MIDI file that sets its sound at tick 0 plays its first note with that sound; polyphonic aftertouch follows its note. A clip that ends no longer lifts a sustain pedal that a later overlapping clip pressed on another MIDI channel of the same instrument (#791). Before you upgrade: a controller written on a note's own tick, meant to start just after the attack (for example a pitch bend), now applies before the note; move it one tick later. VST3 instruments are unchanged.",
   "Closing transit no longer leaves a frozen window: it keeps painting while transit shuts down, a \"Closing transit…\" dialog appears when closing takes a moment and names the plug-in it is waiting for, and the close asks about unsaved changes once (#789).",
 ]
+
+[[entries]]
+id = "landing-0c508855"
+kind = "landing"
+date = 2026-12-11T13:59:20Z
+url = "https://github.com/transit-audio/transit/compare/8ad3035043b12c8c453c6ab68172838470ee1330...0c508855d1486eea28e7b2bfc10d3ddfdb9a1d9a"
+bullets = [
+  "MIDI Monitor: an input that sends MIDI Clock now shows its tempo to a tenth of a BPM with a lock state on its port line: Acquiring while transit measures it (marked \"(measuring)\" at first), Locked once four beats in a row were steady, and Waiting, with the last measured tempo, when the clock stops arriving (#733).",
+]
