@@ -47,6 +47,7 @@ impl SourceSlot {
 pub struct OutputKey {
     /// The output's index among the plug-in's declared output buses, the main one included (the
     /// main is index 0, so a takeable output has index 1 or more; shown to a person as index + 1).
+    #[serde(default)]
     pub index: u32,
     /// The CLAP port's stable `id`, resolved first when present (decision 1.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
