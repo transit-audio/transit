@@ -54,6 +54,9 @@ mod event;
 pub mod fake;
 mod port;
 mod ring;
+mod sync_lane;
+#[cfg(test)]
+mod sync_lane_tests;
 #[cfg(test)]
 mod tests;
 mod transport;
@@ -64,6 +67,7 @@ pub use clock::{host_now_ns, host_ns_since, host_origin};
 pub use event::{InputEvent, is_release};
 pub use port::{BackendId, Direction, PortInfo, PortKey};
 pub use ring::{InputBoundary, InputConfig, InputConsumer, InputCounters, SeqCutoff};
+pub use sync_lane::{ClockPulse, SYNC_CAPACITY};
 pub use transport::{TRANSPORT_CAPACITY, TransportEnvelope, TransportSource};
 
 use backend::{Backend, InputConnection, OutputConnection};

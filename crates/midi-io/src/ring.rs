@@ -108,6 +108,9 @@ pub(crate) struct PortShared {
     completed: AtomicU64,
     /// Loss is sticky until control acknowledges it and captures a fresh cutoff.
     transport_lost: AtomicBool,
+    /// A Clock found the sync lane full (ADR 0043 amendment 2026-12-10 (2), item 1.2). Sticky until
+    /// the consumer takes it ([`InputConsumer::take_sync_loss`]).
+    sync_lost: AtomicBool,
     transport_disabled: AtomicBool,
     transport_sources: crate::transport::SourceFilter,
     /// Set by a [`PortWatcher`](crate::PortWatcher) when the port leaves the backend's list.
@@ -246,6 +249,7 @@ pub(crate) struct InputSink {
     transport: rtrb::Producer<crate::TransportEnvelope>,
     transport_framer: crate::transport::Framer,
     transport_published: u64,
+    sync: crate::sync_lane::SyncProducer,
     sysex_producer: rtrb::Producer<(u64, u32, [u8; 64])>,
     sysex_prefix: [u8; 64],
     sysex_total: u32,
@@ -273,12 +277,14 @@ impl InputSink {
         let (producer, consumer) = rtrb::RingBuffer::new(config.capacity.saturating_add(config.release_reserve));
         let (transport, transport_consumer) = rtrb::RingBuffer::new(crate::TRANSPORT_CAPACITY);
         let (sysex_producer, sysex_consumer) = rtrb::RingBuffer::new(64);
+        let (sync, sync_consumer) = crate::sync_lane::SyncProducer::new();
         let shared = Arc::new(PortShared::default());
         let sink = Self {
             producer,
             transport,
             transport_framer: crate::transport::Framer::default(),
             transport_published: 0,
+            sync,
             sysex_producer,
             sysex_prefix: [0; 64],
             sysex_total: 0,
@@ -298,7 +304,14 @@ impl InputSink {
         };
         (
             sink,
-            InputConsumer { consumer, transport: transport_consumer, sysex_consumer, shared: Arc::clone(&shared), origin: config.host_origin },
+            InputConsumer {
+                consumer,
+                transport: transport_consumer,
+                sync: sync_consumer,
+                sysex_consumer,
+                shared: Arc::clone(&shared),
+                origin: config.host_origin,
+            },
             shared,
         )
     }
@@ -316,6 +329,7 @@ impl InputSink {
         let published = self.shared.counters.delivered.load(Ordering::Relaxed);
         let sysex_published = self.sysex_published;
         let transport_published = self.transport_published;
+        let sync_published = self.sync.published;
         self.push_bytes(backend_time_us, host, data);
         self.shared.completed.store(self.next_seq, Ordering::Release);
         // Wake the consumer's worker after the ring holds the events (`unpark` is lock- and
@@ -323,7 +337,9 @@ impl InputSink {
         if (self.shared.counters.delivered.load(Ordering::Relaxed) != published
             || self.sysex_published != sysex_published
             || self.transport_published != transport_published
-            || self.shared.transport_lost.load(Ordering::Acquire))
+            || self.sync.published != sync_published
+            || self.shared.transport_lost.load(Ordering::Acquire)
+            || self.shared.sync_lost.load(Ordering::Acquire))
             && let Some(thread) = self.shared.wake.get()
         {
             thread.unpark();
@@ -490,7 +506,11 @@ impl InputSink {
 
     fn offer(&mut self, bytes: [u8; 3], len: usize, backend_time_us: u64, host_arrival_ns: u64) {
         let Some(seq) = self.sequence() else { return };
-        // Slice 3 adds Clock (F8) separately through its own bounded lane.
+        // Every Clock also goes to the port's own bounded sync lane (ADR 0043 amendment 2026-12-10
+        // (2), item 1.2), whatever happens to its copy in the main ring below.
+        if bytes[0] == 0xf8 && !self.sync.offer(seq, host_arrival_ns) {
+            self.shared.sync_lost.store(true, Ordering::Release);
+        }
         if matches!(bytes[0], 0xf2 | 0xfa..=0xfc) || self.shared.transport_sources.matches(bytes) {
             let mut wire = [0; 13];
             wire[..3].copy_from_slice(&bytes);
@@ -535,6 +555,7 @@ impl InputSink {
 pub struct InputConsumer {
     consumer: rtrb::Consumer<InputEvent>,
     transport: rtrb::Consumer<crate::TransportEnvelope>,
+    sync: rtrb::Consumer<crate::ClockPulse>,
     sysex_consumer: rtrb::Consumer<(u64, u32, [u8; 64])>,
     shared: Arc<PortShared>,
     origin: Instant,
@@ -544,6 +565,17 @@ impl InputConsumer {
     /// Pop a complete transport envelope from the independent control lane.
     pub fn pop_transport(&mut self) -> Option<crate::TransportEnvelope> {
         self.transport.pop().ok()
+    }
+
+    /// Pop the oldest Clock of the port's sync lane. Wait-free and allocation-free.
+    pub fn pop_clock(&mut self) -> Option<crate::ClockPulse> {
+        self.sync.pop().ok()
+    }
+
+    /// Whether a Clock found the sync lane full since the last call (and clear the flag). The lost
+    /// Clocks also show as a gap in [`ClockPulse::ordinal`](crate::ClockPulse::ordinal).
+    pub fn take_sync_loss(&self) -> bool {
+        self.shared.sync_lost.swap(false, Ordering::AcqRel)
     }
 
     /// Scan musical input and consume transport input in shared sequence order, once per copy.
