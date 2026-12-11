@@ -198,9 +198,11 @@ fn a_note_whose_on_and_off_share_a_sample_keeps_on_then_off_after_the_controller
     // 900 BPM at 8 kHz: 0.5556 samples a tick. Tick 1 and tick 2 both round to sample 1, so a
     // one-tick note on tick 1 starts and ends there. At sample 1: the earlier note's off (tick 0
     // to 1), the controller, then the zero-sample note on and its off, in that order.
-    let mut s = Session::default();
-    s.sample_rate = transit_time::SampleRate::new(8_000).unwrap();
-    s.tempo = transit_time::TempoMap::new(900.0, 4, 4).unwrap();
+    let mut s = Session {
+        sample_rate: transit_time::SampleRate::new(8_000).unwrap(),
+        tempo: transit_time::TempoMap::new(900.0, 4, 4).unwrap(),
+        ..Session::default()
+    };
     let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
     assert_eq!((s.tempo.tick_to_samples(1, s.sample_rate), s.tempo.tick_to_samples(2, s.sample_rate)), (1, 1));
     let seq = Sequence { notes: vec![note(60, 0, 1), note(62, 1, 1)], ctrls: vec![ctrl(1, CtrlKind::Cc(1), 9)] };
