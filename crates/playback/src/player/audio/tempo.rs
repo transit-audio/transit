@@ -72,11 +72,12 @@ impl Transport {
         } else if differs && self.playing {
             let was = self.render_position;
             self.re_anchor(old, new, sr, plan, a.mix, ahead).inspect(|&continued| {
-                // The boundary ownership of MIDI clip events (ADR 0066 section 3): the next block
-                // continues the clips at `at`, so nothing they sound is released there; a track
-                // whose events change side takes cursors.
+                // The next block continues the clips at `at` (ADR 0066 sections 2, 3 and 7): nothing
+                // they sound is released there; a track whose MIDI events change side takes cursors;
+                // a samples-timebase track's offset grows by the playhead's move; each unfollowing
+                // audio clip sounding on a ticks-timebase track is continued.
                 if let Some(at) = continued {
-                    a.mix.re_anchor_midi(a.old, was, at);
+                    a.mix.re_anchor(a.old, was, at);
                 }
             })
         } else if differs {

@@ -142,7 +142,7 @@ fn play_through_edit(s: &Session, to: f64, edit_at: Samples, until: Samples, fra
 /// its beat at the new tempo, its on and off each sent once. 120 to 60 BPM half a beat into the
 /// note (beat 3 to beat 5): the off lands on beat 5 under the new map. Base failure: the re-anchor's
 /// position change is taken as a seek, which releases the note at the boundary (its off at R', a
-/// beat early). Control: `re_anchor_midi` not called from the adoption (`a.mix.re_anchor_midi` line
+/// beat early). Control: `re_anchor` not called from the adoption (`a.mix.re_anchor` line
 /// removed in `tempo.rs`).
 #[test]
 fn a_note_sounding_across_a_tempo_edit_ends_on_its_beat() {
