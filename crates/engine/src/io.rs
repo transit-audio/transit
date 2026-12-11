@@ -377,8 +377,8 @@ pub use paths::{PathBounce, PathBounced, PathNormalize, PathStem, bounce_paths, 
 
 pub mod offline_render;
 mod print_job;
-pub use print_job::{PRINT_COMMANDS, Print, PrintJob};
 pub use offline_render::{Issue as PluginIssueKind, PluginIssue, issue_entry};
+pub use print_job::{PRINT_COMMANDS, Print, PrintJob};
 
 mod bounce;
 pub use bounce::{Bounce, BounceOptions, Bounced, bounce_stems, bounce_stems_reporting, bounce_stems_with};
