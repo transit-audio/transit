@@ -36,7 +36,8 @@
 //! plan reaches the callback, so a record's map is in the book when the record arrives; nothing
 //! waits on a control message. The book keeps the newest maps, the active plan's however many
 //! newer plans are issued, and every map at or after this worker's watermark (the newest plan a
-//! record it consumed named, set at the binding before any record is read: ADR 0066 section 6), up
+//! record it consumed named, claimed at 0 at the binding and kept there until its first record is
+//! consumed: ADR 0066 section 6), up
 //! to its bound; the worker keeps the map it read last (the latest record's plan's).
 //! A record whose plan has no map (an older plan the book no longer keeps) is observed against a
 //! default map under a plan it cannot match, so the sender faults the ports rather than guess.
@@ -513,8 +514,8 @@ impl Worker {
         self.sync.runtime = Some(runtime);
         // A runtime numbers its plans afresh: the previous runtime's maps mean nothing now.
         self.sync.last = None;
-        // The previous book's watermark is withdrawn; this one's is set before the first record
-        // is read.
+        // The previous book's watermark is withdrawn; this one's is claimed (at 0: every map kept)
+        // before the first record is read.
         self.sync.mark = None;
         self.sync.mark = book.watch();
         self.sync.book = Some(book);

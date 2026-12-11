@@ -364,10 +364,9 @@ const NO_MARK: u64 = u64::MAX;
 /// can adopt a plan (and publish a record naming it) its map is here already.
 ///
 /// Retention (ADR 0066 section 6, "The map book"): the book keeps a plan's map until the readers
-/// have consumed every record that can name it. Each live reader holds a [`MapWatermark`]: set when
-/// it starts, before it reads its first record, to the plan the control side last named active
-/// (every record it can read names that plan or a newer one), then raised to the newest plan a
-/// record it consumed named; withdrawn when the reader ends. Besides the active plan's map and the
+/// have consumed every record that can name it. Each live reader holds a [`MapWatermark`]: at 0
+/// (every map kept) from when it starts until it consumes its first record, then raised to the
+/// newest plan a record it consumed named; withdrawn when the reader ends. Besides the active plan's map and the
 /// newest [`MAP_BOOK`] others, the book keeps every map at or after the lowest watermark, up to
 /// [`MAP_BOOK_BOUND`] maps besides the active plan's (the oldest go first, never the active plan's).
 /// A reader that asks for an evicted plan finds nothing and fails closed. Records name plans in
@@ -376,8 +375,6 @@ const NO_MARK: u64 = u64::MAX;
 /// lock, and a watermark is one atomic.
 pub struct MapBook {
     maps: std::sync::Mutex<Vec<(PlanGeneration, Arc<transit_time::TempoMap>)>>,
-    /// The active plan the control side last named in [`Self::issue`].
-    active: AtomicU64,
     /// Each reader's watermark (a plan generation), [`NO_MARK`] for a free slot.
     marks: [AtomicU64; MAP_BOOK_READERS],
 }
@@ -388,7 +385,6 @@ impl Default for MapBook {
             // The bound, the active plan's map and the one pushed before an eviction: keeping
             // them never reallocates.
             maps: std::sync::Mutex::new(Vec::with_capacity(MAP_BOOK_BOUND + 2)),
-            active: AtomicU64::new(PlanGeneration::EMPTY.get()),
             marks: std::array::from_fn(|_| AtomicU64::new(NO_MARK)),
         }
     }
@@ -415,20 +411,20 @@ impl Drop for MapWatermark {
 }
 
 impl MapBook {
-    /// A reader starts: its watermark, set before it reads its first record to the plan the control
-    /// side last named active. The slot is claimed at generation 0 first (everything kept), so an
-    /// [`Self::issue`] running meanwhile either sees the claim or named its active plan before the
-    /// watermark reads it. `None` when every slot is held: that reader is kept for by issue order
-    /// only, as before the watermark.
+    /// A reader starts: its watermark, claimed at generation 0 (every map kept, within the bound)
+    /// and left there until the reader consumes its first record ([`MapWatermark::consumed`]). A
+    /// record published before the callback adopted the plan the control side last named active
+    /// names an older plan, so a watermark started at that active plan would not cover it (review
+    /// r2; ADR 0066 section 6, "The map book", 2026-12-11). `None` when every slot is held (one
+    /// output worker per book takes one, so only a ninth reader at once): that reader is kept for by
+    /// issue order only, as before the watermark.
     pub fn watch(self: &Arc<Self>) -> Option<MapWatermark> {
         let slot = self.marks.iter().position(|mark| mark.compare_exchange(NO_MARK, 0, Ordering::SeqCst, Ordering::SeqCst).is_ok())?;
-        self.marks[slot].store(self.active.load(Ordering::SeqCst), Ordering::SeqCst);
         Some(MapWatermark { book: Arc::clone(self), slot })
     }
 
     /// The plan `plan` was issued with the tempo map `map`, while `active` is the active plan.
     pub fn issue(&self, plan: PlanGeneration, map: Arc<transit_time::TempoMap>, active: PlanGeneration) {
-        self.active.store(active.get(), Ordering::SeqCst);
         let low = self.marks.iter().map(|mark| mark.load(Ordering::SeqCst)).min().unwrap_or(NO_MARK);
         let mut maps = self.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         maps.retain(|(generation, _)| *generation != plan);
