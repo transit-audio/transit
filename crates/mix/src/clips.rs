@@ -30,57 +30,72 @@ fn mix_clip_fx(
     }
 }
 
+/// The audio clips of `t` for the block of `frames` at `pos`, the position the strip reads its
+/// material at (the render position plus a samples-timebase track's offset, ADR 0066 section 2): the
+/// clips as stored, except the ones a continuation suppresses, then the continued clips (section 7).
 pub(crate) fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, pos: Samples, frames: usize) {
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
     if on_audio_thread() {
-        cue_disk_clips(s, t, block);
+        cue_disk_clips(s, t, block, &strip.cont);
     }
     for clip in t.clips() {
-        if clip.muted || !clip.is_audio() || !clip.range().overlaps(&block) {
+        if clip.muted || !clip.is_audio() || !clip.range().overlaps(&block) || strip.cont.suppressed.is_on(clip.id) {
             continue;
         }
-        let mut gain_only = ClipFx::new(s.sample_rate.as_f64() as f32, strip.buf.len(), false);
-        let fx = clip_fx_params(s, clip.id.0).map(|params| {
-            // Modules are prepared by the compiler; absent modules never instantiate here.
-            let fx = strip.clip_fx.get_mut(clip.id.0).unwrap_or(&mut gain_only);
-            fx.configure(params);
-            fx
-        });
-        match fx {
-            None => render_clip(s, clip, pos, frames, &mut strip.buf),
-            Some(fx) => mix_clip_fx(frames, &mut strip.buf, &mut strip.clipbuf, fx, |done, n, buf| {
-                render_clip(s, clip, pos.saturating_add(done as i64), n, buf);
-            }),
+        if let Some(read) = ClipRead::of(clip) {
+            render_read_fx(s, strip, &read, pos, frames);
         }
+    }
+    crate::continuation::Continuation::render_entries(s, t, strip, pos, frames);
+}
+
+/// One clip block through the clip's effects, when it has any, into `strip`'s buffer.
+pub(crate) fn render_read_fx(s: &Session, strip: &mut Strip, read: &ClipRead<'_>, pos: Samples, frames: usize) {
+    let id = read.clip.id.0;
+    let mut gain_only = ClipFx::new(s.sample_rate.as_f64() as f32, strip.buf.len(), false);
+    let fx = clip_fx_params(s, id).map(|params| {
+        // Modules are prepared by the compiler; absent modules never instantiate here.
+        let fx = strip.clip_fx.get_mut(id).unwrap_or(&mut gain_only);
+        fx.configure(params);
+        fx
+    });
+    match fx {
+        None => render_read(s, read, pos, frames, &mut strip.buf),
+        Some(fx) => mix_clip_fx(frames, &mut strip.buf, &mut strip.clipbuf, fx, |done, n, buf| {
+            render_read(s, read, pos.saturating_add(done as i64), n, buf);
+        }),
     }
 }
 
 /// Audio thread: ask the streamer for what the playhead reaches next (ADR 0035), lock-free: each
 /// disk-backed clip starting within half a ring after this block, and when the block ends within
 /// half a ring before the cycle's end, each clip under the cycle's start. A clip that is
-/// playing asks for itself when its ring runs short ([`render_clip`]).
-fn cue_disk_clips(s: &Session, t: &Track, block: Range) {
+/// playing asks for itself when its ring runs short ([`render_clip`]). `block` is where the strip
+/// reads its material; the cycle is the render position's, which a wrap returns to the stored
+/// places (`cont`'s offset and suppression go there). A suppressed clip is not cued ahead.
+fn cue_disk_clips(s: &Session, t: &Track, block: Range, cont: &crate::continuation::Continuation) {
     if !s.pool.has_disk() {
         return;
     }
     let cycle = s.edit.cycle_range();
-    let looping = s.edit.loop_playback && !cycle.is_empty() && block.end <= cycle.end;
+    let song_end = block.end.saturating_sub(cont.offset);
+    let looping = s.edit.loop_playback && !cycle.is_empty() && song_end <= cycle.end;
     // No ring is longer than two seconds at the session rate, or its floor: half of that bounds the
     // lead, so only clips that close look their source up.
     let horizon = i64::from(s.sample_rate.hz()).max(1 << 13);
-    let near_cycle = looping && cycle.end - block.end <= horizon;
+    let near_cycle = looping && cycle.end - song_end <= horizon;
     for clip in t.clips() {
-        let ahead = clip.start >= block.end && clip.start < block.end.saturating_add(horizon);
+        let ahead = clip.start >= block.end && clip.start < block.end.saturating_add(horizon) && !cont.suppressed.is_on(clip.id);
         if clip.muted || !(ahead || near_cycle && clip.range().overlaps(&Range::new(cycle.start, cycle.start.saturating_add(horizon)))) {
             continue;
         }
         let Some(d) = clip.source().and_then(|id| s.pool.get(id)).and_then(|a| a.disk.as_deref()) else { continue };
         let Some(map) = StreamMap::of(clip) else { continue };
         let lead = (d.window() / 2) as i64;
-        if clip.start >= block.end && clip.start < block.end.saturating_add(lead) {
+        if ahead && clip.start < block.end.saturating_add(lead) {
             d.cue(&map, 0);
         }
-        if looping && cycle.end - block.end <= lead && clip.range().overlaps(&Range::new(cycle.start, cycle.start.saturating_add(lead))) {
+        if looping && cycle.end - song_end <= lead && clip.range().overlaps(&Range::new(cycle.start, cycle.start.saturating_add(lead))) {
             d.cue(&map, cycle.start.saturating_sub(clip.start).max(0));
         }
     }

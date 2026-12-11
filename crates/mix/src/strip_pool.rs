@@ -1192,9 +1192,11 @@ fn apply_pending(st: &mut Strip, flags: u8, events: &EngineEvents) {
         }
         st.chase = true;
         st.own.clear();
+        st.cont.clear();
     }
     if flags & PENDING_CONTINUATION != 0 {
         st.own.clear();
+        crate::continuation::clear_jumping(st);
     }
     if flags & PENDING_RESET != 0 {
         reset_render_state(st);

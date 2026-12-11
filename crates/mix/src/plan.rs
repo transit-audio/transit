@@ -288,6 +288,10 @@ pub struct PreparedPlan {
     /// session with every plan, structural or not; adoption fills and swaps them in, and the
     /// displaced ones return here.
     pub(crate) ownership: crate::midi_own::Ownerships,
+    /// Each track's empty suppression shell of the audio continuation (ADR 0066 section 7), made
+    /// from the plan's own session with every plan; adoption swaps them in, and the displaced ones
+    /// return here.
+    pub(crate) continuation: crate::continuation::Continuations,
 }
 
 impl PreparedPlan {

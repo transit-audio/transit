@@ -81,7 +81,11 @@ pub(crate) fn process_strip(t: &Track, strip: &mut Strip, block: &StripRender<'_
     // The Touch returns go on from the samples this strip rendered, whether or not the block's
     // preparation reached it (ADR 0058, decision 8).
     strip.touch.settle();
+    // Plug-ins get the song's transport at the render position; the track's material (its clips,
+    // automation and clip events) is read where a samples-timebase track's continuation puts it
+    // (ADR 0066 section 2: the render position plus its offset, 0 but after a tempo re-anchor).
     let transport = transport_at(block.s, block.pos, !block.live.monitor_only, block.live.recording);
+    let block = &StripRender { pos: strip.cont.material(block.pos), ..*block };
     process_strip_source(t, strip, block, &transport);
     process_strip_inserts(t, strip, block, &transport);
     process_strip_fader(t, strip, block);

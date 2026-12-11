@@ -65,6 +65,9 @@ fn move_strip(old: &mut Strip, new: &mut Strip) {
     new.chase = old.chase;
     // The boundary ownership goes on (ADR 0066 section 3); the adopted plan's shell then takes it.
     std::mem::swap(&mut old.own, &mut new.own);
+    // So does the audio continuation (ADR 0066 section 7); the adopted plan's suppression shell
+    // then takes its flags.
+    std::mem::swap(&mut old.cont, &mut new.cont);
     // The hand gates go on: a mute, a solo or a send mute in the same publish ramps from where the
     // old strip's counters were (ADR 0058, decision 15).
     new.gains = old.gains;
@@ -311,6 +314,10 @@ impl MixEngine {
         // its own session, cursors carried by clip identity (ADR 0066 section 3); the displaced
         // shells return in the envelope.
         plan.ownership.adopt(&mut active.tables.strips, &mut active.external, &plan.session, &active.session);
+        // The audio continuation's suppression flags likewise, carried by clip identity; the entries
+        // are checked against the adopted plan from where the next block continues (ADR 0066
+        // section 7).
+        plan.continuation.adopt(&mut active.tables.strips, &plan.session, &active.session, self.last_end);
         // The session's group indexes and resolved fader lanes go with it (ADR 0058 G1), so the
         // displaced table returns in the envelope and is freed off the audio thread.
         std::mem::swap(&mut active.gain_indexes, &mut plan.gain_indexes);
@@ -451,8 +458,10 @@ impl MixEngine {
                     }
                 }
                 st.chase = true;
-                // A jump clears the boundary ownership (ADR 0066 section 7).
+                // A jump clears the boundary ownership and the audio continuation (ADR 0066
+                // section 7).
                 st.own.clear();
+                st.cont.clear();
             }
             if let Some(pool) = self.pool.as_mut() {
                 pool.mark_away(strip_pool::PENDING_SEEK);
@@ -716,7 +725,8 @@ impl MixEngine {
         for st in others.iter_mut() {
             let Some(t) = track(st).filter(|t| t.kind == TrackKind::Master && !t.inactive) else { continue };
             mark(Phase::Masters, Some(u32::from(st.track)));
-            process_master(t, st, main, pos, frames, &transport, &live_in, s.sample_rate.hz());
+            let material = st.cont.material(pos);
+            process_master(t, st, main, material, frames, &transport, &live_in, s.sample_rate.hz());
             for h in &st.hw {
                 h.flush(sinks, frames);
             }
