@@ -473,6 +473,10 @@ pub struct ClapPlugin {
     reset_done: bool,
     /// Silence with fades for blocks the plug-in is not called for.
     gate: Gate,
+    /// The same fades for each taken output (ADR 0068), by output port index (index 0, the main
+    /// port, unused); sized for the ports declared at `prepare`. A port declared only after a
+    /// restart has no gate until the next `prepare`: its skipped blocks are plain silence.
+    tap_gates: Vec<Gate>,
     /// Timed parameter points refused by a full queue (the value went onto the parameter's
     /// latest queued point, so the last point wins, but at that point's earlier time).
     params_dropped: u64,
@@ -566,6 +570,7 @@ impl ClapPlugin {
             reset_pending: false,
             reset_done: false,
             gate: Gate::new(),
+            tap_gates: Vec::new(),
             params_dropped: 0,
             process_errors: 0,
             loads_seen: 0,
@@ -824,7 +829,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 self.skip_calls(frames);
                 self.gate.skip(io, ch, frames);
-                transit_dsp::silence_taps(taps, frames);
+                self.skip_taps(taps, frames);
                 return;
             }
             _ => {
@@ -832,7 +837,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 self.skip_calls(frames);
                 self.gate.skip(io, ch, frames);
-                transit_dsp::silence_taps(taps, frames);
+                self.skip_taps(taps, frames);
                 return;
             }
         }
@@ -842,7 +847,7 @@ impl ClapPlugin {
             self.delivery.carry();
             self.skip_calls(frames);
             self.gate.skip(io, ch, frames);
-            transit_dsp::silence_taps(taps, frames);
+            self.skip_taps(taps, frames);
             return;
         };
         drop_before_load(&mut self.queue, &shared.loads, &mut self.loads_seen, &mut self.echoes, &shared.reported);
@@ -861,7 +866,7 @@ impl ClapPlugin {
             self.skip_calls(frames);
             drop(guard);
             self.gate.skip(io, ch, frames);
-            transit_dsp::silence_taps(taps, frames);
+            self.skip_taps(taps, frames);
             return;
         }
         // Every change queued so far goes out in this block (parameter events are at time 0).
@@ -939,7 +944,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 drop(guard);
                 self.gate.skip(io, ch, frames);
-                transit_dsp::silence_taps(taps, frames);
+                self.skip_taps(taps, frames);
                 return;
             }
             self.queue.drain(..k);
@@ -1008,6 +1013,26 @@ impl ClapPlugin {
         self.queue.retain(|e| matches!(e, Event::Param { .. }));
         self.delivery.carry();
         self.gate.processed(io, ch, frames);
+        for tap in taps.iter_mut() {
+            if let Some(g) = self.tap_gates.get_mut(tap.index as usize) {
+                let ch = tap.buf.len();
+                g.processed(&mut tap.buf, ch, frames);
+            }
+        }
+    }
+
+    /// A block the plug-in is not called for, on the taken outputs: each fades out from its last
+    /// sample as the main output does ([`Gate`], same length and curve); one without a gate is silent.
+    fn skip_taps(&mut self, taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        for tap in taps.iter_mut() {
+            match self.tap_gates.get_mut(tap.index as usize) {
+                Some(g) => {
+                    let ch = tap.buf.len();
+                    g.skip(&mut tap.buf, ch, frames);
+                }
+                None => transit_dsp::silence_taps(std::slice::from_mut(tap), frames),
+            }
+        }
     }
 }
 
@@ -1036,6 +1061,10 @@ impl Plugin for ClapPlugin {
         // A full (re)activation answers any restart request, including one left half done.
         self.host.restart.store(false, Ordering::Relaxed);
         let activated = core.activate(self.info);
+        // One gate per extra output port (`activate` already sized the port buffers here).
+        let ports = core.extra_outputs.iter().map(|o| o.index as usize + 1).max().unwrap_or(0);
+        self.tap_gates.resize_with(ports, Gate::new);
+        self.tap_gates.iter_mut().for_each(|g| g.set_rate(sr));
         shared.publish_activation(&core, activated.is_some());
         self.take_dialect();
         let latency = activated.unwrap_or(0);
