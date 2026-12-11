@@ -269,6 +269,22 @@ impl Run {
         self.bridge.left() <= 0 && self.exhausted_at(self.k)
     }
 
+    /// A run whose transport start is unsent, canceled: nothing of it is kept but the clocks left of
+    /// its bridge, which belong to the span before it. They stay as a run of their own, sending
+    /// nothing else (no crossing, no start to wait for), capped at the bridge's end so no later
+    /// record continues from it ([`PortClock::live`]). `None` when no bridge clock is left.
+    fn into_bridge(mut self) -> Option<Run> {
+        if self.bridge.left() <= 0 {
+            return None;
+        }
+        self.awaits = false;
+        self.catch_up = false;
+        self.end = f64::NEG_INFINITY;
+        let end = self.bridge.to.ceil() as i64;
+        self.cap = Some(self.cap.map_or(end, |cap| cap.min(end)));
+        Some(self)
+    }
+
     /// The next clock of its bridge, if one is left: deadline (capped as the run's crossings are)
     /// and the period it is checked with ([`Bridge`]).
     fn bridge_tick(&self) -> Option<(u64, f64)> {
@@ -430,6 +446,17 @@ impl Runs {
     fn bridging_mut(&mut self) -> Option<&mut Run> {
         let index = (0..self.len).find(|&i| self.get(i).is_some_and(|r| r.bridge.left() > 0))?;
         self.slots[(self.head + index) % RUNS].as_mut()
+    }
+
+    /// Keep the runs in order, each as `f` returns it (with its index), dropping those it maps to
+    /// `None`. In place, so it never allocates.
+    fn retain_map(&mut self, mut f: impl FnMut(usize, Run) -> Option<Run>) {
+        let len = self.len;
+        for i in 0..len {
+            if let Some(run) = self.pop_front().and_then(|run| f(i, run)) {
+                self.push_back(run);
+            }
+        }
     }
 
     fn is_empty(&self) -> bool {
@@ -1101,13 +1128,15 @@ impl Sender {
 
     /// A record arrives for port `i` (with the map of its plan): every run ends at the record's output
     /// frame, its deadlines capped at the boundary of a record that stops or jumps (where that
-    /// record's Stop is due). A current run that sent nothing yet is superseded whole by a start,
-    /// locate or wrap; a run whose start messages are still unsent is canceled whole (every record
-    /// but a span cancels an unsent start: review item 7). Runs of earlier records behind the current
-    /// one keep their crossings up to this record (review round 2: two records closer together than
-    /// the record lead each keep theirs). `carry`: a wrap or playing locate that continues this
-    /// port's clock ([`Self::clock_carry`]): it ends the runs at its frame like a Basis does, never
-    /// superseding them whole.
+    /// record's Stop is due), whether or not it has sent a tick: a start, locate, wrap or stop never
+    /// cancels clocks of a played span, whose crossings before the record's frame (and any bridge
+    /// they carry) are sent first, their transport byte waiting behind them (ADR 0066 section 6;
+    /// [`Sender::owed_tick`]). Only a run whose start messages are still unsent is canceled whole
+    /// (every record but a span cancels an unsent start: review item 7). Runs of earlier records
+    /// behind the current one keep their crossings up to this record (review round 2: two records
+    /// closer together than the record lead each keep theirs). `carry`: a wrap or playing locate
+    /// that continues this port's clock ([`Self::clock_carry`]): it ends the runs at its frame like
+    /// a Basis does, never superseding them whole.
     pub(super) fn clock_record(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, carry: bool) {
         let Some(p) = self.ports.get_mut(i) else { return };
         if !p.config.clock {
@@ -1121,15 +1150,19 @@ impl Sender {
         if jump || !event.playing {
             p.clock.ran_out = None;
         }
-        let front = p.clock.runs.front();
-        if front.is_some_and(|r| r.awaits) || (jump && !front.is_some_and(|r| r.started)) {
-            p.clock.runs.clear();
+        // A run whose transport start is unsent is canceled: every run when the current one awaits
+        // (the runs behind it continue it), else the runs queued last that await. Their crossings
+        // were never to be counted before that start; a bridge one carries is of the span before
+        // it and stays, owed before anything of this record ([`Run::into_bridge`]).
+        let len = p.clock.runs.len;
+        let unsent = p.clock.runs.front().is_some_and(|r| r.awaits);
+        let cut = if unsent { 0 } else { len - (0..len).rev().take_while(|&i| p.clock.runs.get(i).is_some_and(|r| r.awaits)).count() };
+        if unsent {
             p.clock.idle_until = None;
-            return;
         }
-        while p.clock.runs.back().is_some_and(|r| r.awaits) {
-            p.clock.runs.pop_back();
-        }
+        p.clock.runs.retain_map(|index, run| if index < cut { Some(run) } else { run.into_bridge() });
+        // Every other run ends at the record's frame, whether or not it has sent a tick: a jump
+        // never cancels clocks of a played span (ADR 0066 section 6).
         p.clock.runs.for_each(|run| {
             if let Some(at) = run.prog(delay).map(|prog| prog.position_at_frame(event.output_frame)) {
                 run.end = run.end.min(at);
@@ -1179,9 +1212,6 @@ impl Sender {
         run.catch_up = awaits;
         p.clock.hold = false;
         let from_stopped = initial && !stop_owed && !p.running && !p.clock.running() && p.clock.last_cross.is_none();
-        if !p.clock.runs.front().is_some_and(|r| r.started) {
-            p.clock.runs.clear();
-        }
         let delay = p.config.delay_ns();
         if p.clock.queue(run, delay, now) {
             p.counts.gaps += 1;

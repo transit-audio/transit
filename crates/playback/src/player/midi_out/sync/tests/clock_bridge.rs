@@ -57,7 +57,7 @@ impl Play {
 /// Basis records (the same 120 BPM map) at frames `96 600 + 999 j`, publications from `first`:
 /// each run spans one crossing (or none), so `n` of them fill the queue behind the Start's run
 /// within a 300 ms Delay.
-fn bases(play: &mut Play, first: u64, n: u64, cycle: Option<Range>) {
+pub(super) fn bases(play: &mut Play, first: u64, n: u64, cycle: Option<Range>) {
     for j in 0..n {
         let frame = 96_600 + 999 * j;
         let mut e = record(first + j, AppliedKind::Basis, frame as i64 - 48_000, true, frame);
