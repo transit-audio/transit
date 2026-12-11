@@ -969,3 +969,86 @@ fn a_recording_latch_while_an_entry_holds_pedals_down_releases_them_at_the_next_
         assert_eq!(after, ups, "block {block}: each pedal up once at the next block's first frame");
     }
 }
+
+/// Known limit (g) as the record states it (section 3, "the grid-end key collision"), searched: a clip's
+/// grid-end off keyed at the nearest tick of its sample could share its key tick with an on or a
+/// controller up to half a tick before it, so that a block boundary between them while cursors are
+/// held would advance the cursor past the off and leave the note held. Searched here: a clip whose
+/// end lies d samples off its last tick's sample (d of 0, 1, 12 and 13 either way at 25 samples a
+/// tick; 97.3 and 143.9 BPM after the edit, which move it a further sample or two), a note
+/// crossing the end (its off cut at the grid end), a controller on each of the clip's last three
+/// ticks (and on every tick before them, so the cursors stay in force over the end), a sustain pedal held to the end (its clip-end release), unlooped and looped (a one-bar
+/// loop whose cycles cross the re-anchor), with a +100 ms MIDI Track Offset; a slowdown or a speedup
+/// re-anchors a few hundred frames before the clip's end, so the cursors are in force there; blocks
+/// of 1 and 97 frames, so a block boundary falls between every two samples. Every note on is
+/// followed by its off, the pedal ends up, and nothing is sent twice: the collision was not
+/// reached. Why (read): `grid_end` snaps the clip's end to its nearest tick's sample, or keeps an end
+/// that lies before that sample; in the first case no event of that tick sounds (each is at or past
+/// the grid end), in the second the off's nearest tick is the tick after the last one that sounds,
+/// so the off's key is above every event placed before it; a loop's seams are snapped to ticks
+/// (`loop_frame_in`). Base: holds. Control: the grid end left unsnapped (`grid_end` returns
+/// `clip.end()`): the off keyed at the last sounding tick, below its controllers, is skipped.
+#[test]
+fn a_grid_end_off_after_a_controller_on_the_clips_last_tick_is_never_skipped_while_cursors_are_held() {
+    let mut cases = 0;
+    for looped in [false, true] {
+        for to in [97.3, 143.9] {
+            for d in [-13i64, -12, -1, 0, 1, 12, 13] {
+                // 120 BPM: 25 samples a tick. The clip ends d samples off tick 7680's sample (two bars).
+                let end = 7_680 * 25 + d;
+                // A controller on every tick before the last three, so the re-anchor always owes
+                // some (a slowdown) or has sent some ahead (a speedup): the cursors stay in force
+                // over the clip's end.
+                // Looped: the events sit at the end of the one-bar loop, whose last cycle ends where
+                // the clip does.
+                let last = if looped { 3_840 } else { 7_680 };
+                let mut ctrls: Vec<CtrlEvent> = (last - 280..last - 3).map(|k| cc(k, 2, (k % 100) as i32)).collect();
+                ctrls.extend([cc(last - 3, 1, 10), cc(last - 2, 1, 20), cc(last - 1, 1, 30), cc(0, CC_SUSTAIN, 127)]);
+                let notes = vec![note(60, last - 680, 2_000), note(61, last - 2_000, 1_000)];
+                let (mut old, t) = session(120.0, 0, end, Sequence { notes, ctrls });
+                old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+                if looped {
+                    let clip = &mut old.track_mut(t).unwrap().playlist_mut().unwrap().clips[0];
+                    clip.looping = Some(ClipLoop { start: 0, end: 3_840 * 25 });
+                    clip.length = 4 * 3_840 * 25 + d;
+                }
+                let new = retimed(&old, to);
+                let clip_end = new.track(t).unwrap().clips()[0].end() + 4_800;
+                for lead in [150i64, 400] {
+                    // R chosen so the clip's end lies `lead` frames after R' under the new plan.
+                    let r = (clip_end - lead) as f64 * to / 120.0;
+                    let r = r.round() as i64;
+                    let at = converted(&old, &new, r);
+                    for block in [1usize, 97] {
+                        let mut c = Consumer::new(&old, t, true);
+                        c.play(&old, 0, r, block);
+                        c.re_anchor(&old, &new, r, at);
+                        c.play(&new, at, clip_end + 2_000, block);
+                        let what = format!("looped {looped}, 120 to {to} BPM, end {d} off its tick, lead {lead}, block {block}");
+                        for p in [60u8, 61] {
+                            let (mut sounding, mut ons) = (false, 0);
+                            for e in c.events() {
+                                match e {
+                                    Ev::On(q) if q == p => {
+                                        assert!(!sounding, "{what}: note {p} on twice without an off");
+                                        (sounding, ons) = (true, ons + 1);
+                                    }
+                                    Ev::Off(q) if q == p => sounding = false,
+                                    _ => {}
+                                }
+                            }
+                            assert!(!sounding && ons > 0, "{what}: note {p} hangs (or never sounded): {:?}", c.events());
+                        }
+                        let last_pedal = c.events().into_iter().rev().find_map(|e| match e {
+                            Ev::Cc(CC_SUSTAIN, v, _) => Some(v),
+                            _ => None,
+                        });
+                        assert_eq!(last_pedal, Some(0), "{what}: the pedal ends up");
+                        cases += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(cases, 2 * 2 * 7 * 2 * 2);
+}
