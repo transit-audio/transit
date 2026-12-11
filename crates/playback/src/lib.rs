@@ -61,7 +61,10 @@ pub use transit_midi_io::TRANSPORT_CAPACITY;
 pub use transit_plugin_host::{GaveUp, LoadPhase, Quarantined, RELOG_EVERY, StuckCall, loading_text, seconds_text};
 /// ADR 0018 F.2 (macOS): the process main thread becomes the plug-in main thread, and the UI frame
 /// runs what other threads queued for it.
-pub use transit_plugin_host::{adopt_main_thread as adopt_plugin_main_thread, run_main_thread_jobs as run_plugin_main_thread_jobs};
+pub use transit_plugin_host::{
+    adopt_main_thread as adopt_plugin_main_thread, run_main_thread_jobs as run_plugin_main_thread_jobs,
+    set_main_thread_wake as set_plugin_main_thread_wake,
+};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};

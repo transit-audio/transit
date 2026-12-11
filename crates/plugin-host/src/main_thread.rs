@@ -47,6 +47,30 @@ impl Host {
     }
 }
 
+/// What [`Host::set_main_thread_wake`] installs: asks the plug-in main thread (the UI thread) for a
+/// frame soon. Called on the thread that queued, never waits.
+pub type MainWake = Arc<dyn Fn() + Send + Sync>;
+
+impl Host {
+    /// Installs `wake`, called each time another thread queues something for the plug-in main
+    /// thread of an inline host (macOS), so an idle UI runs its next frame, which runs the queue,
+    /// soon (ADR 0018 E.8: the consolidated stems worker queues its creations, services and drops
+    /// and waits for them). Replaces an earlier one. Does nothing for a host with its own thread.
+    pub fn set_main_thread_wake(&self, wake: MainWake) {
+        if self.inner.main_worker.get().is_some() {
+            *lock(&self.inner.main_wake) = Some(wake);
+        }
+    }
+}
+
+/// [`Host::set_main_thread_wake`] for the process's plug-in host when it runs inline (macOS),
+/// starting it there; nothing where the host has its own thread.
+pub fn set_main_thread_wake(wake: MainWake) {
+    if INLINE_BY_DEFAULT {
+        shared().set_main_thread_wake(wake);
+    }
+}
+
 /// [`Host::adopt_main_thread`] for the process's plug-in host when it runs inline (macOS),
 /// starting it there: the studio calls it on the process main thread before its first frame. Does
 /// nothing where the host has its own thread.
@@ -71,8 +95,16 @@ fn may_run_here(inner: &Inner) -> bool {
 /// After something was sent to the plug-in main thread's queue: runs the queue now when the
 /// calling thread may (see the module docs). Does nothing for a host with its own thread.
 pub(crate) fn after_send(inner: &Inner) {
-    if inner.main_worker.get().is_some() && may_run_here(inner) {
+    if inner.main_worker.get().is_none() {
+        return;
+    }
+    if may_run_here(inner) {
         let _ = drain(inner);
+    } else {
+        let wake = lock(&inner.main_wake).clone();
+        if let Some(wake) = wake {
+            wake();
+        }
     }
 }
 

@@ -79,7 +79,7 @@ use transit_rt::gui_thread::{MessageQueue, QueueWaker};
 
 pub use give_up::{GaveUp, Quarantined};
 use hosted::EditorShared;
-pub use main_thread::{adopt_main_thread, run_main_thread_jobs};
+pub use main_thread::{MainWake, adopt_main_thread, run_main_thread_jobs, set_main_thread_wake};
 pub use offline::{OfflineInstance, OfflineServicing, RenderId};
 pub use phases::{Clock, LoadPhase, PhaseLog, loading_text, log_lines, open_log_line, report_phase, scope as phase_scope, seconds_text};
 #[cfg(feature = "testing")]
@@ -799,6 +799,9 @@ struct Inner {
     main_stash: Mutex<Vec<Msg>>,
     /// Inline mode: the plug-in main thread ([`Host::adopt_main_thread`]).
     main_thread: OnceLock<std::thread::ThreadId>,
+    /// Inline mode: asks the plug-in main thread for a frame when another thread queued for it
+    /// ([`Host::set_main_thread_wake`]).
+    main_wake: Mutex<Option<MainWake>>,
     closed: AtomicBool,
     wedged: AtomicUsize,
     /// The thread each plug-in module is bound to, by each key it is known by (`module_thread`).
@@ -838,6 +841,7 @@ impl Host {
                 main_rx: Mutex::new(None),
                 main_stash: Mutex::new(Vec::new()),
                 main_thread: OnceLock::new(),
+                main_wake: Mutex::new(None),
                 closed: AtomicBool::new(false),
                 wedged: AtomicUsize::new(0),
                 modules: Mutex::new(HashMap::new()),

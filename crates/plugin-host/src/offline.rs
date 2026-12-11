@@ -174,7 +174,12 @@ impl Host {
                     entry.fail();
                 }
                 main_thread::after_send(&self.inner);
-                Part { indices, pending: Pending { slot, cell: None, host: self.clone(), budget: Some(self.inner.config.timeout) }, results: None }
+                Part {
+                    indices,
+                    worker,
+                    pending: Pending { slot, cell: None, host: self.clone(), budget: Some(self.inner.config.timeout) },
+                    results: None,
+                }
             })
             .collect();
         OfflineServicing { parts, len: instances.len() }
@@ -193,6 +198,8 @@ impl Host {
 /// The part of an [`OfflineServicing`] one host thread runs.
 struct Part {
     indices: Vec<usize>,
+    /// The thread that runs it (the instances' creating thread).
+    worker: Arc<Worker>,
     pending: Pending<Vec<OfflineServiced>>,
     results: Option<Vec<OfflineServiced>>,
 }
@@ -249,5 +256,70 @@ impl OfflineServicing {
             }
         }
         Status::Ready(out)
+    }
+
+    /// False while an entry that has not finished sits on a thread that does not answer: wedged in
+    /// a section (this entry's or another's, past its budget), parked after a Give up, or closed.
+    /// [`OfflineServicing::poll`] reads [`Status::Waiting`] for an entry queued behind such a
+    /// section; ADR 0018 E.4 makes that the render's stop all the same (its second class).
+    #[must_use]
+    pub fn thread_answers(&self) -> bool {
+        self.parts.iter().filter(|p| p.results.is_none()).all(|p| p.worker.responsive())
+    }
+
+    /// What the thread of the first entry that has not finished runs now (its plug-in and call),
+    /// for "Waiting for <plug-in>: <call>"; `None` while that thread is idle or every entry
+    /// finished.
+    #[must_use]
+    pub fn running_now(&self) -> Option<Busy> {
+        let part = self.parts.iter().find(|p| p.results.is_none())?;
+        part.worker.busy_section().map(|_| part.worker.busy_label())
+    }
+
+    /// Blocks until the first entry that has not finished settles, or `max` has passed (see
+    /// [`Pending::settle_within`]).
+    pub fn settle_within(&self, max: Duration) {
+        if let Some(part) = self.parts.iter().find(|p| p.results.is_none()) {
+            part.pending.settle_within(max);
+        }
+    }
+}
+
+impl Host {
+    /// Whether the thread new creations go to answers (ADR 0018 E.4): false while it is wedged
+    /// (a section past its budget that has not returned), parked or closed, or when there is no
+    /// such thread. Always true for an inline host. A render whose creation still waits on a thread
+    /// that does not answer stops; one that waits behind sections within their budgets keeps
+    /// waiting (E.2). Until the single main thread (installment G.3), a creation queued on a
+    /// thread that wedges moves to the thread that takes over, which answers.
+    #[must_use]
+    pub fn creation_thread_answers(&self) -> bool {
+        if self.is_inline() {
+            return true;
+        }
+        self.check();
+        lock(&self.inner.current).as_ref().is_some_and(|w| w.responsive())
+    }
+
+    /// What the thread new creations go to runs now (its plug-in and call), for "Waiting for
+    /// <plug-in>: <call>" (ADR 0018 E.2); `None` while it is idle, and for an inline host.
+    #[must_use]
+    pub fn creation_thread_running(&self) -> Option<Busy> {
+        let worker = lock(&self.inner.current).clone()?;
+        worker.busy_section().map(|_| worker.busy_label())
+    }
+}
+
+impl<T> Pending<T> {
+    /// Blocks until the job has finished or failed, or `max` has passed, whichever comes first, and
+    /// takes nothing: the caller polls next. For an offline render off the UI thread that waits
+    /// between checks of its own cancel flag (ADR 0018 E.2: waits of at most 50 ms). Kept here,
+    /// beside the offline render's other host queries, rather than beside [`Pending::wait`].
+    pub fn settle_within(&self, max: Duration) {
+        let value = lock(&self.slot.value);
+        if matches!(self.slot.state.load(Ordering::Acquire), QUEUED | RUNNING) {
+            // A wake that races the check costs at most `max`.
+            let _ = self.slot.done.wait_timeout(value, max);
+        }
     }
 }
