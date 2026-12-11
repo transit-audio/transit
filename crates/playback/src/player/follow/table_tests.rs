@@ -2,17 +2,16 @@
 //! accepted counts, restarts, corrections, uncertainty and shown values of each named fixture,
 //! grid phase and seed. The phase columns are installment 3b's (they need the audio callback).
 //!
-//! One deliberate difference from the tables, reported with the hand-back: the tables' "Locked by
-//! tick 96" comes from a simulation that evaluated its first beat on 24 points; item 2.6 requires a
-//! full window of 25 and section 3 evaluates a beat every 24 new intervals, which locks at the 97th
-//! Clock. These tests assert the record's rule (97) until the conflict is ruled on.
+//! Lock lands at the 97th Clock: item 2.6 requires a full window of 25 points and section 3
+//! evaluates a beat every 24 new intervals (the steady table's lock column, corrected 2026-12-11
+//! from the simulation's 96).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::fit::bpm_of;
 use super::fixtures::{PyRandom, Trace, adversarial, din, grid, ns, phases, pulses_const, pulses_tempo, trace, usb};
 
 /// The point at which item 2.6's fourth consistent beat lands from a clean start: beats at points
-/// 25, 49, 73 and 97.
+/// 25, 49, 73 and 97 (item 2's steady table, as corrected 2026-12-11).
 const LOCKED_AT: u64 = 97;
 
 fn no_restarts(t: &Trace, what: &str) {
