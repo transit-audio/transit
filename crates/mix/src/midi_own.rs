@@ -9,7 +9,9 @@
 //! every other one is sent once: at its offset when the plan in force places it in the block, at the
 //! block's first frame when it places it before the block (owed), in the original order, within
 //! ADR 0057's event bound ([`EventWindow`]), the track's later events waiting behind a backlog. A
-//! note owed whole is dropped, both edges.
+//! note owed whole (its on and off both owed) is sent too: on, then off, at the block's first frame
+//! (ADR 0066 section 3, item 18 as changed 2026-12-11), so a one-shot the re-anchor jumped over
+//! still sounds.
 //!
 //! Cursors are set inside the adoption that re-anchors ([`MixEngine::re_anchor`]), only on a
 //! track where some clip's events change side; carried across later adoptions by clip identity (a
@@ -68,9 +70,6 @@ struct Cursor {
     id: ClipId,
     /// Every event at or below this key is sent; `None`: none is.
     sent: Option<ClipKey>,
-    /// For a cursor a re-anchor made: its value then, and the last tick from the clip's start that
-    /// the re-anchor's plan placed before its boundary R' (the note-owed-whole test).
-    made: Option<(Option<ClipKey>, i64)>,
     /// The clip is continued by an entry, or was (section 7): the ordinary walk neither sends nor
     /// owes its events until the next clearing change. Carried with the cursor by clip identity.
     quiet: bool,
@@ -186,10 +185,6 @@ struct Item {
     /// The sample the plan in force places it at (after the track's MIDI Track Offset).
     at: Samples,
     key: ClipKey,
-    /// For a note edge, the tick of its other edge (an on's off, an off's on), keyed as that edge.
-    pair: Option<ClipKey>,
-    /// Its partner's placed sample (its own for anything but a note edge).
-    pair_at: Samples,
     slot: usize,
     rack: bool,
     event: ClipEvent,
@@ -261,10 +256,10 @@ fn visit_items<S>(
             if matches!(route, Route::Quiet) {
                 continue;
             }
-            let mut push = |at: Samples, tick: i64, pair_at: Samples, pair_tick: i64, seed: Seed, event: ClipEvent| {
-                let pair = seed.partner(at == pair_at).map(|p| ClipKey { tick: pair_tick, seed: p });
-                let item =
-                    Item { at: at.saturating_add(o), key: ClipKey { tick, seed }, pair, pair_at: pair_at.saturating_add(o), slot, rack, event };
+            // A note edge's other edge (`_pair_at`, `_pair_tick`) is not needed: every owed event is
+            // sent, a note owed whole too.
+            let mut push = |at: Samples, tick: i64, _pair_at: Samples, _pair_tick: i64, seed: Seed, event: ClipEvent| {
+                let item = Item { at: at.saturating_add(o), key: ClipKey { tick, seed }, slot, rack, event };
                 f(st, item);
             };
             let (from, to) = (lo.saturating_sub(o), hi.saturating_sub(o));
@@ -304,7 +299,7 @@ fn walk<S>(
     mut each: impl FnMut(&mut S, Item) -> bool,
 ) -> bool {
     const SCRATCH: usize = 256;
-    let empty = Item { at: 0, key: ClipKey::through(0), pair: None, pair_at: 0, slot: 0, rack: false, event: ClipEvent::Off(0, 0, 0) };
+    let empty = Item { at: 0, key: ClipKey::through(0), slot: 0, rack: false, event: ClipEvent::Off(0, 0, 0) };
     let mut scratch = [(0usize, empty); SCRATCH];
     let (mut lo, mut hi) = (from, until);
     while lo < until {
@@ -471,8 +466,7 @@ impl MidiOwnership {
     /// (not including) `was`; the adopted plan `new` plays on from `at`. When some clip of `t` (or of
     /// its rack) has events that change side, every clip without a cursor gets one at its last event
     /// the old plan placed before `was` (a clip the old plan did not hold: at its last event before
-    /// `at` under the new one), recording that value and the last tick `new` places before `at` for
-    /// the note-owed-whole test; a clip with a cursor keeps it unchanged, except that a time-locked
+    /// `at` under the new one); a clip with a cursor keeps it unchanged, except that a time-locked
     /// clip's that is not continued moves up to its last event before `at` under `new`. A
     /// time-locked clip sounding at `was` gets an entry (at most two), and an entry already there
     /// keeps its read point under the new map ([`crate::midi_entry`]). A track on the samples
@@ -529,13 +523,7 @@ impl MidiOwnership {
                 continue;
             }
             let Some((id, then, now)) = place(slot) else { continue };
-            let cursor = match then {
-                Some(then) => {
-                    let sent = Some(ClipKey::through(then));
-                    Cursor { id, sent, made: Some((sent, now)), quiet: false }
-                }
-                None => Cursor { id, sent: Some(ClipKey::through(now)), made: None, quiet: false },
-            };
+            let cursor = Cursor { id, sent: Some(ClipKey::through(then.unwrap_or(now))), quiet: false };
             if let Some(c) = self.slots.get_mut(slot) {
                 *c = Some(cursor);
             }
@@ -576,7 +564,7 @@ impl MidiOwnership {
                 Some(Some(c)) => c.quiet = true,
                 Some(none) => {
                     let sent = Some(ClipKey::through(last_tick_before(old, oc, o_old, was)));
-                    *none = Some(Cursor { id: clip.id, sent, made: None, quiet: true });
+                    *none = Some(Cursor { id: clip.id, sent, quiet: true });
                 }
                 None => continue,
             }
@@ -675,7 +663,7 @@ impl MidiOwnership {
             let Some((track, clip, _)) = lists.slot(self.own, slot) else { continue };
             let sent = Some(ClipKey::through(last_tick_before(s, clip, midi_offset(s, track), pos)));
             if let Some(c) = self.slots.get_mut(slot) {
-                *c = Some(Cursor { id: clip.id, sent, made: None, quiet: false });
+                *c = Some(Cursor { id: clip.id, sent, quiet: false });
             }
         }
     }
@@ -746,15 +734,6 @@ impl MidiOwnership {
                 *e = None;
             }
         }
-    }
-
-    /// The owed note-on or note-off of a note owed whole (section 3): both edges unsent when the
-    /// re-anchor made the cursor, both placed before its boundary, at different samples.
-    fn owed_whole(&self, item: &Item) -> bool {
-        let Some(Some(Cursor { made: Some((made, last)), .. })) = self.slots.get(item.slot) else { return false };
-        let Some(pair) = item.pair else { return false };
-        let unsent = |k: ClipKey| made.is_none_or(|m| k > m);
-        item.at != item.pair_at && unsent(item.key) && unsent(pair) && item.key.tick <= *last && pair.tick <= *last
     }
 }
 
@@ -869,19 +848,19 @@ pub(crate) fn owned_events(
                 |(o, _), item| keep(o, item),
                 |(o, room), item| {
                     *room.2 = true;
-                    if !o.owed_whole(&item) {
-                        let release = is_release(&item.event);
-                        if room.0 == 0 || (!release && room.1 == 0) {
-                            return false;
-                        }
-                        room.0 -= 1;
-                        if !release {
-                            room.1 -= 1;
-                        }
-                        deliver(0, item.rack, item.event);
-                        o.note(frame, &item.event);
-                        o.last_owed = Some(frame);
+                    // Every owed event goes, a note owed whole too: its on, then (after whatever
+                    // the original order puts between them) its off, at this first frame.
+                    let release = is_release(&item.event);
+                    if room.0 == 0 || (!release && room.1 == 0) {
+                        return false;
                     }
+                    room.0 -= 1;
+                    if !release {
+                        room.1 -= 1;
+                    }
+                    deliver(0, item.rack, item.event);
+                    o.note(frame, &item.event);
+                    o.last_owed = Some(frame);
                     if let Some(Some(c)) = o.slots.get_mut(item.slot) {
                         c.advance(item.key);
                     }

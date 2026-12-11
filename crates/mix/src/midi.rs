@@ -307,16 +307,6 @@ impl Seed {
     pub(crate) const fn rank(self) -> u8 {
         self.rank
     }
-    /// A note edge's other edge (`zero`: the note's on and off share a sample); `None` for
-    /// anything but a note edge.
-    pub(crate) const fn partner(self, zero: bool) -> Option<Self> {
-        match (self.rank, self.kind) {
-            (RANK_ON, 0) if self.index.is_multiple_of(2) => Some(Self::note_off((self.index / 2) as u32, zero)),
-            (RANK_ON, 0) => Some(Self::note_on((self.index / 2) as u32)),
-            (RANK_OFF, 0) => Some(Self::note_on(self.index as u32)),
-            _ => None,
-        }
-    }
 }
 
 fn deliver_clip_event(inst: &mut PluginSlot, render_frame: u64, at: usize, event: ClipEvent, rack: bool) {

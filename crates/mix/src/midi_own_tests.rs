@@ -225,20 +225,16 @@ fn offset_case(bpm: f64, to: f64) -> (Session, Session, TrackId, Samples, Sample
     (old, new, t, r, at)
 }
 
-/// Every clip event once, except both edges of each note owed whole; every on followed by its off;
-/// owed events in clip order (non-decreasing ticks).
-fn check_once(c: &Consumer, owed_whole: impl Fn(u8) -> bool, label: &str) {
+/// Every clip event once (a note owed whole too, since item 18 changed); every on followed by its
+/// off; owed events in clip order (non-decreasing ticks).
+fn check_once(c: &Consumer, label: &str) {
     let got = c.events();
     for k in 0..40u8 {
         let p = 20 + k;
         let ons: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::On(p)).map(|(i, _)| i).collect();
         let offs: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::Off(p)).map(|(i, _)| i).collect();
-        if owed_whole(p) {
-            assert!(ons.is_empty() && offs.is_empty(), "{label}: note {p} owed whole is dropped, got {ons:?} {offs:?}");
-        } else {
-            assert_eq!((ons.len(), offs.len()), (1, 1), "{label}: note {p} once");
-            assert!(ons[0] < offs[0], "{label}: note {p} on before off");
-        }
+        assert_eq!((ons.len(), offs.len()), (1, 1), "{label}: note {p} once");
+        assert!(ons[0] < offs[0], "{label}: note {p} on before off");
     }
     let pitches: Vec<u8> = got
         .iter()
@@ -252,27 +248,20 @@ fn check_once(c: &Consumer, owed_whole: impl Fn(u8) -> bool, label: &str) {
 
 /// Section 3 with a MIDI Track Offset across a large step, a slowdown and a speedup, to the
 /// instrument path (rack walk) and to an external output (own clips only): every clip event once
-/// except the two edges of each note owed whole, every on followed by its off, owed events in
-/// order. Base failure: on the slowdown the notes between the two maps' images of R - o are never
-/// sent and their offs lost (on the speedup, sent twice). Control: as above.
+/// (a note owed whole too, since item 18 changed on 2026-12-11), every on followed by its off,
+/// owed events in order. Base failure: on the slowdown the notes between the two maps' images of
+/// R - o are never sent and their offs lost (on the speedup, sent twice). Control: as above.
 #[test]
-fn a_track_with_a_midi_track_offset_sends_every_clip_event_once_except_notes_owed_whole_across_a_large_step() {
+fn a_track_with_a_midi_track_offset_sends_every_clip_event_once_across_a_large_step() {
     for (to, label) in [(60.0, "slowdown"), (240.0, "speedup")] {
         let (old, new, t, r, at) = offset_case(120.0, to);
-        // The ticks the old plan placed before R and the new one before R', after the offset.
-        let sr = old.sample_rate;
-        let (then, now) = (old.tempo.samples_to_ticks(r - 4_800, sr), new.tempo.samples_to_ticks(at - 4_800, sr));
-        let whole = |p: u8| {
-            let on = 240 * i64::from(p - 20);
-            to < 120.0 && on > then && on + 120 < now
-        };
         for rack in [true, false] {
             for block in BLOCKS {
                 let mut c = Consumer::new(&old, t, rack);
                 c.play(&old, 0, r, block);
                 c.re_anchor(&old, &new, r, at);
                 c.play(&new, at, at + 48_000 * 8, block);
-                check_once(&c, whole, &format!("{label}, rack walk {rack}, block {block}"));
+                check_once(&c, &format!("{label}, rack walk {rack}, block {block}"));
             }
         }
     }
@@ -295,7 +284,7 @@ fn a_second_re_anchor_inside_an_ownership_window_sends_nothing_twice() {
         assert!(c.own.holding(), "block {block}: the first cursors are still in force");
         c.re_anchor(&mid, &last, r2, at2);
         c.play(&last, at2, at2 + 48_000 * 8, block);
-        check_once(&c, |_| false, &format!("block {block}"));
+        check_once(&c, &format!("block {block}"));
     }
 }
 
@@ -472,43 +461,87 @@ fn a_second_re_anchor_with_a_backlog_pending_sends_the_backlog_first() {
     }
 }
 
-/// Section 3 (item 18): a note whose on and off are both owed at different new-plan samples is
-/// dropped, both edges, while the note after it, whose off is not owed, sounds. A zero-length note
-/// (its edges at one sample) is never owed whole, so it is sent, on before off, by the walk's order;
-/// a note plays at least one tick (`played_note`) and a tick is longer than a sample at every
-/// supported rate and tempo, so that case is checked on the rule itself. Base failure: neither note
-/// is sent. Control: `owed_whole` returns false (the note owed whole is sent as a blip).
+/// Section 3, item 18 as changed 2026-12-11 (a drum hit must not vanish because the tempo was
+/// touched): a one-shot whose on and off both fall in the span a slowdown's re-anchor jumps over
+/// (here: a +100 ms MIDI Track Offset, 120 to 60 BPM, so the notes between the two maps' images of
+/// R - o are owed) sounds once: its on, then its off, both at the first frame of the block at the
+/// boundary, to the instrument path (rack walk) and to an external output, at every block size; the
+/// note after it, whose off is not owed, sounds once as before. Base failure: neither edge of the
+/// one-shot is sent (dropped). Control: the owed walk skips an owed event whose note is owed whole
+/// (`owed_whole` restored).
 #[test]
-fn a_note_owed_whole_is_dropped_and_a_zero_length_note_is_sent_on_before_off() {
+fn a_one_shot_inside_the_span_a_re_anchor_jumps_over_sounds_once_at_the_boundary() {
     let notes = vec![note(70, 3_660, 20), note(71, 3_690, 100)];
     let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ..Default::default() });
     old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
     let new = retimed(&old, 60.0);
     let (r, at) = (96_000, converted(&old, &new, 96_000));
-    for block in BLOCKS {
-        let mut c = Consumer::new(&old, t, true);
-        c.play(&old, 0, r, block);
-        c.re_anchor(&old, &new, r, at);
-        c.play(&new, at, at + 8192, block);
-        assert!(!c.events().contains(&Ev::On(70)) && !c.events().contains(&Ev::Off(70)), "block {block}: owed whole dropped");
-        assert_eq!(c.events(), vec![Ev::On(71), Ev::Off(71)], "block {block}");
+    // Both edges of note 70 lie before R' under the new plan (after the offset), so it is owed whole.
+    let sr = old.sample_rate;
+    assert!(new.tempo.tick_to_samples(3_680, sr) + 4_800 < at, "the one-shot lies in the skipped span");
+    assert!(old.tempo.tick_to_samples(3_660, sr) + 4_800 >= r, "and was not sent before the boundary");
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            c.re_anchor(&old, &new, r, at);
+            c.play(&new, at, at + 8192, block);
+            assert_eq!(c.events(), vec![Ev::On(70), Ev::Off(70), Ev::On(71), Ev::Off(71)], "rack walk {rack}, block {block}");
+            let one_shot: Vec<(Samples, u64)> = c.got.iter().filter(|g| matches!(g.2, Ev::On(70) | Ev::Off(70))).map(|g| (g.0, g.1)).collect();
+            let boundary = c.got.iter().find(|g| g.2 == Ev::On(70)).unwrap().1;
+            assert_eq!(one_shot, vec![(at, boundary), (at, boundary)], "rack walk {rack}, block {block}: on and off at the boundary's first frame");
+        }
     }
-    // The rule at one sample: a zero-length owed note is not owed whole.
-    let mut c = Consumer::new(&old, t, true);
-    c.play(&old, 0, r, 512);
-    c.re_anchor(&old, &new, r, at);
-    let key = |tick| ClipKey { tick, seed: Seed::note_on(0) };
-    let item = |pair_at| Item {
-        at: 1_000,
-        key: key(3_660),
-        pair: Some(ClipKey { tick: 3_660, seed: Seed::note_off(0, true) }),
-        pair_at,
-        slot: 0,
-        rack: false,
-        event: ClipEvent::On(70, 100, 64, 0),
-    };
-    assert!(c.own.owed_whole(&item(1_100)));
-    assert!(!c.own.owed_whole(&item(1_000)));
+}
+
+/// Item 18 across a long sweep: a drum pattern (a 30-tick one-shot every sixteenth) on a track with a
+/// +100 ms MIDI Track Offset, played through 200 tempo steps (120 BPM down to 60 and back up, one
+/// step every 1000 samples, so slowdowns owe one-shots whole and speedups have sent events ahead).
+/// Every one-shot the playhead passes sounds exactly once, on before off: nothing doubled, nothing
+/// dropped, at every block size, to the instrument path and to an external output. Base failure:
+/// the one-shots owed whole at the slowdowns are missing. Control: as above.
+#[test]
+fn a_200_step_sweep_over_a_drum_pattern_doubles_and_drops_no_one_shot() {
+    let notes: Vec<Note> = (0..160).map(|k| note(20 + (k % 100) as u8, 240 * k as i64, 30)).collect();
+    let (mut base, t) = session(120.0, 0, 48_000 * 60, Sequence { notes, ..Default::default() });
+    base.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let bpm = |i: usize| if i < 100 { 120.0 - 0.6 * (i + 1) as f64 } else { 60.0 + 0.6 * (i - 99) as f64 };
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let mut c = Consumer::new(&base, t, rack);
+            let mut s = base.clone();
+            let mut pos = 0;
+            c.play(&s, 0, 48_000, block);
+            pos += 48_000;
+            for i in 0..200 {
+                let next = retimed(&s, bpm(i));
+                let at = converted(&s, &next, pos);
+                c.re_anchor(&s, &next, pos, at);
+                c.play(&next, at, at + 1_000, block);
+                (s, pos) = (next, at + 1_000);
+            }
+            c.play(&s, pos, pos + 4_096, block);
+            // The last tick the final plan has played (after the offset): every one-shot whose on
+            // lies before it has sounded once, on before off.
+            let played = s.tempo.samples_to_ticks(pos + 4_096 - 4_800, s.sample_rate);
+            let got = c.events();
+            for k in 0..160usize {
+                let on_tick = 240 * k as i64;
+                let (p, label) = (20 + (k % 100) as u8, format!("rack walk {rack}, block {block}, one-shot {k}"));
+                let ons: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::On(p)).map(|(i, _)| i).collect();
+                let offs: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::Off(p)).map(|(i, _)| i).collect();
+                // Pitches repeat every 100 one-shots: count this one's occurrence among them.
+                let nth = k / 100;
+                let same = |j: &usize| j % 100 == k % 100;
+                let expected_ons = (0..160usize).filter(|j| same(j) && 240 * (*j as i64) < played).count();
+                let expected_offs = (0..160usize).filter(|j| same(j) && 240 * (*j as i64) + 30 < played).count();
+                assert_eq!((ons.len(), offs.len()), (expected_ons, expected_offs), "{label}: each sounds once");
+                if on_tick + 30 < played {
+                    assert!(ons[nth] < offs[nth], "{label}: on before off");
+                }
+            }
+        }
+    }
 }
 
 /// Section 3 (revision 7): owed events never reorder, so an owed release never precedes its own
