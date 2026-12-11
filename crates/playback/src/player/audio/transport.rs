@@ -256,6 +256,7 @@ impl Transport {
         // Punching in preserves already-rendered audio and DSP state. Monitoring
         // changes at its next render boundary, while capture uses this consumed D.
         self.recording = true;
+        self.pass = Some(ticket);
         ActionResult::RecordingStarted(point)
     }
 
@@ -305,6 +306,7 @@ impl Transport {
         self.render_position = from;
         self.end = None;
         self.recording = false;
+        self.pass = None;
         self.loop_engaged = false;
         self.discard_pending = true;
         self.count_in = Some(Counting { ticket, from, end, looped, plan, left: plan.frames });
@@ -452,6 +454,11 @@ impl Transport {
             }
             action_lane::Event::Action { payload: Command::Recording(on), .. } => {
                 self.recording = on;
+                // A record-off ends the pass at the frame it is applied at: the next one consumed,
+                // the first this block renders, which no longer captures (ADR 0069 section 1.5).
+                if let (false, Some(ticket)) = (on, self.pass.take()) {
+                    return ActionResult::RecordingStopped { ticket, output_frame: self.timeline.next_output() };
+                }
                 Ok(())
             }
             action_lane::Event::Action { payload: Command::Note(event), .. } => {
@@ -462,6 +469,7 @@ impl Transport {
                 let result = self.change(None, false, None);
                 self.playing = false;
                 self.recording = false;
+                self.pass = None;
                 self.end = None;
                 self.loop_engaged = false;
                 self.discard_pending = true;

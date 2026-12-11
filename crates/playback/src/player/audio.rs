@@ -95,6 +95,13 @@ impl StartFailure {
 pub enum ActionResult {
     Applied,
     RecordingStarted(start::Point),
+    /// A record-off applied while a pass recorded (ADR 0069 section 1.5): the pass's record-start
+    /// `ticket` and the output frame it was applied at, the first frame the pass no longer
+    /// captures. A record-off with no pass recording answers [`ActionResult::Applied`].
+    RecordingStopped {
+        ticket: start::Ticket,
+        output_frame: u64,
+    },
     RecordingClock(device_clock::Unavailable),
     RecordingNotPlaying,
     /// The transport's applied speed stayed other than 1x for the whole wait (#522).
@@ -131,6 +138,9 @@ struct Transport {
     render_position: Samples,
     playing: bool,
     recording: bool,
+    /// The record-start ticket of the pass recording now, set with `recording` by its latch and
+    /// cleared by whatever clears `recording` (a record-off reports it, ADR 0069 section 1.5).
+    pass: Option<start::Ticket>,
     end: Option<Samples>,
     looped: Option<Range>,
     loop_engaged: bool,
@@ -378,6 +388,7 @@ impl Audio {
                     render_position: 0,
                     playing: false,
                     recording: false,
+                    pass: None,
                     end: None,
                     looped: None,
                     loop_engaged: false,

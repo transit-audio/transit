@@ -40,6 +40,7 @@ fn applied(r: &transit_playback::action_lane::Receipt<transit_playback::PlayerCo
             Some(
                 ActionResult::Applied
                     | ActionResult::RecordingStarted(_)
+                    | ActionResult::RecordingStopped { .. }
                     | ActionResult::Event(
                         transit_mix::EventOutcome::Queued
                             | transit_mix::EventOutcome::QueuedLate { .. }
