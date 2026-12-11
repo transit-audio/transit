@@ -18,6 +18,11 @@ const STEP: u64 = 2_400;
 /// cycle from bar 1 when `looped` (each step keeping the cycle on its bars), on a port configured
 /// `config`; then two quiet seconds.
 fn sweep(config: PortConfig, looped: bool) -> Trace {
+    sweep_every(config, looped, STEP)
+}
+
+/// [`sweep`] with `step` frames between two steps.
+fn sweep_every(config: PortConfig, looped: bool, step: u64) -> Trace {
     let mut session = Session::default();
     session.tempo.set_tempo(0, 50.0).unwrap();
     let sr = session.sample_rate;
@@ -25,9 +30,9 @@ fn sweep(config: PortConfig, looped: bool) -> Trace {
     let cycle = Range { start: 0, end: session.tempo.tick_to_samples(16 * Q, sr) };
     let mut script = vec![(0, Action::Play { from: bar3, looped: looped.then_some(cycle) })];
     for (i, bpm) in (51..=250).enumerate() {
-        script.push((48_000 + i as u64 * STEP, Action::Tempo { bpm: f64::from(bpm), cycle_bars: looped.then_some((0, 4)) }));
+        script.push((48_000 + i as u64 * step, Action::Tempo { bpm: f64::from(bpm), cycle_bars: looped.then_some((0, 4)) }));
     }
-    run_session(session, config, &script, 48_000 + 200 * STEP + 2 * 48_000)
+    run_session(session, config, &script, 48_000 + 200 * step + 2 * 48_000)
 }
 
 /// Every running Clock a receiver counts, checked against transit: `(sent at, receiver pulse,
@@ -57,24 +62,31 @@ fn counted(trace: &Trace, delay_ms: f64, pattern: bool) -> Vec<(u64, i64, f64)> 
 /// after the start (and none at a wrap in Pattern), every interval between half the smaller and
 /// twice the larger local period, and one Tempo record per step.
 fn assert_on_the_beat(name: &str, trace: &Trace, delay_ms: f64, pattern: bool, looped: bool) {
+    assert_on_the_beat_counting(name, trace, delay_ms, pattern, looped, 750, 0.1);
+}
+
+/// [`assert_on_the_beat`] with at least `min` clocks counted (a sweep in 10 ms steps lasts two
+/// seconds, not ten), each within `tolerance` pulses of transit's (under 1: the count only, for
+/// clocks a run-limit bridge spaced evenly instead of on their beats, section 6).
+fn assert_on_the_beat_counting(name: &str, trace: &Trace, delay_ms: f64, pattern: bool, looped: bool, min: usize, tolerance: f64) {
     assert_eq!(trace.counts.faults, 0, "{name}: no port fault");
     assert_eq!(trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).count(), 200, "{name}: one Tempo record per step");
     let counted = counted(trace, delay_ms, pattern);
-    // About 20 clocks a second at 50 BPM for the first second, 60 on average through the sweep,
-    // 100 at 250 BPM after it.
+    // In 50 ms steps: about 20 clocks a second at 50 BPM for the first second, 60 on average
+    // through the sweep, 100 at 250 BPM after it.
     let messages: Vec<String> = trace
         .sent
         .iter()
         .filter(|s| s.message != Message::Clock)
         .map(|s| format!("{:?}@{:.1}", s.message, (s.at as f64 - trace.origin_ns as f64) / 1e6))
         .collect();
-    assert!(counted.len() > 750, "{name}: {} clocks counted; transport {messages:?}", counted.len());
+    assert!(counted.len() > min, "{name}: {} clocks counted; transport {messages:?}", counted.len());
     let mut worst = 0.0f64;
     for &(at, pulse, transit) in &counted {
         let d = pulse as f64 - transit;
         let off = if pattern { d - 96.0 * (d / 96.0).round() } else { d };
         worst = worst.max(off.abs());
-        assert!(off.abs() < 0.1, "{name}: the receiver's pulse {pulse} at {at} against transit's {transit}");
+        assert!(off.abs() < tolerance, "{name}: the receiver's pulse {pulse} at {at} against transit's {transit}");
     }
     // The running clock through the sweep: from shortly before the first Tempo record (after the
     // start, whose idle-to-running switch and catch-up have their own rules) to the end; an
@@ -148,6 +160,45 @@ fn a_50_to_250_bpm_sweep_during_play_keeps_the_receiver_on_transits_beats_inside
                 assert!(*position >= 0.0 && *position <= end, "{name}: a {kind:?} record at {position} outside [0, {end}]");
             }
             assert!(trace.records.iter().any(|r| r.3 == AppliedKind::Wrap), "{name}: the cycle wraps");
+        }
+    }
+}
+
+/// Section 6's run limit through the callback (section 8: "a sweep at Delay +200 ms inside a
+/// loop"): the sweep with a step every 10 ms (480 frames, one plan adopted per step) at Delay +200
+/// ms, inside the four-bar cycle, so each Tempo run waits about 210 ms (the record lead plus the
+/// Delay) for its first clock and some twenty records are queued at once, past the eight-run limit:
+/// the newest queued run is dropped again and again (inferred from that lifetime; the sender keeps
+/// no count of drops; each step publishes a Tempo and a settling Basis record, two runs), and the
+/// receiver's count still equals transit's: within a pulse at every Clock (the bridge's clocks are
+/// evenly spaced, not on their beats) and on the beat once the sweep is over, with no fault in both
+/// modes and no counted gap in Pattern. Base failure (before the bridge): each drop lost the
+/// dropped run's crossings and counted a gap, and the receiver fell behind. Control: `queue`
+/// discards the bridge (`bridge_into` returns `None`).
+#[test]
+fn repeated_drops_in_a_full_queue_lose_no_clock_through_the_callback_inside_a_loop() {
+    for song in [false, true] {
+        let name = format!("{} in a cycle at Delay 200 ms, a step every 10 ms", if song { "Song" } else { "Pattern" });
+        let trace = sweep_every(config(song, 200.0), true, 480);
+        // No gap counted for a dropped run (Pattern: nothing at a wrap). A Song wrap's restart
+        // can count one when the next sixteenth leaves no room for its Song Position (seen: one in
+        // this sweep); the song receiver's count below is the check there.
+        if !song {
+            assert_eq!(trace.gaps, 0, "{name}: no counted gap");
+        }
+        // Two seconds of sweep from 50 BPM and two at 250: about 320 clocks. The count, not the
+        // timing: inside a dropped span the bridge spaces its clocks evenly from the dropped run's
+        // first crossing to the incoming record's boundary, which is not on a crossing, so a clock
+        // there can come up to a period early (section 6, "Errors are timing only"; seen: 0.81).
+        assert_on_the_beat_counting(&name, &trace, 200.0, !song, true, 280, 1.0);
+        // The count is exact: once the sweep is over every Clock is on transit's beat again.
+        let last_tempo = trace.records.iter().filter(|r| r.3 == AppliedKind::Tempo).map(|r| r.0).max().unwrap();
+        for (at, pulse, transit) in counted(&trace, 200.0, !song) {
+            let d = pulse as f64 - transit;
+            let off = if song { d } else { d - 96.0 * (d / 96.0).round() };
+            if at > last_tempo + 500_000_000 {
+                assert!(off.abs() < 0.1, "{name}: after the sweep the receiver's pulse {pulse} at {at} against transit's {transit}");
+            }
         }
     }
 }
