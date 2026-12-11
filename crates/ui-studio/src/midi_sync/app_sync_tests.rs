@@ -10,7 +10,7 @@
 use super::*;
 use crate::Services;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use transit_midi_io::PortKey;
 use transit_midi_io::fake::Fake;
 use transit_playback::player::SteppedMidiClock;
@@ -106,11 +106,15 @@ impl Rig {
     }
 
     /// Steps until `ready`: the state is produced by the MIDI threads, so it is waited for by name.
+    /// Only the shared stall bound ends the wait otherwise (`transit_rt::testing::stall`, minutes: a
+    /// deadlock guard that a slow but healthy run on a loaded machine never reaches).
     pub(super) fn until(&mut self, what: &str, ready: impl Fn(&mut Self) -> bool) {
-        // timing: stall-bound ten seconds catches a stuck MIDI thread; success always requires the named state
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // timing: stall-bound the shared stall bound catches a stuck MIDI thread; success always requires the named state
+        let deadline = transit_rt::testing::stall::deadline();
         while !ready(self) {
-            assert!(Instant::now() < deadline, "did not reach: {what} (status: {})", self.app.status);
+            if Instant::now() >= deadline {
+                transit_rt::testing::stall::stalled(&format!("did not reach: {what} (status: {})", self.app.status));
+            }
             self.step();
             std::thread::yield_now();
         }
