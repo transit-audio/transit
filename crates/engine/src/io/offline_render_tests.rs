@@ -611,6 +611,46 @@ fn a_stopped_export_leaves_no_file() {
     assert!(host.shutdown(STALL));
 }
 
+/// ADR 0018 D.4: Export Stems keeps the stems it finished when a later one stops, and its message
+/// names them and the ones not written. The hosted insert of the second track runs in every stem's
+/// render (a track soloed out still processes its inserts), so its restart request is armed only
+/// once the first stem is written: the job is stepped a block at a time until then.
+/// Negative control: removing the files written so far on error: the first stem is gone.
+#[test]
+fn export_stems_keeps_the_finished_stems_when_a_later_one_stops() {
+    let host = host(Config { timeout: Duration::from_millis(100), ..Config::default() });
+    let mut e = crate::Engine::default();
+    *e.session_mut() = session(48_000);
+    let t = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Pads"));
+    // The second track's hosted insert gets a service that never answers, once armed.
+    e.session_mut().track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new("clap:test.stuck"));
+    let (keys, stuck) = (Arc::new(Log::default()), Arc::new(Log::default()));
+    let (release, hold) = mpsc::channel();
+    *stuck.hold_service.lock().unwrap() = Some(hold);
+    let (k, st) = (Arc::clone(&keys), Arc::clone(&stuck));
+    hooks::install(host.clone(), Arc::new(move |spec: &InstanceSpec, _, _| Some(fake(if spec.id == ID { &k } else { &st }, spec.ch))));
+    let dir = scratch("offline-render-stems");
+    let opts = transit_audio_io::EncodeOptions::default();
+    let mut job = super::super::StemsJob::new(&e, &dir.to_string_lossy(), Range::new(0, 8192), &opts, false).unwrap();
+    let mut steps = 0;
+    while job.written().is_empty() {
+        steps += 1;
+        assert!(steps < 1_000_000, "the first stem never finished");
+        assert!(job.step(|| false).unwrap().is_none(), "two stems");
+        job.settle(WAIT);
+    }
+    // The next block the stuck insert processes asks for a restart, whose service never answers.
+    stuck.ask_at.store(stuck.blocks.load(Ordering::Acquire) + 1, Ordering::Release);
+    let err = job.run().unwrap_err().to_string();
+    hooks::clear();
+    release.send(()).unwrap();
+    let keys_file = dir.join(format!("{} - Keys.wav", super::super::sanitize_name(&e.session().name)));
+    assert!(keys_file.exists(), "the finished stem stays: {err}");
+    assert!(err.contains("did not finish restarting"), "{err}");
+    assert!(err.contains("completed files: ") && err.contains("not written: ") && err.contains("Pads"), "{err}");
+    assert!(host.shutdown(STALL));
+}
+
 // ---- Print jobs (G.2: the stepped forms of freeze, flatten and the track and clip bounces) ----
 
 use crate::io::PrintJob;

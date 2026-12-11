@@ -382,6 +382,8 @@ pub use offline_render::{Issue as PluginIssueKind, PluginIssue, issue_entry};
 
 mod bounce;
 pub use bounce::{Bounce, BounceOptions, Bounced, bounce_stems, bounce_stems_reporting, bounce_stems_with};
+mod stems;
+pub use stems::StemsJob;
 mod consolidated;
 pub use consolidated::{ConsolidatedBounce, ConsolidatedBounced, bounce_consolidated, consolidated_range};
 
