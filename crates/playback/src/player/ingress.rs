@@ -1,8 +1,9 @@
 //! Native MIDI ingestion, independent of the UI pump. The worker owns only raw
 //! consumers and a bounded action producer, never devices, plug-ins or editors.
 //! Main retains the input handles; closing one invalidates its source first.
+use super::follow::PortFollow;
 use super::midi_map::{self, MapEvent, Snapshot};
-use super::monitor::{self, ClockRate, Dir, MonitorEvent, Tap};
+use super::monitor::{self, Dir, MonitorEvent, Tap};
 use super::{ActionResult, PlayedMidi, PlayedNote, RuntimeControl, midi_out, sources};
 use crate::action_lane::{self, NoteKind, Outcome};
 use std::cell::RefCell;
@@ -203,8 +204,11 @@ struct Mon {
     /// The next input sequence number not yet tapped, so a message seen while its port had no
     /// admitting route and again after it was popped appears once.
     tap_next: u64,
-    clock: ClockRate,
-    /// The rate slot this input publishes into.
+    /// The clock follower of this input (ADR 0043 amendment 2026-12-10 (2), installment 3a): it
+    /// drains the port's sync lane every step, whether or not the monitor is open, with storage
+    /// reserved here, when the input is made on control.
+    follow: PortFollow,
+    /// The slot this input publishes its clock readout and Active Sensing into.
     slot: Option<(Arc<monitor::Shared>, usize)>,
     /// The last filtered Active Sensing stamp published (the ring's `sensing_host_ns`; 0: none).
     sensing: u64,
@@ -246,8 +250,8 @@ impl Mon {
         }
     }
 
-    /// One message of the input's ring. Real-Time Clock feeds the rate estimator and is an event
-    /// only on request; Active Sensing is only noted.
+    /// One message of the input's ring. Real-Time Clock is an event only on request (the clock
+    /// follower reads it from the sync lane instead); Active Sensing is only noted.
     fn tap(&mut self, tap: &mut Tap, id: u64, raw: &InputEvent) {
         if raw.seq < self.tap_next {
             return;
@@ -260,15 +264,7 @@ impl Mon {
             return;
         }
         match raw.bytes[0] {
-            0xF8 => {
-                self.clock.pulse(raw.host_arrival_ns);
-                if let Some((shared, slot)) = &self.slot {
-                    shared.publish_rate(*slot, self.clock.raw());
-                }
-                if !tap.admits(&raw.bytes) {
-                    return;
-                }
-            }
+            0xF8 if !tap.admits(&raw.bytes) => return,
             0xFE => {
                 if let Some((shared, slot)) = &self.slot {
                     shared.publish_sensing(*slot, raw.host_arrival_ns);
@@ -278,6 +274,18 @@ impl Mon {
             _ => {}
         }
         tap.push(MonitorEvent::message(Dir::In, id as u16, raw.host_arrival_ns, raw.message()));
+    }
+
+    /// Drains the port's sync lane into the clock follower and publishes each snapshot to the
+    /// input's slot. Runs every step for every input, monitor open or not: bounded by one lane,
+    /// allocation-free and lock-free.
+    fn follow_clock(&mut self, id: u64, consumer: &mut InputConsumer) {
+        let Self { follow, slot, .. } = self;
+        follow.drain(consumer, id, |snapshot| {
+            if let Some((shared, slot)) = slot.as_ref() {
+                shared.publish_clock(*slot, snapshot);
+            }
+        });
     }
 
     /// Filtered sensing and bounded diagnostic SysEx, independent of playable MIDI routes.

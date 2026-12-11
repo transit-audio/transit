@@ -5,7 +5,10 @@
 //! The producing threads (ingress worker, output thread) never allocate, lock, log or block here:
 //! an event is a `Copy` struct pushed into a preallocated ring, and a full ring drops the event
 //! and bumps a counter. Nothing is produced while the monitor is off. System Real-Time Clock is
-//! never an event unless asked for: it feeds a per-port rate estimator instead.
+//! never an event unless asked for: every attached port's Clock feeds the clock follower's
+//! estimator through the sync lane (ADR 0043 amendment 2026-12-10 (2), installment 3a), whose
+//! readout each port slot holds.
+use super::follow::{self, DisplayState, Lock, Snapshot};
 use super::sources::PORTS;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -13,8 +16,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Events each ring holds.
 pub const RING: usize = 4096;
-/// A clock rate is not reported when the last pulse is older than this.
-pub const CLOCK_TIMEOUT_NS: u64 = 1_000_000_000;
 /// A port counts as sending Active Sensing when one was seen this recently.
 pub const SENSING_TIMEOUT_NS: u64 = 2_000_000_000;
 /// "No channel" in [`MonitorEvent::channel`].
@@ -87,48 +88,36 @@ pub struct SysEx {
     pub len: u8,
 }
 
-/// Pulses per quarter note.
-const PPQN: f64 = 24.0;
-const SMOOTHING: f64 = 0.1;
-
-/// Estimates tempo from MIDI Clock pulse times: an exponential average of the pulse interval.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ClockRate {
-    last_ns: Option<u64>,
-    interval_ns: f64,
+/// What the MIDI Monitor shows of a port's received Clock (ADR 0043 amendment 2026-12-10 (2),
+/// installment 3a): the displayed tempo of item 2.7 and the lock state of item 3.1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClockView {
+    /// Waiting (no valid estimate in the current counting run, or the clock lost: more than one
+    /// beat since the last pulse at the time of reading), Acquiring or Locked.
+    pub lock: Lock,
+    /// The shown tempo, 0.1 BPM. While Waiting it is the last measured tempo, if one was measured.
+    pub bpm: Option<f64>,
+    /// Acquiring with fewer than 25 points in the display window: shown as `(measuring)`.
+    pub measuring: bool,
 }
 
-impl ClockRate {
-    /// One pulse at `host_ns`. A gap over [`CLOCK_TIMEOUT_NS`] starts the estimate again.
-    pub fn pulse(&mut self, host_ns: u64) {
-        if let Some(last) = self.last_ns {
-            let gap = host_ns.saturating_sub(last);
-            if gap == 0 {
-                return;
-            }
-            if gap > CLOCK_TIMEOUT_NS {
-                self.interval_ns = 0.0;
-            } else if self.interval_ns == 0.0 {
-                self.interval_ns = gap as f64;
-            } else {
-                self.interval_ns += SMOOTHING * (gap as f64 - self.interval_ns);
-            }
+impl ClockView {
+    /// The view of `snapshot` read at host time `now_ns`; `None` before the port received a Clock.
+    #[must_use]
+    pub fn of(snapshot: &Snapshot, now_ns: u64) -> Option<Self> {
+        if snapshot.received == 0 {
+            return None;
         }
-        self.last_ns = Some(host_ns);
+        // Item 3.2: a clock lost while not playing is Waiting with the last valid tempo held.
+        let lost = snapshot.expires_at().is_some_and(|at| now_ns > at);
+        let lock = if lost { Lock::Waiting } else { snapshot.lock };
+        Some(Self { lock, bpm: snapshot.shown, measuring: lock == Lock::Acquiring && snapshot.display == DisplayState::Measuring })
     }
 
-    /// Beats per minute, or `None` before two pulses and once no pulse came for a second.
+    /// Whether the clock is arriving (a valid estimate that has not expired).
     #[must_use]
-    pub fn bpm(&self, now_ns: u64) -> Option<f64> {
-        let last = self.last_ns?;
-        (self.interval_ns > 0.0 && now_ns.saturating_sub(last) <= CLOCK_TIMEOUT_NS).then(|| 60e9 / (self.interval_ns * PPQN))
-    }
-
-    /// The estimate without the freshness check, with the last pulse time.
-    #[must_use]
-    pub fn raw(&self) -> Option<(f64, u64)> {
-        let last = self.last_ns?;
-        (self.interval_ns > 0.0).then(|| (60e9 / (self.interval_ns * PPQN), last))
+    pub fn live(&self) -> bool {
+        self.lock != Lock::Waiting
     }
 }
 
@@ -136,8 +125,8 @@ impl ClockRate {
 struct PortStat {
     /// The input id holding this slot; 0 when free.
     id: AtomicU64,
-    bpm_milli: AtomicU64,
-    last_pulse_ns: AtomicU64,
+    /// The clock follower's latest snapshot for this input.
+    clock: follow::Slot,
     /// Last Active Sensing seen, plus one (0: never).
     sensing_ns: AtomicU64,
 }
@@ -178,17 +167,16 @@ impl Shared {
 
     pub(crate) fn release(&self, slot: usize) {
         if let Some(s) = self.stats.get(slot) {
-            s.bpm_milli.store(0, Ordering::Relaxed);
-            s.last_pulse_ns.store(0, Ordering::Relaxed);
+            s.clock.clear();
             s.sensing_ns.store(0, Ordering::Relaxed);
             s.id.store(0, Ordering::Release);
         }
     }
 
-    pub(crate) fn publish_rate(&self, slot: usize, rate: Option<(f64, u64)>) {
-        if let (Some(s), Some((bpm, last))) = (self.stats.get(slot), rate) {
-            s.bpm_milli.store((bpm * 1000.0).round() as u64, Ordering::Relaxed);
-            s.last_pulse_ns.store(last, Ordering::Release);
+    /// The clock follower's snapshot for the input in `slot` (one per received Clock).
+    pub(crate) fn publish_clock(&self, slot: usize, snapshot: &Snapshot) {
+        if let Some(s) = self.stats.get(slot) {
+            s.clock.publish(snapshot);
         }
     }
 
@@ -198,14 +186,12 @@ impl Shared {
         }
     }
 
-    /// (clock bpm, sensing present) of input `id` at `now_ns`.
-    fn port_rate(&self, id: u64, now_ns: u64) -> (Option<f64>, bool) {
+    /// (clock view, sensing present) of input `id` at `now_ns`.
+    fn port_rate(&self, id: u64, now_ns: u64) -> (Option<ClockView>, bool) {
         let Some(s) = self.stats.iter().find(|s| s.id.load(Ordering::Acquire) == id) else { return (None, false) };
-        let last = s.last_pulse_ns.load(Ordering::Acquire);
-        let milli = s.bpm_milli.load(Ordering::Relaxed);
-        let bpm = (milli > 0 && now_ns.saturating_sub(last) <= CLOCK_TIMEOUT_NS).then(|| milli as f64 / 1000.0);
+        let clock = s.clock.read().filter(|snapshot| snapshot.opening == id).and_then(|snapshot| ClockView::of(&snapshot, now_ns));
         let sensing = s.sensing_ns.load(Ordering::Acquire);
-        (bpm, sensing > 0 && now_ns.saturating_sub(sensing - 1) <= SENSING_TIMEOUT_NS)
+        (clock, sensing > 0 && now_ns.saturating_sub(sensing - 1) <= SENSING_TIMEOUT_NS)
     }
 }
 
@@ -310,8 +296,8 @@ pub struct PortReport {
     pub dir: Dir,
     pub id: u16,
     pub name: String,
-    /// Smoothed Clock tempo; `None` without pulses in the last second.
-    pub clock_bpm: Option<f64>,
+    /// The received Clock's tempo and lock state; `None` before any Clock on this opening.
+    pub clock: Option<ClockView>,
     /// Active Sensing seen lately.
     pub sensing: bool,
 }
@@ -431,9 +417,9 @@ impl Hub {
         Activity { count, port: (m >> 24) as u16, bytes: [(m >> 16) as u8, (m >> 8) as u8, m as u8] }
     }
 
-    /// Clock tempo and Active Sensing presence of input `id` at `now_ns`.
+    /// Clock view and Active Sensing presence of input `id` at `now_ns`.
     #[must_use]
-    pub fn input_rate(&self, id: u64, now_ns: u64) -> (Option<f64>, bool) {
+    pub fn input_rate(&self, id: u64, now_ns: u64) -> (Option<ClockView>, bool) {
         self.shared.port_rate(id, now_ns)
     }
 }

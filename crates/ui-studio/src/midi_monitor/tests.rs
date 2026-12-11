@@ -53,17 +53,14 @@ fn time_formats_as_minutes_seconds_millis() {
     assert_eq!(time_text(7_200_000_000_000), "120:00.000");
 }
 
+fn locked(bpm: f64) -> Option<ClockView> {
+    Some(ClockView { lock: Lock::Locked, bpm: Some(bpm), measuring: false })
+}
+
 fn ports() -> Vec<PortReport> {
-    let p = |dir, id, name: &str, bpm, sensing| PortReport {
-        state: PortState::Open,
-        tracks: Vec::new(),
-        dir,
-        id,
-        name: name.into(),
-        clock_bpm: bpm,
-        sensing,
-    };
-    vec![p(Dir::In, 1, "Keys", Some(120.04), true), p(Dir::Out, 1, "Synth OUT", None, false), p(Dir::In, 2, "Pads", None, false)]
+    let p =
+        |dir, id, name: &str, clock, sensing| PortReport { state: PortState::Open, tracks: Vec::new(), dir, id, name: name.into(), clock, sensing };
+    vec![p(Dir::In, 1, "Keys", locked(120.0), true), p(Dir::Out, 1, "Synth OUT", None, false), p(Dir::In, 2, "Pads", None, false)]
 }
 
 fn state_with(events: &[MonitorEvent]) -> State {
@@ -175,8 +172,11 @@ fn pause_counts_the_events_behind_the_view() {
 fn port_header_lines() {
     let mut p = ports().remove(0);
     let tracks = vec!["Piano".to_string(), "Bass".to_string()];
-    assert_eq!(port_line(&p, &tracks, 12.4, 0.5), "Keys (In) · open · tracks: Piano, Bass · 12 msg/s · Clock 120.0 BPM · Active Sensing present");
-    p.clock_bpm = None;
+    assert_eq!(
+        port_line(&p, &tracks, 12.4, 0.5),
+        "Keys (In) · open · tracks: Piano, Bass · 12 msg/s · Clock 120.0 BPM, Locked · Active Sensing present"
+    );
+    p.clock = None;
     p.sensing = false;
     assert_eq!(port_line(&p, &[], 0.0, 3.0), "Keys (In) · open · no track listens · 0 msg/s");
     assert_eq!(port_line(&p, &[], 0.0, 10.0), "Keys (In) · open · no track listens · 0 msg/s · no data in 10 s");
@@ -438,7 +438,7 @@ fn removed_ports_remain_closed_and_reopening_replaces_the_closed_row() {
     s.refresh_ports(3.0, &|_| String::new());
     assert_eq!(s.ports.len(), 3);
     assert!(s.port_lines.iter().all(|l| l.contains("closed: missing")));
-    assert!(s.ports.iter().all(|p| p.clock_bpm.is_none() && !p.sensing));
+    assert!(s.ports.iter().all(|p| p.clock.is_none() && !p.sensing));
     s.learn_ports(&ports());
     s.refresh_ports(4.0, &|_| String::new());
     assert_eq!(s.ports.len(), 3);
@@ -538,11 +538,47 @@ fn sysex_rows_and_reports_show_the_bounded_prefix_and_search_it() {
     assert_eq!(s.rows[1].raw_len, 1, "an unrelated direction must never attach its payload");
 }
 
+/// ADR 0043 amendment 2026-12-10 (2), installment 3a: the port line shows the displayed tempo to its
+/// tenth and the lock state, the last measured tempo while Waiting, and nothing before a Clock.
+#[test]
+fn the_port_line_shows_the_clock_tempo_and_its_lock_state() {
+    let view = |lock, bpm, measuring| ClockView { lock, bpm, measuring };
+    assert_eq!(clock_text(&view(Lock::Locked, Some(120.0), false)), "Clock 120.0 BPM, Locked");
+    assert_eq!(clock_text(&view(Lock::Acquiring, Some(126.3), true)), "Clock 126.3 BPM (measuring), Acquiring");
+    assert_eq!(clock_text(&view(Lock::Acquiring, Some(126.3), false)), "Clock 126.3 BPM, Acquiring");
+    assert_eq!(clock_text(&view(Lock::Waiting, Some(120.0), false)), "Clock Waiting, 120.0 BPM (last measured)");
+    assert_eq!(clock_text(&view(Lock::Waiting, None, false)), "Clock Waiting");
+    let mut p = ports().remove(0);
+    p.sensing = false;
+    p.clock = Some(view(Lock::Waiting, Some(120.0), false));
+    assert_eq!(port_line(&p, &[], 0.0, 0.0), "Keys (In) · open · no track listens · 0 msg/s · Clock Waiting, 120.0 BPM (last measured)");
+    // Negative control: a port that never received a Clock says nothing about one.
+    p.clock = None;
+    assert_eq!(port_line(&p, &[], 0.0, 0.0), "Keys (In) · open · no track listens · 0 msg/s");
+}
+
+/// A port whose clock is lost (Waiting) no longer counts as busy; a live clock does.
+#[test]
+fn a_waiting_clock_does_not_keep_a_port_busy() {
+    let mut s = state_with(&[]);
+    let mut keys = ports().remove(0);
+    keys.sensing = false;
+    keys.clock = Some(ClockView { lock: Lock::Waiting, bpm: Some(120.0), measuring: false });
+    s.learn_ports(&[keys.clone()]);
+    s.refresh_ports(0.0, &|_| String::new());
+    s.refresh_ports(11.0, &|_| String::new());
+    assert!(s.port_lines[0].contains("no data in 11 s"), "{:?}", s.port_lines);
+    keys.clock = locked(120.0);
+    s.learn_ports(&[keys]);
+    s.refresh_ports(12.0, &|_| String::new());
+    assert!(!s.port_lines[0].contains("no data in"), "{:?}", s.port_lines);
+}
+
 /// #326: a port that could not open or vanished is an error, a quiet open input a warning.
 #[test]
 fn port_lines_read_as_errors_warnings_or_plain() {
     use crate::chrome::Severity;
-    let port = |state| PortReport { state, tracks: vec![], dir: Dir::In, id: 1, name: "KeyStep".into(), clock_bpm: None, sensing: false };
+    let port = |state| PortReport { state, tracks: vec![], dir: Dir::In, id: 1, name: "KeyStep".into(), clock: None, sensing: false };
     assert_eq!(port_severity(&port(PortState::Failed), "KeyStep (in) · closed: could not be opened"), Some(Severity::Error));
     assert_eq!(port_severity(&port(PortState::Missing), "KeyStep (in) · closed: missing (unplugged?)"), Some(Severity::Error));
     assert_eq!(port_severity(&port(PortState::Open), "KeyStep (in) · open · no data in 12 s"), Some(Severity::Warning));
@@ -626,12 +662,15 @@ fn the_monitor_window_keeps_its_buttons_whole_with_the_longest_content() {
                 dir: if i % 2 == 0 { Dir::In } else { Dir::Out },
                 id: i,
                 name: format!("{}{i}", long.repeat(2)),
-                clock_bpm: Some(120.04),
+                clock: Some(ClockView { lock: Lock::Acquiring, bpm: Some(1000.0), measuring: true }),
                 sensing: true,
             })
             .collect();
-        app.midi_monitor.port_lines =
-            ports.iter().map(|p| format!("{} (in) · open · no data in 12 s · clock 120.0 BPM · active sensing", p.name)).collect();
+        // The longest clock text (installment 3a of the clock follow amendment) on every line.
+        app.midi_monitor.port_lines = ports
+            .iter()
+            .map(|p| format!("{} (in) · open · no data in 12 s · Clock 1000.0 BPM (measuring), Acquiring · Active Sensing present", p.name))
+            .collect();
         app.midi_monitor.ports = ports;
         app.midi_monitor.dropped = (123_456_789, 987_654_321);
         app.midi_monitor.sysex_truncated = 4_000_000;

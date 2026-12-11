@@ -10,7 +10,8 @@ bar. Input side: `midi.md`; output side: `midi-output.md`; thread rules: `audio-
 |---|---|---|
 | Input tap | `Mon::tap` in `crates/playback/src/player/ingress.rs` | ingress worker (never the OS callback) |
 | Output tap | `Worker::send` in `player/midi_out/worker.rs`, right after a successful send | output thread |
-| Rings, element, clock estimator, activity counter | `player/monitor.rs` | both producers; the UI reads |
+| Rings, element, clock readout slots, activity counter | `player/monitor.rs` | both producers; the UI reads |
+| Clock follower: sync lane drain, estimator, display rule, readout | `player/follow/` | ingress worker |
 | Player API | `Player::set_midi_monitor`, `take_midi_monitor`, `midi_activity` | UI |
 | Window, decoder, filters, copy, LED | `crates/ui-studio/src/midi_monitor.rs` | UI |
 
@@ -43,9 +44,16 @@ Routing, delivery and echo are unchanged (tests: `monitor_shows_an_unrouted_port
 
 ## What is not an event
 
-- **Clock (0xF8)** feeds `ClockRate` (exponential average of the pulse interval, BPM = 60e9 /
-  (interval x 24)) and is published in a per-input slot of atomics; it becomes an event only with
-  "Show clock pulses". No pulse for 1 s: no rate. A sent Clock follows the same option: both taps
+- **Clock (0xF8)** reaches the clock follower (ADR 0043 amendment 2026-12-10 (2), installment 3a):
+  the input callback offers every Clock of every attached port to the port's own sync lane
+  (`transit_midi_io::ClockPulse`, 2048 entries, with a per-port clock ordinal), and the ingress
+  worker drains it every step, monitor open or not, into `player::follow` (the estimator of the
+  record's item 2: a robust fit of the stamps against the count, its restart rules, lock and the
+  displayed tempo). Each snapshot goes into the input's slot (`follow::Slot`, single-slot latest
+  value); `Hub::input_rate` turns it into a `ClockView` at the reading time: Waiting, Acquiring or
+  Locked, the shown tempo to 0.1 BPM, `(measuring)` while the display window is short, and Waiting
+  with the last measured tempo once more than one beat has passed since the last pulse. A Clock
+  becomes an event only with "Show clock pulses". A sent Clock follows the same option: both taps
   ask `Tap::admits`, so a sync output's 24 pulses a beat are not captured while it is off (test
   `the_monitor_lists_a_sent_clock_only_with_clock_pulses_shown`).
 - **Active Sensing (0xFE)** is filtered by the backend and counted; the worker turns the counter
@@ -71,7 +79,9 @@ tooltip is the last port and message.
 ## Window
 
 Filters (saved in `ui.json` with the window state): direction, devices, channels, type chips, text
-(matches the decoded text and hex). Port header lines: state, tracks, msg/s, Clock BPM, Active
+(matches the decoded text and hex). Port header lines: state, tracks, msg/s, Clock tempo and lock
+state (`Clock 120.0 BPM, Locked`; `Clock 126.3 BPM (measuring), Acquiring`; `Clock Waiting, 120.0
+BPM (last measured)`; `Clock Waiting`), Active
 Sensing, "no data in N s" after 10 s. Rows: time, direction, port (colored dot), channel, decoded
 message, hex. Hovering a note or CC row highlights the same number. Pause freezes the view while
 rows keep arriving (the count is shown); Follow pins to the newest; Learn catches the next input

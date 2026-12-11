@@ -222,6 +222,11 @@ impl Pump {
                 input.mon.watch(tap, input.id, &mut input.consumer);
             }
         }
+        // The clock follower of every input (ADR 0043 amendment 2026-12-10 (2), item 1.3). A Clock
+        // sends nothing to the audio thread, so it does not count as work that needs the linger.
+        for input in &mut self.inputs {
+            input.mon.follow_clock(input.id, &mut input.consumer);
+        }
         // MIDI Learn (ADR 0028): zero cost without mappings or an armed learn (two loads and a
         // flag). Otherwise every open port is read without popping, so a controller no track
         // listens to still maps, and each message is seen once (`map_next`). A port with an

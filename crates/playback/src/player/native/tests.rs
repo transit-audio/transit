@@ -421,8 +421,10 @@ fn monitor_counts_clock_instead_of_listing_it_and_notes_realtime_and_sysex() {
     let sysex = events.iter().find(|e| e.status == 0xF0).unwrap();
     assert_eq!(sysex.sysex_len, 5);
     let port = report.ports.iter().find(|p| p.name == "Transport keys").unwrap();
-    let bpm = port.clock_bpm.expect("a rate from eleven pulses");
-    assert!((bpm - 125.0).abs() < 0.5, "{bpm}");
+    // The clock follower's readout (ADR 0043 amendment 2026-12-10 (2), installment 3a): a valid fit
+    // from the third pulse, shown from the control window's line while the display window is short.
+    let clock = port.clock.expect("a readout from eleven pulses");
+    assert_eq!((clock.lock, clock.bpm, clock.measuring), (crate::player::follow::Lock::Acquiring, Some(125.0), true), "{clock:?}");
     assert!(port.sensing, "{report:?}");
     // The header LED counts Start and Stop, not the eleven Clock pulses or Active Sensing.
     let (activity, name) = f.native.monitor_activity();

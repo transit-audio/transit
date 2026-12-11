@@ -14,7 +14,8 @@ use crate::theme::{RADIUS, SPACE, TOKENS};
 use egui::{Align2, Color32, Sense, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
-use transit_playback::player::monitor::{Activity, Dir, MonitorEvent, NO_CHANNEL, PortReport, PortState};
+use transit_playback::player::follow::Lock;
+use transit_playback::player::monitor::{Activity, ClockView, Dir, MonitorEvent, NO_CHANNEL, PortReport, PortState};
 
 /// Rows kept; the oldest is evicted past it.
 pub const MAX_ROWS: usize = 5000;
@@ -363,8 +364,8 @@ pub fn port_line(p: &PortReport, tracks: &[String], per_sec: f32, silent_secs: f
     if p.dir == Dir::In && p.state == PortState::Open {
         parts.push(if tracks.is_empty() { "no track listens".into() } else { format!("tracks: {}", tracks.join(", ")) });
         parts.push(format!("{per_sec:.0} msg/s"));
-        if let Some(bpm) = p.clock_bpm {
-            parts.push(format!("Clock {bpm:.1} BPM"));
+        if let Some(clock) = &p.clock {
+            parts.push(clock_text(clock));
         }
         if p.sensing {
             parts.push("Active Sensing present".into());
@@ -374,6 +375,18 @@ pub fn port_line(p: &PortReport, tracks: &[String], per_sec: f32, silent_secs: f
         }
     }
     parts.join(" · ")
+}
+
+/// The received Clock on a port's line (ADR 0043 amendment 2026-12-10 (2), installment 3a): the
+/// displayed tempo to its tenth and the lock state.
+pub fn clock_text(clock: &ClockView) -> String {
+    match (clock.lock, clock.bpm) {
+        (Lock::Locked, Some(bpm)) => format!("Clock {bpm:.1} BPM, Locked"),
+        (Lock::Acquiring, Some(bpm)) if clock.measuring => format!("Clock {bpm:.1} BPM (measuring), Acquiring"),
+        (Lock::Acquiring, Some(bpm)) => format!("Clock {bpm:.1} BPM, Acquiring"),
+        (Lock::Waiting, Some(bpm)) => format!("Clock Waiting, {bpm:.1} BPM (last measured)"),
+        (_, None) => "Clock Waiting".into(),
+    }
 }
 
 /// How a port's line reads (#326): a port that could not be opened or vanished is an error; an
@@ -422,7 +435,7 @@ impl State {
             .cloned()
             .map(|mut p| {
                 p.state = PortState::Missing;
-                p.clock_bpm = None;
+                p.clock = None;
                 p.sensing = false;
                 p
             })
@@ -584,7 +597,8 @@ impl State {
             let rate = self.rates.entry(p.name.clone()).or_default();
             rate.tick(now);
             let per_sec = rate.per_sec;
-            let busy = per_sec > 0.0 || p.clock_bpm.is_some() || p.sensing || self.rates.get(&p.name).is_some_and(|r| r.count > 0);
+            let busy =
+                per_sec > 0.0 || p.clock.as_ref().is_some_and(ClockView::live) || p.sensing || self.rates.get(&p.name).is_some_and(|r| r.count > 0);
             self.first_seen.entry(p.name.clone()).or_insert(now);
             if busy {
                 self.last_seen.insert(p.name.clone(), now);

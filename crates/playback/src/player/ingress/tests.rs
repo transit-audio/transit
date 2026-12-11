@@ -265,6 +265,35 @@ fn passed_active_sensing_is_judged_by_its_event_stamp() {
     assert!(!hub.input_rate(3, read_at + 2_000_000_000).1, "3 s after its stamp");
 }
 
+/// ADR 0043 amendment 2026-12-10 (2), installment 3a: every attached port's Clock reaches the clock
+/// follower through the sync lane whether or not the monitor is open; the worker's step allocates
+/// nothing for it; the readout shows the tempo and the lock at the fourth beat, and Waiting with the
+/// last measured tempo once more than a beat has passed. Every stamp and reading time is given.
+#[test]
+fn the_clock_follower_reads_every_port_with_the_monitor_closed_and_allocates_nothing() {
+    let (hub, mut worker, fake, key, _keep) = monitored(false);
+    let port = fake.input_port(&key).unwrap();
+    let period = 20_833_333;
+    let start = 2_000_000_000;
+    for n in 0..60 {
+        assert!(port.deliver_at(0, start + n * period, &[0xF8]));
+    }
+    let (_, stats) = measure(|| worker.step());
+    assert!(stats.is_zero(), "{stats:?}");
+    for n in 60..120 {
+        assert!(port.deliver_at(0, start + n * period, &[0xF8]));
+    }
+    worker.step();
+    let last = start + 119 * period;
+    let clock = hub.input_rate(3, last).0.expect("a readout");
+    assert_eq!((clock.lock, clock.bpm, clock.measuring), (crate::player::follow::Lock::Locked, Some(120.0), false));
+    let lost = hub.input_rate(3, last + 600_000_000).0.unwrap();
+    assert_eq!((lost.lock, lost.bpm), (crate::player::follow::Lock::Waiting, Some(120.0)), "clock lost while stopped: Waiting, last measured");
+    let mut events = Vec::new();
+    hub.drain(&mut events, 1000);
+    assert!(events.is_empty(), "the monitor is closed: no events");
+}
+
 pub(super) fn route() -> Route {
     Route {
         engine: EngineEpoch(1),

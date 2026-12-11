@@ -37,74 +37,63 @@ fn element_layout() {
     assert_eq!(MonitorEvent::sysex(Dir::In, 0, 0, 300).sysex_len, 300);
 }
 
-fn pulses(count: u64, interval_ns: u64, jitter: impl Fn(u64) -> i64) -> (ClockRate, u64) {
-    let mut rate = ClockRate::default();
-    let mut t = 1_000_000;
-    let mut last = t;
-    for i in 0..count {
-        last = (t as i64 + jitter(i)) as u64;
-        rate.pulse(last);
-        t += interval_ns;
+/// A snapshot of a port that has a valid fit at 120 BPM, its last pulse at `last`.
+fn snapshot(id: u64, last: u64, lock: Lock) -> Snapshot {
+    let b = 60e9 / (24.0 * 120.0);
+    Snapshot {
+        opening: id,
+        epoch: 1,
+        revision: 40,
+        fit: Some(follow::Fit { c_ref: 40, a: last as f64, b, k: 0.0 }),
+        count: 40,
+        received: 40,
+        last_stamp: last,
+        accepted: 25,
+        lock,
+        shown: Some(120.0),
+        display: DisplayState::Steady,
+        ..Snapshot::default()
     }
-    (rate, last)
 }
 
+/// The readout (ADR 0043 amendment 2026-12-10 (2), item 1.5): a slot publishes the follower's
+/// snapshot; the view is Waiting with the last measured tempo once more than one beat has passed
+/// since the last pulse (item 3.2), and a released slot shows nothing.
 #[test]
-fn clock_rate_120_bpm() {
-    // 120 BPM at 24 PPQN is 48 pulses a second.
-    let (rate, last) = pulses(100, 1_000_000_000 / 48, |_| 0);
-    let bpm = rate.bpm(last).unwrap();
-    assert!((bpm - 120.0).abs() < 0.1, "{bpm}");
-}
-
-#[test]
-fn clock_rate_smooths_jitter() {
-    let (rate, last) = pulses(400, 1_000_000_000 / 48, |i| if i % 2 == 0 { 800_000 } else { -800_000 });
-    let bpm = rate.bpm(last).unwrap();
-    assert!((bpm - 120.0).abs() < 3.0, "{bpm}");
-}
-
-#[test]
-fn clock_rate_stops_after_one_second() {
-    let (rate, last) = pulses(50, 1_000_000_000 / 48, |_| 0);
-    assert!(rate.bpm(last + CLOCK_TIMEOUT_NS).is_some());
-    assert!(rate.bpm(last + CLOCK_TIMEOUT_NS + 1).is_none());
-    assert!(ClockRate::default().bpm(0).is_none());
-    let mut one = ClockRate::default();
-    one.pulse(5);
-    assert!(one.bpm(6).is_none(), "one pulse is not a rate");
-}
-
-#[test]
-fn clock_rate_restarts_after_a_gap() {
-    let mut rate = ClockRate::default();
-    for i in 0..20 {
-        rate.pulse(i * 20_833_333);
-    }
-    // 60 BPM after a long pause.
-    let base = 10_000_000_000;
-    let mut last = base;
-    for i in 0..60 {
-        last = base + i * 41_666_666;
-        rate.pulse(last);
-    }
-    let bpm = rate.bpm(last).unwrap();
-    assert!((bpm - 60.0).abs() < 0.2, "{bpm}");
-}
-
-#[test]
-fn slots_publish_and_expire() {
+fn slots_publish_the_clock_readout_and_judge_it_at_the_reading_time() {
     let (hub, tap, _out) = Hub::new();
     let shared = tap.shared();
     let slot = shared.claim(5).unwrap();
     assert_ne!(shared.claim(6).unwrap(), slot, "claims take different slots");
-    shared.publish_rate(slot, Some((120.0, 1_000)));
+    assert_eq!(hub.input_rate(5, 2_000), (None, false), "no Clock yet");
+    let last = 1_000_000;
+    let locked = snapshot(5, last, Lock::Locked);
+    shared.publish_clock(slot, &locked);
     shared.publish_sensing(slot, 1_000);
-    assert_eq!(hub.input_rate(5, 2_000), (Some(120.0), true));
-    assert_eq!(hub.input_rate(5, 1_000 + CLOCK_TIMEOUT_NS + 1).0, None);
+    let expiry = locked.expires_at().unwrap();
+    assert_eq!(expiry, last + 500_000_000, "one beat at 120 BPM");
+    let live = ClockView { lock: Lock::Locked, bpm: Some(120.0), measuring: false };
+    assert_eq!(hub.input_rate(5, expiry), (Some(live), true), "exactly one beat after the last pulse");
+    let lost = ClockView { lock: Lock::Waiting, ..live };
+    assert_eq!(hub.input_rate(5, expiry + 1).0, Some(lost), "just past one beat: Waiting, last measured held");
     assert!(!hub.input_rate(5, 1_000 + SENSING_TIMEOUT_NS + 1).1);
+    // A snapshot of another opening in the slot is not this input's.
+    shared.publish_clock(slot, &snapshot(9, last, Lock::Locked));
+    assert_eq!(hub.input_rate(5, last).0, None);
+    shared.publish_clock(slot, &snapshot(5, last, Lock::Acquiring));
     shared.release(slot);
-    assert_eq!(hub.input_rate(5, 2_000), (None, false));
+    assert_eq!(hub.input_rate(5, last), (None, false));
+}
+
+#[test]
+fn the_view_says_measuring_only_while_acquiring_on_the_short_line() {
+    let mut s = snapshot(5, 0, Lock::Acquiring);
+    s.display = DisplayState::Measuring;
+    assert!(ClockView::of(&s, 0).unwrap().measuring);
+    s.lock = Lock::Locked;
+    assert!(!ClockView::of(&s, 0).unwrap().measuring);
+    s.received = 0;
+    assert_eq!(ClockView::of(&s, 0), None, "no Clock received: no view");
 }
 
 #[test]

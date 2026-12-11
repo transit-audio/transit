@@ -558,13 +558,13 @@ impl Native {
         for (i, input) in self.inputs.iter().enumerate() {
             let tracks = input.routes.iter().map(|b| b.route.target.0.0).collect();
             if let Some((id, _)) = &input.attached {
-                let (clock_bpm, sensing) = self.monitor.input_rate(*id, now);
+                let (clock, sensing) = self.monitor.input_rate(*id, now);
                 let state = if input.lost { monitor::PortState::Missing } else { monitor::PortState::Open };
-                ports.push(monitor::PortReport { state, tracks, dir: Dir::In, id: *id as u16, name: input.key.to_string(), clock_bpm, sensing });
+                ports.push(monitor::PortReport { state, tracks, dir: Dir::In, id: *id as u16, name: input.key.to_string(), clock, sensing });
             } else if input.failed || input.lost {
                 let state = if input.lost { monitor::PortState::Missing } else { monitor::PortState::Failed };
                 let id = 0xF000 + i as u16;
-                ports.push(monitor::PortReport { state, tracks, dir: Dir::In, id, name: input.key.to_string(), clock_bpm: None, sensing: false });
+                ports.push(monitor::PortReport { state, tracks, dir: Dir::In, id, name: input.key.to_string(), clock: None, sensing: false });
             }
         }
         for (i, name) in self.out.port_labels().into_iter().enumerate() {
@@ -575,7 +575,7 @@ impl Native {
                 dir: Dir::Out,
                 id: i as u16,
                 name,
-                clock_bpm: None,
+                clock: None,
                 sensing: false,
             });
         }
