@@ -323,3 +323,7 @@ pub(crate) fn clear_jumping(st: &mut Strip) {
     }
     st.cont.clear();
 }
+
+#[cfg(test)]
+#[path = "continuation_tests.rs"]
+mod tests;

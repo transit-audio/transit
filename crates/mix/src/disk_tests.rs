@@ -28,11 +28,11 @@ impl DiskFile for Fake {
     }
 }
 
-fn content(frames: usize) -> Vec<Vec<f32>> {
+pub(crate) fn content(frames: usize) -> Vec<Vec<f32>> {
     vec![(0..frames).map(|i| ((i * 7919) % 1000) as f32 / 1000.0 - 0.5).collect(), (0..frames).map(|i| (i % 300) as f32 / 300.0).collect()]
 }
 
-fn fake_source(data: &[Vec<f32>], window: usize) -> Arc<DiskSource> {
+pub(crate) fn fake_source(data: &[Vec<f32>], window: usize) -> Arc<DiskSource> {
     let data = Arc::new(data.to_vec());
     let frames = data[0].len() as u64;
     let opener: Opener = Arc::new(move || Ok(Box::new(Fake(Arc::clone(&data))) as Box<dyn DiskFile>));
