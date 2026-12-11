@@ -40,10 +40,11 @@ impl HeldStart {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeferredFull;
 
-/// Resume's deferred commands, in order, each with its reset generation.
+/// Resume's and RecordEnding's deferred commands, in order, each with its reset generation and
+/// whether it is a Record (ADR 0069 section 9.5: a second Record cancels a deferred one).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deferred<C> {
-    commands: Vec<(C, u64)>,
+    commands: Vec<(C, u64, bool)>,
 }
 
 impl<C> Default for Deferred<C> {
@@ -57,11 +58,32 @@ impl<C> Deferred<C> {
     /// the remainder of a drain after a take-locate ..., uses the same checked 32-entry
     /// insertion"). A refused command comes back with the refusal, for its reply.
     pub fn defer(&mut self, command: C, generation: u64) -> Result<(), (DeferredFull, C)> {
+        self.insert(command, generation, false)
+    }
+
+    /// Defer the Record `command` through the same checked insertion, marked as a Record.
+    pub fn defer_record(&mut self, command: C, generation: u64) -> Result<(), (DeferredFull, C)> {
+        self.insert(command, generation, true)
+    }
+
+    fn insert(&mut self, command: C, generation: u64, record: bool) -> Result<(), (DeferredFull, C)> {
         if self.commands.len() >= DEFERRED_LIMIT {
             return Err((DeferredFull, command));
         }
-        self.commands.push((command, generation));
+        self.commands.push((command, generation, record));
         Ok(())
+    }
+
+    /// A Record is deferred.
+    pub fn has_record(&self) -> bool {
+        self.commands.iter().any(|(_, _, record)| *record)
+    }
+
+    /// Remove the deferred Record (the first, should there be more), keeping the others in order.
+    pub fn cancel_record(&mut self) {
+        if let Some(i) = self.commands.iter().position(|(_, _, record)| *record) {
+            self.commands.remove(i);
+        }
     }
 
     /// Defer every command of `rest` in order through [`Deferred::defer`]; the first refused and
@@ -85,7 +107,7 @@ impl<C> Deferred<C> {
 
     /// Release the deferred commands of `generation`, in order; older ones are dropped.
     pub fn release(&mut self, generation: u64) -> Vec<C> {
-        std::mem::take(&mut self.commands).into_iter().filter(|(_, g)| *g == generation).map(|(c, _)| c).collect()
+        std::mem::take(&mut self.commands).into_iter().filter(|(_, g, _)| *g == generation).map(|(c, _, _)| c).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -98,7 +120,7 @@ impl<C> Deferred<C> {
 
     /// The deferred commands, in order.
     pub fn commands(&self) -> impl Iterator<Item = &C> {
-        self.commands.iter().map(|(c, _)| c)
+        self.commands.iter().map(|(c, _, _)| c)
     }
 }
 
@@ -141,6 +163,19 @@ mod tests {
         }
         assert_eq!(d.defer_all([30, 31, 32, 33], 0), vec![32, 33]);
         assert_eq!(d.len(), DEFERRED_LIMIT);
+    }
+
+    #[test]
+    fn a_cancelled_record_leaves_the_other_deferred_commands_in_order() {
+        let mut d = Deferred::default();
+        d.defer("play", 0).unwrap();
+        assert!(!d.has_record());
+        d.defer_record("record", 0).unwrap();
+        d.defer("locate", 0).unwrap();
+        assert!(d.has_record());
+        d.cancel_record();
+        assert!(!d.has_record());
+        assert_eq!(d.release(0), vec!["play", "locate"]);
     }
 
     #[test]
