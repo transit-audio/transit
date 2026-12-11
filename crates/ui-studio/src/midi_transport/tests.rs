@@ -167,7 +167,9 @@ fn record_refusal_uses_device_text_lifetime_and_arrival_rate_limit() {
     a.dispatch_midi_buttons(vec![event(&mmc(6), 2_000_000_000)]);
     assert!(a.record_engaged(), "Strobe cannot toggle off a take");
     a.dispatch_midi_buttons(vec![event(&mmc(7), 3_000_000_000)]);
-    assert!(!a.record_engaged() && !a.is_playing(), "Exit ends and stops");
+    // ADR 0069 section 1.4: Record Exit follows the Record button, so it punches out and the
+    // (simulated) transport plays on.
+    assert!(!a.record_engaged() && a.is_playing(), "Exit ends the take and playback continues");
 }
 
 #[test]
