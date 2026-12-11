@@ -819,3 +819,85 @@ fn a_time_locked_midi_clip_not_sounding_at_a_second_re_anchor_with_cursors_held_
         }
     }
 }
+
+/// The same-time controllers of the order tests at tick `t0`, stored against the order (poly
+/// pressure on key 70, modulation, program 5, bank LSB 2, bank MSB 1).
+fn same_time_ctrls(t0: i64) -> Vec<CtrlEvent> {
+    vec![
+        CtrlEvent { tick: t0, channel: 0, kind: CtrlKind::PolyPressure(70), value: 50 },
+        cc(t0, 1, 64),
+        CtrlEvent { tick: t0, channel: 0, kind: CtrlKind::Program, value: 5 },
+        cc(t0, 32, 2),
+        cc(t0, 0, 1),
+    ]
+}
+
+/// ADR 0071 C1 for owed events (ADR 0066 section 3, "in the same-time order"): a slowdown owes, at
+/// one tick, a note-off, a bank select (MSB, LSB), a program, a controller, a note-on and that
+/// note's poly pressure, stored against that order; drained at the boundary block's first frame,
+/// they go off, bank MSB, bank LSB, program, controller, on, poly pressure, on the instrument path
+/// and the external output, at every block size. Base failure (the owed walk in the old order):
+/// off, on, then the controllers in stored order. Control: the walk's sort without the rank
+/// (`(item.at, order)`).
+#[test]
+fn an_owed_backlog_drained_at_one_sample_keeps_the_same_time_order() {
+    // Tick 3700: after the old edge (tick 3648 before R - o) and before the new one (3744). Note 60
+    // starts before the old edge (sent) and ends at 3700 (owed); note 70 starts there and ends after
+    // the new edge (not owed whole).
+    let t0 = 3_700;
+    let notes = vec![note(60, 3_600, 100), note(70, t0, 400)];
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls: same_time_ctrls(t0) });
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (96_000, converted(&old, &new, 96_000));
+    let expected = vec![Ev::Off(60), Ev::Cc(0, 1, 0), Ev::Cc(32, 2, 0), Ev::Cc(5, 0, 0), Ev::Cc(1, 64, 0), Ev::On(70), Ev::Cc(70, 50, 0)];
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            assert_eq!(c.events(), vec![Ev::On(60)], "block {block}, rack {rack}: only note 60's on before the edit");
+            c.re_anchor(&old, &new, r, at);
+            c.play(&new, at, at + 4096, block);
+            let owed: Vec<Ev> = c.got.iter().skip(1).filter(|g| g.0 == at).map(|g| g.2).collect();
+            assert_eq!(owed, expected, "block {block}, rack {rack}: the owed events in the same-time order");
+        }
+    }
+}
+
+/// The record's failure case for the ranked clip order (ADR 0066 section 3 with ADR 0071 C1): 600
+/// controller points and four note-ons at one tick, all owed; the event window blocks the drain
+/// inside that one sample after 384 points. Each clip sends its events in clip order (the points'
+/// rank before the ons'), so the cursor never marks an unsent on as sent: every on goes once, after
+/// the 600 points, and its off once after it. Base failure (a walk that sends in rank order while
+/// the cursor keys keep another order): the four ons lost and their offs sent alone. Control:
+/// `Seed`'s fields reordered with `index` first (the key no longer follows the rank).
+#[test]
+fn a_window_that_blocks_inside_one_sample_loses_no_note_on() {
+    let (t0, n) = (3_700, 600);
+    let ctrls = (0..n).map(|i| cc(t0, 1, (i % 128) as i32)).collect();
+    let notes = (0..4).map(|k| note(80 + k, t0, 400)).collect();
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { notes, ctrls });
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (96_000, converted(&old, &new, 96_000));
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let label = format!("block {block}, rack {rack}");
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            let base = c.frame;
+            c.re_anchor(&old, &new, r, at);
+            c.play(&new, at, at + 48_000 * 2, block);
+            let got = c.events();
+            let points: Vec<usize> = got.iter().enumerate().filter(|(_, e)| matches!(e, Ev::Cc(1, ..))).map(|(i, _)| i).collect();
+            assert_eq!(points.len(), n, "{label}: every point once");
+            assert_eq!(c.got.iter().filter(|g| g.1 == base).count(), 384, "{label}: the window blocks after 384 at the boundary");
+            for k in 0..4u8 {
+                let ons: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::On(80 + k)).map(|(i, _)| i).collect();
+                let offs: Vec<usize> = got.iter().enumerate().filter(|(_, e)| **e == Ev::Off(80 + k)).map(|(i, _)| i).collect();
+                assert_eq!((ons.len(), offs.len()), (1, 1), "{label}: note {} on and off once", 80 + k);
+                assert!(ons[0] > points[n - 1] && offs[0] > ons[0], "{label}: note {} after the points, off after on", 80 + k);
+            }
+        }
+    }
+}
