@@ -77,10 +77,11 @@ pub fn low_latency_bypass(
 ) -> BTreeSet<u64> {
     let graph = Paths::new(s, io, target, monitor_armed);
     let limit = low_latency_frames(limit_ms, target.sample_rate);
+    let head = graph.heads(s, raw);
     let mut selected = BTreeSet::new();
     loop {
         let own = graph.costs(s, io, target, raw, &selected, false);
-        let (prefix, suffix) = graph.walk(&own, &graph.seeds);
+        let (prefix, suffix) = graph.walk(&own, &head, &graph.seeds);
         let mut best: Option<(usize, u64, u64)> = None;
         for (ti, t) in s.tracks.iter().enumerate().filter(|(_, t)| !t.inactive && t.freeze.is_none()) {
             let node = if t.kind == TrackKind::Master { graph.main } else { ti };
@@ -126,18 +127,23 @@ pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: Ren
     graph.layer(s);
     let cut: Vec<_> = graph.dropped().copied().collect();
     let mut tracks = vec![0usize; s.tracks.len()];
+    // Where each track's instrument slot ends: what its taken outputs' receiving tracks arrive at.
+    let mut heads = vec![0usize; s.tracks.len()];
     let mut buses = vec![0usize; s.busses.len()];
     let sinks = plan_sinks(s, io, target.out_channels).sinks;
     let mut main = 0usize;
     let mut other = 0usize;
     for &ti in graph.order() {
         let Some(t) = s.tracks.get(ti).filter(|t| live(t)) else { continue };
+        // A receiving track arrives at its source's instrument slot, before the source's inserts
+        // (ADR 0068 decision 2.5), as the mix's delay compensation plays it.
         let arrive = graph
             .edges()
             .iter()
-            .filter(|e| e.to == RouteNode::Track(ti) && e.kind == EdgeKind::Input && !cut.contains(e))
-            .filter_map(|e| match e.from {
-                RouteNode::Bus(i) => buses.get(i).copied(),
+            .filter(|e| e.to == RouteNode::Track(ti) && !cut.contains(e))
+            .filter_map(|e| match (e.kind, e.from) {
+                (EdgeKind::Input, RouteNode::Bus(i)) => buses.get(i).copied(),
+                (EdgeKind::InstrumentOutput, RouteNode::Track(i)) => heads.get(i).copied(),
                 _ => None,
             })
             .max()
@@ -148,6 +154,7 @@ pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: Ren
             || raw.get(&(t.id, INSTRUMENT_SLOT)).copied().unwrap_or(0).saturating_add(raw.get(&(t.id, MIDI_CHAIN_SLOT)).copied().unwrap_or(0)),
             |f| f.latency as usize,
         );
+        heads[ti] = arrive.saturating_add(own.min(MAX_LATENCY));
         let hw = hardware::specs_of(t, io, &sinks, target.in_channels, target.sample_rate);
         for (k, ins) in t.mixer.inserts.iter().enumerate().filter_map(|(k, i)| i.as_ref().map(|i| (k, i))) {
             if !ins.active || ins.bypass || selected.contains(&ins.uid.get()) {
@@ -199,6 +206,9 @@ pub(crate) fn shared_latency(s: &Session, io: &transit_model::IoMap, target: Ren
 struct Paths {
     main: usize,
     edges: Vec<(usize, usize)>,
+    /// Instrument output edges (ADR 0068): from a source track to its receiving track, leaving the
+    /// source at its instrument slot, before its inserts (decision 2.5).
+    taps: Vec<(usize, usize)>,
     order: Vec<usize>,
     seeds: Vec<bool>,
     terminal: Vec<bool>,
@@ -220,7 +230,7 @@ impl Paths {
             RouteNode::Main => main,
         };
         let dropped: Vec<_> = route.dropped().copied().collect();
-        let edges: Vec<_> = route
+        let all: Vec<_> = route
             .edges()
             .iter()
             // Keys and MIDI routes (ADR 0065) carry no audio: neither is a live audio path.
@@ -231,21 +241,23 @@ impl Paths {
                     _ => true,
                 })
             })
-            .map(|e| (index(e.from), index(e.to)))
+            .map(|e| (index(e.from), index(e.to), e.kind == EdgeKind::InstrumentOutput))
             .collect();
         let mut priority = route.order().to_vec();
         priority.extend(s.tracks.len()..=main);
         let mut order = Vec::with_capacity(main + 1);
         let mut degree = vec![0usize; main + 1];
-        for &(_, to) in &edges {
+        for &(_, to, _) in &all {
             degree[to] += 1;
         }
         while let Some(&node) = priority.iter().find(|&&i| degree[i] == 0 && !order.contains(&i)) {
             order.push(node);
-            for &(_, to) in edges.iter().filter(|(from, _)| *from == node) {
+            for &(_, to, _) in all.iter().filter(|(from, _, _)| *from == node) {
                 degree[to] = degree[to].saturating_sub(1);
             }
         }
+        let edges = all.iter().filter(|e| !e.2).map(|&(from, to, _)| (from, to)).collect();
+        let taps = all.iter().filter(|e| e.2).map(|&(from, to, _)| (from, to)).collect();
         let sinks = plan_sinks(s, io, target.out_channels).sinks;
         let mut terminal = vec![false; main + 1];
         terminal[main] = true;
@@ -259,7 +271,20 @@ impl Paths {
             seeds[i] = t.freeze.is_none() && (t.mixer.input_monitor || (t.mixer.record_arm && (monitor_armed || t.kind != TrackKind::Audio)));
             terminal[i] = sink::sink_routes(t, &sinks).iter().any(Option::is_some);
         }
-        Self { main, edges, order, seeds, terminal, sinks }
+        Self { main, edges, taps, order, seeds, terminal, sinks }
+    }
+
+    /// Each node's instrument-slot cost (its instrument and MIDI effect chain, or a frozen track's
+    /// render), the part of its own cost a taken output's receiving track waits for.
+    fn heads(&self, s: &Session, raw: &SlotLatencies) -> Vec<usize> {
+        let mut head = vec![0usize; self.main + 1];
+        for (i, t) in s.tracks.iter().enumerate().filter(|(_, t)| !t.inactive && t.kind != TrackKind::Master) {
+            head[i] = t.freeze.as_ref().map_or_else(
+                || raw.get(&(t.id, INSTRUMENT_SLOT)).copied().unwrap_or(0).saturating_add(raw.get(&(t.id, MIDI_CHAIN_SLOT)).copied().unwrap_or(0)),
+                |f| f.latency as usize,
+            );
+        }
+        head
     }
 
     fn costs(
@@ -295,12 +320,23 @@ impl Paths {
         cost
     }
 
-    fn walk(&self, own: &[usize], seeds: &[bool]) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    /// The longest live path cost ending at each node (`prefix`, from a seed) and starting at it
+    /// (`suffix`, to a terminal), each counting the node's own cost. An instrument output edge
+    /// leaves its source at the source's instrument slot (`head`): the receiving track's prefix
+    /// counts the source's head, not its inserts, and the source's suffix does not follow the edge,
+    /// so the source's inserts are never on a receiving track's path. (A source reads no bus and
+    /// takes no output, ADR 0068 M1 to M5, so nothing upstream of its head loses a path.)
+    fn walk(&self, own: &[usize], head: &[usize], seeds: &[bool]) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
         let mut prefix: Vec<Option<usize>> = seeds.iter().zip(own).map(|(seed, n)| seed.then_some(*n)).collect();
         for &node in &self.order {
             if let Some(n) = prefix[node] {
                 for &(_, to) in self.edges.iter().filter(|(from, _)| *from == node) {
                     let value = n.saturating_add(own[to]);
+                    prefix[to] = Some(prefix[to].unwrap_or(0).max(value));
+                }
+                let at_head = n.saturating_sub(own[node]).saturating_add(head[node]);
+                for &(_, to) in self.taps.iter().filter(|(from, _)| *from == node) {
+                    let value = at_head.saturating_add(own[to]);
                     prefix[to] = Some(prefix[to].unwrap_or(0).max(value));
                 }
             }
@@ -423,5 +459,47 @@ mod tests {
         s.track_mut(bass).unwrap().midi_from = Some(transit_model::MidiFrom { track: keys, listen: false });
         assert!(s.route_graph().edges().iter().any(|e| e.kind == EdgeKind::Midi), "the route is in force");
         assert_eq!(low_latency_bypass(&s, &io, target, &raw, 0.0, true), before, "Bass's insert is not selected");
+    }
+
+    /// ADR 0068 decision 2.5: a receiving track arrives at its source's instrument slot (100), not
+    /// at 0 and not after the source's inserts (500), in the shared latency and in the bypass
+    /// selection: with the source's main output routed nowhere, only the receiver's own insert is
+    /// on a live path to Main, so it alone is selected.
+    #[test]
+    fn a_receiving_track_waits_for_its_source_instrument_and_not_its_inserts() {
+        const PLUGIN: &str = "clap:org.soundcraft.test.multi-out";
+        let mut s = Session::default();
+        s.edit.delay_compensation = true;
+        let drums = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums"));
+        let snare = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Drums Snare"));
+        let on_drums = transit_model::Insert::new("gain");
+        let on_snare = transit_model::Insert::new("gain");
+        let snare_uid = on_snare.uid.get();
+        {
+            let t = s.track_mut(drums).unwrap();
+            t.instrument = Some(transit_model::Insert::new(PLUGIN));
+            t.mixer.record_arm = true;
+            t.mixer.output = Route::None;
+            t.mixer.inserts[0] = Some(on_drums);
+        }
+        {
+            let t = s.track_mut(snare).unwrap();
+            t.mixer.input = Route::None;
+            t.mixer.output = Route::Main;
+            t.mixer.inserts[0] = Some(on_snare);
+            t.audio_from = Some(transit_model::AudioFrom {
+                track: drums,
+                slot: transit_model::SourceSlot::Instrument,
+                plugin: PLUGIN.into(),
+                output: transit_model::OutputKey { index: 1, id: Some(2), name: "Snare".into(), channels: 2 },
+                parked: false,
+            });
+        }
+        assert!(s.route_graph().edges().iter().any(|e| e.kind == EdgeKind::InstrumentOutput), "the route is connected");
+        let io = transit_model::IoMap::for_device("test", "duplex", 2, 2);
+        let target = RenderTarget { device: DeviceGeneration(1), sample_rate: 48_000, max_block: 64, out_channels: 2, in_channels: 2 };
+        let raw = SlotLatencies::from([((drums, INSTRUMENT_SLOT), 100), ((drums, 0), 500), ((snare, 0), 200)]);
+        assert_eq!(shared_latency(&s, &io, target, &raw, &BTreeSet::new()), 300, "the instrument's 100, then the receiver's 200");
+        assert_eq!(low_latency_bypass(&s, &io, target, &raw, 0.0, true), BTreeSet::from([snare_uid]), "the source's insert is on no live path");
     }
 }
