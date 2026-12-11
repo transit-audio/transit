@@ -75,7 +75,8 @@ pub fn specs() -> Vec<CommandSpec> {
             let floor = e.session().start();
             let z = e.zoom_mut();
             let by = transit_time::to_samples(by * z.samples_per_px);
-            z.scroll = to.unwrap_or(z.scroll.saturating_add(by)).clamp(floor, MAX_POSITION);
+            // The stored scroll is floored on read (decision 7), so a zone that went does not eat the first gesture.
+            z.scroll = to.unwrap_or(z.scroll.max(floor).saturating_add(by)).clamp(floor, MAX_POSITION);
             Ok(json!({"scroll": z.scroll}))
         }),
         cmd!(view "view.waveform_zoom", "Waveform Zoom", [], Some("Cmd+Alt+[ / ]"), "{factor?: 2 | value}", always, |e, p| {
@@ -122,7 +123,8 @@ fn zoom(e: &mut Engine, f: f64, x: Option<f64>) -> Result<Value> {
     let insertion = crate::zone_read::selection(e.session()).start as f64;
     let floor = e.session().start();
     let z = e.zoom_mut();
-    let (old, scroll) = (z.samples_per_px, z.scroll as f64);
+    // Anchor on the floored scroll the view shows (ADR 0052 decision 7), not the raw stored value.
+    let (old, scroll) = (z.samples_per_px, z.scroll.max(floor) as f64);
     let new = (old * f).clamp(MIN_SPP, MAX_SPP);
     if let Some(x) = x.or_else(|| Some((insertion - scroll) / old).filter(|x| (0.0..4000.0).contains(x))) {
         z.scroll = transit_time::to_samples(scroll + x * (old - new)).clamp(floor, MAX_POSITION);

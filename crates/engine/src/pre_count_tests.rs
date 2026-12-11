@@ -382,3 +382,31 @@ fn a_tempo_change_at_bar_1_keeps_a_zone_clips_notes_on_their_ticks() {
     assert_eq!(notes(&e), before, "the notes keep their ticks");
     assert_eq!(s.start(), -2 * BAR);
 }
+
+/// A session whose zone clip was deleted while the view was scrolled to the zone's start: the
+/// stored scroll is -BAR, the session start is 0 and the view shows 0 (decision 7: floored on read).
+fn zone_gone_with_a_stale_scroll() -> Engine {
+    let (s, t, ids) = midi_session(&[(-BAR, BAR / 4), (BAR, BAR)]);
+    let mut e = Engine::new(s);
+    run(&mut e, "view.scroll", json!({"to": -BAR}));
+    e.session_mut().edit.zoom.samples_per_px = 450.0;
+    run(&mut e, "edit.clear", json!({"tracks": [t.0], "clips": [ids[0].0], "start": -BAR / 2, "end": -BAR / 2}));
+    assert_eq!((e.session().start(), e.session().edit.zoom.scroll), (0, -BAR), "the stored scroll is left alone");
+    e
+}
+
+#[test]
+fn a_zoom_held_at_the_pointer_reads_the_floored_scroll_after_the_zone_goes() {
+    let mut e = zone_gone_with_a_stale_scroll();
+    // The view shows 0 at its left edge; 300 px in is sample 135 000 and stays there.
+    let v = run(&mut e, "view.zoom_by", json!({"factor": 2.0, "x": 300.0}));
+    assert_eq!(v["samples_per_px"], 225.0);
+    assert_eq!(v["scroll"], 135_000 - 300 * 225);
+}
+
+#[test]
+fn a_small_scroll_right_reads_the_floored_scroll_after_the_zone_goes() {
+    let mut e = zone_gone_with_a_stale_scroll();
+    let v = run(&mut e, "view.scroll", json!({"by_px": 100.0}));
+    assert_eq!(v["scroll"], 100 * 450, "the first gesture moves from the shown 0, not from the stored zone");
+}
