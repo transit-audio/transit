@@ -56,7 +56,7 @@ pub fn note_effects_fixture_dir() -> &'static Path {
 #[allow(dead_code)]
 pub fn ports_fixture_dir() -> &'static Path {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| install(&["--features", "ports"], "clap-ports-fixture-target", "clap-ports-install", "Ports", 11))
+    DIR.get_or_init(|| install(&["--features", "ports"], "clap-ports-fixture-target", "clap-ports-install", "Ports", 12))
 }
 
 /// The same `ports` build for the private-FFI unit tests, not registered (see

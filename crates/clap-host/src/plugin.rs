@@ -102,6 +102,9 @@ struct Core {
     out_main: Option<usize>,
     /// The sidechain input port (a non-main audio input), when the plug-in declares one.
     key_port: Option<usize>,
+    /// The output ports other than the main one, in port order (ADR 0068 decision 1.1): read with
+    /// the layout, on the main thread, so `Plugin::outputs` answers the layout the plug-in plays.
+    extra_outputs: Vec<transit_dsp::OutputDesc>,
     /// The key port holds key samples (not zeros) from the last block.
     key_live: bool,
     /// The block size and rate it is activated for (0 before the first `prepare`).
@@ -125,6 +128,7 @@ impl Core {
         self.out_main = None;
         self.key_port = None;
         self.key_live = false;
+        self.extra_outputs = Vec::new();
         if let Err(why) = self.size_buffers() {
             log::warn!("{}: {why}; the plug-in was not activated", info.name);
             return None;
@@ -160,6 +164,7 @@ impl Core {
         self.in_main = pick_main(&ins);
         self.out_main = pick_main(&outs);
         self.key_port = pick_key(&ins, self.in_main);
+        self.extra_outputs = extra_outputs(&outs, self.out_main);
         self.inputs = inputs;
         self.outputs = outputs;
         Ok(())
@@ -508,6 +513,7 @@ impl ClapPlugin {
                 in_main: None,
                 out_main: None,
                 key_port: None,
+                extra_outputs: Vec::new(),
                 key_live: false,
                 max_block: 0,
                 sample_rate: 48_000.0,
@@ -719,6 +725,23 @@ fn pick_key(ports: &[crate::ffi::PortInfo], main: Option<usize>) -> Option<usize
     ports.iter().enumerate().position(|(i, p)| !p.main && p.channels > 0 && Some(i) != main)
 }
 
+/// The output ports a track can take (ADR 0068 decision 1.1): every declared port other than the
+/// main one, with its index, stable id, name and width. A port of no channels is listed too (its
+/// tap stays silent); a CLAP plug-in over the 64-port limit never gets here (#298).
+fn extra_outputs(ports: &[crate::ffi::PortInfo], main: Option<usize>) -> Vec<transit_dsp::OutputDesc> {
+    ports
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != main)
+        .map(|(i, p)| transit_dsp::OutputDesc {
+            index: u32::try_from(i).unwrap_or(u32::MAX),
+            id: Some(p.id),
+            name: p.name.clone(),
+            channels: u16::try_from(p.channels).unwrap_or(u16::MAX),
+        })
+        .collect()
+}
+
 fn pick_main(ports: &[crate::ffi::PortInfo]) -> Option<usize> {
     ports.iter().position(|p| p.main && p.channels > 0).or_else(|| ports.iter().position(|p| p.channels > 0))
 }
@@ -771,8 +794,9 @@ fn note_mode(p: Option<NotePort>) -> NoteMode {
 }
 
 impl ClapPlugin {
-    /// `process`, with the sidechain key when there is one.
-    fn process_keyed(&mut self, io: &mut [Vec<f32>], key: Option<&[Vec<f32>]>, frames: usize) {
+    /// `process`, with the sidechain key when there is one, writing the taken outputs `taps` in the
+    /// same call (ADR 0068 decision 2.3): every path that skips the block silences them too.
+    fn process_keyed(&mut self, io: &mut [Vec<f32>], key: Option<&[Vec<f32>]>, taps: &mut [transit_dsp::OutputTap], frames: usize) {
         let _t = trace::scope(Thread::Audio);
         let ch = self.channels.min(io.len());
         let frames = io.iter().take(ch).map(Vec::len).fold(frames, usize::min);
@@ -780,6 +804,7 @@ impl ClapPlugin {
         if frames == 0 || ch == 0 {
             collapse_params(&mut self.queue);
             self.delivery.carry();
+            transit_dsp::silence_taps(taps, frames);
             return;
         }
         // A second handle (no allocation), so the core's guard does not hold `self` borrowed.
@@ -799,6 +824,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 self.skip_calls(frames);
                 self.gate.skip(io, ch, frames);
+                transit_dsp::silence_taps(taps, frames);
                 return;
             }
             _ => {
@@ -806,6 +832,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 self.skip_calls(frames);
                 self.gate.skip(io, ch, frames);
+                transit_dsp::silence_taps(taps, frames);
                 return;
             }
         }
@@ -815,6 +842,7 @@ impl ClapPlugin {
             self.delivery.carry();
             self.skip_calls(frames);
             self.gate.skip(io, ch, frames);
+            transit_dsp::silence_taps(taps, frames);
             return;
         };
         drop_before_load(&mut self.queue, &shared.loads, &mut self.loads_seen, &mut self.echoes, &shared.reported);
@@ -823,6 +851,7 @@ impl ClapPlugin {
             collapse_params(&mut self.queue);
             self.delivery.carry();
             self.skip_calls(frames);
+            transit_dsp::silence_taps(taps, frames);
             return; // never prepared
         }
         if !core.inst.is_active() {
@@ -832,6 +861,7 @@ impl ClapPlugin {
             self.skip_calls(frames);
             drop(guard);
             self.gate.skip(io, ch, frames);
+            transit_dsp::silence_taps(taps, frames);
             return;
         }
         // Every change queued so far goes out in this block (parameter events are at time 0).
@@ -909,6 +939,7 @@ impl ClapPlugin {
                 self.delivery.carry();
                 drop(guard);
                 self.gate.skip(io, ch, frames);
+                transit_dsp::silence_taps(taps, frames);
                 return;
             }
             self.queue.drain(..k);
@@ -929,7 +960,7 @@ impl ClapPlugin {
                 // ADR 0059, Decision 2: every start the call handed owes its release (`finish`)
                 // and the rest of the block is silent too; the mix contains an instrument until
                 // Stop.
-                for dst in io.iter_mut().take(ch) {
+                for dst in io.iter_mut().take(ch).chain(taps.iter_mut().flat_map(|t| t.buf.iter_mut())) {
                     if let Some(dst) = dst.get_mut(start..frames) {
                         dst.fill(0.0);
                     }
@@ -949,6 +980,23 @@ impl ClapPlugin {
                         }
                     } else if let Some(src) = core.outputs.channel(p, c.min(oc.saturating_sub(1))).and_then(|s| s.get(..n)) {
                         dst.copy_from_slice(src);
+                    }
+                }
+            }
+            // The taken outputs, from the same call (ADR 0068 decision 2.3): channel for channel; a
+            // tap wider than its port (a width the plug-in changed since the plan) gets silence past
+            // the port's channels.
+            if r.is_ok() {
+                for tap in taps.iter_mut() {
+                    let port = tap.index as usize;
+                    // The main port is never a taken output (a hand-edited index naming it is silent).
+                    let oc = if Some(port) == core.out_main { 0 } else { core.outputs.channels(port) };
+                    for (c, dst) in tap.buf.iter_mut().enumerate() {
+                        let Some(dst) = dst.get_mut(start..start + n) else { continue };
+                        match core.outputs.channel(port, c).and_then(|s| s.get(..n)).filter(|_| c < oc) {
+                            Some(src) => dst.copy_from_slice(src),
+                            None => dst.fill(0.0),
+                        }
                     }
                 }
             }
@@ -1058,7 +1106,15 @@ impl Plugin for ClapPlugin {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        self.process_keyed(io, None, frames);
+        self.process_keyed(io, None, &mut [], frames);
+    }
+
+    fn outputs(&self) -> Vec<transit_dsp::OutputDesc> {
+        lock(&self.shared.core).extra_outputs.clone()
+    }
+
+    fn process_outputs(&mut self, io: &mut [Vec<f32>], taps: &mut [transit_dsp::OutputTap], frames: usize) {
+        self.process_keyed(io, None, taps, frames);
     }
 
     fn process_errors(&self) -> u64 {
@@ -1088,7 +1144,7 @@ impl Plugin for ClapPlugin {
     }
 
     fn process_with_key(&mut self, io: &mut [Vec<f32>], key: &[Vec<f32>], frames: usize) {
-        self.process_keyed(io, Some(key), frames);
+        self.process_keyed(io, Some(key), &mut [], frames);
     }
 
     fn has_key_input(&self) -> bool {
