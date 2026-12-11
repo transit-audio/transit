@@ -398,6 +398,7 @@ mod clock;
 mod clock_anchor;
 mod clock_bridge;
 mod clock_catch;
+mod clock_clamp;
 mod clock_continuity;
 mod clock_device;
 mod clock_edit;
