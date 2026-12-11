@@ -86,25 +86,10 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "file.bounce_mix", "Export Audio...", ["File"], Some("Cmd+Shift+R"), "{path, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus: 6-510, default 160), start?, end?, source?: main|bus name, normalize?: false, dither?: true, fold_down?: stereo, mode?: realtime|offline_without_external, without_external?: false, stems?: false, uncompensated?: false} — with External Instruments, `mode: realtime` plays the range through the live device and keeps the mix (and with `stems`, each return); `offline_without_external` leaves them out", always, bounce),
         cmd!(noundo "file.bounce_stems", "Export Stems...", [], None, "{dir, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), start?, end?, fold_down?: stereo, mode?: offline_without_external, without_external?: false}", has_tracks, |e, p| {
-            let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
-            let left_out = super::external_instrument::render_guard(e, "file.bounce_stems", p)?;
-            let r = range_param(e, "file.bounce_stems", p)?;
-            let r = if r.is_empty() { crate::io::default_render_range(e.session()) } else { r };
-            let format = match str_param(p, "format") {
-                Some("aiff") | Some("aif") => transit_audio_io::FileFormat::Aiff,
-                Some("flac") => transit_audio_io::FileFormat::Flac,
-                Some("opus") => transit_audio_io::FileFormat::Opus,
-                _ => transit_audio_io::FileFormat::Wav,
-            };
-            let opts = transit_audio_io::EncodeOptions { dither: true, ..encode_options(e, "file.bounce_stems", p, format)? };
-            let fold = fold_down_param(p, "file.bounce_stems")?;
-            let (files, issues) = crate::io::bounce_stems_reporting(e, &dir, r, &opts, fold)?;
-            let mut out = json!({"files": files, "left_out": left_out});
-            // ADR 0018 E.4: only when there is something to report.
-            if !issues.is_empty() {
-                out["plugin_issues"] = json!(issues);
-            }
-            Ok(out)
+            // On the command's thread (`transit-cli`, a script, automation): the job to completion.
+            let (job, left_out) = bounce_stems_job(e, p)?;
+            let (files, issues) = job.run()?;
+            Ok(stems_reply(&files, &issues, &left_out))
         }),
         cmd!(noundo "file.bounce_consolidated", "Consolidated Stems from Session Start...", [], None, "{dir, format?: wav|aiff|flac|opus, bit_depth?: 16|24|32f, bitrate?: kb/s (Opus), fold_down?: stereo, mode?: offline_without_external, without_external?: false} — full-length track stems, one MIDI file per MIDI track and a tempo-only MIDI file", has_tracks, |e, p| {
             let job = bounce_consolidated_job(e, p)?;
@@ -133,15 +118,8 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(reply)
         }),
         cmd!(noundo "file.export_dawproject", "DAWproject...", ["File", "Export"], None, "{path, replace?: false} — tracks, mixer, note clips and MIDI expression, tempo and meter, markers, and full-length WAV stems for audible audio/instrument tracks; External Instrument audio is left out and named", always, |e, p| {
-            let requested = str_param(p, "path").ok_or_else(|| bad("file.export_dawproject", "`path` required"))?;
-            let path = crate::io::dawproject_file(requested);
-            refuse_replacing(e, "file.export_dawproject", &path, p)?;
-            let r = crate::io::export_dawproject(e, &path.to_string_lossy())?;
-            let mut reply = json!({"path": r.path, "tracks": r.tracks, "clips": r.clips, "stems": r.stems, "notes": r.notes, "left_out": r.left_out});
-            if let Some(notice) = r.notice {
-                reply["notice"] = json!(notice);
-            }
-            Ok(reply)
+            // On the command's thread (`transit-cli`, a script, automation): the job to completion.
+            Ok(dawproject_reply(&export_dawproject_job(e, p)?.run()?))
         }),
         cmd!(noundo "file.export_session_text", "Session Info as Text...", ["File", "Export"], None, "{path?}", always, |e, p| {
             let text = crate::inspect::session_text(e);
@@ -516,6 +494,53 @@ fn bounce_paths(e: &mut Engine, p: &Value) -> Result<Value> {
         .collect();
     let empty: Vec<&str> = done.stems.iter().filter(|s| s.empty).map(|s| s.path.as_str()).collect();
     Ok(json!({"dir": dir, "seconds": seconds, "files": files, "empty": empty, "joint_gain_db": done.joint_gain_db, "left_out": left_out}))
+}
+
+/// The Export Stems job `file.bounce_stems` runs for `p`, not rendered yet, and the External
+/// Instrument tracks it leaves out (ADR 0018 G.2: the studio steps it per frame; the command form
+/// runs it to completion).
+pub fn bounce_stems_job(e: &Engine, p: &Value) -> Result<(crate::io::StemsJob, Vec<String>)> {
+    let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
+    let left_out = super::external_instrument::render_guard(e, "file.bounce_stems", p)?;
+    let r = range_param(e, "file.bounce_stems", p)?;
+    let r = if r.is_empty() { crate::io::default_render_range(e.session()) } else { r };
+    let format = match str_param(p, "format") {
+        Some("aiff") | Some("aif") => transit_audio_io::FileFormat::Aiff,
+        Some("flac") => transit_audio_io::FileFormat::Flac,
+        Some("opus") => transit_audio_io::FileFormat::Opus,
+        _ => transit_audio_io::FileFormat::Wav,
+    };
+    let opts = transit_audio_io::EncodeOptions { dither: true, ..encode_options(e, "file.bounce_stems", p, format)? };
+    let fold = fold_down_param(p, "file.bounce_stems")?;
+    Ok((crate::io::StemsJob::new(e, &dir, r, &opts, fold)?, left_out))
+}
+
+/// `file.bounce_stems`'s reply: the files, what was left out and (only when there is any) the
+/// plug-in report (ADR 0018 E.4).
+pub fn stems_reply(files: &[String], issues: &[String], left_out: &[String]) -> Value {
+    let mut out = json!({"files": files, "left_out": left_out});
+    if !issues.is_empty() {
+        out["plugin_issues"] = json!(issues);
+    }
+    out
+}
+
+/// The DAWproject export `file.export_dawproject` runs for `p`, not rendered yet (the studio steps
+/// it per frame; the command form runs it to completion).
+pub fn export_dawproject_job(e: &Engine, p: &Value) -> Result<crate::io::DawprojectJob> {
+    let requested = str_param(p, "path").ok_or_else(|| bad("file.export_dawproject", "`path` required"))?;
+    let path = crate::io::dawproject_file(requested);
+    refuse_replacing(e, "file.export_dawproject", &path, p)?;
+    crate::io::DawprojectJob::new(e, &path.to_string_lossy())
+}
+
+/// `file.export_dawproject`'s reply.
+pub fn dawproject_reply(r: &crate::io::DawprojectReport) -> Value {
+    let mut reply = json!({"path": r.path, "tracks": r.tracks, "clips": r.clips, "stems": r.stems, "notes": r.notes, "left_out": r.left_out});
+    if let Some(notice) = &r.notice {
+        reply["notice"] = json!(notice);
+    }
+    reply
 }
 
 /// The consolidated export `file.bounce_consolidated` runs for `p`, not rendered yet.

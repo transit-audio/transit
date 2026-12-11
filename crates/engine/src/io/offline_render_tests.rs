@@ -798,9 +798,16 @@ fn a_render_queued_behind_two_sections_waits_shows_them_and_cancels_with_no_file
     hooks::install(host.clone(), factory(&log));
     let dir = scratch("offline-render-queue");
     let path = dir.join("Mix.wav");
-    let mut bounce =
-        super::super::Bounce::new(Arc::new(session(48_000)), &path, Range::new(0, 4096), &transit_audio_io::EncodeOptions::default(), None, false, false)
-            .unwrap();
+    let mut bounce = super::super::Bounce::new(
+        Arc::new(session(48_000)),
+        &path,
+        Range::new(0, 4096),
+        &transit_audio_io::EncodeOptions::default(),
+        None,
+        false,
+        false,
+    )
+    .unwrap();
     hooks::clear();
     for _ in 0..5 {
         assert!(bounce.step(|| false).unwrap().is_none(), "it waits, it does not fail");

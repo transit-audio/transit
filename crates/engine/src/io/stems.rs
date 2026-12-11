@@ -37,10 +37,23 @@ impl StemsJob {
         DiskReads::refuse(s, "file.bounce_stems", Some(&ids), r)?;
         make_dir(dir)?;
         let ext = transit_audio_io::encode_extension(opts.format);
-        let stems =
-            tracks.into_iter().map(|(id, name)| (id, Path::new(dir).join(format!("{} - {}.{ext}", sanitize_name(&s.name), sanitize_name(&name))))).collect();
+        let stems = tracks
+            .into_iter()
+            .map(|(id, name)| (id, Path::new(dir).join(format!("{} - {}.{ext}", sanitize_name(&s.name), sanitize_name(&name)))))
+            .collect();
         let solo = Arc::new(s.clone());
-        Ok(StemsJob { session, solo, range: r, opts: opts.clone(), fold_stereo, stems, next: 0, current: None, written: Vec::new(), report: Vec::new() })
+        Ok(StemsJob {
+            session,
+            solo,
+            range: r,
+            opts: opts.clone(),
+            fold_stereo,
+            stems,
+            next: 0,
+            current: None,
+            written: Vec::new(),
+            report: Vec::new(),
+        })
     }
 
     /// Every file the job writes, in order.

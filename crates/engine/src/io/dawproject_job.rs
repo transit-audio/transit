@@ -74,7 +74,13 @@ impl DawprojectJob {
             })
             .map(|(index, track)| {
                 let mono = track.channels() == 1;
-                Planned { index, track: track.id, downstream: downstream_tracks(s, track.id), mono, collapse: mono && straight_to_main(s, track, channels) }
+                Planned {
+                    index,
+                    track: track.id,
+                    downstream: downstream_tracks(s, track.id),
+                    mono,
+                    collapse: mono && straight_to_main(s, track, channels),
+                }
             })
             .collect();
         let solo = Arc::new(s.clone());
