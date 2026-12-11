@@ -148,3 +148,33 @@ fn edits_wait_while_a_print_renders_and_quit_cancels_it() {
     transit_engine::io::offline_render::hooks::clear();
     assert!(host.shutdown(STALL));
 }
+
+/// E.4 in the studio: Export Stems by output path names a hosted insert that refused its stored
+/// state in the status line it ends with (consolidated stems read their reply's entries the same
+/// way). Base failure: the status line had no plug-in report (`PathBounced` carried none).
+/// Negative control: drop the `plugin_issues` loop in `step_path_bounce`.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn stems_by_output_path_name_a_plugin_that_refused_its_state_in_the_status_line() {
+    let (mut app, _, host, release, _) = rig();
+    drop(release);
+    transit_engine::io::offline_render::hooks::install(
+        host.clone(),
+        Arc::new(|spec: &InstanceSpec, _, _| Some(NewInstance { refused_state: true, ..fake(spec.ch) })),
+    );
+    let dir = transit_test_support::TestDir::new("ui-render-path-report");
+    let p = serde_json::json!({"dir": dir.to_string_lossy(), "paths": ["main"], "start": 0, "end": 4800});
+    app.finish.path_job = Some(transit_engine::cmd::bounce_paths_job(&app.engine, &p).unwrap());
+    let ctx = egui::Context::default();
+    let mut frames = 0;
+    while app.finish.path_job.is_some() {
+        frames += 1;
+        assert!(frames < 1_000_000, "the export never finished");
+        crate::finish::step_bounce(&mut app, &ctx);
+        std::thread::yield_now();
+    }
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(app.status.starts_with("Exported 1 stems to "), "{}", app.status);
+    assert!(app.status.contains("Keys: clap:test.ui-render (insert 1) did not accept its stored state"), "{}", app.status);
+    assert!(host.shutdown(STALL));
+}
