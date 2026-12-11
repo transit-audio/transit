@@ -61,6 +61,7 @@ pub enum MapMsg {
     },
 }
 
+pub mod follow;
 pub mod ingress;
 pub mod midi_map;
 pub mod midi_out;
