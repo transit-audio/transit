@@ -201,6 +201,19 @@ fn last_tick_before(s: &Session, clip: &Clip, o: Samples, at: Samples) -> i64 {
     t.saturating_sub(base)
 }
 
+/// The first tick `s` places at or after sample `at` (absolute ticks).
+fn first_tick_at_or_after(s: &Session, at: Samples) -> i64 {
+    let sr = s.sample_rate;
+    let t = s.tempo.samples_to_ticks(at, sr);
+    if s.tempo.tick_to_samples(t, sr) < at {
+        t.saturating_add(1)
+    } else if s.tempo.tick_to_samples(t.saturating_sub(1), sr) >= at {
+        t.saturating_sub(1)
+    } else {
+        t
+    }
+}
+
 /// A track's own playlist and its rack's, the rack looked up once per walk over the slots (a
 /// lookup per slot would cost a scan of the session's tracks each).
 #[derive(Clone, Copy)]
@@ -268,7 +281,13 @@ fn visit_items<S>(
                 Route::Entry(e) => crate::midi_entry::visit(s, track, clip, &e, dest, from, to, &mut push),
                 _ => {
                     let base = s.tempo.samples_to_ticks(clip.start, sr);
-                    let tick = |at: Samples| s.tempo.samples_to_ticks(at, sr).saturating_sub(base);
+                    // An event's key tick is the first tick placed at or after its sample: a
+                    // tick's own events take that tick, and an event placed by a sample (a
+                    // grid-end or seam cut, a clip-end release) the tick after every event placed
+                    // before it, so a clip's keys rise in delivery order and what it sent stays a
+                    // prefix (known limit (g): a cut keyed at its nearest tick could sort below a
+                    // controller placed before it, and be skipped, were its sample not snapped).
+                    let tick = |at: Samples| first_tick_at_or_after(s, at).saturating_sub(base);
                     visit_clip(s, track, clip, dest, from, to, &mut |at, pair_at, seed, event| {
                         push(at, tick(at), pair_at, tick(pair_at), seed, event)
                     });
@@ -950,7 +969,7 @@ pub(crate) fn owed_offs(s: &Session, t: &Track, own: &MidiOwnership, mut visit: 
             continue;
         }
         let base = s.tempo.samples_to_ticks(clip.start, sr);
-        let tick = |at: Samples| s.tempo.samples_to_ticks(at, sr).saturating_sub(base);
+        let tick = |at: Samples| first_tick_at_or_after(s, at).saturating_sub(base);
         let at = s.tempo.tick_to_samples(base.saturating_add(sent.tick), sr);
         let (rtp, looping, last, hides) = (Rtp::of(s, track), midi_loop_frame(s, clip), crate::midi::grid_end(s, clip), left_edge_hides(clip));
         for (i, n0) in (0u32..).zip(&sequence.notes) {

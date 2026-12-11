@@ -986,8 +986,11 @@ fn a_recording_latch_while_an_entry_holds_pedals_down_releases_them_at_the_next_
 /// that lies before that sample; in the first case no event of that tick sounds (each is at or past
 /// the grid end), in the second the off's nearest tick is the tick after the last one that sounds,
 /// so the off's key is above every event placed before it; a loop's seams are snapped to ticks
-/// (`loop_frame_in`). Base: holds. Control: the grid end left unsnapped (`grid_end` returns
-/// `clip.end()`): the off keyed at the last sounding tick, below its controllers, is skipped.
+/// (`loop_frame_in`). Since 2026-12-11 the keys no longer rely on that snapping: every event of the
+/// shared walk is keyed at the first tick placed at or after its sample (`first_tick_at_or_after`),
+/// so an unsnapped cut keys above every event placed before it. Base: holds. Controls: the grid end
+/// left unsnapped (`grid_end` returns `clip.end()`) with the nearest-tick keys of the base: note 60
+/// hangs (the collision); the same with the new keys: holds.
 #[test]
 fn a_grid_end_off_after_a_controller_on_the_clips_last_tick_is_never_skipped_while_cursors_are_held() {
     let mut cases = 0;
