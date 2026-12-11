@@ -58,9 +58,9 @@ fn cc_lane_pointer_draw_move_delete_and_undo_with_sustain_regions() {
     // Open the real selector, then choose Sustain through egui's menu by its text geometry.
     let r = h.app.keys.layout.cc.selector;
     h.click(pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0));
-    let r = h.app.keys.layout.cc.choices.iter().find(|(n, _)| *n == 64).unwrap().1;
+    let r = h.app.keys.layout.cc.choices.iter().find(|(n, _)| *n == LaneKind::Ctrl(CtrlKind::Cc(64))).unwrap().1;
     h.click(pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0));
-    assert_eq!(h.app.keys.cc.controller, Some(64));
+    assert_eq!(h.app.keys.cc.kind, LaneKind::Ctrl(CtrlKind::Cc(64)));
     let before = h.app.engine.undo_pushes();
     h.click(h.pos(480, 100));
     assert_eq!(h.points().len(), 1);
@@ -95,7 +95,7 @@ fn cc_lane_separates_channels_and_controllers_and_bounds_pedal_regions() {
     {
         h.app.run("midi.cc_add", json!({"clip":h.clip.0,"tick":tick,"channel":channel,"controller":controller,"value":value})).unwrap();
     }
-    h.app.keys.cc.controller = Some(64);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(64));
     h.frames();
     let l = &h.app.keys.layout;
     assert_eq!(l.cc.points.len(), 4);
@@ -109,7 +109,7 @@ fn cc_lane_separates_channels_and_controllers_and_bounds_pedal_regions() {
     assert_eq!(h.app.keys.layout.cc.points.len(), 1);
     assert_eq!(h.app.keys.layout.cc.sustain.len(), 1);
     h.app.keys.cc.channel = 0;
-    h.app.keys.cc.controller = Some(1);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(1));
     h.frames();
     assert_eq!(h.app.keys.layout.cc.points.len(), 1);
     assert!(h.app.keys.layout.cc.sustain.is_empty());

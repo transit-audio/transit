@@ -168,7 +168,7 @@ fn editor(app: &mut StudioApp, ui: &mut Ui) {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
     }
     grid_input(app, ui, &map, grid, vel, &cv, &all, now, &mut layout);
-    if app.keys.cc.controller.is_none() {
+    if app.keys.cc.kind == cc::LaneKind::Velocity {
         lane_input(app, ui, &map, vel, &all, &layout);
     } else {
         cc::lane(app, ui, &map, vel, &cv, &mut layout.cc);
