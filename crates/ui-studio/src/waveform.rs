@@ -1,30 +1,32 @@
 // Copied from crates/ui-egui/src/waveform.rs at transit 2af868e (file last changed 7f9b629). Restyle later (plan section 3).
 //! Clip waveforms, drawn per physical pixel, or as a line through the samples at the sample level.
 
+use crate::arrange::Map;
 use egui::{Color32, Mesh, Painter, Rect, Shape, Stroke, pos2, vec2};
 use transit_model::{Clip, Session, SourceAudio};
 use transit_time::Samples;
 
-/// Draw a clip's audio across `body`, one band per channel, `channels` of them at most.
-pub fn draw(painter: &Painter, s: &Session, tl: Rect, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32) {
+/// Draw a clip's audio across `body`, one band per channel, `channels` of them at most, through
+/// `map`: the view the clip itself is drawn in, its scroll floored at the session start (#793).
+pub(crate) fn draw(painter: &Painter, s: &Session, map: Map, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32) {
     // A disk-backed source draws from its peaks once they are built (ADR 0035); nothing before.
     if let Some(disk) = &audio.disk {
         if let Some(peaks) = disk.peaks() {
             for (ch, band) in bands(body, channels.min(peaks.channels.len()).max(1)).enumerate() {
-                disk_channel(painter, s, tl, clip, peaks, ch, band, wave);
+                disk_channel(painter, s, map, clip, peaks, ch, band, wave);
             }
         }
         return;
     }
     for (ch, band) in bands(body, channels.min(audio.peaks.len()).max(1)).enumerate() {
-        channel(painter, s, tl, clip, audio, ch, band, wave);
+        channel(painter, s, map, clip, audio, ch, band, wave);
     }
 }
 
 /// One channel of a disk-backed source, from its bucketed peaks (min and max per column).
 #[allow(clippy::too_many_arguments)]
-fn disk_channel(painter: &Painter, s: &Session, tl: Rect, clip: &Clip, peaks: &transit_model::disk::DiskPeaks, ch: usize, band: Rect, wave: Color32) {
-    let Some(g) = Grid::new(painter, s, tl, band) else { return };
+fn disk_channel(painter: &Painter, s: &Session, map: Map, clip: &Clip, peaks: &transit_model::disk::DiskPeaks, ch: usize, band: Rect, wave: Color32) {
+    let Some(g) = Grid::new(painter, map, band) else { return };
     let (rectified, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.outlines"));
     let axis = SourceAxis::of(clip);
     let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * s.edit.zoom.waveform_zoom;
@@ -85,9 +87,9 @@ fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
     (0..n).map(move |k| Rect::from_min_size(pos2(body.min.x, body.min.y + h * k as f32), vec2(body.width(), h)))
 }
 
-fn channel(painter: &Painter, s: &Session, tl: Rect, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32) {
+fn channel(painter: &Painter, s: &Session, map: Map, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32) {
     let (Some(samples), Some(peaks)) = (audio.channel(ch), audio.peaks.get(ch)) else { return };
-    let Some(g) = Grid::new(painter, s, tl, band) else { return };
+    let Some(g) = Grid::new(painter, map, band) else { return };
     let (rectified, power, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.power"), s.edit.flag("waveform.outlines"));
     let axis = SourceAxis::of(clip);
     let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * s.edit.zoom.waveform_zoom;
@@ -128,11 +130,20 @@ fn channel(painter: &Painter, s: &Session, tl: Rect, clip: &Clip, audio: &Source
 
 /// Draw a take while it records across `body`, one band per channel: `blocks` holds each channel's
 /// (min, max) per block of input frames, the blocks `block_len` timeline samples long from
-/// timeline position `origin`.
-pub fn draw_live(painter: &Painter, s: &Session, tl: Rect, origin: f64, block_len: f64, blocks: &[Vec<(f32, f32)>], body: Rect, wave: Color32) {
+/// timeline position `origin`, through `map` as [`draw`].
+pub(crate) fn draw_live(
+    painter: &Painter,
+    s: &Session,
+    map: Map,
+    origin: f64,
+    block_len: f64,
+    blocks: &[Vec<(f32, f32)>],
+    body: Rect,
+    wave: Color32,
+) {
     let zoom = s.edit.zoom.waveform_zoom;
     for (blocks, band) in blocks.iter().zip(bands(body, blocks.len())) {
-        let Some(g) = Grid::new(painter, s, tl, band) else { continue };
+        let Some(g) = Grid::new(painter, map, band) else { continue };
         let ys: Vec<Option<(f32, f32)>> = (0..g.cols)
             .map(|c| {
                 let a = g.start() + c as f64 * g.step - origin;
@@ -172,7 +183,10 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(painter: &Painter, s: &Session, tl: Rect, band: Rect) -> Option<Grid> {
+    /// The grid of `band` in the view `map`. The map's scroll, never the stored one: the stored
+    /// scroll may lie before the session start (a pre-count zone that has gone), and the clip's
+    /// rectangle is placed with the floored one (ADR 0052 decision 7, #793).
+    fn new(painter: &Painter, map: Map, band: Rect) -> Option<Grid> {
         let vis = painter.clip_rect().intersect(band);
         if !vis.is_positive() {
             return None;
@@ -180,14 +194,14 @@ impl Grid {
         let ppp = painter.pixels_per_point();
         let px = 1.0 / ppp;
         let weight = ppp.round().max(1.0) * px;
-        let spp = s.edit.zoom.samples_per_px.max(0.01);
+        let spp = map.spp.max(0.01);
         let step = spp * f64::from(px);
-        let scroll = s.edit.zoom.scroll as f64;
+        let scroll = map.scroll as f64;
         let p0 = (vis.min.x * ppp).floor();
-        let k0 = ((scroll + f64::from((p0 + 0.5) * px - tl.min.x) * spp) / step).floor();
+        let k0 = ((scroll + f64::from((p0 + 0.5) * px - map.x0) * spp) / step).floor();
         let cy = ((band.center().y - weight * 0.5) * ppp).round() * px + weight * 0.5;
         let cols = ((vis.max.x * ppp).ceil() - p0).max(0.0) as usize;
-        Some(Grid { vis, tl_x: tl.min.x, scroll, spp, step, px, weight, cy, half: band.height() * 0.46, p0, k0, cols })
+        Some(Grid { vis, tl_x: map.x0, scroll, spp, step, px, weight, cy, half: band.height() * 0.46, p0, k0, cols })
     }
 
     fn pos_at(&self, x: f32) -> f64 {
@@ -277,6 +291,10 @@ impl Grid {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "waveform_origin_tests.rs"]
+mod origin_tests;
 
 #[cfg(test)]
 mod tests {
