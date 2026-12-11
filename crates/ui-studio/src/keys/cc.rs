@@ -2,9 +2,29 @@
 use super::*;
 use transit_midi::{CtrlEvent, CtrlKind};
 
+/// What the lane under the piano roll shows (#676): note velocities, or one kind of controller
+/// data on the lane's channel. `Ctrl` admits every kind a clip holds, so aftertouch and program
+/// change lanes need no new type.
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize)]
+pub enum LaneKind {
+    #[default]
+    Velocity,
+    Ctrl(CtrlKind),
+}
+
+impl LaneKind {
+    /// The controller kind the lane shows, if it shows one.
+    pub fn ctrl(self) -> Option<CtrlKind> {
+        match self {
+            LaneKind::Velocity => None,
+            LaneKind::Ctrl(kind) => Some(kind),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct State {
-    pub controller: Option<u8>,
+    pub kind: LaneKind,
     pub channel: u8,
     drag: Option<(ClipId, usize, CtrlEvent)>,
 }
@@ -19,45 +39,50 @@ impl State {
 pub struct Layout {
     pub selector: R4,
     pub channel: R4,
-    pub choices: Vec<(u8, R4)>,
-    pub controller: Option<u8>,
+    pub choices: Vec<(LaneKind, R4)>,
+    pub kind: LaneKind,
     /// Each point drawn: its sequence index (what `midi.cc_edit` addresses) and its handle.
     pub points: Vec<(usize, R4)>,
     pub sustain: Vec<R4>,
 }
 
 pub(super) fn selector(app: &mut StudioApp, ui: &mut Ui, rect: Rect, layout: &mut Layout) {
-    let current = app.keys.cc.controller;
+    let current = app.keys.cc.kind;
     let label = match current {
-        None => "Velocity".to_owned(),
-        Some(64) => "Sustain".to_owned(),
-        Some(n) => format!("CC {n}"),
+        LaneKind::Velocity => "Velocity".to_owned(),
+        LaneKind::Ctrl(CtrlKind::Cc(64)) => "Sustain".to_owned(),
+        LaneKind::Ctrl(CtrlKind::Cc(n)) => format!("CC {n}"),
+        LaneKind::Ctrl(_) => String::new(),
     };
     let button = Rect::from_min_size(rect.min, vec2(rect.width(), 24.0));
     let resp = ui.put(button, egui::Button::new(label).small());
     layout.selector = r4(resp.rect);
     crate::chrome_pick::dropdown(&resp).show(|ui| {
-        if crate::chrome_pick::choice_label(ui, current.is_none(), "Velocity").clicked() {
-            app.keys.cc.controller = None;
+        if crate::chrome_pick::choice_label(ui, current == LaneKind::Velocity, "Velocity").clicked() {
+            app.keys.cc.kind = LaneKind::Velocity;
             ui.close();
         }
         for (n, label) in [(64, "Sustain"), (1, "Mod wheel"), (11, "Expression")] {
-            let choice = crate::chrome_pick::choice_label(ui, current == Some(n), label);
-            layout.choices.push((n, r4(choice.rect)));
+            let kind = LaneKind::Ctrl(CtrlKind::Cc(n));
+            let choice = crate::chrome_pick::choice_label(ui, current == kind, label);
+            layout.choices.push((kind, r4(choice.rect)));
             if choice.clicked() {
-                app.keys.cc.controller = Some(n);
+                app.keys.cc.kind = kind;
                 ui.close();
             }
         }
         ui.horizontal(|ui| {
             ui.label("CC");
-            let mut n = current.unwrap_or(64);
+            let mut n = match current {
+                LaneKind::Ctrl(CtrlKind::Cc(n)) => n,
+                _ => 64,
+            };
             if crate::chrome::field(ui, |ui| ui.add(egui::DragValue::new(&mut n).range(0..=127))).changed() {
-                app.keys.cc.controller = Some(n);
+                app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::Cc(n));
             }
         });
     });
-    if app.keys.cc.controller.is_some() {
+    if app.keys.cc.kind != LaneKind::Velocity {
         let r = Rect::from_min_size(pos2(rect.min.x, rect.min.y + 25.0), vec2(rect.width(), 24.0));
         let mut channel = app.keys.cc.channel.saturating_add(1).clamp(1, 16);
         let response = crate::chrome::field(ui, |ui| ui.put(r, egui::DragValue::new(&mut channel).range(1..=16).prefix("Ch ")));
@@ -67,10 +92,10 @@ pub(super) fn selector(app: &mut StudioApp, ui: &mut Ui, rect: Rect, layout: &mu
         }
         app.keys.cc.channel = channel - 1;
     }
-    if current != app.keys.cc.controller {
+    if current != app.keys.cc.kind {
         app.keys.cc.drag = None;
     }
-    layout.controller = app.keys.cc.controller;
+    layout.kind = app.keys.cc.kind;
 }
 
 fn at(map: &Map, rect: Rect, point: CtrlEvent) -> Pos2 {
@@ -82,7 +107,7 @@ fn value(rect: Rect, y: f32) -> i32 {
 }
 
 pub(super) fn lane(app: &mut StudioApp, ui: &mut Ui, map: &Map, rect: Rect, cv: &ClipView, layout: &mut Layout) {
-    let Some(controller) = app.keys.cc.controller else { return };
+    let LaneKind::Ctrl(CtrlKind::Cc(controller)) = app.keys.cc.kind else { return };
     let Some(clip) = app.keys.clip else { return };
     let channel = app.keys.cc.channel;
     // Each shown point with its sequence index, the index `midi.cc_edit` and `midi.cc_delete` address.

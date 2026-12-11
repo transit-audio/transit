@@ -181,7 +181,7 @@ fn the_cc_lane_shows_and_edits_only_points_after_the_left_edge() {
     let mut t = T::open();
     let clip = t.clip;
     store(&mut t, clip, &[], &[cc1(-10, 5), cc1(480, 90)]);
-    t.app.keys.cc.controller = Some(1);
+    t.app.keys.cc.kind = crate::keys::LaneKind::Ctrl(CtrlKind::Cc(1));
     t.frames(3);
     let points: Vec<usize> = t.app.keys.layout.cc.points.iter().map(|(i, _)| *i).collect();
     assert_eq!(points, vec![1], "the hidden point is not drawn; the visible one carries its sequence index");
