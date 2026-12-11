@@ -235,7 +235,7 @@ impl Continuation {
                 let Some(map) = StreamMap::of(c) else { continue };
                 let Some(slot) = self.entries.iter_mut().find(|e| e.is_none()) else { break };
                 let start = at.saturating_sub(was.saturating_sub(c.start));
-                let layers = layers_of(ot.clips(), c.id, |x| x.start <= was && was < x.end());
+                let layers = layers_of(old, ot.clips(), c.id, |x| x.start <= was && was < x.end());
                 *slot = Some(Entry { id: c.id, index, start, map, fade_in: c.fade_in, fade_out: c.fade_out, until: Samples::MAX, shift: 0, layers });
                 self.suppressed.set(c.id);
             }
@@ -292,10 +292,10 @@ impl Continuation {
 /// one the new plan places under the playhead that was not sounding at the boundary (a time-locked
 /// clip a slowdown moved the playhead past the start of) ends it at once. Shared by the audio
 /// entries and the time-locked MIDI clip entries ([`crate::midi_entry`]).
-pub(crate) fn next_clip(clips: &[Clip], held: &[Option<ClipId>], layers: &[Option<ClipId>], at: Samples) -> Samples {
+pub(crate) fn next_clip(clips: &[Clip], held: &[Option<ClipId>], layers: &Layers, at: Samples) -> Samples {
     clips
         .iter()
-        .filter(|c| !c.muted && !held.contains(&Some(c.id)) && !layers.contains(&Some(c.id)) && c.end() > at)
+        .filter(|c| !c.muted && !held.contains(&Some(c.id)) && !layers.iter().flatten().any(|l| l.0 == c.id) && c.end() > at)
         .map(|c| c.start.max(at))
         .min()
         .unwrap_or(Samples::MAX)
@@ -305,18 +305,41 @@ pub(crate) fn next_clip(clips: &[Clip], held: &[Option<ClipId>], layers: &[Optio
 /// at the boundary is taken as a next clip (the entry ends at once, as before layers were kept).
 pub(crate) const LAYERS: usize = 4;
 
-/// The clips layered with a continued clip ([`next_clip`]).
-pub(crate) type Layers = [Option<ClipId>; LAYERS];
+/// The clips layered with a continued clip ([`next_clip`]): each one's id and its placement when it
+/// was taken as a layer ([`placement`]).
+pub(crate) type Layers = [Option<(ClipId, Samples)>; LAYERS];
+
+/// Where `s` places `c` in the clip's own coordinate: its start tick, or its start sample for a
+/// time-locked clip (which a retime leaves in place). A retime keeps it; an edit that moves the
+/// clip changes it.
+fn placement(s: &Session, c: &Clip) -> Samples {
+    if c.time_locked { c.start } else { s.tempo.samples_to_ticks(c.start, s.sample_rate) }
+}
 
 /// The layers of the continued clip `skip`: the first [`LAYERS`] other clips of `clips` (the
-/// creating plan's playlist) that are not muted and that `sounding` holds (sounding at the
+/// creating plan `s`'s playlist) that are not muted and that `sounding` holds (sounding at the
 /// boundary). One pass over the playlist, at adoption.
-pub(crate) fn layers_of(clips: &[Clip], skip: ClipId, sounding: impl Fn(&Clip) -> bool) -> Layers {
+pub(crate) fn layers_of(s: &Session, clips: &[Clip], skip: ClipId, sounding: impl Fn(&Clip) -> bool) -> Layers {
     let mut out = [None; LAYERS];
     for (slot, c) in out.iter_mut().zip(clips.iter().filter(|c| c.id != skip && !c.muted && sounding(c))) {
-        *slot = Some(c.id);
+        *slot = Some((c.id, placement(s, c)));
     }
     out
+}
+
+/// At an adoption after the entry's creation (`s` the adopted plan, `clips` the track's active
+/// playlist, `at` the clip-time position the next block continues from): a layer an edit moved
+/// stays a layer only while it still sounds at `at`; one moved off the playhead (or gone) is a
+/// layer no longer, so a later start of it is the entry's next clip. A layer the edit left in place
+/// stays one (a retime does not move it). Bounded: one scan of the playlist per layer.
+pub(crate) fn revalidate_layers(s: &Session, clips: &[Clip], layers: &mut Layers, at: Samples) {
+    for layer in layers.iter_mut() {
+        let Some((id, was)) = *layer else { continue };
+        *layer = clips.iter().find(|c| c.id == id).and_then(|c| {
+            let now = placement(s, c);
+            (now == was || (c.start <= at && at < c.end())).then_some((id, now))
+        });
+    }
 }
 
 /// How much later clip time `map` reads a source position than `clip` does (ADR 0056 decision 5:
@@ -366,6 +389,9 @@ impl Continuations {
             if let Some(nt) = nt
                 && st.cont.entries.iter().any(Option::is_some)
             {
+                for e in st.cont.entries.iter_mut().flatten() {
+                    revalidate_layers(new, nt.clips(), &mut e.layers, at);
+                }
                 st.cont.refresh(nt, at);
             }
         }

@@ -532,6 +532,32 @@ fn a_clip_layered_with_the_continued_clips_at_a_tempo_edit_does_not_end_them() {
     }
 }
 
+/// Section 7, a layer an edit moves (the judge's case on review of the layers): A and B are
+/// continued at a 120 to 240 BPM edit at 8 s (R' = 4 s) and C, sounding with them, is their layer;
+/// half a second later an edit moves C, same clip, to start at 5 s, after the playhead. C is now
+/// their next clip: from 5 s only C sounds, from its own start. Base failure: the copied layer
+/// still exempts C, so A and B sound on top of it. Control: `revalidate_layers` keeps every layer.
+#[test]
+fn a_layer_an_edit_moves_after_the_playhead_ends_the_continued_clips_at_its_start() {
+    let (s, t) = session(120.0, true, &[(0.0, 0.0, 10.0), (2.0, 12.0, 10.0), (4.0, 24.0, 10.0)]);
+    let new = retimed(&s, 240.0);
+    let mut moved = new.clone();
+    clip_mut(&mut moved, t, 2).start = sec(5.0);
+    let mut only_c = moved.clone();
+    only_c.track_mut(t).unwrap().playlist_mut().unwrap().clips.drain(..2);
+    for block in BLOCKS {
+        let mut live = Live::new(&s, sec(7.5));
+        live.play_to(sec(8.0), block);
+        assert_eq!(live.tempo(&new).1, sec(4.0));
+        live.play(sec(0.5), block);
+        live.edit(&moved);
+        live.play_to(sec(5.0), block);
+        let mark = live.out.len();
+        live.play(sec(0.5), block);
+        same(&live.out[mark..], &heard(&only_c, sec(5.0), sec(0.5), block), &format!("block {block}"));
+    }
+}
+
 /// Section 7: an entry ends when its clip leaves the track's active playlist in an adopted plan (a
 /// take chosen, the clip edited away; here the clip is removed): from that adoption nothing of it
 /// sounds. Base failure: the first half (no entry: the jump at the edit is heard). Control:

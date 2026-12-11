@@ -27,7 +27,7 @@
 //! block is bounded by the clips' events in the spans walked.
 
 use super::*;
-use crate::continuation::{ClipFinder, layers_of, next_clip};
+use crate::continuation::{ClipFinder, layers_of, next_clip, revalidate_layers};
 use crate::midi::{
     ClipEvent, Destination, RANK_LAST, Rtp, Seed, grid_start, midi_loop_frame, midi_offset, note_spans, pedal_slot_cc, pedal_state_before,
     played_note, visit_clip,
@@ -540,7 +540,7 @@ impl MidiOwnership {
             let Some(mut entry) = MidiEntry::make(old, oc, o_old, was, new, midi_offset(new, track), at, slot) else { continue };
             // A clip of the playlist sounding with it at the boundary is a layer, not its next clip.
             let c = was.saturating_sub(o_old);
-            entry.layers = layers_of(otrack.clips(), oc.id, |x| x.start <= c && c < x.end());
+            entry.layers = layers_of(old, otrack.clips(), oc.id, |x| x.start <= c && c < x.end());
             if let Some(e) = self.entries.get_mut(free) {
                 *e = Some(entry);
             }
@@ -608,7 +608,7 @@ impl MidiOwnership {
             let kept =
                 found.filter(|&(ntrack, i)| same && ntrack.clips().get(i).is_some_and(|nclip| same_music(old, otrack, oclip, new, ntrack, nclip)));
             match kept {
-                Some((_, i)) => {
+                Some((ntrack, i)) => {
                     let to = if rack { shell.own + i } else { i };
                     if let Some(c) = shell.slots.get_mut(to) {
                         *c = Some(*cursor);
@@ -617,7 +617,10 @@ impl MidiOwnership {
                     if let (Some(e), Some(free)) = (self.entry(slot), shell.entries.iter().position(Option::is_none))
                         && let Some(e2) = shell.entries.get_mut(free)
                     {
-                        *e2 = Some(e.at_slot(to));
+                        let mut e = e.at_slot(to);
+                        // A layer an edit moved off the playhead is a layer no longer (section 7).
+                        revalidate_layers(new, ntrack.clips(), &mut e.layers, at.saturating_sub(midi_offset(new, ntrack)));
+                        *e2 = Some(e);
                     }
                 }
                 None => {

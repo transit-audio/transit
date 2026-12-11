@@ -125,6 +125,13 @@ impl Consumer {
         self.own.re_anchor(old, new, new.track(self.t).unwrap(), was, at);
     }
 
+    /// An adoption with no re-anchor: `new` after `old`, the next block from `at`.
+    fn adopt(&mut self, old: &Session, new: &Session, at: Samples) {
+        let mut shell = MidiOwnership::prepare(new, new.track(self.t).unwrap(), self.rack);
+        self.own.carry_into(&mut shell, old, new, self.t, at);
+        self.own = shell;
+    }
+
     fn count(&self, e: Ev) -> usize {
         self.got.iter().filter(|g| g.1 == e).count()
     }
@@ -557,6 +564,41 @@ fn a_continued_clips_events_at_one_sample_keep_the_same_time_order() {
             c.play(&new, at, when + 4096, block);
             let there: Vec<Ev> = c.got.iter().filter(|g| g.0 == when).map(|g| g.1).collect();
             assert_eq!(there, expected, "{label}: the same-time order at the continued sample");
+        }
+    }
+}
+
+/// Section 7, a layer an edit moves (the judge's case on review of the layers): time-locked clip A
+/// at 9 s is continued at a 120 to 60 BPM edit at 10 s (R' = 20 s), and ordinary clip B, sounding
+/// with it at the edit, is its layer. A later edit moves B, same clip, to start at 22 s, after the
+/// playhead: B is now A's next clip, so A's note 60 (its ticks 2880 to 5760, 21 s to 24 s) is cut
+/// at 22 s, before B's note-on there, once, on both consumers at every block size. Base failure:
+/// the copied layer still exempts B, so the off comes at 24 s, after B's on. Control:
+/// `revalidate_layers` keeps every layer.
+#[test]
+fn a_layer_an_edit_moves_after_the_playhead_ends_the_continued_clip_at_its_start() {
+    let a = Sequence { notes: vec![note(60, 2_880, 2_880)], ..Default::default() };
+    let b = Sequence { notes: vec![note(67, 0, 480)], ..Default::default() };
+    let (old, t, ids) = session(120.0, vec![(432_000, 48_000 * 20, true, a), (384_000, 48_000 * 10, false, b)]);
+    let new = retimed(&old, 60.0);
+    let (r, at) = (480_000, converted(&old, &new, 480_000));
+    let mut moved = new.clone();
+    let b_at = 1_056_000;
+    moved.track_mut(t).unwrap().playlist_mut().unwrap().clips[1].start = b_at;
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let label = format!("block {block}, rack {rack}");
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            c.re_anchor(&old, &new, r, at);
+            assert_eq!(c.own.entry_ids()[0], Some(ids[0]), "{label}: A is continued");
+            c.play(&new, at, at + 1_024, block);
+            c.adopt(&new, &moved, at + 1_024);
+            c.play(&moved, at + 1_024, b_at + 4_096, block);
+            assert_eq!(c.when(Ev::On(60)), vec![1_008_000], "{label}: A's note at its continued place");
+            assert_eq!(c.when(Ev::Off(60)), vec![b_at], "{label}: cut once at B's new start");
+            let (off, on) = (c.got.iter().position(|g| g.1 == Ev::Off(60)), c.got.iter().rposition(|g| g.1 == Ev::On(67)));
+            assert!(off < on, "{label}: the cut before B's note-on: {:?}", c.got);
         }
     }
 }
