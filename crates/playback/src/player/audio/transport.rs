@@ -314,6 +314,8 @@ impl Transport {
         self.count_in = Some(Counting { ticket, from, end, looped, plan, left: plan.frames });
         self.count_in_cause = self.cause;
         live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
+        // The count-in park clears the continuation (ADR 0066 section 7).
+        live.clear_continuation();
         let next = self.timeline.next_output();
         self.publish(applied::AppliedKind::CountIn, self.cause, Some(from), next);
         if was_playing {
@@ -413,6 +415,9 @@ impl Transport {
                     // The converter runs on: what is sounding stays continuous (#725).
                     self.lead_in(from, ahead);
                     live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
+                    // A start clears the continuation, even at the sample the mix would continue
+                    // from (ADR 0066 section 7).
+                    live.clear_continuation();
                     let presented = self.hold.map_or(self.timeline.next_output(), |hold| hold.until);
                     self.publish(applied::AppliedKind::Start, self.cause, Some(from), presented);
                 })
@@ -427,6 +432,9 @@ impl Transport {
                     self.loop_engaged = self.looped.is_some_and(|r| at < r.end);
                     self.discard_pending = true;
                     live.set_transport_epoch(transit_mix::TransportEpoch(self.epoch));
+                    // A locate clears the continuation, even to the sample the mix would continue
+                    // from (ADR 0066 section 7).
+                    live.clear_continuation();
                     let next = self.timeline.next_output();
                     self.publish(applied::AppliedKind::Locate, self.cause, None, next);
                 })
