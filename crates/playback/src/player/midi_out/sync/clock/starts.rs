@@ -5,6 +5,10 @@
 
 use super::*;
 
+/// The rounding slack, nanoseconds, between a crossing's exact instant under a replanned record and
+/// the instant the run that sent it recorded ([`PortClock::last_cross`]): well under any period.
+const MIN_SENT_SLACK_NS: u64 = 1_000;
+
 impl Sender {
     /// A Clock-only port's start for `event` (no transport byte): its first crossing at or after
     /// the record's position whose deadline is at or after `earliest` (a preparation lead later when
@@ -63,7 +67,14 @@ impl Sender {
             let period = prog.period_at_crossing(k);
             let need = if prepared { earliest.saturating_add(prog.lead_at_crossing(k)) } else { earliest };
             if deadline >= need && floor.is_none_or(|f| deadline as f64 >= f) {
+                // A skipped crossing is a preparation gap, unless every crossing skipped lies at or
+                // before the last running crossing the port sent (a waiting clock replanned behind
+                // the run that already sent them: #784, related defect (k)).
+                let sent_already = self.ports.get(i).and_then(|p| p.clock.last_cross).zip(Progression::new(event, map, 0)).is_some_and(
+                    |(last, exact)| exact.instant_fx(exact.crossing(k - 1)).is_some_and(|before| before <= last + i128::from(MIN_SENT_SLACK_NS) * FX),
+                );
                 if k > natural
+                    && !sent_already
                     && let Some(p) = self.ports.get_mut(i)
                 {
                     p.counts.gaps += 1;
