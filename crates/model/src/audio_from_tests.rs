@@ -175,6 +175,22 @@ fn the_plan_lowers_a_connected_route_onto_a_bus() {
     assert!(s.busses.is_empty() && s.track(snare).unwrap().mixer.input == Route::None);
 }
 
+/// Decisions 1.5, 5.3 to 5.5: a parked route takes no output, so it counts for none of the source's
+/// refusals and notes (freeze, flatten, deactivate, Bounce in Place's note).
+#[test]
+fn a_parked_route_counts_for_no_refusal() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 1, "Drums Snare");
+    s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().parked = true;
+    assert!(freeze_refusal(&s, drums).is_none());
+    assert!(flatten_refusal(&s, drums).is_none());
+    assert!(deactivate_refusal(&s, drums).is_none());
+    assert!(bounce_note(&s, drums).is_none());
+    s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().parked = false;
+    assert!(freeze_refusal(&s, drums).is_some() && deactivate_refusal(&s, drums).is_some(), "unparked, it counts");
+}
+
 /// A parked route whose source is not a track of this session (pasted from another session without
 /// it) says so, naming no track.
 #[test]
@@ -187,4 +203,24 @@ fn a_parked_route_from_elsewhere_names_no_track() {
     assert_eq!(s.audio_route_tip(i).unwrap(), "Drums · Snare is free: choose it again to take it");
     s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().track = TrackId(9999);
     assert_eq!(s.audio_route_tip(i).unwrap(), "The track Snare came from is not in this session");
+}
+
+/// Decision 1.6, 5.3 to 5.5: the refusal wordings.
+#[test]
+fn refusals_name_the_receivers() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    assert!(freeze_refusal(&s, drums).is_none() && deactivate_refusal(&s, drums).is_none());
+    receiver(&mut s, drums, 1, "Drums Snare");
+    assert_eq!(freeze_refusal(&s, drums).unwrap(), "Drums can't be frozen while 1 track takes its outputs: clear their inputs first");
+    receiver(&mut s, drums, 2, "Drums Hat");
+    assert_eq!(freeze_refusal(&s, drums).unwrap(), "Drums can't be frozen while 2 tracks take its outputs: clear their inputs first");
+    assert_eq!(flatten_refusal(&s, drums).unwrap(), "Drums can't be flattened while 2 tracks take its outputs: remove those routes first");
+    assert_eq!(
+        deactivate_refusal(&s, drums).unwrap(),
+        "Deactivating Drums would silence Drums Snare and Drums Hat, which take its outputs: choose Mute instead"
+    );
+    assert_eq!(bounce_note(&s, drums).unwrap(), "Bounce in Place printed the main output; Drums also feeds 2 tracks");
+    assert_eq!(folder_refusal("Drums Snare"), "Drums Snare takes an instrument output: clear its input first");
+    assert_eq!(taken_refusal("Snare", "Drums Snare"), "Snare already feeds Drums Snare");
 }

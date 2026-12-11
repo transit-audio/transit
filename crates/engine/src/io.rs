@@ -652,6 +652,19 @@ pub enum BounceSource {
     Hide,
 }
 
+/// ADR 0068 decision 5.5: a source option that deactivates the source (`mute_deactivate`, `hide`)
+/// stops its instrument and would silence the tracks that take its outputs without a word, so it is
+/// refused for such a source, naming them, before anything renders. `mute` and `leave` stay allowed.
+pub(crate) fn refuse_deactivating(s: &Session, cmd: &str, tracks: &[TrackId], source: BounceSource) -> Result<()> {
+    if !matches!(source, BounceSource::MuteDeactivate | BounceSource::Hide) {
+        return Ok(());
+    }
+    match tracks.iter().find_map(|t| transit_model::audio_from::deactivate_refusal(s, *t)) {
+        Some(why) => Err(crate::cmd::bad(cmd, why)),
+        None => Ok(()),
+    }
+}
+
 /// The refusal for a source that is inactive: it would print silence without a word.
 pub fn inactive_source_refusal(name: &str) -> String {
     format!("{name} is inactive: Track > Make Active first")
@@ -698,6 +711,7 @@ pub fn bounce_track_range(
     issues: &mut Vec<String>,
 ) -> Result<Option<TrackId>> {
     validate_bounce_destination(e.session(), &[t], destination)?;
+    refuse_deactivating(e.session(), "track.bounce", &[t], source)?;
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
     if !tr.kind.is_audio_path() || tr.kind == TrackKind::Master {

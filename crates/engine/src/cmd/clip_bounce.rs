@@ -98,6 +98,7 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad("track.bounce", "a destination track needs clips on one track; use `new` for several"));
     }
     crate::io::validate_bounce_destination(s, &tracks, destination)?;
+    crate::io::refuse_deactivating(s, id, &tracks, source)?;
     let tail = s.sample_rate.samples(BOUNCE_TAIL_SECONDS);
     // Refused before anything renders, so a refusal leaves every track as it was.
     for (t, _, end) in &spans {

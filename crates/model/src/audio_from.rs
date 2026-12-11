@@ -163,6 +163,69 @@ pub fn folder_refusal(name: &str) -> String {
     format!("{name} takes an instrument output: clear its input first")
 }
 
+/// The receiving tracks of `source` (unparked routes naming it, whatever their state: connected,
+/// frozen, inactive, muted), in session order: the tracks that make a source's freeze, flatten
+/// and deactivating Bounce in Place refused (decisions 5.3 to 5.5). A parked route does not take
+/// the output (another track holds it, or the user has not chosen it again), so it is not counted.
+pub fn receivers(s: &Session, source: TrackId) -> impl Iterator<Item = &Track> {
+    s.tracks.iter().filter(move |t| t.id != source && t.audio_from.as_ref().is_some_and(|a| !a.parked && a.source() == Some(source)))
+}
+
+/// Decision 5.3: "Drums can't be frozen while 4 tracks take its outputs: clear their inputs first".
+/// `None` when no track takes an output of `source`.
+#[must_use]
+pub fn freeze_refusal(s: &Session, source: TrackId) -> Option<String> {
+    let n = receivers(s, source).count();
+    (n > 0).then(|| format!("{} can't be frozen while {} its outputs: clear their inputs first", track_name(s, source), takes(n)))
+}
+
+/// Decision 5.4: the flatten (Commit) refusal, in 5.3's shape: "Drums can't be flattened while 4
+/// tracks take its outputs: remove those routes first". `None` when no track takes an output.
+#[must_use]
+pub fn flatten_refusal(s: &Session, source: TrackId) -> Option<String> {
+    let n = receivers(s, source).count();
+    (n > 0).then(|| format!("{} can't be flattened while {} its outputs: remove those routes first", track_name(s, source), takes(n)))
+}
+
+/// Decision 5.5: Bounce in Place's (and Commit's) source options that deactivate the source, refused
+/// for a source whose outputs are taken: "Deactivating Drums would silence Drums Snare and Drums
+/// Hat, which take its outputs: choose Mute instead". `None` when no track takes an output.
+#[must_use]
+pub fn deactivate_refusal(s: &Session, source: TrackId) -> Option<String> {
+    let names: Vec<&str> = receivers(s, source).map(|t| t.name.as_str()).collect();
+    if names.is_empty() {
+        return None;
+    }
+    let verb = if names.len() == 1 { "takes" } else { "take" };
+    Some(format!("Deactivating {} would silence {}, which {verb} its outputs: choose Mute instead", track_name(s, source), and_list(&names)))
+}
+
+/// Decision 5.5: the note after Bounce in Place of a source's clips: "Bounce in Place printed the
+/// main output; Drums also feeds 4 tracks". `None` when no track takes an output.
+#[must_use]
+pub fn bounce_note(s: &Session, source: TrackId) -> Option<String> {
+    let n = receivers(s, source).count();
+    (n > 0).then(|| format!("Bounce in Place printed the main output; {} also feeds {}", track_name(s, source), crate::counted(n, "track")))
+}
+
+/// "1 track takes" / "4 tracks take".
+fn takes(n: usize) -> String {
+    format!("{} {}", crate::counted(n, "track"), if n == 1 { "takes" } else { "take" })
+}
+
+/// "A", "A and B", "A, B and C".
+fn and_list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+fn track_name(s: &Session, id: TrackId) -> String {
+    s.track(id).map_or_else(|| format!("track {id}"), |t| t.name.clone())
+}
+
 /// Why a receiving track hears nothing from its route (decision 3), apart from a loop cut, which is
 /// the route graph's, and an output the live instance does not declare, which only the host knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

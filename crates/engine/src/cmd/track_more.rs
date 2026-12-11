@@ -178,6 +178,10 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn convert_aux(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.convert_aux_to_folder", p)?;
+    // ADR 0068 decision 1.7: a receiving track is not converted (refused before any change).
+    if let Some(t) = tracks.iter().filter_map(|t| e.session().track(*t)).find(|t| t.audio_from.is_some()) {
+        return Err(bad("track.convert_aux_to_folder", transit_model::audio_from::folder_refusal(&t.name)));
+    }
     let s = e.session_mut();
     let mut out = Vec::new();
     for t in &tracks {

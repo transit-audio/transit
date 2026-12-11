@@ -169,3 +169,47 @@ fn deleting_the_source_disconnects_and_undo_reconnects() {
     assert!(e.undo());
     assert!(matches!(state(&e, ret), AudioRouteState::Connected { .. }));
 }
+
+/// Decisions 5.3, 5.4, 1.7: a source's freeze and flatten, and a receiving track's conversion to a
+/// folder, are refused with their messages.
+#[test]
+fn freeze_flatten_and_folder_conversion_are_refused() {
+    let (mut e, drums, ret, _) = engine();
+    take(&mut e, ret, drums, 2);
+    let hat = e.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Drums Hat"));
+    take(&mut e, hat, drums, 3);
+    refused(&mut e, "track.freeze", json!({"tracks": [drums.0]}), "Drums can't be frozen while 2 tracks take its outputs: clear their inputs first");
+    refused(
+        &mut e,
+        "track.flatten",
+        json!({"tracks": [drums.0]}),
+        "Drums can't be flattened while 2 tracks take its outputs: remove those routes first",
+    );
+    refused(&mut e, "track.convert_aux_to_folder", json!({"tracks": [ret.0]}), "Return takes an instrument output: clear its input first");
+}
+
+/// Decision 5.5: Bounce in Place's and Commit's deactivating source options are refused for a source
+/// whose outputs are taken, before anything renders, naming the receiving tracks, on all three
+/// commands and on `io::commit_track`.
+#[test]
+fn deactivating_bounce_options_are_refused_for_a_source() {
+    let (mut e, drums, ret, _) = engine();
+    take(&mut e, ret, drums, 2);
+    let hat = e.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Drums Hat"));
+    take(&mut e, hat, drums, 3);
+    let cid = e.session_mut().new_clip_id();
+    let seq = transit_midi::Sequence::default();
+    e.session_mut().track_mut(drums).unwrap().playlist_mut().unwrap().clips.push(transit_model::Clip::midi(cid, "beat", 0, 48_000, seq));
+    let msg = "Deactivating Drums would silence Return and Drums Hat, which take its outputs: choose Mute instead";
+    for source in ["mute_deactivate", "hide"] {
+        refused(&mut e, "track.bounce", json!({"tracks": [drums.0], "source": source}), msg);
+        refused(&mut e, "track.commit", json!({"tracks": [drums.0], "source": source}), msg);
+        refused(&mut e, "clip.bounce", json!({"clips": [cid.0], "source": source}), msg);
+    }
+    let before = e.session().to_json().unwrap();
+    match crate::io::commit_track(&mut e, drums) {
+        Err(EngineError::BadParams(_, m)) => assert_eq!(m, msg),
+        other => panic!("expected the refusal, got {other:?}"),
+    }
+    assert_eq!(e.session().to_json().unwrap(), before);
+}

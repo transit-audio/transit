@@ -64,6 +64,10 @@ fn freeze_track(e: &mut Engine, id: &str, t: TrackId, issues: &mut Vec<String>) 
     if let Some(why) = transit_model::freeze_refusal(s, t) {
         return Err(bad(id, why));
     }
+    // ADR 0068 decision 5.3: nor is an instrument whose outputs tracks take.
+    if let Some(why) = transit_model::audio_from::freeze_refusal(s, t) {
+        return Err(bad(id, why));
+    }
     let end = tr.clips().iter().map(Clip::end).max().unwrap_or(0);
     if end <= 0 {
         return Err(bad(id, format!("nothing to freeze: `{}` has no clips", tr.name)));
@@ -122,6 +126,10 @@ fn flatten(e: &mut Engine, p: &Value) -> Result<Value> {
     // track skips `freeze_track`'s own check).
     for t in &tracks {
         if let Some(why) = transit_model::freeze_refusal(e.session(), *t) {
+            return Err(bad("track.flatten", why));
+        }
+        // ADR 0068 decision 5.4: nor an instrument whose outputs tracks take, frozen receivers included.
+        if let Some(why) = transit_model::audio_from::flatten_refusal(e.session(), *t) {
             return Err(bad("track.flatten", why));
         }
     }

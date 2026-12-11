@@ -722,6 +722,7 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     let source = super::clip_bounce::source_param(p)?;
     let span = super::clip_bounce::range_param(e, p)?;
     crate::io::validate_bounce_destination(e.session(), &tracks, destination)?;
+    crate::io::refuse_deactivating(e.session(), "track.commit", &tracks, source)?;
     // Refused before anything renders, so a refusal leaves every track as it was.
     for t in &tracks {
         if let Some(tr) = e.session().track(*t) {
