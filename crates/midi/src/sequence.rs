@@ -39,6 +39,32 @@ pub enum CtrlKind {
     Program,
 }
 
+impl CtrlKind {
+    /// Every kind's name, as commands take it ([`CtrlKind::name`]).
+    pub const NAMES: [&'static str; 5] = ["cc", "pitch_bend", "channel_pressure", "poly_pressure", "program"];
+
+    /// The values an event of this kind carries: -8192..=8191 for pitch bend (0 is no bend), 0..=127
+    /// for every other kind.
+    pub fn values(self) -> std::ops::RangeInclusive<i32> {
+        match self {
+            CtrlKind::PitchBend => -8192..=8191,
+            _ => 0..=127,
+        }
+    }
+
+    /// The kind's name without its number: `cc`, `pitch_bend`, `channel_pressure`, `poly_pressure`
+    /// or `program`. Every control change shares `cc`, every poly aftertouch key `poly_pressure`.
+    pub fn name(self) -> &'static str {
+        match self {
+            CtrlKind::Cc(_) => "cc",
+            CtrlKind::PitchBend => "pitch_bend",
+            CtrlKind::ChannelPressure => "channel_pressure",
+            CtrlKind::PolyPressure(_) => "poly_pressure",
+            CtrlKind::Program => "program",
+        }
+    }
+}
+
 /// A controller / channel event at a tick.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CtrlEvent {
