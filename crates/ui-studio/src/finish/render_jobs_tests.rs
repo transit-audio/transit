@@ -149,6 +149,29 @@ fn edits_wait_while_a_print_renders_and_quit_cancels_it() {
     assert!(host.shutdown(STALL));
 }
 
+/// A print is not started while a real-time bounce runs: the frame loop steps the real-time render
+/// alone, so the print would wait unstepped and hold every edit. The existing message, and nothing
+/// is submitted or changed. Negative control: drop `realtime.running` from `start_render`'s busy
+/// check (the freeze starts: `{"started": ...}`).
+#[test]
+fn a_print_is_refused_while_a_real_time_bounce_runs() {
+    let mut app = crate::tests::app();
+    let t = app.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Keys"));
+    app.finish.realtime.running = Some(crate::finish::Rendering {
+        path: "mix.wav".into(),
+        stems: Vec::new(),
+        range: transit_time::Range::new(0, 48_000),
+        tracks: Vec::new(),
+        uncompensated: Vec::new(),
+        sample_rate: transit_time::SampleRate::default(),
+    });
+    let before = app.engine.session_arc();
+    assert_eq!(app.toggle_freeze(t), Err("Finish or cancel the render first".to_string()));
+    assert_eq!(app.status, "Finish or cancel the render first");
+    assert!(app.finish.render.is_none());
+    assert!(std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()));
+}
+
 /// E.4 in the studio: Export Stems by output path names a hosted insert that refused its stored
 /// state in the status line it ends with (consolidated stems read their reply's entries the same
 /// way). Base failure: the status line had no plug-in report (`PathBounced` carried none).

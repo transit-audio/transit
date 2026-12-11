@@ -57,7 +57,14 @@ impl StudioApp {
     /// first stem. Returns `{"started": id}` while it renders (the result arrives in the status
     /// line), or the command's own result or error when it needed no render.
     pub fn start_render(&mut self, id: &str, params: Value, title: String, then: Then) -> Result<Value, String> {
-        if self.finish.render.is_some() || self.finish.job.is_some() || self.finish.path_job.is_some() || self.finish.consolidated_job.is_some() {
+        // A real-time bounce too: the frame loop steps it alone, so a render started beside it would
+        // wait unstepped and hold every edit until it ran.
+        let busy = self.finish.render.is_some()
+            || self.finish.job.is_some()
+            || self.finish.path_job.is_some()
+            || self.finish.consolidated_job.is_some()
+            || self.finish.realtime.running.is_some();
+        if busy {
             let why = "Finish or cancel the render first".to_string();
             self.status.set(why.clone());
             return Err(why);
