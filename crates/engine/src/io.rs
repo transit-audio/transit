@@ -682,18 +682,20 @@ pub(crate) fn zone_print_refusal(name: &str) -> String {
 /// Print through inserts, before the fader. Command callers validate every destination before
 /// rendering the first source; direct callers get the same validation here.
 pub fn bounce_track(e: &mut Engine, t: TrackId, destination: Option<TrackId>, source: BounceSource) -> Result<Option<TrackId>> {
-    bounce_track_range(e, t, destination, source, None)
+    bounce_track_range(e, t, destination, source, None, &mut Vec::new())
 }
 
 /// `bounce_track` of `span` only (`None`: the whole track plus a two-second tail, from bar 1). The
 /// printed clip sits at the span's start, or at bar 1 when the span starts before it; material of
-/// the destination outside the span stays.
+/// the destination outside the span stays. What the print's plug-ins reported is added to
+/// `issues` (ADR 0018 E.4).
 pub fn bounce_track_range(
     e: &mut Engine,
     t: TrackId,
     destination: Option<TrackId>,
     source: BounceSource,
     span: Option<Range>,
+    issues: &mut Vec<String>,
 ) -> Result<Option<TrackId>> {
     validate_bounce_destination(e.session(), &[t], destination)?;
     let s = e.session();
@@ -724,8 +726,9 @@ pub fn bounce_track_range(
     refuse_longer(s, "track.commit", &tr.name, "commit", range.len(), render_limit(tr.channels().max(2)))?;
     let reads = DiskReads::refuse(s, "track.bounce", Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
-    let Print { audio, .. } = offline_render::print_track(s, "track.bounce", t, range, "Bounce")?;
+    let Print { audio, issues: reported, .. } = offline_render::print_track(s, "track.bounce", t, range, "Bounce")?;
     reads.verify("track.bounce")?;
+    offline_render::add_entries(s, &reported, issues);
     let name = format!("{} bounce", tr.name);
     let fmt = ChannelFormat::for_channels(audio.len().clamp(1, 2));
     let mixer = tr.mixer.clone();

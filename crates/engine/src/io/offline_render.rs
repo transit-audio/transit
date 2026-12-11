@@ -443,6 +443,28 @@ pub fn issue_entry(s: &transit_model::Session, x: &PluginIssue) -> String {
     format!("{track}: {name} ({place}) {state}.")
 }
 
+/// Adds each of `issues` to `entries` as [`issue_entry`] words it, once (a plug-in reported by
+/// several renders of one command, or by both passes of a print, is named once).
+pub(crate) fn add_entries(s: &transit_model::Session, issues: &[PluginIssue], entries: &mut Vec<String>) {
+    for x in issues {
+        let entry = issue_entry(s, x);
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+}
+
+/// A render command's reply with the plug-in report (ADR 0018 E.4) as `plugin_issues`, only when
+/// there is one: otherwise the reply is the object it always was.
+pub(crate) fn with_entries(mut reply: serde_json::Value, entries: &[String]) -> serde_json::Value {
+    if !entries.is_empty()
+        && let Some(o) = reply.as_object_mut()
+    {
+        o.insert("plugin_issues".into(), serde_json::json!(entries));
+    }
+    reply
+}
+
 /// The engine's production factory, or (tests) the hooks'.
 pub mod hooks {
     use super::*;

@@ -116,10 +116,10 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     // The source choice silences the whole track, including unselected clips before bar 1.
     // Check before printing changes the source state, regardless of the selected span (#713).
     let silenced_zone = !matches!(source, BounceSource::Leave) && spans.iter().any(|(t, _, _)| s.track(*t).is_some_and(has_unmuted_zone));
-    let mut out = Vec::new();
+    let (mut out, mut issues) = (Vec::new(), Vec::new());
     for (t, start, end) in spans {
         let span = Range::new(start, end.saturating_add(tail));
-        if let Some(nt) = crate::io::bounce_track_range(e, t, destination, source, Some(span))? {
+        if let Some(nt) = crate::io::bounce_track_range(e, t, destination, source, Some(span), &mut issues)? {
             out.push(nt);
         }
     }
@@ -127,7 +127,7 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     if silenced_zone && !out.is_empty() {
         reply["notice"] = json!(ZONE_SILENCED_NOTICE);
     }
-    Ok(reply)
+    Ok(crate::io::offline_render::with_entries(reply, &issues))
 }
 
 /// Check the source before printing changes its mute state. Muted clips cannot lose audible

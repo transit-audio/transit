@@ -50,6 +50,8 @@ pub struct PathBounced {
     pub stems: Vec<PathStem>,
     /// The gain applied to every file by [`PathNormalize::Joint`], in dB.
     pub joint_gain_db: Option<f32>,
+    /// What the hosted inserts and instruments reported, one entry each (ADR 0018 E.4).
+    pub plugin_issues: Vec<String>,
 }
 
 /// The output paths of `io` that `s` routes to: Main's path first when the table lists it, then
@@ -318,7 +320,9 @@ impl PathBounce {
             })
             .collect();
         let joint_gain_db = (self.normalize == PathNormalize::Joint).then(|| transit_dsp::gain_to_db(self.joint_gain));
-        Ok(PathBounced { stems, joint_gain_db })
+        let mut plugin_issues = Vec::new();
+        super::offline_render::add_entries(&self.session, &self.render.issues(), &mut plugin_issues);
+        Ok(PathBounced { stems, joint_gain_db, plugin_issues })
     }
 }
 

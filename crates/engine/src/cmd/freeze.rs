@@ -48,8 +48,9 @@ pub(crate) fn edits_frozen(before: &Session, after: &Session) -> bool {
     before.tracks.iter().filter(|t| t.freeze.is_some()).any(|t| after.track(t.id).is_some_and(|a| a.freeze == t.freeze && !t.same_freeze_inputs(a)))
 }
 
-/// Renders `t` and freezes it. False when it already is.
-fn freeze_track(e: &mut Engine, id: &str, t: TrackId) -> Result<bool> {
+/// Renders `t` and freezes it, adding what its plug-ins reported to `issues` (ADR 0018 E.4).
+/// False when it already is.
+fn freeze_track(e: &mut Engine, id: &str, t: TrackId, issues: &mut Vec<String>) -> Result<bool> {
     let s = e.session();
     let tr = s.track(t).ok_or_else(|| bad(id, format!("no track {}", t.0)))?;
     if tr.freeze.is_some() {
@@ -71,8 +72,9 @@ fn freeze_track(e: &mut Engine, id: &str, t: TrackId) -> Result<bool> {
     refuse_longer(s, id, &tr.name, "freeze", range.len(), render_limit(tr.channels().max(2)))?;
     let reads = crate::io::DiskReads::refuse(s, id, Some(&[t]), range)?;
     // Through the plug-in main thread (ADR 0018 E), on this command's thread.
-    let crate::io::Print { audio, latency, .. } = crate::io::offline_render::print_track(s, id, t, range, "Freeze")?;
+    let crate::io::Print { audio, latency, issues: reported } = crate::io::offline_render::print_track(s, id, t, range, "Freeze")?;
     reads.verify(id)?;
+    crate::io::offline_render::add_entries(s, &reported, issues);
     let name = format!("{}.frz", tr.name);
     let rate = s.sample_rate.hz();
     let revision = e.revision;
@@ -92,13 +94,13 @@ fn freeze_track(e: &mut Engine, id: &str, t: TrackId) -> Result<bool> {
 }
 
 fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
-    let mut done = Vec::new();
+    let (mut done, mut issues) = (Vec::new(), Vec::new());
     for t in tracks_required(e, "track.freeze", p)? {
-        if freeze_track(e, "track.freeze", t)? {
+        if freeze_track(e, "track.freeze", t, &mut issues)? {
             done.push(t.0);
         }
     }
-    Ok(json!({"tracks": done}))
+    Ok(crate::io::offline_render::with_entries(json!({"tracks": done}), &issues))
 }
 
 fn unfreeze(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -123,9 +125,9 @@ fn flatten(e: &mut Engine, p: &Value) -> Result<Value> {
             return Err(bad("track.flatten", why));
         }
     }
-    let mut done = Vec::new();
+    let (mut done, mut issues) = (Vec::new(), Vec::new());
     for t in tracks {
-        freeze_track(e, "track.flatten", t)?;
+        freeze_track(e, "track.flatten", t, &mut issues)?;
         let s = e.session_mut();
         let clip_id = s.new_clip_id();
         let Some(tr) = s.track_mut(t) else { continue };
@@ -133,7 +135,7 @@ fn flatten(e: &mut Engine, p: &Value) -> Result<Value> {
         flatten_into(tr, &f, clip_id);
         done.push(t.0);
     }
-    Ok(json!({"tracks": done}))
+    Ok(crate::io::offline_render::with_entries(json!({"tracks": done}), &issues))
 }
 
 /// Makes `tr` an audio track of its render: one clip, no instrument, inserts or plug-in

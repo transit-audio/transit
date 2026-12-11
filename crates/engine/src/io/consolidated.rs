@@ -12,6 +12,8 @@ pub struct ConsolidatedBounced {
     pub midi_files: Vec<PathBuf>,
     pub tempo_file: PathBuf,
     pub notice: Option<String>,
+    /// What the stems' hosted inserts and instruments reported, one entry each (ADR 0018 E.4).
+    pub plugin_issues: Vec<String>,
 }
 
 struct TrackExport {
@@ -214,6 +216,7 @@ impl ConsolidatedBounce {
                 match job.step(&mut more)? {
                     Some(_) => {
                         self.done.files.push(self.tracks[self.next].stem.clone().unwrap_or_default());
+                        super::offline_render::add_entries(&self.session, &job.plugin_issues(), &mut self.done.plugin_issues);
                         self.current = None;
                         finished_stem = true;
                     }

@@ -17,7 +17,7 @@
 use super::DiskReads;
 use super::offline_render::{Next, OfflineRender, PluginIssue, WAIT};
 use crate::{Engine, EngineError, Result};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
@@ -173,8 +173,8 @@ impl PrintJob {
     }
 
     /// Runs until `more` says stop or a print waits for the plug-in main thread. Returns the
-    /// command's result once it applied its edit (one undo step), with `plugin_issues` added when
-    /// a print's plug-ins reported something (ADR 0018 E.4). The document is unchanged until then.
+    /// command's result once it applied its edit (one undo step); the document is unchanged until
+    /// then.
     pub fn step(&mut self, e: &mut Engine, mut more: impl FnMut() -> bool) -> Result<Option<Value>> {
         loop {
             if let Some(p) = &mut self.current {
@@ -202,16 +202,8 @@ impl PrintJob {
                 }
                 continue;
             }
-            return result.map(|mut v| {
-                let issues: Vec<String> =
-                    self.done.iter().flat_map(|(_, _, p)| p.issues.iter()).map(|x| super::offline_render::issue_entry(e.session(), x)).collect();
-                if !issues.is_empty()
-                    && let Some(o) = v.as_object_mut()
-                {
-                    o.insert("plugin_issues".into(), json!(issues));
-                }
-                Some(v)
-            });
+            // The command's reply names what its prints' plug-ins reported (ADR 0018 E.4).
+            return result.map(Some);
         }
     }
 
