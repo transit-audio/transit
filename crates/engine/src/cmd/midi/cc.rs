@@ -115,6 +115,48 @@ pub(super) fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": 1}))
 }
 
+/// Most points one ramp writes.
+pub(crate) const MAX_RAMP_POINTS: i64 = 4096;
+
+/// Draws a straight ramp of points of one kind and channel from `from_tick` to `to_tick`, one every
+/// `step` ticks and one at `to_tick`, the values running linearly from `from_value` to `to_value`
+/// (rounded to the nearest whole value, so a bend keeps its 14 bits). Points of the same kind and
+/// channel already in that span are replaced, as a line drawn over a lane replaces what it covers.
+/// One undo step. Takes the kind as `midi.cc_add` does.
+pub(super) fn ramp(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "midi.cc_ramp";
+    let id = clip_id(p, cmd)?;
+    let kind = new_kind(p, cmd)?;
+    let channel = number(p, "channel", 15, Some(0), cmd)? as u8;
+    let from = number(p, "from_tick", i64::MAX, None, cmd)?;
+    let to = number(p, "to_tick", i64::MAX, None, cmd)?;
+    let step = ranged(p, "step", 1..=i64::MAX, None, cmd)?;
+    let range = kind.values();
+    let bounds = i64::from(*range.start())..=i64::from(*range.end());
+    let (a, b) = (ranged(p, "from_value", bounds.clone(), None, cmd)?, ranged(p, "to_value", bounds, None, cmd)?);
+    if to <= from {
+        return Err(bad(cmd, "to_tick must be after from_tick"));
+    }
+    if (to - from) / step >= MAX_RAMP_POINTS {
+        return Err(bad(cmd, format!("a ramp writes at most {MAX_RAMP_POINTS} points: use a longer step")));
+    }
+    let mut ticks: Vec<i64> = (0..).map(|i| from + i * step).take_while(|t| *t < to).collect();
+    ticks.push(to);
+    let span = (to - from) as f64;
+    let points: Vec<CtrlEvent> = ticks
+        .iter()
+        .map(|&tick| {
+            let v = a as f64 + (b - a) as f64 * (tick - from) as f64 / span;
+            CtrlEvent { tick, channel, kind, value: v.round() as i32 }
+        })
+        .collect();
+    let seq = seq_mut(e, id, cmd)?;
+    seq.ctrls.retain(|c| !(c.kind == kind && c.channel == channel && (from..=to).contains(&c.tick)));
+    seq.ctrls.extend(points.iter().copied());
+    seq.sort();
+    Ok(json!({"points": points.len()}))
+}
+
 /// Deletes every event of one kind the clip shows (#676: data no lane shows must still be
 /// deletable). `kind` is required; `channel` narrows to one channel. Events the left edge hides stay,
 /// as every walker leaves them (ADR 0052 decision 17). Refused when nothing matches, so it never
