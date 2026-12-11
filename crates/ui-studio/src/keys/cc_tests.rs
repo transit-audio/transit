@@ -149,6 +149,34 @@ impl Harness {
     fn press(&mut self, r: R4) {
         self.click(pos2((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0));
     }
+    /// Presses at `at` and holds past egui's click time, so any move after it is a drag.
+    fn hold(&mut self, at: Pos2) {
+        self.app.synthetic.push(egui::Event::PointerMoved(at));
+        self.app.synthetic.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        });
+        self.frames();
+        self.frames();
+    }
+    fn release(&mut self, at: Pos2) {
+        self.app.synthetic.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        });
+        self.frames();
+    }
+    /// A drag too short for egui to call it one unless held: a one-point nudge.
+    fn slow_drag(&mut self, from: Pos2, to: Pos2) {
+        self.hold(from);
+        self.app.synthetic.push(egui::Event::PointerMoved(to));
+        self.frames();
+        self.release(to);
+    }
 }
 
 fn bend(tick: i64, value: i32) -> CtrlEvent {
@@ -245,27 +273,103 @@ fn bend_lane_pointer_add_move_delete_ramp_and_undo_keep_14_bit_values() {
     assert_eq!(h.bends(), [bend(480, first.value)]);
 }
 
-/// Fails on the base: no bend lane. Negative control: in `snapped`, `<= CENTER_SNAP` becomes
-/// `< 0.0` (nothing snaps).
+/// The values a bend lane point holds per point of travel.
+fn per_point(lane: Rect) -> f32 {
+    16383.0 / (lane.height() - 8.0)
+}
+
+/// The center snap follows what a musician expects (#676 review B1): a new bend snaps only when
+/// drawn on the center line itself; a drag snaps when it crosses the center or comes into the band
+/// from outside it; the readout says so while it holds.
+/// Fails before the fix: a press one point off the line drew no bend (the old 3-point band), and
+/// the old rule had no readout state. Negative control: in `dragged`, drop `(crossed || !band(old))`
+/// (a small value is then snapped for being small: the nudge test below fails too).
 #[test]
-fn a_bend_drawn_or_dragged_near_the_center_snaps_to_no_bend_and_a_time_move_does_not() {
+fn a_bend_snaps_to_center_when_drawn_on_the_line_or_dragged_across_or_into_the_band() {
     let mut h = Harness::new();
-    h.store(&[bend(240, 300)]);
+    h.store(&[bend(240, 2000), bend(1200, -2000)]);
     h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
     h.frames();
+    let lane = h.lane();
     let center = h.app.keys.layout.cc.center.unwrap();
-    assert!((h.bend_pos(240, 300).y - center).abs() < CENTER_SNAP, "300 sits inside the snap band");
-    let from = h.bend_pos(240, 300);
-    let to = h.bend_pos(480, 300);
-    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": from.y}));
-    assert_eq!(h.bends(), [bend(480, 300)], "a move in time keeps a small bend");
-    h.click(pos2(h.bend_pos(1440, 0).x, center - (CENTER_SNAP - 1.0)));
-    assert_eq!(h.bends()[1], bend(1440, 0), "drawn inside the band: no bend");
-    h.click(pos2(h.bend_pos(2400, 0).x, center - (CENTER_SNAP + 2.0)));
-    assert!(h.bends()[2].value > 0, "drawn outside the band: a bend up");
-    let from = h.bend_pos(2400, h.bends()[2].value);
-    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": center + 1.0}));
-    assert_eq!(h.bends()[2], bend(2400, 0), "dragged onto the center: no bend");
+    // Drawn on the line: no bend. One point off it: a bend of about one point's worth.
+    h.click(pos2(h.bend_pos(2400, 0).x, center - 0.3));
+    assert_eq!(h.bends()[2], bend(2400, 0), "drawn on the center line");
+    h.click(pos2(h.bend_pos(3360, 0).x, center - 1.0));
+    assert_eq!(h.bends()[3], bend(3360, value_at(lane, CtrlKind::PitchBend, center - 1.0)));
+    assert!((h.bends()[3].value - per_point(lane).round() as i32).abs() <= 1, "{:?}", h.bends()[3]);
+    // Into the band from outside, held: the readout says it snapped; released: no bend.
+    let from = h.bend_pos(240, 2000);
+    let into = pos2(from.x, from.y + 2000.0 / per_point(lane) - 1.0);
+    h.hold(from);
+    h.app.synthetic.push(egui::Event::PointerMoved(into));
+    h.frames();
+    assert!(h.app.keys.layout.cc.snapped);
+    let readout = h.app.keys.layout.cc.readout.clone().unwrap();
+    assert!(readout.ends_with(" · 0 · snapped to center"), "{readout}");
+    h.release(into);
+    assert_eq!(h.bends()[0], bend(240, 0), "dragged into the band from outside");
+    // Across the center into the band: no bend. Across and well past the band: kept as dragged.
+    let from = h.bend_pos(1200, -2000);
+    let up = 2000.0 / per_point(lane) + 1.0;
+    h.slow_drag(from, pos2(from.x, from.y - up));
+    assert_eq!(h.bends()[1], bend(1200, 0), "dragged across the center");
+    h.store(&[bend(1200, -2000)]);
+    let from = h.bend_pos(1200, -2000);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": from.y - 12.0}));
+    assert_eq!(h.bends(), [bend(1200, (-2000.0 + 12.0 * per_point(lane)).round() as i32)], "past the band the drag is kept");
+}
+
+/// A recorded small bend is never erased for being small: nudged one point down and back up it
+/// returns to its exact value. Fails before the fix: +500 nudged down became 128, inside the old
+/// 3-point band, and snapped to 0. Negative control: as above.
+#[test]
+fn a_small_recorded_bend_survives_a_one_point_nudge_down_and_up() {
+    let mut h = Harness::new();
+    h.store(&[bend(240, 500)]);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
+    h.frames();
+    let per = per_point(h.lane());
+    let down = (500.0 - per).round() as i32;
+    assert_eq!(down, 128, "500 - 16383/44 = 127.66");
+    let from = h.bend_pos(240, 500);
+    h.slow_drag(from, pos2(from.x, from.y + 1.0));
+    assert_eq!(h.bends(), [bend(240, down)], "one point down");
+    let from = h.bend_pos(240, down);
+    h.slow_drag(from, pos2(from.x, from.y - 1.0));
+    assert_eq!((down as f32 + per).round() as i32, 500);
+    assert_eq!(h.bends(), [bend(240, 500)], "and back up: the exact value");
+}
+
+/// Alt bypasses the center snap for draw, drag and ramp. Fails before the fix: Alt meant nothing
+/// in the lane. Negative control: `let free = false;` in `cc::lane`.
+#[test]
+fn alt_draws_drags_and_ramps_bends_without_the_center_snap() {
+    let mut h = Harness::new();
+    h.store(&[bend(240, 4000)]);
+    h.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
+    h.frames();
+    let lane = h.lane();
+    let center = h.app.keys.layout.cc.center.unwrap();
+    let y = center - 0.3;
+    let small = value_at(lane, CtrlKind::PitchBend, y);
+    assert!(small > 0, "{small}");
+    let p = pos2(h.bend_pos(1440, 0).x, y);
+    h.input("ui.click", json!({"x": p.x, "y": p.y, "alt": true}));
+    assert!(h.bends().contains(&bend(1440, small)), "Alt-drawn on the line keeps its value");
+    let from = h.bend_pos(240, 4000);
+    let to_y = from.y + 4000.0 / per_point(lane) - 1.0;
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": from.x, "to_y": to_y, "alt": true}));
+    let want = (4000.0 - (to_y - from.y) * per_point(lane)).round() as i32;
+    assert!(want != 0 && h.bends()[0] == bend(240, want), "Alt-dragged into the band: {:?} want {want}", h.bends());
+    let (a, b) = (pos2(h.bend_pos(1920, 0).x, y), pos2(h.bend_pos(2880, 0).x, y));
+    h.input("ui.drag", json!({"x": a.x, "y": a.y, "to_x": b.x, "to_y": b.y, "shift": true, "alt": true}));
+    let ramp: Vec<CtrlEvent> = h.bends().into_iter().filter(|c| c.tick >= 1920).collect();
+    assert!(ramp.len() >= 2 && ramp.iter().all(|c| c.value == small), "{ramp:?}");
+    let (a, b) = (pos2(h.bend_pos(3000, 0).x, y), pos2(h.bend_pos(3600, 0).x, y));
+    h.input("ui.drag", json!({"x": a.x, "y": a.y, "to_x": b.x, "to_y": b.y, "shift": true}));
+    let ramp: Vec<CtrlEvent> = h.bends().into_iter().filter(|c| c.tick >= 3000).collect();
+    assert!(ramp.len() >= 2 && ramp.iter().all(|c| c.value == 0), "without Alt the ramp's ends snap: {:?}", h.bends());
 }
 
 /// Fails on the base: no `bend_range` or `bend_text`. Negative control: in `bend_text`, drop
@@ -418,4 +522,68 @@ fn the_chip_deletes_a_kind_in_one_undo_step_and_shows_bends_in_the_lane() {
     h.press(h.app.keys.layout.also.show.unwrap());
     assert_eq!((h.app.keys.cc.kind, h.app.keys.cc.channel), (LaneKind::Ctrl(CtrlKind::PitchBend), 0));
     assert_eq!(h.app.keys.layout.cc.points.len(), 2);
+}
+
+// ---- precision and lane changes (#676, the maintainer's requirements of 2026-12-11) ---------------
+
+impl Harness {
+    fn bend_lane(&mut self) {
+        self.app.keys.cc.kind = LaneKind::Ctrl(CtrlKind::PitchBend);
+        self.frames();
+    }
+}
+
+/// "Existing pitch bend values must retain their full 14-bit precision unless explicitly edited":
+/// pressing a point, hovering it, moving it in time (grid snap on and off, with a hand's wobble),
+/// switching the lane away and back and duplicating the clip keep every value to the bit.
+/// Negative control: in `dragged`, return `value_at(rect, kind, pos.y)` for a drag under
+/// `VERTICAL_HOLD` (the time move then re-reads the value from the pointer).
+#[test]
+fn pressing_hovering_moving_in_time_and_copying_a_bend_keep_its_14_bits() {
+    let mut h = Harness::new();
+    let held = [bend(240, 4097), bend(1200, -1), bend(2160, 8191)];
+    h.store(&held);
+    h.bend_lane();
+    let pushes = h.app.engine.undo_pushes();
+    let p = h.bend_pos(240, 4097);
+    h.input("ui.move", json!({"x": p.x, "y": p.y}));
+    h.click(p);
+    assert_eq!((h.bends(), h.app.engine.undo_pushes()), (held.to_vec(), pushes), "a hover and a press change nothing");
+    // In time with the grid's snap: the tick lands on the grid, the value is kept.
+    let to = pos2(h.bend_pos(487, 0).x, p.y + 0.6);
+    h.input("ui.drag", json!({"x": p.x, "y": p.y, "to_x": to.x, "to_y": to.y}));
+    assert_eq!(h.bends()[0], bend(480, 4097), "snapped in time, wobble ignored");
+    // Without it: any tick, the same value.
+    h.app.ui.keys.grid.snap_enabled = false;
+    h.frames();
+    let from = h.bend_pos(1200, -1);
+    let to = pos2(h.bend_pos(1333, 0).x, from.y - 0.6);
+    h.input("ui.drag", json!({"x": from.x, "y": from.y, "to_x": to.x, "to_y": to.y}));
+    let moved = h.bends()[1];
+    assert_eq!(moved.value, -1);
+    assert!((moved.tick - 1333).abs() <= 2 && moved.tick != 1200, "{moved:?}");
+    let after = h.bends();
+    h.app.keys.cc.kind = LaneKind::Velocity;
+    h.frames();
+    h.bend_lane();
+    assert_eq!(h.bends(), after, "switching the lane away and back");
+    let track = h.app.engine.session().find_clip(h.clip).unwrap().0;
+    h.app.run("edit.duplicate", json!({"tracks": [track.0], "start": 0, "end": 96000})).unwrap();
+    let copies: Vec<Vec<CtrlEvent>> = h
+        .app
+        .engine
+        .session()
+        .track(track)
+        .unwrap()
+        .playlist()
+        .unwrap()
+        .clips
+        .iter()
+        .filter_map(|c| match &c.content {
+            transit_model::ClipContent::Midi { sequence } => Some(sequence.ctrls.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copies.len(), 2, "the clip and its duplicate");
+    assert!(copies.iter().all(|c| *c == after), "{copies:?}");
 }
