@@ -1,4 +1,5 @@
-//! ADR 0071 installment 1: the same-time order (C1). At one sample: note-offs and clip-end releases, then controllers (bank
+//! ADR 0071 installment 1: the same-time order (C1) and the clip-end release compared per
+//! destination channel. At one sample: note-offs and clip-end releases, then controllers (bank
 //! select CC 0, then CC 32, then program, then the rest in stored order), then note-ons; a note
 //! whose on and off round to one sample keeps on-then-off. The instrument is a fake that logs
 //! every message with its frame; the external destination is the external message stream.
@@ -310,6 +311,50 @@ fn midi_effects_receive_the_reordered_stream() {
     add_clip(&mut s, t, 0, 48_000, seq);
     let heard = play(&s, t, 512, 2048);
     assert_eq!(at(&heard, 1000), [Heard::Msg([0xC0, 7, 0]), Heard::Msg([0xB0, 1, 64]), Heard::On(72)]);
+}
+
+/// CC 64 values the instrument heard, with their frames.
+fn pedals(heard: &[(u64, Heard)]) -> Vec<(u64, u8)> {
+    heard.iter().filter_map(|(f, h)| if let Heard::Msg([0xB0, 64, v]) = h { Some((*f, *v)) } else { None }).collect()
+}
+
+/// Clip A (0 to 48,000) presses sustain on recorded channel `a`; clip B (24,000 to 72,000)
+/// presses it later on recorded channel `b`.
+fn two_pedal_clips(s: &mut Session, t: TrackId, a: u8, b: u8) {
+    let pedal = |channel| Sequence { ctrls: vec![CtrlEvent { tick: 0, channel, kind: CtrlKind::Cc(64), value: 127 }], ..Default::default() };
+    add_clip(s, t, 0, 48_000, pedal(a));
+    add_clip(s, t, 24_000, 48_000, pedal(b));
+}
+
+#[test]
+fn a_clip_end_release_is_superseded_by_a_later_write_on_another_recorded_channel_on_an_internal_instrument() {
+    // The instrument hears both channels as one: B's press is the last write there, so A's end
+    // does not release it; B's end does.
+    let (mut s, t) = instrument_session();
+    two_pedal_clips(&mut s, t, 0, 1);
+    let heard = play(&s, t, 512, 80_000);
+    assert_eq!(pedals(&heard), [(0, 127), (72_000, 0)]);
+}
+
+#[test]
+fn a_clip_end_release_compares_resolved_channels_on_an_external_destination() {
+    let run = |channel: MidiOutChannel| {
+        let mut s = Session::default();
+        let t = s.add_track(TrackKind::Midi, ChannelFormat::Mono, None);
+        two_pedal_clips(&mut s, t, 0, 1);
+        s.track_mut(t).unwrap().midi_output = MidiOutput::External { port: MidiOutPort::default(), channel, offset_ms: 0.0 };
+        let mut got = Vec::new();
+        external_midi_events(&s, s.track(t).unwrap(), 0, 80_000, false, |e| got.push((e.offset, e.message().to_vec())));
+        got
+    };
+    // As recorded: two destination channels, two pedals, each released at its own clip's end.
+    assert_eq!(
+        run(MidiOutChannel::AsRecorded),
+        [(0, vec![0xB0, 64, 127]), (24_000, vec![0xB1, 64, 127]), (48_000, vec![0xB0, 64, 0]), (72_000, vec![0xB1, 64, 0])]
+    );
+    // Both forced to channel 4: one pedal there, released once, at the end of the clip that
+    // wrote it last.
+    assert_eq!(run(MidiOutChannel::Channel(3)), [(0, vec![0xB3, 64, 127]), (24_000, vec![0xB3, 64, 127]), (72_000, vec![0xB3, 64, 0])]);
 }
 
 #[test]
