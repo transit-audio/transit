@@ -256,3 +256,74 @@ fn the_track_offset_clears_at_a_locate_or_play_to_the_continuing_sample() {
         }
     }
 }
+
+/// Section 8's `the_metronome_clicks_every_beat_through_a_50_to_250_sweep`, through the real
+/// callback: the click on, an empty session at 50 BPM played from bar 3 beat 1, the tempo raised 1
+/// BPM every 50 ms to 250 BPM (each step a plan the callback re-anchors at), then a quiet second.
+/// Every beat clicks once: the onsets in the output (a sample above the threshold after 10 ms
+/// below it, so a blip that rings across a boundary and resumes at its new offset is not a second
+/// onset) fall on consecutive beats from bar 3 beat 2, each within 4 ticks of its beat, none
+/// doubled, none missing. Base failure (before the re-anchor): each step moves the playhead by the
+/// tempo ratio, so beats are skipped or repeated. Control: the adoption takes the new plan without
+/// re-anchoring (`a.mix.re_anchor` and the transport conversion skipped in `tempo.rs`).
+#[test]
+fn the_metronome_clicks_every_beat_through_a_50_to_250_sweep() {
+    let mut s = Session { tempo: TempoMap::new(50.0, 4, 4).unwrap(), ..Session::default() };
+    s.edit.click = true;
+    let sr = s.sample_rate;
+    let bar3 = s.tempo.tick_to_samples(8 * 960, sr);
+    let frames = 512usize;
+    let mut rig = Rig::new(&s);
+    rig.play(bar3);
+    // Each callback's end: (output frames so far, the position the next frame presents, its map).
+    let mut ends: Vec<(usize, Samples, TempoMap)> = Vec::new();
+    let step = |rig: &mut Rig, ends: &mut Vec<(usize, Samples, TempoMap)>| {
+        rig.fill(frames);
+        let playing = rig.audio.transport.playing;
+        ends.push((rig.left.len(), if playing { rig.next() } else { Samples::MIN }, rig.audio.plans.engine().session().tempo.clone()));
+    };
+    while !rig.audio.transport.playing {
+        step(&mut rig, &mut ends);
+    }
+    let started = rig.left.len();
+    for bpm in 51..=250 {
+        let until = rig.left.len() + 2_400;
+        while rig.left.len() < until {
+            step(&mut rig, &mut ends);
+        }
+        rig.request(&at_tempo(&s, f64::from(bpm)));
+    }
+    let until = rig.left.len() + 48_000;
+    while rig.left.len() < until {
+        step(&mut rig, &mut ends);
+    }
+    let left = rig.retire();
+    // The tick output frame `f` presents: from the end of its callback, under that callback's map.
+    let tick_at = |f: usize| {
+        let (end, pos, map) = ends.iter().find(|e| e.0 > f).unwrap();
+        map.samples_f_to_ticks_f((pos - (end - f) as Samples) as f64, sr)
+    };
+    // The scan starts with no quiet behind it, so the blip of bar 3 beat 1, which the first block
+    // after the start does not carry (it is heard ringing from the second block), is not counted:
+    // the beats are counted from beat 9.
+    let (threshold, quiet) = (0.02f32, 480usize);
+    let mut onsets = Vec::new();
+    let mut below = 0;
+    for (f, x) in left.iter().enumerate().skip(started) {
+        if x.abs() > threshold {
+            if below >= quiet {
+                onsets.push(f);
+            }
+            below = 0;
+        } else {
+            below += 1;
+        }
+    }
+    let beats: Vec<(usize, f64)> = onsets.iter().map(|&f| (f, tick_at(f) / 960.0)).collect();
+    // Ten seconds of sweep (150 BPM on average) and a second at 250 BPM: about 30 beats.
+    assert!(beats.len() > 25, "{} onsets", beats.len());
+    for (i, &(f, beat)) in beats.iter().enumerate() {
+        let want = 9.0 + i as f64;
+        assert!((beat - want).abs() * 960.0 < 4.0, "onset {i} at frame {f} on beat {beat}, not {want}: every beat once, in order");
+    }
+}
