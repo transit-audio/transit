@@ -148,6 +148,10 @@ fn old_clip(e: &mut Engine, t: TrackId, start: i64, length: i64, notes: Vec<Note
     id
 }
 
+fn note(pitch: u8, start: i64, length: i64) -> Note {
+    Note { pitch, velocity: 100, release_velocity: 64, channel: 0, start, length }
+}
+
 fn ev(t: TrackId, offset: i64, msg: Msg) -> RecEvent {
     RecEvent { track: t, channel: 0, offset, msg }
 }
@@ -253,6 +257,226 @@ fn punch_writes_no_parameter_number_controller_at_an_edge() {
     assert_eq!(ctrls(&e, ids[0]), vec![cc(0, 7, 50)]);
 }
 
+// ---- S3: the exit ----
+
+/// The worked example of section 4.3: old clip `[0, 192000)` holding its pedal from 24,000 to
+/// 144,000, an earlier clip setting modulation 90 at 0, a second clip at `[60000, 64000)` so the
+/// take is a clip of its own; the player holds the pedal from before, moves the wheel to 20 in the
+/// lead-in, plays a note from 60,000 to 70,000 and releases the pedal at 80,000; punch-in at
+/// 48,000, punch-out at 96,000. Played from 0, from 72,000 and from 120,000, the old material
+/// sustains from 96,000 to 144,000 with modulation 90. Control: `exit` not called for a clip of
+/// its own.
+#[test]
+fn punch_controller_state_matches_the_performance_from_before_inside_and_after_the_range() {
+    let (mut e, t) = engine();
+    old_clip(&mut e, t, -48_000, 48_000, vec![], vec![cc(1920, 1, 90)]);
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 3_000, 2_000)], vec![cc(960, 64, 127), cc(5_760, 64, 0)]);
+    old_clip(&mut e, t, 60_000, 4_000, vec![note(50, 0, 40)], vec![]);
+    let snapshot = [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::Cc { cc: 1, value: 20 })];
+    let events = [on(t, 12_000, 72), off(t, 22_000, 72), ev(t, 32_000, Msg::Cc { cc: 64, value: 0 })];
+    record(&mut e, &punch(48_000, 96_000), &events, &snapshot);
+    let full = hear(e.session(), t, 0, 160_000, 256);
+    let expect = |heard: &[(i64, Heard)], at: i64, pedal: u8, modulation: u8, why: &str| {
+        let s = state(heard, at);
+        assert_eq!((s.get(&(0xB0, 64)).copied().unwrap_or(0), s.get(&(0xB0, 1)).copied()), (pedal, Some(modulation)), "{why} at {at}");
+    };
+    expect(&full, 47_999, 127, 90, "the old material before the punch");
+    expect(&full, 48_000, 127, 20, "the player's state at b");
+    expect(&full, 75_000, 127, 20, "inside, as played");
+    expect(&full, 80_000, 0, 20, "the player's pedal-up");
+    expect(&full, 96_000, 127, 90, "the old material resumes");
+    expect(&full, 143_999, 127, 90, "sustained to the old pedal-up");
+    expect(&full, 144_000, 0, 90, "the old pedal-up");
+    for from in [72_000, 120_000] {
+        let part = hear(e.session(), t, from, 160_000, 256);
+        if from == 120_000 {
+            expect(&part, 120_000, 127, 90, "played from after e (the chase)");
+        } else {
+            expect(&part, 96_000, 127, 90, "played from inside");
+        }
+        expect(&part, 144_000, 0, 90, "the old pedal-up");
+    }
+}
+
+/// The worked example's modulation, alone: the old value comes from an earlier clip, the clip
+/// under the punch never wrote one. Control: `state_at` reading only the clip under the punch.
+#[test]
+fn punch_restores_modulation_inherited_from_an_earlier_clip() {
+    let (mut e, t) = engine();
+    old_clip(&mut e, t, 0, 24_000, vec![], vec![cc(0, 1, 90)]);
+    old_clip(&mut e, t, 24_000, 120_000, vec![note(48, 0, 40)], vec![]);
+    let ids = record(&mut e, &punch(48_000, 96_000), &[ev(t, 1_000, Msg::Cc { cc: 1, value: 20 }), on(t, 2_000, 60), off(t, 3_000, 60)], &[]);
+    let heard = hear(e.session(), t, 0, 120_000, 256);
+    assert_eq!(state(&heard, 60_000).get(&(0xB0, 1)), Some(&20));
+    assert_eq!(state(&heard, 96_000).get(&(0xB0, 1)), Some(&90), "{:?}", ctrls(&e, ids[0]));
+}
+
+/// A merged take presses the pedal and the old clip has no pedal event: released at `e`
+/// (example 1). Control: the pedal branch of `restores` skipped.
+#[test]
+fn punch_releases_a_new_merged_pedal_with_no_old_pedal_event() {
+    let (mut e, t) = engine();
+    let id = old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 960)], vec![]);
+    let ids = record(&mut e, &punch(48_000, 96_000), &[ev(t, 12_000, Msg::Cc { cc: 64, value: 127 }), on(t, 24_000, 67)], &[]);
+    assert_eq!(ids, vec![id], "merged");
+    let heard = hear(e.session(), t, 0, 120_000, 256);
+    assert_eq!(pedal_at(&heard, 95_999), 127);
+    assert_eq!(pedal_at(&heard, 96_000), 0);
+}
+
+/// An old clip's held pedal, which the split at `b` released, is pressed again at `e` though the
+/// player never touched sustain. Control: `exit`'s target search skipped for a clip of its own.
+#[test]
+fn punch_restores_an_old_held_pedal_the_player_never_touched() {
+    let (mut e, t) = engine();
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 64, 127), cc(7_000, 64, 0)]);
+    old_clip(&mut e, t, 60_000, 4_000, vec![note(50, 0, 40)], vec![]);
+    record(&mut e, &punch(48_000, 96_000), &[on(t, 2_000, 60), off(t, 3_000, 60)], &[]);
+    let heard = hear(e.session(), t, 0, 192_000, 256);
+    assert_eq!(pedal_at(&heard, 50_000), 0, "the player's state inside: up");
+    assert_eq!(pedal_at(&heard, 96_000), 127, "the old pedal again from e");
+    assert_eq!(pedal_at(&heard, 168_000), 0, "until its own pedal-up");
+}
+
+/// No pedal is left held after the take's range by anything the take wrote. Control: the
+/// merged-down, own-up restore skipped.
+#[test]
+fn punch_leaves_no_pedal_held_after_the_range() {
+    let (mut e, t) = engine();
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![]);
+    let snapshot = [held(t, 1, Msg::Cc { cc: 64, value: 127 }), held(t, 2, Msg::Cc { cc: 66, value: 127 }), held(t, 3, Msg::Cc { cc: 67, value: 127 })];
+    record(&mut e, &punch(48_000, 96_000), &[on(t, 2_000, 60), off(t, 3_000, 60)], &snapshot);
+    let heard = hear(e.session(), t, 0, 192_000, 256);
+    let s = state(&heard, 96_000);
+    for n in [64, 66, 67] {
+        assert_eq!(s.get(&(0xB0, n)).copied().unwrap_or(0), 0, "CC {n} up after the range");
+    }
+}
+
+/// `e` = 96,010 at 120 BPM: a clip of its own releases its pedal at 96,010 and the old pedal is
+/// restored at 96,025 (the next tick); merged, the punched pedal rings at most one tick past `e`.
+/// Control: pedal restores at the nearest tick instead of the first at or after `e`.
+#[test]
+fn punch_off_grid_end_restores_the_pedal_at_the_next_tick_after_the_take_release() {
+    for merged in [false, true] {
+        let (mut e, t) = engine();
+        old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 64, 127), cc(7_000, 64, 0)]);
+        if !merged {
+            old_clip(&mut e, t, 60_000, 4_000, vec![note(50, 0, 40)], vec![]);
+        }
+        let events = [ev(t, 1_000, Msg::Cc { cc: 64, value: 0 }), on(t, 2_000, 60), ev(t, 3_000, Msg::Cc { cc: 64, value: 127 }), off(t, 4_000, 60)];
+        record(&mut e, &punch(48_000, 96_010), &events, &[]);
+        let heard = hear(e.session(), t, 0, 120_000, 1);
+        let pedals: Vec<(i64, Heard)> =
+            heard.iter().filter(|(f, h)| (95_990..96_050).contains(f) && matches!(h, Heard::Msg([0xB0, 64, _]))).copied().collect();
+        if merged {
+            assert_eq!(pedals, vec![], "merged: old and new both down, nothing restored");
+        } else {
+            assert_eq!(pedals, vec![(96_010, Heard::Msg([0xB0, 64, 0])), (96_025, Heard::Msg([0xB0, 64, 127]))]);
+        }
+    }
+}
+
+/// An old note at tick 3,840 attacks at 96,000 with the old program and bend although `e` is
+/// 96,010. Control: non-pedal restores at the first tick at or after `e`.
+#[test]
+fn punch_restores_program_and_bend_before_a_resumed_old_note_at_an_off_grid_end() {
+    let (mut e, t) = engine();
+    let bend = CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::PitchBend, value: 500 };
+    let program = CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Program, value: 9 };
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 3_840, 40)], vec![program, bend]);
+    old_clip(&mut e, t, 60_000, 4_000, vec![note(50, 0, 40)], vec![]);
+    let events = [ev(t, 0, Msg::Program { program: 3 }), ev(t, 0, Msg::PitchBend { value: 8_192 }), on(t, 1_000, 60), off(t, 2_000, 60)];
+    record(&mut e, &punch(48_000, 96_010), &events, &[]);
+    let heard = hear(e.session(), t, 0, 100_000, 97);
+    let at: Vec<Heard> = heard.iter().filter(|(f, _)| *f == 96_000).map(|(_, h)| *h).collect();
+    let note_at = at.iter().position(|h| *h == Heard::On(48)).unwrap();
+    let program_at = at.iter().position(|h| *h == Heard::Msg([0xC0, 9, 0])).unwrap();
+    let bend_at = at.iter().position(|h| *h == Heard::Msg([0xE0, (8_692 & 127) as u8, (8_692 >> 7) as u8])).unwrap();
+    assert!(program_at < note_at && bend_at < note_at, "{at:?}");
+}
+
+/// Bank select and program are one group: a take that changed only the bank still restores the
+/// old bank and program, bank first. Control: the group loop skipped.
+#[test]
+fn punch_restores_bank_and_program_together() {
+    let (mut e, t) = engine();
+    let program = CtrlEvent { tick: 0, channel: 0, kind: CtrlKind::Program, value: 9 };
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 0, 1), cc(0, 32, 2), program]);
+    let ids = record(&mut e, &punch(48_000, 96_000), &[ev(t, 0, Msg::Cc { cc: 0, value: 5 }), on(t, 1_000, 60), off(t, 2_000, 60)], &[]);
+    let at_e: Vec<(CtrlKind, i32)> = ctrls(&e, ids[0]).iter().filter(|c| c.tick == 3_840).map(|c| (c.kind, c.value)).collect();
+    assert_eq!(at_e, vec![(CtrlKind::Cc(0), 1), (CtrlKind::Cc(32), 2), (CtrlKind::Program, 9)]);
+}
+
+/// Restores follow channel resolution: old bend +100 on channel 1 then +200 on channel 2, the
+/// take's +300 on channel 1; the internal instrument hears every channel as one, so it hears +200
+/// after `e`. Control: `destination` returning the recorded channel.
+#[test]
+fn punch_restore_follows_channel_resolution() {
+    let (mut e, t) = engine();
+    let bend = |tick, channel, value| CtrlEvent { tick, channel, kind: CtrlKind::PitchBend, value };
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![bend(0, 0, 100), bend(10, 1, 200)]);
+    let ids = record(&mut e, &punch(48_000, 96_000), &[ev(t, 0, Msg::PitchBend { value: 8_192 + 300 }), on(t, 1_000, 60), off(t, 2_000, 60)], &[]);
+    let heard = hear(e.session(), t, 0, 100_000, 256);
+    let b = 8_192 + 200;
+    assert_eq!(state(&heard, 96_000).get(&(0xE0, 0)), Some(&((b >> 7) as u8)), "{:?}", ctrls(&e, ids[0]));
+    let restore: Vec<CtrlEvent> = ctrls(&e, ids[0]).into_iter().filter(|c| c.tick == 3_840 && c.kind == CtrlKind::PitchBend).collect();
+    assert_eq!(restore.iter().map(|c| (c.channel, c.value)).collect::<Vec<_>>(), vec![(1, 200)], "on the channel of the old write");
+}
+
+/// A half-pedal value is restored as written. Control: restore the pedal at 127.
+#[test]
+fn punch_half_pedal_value_is_restored_as_written() {
+    let (mut e, t) = engine();
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 64, 90)]);
+    let ids = record(&mut e, &punch(48_000, 96_000), &[ev(t, 100, Msg::Cc { cc: 64, value: 0 }), on(t, 1_000, 60), off(t, 2_000, 60)], &[]);
+    assert!(ctrls(&e, ids[0]).contains(&cc(3_840, 64, 90)), "{:?}", ctrls(&e, ids[0]));
+}
+
+/// Several restores at one tick keep the order of the writes they stand for. Control: restores
+/// in kind order.
+#[test]
+fn punch_restored_values_at_one_tick_keep_their_write_order() {
+    let (mut e, t) = engine();
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 74, 10), cc(5, 1, 20), cc(9, 11, 30)]);
+    let events = [ev(t, 0, Msg::Cc { cc: 1, value: 0 }), ev(t, 0, Msg::Cc { cc: 11, value: 0 }), ev(t, 0, Msg::Cc { cc: 74, value: 0 }), on(t, 100, 60), off(t, 200, 60)];
+    let ids = record(&mut e, &punch(48_000, 96_000), &events, &[]);
+    let at_e: Vec<u8> =
+        ctrls(&e, ids[0]).iter().filter(|c| c.tick == 3_840).filter_map(|c| if let CtrlKind::Cc(n) = c.kind { Some(n) } else { None }).collect();
+    assert_eq!(at_e, vec![74, 1, 11]);
+}
+
+/// The state heard is the same at every block size. Control: none needed beyond the others (the
+/// edges are events on the tick grid; this guards the render path).
+#[test]
+fn punch_controller_state_is_identical_at_block_sizes_1_32_97_512_1024() {
+    let (mut e, t) = engine();
+    old_clip(&mut e, t, 0, 192_000, vec![note(48, 3_840, 40)], vec![cc(0, 64, 127), cc(0, 1, 90)]);
+    old_clip(&mut e, t, 60_000, 4_000, vec![note(50, 0, 40)], vec![]);
+    let snapshot = [held(t, 1, Msg::Cc { cc: 1, value: 20 })];
+    record(&mut e, &punch(48_000, 96_010), &[on(t, 2_000, 60), off(t, 3_000, 60)], &snapshot);
+    let reference = hear(e.session(), t, 0, 110_000, 1);
+    for block in [32, 97, 512, 1024] {
+        let heard = hear(e.session(), t, 0, 110_000, block);
+        let cut = |h: &[(i64, Heard)]| h.iter().filter(|(f, _)| *f < 109_000).copied().collect::<Vec<_>>();
+        assert_eq!(cut(&heard), cut(&reference), "block {block}");
+    }
+}
+
+/// One undo step takes the take and every edge event away. Control: the restore written outside
+/// the pass's undo step (none today: `exit` runs inside `commit`).
+#[test]
+fn punch_undo_removes_the_take_and_its_edge_events_in_one_step() {
+    let (mut e, t) = engine();
+    let id = old_clip(&mut e, t, 0, 192_000, vec![note(48, 480, 40)], vec![cc(0, 64, 127)]);
+    let before = e.session().find_clip(id).unwrap().1.clone();
+    let snapshot = [held(t, 1, Msg::Cc { cc: 1, value: 20 })];
+    record(&mut e, &punch(48_000, 96_000), &[ev(t, 0, Msg::Cc { cc: 64, value: 0 }), on(t, 1_000, 60), off(t, 2_000, 60)], &snapshot);
+    assert_ne!(e.session().find_clip(id).unwrap().1, &before);
+    e.undo();
+    assert_eq!(e.session().find_clip(id).unwrap().1, &before);
+}
+
 /// Crash recovery places the same controller state: the journal carries the snapshot record and
 /// `punch_in`. Control: `read_pass` dropping the snapshot.
 #[test]
@@ -276,6 +500,51 @@ fn recovered_punch_places_the_same_controller_state() {
     writer.discard();
     let first: Vec<CtrlEvent> = ctrls(&e, ids[0]).into_iter().filter(|c| c.tick == 0).collect();
     assert_eq!(first, vec![cc(0, 64, 127), cc(0, 1, 33)]);
+}
+
+// ---- U1's pedal rule at the effective end, kept through S3 ----
+
+/// The clip's sustain events: (tick, value).
+fn sustain(e: &Engine, id: ClipId) -> Vec<(i64, i32)> {
+    ctrls(e, id).iter().filter(|c| c.kind == CtrlKind::Cc(64)).map(|c| (c.tick, c.value)).collect()
+}
+
+/// The existing clip `[0, 192,000)` with one note and the pedal events `pedals` (sample, value).
+fn existing(e: &mut Engine, t: TrackId, pedals: &[(i64, i32)]) -> ClipId {
+    old_clip(e, t, 0, 192_000, vec![note(48, 480, 960)], pedals.iter().map(|&(at, v)| cc(at / TICK, 64, v)).collect())
+}
+
+/// Example 2 without a range: punched in at 48,000 (not on the fly: no entry), the pedal pressed
+/// at 60,000, a note from 72,000, punched out by hand at 80,000.
+fn punched_out_take(e: &mut Engine, t: TrackId) -> Vec<ClipId> {
+    let take = [ev(t, 12_000, Msg::Cc { cc: 64, value: 127 }), ev(t, 24_000, Msg::NoteOn { pitch: 67, velocity: 90 })];
+    let plan = Recording { rate: 48_000, count_in: Some(0), end: Some(32_000), ..Recording::new(48_000) };
+    record(e, &plan, &take, &[])
+}
+
+/// U1's test (ADR 0069 section 4.3, example 2 without a range): a merged MIDI pass punched out
+/// by hand at 80,000 gets its pedal-up at 80,000, and its held note ends there. Control: `exit`
+/// not called for a merged take.
+#[test]
+fn a_merged_pass_punched_out_at_80000_gets_its_pedal_up_at_80000() {
+    let (mut e, t) = engine();
+    let id = existing(&mut e, t, &[]);
+    assert_eq!(punched_out_take(&mut e, t), vec![id], "merged into the clip under it");
+    assert_eq!(sustain(&e, id), vec![(2_400, 127), (3_200, 0)], "down at 60,000, up at 80,000");
+    let clip = e.session().find_clip(id).unwrap().1;
+    let ClipContent::Midi { sequence } = &clip.content else { panic!() };
+    let punched: Vec<_> = sequence.notes.iter().filter(|n| n.pitch == 67).map(|n| (n.start, n.length)).collect();
+    assert_eq!(punched, vec![(2_880, 320)], "the held note ends at the punch-out");
+}
+
+/// Example 3's ending: the existing clip holds its own pedal from 24,000 to 144,000, so at the
+/// punch-out both are down and nothing is written; the existing pedal-up at 144,000 releases both.
+#[test]
+fn a_merged_pass_over_a_held_existing_pedal_writes_nothing_at_its_end() {
+    let (mut e, t) = engine();
+    let id = existing(&mut e, t, &[(24_000, 127), (144_000, 0)]);
+    punched_out_take(&mut e, t);
+    assert_eq!(sustain(&e, id), vec![(960, 127), (2_400, 127), (5_760, 0)]);
 }
 
 #[test]
