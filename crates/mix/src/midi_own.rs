@@ -27,7 +27,7 @@
 //! block is bounded by the clips' events in the spans walked.
 
 use super::*;
-use crate::continuation::{ClipFinder, next_clip};
+use crate::continuation::{ClipFinder, layers_of, next_clip};
 use crate::midi::{
     ClipEvent, Destination, RANK_LAST, Rtp, Seed, grid_start, midi_loop_frame, midi_offset, note_spans, pedal_slot_cc, pedal_state_before,
     played_note, visit_clip,
@@ -526,7 +526,10 @@ impl MidiOwnership {
             let i = if rack { slot - own } else { slot };
             let Some((_, oc)) = finders.get_mut(usize::from(rack)).and_then(|f| f.find(otrack.clips(), i, clip.id)) else { continue };
             let o_old = midi_offset(old, otrack);
-            let Some(entry) = MidiEntry::make(old, oc, o_old, was, new, midi_offset(new, track), at, slot) else { continue };
+            let Some(mut entry) = MidiEntry::make(old, oc, o_old, was, new, midi_offset(new, track), at, slot) else { continue };
+            // A clip of the playlist sounding with it at the boundary is a layer, not its next clip.
+            let c = was.saturating_sub(o_old);
+            entry.layers = layers_of(otrack.clips(), oc.id, |x| x.start <= c && c < x.end());
             if let Some(e) = self.entries.get_mut(free) {
                 *e = Some(entry);
             }
@@ -550,7 +553,7 @@ impl MidiOwnership {
         let held = self.entries.map(|e| e.map(|e| e.id));
         for e in self.entries.iter_mut().flatten() {
             if let Some((track, _, _)) = lists.slot(own, e.slot) {
-                e.until = next_clip(track.clips(), &held, at.saturating_sub(midi_offset(s, track)));
+                e.until = next_clip(track.clips(), &held, &e.layers, at.saturating_sub(midi_offset(s, track)));
             }
         }
     }

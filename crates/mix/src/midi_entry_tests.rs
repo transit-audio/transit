@@ -374,3 +374,42 @@ fn the_external_output_continues_a_time_locked_clip() {
         assert_eq!(ons, vec![(960_000, 50), (1_008_000, 51), (1_056_000, 52)], "block {block}");
     }
 }
+
+/// Layered MIDI clips (review r2): an ordinary MIDI clip sounding at R alongside a continued
+/// time-locked clip is a layer, not the entry's next clip, so it never ends the entry; both play
+/// on, the layer at its musical places. The finding case's time-locked clip (120 to 60 BPM at
+/// 10 s, R' = 20 s) under a musical clip from 0 s (30 s) whose notes, from its tick 19 680 (just
+/// after R) every beat, land at 20.5 s on. Base failure: the layer, under the playhead at R', was
+/// taken as the next clip; the entry ended at R' and the time-locked clip fell silent. Control:
+/// `layers_of` returns no layers.
+#[test]
+fn a_midi_clip_layered_over_a_continued_time_locked_clip_does_not_end_its_entry() {
+    let locked = (0..4).map(|k| note(50 + k as u8, 1_920 + 960 * k, 480)).collect();
+    let layer = (0..4).map(|k| note(80 + k as u8, 19_680 + 960 * k, 240)).collect();
+    let (old, t, ids) = session(
+        120.0,
+        vec![
+            (0, 48_000 * 30, false, Sequence { notes: layer, ..Default::default() }),
+            (432_000, 48_000 * 20, true, Sequence { notes: locked, ..Default::default() }),
+        ],
+    );
+    let new = retimed(&old, 60.0);
+    let (r, at) = (480_000, converted(&old, &new, 480_000));
+    assert_eq!(at, 960_000);
+    for rack in [true, false] {
+        for block in BLOCKS {
+            let label = format!("block {block}, rack {rack}");
+            let mut c = Consumer::new(&old, t, rack);
+            c.play(&old, 0, r, block);
+            c.re_anchor(&old, &new, r, at);
+            assert!(c.own.entry_ids().contains(&Some(ids[1])), "{label}: the time-locked clip is continued");
+            c.play(&new, at, at + 48_000 * 5, block);
+            for k in 0..4u8 {
+                let on = continued_at(&old, &new, 432_000, r, at, 1_920 + 960 * i64::from(k));
+                assert_eq!(c.when(Ev::On(50 + k)), vec![on], "{label}: the continued clip's note {k} once at its place");
+                // The layer at its musical place: tick 19 680 + 960 k at 60 BPM (50 samples a tick).
+                assert_eq!(c.when(Ev::On(80 + k)), vec![50 * (19_680 + 960 * i64::from(k))], "{label}: the layer's note {k} once at its place");
+            }
+        }
+    }
+}

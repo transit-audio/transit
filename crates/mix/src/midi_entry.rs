@@ -61,6 +61,9 @@ pub(crate) struct MidiEntry {
     hides: bool,
     /// The first clip-time sample at which the plan in force places another clip of the playlist.
     pub(crate) until: Samples,
+    /// The clips of its playlist the creating plan sounded at the boundary with it: layers, which
+    /// play on with it and never end it ([`crate::continuation::next_clip`]).
+    pub(crate) layers: crate::continuation::Layers,
 }
 
 /// Saturating float to tick.
@@ -115,6 +118,7 @@ impl MidiEntry {
             looping,
             hides: left_edge_hides(oc),
             until: Samples::MAX,
+            layers: [None; crate::continuation::LAYERS],
         })
     }
 
