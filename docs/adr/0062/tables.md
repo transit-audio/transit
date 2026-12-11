@@ -4,7 +4,7 @@ This file is part of [ADR 0062](../0062-session-host.md) and shares its status. 
 
 ## A. The transition matrix (a Player is open)
 
-Columns: **S** Stopped, **SP** StartPending, **P** Playing, **RP** RecordPending, **CI** CountIn, **W** WaitingForClock, **R** Recording, **STp** StopPending Park, **STr** StopPending Resume, **STz** StopPending Reset, **RND** Rendering.
+Columns: **S** Stopped, **SP** StartPending, **P** Playing, **RP** RecordPending, **CI** CountIn, **W** WaitingForClock, **R** Recording, **STp** StopPending Park, **STr** StopPending Resume, **STz** StopPending Reset, **RND** Rendering. The column **RE** RecordEnding (ADR 0069 section 9) is its own table after this one; ADR 0069 also changed the R cell of C7 (below).
 
 Legend: a phase name is the phase entered. Command rows apply at admission (record section 7): the phase moves and the Player request is submitted (and tracked) before the next command runs. `—` no effect, no message; `!` the pass ends here (`finish_recording`: a take with content is placed, an empty one discarded, the recorder disarmed); `hold` held until the stop completes, replacing any held start (one at most, `Ok(Held)`); `def` deferred (up to 32; the 33rd is refused, record section 4); `msg` message only; `½` at half speed; "by 4" the destination rule of record section 4: StartPending whenever the current start group still has an outstanding member, regardless of `applied`; else Playing if playback is observed; else Stopped. Refusals (phase kept, `Err`, text on the status line): Tr reopen (`host/reconnect.rs:120-135`), Ta no armed track plus the Record hint (`host/recording.rs:20-28`), Te "Cannot record: ..." (`:36`), Ts `record_speed_refusal`, speed kept (`host/recording.rs:721-724`), Th `HALF_SPEED_WHILE_RECORDING` (`:738`), Td `REFUSED_RECORDING` (`audio_devices.rs:46`), Tn the render's `REFUSED_TRANSPORT` (`finish/realtime.rs:16`), Tp `refusal_text` (`host.rs:206`), Tf the stage's failure text (`start_failure_text`, `host.rs:201`), Tx "Stop the transport to render in real time." (`E/cmd/realtime_render.rs:115`). Global: while `faulted` every start refuses with the fault's text; the ingress cutoff and the supersession of step 1 apply before any row; a Stop the Player could not take is owed (row W1). A Bn or Dn tag marks a cell that differs from today. Since S2e, the D1 and D2 cells and the render rows apply without compatibility exceptions, and since S2g the B7 and D6 cells do too (the record's S2g activation). The cells are the final reducer. A transition out of StartPending or Playing into any other phase sets speed Normal and Player::set_speed(1.0), as required by record section 3.
 
@@ -20,7 +20,7 @@ For pass-ending transitions that request Stop, including take-safe Locate, `!` m
 | C4 TogglePlay | SP (Tr) | STp, group closed | STp | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded D1 | STp!, deferred discarded | hold, a start D4 | def | — | Tn |
 | C5 Stop | STp with `end` = ReturnToZero; submit Stop, or owe it by W1 (today `stop_play` always submits, `host/transport.rs:233`) | STp, group closed | STp | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded | `end` := ReturnToZero (D9); held start dropped | STp, resume dropped; submit Stop or owe it by W1 | Stop re-sent | Tn |
 | C6 Pause | — D6 | STp, group closed | STp | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded | held start dropped | STp, resume dropped; submit Stop or owe it by W1 | — | Tn |
-| C7 Record | RP (Tr, Ta, Te) | normal: RP (Ta, Te), the group stays tracked; half: Ts | normal: RP punch (Ta, Te); half: Ts | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded | hold D4 | STp; restart disabled before the drain, deferred commands discarded; the Record is consumed here, never held or started; submit Stop or owe it by W1 | — | Tn |
+| C7 Record | RP (Tr, Ta, Te) | normal: RP (Ta, Te), the group stays tracked; half: Ts | normal: RP punch (Ta, Te); half: Ts | STp!, deferred discarded | STp!, deferred discarded | STp!, deferred discarded | RE; record-off submitted and tracked (ADR 0069 section 9.6; was STp!, deferred discarded) | hold D4 | STp; restart disabled before the drain, deferred commands discarded; the Record is consumed here, never held or started; submit Stop or owe it by W1 | — | Tn |
 | C8 Locate(at) | S; cursor, position, retained := at | SP; cursor, retained := at; the group not moved | P; Player Locate (tracked); cursor, retained := at | STr(at)!; retained := at | STr(at)!; retained := at | STr(at)!; retained := at | STr(at)!; retained := at | `end` := Target(at); cursor := at; nothing sent D5 | target := at; retained := at (D10) | — | Tn |
 | C9 HalfSpeed | (Tr); ½, then SP B7 | ½, then joins the group | ½, then SP, new group | Th | STp!, deferred discarded | Th | Th | hold D4 | Th | — | Tn |
 | C10 Scrub(at), no production producer | position := at until the next readback; phase unchanged; every column | | | | | | | | | | |
@@ -79,6 +79,34 @@ For pass-ending transitions that request Stop, including take-safe Locate, `!` m
 | T1 lap limit | — | — | — | — | — | — | STp!, deferred discarded, Note (section E) | — | — | — | — |
 | H2 Resume check (all Stops required by this continuation retired, none owed, record-off retired, fresh playback false, not superseded) | — | — | — | — | — | — | — | — | the full Record start at the target: RP; a local refusal: S, take preserved, reason shown, deferred released | — | — |
 
+### Column RE: RecordEnding (ADR 0069 section 9)
+
+Entered from Recording only, by C7 (Record while recording): the record-off is submitted and tracked as the pass's ending record-off, and playback continues. Payload `{ latch, count_in }`, Recording's unchanged. Capabilities: `record_engaged` true, `finalizing` true, `work_outstanding` true, `exclusive_ok` false. State text none; while commands wait the status line says "Finishing the take" ("Finishing the take: N commands waiting" for more than one). R7 and R8 here are the receipt of the pass's ending record-off only; another record-off's receipt changes nothing in RE. A record-off submission refused without a fault is R8. `!` in this column never submits the record-off again. Deferred commands are released once, in order, in the phase RE leaves to, and each then has that phase's cell.
+
+| Event | RE |
+|---|---|
+| C1 Play, C2 PlayExact, C3 PlaySelection, C8 Locate, C13 ruler click | def |
+| C4 TogglePlay, C5 Stop, C6 Pause | STp!, deferred discarded |
+| C7 Record | def, as a Record; when a Record is already deferred, both removed, "Record cancelled" |
+| C9 HalfSpeed | Th |
+| C10 Scrub, C11 AllNotesOff | as every column |
+| C12 ResetSession | STz! |
+| R1 to R6, R9 to R12 | as the R column |
+| R7 the pass's record-off applied (its receipt carries the applied frame) | `!` without a Stop, the take placed with the pass's end at that frame; then P ("Playing") when fresh playback is observed, else S; deferred released once, in order, in that phase |
+| R8 the pass's record-off refused | STp!, Tp; deferred discarded |
+| R13, V3, V4b | as the R column |
+| O1 to O5, O7 | — |
+| O6 Player stopped by itself | S!; retained := the observed position; the pass's end is the record-off's applied frame if its receipt has arrived, else as today; deferred released once, in order, in S |
+| E1 | Tx |
+| E2 to E5, W1, T1, H2 | — |
+| V1, V2 | STp!, deferred discarded, msg |
+| V4a | Td: refused with `REFUSED_RECORDING`, phase and facts kept |
+| V5 | as the R column |
+| V6 | msg |
+| L1 | keep only the latest wanted-loop fact |
+
+ADR 0069's row P1 (Autopunch end captured) comes with its Autopunch installment (U2).
+
 ## B. The simulated transport (no Player)
 
 Recording is not reachable without a Player outside a fixture (record Context), so the simulation has two phases. Data: `Sim { pos, end, looped, laps, speed }`.
@@ -90,7 +118,7 @@ Recording is not reachable without a Player outside a fixture (record Context), 
 | TogglePlay | P | S: retained := pos; pos := cursor |
 | Stop | Return to Zero | S as Toggle |
 | Pause | — D6 | S as Toggle |
-| Record | refused: Ta when nothing is armed, else "Cannot record: no audio input device" or "Cannot record: no audio device is open to record MIDI" (`host/recording.rs:212, 265`) | same |
+| Record | refused: Ta when nothing is armed, else "Cannot record: no audio input device" or "Cannot record: no audio device is open to record MIDI" (`host/recording.rs:212, 265`) | same; with a fixture's pass recording, an immediate punch-out: the pass finalized, the simulation playing on (ADR 0069 section 9.9) |
 | Locate(at), ruler click | position, cursor, retained := at | pos, cursor, retained := at |
 | HalfSpeed | P with `speed` Half (B7) | P restarted at half |
 | Scrub(at) | position := at | position := at until the next timer |
