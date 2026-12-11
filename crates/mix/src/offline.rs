@@ -76,6 +76,10 @@ pub struct RangeRender {
     /// The output paths this render fills after Main's channels in `tmp`, in order (empty unless
     /// built by [`RangeRender::try_new_paths`]).
     sinks: Vec<SinkSpec>,
+    /// Frames of the run-in ([`RUN_IN_SECONDS`]) still to run before the first printed frame.
+    run_in_left: usize,
+    /// Blocks processed so far, run-in blocks included.
+    slices: usize,
 }
 
 impl RangeRender {
@@ -99,6 +103,8 @@ impl RangeRender {
                 gap: 0,
                 silence: Vec::new(),
                 sinks: Vec::new(),
+                run_in_left: 0,
+                slices: 0,
             }
         })
     }
@@ -155,11 +161,7 @@ impl RangeRender {
         io: Option<&IoMap>,
         make: &mut dyn FnMut(&InstanceSpec, SlotGen) -> Option<NewInstance>,
     ) -> Result<Self, CompileError> {
-        // Machine cue opt-outs never change rendered deliverables or their common alignment.
-        let offline_io = io.cloned().map(|mut m| {
-            m.paths.iter_mut().for_each(|p| p.live = false);
-            m
-        });
+        let offline_io = offline_io(io);
         let io = offline_io.as_ref();
         let target = Self::target_for(s, block, io.map_or(0, |m| m.outputs));
         let mut eng = MixEngine::realtime(target);
@@ -181,12 +183,10 @@ impl RangeRender {
         }
         let nch = source_channels(s, bus);
         let width = nch + sinks.iter().map(|k| k.dest.len()).sum::<usize>();
-        let mut tmp = vec![vec![0.0f32; eng.max_block()]; width];
+        let tmp = vec![vec![0.0f32; eng.max_block()]; width];
         let silence = tmp.clone();
         let len = if nch == 0 || adoption != Adoption::Adopted { 0 } else { usize::try_from(range.len().max(0)).unwrap_or(0) };
-        if len > 0 {
-            run_in(&mut eng, bus, range.start, &mut tmp);
-        }
+        let run_in_left = if len > 0 { run_in_frames(&eng) } else { 0 };
         Ok(RangeRender {
             eng,
             bus,
@@ -201,6 +201,8 @@ impl RangeRender {
             gap: 0,
             silence,
             sinks,
+            run_in_left,
+            slices: 0,
         })
     }
 
@@ -247,6 +249,7 @@ impl RangeRender {
     /// even when either adjustment spans multiple blocks. The requested length never changes.
     /// `None` once the range is done. The per-block work allocates nothing.
     pub fn next_block(&mut self) -> Option<(&[Vec<f32>], usize)> {
+        while self.run_in_block() {}
         if self.written >= self.total {
             return None;
         }
@@ -254,6 +257,7 @@ impl RangeRender {
             // Preserve the original block partition for constant latency, including its tail.
             let n = self.total.saturating_add(self.current_latency).saturating_sub(self.done).min(self.eng.max_block());
             self.render(self.start.saturating_add(self.done as i64), n);
+            self.slices += 1;
             self.current_latency = match self.bus {
                 Some(b) => self.eng.bus_latency_active(b),
                 None => self.eng.latency,
@@ -290,31 +294,62 @@ impl RangeRender {
 /// run the live engine stopped for as long first: that is live play from a stop.
 pub const RUN_IN_SECONDS: u32 = 4;
 
-/// Runs a freshly adopted offline chain as the live player runs one between its creation and
-/// play: transport stopped at `pos` (no clips, the lanes' values at `pos` delivered), every
-/// insert processing (none suspends, as with an editor open). A live chain has been running
-/// long before play is pressed, so whatever a plug-in does on its first blocks (an activation
-/// fade, smoothing toward the values the host delivers after its stored state, automation
-/// applied over a stored value) has settled by then; an offline chain is built for the render,
-/// and without this those first blocks are the first frames of the print. The output is
-/// discarded and the chain's delay lines hold only silence, so the print starts as live play
-/// from a stop at `pos` does (its first block is a locate). Nothing here allocates.
-fn run_in(eng: &mut MixEngine, bus: Option<BusId>, pos: Samples, tmp: &mut [Vec<f32>]) {
-    let total = eng.active().target.sample_rate as usize * RUN_IN_SECONDS as usize;
-    let block = eng.max_block().max(1);
-    eng.monitor_only = true;
-    eng.no_suspend = true;
-    let mut done = 0;
-    while done < total {
-        let n = block.min(total - done);
-        match bus {
-            Some(_) => eng.render_active(pos, n, &mut []),
-            None => eng.render_active(pos, n, tmp),
+/// The I/O table an offline render compiles with: machine cue opt-outs never change rendered
+/// deliverables or their common alignment.
+fn offline_io(io: Option<&IoMap>) -> Option<IoMap> {
+    io.cloned().map(|mut m| {
+        m.paths.iter_mut().for_each(|p| p.live = false);
+        m
+    })
+}
+
+/// The sinks a render of Main and the output paths of `io` fills after Main's channels, in order
+/// ([`RangeRender::sinks`] of [`RangeRender::try_new_paths`] with the same arguments).
+pub(crate) fn offline_sinks(s: &Session, block: usize, io: &IoMap) -> Vec<SinkSpec> {
+    let Some(io) = offline_io(Some(io)) else { return Vec::new() };
+    let target = RangeRender::target_for(s, block, io.outputs);
+    plan_sinks(s, &io, target.out_channels).sinks
+}
+
+/// How many frames a freshly adopted offline chain runs in for ([`RUN_IN_SECONDS`] at its rate).
+fn run_in_frames(eng: &MixEngine) -> usize {
+    eng.active().target.sample_rate as usize * RUN_IN_SECONDS as usize
+}
+
+impl RangeRender {
+    /// Runs one block of the run-in, if any is left; true while more is left.
+    ///
+    /// The run-in runs a freshly adopted offline chain as the live player runs one between its
+    /// creation and play: transport stopped at the range start (no clips, the lanes' values there
+    /// delivered), every insert processing (none suspends, as with an editor open). A live chain
+    /// has been running long before play is pressed, so whatever a plug-in does on its first
+    /// blocks (an activation fade, smoothing toward the values the host delivers after its stored
+    /// state, automation applied over a stored value) has settled by then; an offline chain is
+    /// built for the render, and without this those first blocks are the first frames of the
+    /// print. The output is discarded and the chain's delay lines hold only silence, so the print
+    /// starts as live play from a stop at the range start does (its first block is a locate).
+    /// [`RangeRender::next_block`] runs what is left of it first, so a caller that does not step
+    /// it renders the same; a caller that services its instances between blocks (ADR 0018 E.3)
+    /// steps it, one block per call. Nothing here allocates.
+    pub fn run_in_block(&mut self) -> bool {
+        if self.run_in_left == 0 {
+            return false;
         }
-        done += n;
+        let n = self.eng.max_block().max(1).min(self.run_in_left);
+        self.eng.monitor_only = true;
+        self.eng.no_suspend = true;
+        match self.bus {
+            Some(_) => self.eng.render_active(self.start, n, &mut []),
+            None => self.eng.render_active(self.start, n, &mut self.tmp),
+        }
+        self.run_in_left -= n;
+        self.slices += 1;
+        if self.run_in_left == 0 {
+            self.eng.monitor_only = false;
+            self.eng.no_suspend = false;
+        }
+        self.run_in_left > 0
     }
-    eng.monitor_only = false;
-    eng.no_suspend = false;
 }
 
 /// Render one track through its inserts (pre-fader) — Commit / Freeze.
@@ -326,6 +361,27 @@ pub fn render_track_pre_fader(s: &Session, track: TrackId, range: Range) -> Vec<
 /// inserts. The render follows later latency changes; freeze retains this initial value as its
 /// constant playback delay (the rendered audio is already placed on the timeline).
 pub fn render_track_pre_fader_timed(s: &Session, track: TrackId, range: Range) -> (Vec<Vec<f32>>, usize) {
+    let solo = track_solo_session(s, track);
+    let (mut out, latency) = render_in_memory_timed(&solo, None, range, TRACK_PRINT_BLOCK);
+    // Mono tracks: the left channel is the print (panned hard left above).
+    if track_print_is_mono(s, track) {
+        out.truncate(1);
+    }
+    (out, latency)
+}
+
+/// The block size a track print renders with.
+pub(crate) const TRACK_PRINT_BLOCK: usize = 1024;
+
+/// A mono track's print is the left channel of its render (panned hard left).
+pub(crate) fn track_print_is_mono(s: &Session, track: TrackId) -> bool {
+    s.track(track).is_some_and(|t| t.channels() == 1)
+}
+
+/// The session a print of `track` through its inserts (pre-fader) renders: the track alone at
+/// unity into a main mix of its own format, with the tracks and busses that feed it a sidechain key
+/// still running.
+pub(crate) fn track_solo_session(s: &Session, track: TrackId) -> Session {
     let mut solo = s.clone();
     // Multichannel tracks render into a main mix of their own format (straight through).
     let fmt = s.track(track).map_or(ChannelFormat::Stereo, |t| if t.channels() > 2 { t.format } else { ChannelFormat::Stereo });
@@ -363,12 +419,7 @@ pub fn render_track_pre_fader_timed(s: &Session, track: TrackId, range: Range) -
             t.inactive = true;
         }
     }
-    let (mut out, latency) = render_in_memory_timed(&solo, None, range, 1024);
-    // Mono tracks: the left channel is the print (panned hard left above).
-    if s.track(track).is_some_and(|t| t.channels() == 1) {
-        out.truncate(1);
-    }
-    (out, latency)
+    solo
 }
 
 /// The tracks (by table index) and busses (by index in [`Session::busses`]) that must run for
@@ -402,6 +453,10 @@ fn key_feeders(s: &Session, track: TrackId) -> (Vec<bool>, Vec<bool>) {
     }
     (tracks, busses)
 }
+
+#[path = "offline_prepare.rs"]
+mod prepare;
+pub use prepare::{RenderBuilder, prepare_track_pre_fader};
 
 #[cfg(test)]
 #[path = "offline_prime_tests.rs"]

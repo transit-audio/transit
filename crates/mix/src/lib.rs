@@ -226,7 +226,8 @@ pub use midi_fx::{
 };
 pub use midi_own::{ExternalOwnership, MidiOwnership};
 pub use offline::{
-    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, render_bus, render_range, render_track_pre_fader, render_track_pre_fader_timed, source_channels,
+    MAX_RENDER_SAMPLES, RUN_IN_SECONDS, RangeRender, RenderBuilder, prepare_track_pre_fader, render_bus, render_range, render_track_pre_fader,
+    render_track_pre_fader_timed, source_channels,
 };
 pub use plan::{
     Adoption, DeviceGeneration, EnvelopeState, PlanEnvelope, PlanGeneration, PlanIdentity, PlanStatus, PreparedPlan, RejectReason, Rejected,

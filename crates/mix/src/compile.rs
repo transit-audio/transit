@@ -355,6 +355,18 @@ fn render_rows(s: &Session) -> RenderOrder {
     RenderOrder { rows, phase1, aux_end, loops, layers, keys }
 }
 
+/// The instance specs a compile of `s` describes ([`realtime_instance_specs`]); with
+/// `skip_inactive` (an offline compile, [`PlanCompiler::skipping_inactive_instances`]) without the
+/// tracks `render_rows` never processes: inactive, and not an aux, folder or master.
+pub(crate) fn compiled_instance_specs(s: &Session, skip_inactive: bool) -> Vec<InstanceSpec> {
+    let idle: Vec<TrackId> = if skip_inactive {
+        s.tracks.iter().filter(|t| t.inactive && !is_aux(t) && t.kind != TrackKind::Master).map(|t| t.id).collect()
+    } else {
+        Vec::new()
+    };
+    realtime_instance_specs(s).into_iter().filter(|x| !idle.contains(&x.track)).collect()
+}
+
 impl PlanCompiler {
     /// Whether the upcoming live plan has an input ring, independent of opened channels.
     pub fn set_live_input(&mut self, present: bool) {
@@ -793,14 +805,8 @@ impl PlanCompiler {
     /// sizes of the first two groups), and the instance specs by slot.
     fn describe(&self, s: &Session, need: usize, mode: CompileMode) -> Description {
         let main_ch = main_channels(s);
-        // The tracks `render_rows` never processes: inactive, and not an aux, folder or master.
-        let idle: Vec<TrackId> = if self.skip_inactive {
-            s.tracks.iter().filter(|t| t.inactive && !is_aux(t) && t.kind != TrackKind::Master).map(|t| t.id).collect()
-        } else {
-            Vec::new()
-        };
         let specs: HashMap<(TrackId, usize), InstanceSpec> =
-            realtime_instance_specs(s).into_iter().filter(|x| !idle.contains(&x.track)).map(|x| ((x.track, x.slot), x)).collect();
+            compiled_instance_specs(s, self.skip_inactive).into_iter().map(|x| ((x.track, x.slot), x)).collect();
         let mut order = render_rows(s);
         let mut desc = Desc {
             low_latency: self.low_latency_limit.is_some() || !self.bypass.is_empty(),
