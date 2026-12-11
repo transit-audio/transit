@@ -174,13 +174,28 @@ fn last_tick_before(s: &Session, clip: &Clip, o: Samples, at: Samples) -> i64 {
     t.saturating_sub(base)
 }
 
-/// The track and clip of `slot` in `s` (the track's own clips, then its rack's).
-fn slot_clip<'a>(s: &'a Session, t: &'a Track, own: usize, slot: usize) -> Option<(&'a Track, &'a Clip, bool)> {
-    if slot < own {
-        return t.clips().get(slot).map(|c| (t, c, false));
+/// A track's own playlist and its rack's, the rack looked up once per walk over the slots (a
+/// lookup per slot would cost a scan of the session's tracks each).
+#[derive(Clone, Copy)]
+struct Lists<'a> {
+    own: &'a Track,
+    rack: Option<&'a Track>,
+}
+
+impl<'a> Lists<'a> {
+    fn of(s: &'a Session, t: &'a Track) -> Self {
+        Self { own: t, rack: s.rack_of(t).map(|(r, _)| r) }
     }
-    let (rack, _) = s.rack_of(t)?;
-    rack.clips().get(slot - own).map(|c| (rack, c, true))
+
+    /// The track and clip of `slot` (the track's own clips, then its rack's), and whether it is
+    /// the rack's.
+    fn slot(&self, own: usize, slot: usize) -> Option<(&'a Track, &'a Clip, bool)> {
+        if slot < own {
+            return self.own.clips().get(slot).map(|c| (self.own, c, false));
+        }
+        let rack = self.rack?;
+        rack.clips().get(slot - own).map(|c| (rack, c, true))
+    }
 }
 
 /// The tracks a consumer of `t` walks: its own, then its rack's (flagged) when it plays them.
@@ -360,14 +375,18 @@ impl MidiOwnership {
         if !t.ticks_timebase {
             return;
         }
-        let old_track = old.track(t.id);
+        let own = self.own;
+        // The old plan's own and rack tracks, looked up once.
+        let old_own = old.track(t.id);
+        let old_rack = old_own.and_then(|ot| old.rack_of(ot)).map(|(r, _)| r);
+        let lists = Lists::of(new, t);
         // A time-locked clip keeps its sample, so its events do not keep their ticks (revision 6):
         // nothing of it before the new playhead is sent late, so its cursor sits at `at` under the
         // new plan and it never makes a track take cursors.
         let place = |slot: usize| -> Option<(ClipId, Option<i64>, i64)> {
-            let (track, clip, rack) = slot_clip(new, t, self.own, slot)?;
-            let then = old_track.filter(|_| !clip.time_locked).and_then(|ot| {
-                let ot = if rack { old.rack_of(ot).map(|(r, _)| r)? } else { ot };
+            let (track, clip, rack) = lists.slot(own, slot)?;
+            let ot = if rack { old_rack } else { old_own };
+            let then = ot.filter(|_| !clip.time_locked).and_then(|ot| {
                 let oc = ot.clips().iter().find(|c| c.id == clip.id)?;
                 Some(last_tick_before(old, oc, midi_offset(old, ot), was))
             });
@@ -414,10 +433,11 @@ impl MidiOwnership {
             return;
         }
         let (Some(ot), Some(nt)) = (old.track(id), new.track(id)) else { return };
+        let (olists, nlists) = (Lists::of(old, ot), Lists::of(new, nt));
         for (slot, cursor) in self.slots.iter().enumerate() {
             let Some(cursor) = cursor else { continue };
-            let Some((otrack, oclip, rack)) = slot_clip(old, ot, self.own, slot) else { continue };
-            let ntrack = if rack { new.rack_of(nt).map(|(r, _)| r) } else { Some(nt) };
+            let Some((otrack, oclip, rack)) = olists.slot(self.own, slot) else { continue };
+            let ntrack = if rack { nlists.rack } else { Some(nlists.own) };
             let found = ntrack.and_then(|ntrack| {
                 let i = ntrack.clips().iter().position(|c| c.id == cursor.id)?;
                 Some((ntrack, i))
@@ -454,11 +474,12 @@ impl MidiOwnership {
     /// While cursors are in force, a clip a later plan added (or a retired one) is owned from the
     /// block start, as after any ordinary edit: its cursor sits at its last event before `pos`.
     fn fill(&mut self, s: &Session, t: &Track, pos: Samples) {
+        let lists = Lists::of(s, t);
         for slot in 0..self.slots.len() {
             if self.slots.get(slot).is_some_and(Option::is_some) {
                 continue;
             }
-            let Some((track, clip, _)) = slot_clip(s, t, self.own, slot) else { continue };
+            let Some((track, clip, _)) = lists.slot(self.own, slot) else { continue };
             let sent = Some(ClipKey::through(last_tick_before(s, clip, midi_offset(s, track), pos)));
             if let Some(c) = self.slots.get_mut(slot) {
                 *c = Some(Cursor { id: clip.id, sent, made: None });
@@ -470,9 +491,10 @@ impl MidiOwnership {
     fn owed_from(&self, s: &Session, t: &Track) -> Samples {
         let sr = s.sample_rate;
         let mut from = Samples::MAX;
+        let lists = Lists::of(s, t);
         for (slot, cursor) in self.slots.iter().enumerate() {
             let Some(cursor) = cursor else { continue };
-            let Some((track, clip, _)) = slot_clip(s, t, self.own, slot) else { continue };
+            let Some((track, clip, _)) = lists.slot(self.own, slot) else { continue };
             let o = midi_offset(s, track);
             let at = match cursor.sent {
                 None => clip.start.min(grid_start(s, clip)),
@@ -489,9 +511,10 @@ impl MidiOwnership {
     /// Every event a cursor marks sent lies before `pos` under `s`.
     fn sent_behind(&self, s: &Session, t: &Track, pos: Samples) -> bool {
         let sr = s.sample_rate;
+        let lists = Lists::of(s, t);
         self.slots.iter().enumerate().all(|(slot, cursor)| {
             let Some(Cursor { sent: Some(k), .. }) = cursor else { return true };
-            let Some((track, clip, _)) = slot_clip(s, t, self.own, slot) else { return true };
+            let Some((track, clip, _)) = lists.slot(self.own, slot) else { return true };
             let base = s.tempo.samples_to_ticks(clip.start, sr);
             s.tempo.tick_to_samples(base.saturating_add(k.tick).saturating_add(1), sr).saturating_add(midi_offset(s, track)) <= pos
         })
@@ -500,10 +523,10 @@ impl MidiOwnership {
     /// After a block whose events up to `end` all went: a clip's cursor moves up to its last tick
     /// wholly before `end` (keeping the owed walk of later blocks short); never back.
     fn settle(&mut self, s: &Session, t: &Track, end: Samples) {
-        let own = self.own;
+        let (own, lists) = (self.own, Lists::of(s, t));
         for (slot, cursor) in self.slots.iter_mut().enumerate() {
             let Some(cursor) = cursor else { continue };
-            let Some((track, clip, _)) = slot_clip(s, t, own, slot) else { continue };
+            let Some((track, clip, _)) = lists.slot(own, slot) else { continue };
             let last = last_tick_before(s, clip, midi_offset(s, track), end).saturating_sub(1);
             cursor.advance(ClipKey::through(last));
         }
@@ -656,10 +679,10 @@ pub(crate) fn owed_offs(s: &Session, t: &Track, own: &MidiOwnership, mut visit: 
     if !own.holding {
         return;
     }
-    let sr = s.sample_rate;
+    let (sr, lists) = (s.sample_rate, Lists::of(s, t));
     for (slot, cursor) in own.slots.iter().enumerate() {
         let Some(Cursor { sent: Some(sent), .. }) = cursor else { continue };
-        let Some((track, clip, rack)) = slot_clip(s, t, own.own, slot) else { continue };
+        let Some((track, clip, rack)) = lists.slot(own.own, slot) else { continue };
         let ClipContent::Midi { sequence } = &clip.content else { continue };
         if clip.muted {
             continue;
