@@ -174,11 +174,12 @@ fn tempo_edits_stay_refused_until_the_take_is_placed() {
     assert!(app.set_tempo_at(0, 90.0, None), "accepted once placed");
 }
 
-/// Section 9.6: a fault while the take finishes finalizes the pass: the take is placed, nothing of
-/// it stays, the transport is Stopped. The device-free Player's runtime fault reaches the host as
-/// output trouble (V1 in RE: STp!, deferred discarded), not as R13; both finalize the pass.
+/// Section 9.6: output trouble while the take finishes finalizes the pass: the take is placed,
+/// nothing of it stays, the transport is Stopped. The device-free Player's runtime fault reaches
+/// the host as output trouble (V1 in RE: STp!, deferred discarded), not as R13 (a fault proper:
+/// covered by the RE column cell test); both finalize the pass.
 #[test]
-fn a_fault_while_the_take_finishes_finalizes_the_pass() {
+fn output_trouble_while_the_take_finishes_finalizes_the_pass() {
     let (mut app, t, _latch, _dir) = punched_in(512);
     player(&app).hold_notices(true);
     cmd(&mut app, "transport.record", json!({})).unwrap();
