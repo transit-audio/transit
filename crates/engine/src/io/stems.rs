@@ -20,8 +20,8 @@ pub struct StemsJob {
 }
 
 impl StemsJob {
-    /// Checks the range and the streamed takes, and makes the folder; nothing renders until the
-    /// first step.
+    /// Checks the range and the streamed takes, makes the folder and starts the first stem (its
+    /// creation jobs are submitted now, as an export's are); nothing renders until the first step.
     pub fn new(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions, fold_stereo: bool) -> Result<StemsJob> {
         let session = e.session_arc();
         let s = &*session;
@@ -42,7 +42,7 @@ impl StemsJob {
             .map(|(id, name)| (id, Path::new(dir).join(format!("{} - {}.{ext}", sanitize_name(&s.name), sanitize_name(&name)))))
             .collect();
         let solo = Arc::new(s.clone());
-        Ok(StemsJob {
+        let mut job = StemsJob {
             session,
             solo,
             range: r,
@@ -53,7 +53,26 @@ impl StemsJob {
             current: None,
             written: Vec::new(),
             report: Vec::new(),
-        })
+        };
+        job.begin()?;
+        Ok(job)
+    }
+
+    /// Starts the next stem's bounce, soloed, when none is in progress and one is left.
+    fn begin(&mut self) -> Result<()> {
+        if self.current.is_some() {
+            return Ok(());
+        }
+        let Some((id, path)) = self.stems.get(self.next).cloned() else { return Ok(()) };
+        for t in &mut Arc::make_mut(&mut self.solo).tracks {
+            t.mixer.solo = t.id == id;
+        }
+        let options = BounceOptions { fold_stereo: self.fold_stereo, ..BounceOptions::default() };
+        match Bounce::with_options(Arc::clone(&self.solo), &path, self.range, &self.opts, options) {
+            Ok(b) => self.current = Some(b),
+            Err(err) => return Err(self.stopped(&err)),
+        }
+        Ok(())
     }
 
     /// Every file the job writes, in order.
@@ -88,19 +107,10 @@ impl StemsJob {
     /// thread). Returns the written files and the plug-in report's entries once every stem is done.
     pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<(Vec<String>, Vec<String>)>> {
         loop {
-            let Some((id, path)) = self.stems.get(self.next).cloned() else {
+            let Some((_, path)) = self.stems.get(self.next).cloned() else {
                 return Ok(Some((self.written.clone(), self.report.clone())));
             };
-            if self.current.is_none() {
-                for t in &mut Arc::make_mut(&mut self.solo).tracks {
-                    t.mixer.solo = t.id == id;
-                }
-                let options = BounceOptions { fold_stereo: self.fold_stereo, ..BounceOptions::default() };
-                match Bounce::with_options(Arc::clone(&self.solo), &path, self.range, &self.opts, options) {
-                    Ok(b) => self.current = Some(b),
-                    Err(err) => return Err(self.stopped(&err)),
-                }
-            }
+            self.begin()?;
             let Some(b) = &mut self.current else { continue };
             match b.step(&mut more) {
                 Ok(None) => return Ok(None),

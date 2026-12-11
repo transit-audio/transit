@@ -36,8 +36,9 @@ pub struct DawprojectJob {
 }
 
 impl DawprojectJob {
-    /// Checks the destination and plans one stem per audible audio or instrument track; nothing
-    /// renders until the first step.
+    /// Checks the destination, plans one stem per audible audio or instrument track and starts the
+    /// first (its creation jobs are submitted now, as an export's are); nothing renders until the
+    /// first step.
     pub fn new(e: &Engine, path: &str) -> Result<DawprojectJob> {
         let path = dawproject_file(path);
         let name = path.file_name().map_or_else(|| "export.dawproject".into(), |n| n.to_string_lossy().into_owned());
@@ -84,7 +85,7 @@ impl DawprojectJob {
             })
             .collect();
         let solo = Arc::new(s.clone());
-        Ok(DawprojectJob {
+        let mut job = DawprojectJob {
             session,
             path,
             part,
@@ -100,7 +101,21 @@ impl DawprojectJob {
             widths: Vec::new(),
             issues: Vec::new(),
             solo,
-        })
+        };
+        job.begin()?;
+        Ok(job)
+    }
+
+    /// Starts the next planned stem's bounce when none is in progress and one is left.
+    fn begin(&mut self) -> Result<()> {
+        if self.current.is_some() {
+            return Ok(());
+        }
+        let Some(p) = self.planned.get(self.next) else { return Ok(()) };
+        let (index, collapse) = (p.index, p.collapse);
+        let solo = self.solo_for(self.next, collapse);
+        self.current = Some((Bounce::with_options(solo, &self.disk(index), self.range, &self.opts, BounceOptions::default())?, false));
+        Ok(())
     }
 
     /// How far along the export is, from 0 to 1 (stems done plus the current one's progress).
@@ -157,12 +172,10 @@ impl DawprojectJob {
     /// thread). Returns the report once the archive is in place.
     pub fn step(&mut self, mut more: impl FnMut() -> bool) -> Result<Option<DawprojectReport>> {
         loop {
-            if self.current.is_none() {
-                let Some(p) = self.planned.get(self.next) else { return self.finish().map(Some) };
-                let (index, collapse) = (p.index, p.collapse);
-                let solo = self.solo_for(self.next, collapse);
-                self.current = Some((Bounce::with_options(solo, &self.disk(index), self.range, &self.opts, BounceOptions::default())?, false));
+            if self.current.is_none() && self.next >= self.planned.len() {
+                return self.finish().map(Some);
             }
+            self.begin()?;
             let Some((bounce, second)) = &mut self.current else { continue };
             let second = *second;
             match bounce.step(&mut more)? {
