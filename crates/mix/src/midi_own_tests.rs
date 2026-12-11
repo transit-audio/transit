@@ -730,3 +730,42 @@ fn a_dense_block_after_an_owed_backlog_waits_for_the_window_and_keeps_its_order(
         }
     }
 }
+
+/// The interim for time-locked MIDI clips (revision 6, its entries not yet built), at a second
+/// re-anchor while the track still holds cursors: a 600-point backlog keeps them in force, a
+/// time-locked clip the first slowdown's playhead jumped into has its cursor at that playhead, and
+/// a second slowdown moves the clip's start tick back again. Nothing of the clip that the newest
+/// playhead has passed is sent late (its notes at ticks 1920 and 2400 from its start), and its
+/// notes after it sound once. Base failure: the two notes go as a late burst behind the backlog
+/// (the kept cursor owes them). Control: the time-locked advance in `MidiOwnership::re_anchor`
+/// removed.
+#[test]
+fn a_time_locked_midi_clip_at_a_second_re_anchor_with_cursors_held_sends_nothing_late() {
+    let notes = (0..8).map(|k| note(40 + k as u8, 480 * k, 240)).collect();
+    let ctrls = (0..600).map(|i| cc(3_700, 1, i % 128)).collect();
+    let (mut old, t) = session(120.0, 0, 48_000 * 30, Sequence { ctrls, ..Default::default() });
+    let id = old.new_clip_id();
+    let mut locked = Clip::midi(id, "locked", 100_000, 480_000, Sequence { notes, ..Default::default() });
+    locked.time_locked = true;
+    old.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(locked);
+    old.edit.values.insert(format!("midi.offset.{}", t.0), 4_800.0);
+    let mid = retimed(&old, 60.0);
+    let last = retimed(&mid, 30.0);
+    let (r, at) = (96_000, converted(&old, &mid, 96_000));
+    let (r2, at2) = (at + 100, converted(&mid, &last, at + 100));
+    for block in BLOCKS {
+        let mut c = Consumer::new(&old, t, true);
+        c.play(&old, 0, r, block);
+        c.re_anchor(&old, &mid, r, at);
+        c.play(&mid, at, r2, block);
+        assert!(c.own.holding(), "block {block}: the backlog keeps the cursors");
+        c.re_anchor(&mid, &last, r2, at2);
+        c.play(&last, at2, at2 + 96_000, block);
+        let got = c.events();
+        assert!(!got.iter().any(|e| matches!(e, Ev::On(44 | 45) | Ev::Off(44 | 45))), "block {block}: nothing passed sent late: {got:?}");
+        for p in [46u8, 47] {
+            assert_eq!(got.iter().filter(|e| **e == Ev::On(p)).count(), 1, "block {block}: note {p} once");
+            assert_eq!(got.iter().filter(|e| **e == Ev::Off(p)).count(), 1, "block {block}: note {p} ends");
+        }
+    }
+}
