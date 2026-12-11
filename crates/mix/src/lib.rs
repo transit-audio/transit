@@ -80,6 +80,7 @@ mod clip_direct_tests;
 mod clip_loop_tests;
 mod clips;
 mod compile;
+mod continuation;
 #[cfg(test)]
 mod disk_tests;
 mod events;
@@ -652,6 +653,10 @@ struct Strip {
     /// The instrument path's ownership of the track's clip events across a tempo re-anchor (ADR
     /// 0066 section 3): transport-scoped, one cursor slot per clip, taken from each adopted plan.
     own: MidiOwnership,
+    /// The track's audio continuation across a tempo re-anchor (ADR 0066 sections 2 and 7):
+    /// transport-scoped, its offset and clip entries moved with the strip, its suppression flags
+    /// taken from each adopted plan.
+    cont: continuation::Continuation,
     /// The gate's and the sends' live state (ADR 0058 G2: the hand gate counters, kept with the
     /// strip and moved with it), and this block's strip gate for its routing.
     gains: gate::StripGains,
@@ -949,6 +954,7 @@ impl Strip {
             chase: true,
             edited: false,
             own: MidiOwnership::default(),
+            cont: continuation::Continuation::default(),
             gains: gate::StripGains::default(),
             ramps: Box::default(),
             chunk: Vec::new(),

@@ -254,8 +254,9 @@ pub(crate) fn run_strips<T: Send>(work: &mut [T], parallel: bool, f: impl Fn(&mu
 /// Stop or panic for the parts of a strip a render owns: plug-ins reset, the instrument's
 /// sources released and the instrument reset ([`MixEngine::reset`] does the rest).
 pub(crate) fn reset_render_state(st: &mut Strip) {
-    // A Stop clears the boundary ownership (ADR 0066 section 7).
+    // A Stop clears the boundary ownership and the audio continuation (ADR 0066 section 7).
     st.own.clear();
+    st.cont.clear();
     for p in st.plugins.iter_mut().flatten() {
         if let Some(delay) = &mut p.note_delay {
             delay.clear();

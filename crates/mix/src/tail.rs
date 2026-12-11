@@ -62,7 +62,8 @@ impl TailCtx<'_, '_> {
             }
             crate::input_meter::measure_strip(t, st, live_in, frames, host_frame);
             st.meter.plugin_failures = st.failures;
-            let need = route_into(t, st, pos, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains });
+            let material = st.cont.material(pos);
+            let need = route_into(t, st, material, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains });
             status.note_capacity(need, st);
         }
         // Phase 2: auxes in dependency order (they read busses).
@@ -116,7 +117,8 @@ impl TailCtx<'_, '_> {
             }
             crate::input_meter::measure_strip(t, st, live_in, frames, host_frame);
             st.meter.plugin_failures = st.failures;
-            let need = route_into(t, st, pos, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains });
+            let material = st.cont.material(pos);
+            let need = route_into(t, st, material, frames, MixOut { busses, main, main_fmt, sinks, law, main_arrival, gains: live_in.gains });
             status.note_capacity(need, st);
         }
     }
@@ -148,7 +150,10 @@ impl PlanTables {
                 // The returns advance by the samples the strip rendered (ADR 0058, decision 8):
                 // a block that skips it here loses none of them.
                 st.touch.begin(t, ramp);
-                guarded(st, |st| strip::service_idle_states(s, t, st, pos));
+                guarded(st, |st| {
+                    let material = st.cont.material(pos);
+                    strip::service_idle_states(s, t, st, material);
+                });
             }
         }
         self.align_keys(s, pos, (duplex, aligned), status, &|i| pool.is_some_and(|p| p.preparation_blocked(i)));
@@ -242,7 +247,10 @@ pub(super) fn fold_latency(
             if !blocked(phase1 + k)
                 && let Some(t) = track(st).filter(|t| !t.inactive)
             {
-                guarded(st, |st| note_insert_latency(t, st, pos, duplex, aligned));
+                guarded(st, |st| {
+                    let material = st.cont.material(pos);
+                    note_insert_latency(t, st, material, duplex, aligned);
+                });
             }
         }
     }
@@ -250,7 +258,10 @@ pub(super) fn fold_latency(
     if pdc {
         for st in others.iter_mut() {
             if let Some(t) = track(st).filter(|t| t.kind == TrackKind::Master && !t.inactive) {
-                guarded(st, |st| note_insert_latency(t, st, pos, duplex, aligned));
+                guarded(st, |st| {
+                    let material = st.cont.material(pos);
+                    note_insert_latency(t, st, material, duplex, aligned);
+                });
                 lmax_m = lmax_m.saturating_add(st.latency);
             }
         }
