@@ -29,7 +29,7 @@ impl StemsJob {
         let tracks: Vec<(TrackId, String)> = s
             .tracks
             .iter()
-            .filter(|t| matches!(t.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Midi) && !t.inactive && !t.mixer.mute)
+            .filter(|t| super::bounce::stem_track(t) && !t.inactive && !t.mixer.mute)
             .map(|t| (t.id, t.name.clone()))
             .collect();
         // Refused before the first stem is written; each stem's bounce checks its own render again.
@@ -64,9 +64,7 @@ impl StemsJob {
             return Ok(());
         }
         let Some((id, path)) = self.stems.get(self.next).cloned() else { return Ok(()) };
-        for t in &mut Arc::make_mut(&mut self.solo).tracks {
-            t.mixer.solo = t.id == id;
-        }
+        super::bounce::isolate_stem(&self.session, Arc::make_mut(&mut self.solo), id);
         let options = BounceOptions { fold_stereo: self.fold_stereo, ..BounceOptions::default() };
         match Bounce::with_options(Arc::clone(&self.solo), &path, self.range, &self.opts, options) {
             Ok(b) => self.current = Some(b),

@@ -1,6 +1,6 @@
 //! Consolidated per-track stems from session start, with editable MIDI beside them (#261 slice 3).
 
-use super::{Bounce, BounceOptions, EncodeOptions, EngineError, Path, PathBuf, Range, Result, Session, TrackId, TrackKind};
+use super::{Bounce, BounceOptions, EncodeOptions, EngineError, Path, PathBuf, Range, Result, Session, TrackId};
 use std::sync::Arc;
 
 const CMD: &str = "file.bounce_consolidated";
@@ -73,7 +73,8 @@ impl ConsolidatedBounce {
         let mut tracks = Vec::new();
         for track in &s.tracks {
             let external = track.external_instrument().is_some() && track.freeze.is_none();
-            let audible = matches!(track.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Midi) && !external;
+            // A receiving track gets a stem of its own (ADR 0068 decision 5.5 (a)).
+            let audible = super::bounce::stem_track(track) && !external;
             let has_midi = track.kind.is_midi();
             if !audible && !has_midi {
                 continue;
@@ -197,10 +198,13 @@ impl ConsolidatedBounce {
                 let id = self.tracks[self.next].id;
                 let downstream = super::dawproject_export::downstream_tracks(&self.session, id);
                 let mut solo = Arc::new((*self.session).clone());
+                // A source's stem is its main output alone (ADR 0068 decision 5.5 (c)): its receiving
+                // tracks are muted after every other mute is cleared.
+                let receivers: Vec<TrackId> = transit_model::audio_from::receivers(&self.session, id).map(|t| t.id).collect();
                 for track in &mut Arc::make_mut(&mut solo).tracks {
                     track.mixer.solo = track.id == id || downstream.contains(&track.id);
                     track.mixer.solo_safe = false;
-                    track.mixer.mute = false;
+                    track.mixer.mute = receivers.contains(&track.id);
                     track.inactive = false;
                 }
                 self.current = Some(Bounce::with_options(

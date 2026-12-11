@@ -221,6 +221,17 @@ fn exported_track(track: &transit_model::Track) -> bool {
     !track.inactive && exported_kind(track.kind)
 }
 
+/// Whether `track` takes an instrument output of a track this export writes (ADR 0068 decision
+/// 5.5): it is written as an audio track with its stem as its one clip and its own lane.
+fn exported_receiver(s: &Session, track: &transit_model::Track) -> bool {
+    !track.inactive && track.audio_from.as_ref().is_some_and(|a| !a.parked && a.source().and_then(|id| s.track(id)).is_some_and(exported_track))
+}
+
+/// Every track the export writes: the kinds it carries, and the receiving tracks of those.
+fn exported(s: &Session, track: &transit_model::Track) -> bool {
+    exported_track(track) || exported_receiver(s, track)
+}
+
 /// Auxes and folders downstream of `source`: every one its audio reaches by outputs, sends and bus
 /// inputs, at any depth, as the render plays it. The same route-graph walk resolves implied solo in
 /// the mix (#658), so soloing these with the source is what implied solo already hears; marking them
@@ -241,7 +252,7 @@ fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
     if !left_out.is_empty() {
         notes.push("External Instrument audio is not rendered offline; those tracks' MIDI clips are included.".into());
     }
-    let non_media = s.tracks.iter().filter(|t| !exported_kind(t.kind)).count();
+    let non_media = s.tracks.iter().filter(|t| !exported_kind(t.kind) && !exported_receiver(s, t)).count();
     if non_media > 0 {
         notes.push(format!(
             "{non_media} aux, VCA and folder tracks are not exported separately; their audible contributions are included in the stems."
@@ -252,7 +263,7 @@ fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
         notes.push(format!("{inactive} inactive tracks are omitted and are not reactivated by the archive."));
     }
     if s.tracks.iter().any(|t| {
-        exported_track(t) && t.automation.iter().any(|lane| matches!(lane.param, transit_model::AutoParam::Volume | transit_model::AutoParam::Pan(_)))
+        exported(s, t) && t.automation.iter().any(|lane| matches!(lane.param, transit_model::AutoParam::Volume | transit_model::AutoParam::Pan(_)))
     }) {
         notes.push("Track and master volume/pan automation is omitted; the static mixer values are kept.".into());
     }
@@ -262,7 +273,7 @@ fn export_notes(s: &Session, stems: usize, left_out: &[String]) -> Vec<String> {
             "{locations} stored selections, view locations and track markers are not DAWproject arrangement markers and were not exported."
         ));
     }
-    let panners = s.tracks.iter().filter(|t| exported_track(t) && !balance(&t.mixer.pan).1).count();
+    let panners = s.tracks.iter().filter(|t| exported(s, t) && !balance(&t.mixer.pan).1).count();
     if panners > 0 {
         notes.push(format!("{panners} stereo or surround panners were reduced to a single DAWproject balance value."));
     }
@@ -390,7 +401,7 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
     );
     out.push_str("  <Structure>\n");
     let any_solo = s.tracks.iter().any(|t| !t.inactive && t.mixer.solo);
-    for (index, t) in s.tracks.iter().filter(|t| exported_track(t)).enumerate() {
+    for (index, t) in s.tracks.iter().filter(|t| exported(s, t)).enumerate() {
         let content = match t.kind {
             TrackKind::Instrument if by_track.contains_key(&t.id) => "audio notes",
             TrackKind::Instrument | TrackKind::Midi => "notes",
@@ -413,7 +424,7 @@ fn project_xml(s: &Session, stems: &[Stem]) -> String {
         );
     }
     out.push_str("  </Structure>\n  <Arrangement>\n    <Lanes timeUnit=\"beats\">\n");
-    for (index, t) in s.tracks.iter().filter(|t| exported_track(t)).enumerate() {
+    for (index, t) in s.tracks.iter().filter(|t| exported(s, t)).enumerate() {
         let stem = by_track.get(&t.id);
         if stem.is_none() && t.clips().iter().all(|c| !matches!(&c.content, ClipContent::Midi { .. })) {
             continue;

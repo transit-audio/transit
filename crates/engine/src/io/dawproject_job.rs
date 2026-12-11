@@ -13,6 +13,8 @@ struct Planned {
     downstream: HashSet<TrackId>,
     mono: bool,
     collapse: bool,
+    /// The tracks that take this track's instrument outputs: muted in its stem (ADR 0068 5.5 (c)).
+    receivers: Vec<TrackId>,
 }
 
 /// A DAWproject export a slice at a time.
@@ -67,10 +69,13 @@ impl DawprojectJob {
             .enumerate()
             .filter(|(_, track)| {
                 let external = track.external_instrument().is_some() && track.freeze.is_none();
-                matches!(track.kind, TrackKind::Audio | TrackKind::Instrument)
+                // A receiving track exported with its source gets a stem though it has no clips (ADR
+                // 0068 decision 5.5), by its own mute and active state.
+                let receiver = exported_receiver(s, track);
+                (matches!(track.kind, TrackKind::Audio | TrackKind::Instrument) || receiver)
                     && !track.inactive
                     && !track.mixer.mute
-                    && !track.clips().is_empty()
+                    && (!track.clips().is_empty() || receiver)
                     && !external
             })
             .map(|(index, track)| {
@@ -81,6 +86,7 @@ impl DawprojectJob {
                     downstream: downstream_tracks(s, track.id),
                     mono,
                     collapse: mono && straight_to_main(s, track, channels),
+                    receivers: transit_model::audio_from::receivers(s, track.id).map(|t| t.id).collect(),
                 }
             })
             .collect();
@@ -145,10 +151,14 @@ impl DawprojectJob {
     /// (the archive carries them), a mono track hard left when `hard_left`.
     fn solo_for(&mut self, i: usize, hard_left: bool) -> Arc<Session> {
         let Some(p) = self.planned.get(i) else { return Arc::clone(&self.solo) };
-        let (track, downstream) = (p.track, p.downstream.clone());
-        for t in &mut Arc::make_mut(&mut self.solo).tracks {
+        let (track, downstream, receivers) = (p.track, p.downstream.clone(), p.receivers.clone());
+        for (t, orig) in Arc::make_mut(&mut self.solo).tracks.iter_mut().zip(&self.session.tracks) {
             t.mixer.solo = t.id == track || downstream.contains(&t.id);
             t.mixer.solo_safe = false;
+            // From the session's own mute for every stem: the render copy serves every stem, so a
+            // receiver muted for its source's stem plays again in its own. A source's stem is its
+            // main output alone: its receiving tracks are muted (decision 5.5 (c)).
+            t.mixer.mute = orig.mixer.mute || receivers.contains(&t.id);
             if t.id == track || t.kind == TrackKind::Master {
                 // The archive carries these static controls; printing them into the stem too would
                 // apply them twice. Their lanes are omitted with the other mixer automation. Clip
@@ -238,9 +248,9 @@ impl DawprojectJob {
         let xml = project_xml(s, &self.stems);
         write_archive(&self.part, &xml, &self.stems)?;
         replace_with(&self.part, &self.path, Ok(()))?;
-        let tracks = s.tracks.iter().filter(|t| exported_track(t)).count();
+        let tracks = s.tracks.iter().filter(|t| exported(s, t)).count();
         let clips =
-            s.tracks.iter().filter(|t| exported_track(t)).flat_map(|t| t.clips()).filter(|c| matches!(&c.content, ClipContent::Midi { .. })).count();
+            s.tracks.iter().filter(|t| exported(s, t)).flat_map(|t| t.clips()).filter(|c| matches!(&c.content, ClipContent::Midi { .. })).count();
         let mut notes = export_notes(s, self.stems.len(), &self.left_out);
         if !self.wide_mono.is_empty() {
             notes.push(format!(

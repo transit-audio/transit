@@ -260,6 +260,27 @@ fn fill(block: &mut Vec<Vec<f32>>, chunk: &[Vec<f32>], n: usize, fold: Option<Ch
     }
 }
 
+/// Whether `t` gets a stem of its own: an audio, instrument or MIDI track, or a track that takes an
+/// instrument output (ADR 0068 decision 5.5 (a): a receiving track is an aux, but it is a part of the
+/// performance, not a return). Every stem path selects with this; each still skips by the track's
+/// own mute and active state as it does.
+pub(crate) fn stem_track(t: &transit_model::Track) -> bool {
+    matches!(t.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Midi) || t.audio_from.as_ref().is_some_and(|a| !a.parked)
+}
+
+/// Sets `copy` (a render copy of `s`) up for the stem of `id` (ADR 0068 decision 5.5): only `id`
+/// soloed, solo-safe cleared on every track (b), and the tracks that take `id`'s instrument outputs
+/// muted (c), so a source's stem is its main output alone and a receiving track's stem leaves its
+/// source soloed out at its fader, its instrument still running. Every other mute is the session's.
+pub(crate) fn isolate_stem(s: &Session, copy: &mut Session, id: TrackId) {
+    let receivers: Vec<TrackId> = transit_model::audio_from::receivers(s, id).map(|t| t.id).collect();
+    for (t, orig) in copy.tracks.iter_mut().zip(&s.tracks) {
+        t.mixer.solo = t.id == id;
+        t.mixer.solo_safe = false;
+        t.mixer.mute = orig.mixer.mute || receivers.contains(&t.id);
+    }
+}
+
 /// Bounce one file per audio/instrument track (each soloed, so its sends and auxes are included)
 /// into `dir`. Returns the written paths.
 pub fn bounce_stems(e: &Engine, dir: &str, r: Range, opts: &EncodeOptions) -> Result<Vec<String>> {
