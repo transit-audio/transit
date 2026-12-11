@@ -179,7 +179,9 @@ fn record_ending_capabilities_and_the_waiting_text() {
 enum Call {
     Submit(Submission),
     /// The finalization, and whether it was told the pass's record-off was already sent.
-    Finish { record_off_sent: bool },
+    Finish {
+        record_off_sent: bool,
+    },
 }
 
 /// A Player that tracks every submission under the next sequence, or refuses the record-off that

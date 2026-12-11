@@ -242,8 +242,7 @@ impl Port<Sequence> for PlayerPort<'_> {
             return None;
         }
         app.end_pass_capture();
-        let record_off =
-            if record_off_sent { None } else { app.player.as_ref().map(submit::record_off).map(|result| map(app, result)) };
+        let record_off = if record_off_sent { None } else { app.player.as_ref().map(submit::record_off).map(|result| map(app, result)) };
         app.place_pass(count_in);
         app.admission.pass_reader = None;
         record_off

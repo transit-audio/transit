@@ -44,7 +44,8 @@ fn value_before(ctrls: &[CtrlEvent], channel: u8, cc: u8, tick: i64) -> Option<i
 /// rebased onto the merged clip's start) says it is there; `merged` is every controller of the
 /// merged clip. In channel, then pedal order.
 pub(crate) fn exit_restores(own: &[CtrlEvent], merged: &[CtrlEvent], end: i64) -> Vec<CtrlEvent> {
-    let mut channels: Vec<u8> = merged.iter().chain(own).filter(|c| matches!(c.kind, CtrlKind::Cc(cc) if PEDALS.contains(&cc))).map(|c| c.channel).collect();
+    let mut channels: Vec<u8> =
+        merged.iter().chain(own).filter(|c| matches!(c.kind, CtrlKind::Cc(cc) if PEDALS.contains(&cc))).map(|c| c.channel).collect();
     channels.sort_unstable();
     channels.dedup();
     let mut out = Vec::new();

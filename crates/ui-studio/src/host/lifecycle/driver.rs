@@ -602,11 +602,7 @@ fn apply_effects<S: Copy + Ord, C, H: Host<S, C>>(h: &mut H, step: Step, command
                             out.faulted |= nested.faulted;
                             return out;
                         }
-                        Submission::RecordOff
-                        | Submission::EndingRecordOff
-                        | Submission::Locate(_)
-                        | Submission::Release
-                        | Submission::SetLoop => {}
+                        Submission::RecordOff | Submission::EndingRecordOff | Submission::Locate(_) | Submission::Release | Submission::SetLoop => {}
                     }
                 }
                 Submitted::Faulted if retirement => out.faulted |= !fault_path,
