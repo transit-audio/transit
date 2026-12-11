@@ -146,12 +146,12 @@ pub use parameter_delivery::ParameterDelivery;
 mod device_pages_tests;
 #[cfg(test)]
 mod midi_latency_tests;
-/// ADR 0068 installment M1: taken instrument outputs in the mix.
-#[cfg(test)]
-mod outputs_tests;
 /// ADR 0068 installment M1 with sidechain keys: a taken output keys a compressor on an FX channel.
 #[cfg(test)]
 mod outputs_key_tests;
+/// ADR 0068 installment M1: taken instrument outputs in the mix.
+#[cfg(test)]
+mod outputs_tests;
 #[cfg(test)]
 mod parameter_delivery_tests;
 mod plan;
