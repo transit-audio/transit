@@ -143,6 +143,9 @@ pub struct MidiOwnership {
     /// grown by each re-anchor, added where the output reads the track's clip events, so they stay
     /// with the track's sound. Always 0 in a strip's (the strip reads its own continuation).
     time_offset: Samples,
+    /// A recording latch cleared a time offset that was not 0, so the track's clip events jump: the
+    /// external output releases what it holds of the track and chases it, as at a jump.
+    jumped: bool,
 }
 
 /// An event as the owned walk sees it.
@@ -316,6 +319,21 @@ impl MidiOwnership {
         self.holding = false;
         self.retired = [0; 2];
         self.time_offset = 0;
+        self.jumped = false;
+    }
+
+    /// A recording latch on the external output (ADR 0066 sections 5 and 7): [`Self::clear`], and
+    /// a time offset that was not 0 is reported once as a jump ([`Self::take_jumped`]).
+    fn clear_latch(&mut self) {
+        let jumped = self.time_offset != 0 || self.jumped;
+        self.clear();
+        self.jumped = jumped;
+    }
+
+    /// Whether a recording latch made the track's clip events jump since the last call (the
+    /// external output then releases what it holds of the track and chases it).
+    pub fn take_jumped(&mut self) -> bool {
+        std::mem::take(&mut self.jumped)
     }
 
     /// Where the external output reads the track's clip events for a block at render position
@@ -389,9 +407,9 @@ impl MidiOwnership {
         shell.retired = self.retired;
         shell.holding = false;
         // The external output's time offset goes on, unless the track left or changed its timebase
-        // (cleared there, ADR 0066 section 7).
+        // (cleared there, ADR 0066 section 7: a jump of the track's events when it was not 0).
         let same = matches!((old.track(id), new.track(id)), (Some(o), Some(n)) if o.ticks_timebase == n.ticks_timebase);
-        shell.time_offset = if same { self.time_offset } else { 0 };
+        (shell.time_offset, shell.jumped) = if same { (self.time_offset, self.jumped) } else { (0, self.jumped || self.time_offset != 0) };
         if !self.holding {
             return;
         }
@@ -690,13 +708,17 @@ impl MixEngine {
         }
     }
 
-    /// A recording latch (ADR 0066 sections 5 and 7): every ownership cursor and the external
-    /// outputs' time offsets go, the instrument paths' (a strip a render worker holds clears its own
-    /// when it is back) and the external outputs'.
+    /// A recording latch (ADR 0066 sections 5 and 7): every ownership cursor, time offset, clip
+    /// entry and suppression goes, the strips' (a strip a render worker holds clears its own when it
+    /// is back) and the external outputs'. A track that sat offset jumps to its stored place here:
+    /// its clip notes are released and chased as at a seek.
     pub fn clear_continuation(&mut self) {
         if let Some(plan) = self.plan.as_deref_mut() {
-            plan.tables.strips.iter_mut().for_each(|st| st.own.clear());
-            plan.external.iter_mut().for_each(|(_, o)| o.clear());
+            for st in plan.tables.strips.iter_mut() {
+                st.own.clear();
+                crate::continuation::clear_jumping(st);
+            }
+            plan.external.iter_mut().for_each(|(_, o)| o.clear_latch());
         }
         if let Some(pool) = self.pool.as_mut() {
             pool.mark_away(crate::strip_pool::PENDING_CONTINUATION);
