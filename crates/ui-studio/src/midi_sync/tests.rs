@@ -25,7 +25,7 @@ pub(super) fn with(stored: Value, world: World) -> StudioApp {
 }
 
 pub(super) fn hosted(name: &str, status: Status, open: Option<SyncOpenState>) -> SyncPortStatus {
-    SyncPortStatus { port: out_port(&port(name)), status, label: None, counts: Counts::default(), open }
+    SyncPortStatus { port: out_port(&port(name)), status, label: None, bar_target: None, counts: Counts::default(), open }
 }
 
 pub(super) fn record(name: &str, faults: u64, unresolved: bool) -> SyncRecord {

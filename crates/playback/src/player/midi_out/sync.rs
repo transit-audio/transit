@@ -1021,6 +1021,19 @@ impl Sender {
         }
     }
 
+    /// The first whole sample inside the bar line a port waiting for a bar line
+    /// ([`Status::WaitingForBar`]) will start on (a line within half a sample before a sample is
+    /// on it, as [`timing::on_or_after`] judges), so a tempo map names that sample as the line's
+    /// own bar; `None` in any other state, or when its lap holds no bar line.
+    #[must_use]
+    pub fn bar_target(&self, port: usize, now_ns: u64) -> Option<i64> {
+        if self.status(port, now_ns) != Status::WaitingForBar {
+            return None;
+        }
+        let at = self.ports.get(port).and_then(|p| p.bar_target).filter(|at| at.is_finite() && at.abs() < 9.0e18)?;
+        Some((at + 0.5).ceil() as i64)
+    }
+
     /// A port's counts.
     #[must_use]
     pub fn counts(&self, port: usize) -> Counts {

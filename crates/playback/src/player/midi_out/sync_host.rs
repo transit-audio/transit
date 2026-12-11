@@ -117,6 +117,9 @@ pub struct SyncPortStatus {
     pub port: MidiOutPort,
     pub status: Status,
     pub label: Option<&'static str>,
+    /// While [`Status::WaitingForBar`]: the first sample inside the bar line the start waits for
+    /// ([`Sender::bar_target`]), `None` otherwise.
+    pub bar_target: Option<transit_time::Samples>,
     /// The slot's counts (a slot's port starts from zero; the fault count that identifies a fault
     /// is the record's, [`SyncRecord::faults`]).
     pub counts: Counts,
@@ -748,7 +751,7 @@ impl Worker {
                         matches!(p.state, DestinationState::Failed(_)).then_some(OpenState::Failed)
                     }
                 });
-                SyncPortStatus { port: port.clone(), status: sender.status(i, now), label: sender.label(i, now), counts: sender.counts(i), open }
+                SyncPortStatus { port: port.clone(), status: sender.status(i, now), label: sender.label(i, now), bar_target: sender.bar_target(i, now), counts: sender.counts(i), open }
             })
             .collect();
         SyncStatus {

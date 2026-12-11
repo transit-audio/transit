@@ -21,7 +21,7 @@ fn out(name: &str) -> transit_model::MidiOutPort {
 }
 
 fn hosted(name: &str, status: Status) -> SyncPortStatus {
-    SyncPortStatus { port: out(name), status, label: None, counts: Counts::default(), open: Some(SyncOpenState::Open) }
+    SyncPortStatus { port: out(name), status, label: None, bar_target: None, counts: Counts::default(), open: Some(SyncOpenState::Open) }
 }
 
 fn world(outputs: &[&str], ports: Vec<SyncPortStatus>, records: Vec<SyncRecord>) -> World {
