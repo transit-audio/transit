@@ -274,8 +274,8 @@ pub use sink::{MAX_SINK_CHANNELS, SinkPlan, SinkSpec, plan_sinks, unresolved_rou
 use strip::{LiveInput, StripRender, head_latency, note_insert_latency, process_master, process_strip};
 pub use strip_pool::{HELD_SECS, StripFaultsReader};
 pub use touch::TOUCH_RETURN_S;
-pub use write_stamp::{StampLane, WRITE_STAMPS, WriteStamp, WriteStamps};
 use touch::TouchRamps;
+pub use write_stamp::{StampLane, WRITE_STAMPS, WriteStamp, WriteStamps};
 
 /// Default (stereo) main mix width. The actual width is [`main_channels`].
 pub const MAIN_CHANNELS: usize = 2;
