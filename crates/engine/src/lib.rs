@@ -49,9 +49,10 @@ use transit_time::Samples;
 pub use capabilities::Capabilities;
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use dirty::{STATE_NOISE_BYTES_PER_POSITION, STATE_NOISE_MAX_POSITIONS};
-pub use plugin_hosts::shutdown_plugin_hosts;
+pub use plugin_hosts::{PLUGIN_HOST_SHUTDOWN_BOUND, PluginHostsShutdown, begin_shutdown_plugin_hosts, shutdown_plugin_hosts};
 pub use tempo_lock::TempoLock;
 pub use transit_model as model;
+pub use transit_plugin_host::Waiting as PluginHostWaiting;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum EngineError {
