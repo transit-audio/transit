@@ -65,7 +65,7 @@ impl Player {
         self.owner().is_ok_and(|owner| owner.any_loading())
     }
     /// Whether this slot's plug-in did not load within the plug-in host's creation budget (ADR
-    /// 0018): the slot is empty and the UI says the plug-in is not responding, with Retry.
+    /// 0018): the slot is empty and the UI says the plug-in is not responding until it returns.
     pub fn stuck(&self, track: TrackId, slot: usize) -> bool {
         self.owner().is_ok_and(|owner| owner.stuck(track, slot))
     }
@@ -79,7 +79,7 @@ impl Player {
         self.owner().ok().and_then(|owner| owner.slot_load(track, slot))
     }
     /// Whether this slot's live plug-in is unresponsive: its host thread is stuck past the
-    /// watchdog budget or was given up on (#205, #213).
+    /// watchdog budget (#205, #213).
     pub fn slot_unresponsive(&self, track: TrackId, slot: usize) -> bool {
         self.owner().is_ok_and(|owner| owner.slot_unresponsive(track, slot))
     }
@@ -107,15 +107,6 @@ impl Player {
     pub fn stuck_slots(&self) -> Vec<(TrackId, usize, String)> {
         self.owner().map(|owner| owner.stuck_slots()).unwrap_or_default()
     }
-    /// Makes this not-responding slot's plug-in again, on a responsive host thread, with the state
-    /// the session stores (issue #82). Not a document change. False when the slot is not stuck.
-    pub fn retry_plugin(&self, track: TrackId, slot: usize) -> bool {
-        self.owner().is_ok_and(|mut owner| owner.retry_plugin(track, slot))
-    }
-    /// [`Self::retry_plugin`] for every slot that is not responding; how many.
-    pub fn retry_all_plugins(&self) -> usize {
-        self.owner().map_or(0, |mut owner| owner.retry_all_plugins())
-    }
     /// The loading display's budget ("Loading… (slow)" after it; the request stops waiting for
     /// the instance then), with the real plug-in hosts (the heavy-instrument fixture test).
     #[cfg(feature = "test-hooks")]
@@ -124,7 +115,7 @@ impl Player {
             owner.set_slow_after(slow_after);
         }
     }
-    /// Test seams for the hosted-instance path (the UI tests of the slot text and Retry).
+    /// Test seams for the hosted-instance path (the UI tests of the slot text).
     #[cfg(feature = "test-hooks")]
     pub fn set_plugin_test_hooks(&self, hooks: crate::PluginTestHooks) {
         if let Ok(mut owner) = self.owner() {

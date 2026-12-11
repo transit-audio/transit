@@ -159,7 +159,7 @@ impl StudioApp {
             return None;
         }
         Some(match self.load_trouble() {
-            Some((name, true)) => (format!("{name} not responding: Retry in the mixer"), false),
+            Some((name, true)) => (format!("{name} not responding: it loads when the plug-in host returns"), false),
             Some((name, false)) => (format!("Waiting for {name} to load (slow)"), false),
             None if pending => ("Play pending".to_string(), true),
             None if loading => ("Waiting for plug-ins to load".to_string(), true),

@@ -1,6 +1,6 @@
 //! Issue #82 (escape E48): a hosted instance that is made after the request stopped waiting for
 //! it is adopted, never discarded; the slot reads "Not responding" only at the plug-in host's
-//! creation budget; Retry makes a not-responding slot's plug-in again with its stored state.
+//! creation budget; a not-responding slot loads by itself when its creation returns (no Retry).
 //!
 //! The instances are the built-in synth standing in for a hosted plug-in, made by a factory that
 //! can hold its creation until the test lets go (a heavy instrument on a loaded machine) on a
@@ -357,76 +357,28 @@ fn a_creation_that_never_returns_reads_not_responding_only_at_the_creation_budge
     rig.retire();
 }
 
-/// Issue #82: Retry makes a not-responding slot's plug-in again on a responsive host thread, with
-/// the state the session stores for it (the #56 store): the new instance is made with it and a
-/// save reads it back.
+/// ADR 0018 amendment D.2 (Retry removed): a "Not responding" slot loads by itself when the held
+/// creation returns. Nothing makes it a second time; the instance it returns is bound with the state
+/// the session stores for it (the #56 store), and a save reads it back.
+/// Base failure: none expected on behavior (a late instance was already adopted, E48); the base
+/// still offered `retry_plugin`, which this installment removes. Negative control: `Handles::retry`
+/// dropping a `Ready(Some(_))` that was marked stuck instead of staging it: the slot never binds.
 #[test]
-fn retry_makes_a_not_responding_plug_in_again_with_its_stored_state() {
+fn a_not_responding_slot_loads_by_itself_when_its_creation_returns() {
     let stored = [0xab, 0xcd];
     let mut rig =
         rig(1, Some(&stored), config(Duration::from_millis(100), Duration::from_millis(400)), Arc::new(Instant::now), Duration::from_millis(100), 1);
     let t = rig.tracks[0];
-    assert!(!rig.runtime.retry_plugin(t, SLOT), "nothing to retry while it loads");
     assert!(rig.frames_until(|r| r.stuck(t, SLOT)), "the held creation reads Not responding");
-    assert!(rig.runtime.retry_plugin(t, SLOT));
-    rig.frame();
-    assert!(!rig.runtime.stuck(t, SLOT), "retrying: no longer Not responding");
-    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the retried instance is bound");
-    assert_eq!(rig.gate.calls(), 2, "one more creation");
-    assert_eq!(*rig.gate.states.lock().unwrap(), vec![Some(stored.to_vec()), Some(stored.to_vec())], "both made with the stored state");
+    rig.gate.open();
+    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the late instance is bound");
+    assert!(!rig.runtime.stuck(t, SLOT), "no longer Not responding");
+    assert!(rig.bound(t), "live in the active plan");
+    assert_eq!(rig.gate.calls(), 1, "made once: nothing retried it");
+    assert_eq!(*rig.gate.states.lock().unwrap(), vec![Some(stored.to_vec())], "made with the stored state");
     rig.runtime.service();
     let session = Arc::clone(rig.runtime.requested_session());
     assert_eq!(rig.runtime.capture_states(&session).unwrap(), vec![(t, SLOT, stored.to_vec())], "the live instance holds the stored state");
-    assert!(rig.play(t) > 0.0);
-    assert!(!rig.runtime.retry_plugin(t, SLOT), "nothing left to retry");
-    rig.retire();
-}
-
-/// Issue #82: "Retry all" retries every slot that is not responding.
-#[test]
-fn retry_all_makes_every_not_responding_plug_in_again() {
-    let mut rig =
-        rig(2, Some(&[7]), config(Duration::from_millis(100), Duration::from_millis(400)), Arc::new(Instant::now), Duration::from_millis(100), 2);
-    let tracks = rig.tracks.clone();
-    assert!(rig.frames_until(|r| r.stuck_slots().len() == 2), "both read Not responding");
-    assert_eq!(rig.runtime.retry_all_plugins(), 2);
-    assert!(rig.frames_until(|r| tracks.iter().all(|t| r.binding(*t, SLOT).is_some()) && !r.any_loading()), "both retried instances are bound");
-    assert!(!rig.runtime.any_stuck());
-    assert_eq!(rig.gate.calls(), 4);
-    for t in &tracks {
-        assert!(rig.bound(*t));
-    }
-    assert_eq!(rig.runtime.retry_all_plugins(), 0);
-    rig.retire();
-}
-
-/// Review of #82: Retry, then the abandoned creation returns after all. The late instance is
-/// destroyed once on its own thread, never bound; the retried instance (with the stored state)
-/// keeps its binding and is what a save reads.
-#[test]
-fn an_abandoned_creation_returning_after_retry_is_destroyed_not_bound() {
-    let stored = [0x11, 0x22];
-    let mut rig =
-        rig(1, Some(&stored), config(Duration::from_millis(100), Duration::from_millis(400)), Arc::new(Instant::now), Duration::from_millis(100), 1);
-    let t = rig.tracks[0];
-    assert!(rig.frames_until(|r| r.stuck(t, SLOT)));
-    assert!(rig.runtime.retry_plugin(t, SLOT));
-    assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()));
-    let drops_before = rig.gate.drops.load(Ordering::SeqCst);
-    let binding = rig.runtime.binding(t, SLOT);
-    rig.gate.open();
-    let drops = Arc::clone(&rig.gate.drops);
-    assert!(rig.frames_until(|_| drops.load(Ordering::SeqCst) > drops_before), "the late instance was destroyed");
-    for _ in 0..20 {
-        rig.frame();
-    }
-    assert_eq!(rig.gate.calls(), 2);
-    assert_eq!(rig.gate.drops.load(Ordering::SeqCst), drops_before + 1, "destroyed once");
-    assert_eq!(rig.runtime.binding(t, SLOT), binding, "the binding is unchanged by the late return");
-    assert!(!rig.runtime.any_loading() && !rig.runtime.any_stuck());
-    rig.runtime.service();
-    let session = Arc::clone(rig.runtime.requested_session());
-    assert_eq!(rig.runtime.capture_states(&session).unwrap(), vec![(t, SLOT, stored.to_vec())]);
     assert!(rig.play(t) > 0.0);
     rig.retire();
 }

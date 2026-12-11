@@ -292,8 +292,6 @@ pub struct InsertRow {
     /// What the row reads after the name while the plug-in is on its way ("Loading…",
     /// "Loading… (slow) 12 s", "Not responding"); empty once it is live.
     pub status: String,
-    /// The Retry button of a "Not responding" row (zero otherwise, issue #82).
-    pub retry: R4,
     /// The plug-in does not answer (#213): the circle-alert in `meter.hot` takes the power
     /// glyph's place and the name drops to `text.muted`; a click opens its device card.
     pub alert: bool,
@@ -378,8 +376,6 @@ pub struct DeviceCard {
     /// The line under the name: the plug-in's kind, or while it is on its way "Loading…",
     /// "Loading… (slow) 12 s" or "Not responding" (issue #82).
     pub status: String,
-    /// The Retry button beside "Not responding" (zero otherwise).
-    pub retry_button: R4,
     /// The state line is a warning: a measurement made at another rate or buffer ("measure again").
     pub external_stale: bool,
     /// How the card's state reads (#326): a warning (a stale measurement, a result waiting for

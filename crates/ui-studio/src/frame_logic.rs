@@ -124,9 +124,6 @@ impl StudioApp {
             self.clear_clip_latches();
             return Ok(json!({"cleared": true}));
         }
-        if matches!(id, "plugin.retry" | "plugin.retry_all") {
-            return self.retry_plugins(id, &params);
-        }
         if finish::refuses(self, id) {
             return Err(self.status.last_text());
         }
