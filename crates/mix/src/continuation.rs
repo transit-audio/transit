@@ -252,13 +252,7 @@ impl Continuation {
             };
             e.index = index;
             e.shift = env_shift(&e.map, clip);
-            e.until = t
-                .clips()
-                .iter()
-                .filter(|c| !c.muted && !held.contains(&Some(c.id)) && c.end() > at)
-                .map(|c| c.start.max(at))
-                .min()
-                .unwrap_or(Samples::MAX);
+            e.until = next_clip(t.clips(), &held, at);
         }
     }
 
@@ -284,6 +278,14 @@ impl Continuation {
             crate::clips::render_read_fx(s, strip, &read, pos, n);
         }
     }
+}
+
+/// Where a continued clip stops for the next clip (section 7): the first sample at or after `at` at
+/// which `clips` (a track's active playlist under the plan in force) places a clip that is not muted
+/// and not one of the continued ones (`held`, a crossfade's partner); `Samples::MAX` when none does.
+/// Shared by the audio entries and the time-locked MIDI clip entries ([`crate::midi_entry`]).
+pub(crate) fn next_clip(clips: &[Clip], held: &[Option<ClipId>], at: Samples) -> Samples {
+    clips.iter().filter(|c| !c.muted && !held.contains(&Some(c.id)) && c.end() > at).map(|c| c.start.max(at)).min().unwrap_or(Samples::MAX)
 }
 
 /// How much later clip time `map` reads a source position than `clip` does (ADR 0056 decision 5:
