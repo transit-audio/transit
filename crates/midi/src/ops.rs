@@ -4,7 +4,7 @@
 //! can be applied to a selection. Randomised operations use a deterministic [`XorShift`] seeded
 //! with [`DEFAULT_SEED`] (or an explicit seed via the `*_with_seed` variants).
 
-use crate::{Note, XorShift};
+use crate::{CtrlEvent, CtrlKind, Note, XorShift};
 
 /// Seed used by [`quantize`] and [`change_velocity`] for their random components.
 pub const DEFAULT_SEED: u64 = 0x5EED_50DC_4AF7_0001;
@@ -255,4 +255,25 @@ pub fn change_duration(notes: &mut [Note], op: DurationOp) {
 pub fn split_notes(notes: &[Note], pitch_from: u8, pitch_to: u8) -> (Vec<Note>, Vec<Note>) {
     let (lo, hi) = if pitch_from <= pitch_to { (pitch_from, pitch_to) } else { (pitch_to, pitch_from) };
     notes.iter().partition(|n| (lo..=hi).contains(&n.pitch))
+}
+
+/// Makes polyphonic aftertouch follow the notes it belongs to after their pitches changed.
+///
+/// `before` and `after` are the same notes (same order, same length) before and after an edit
+/// such as [`transpose`]. A [`CtrlKind::PolyPressure`] event belongs to the first note in `before`
+/// with the same key and channel whose span `start..end` holds the event's tick; when that note's
+/// pitch changed, the event takes the note's new pitch (so it is clamped exactly as the note is).
+/// Pressure no note owns, and pressure of notes that did not change, stays. Does nothing when the
+/// two slices differ in length.
+pub fn follow_pitch_changes(ctrls: &mut [CtrlEvent], before: &[Note], after: &[Note]) {
+    if before.len() != after.len() || before.iter().zip(after).all(|(b, a)| b.pitch == a.pitch) {
+        return;
+    }
+    for c in ctrls.iter_mut() {
+        let CtrlKind::PolyPressure(key) = c.kind else { continue };
+        let owner = before.iter().position(|n| n.pitch == key && n.channel == c.channel && n.start <= c.tick && c.tick < n.end());
+        if let Some(i) = owner {
+            c.kind = CtrlKind::PolyPressure(after[i].pitch);
+        }
+    }
 }
