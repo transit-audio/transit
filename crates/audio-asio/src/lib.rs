@@ -165,6 +165,15 @@ impl AsioBackend {
         shut_down_slot(&SHARED, RELEASE_WAIT)
     }
 
+    /// [`AsioBackend::shut_down_shared`] started and then polled (#789: the quit keeps painting
+    /// while the host thread finishes a driver call): asks the shared backend's host thread to end
+    /// (asking again is harmless) and answers at once whether it has; the backend stays in its slot
+    /// until it has. True when none was started. The caller gives up after [`RELEASE_WAIT`], as the
+    /// blocking form does.
+    pub fn poll_shut_down_shared() -> bool {
+        poll_shut_down_slot(&SHARED)
+    }
+
     fn with_loader(loader: Box<dyn Loader>, slot: Slot, timeout: Duration) -> Result<Self, ab::OpenError> {
         Self::with_loader_watching(loader, slot, timeout, watchdog::STALL_FLOOR)
     }
@@ -767,6 +776,17 @@ fn shut_down_slot(slot: &Mutex<Option<AsioBackend>>, bound: Duration) -> bool {
         log::warn!("ASIO: the host thread is still in a driver call after {} s; it releases the driver when the call returns", bound.as_secs());
     }
     ended
+}
+
+/// One poll of [`shut_down_slot`]: the host thread is asked to end and not waited for.
+fn poll_shut_down_slot(slot: &Mutex<Option<AsioBackend>>) -> bool {
+    let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(backend) = slot.as_ref() else { return true };
+    if backend.host.shut_down(Duration::ZERO) {
+        *slot = None;
+        return true;
+    }
+    false
 }
 
 const _: () = {

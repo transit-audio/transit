@@ -720,6 +720,23 @@ pub fn release_native_drivers() -> bool {
     true
 }
 
+/// How long the quit waits for the native driver release ([`release_native_drivers`]; the polled
+/// form's give-up, #789): `transit_audio_asio::RELEASE_WAIT`.
+// timing: stall-bound a ceiling for a driver call that does not return, far above a normal release
+pub const DRIVER_RELEASE_BOUND: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(all(windows, target_pointer_width = "64"))]
+const _: () = assert!(DRIVER_RELEASE_BOUND.as_nanos() == transit_audio_asio::RELEASE_WAIT.as_nanos());
+
+/// [`release_native_drivers`] started and then polled (#789): asks the native ASIO host thread to
+/// end and answers at once whether it has (true when nothing was started, and in builds without
+/// native ASIO). Poll once per frame; give up after [`DRIVER_RELEASE_BOUND`].
+pub fn poll_release_native_drivers() -> bool {
+    #[cfg(all(windows, target_pointer_width = "64"))]
+    return transit_audio_asio::AsioBackend::poll_shut_down_shared();
+    #[cfg(not(all(windows, target_pointer_width = "64")))]
+    true
+}
+
 /// The ASIO system as the native ASIO backend lists it, `None` in a build without it: every
 /// installed driver by name from the registry, none instantiated, and `selected` described only
 /// when this process has it open, queried in place (see `backend::native::asio_system`, #363). A
