@@ -16,6 +16,7 @@ mod consolidated;
 pub use consolidated::ConsolidatedJob;
 /// File > Bounce in real time through the live device (ADR 0027).
 mod realtime;
+pub mod render_jobs;
 #[cfg(test)]
 pub(crate) use realtime::FakeRender;
 pub(crate) use realtime::REFUSED_TRANSPORT as REALTIME_REFUSED_TRANSPORT;
@@ -209,6 +210,8 @@ pub struct FinishState {
     pub path_job: Option<transit_engine::io::PathBounce>,
     /// The consolidated track export on its worker, polled per frame.
     pub consolidated_job: Option<ConsolidatedJob>,
+    /// Export Stems, DAWproject export or a track print, a slice per frame (ADR 0018 G.2).
+    pub render: Option<render_jobs::RenderRun>,
     /// The parameters of the last `file.bounce_paths` job the form started.
     pub paths_request: Option<Value>,
     pub layout: FinishLayout,
@@ -314,6 +317,16 @@ pub(crate) fn cancel_renders_for_close(app: &mut StudioApp) {
 /// A session-replacing command while a bounce holds its own copy of the session is refused (two
 /// large sessions could run out of memory); Quit cancels the bounce.
 pub fn refuses(app: &mut StudioApp, id: &str) -> bool {
+    // A print job runs its command again on the document it started on: nothing may change it
+    // meanwhile (Quit cancels the render, as for an export).
+    if app.finish.render.is_some() {
+        if id == "app.quit" {
+            app.cancel_render();
+            return false;
+        }
+        app.status.set("Finish or cancel the render first");
+        return true;
+    }
     if app.finish.job.is_none() && app.finish.path_job.is_none() && app.finish.consolidated_job.is_none() && app.finish.realtime.running.is_none() {
         return false;
     }
@@ -703,6 +716,8 @@ impl StudioApp {
 
     /// Cancel the bounce form or the bounce being rendered (its part file is removed).
     pub fn cancel_bounce(&mut self) {
+        // A stepped render (Export Stems, DAWproject, a track print) says its own cancel.
+        self.cancel_render();
         if let Some(job) = &self.finish.consolidated_job {
             job.cancel();
         }
@@ -727,17 +742,16 @@ impl StudioApp {
             self.status.set(format!("Unfroze {name}: its plug-ins are back"));
             return Ok(r);
         }
-        let r = self.run("track.freeze", json!({"tracks": [t.0]}))?;
-        self.status.set(format!("Froze {name} to audio: its plug-ins are off (Unfreeze to edit)"));
-        Ok(r)
+        // Rendered a slice per frame in the progress window (ADR 0018 G.2); the status line says so
+        // when the freeze applied (one undo step).
+        self.start_render("track.freeze", json!({"tracks": [t.0]}), format!("Freezing {name}"), render_jobs::Then::Freeze { name })
     }
 
     /// Track > Flatten (`track.flatten`): the track becomes audio, the instrument and inserts go.
     pub fn flatten_track(&mut self, t: TrackId) -> Result<Value, String> {
         let name = self.track_name(t);
-        let r = self.run("track.flatten", json!({"tracks": [t.0]}))?;
-        self.status.set(format!("Flattened {name} to audio; its instrument and inserts are removed (Undo restores them)"));
-        Ok(r)
+        // Rendered a slice per frame in the progress window (ADR 0018 G.2).
+        self.start_render("track.flatten", json!({"tracks": [t.0]}), format!("Flattening {name}"), render_jobs::Then::Flatten { name })
     }
 
     // ---- Undo history ----
@@ -834,6 +848,9 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
         return;
     }
     app.show_render_message();
+    if app.finish.render.is_some() {
+        return render_jobs::step(app, ctx);
+    }
     if app.finish.consolidated_job.is_some() {
         return step_consolidated_bounce(app, ctx);
     }
@@ -991,6 +1008,7 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
     // What a render waits for while the plug-in main thread makes or services its plug-ins (ADR
     // 0018 E.2): "Waiting for <plug-in>: <what the host runs now>".
     let running = match (&app.finish.job, &app.finish.path_job, &app.finish.consolidated_job) {
+        _ if app.finish.render.is_some() => app.finish.render.as_ref().map(render_jobs::RenderRun::shown),
         (Some(j), _, _) => Some((j.path().file_name().unwrap_or_default().to_string_lossy().into_owned(), j.progress(), j.waiting_for())),
         (None, Some(j), _) => Some((format!("{} stems", j.files().len()), j.progress(), j.waiting_for())),
         (None, None, Some(j)) => Some(("consolidated tracks".to_string(), j.progress(), None)),
@@ -1000,7 +1018,9 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
         let mut cancel = crate::modal::escape(ctx, crate::modal::layer_of(egui::Id::new("bounce_progress")));
         crate::chrome::raw_modal(ctx, egui::Id::new("bounce_progress")).show(ctx, |ui| {
             ui.set_width(320.0);
-            ui.label(egui::RichText::new(format!("Exporting {name}")).strong());
+            // A stepped render's title says what it does ("Freezing Bass"); exports keep theirs.
+            let title = if app.finish.render.is_some() { name.clone() } else { format!("Exporting {name}") };
+            ui.label(egui::RichText::new(title).strong());
             ui.add(egui::ProgressBar::new(progress));
             if let Some(waiting) = &waiting {
                 ui.label(egui::RichText::new(waiting).color(TOKENS.text_dim));
