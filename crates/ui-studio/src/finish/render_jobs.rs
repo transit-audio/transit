@@ -49,9 +49,13 @@ impl RenderRun {
 }
 
 impl StudioApp {
-    /// Starts command `id` (`file.export_dawproject` or a print command) as a render stepped per frame, with `title` in the
-    /// progress window and `then` when it completes. Plug-in states are stored first, as a command
-    /// run stores them. Returns at once (`{"started": id}`); the result arrives in the status line.
+    /// Starts command `id` (`file.export_dawproject` or a print command) as a render stepped per
+    /// frame, with `title` in the progress window and `then` when it completes. Plug-in states are
+    /// stored first, as a command run stores them. The render's work starts now, as Export Audio's
+    /// does when its job is built: a print command runs once (its first print is started, its
+    /// creation jobs submitted, and the run rolled back), and a DAWproject export has started its
+    /// first stem. Returns `{"started": id}` while it renders (the result arrives in the status
+    /// line), or the command's own result or error when it needed no render.
     pub fn start_render(&mut self, id: &str, params: Value, title: String, then: Then) -> Result<Value, String> {
         if self.finish.render.is_some() || self.finish.job.is_some() || self.finish.path_job.is_some() || self.finish.consolidated_job.is_some() {
             let why = "Finish or cancel the render first".to_string();
@@ -63,12 +67,28 @@ impl StudioApp {
             "file.export_dawproject" => transit_engine::cmd::export_dawproject_job(&self.engine, &params).map(|j| Job::Dawproject(Box::new(j))),
             _ => Ok(Job::Print(Box::new(PrintJob::new(&self.engine, id, params)))),
         };
-        let job = job.map_err(|e| {
+        let mut job = job.map_err(|e| {
             self.status.set(e.to_string());
             e.to_string()
         })?;
-        self.finish.render = Some(RenderRun { job, title, then });
-        Ok(json!({"started": id}))
+        let first = match &mut job {
+            Job::Print(j) => j.start(&mut self.engine).map_err(|e| e.to_string()),
+            Job::Dawproject(_) => Ok(None),
+        };
+        match first {
+            Ok(None) => {
+                self.finish.render = Some(RenderRun { job, title, then });
+                Ok(json!({"started": id}))
+            }
+            Ok(Some(v)) => {
+                conclude(self, &RenderRun { job, title, then }, Ok(v.clone()));
+                Ok(v)
+            }
+            Err(e) => {
+                conclude(self, &RenderRun { job, title, then }, Err(e.clone()));
+                Err(e)
+            }
+        }
     }
 
     /// Drops the render being stepped (Cancel): the document is unchanged and no partial file stays.
@@ -118,7 +138,12 @@ pub fn step(app: &mut StudioApp, ctx: &egui::Context) {
         Err(e) => Err(e),
     };
     let Some(run) = app.finish.render.take() else { return };
-    // What a print queued for the transport is admitted now, as after a command run.
+    conclude(app, &run, reply);
+}
+
+/// A render's end: what a print queued for the transport is admitted, as after a command run, and
+/// the status line says the result or the error.
+fn conclude(app: &mut StudioApp, run: &RenderRun, reply: Result<Value, String>) {
     let _ = app.admit(crate::host::Cause::Commands);
     match reply {
         Err(e) => {
