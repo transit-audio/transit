@@ -219,8 +219,8 @@ fn a_recorded_bend_gesture_shows_around_the_center_line_at_each_scale() {
 }
 
 /// Fails on the base: no Pitch bend choice, and the bend commands are refused.
-/// Negative control: in `dragged`, drop `if pos.y == press.y { return old; }` and compute from the
-/// pointer (`value_at(rect, kind, pos.y)`) for bends too: the time-only move loses the 14-bit value.
+/// Negative control: in `dragged`, read the pointer (`value_at(rect, kind, pos.y)`) for a drag under
+/// `VERTICAL_HOLD`: the time-only move loses the 14-bit value.
 #[test]
 fn bend_lane_pointer_add_move_delete_ramp_and_undo_keep_14_bit_values() {
     let mut h = Harness::new();
@@ -282,8 +282,8 @@ fn per_point(lane: Rect) -> f32 {
 /// drawn on the center line itself; a drag snaps when it crosses the center or comes into the band
 /// from outside it; the readout says so while it holds.
 /// Fails before the fix: a press one point off the line drew no bend (the old 3-point band), and
-/// the old rule had no readout state. Negative control: in `dragged`, drop `(crossed || !band(old))`
-/// (a small value is then snapped for being small: the nudge test below fails too).
+/// the old rule had no readout state. Negative control: in `drawn`, never snap (`if false && ..`):
+/// the press on the center line then draws a small bend (the Alt test fails too).
 #[test]
 fn a_bend_snaps_to_center_when_drawn_on_the_line_or_dragged_across_or_into_the_band() {
     let mut h = Harness::new();
@@ -322,7 +322,8 @@ fn a_bend_snaps_to_center_when_drawn_on_the_line_or_dragged_across_or_into_the_b
 
 /// A recorded small bend is never erased for being small: nudged one point down and back up it
 /// returns to its exact value. Fails before the fix: +500 nudged down became 128, inside the old
-/// 3-point band, and snapped to 0. Negative control: as above.
+/// 3-point band, and snapped to 0. Negative control: in `dragged`, snap any value that ends in the
+/// band (`(crossed || !band(old) || true)`).
 #[test]
 fn a_small_recorded_bend_survives_a_one_point_nudge_down_and_up() {
     let mut h = Harness::new();
