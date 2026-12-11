@@ -175,6 +175,23 @@ fn the_plan_lowers_a_connected_route_onto_a_bus() {
     assert!(s.busses.is_empty() && s.track(snare).unwrap().mixer.input == Route::None);
 }
 
+/// Decision 3a: a receiver copied alone is parked; copied with its source it follows the copy.
+#[test]
+fn copies_park_or_follow_their_source() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 1, "Snare");
+    let copy = receiver(&mut s, drums, 1, "Snare 2");
+    follow_copies(&mut s, &[(snare, copy)]);
+    assert!(s.track(copy).unwrap().audio_from.as_ref().unwrap().parked);
+    assert!(!s.track(snare).unwrap().audio_from.as_ref().unwrap().parked);
+    let drums2 = source(&mut s, "Drums 2");
+    let copy2 = receiver(&mut s, drums, 1, "Snare 3");
+    follow_copies(&mut s, &[(drums, drums2), (snare, copy2)]);
+    let a = s.track(copy2).unwrap().audio_from.clone().unwrap();
+    assert_eq!((a.track, a.parked), (drums2, false));
+}
+
 /// Decisions 1.5, 5.3 to 5.5: a parked route takes no output, so it counts for none of the source's
 /// refusals and notes (freeze, flatten, deactivate, Bounce in Place's note).
 #[test]

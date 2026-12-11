@@ -154,6 +154,20 @@ pub(crate) fn import_session_data(e: &mut Engine, path: &str, names: Option<Vec<
             tr.midi_from = Some(transit_model::MidiFrom { track, ..from });
         }
     }
+    // ADR 0068 decision 3a.4: a receiving track pasted with its source follows the copy; any other
+    // is parked, even when a track of the same name exists here. As for a MIDI route above, the
+    // donor's source id means nothing here: a parked route names the source's copy when the source
+    // came along, else an id of its own that names nothing here (never another track's, whose name
+    // its tip would show).
+    let donor_sources: Vec<(TrackId, TrackId)> =
+        out.iter().filter_map(|t| s.track(*t)?.audio_from.as_ref()?.source().map(|donor| (*t, donor))).collect();
+    transit_model::audio_from::follow_copies(s, &renamed);
+    for (t, donor) in donor_sources {
+        let track = renamed.iter().find(|(d, _)| *d == donor).map_or_else(|| TrackId(s.alloc()), |(_, here)| *here);
+        if let Some(a) = s.track_mut(t).and_then(|tr| tr.audio_from.as_mut()) {
+            a.track = track;
+        }
+    }
     s.edit.selected_tracks = out.clone();
     // An imported hardware insert whose send path is taken here comes in disabled.
     let disabled = transit_model::disable_hardware_conflicts(s);

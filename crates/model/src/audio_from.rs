@@ -523,6 +523,21 @@ pub fn audio_route_load_notes(s: &Session) -> Vec<String> {
     notes
 }
 
+/// Duplication and paste (decision 3a): `copies` maps each copied track's original id to its copy's
+/// id, for every track one command copied together. Each copy whose route's source was copied with
+/// it is re-pointed at the copied source (the same slot and output), so the copies form their own
+/// set; each copy whose source was not copied is parked. Copies without a route are left alone.
+pub fn follow_copies(s: &mut Session, copies: &[(TrackId, TrackId)]) {
+    for &(_, copy) in copies {
+        let Some(t) = s.track_mut(copy) else { continue };
+        let Some(a) = t.audio_from.as_mut() else { continue };
+        match a.source().and_then(|src| copies.iter().find(|(orig, _)| *orig == src)) {
+            Some(&(_, new_source)) if !a.parked => a.track = new_source,
+            _ => a.parked = true,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "audio_from_tests.rs"]
 mod tests;

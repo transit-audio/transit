@@ -339,6 +339,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
         (bool_or(p, "playlists", true), bool_or(p, "automation", true), bool_or(p, "inserts", true), bool_or(p, "sends", true));
     let s = e.session_mut();
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for t in tracks {
         let Some(idx) = s.track_index(t) else { continue };
         let Some(mut nt) = s.tracks.get(idx).cloned() else { continue };
@@ -370,8 +371,11 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             h.disabled = Some(why.clone());
         }
         out.push(nt.id);
+        copies.push((t, nt.id));
         s.tracks.insert((idx + 1).min(s.tracks.len()), nt);
     }
+    // ADR 0068 decision 3a: a copied receiving track follows its copied source, else it is parked.
+    transit_model::audio_from::follow_copies(s, &copies);
     s.edit.selected_tracks = out.clone();
     Ok(json!({"tracks": out}))
 }

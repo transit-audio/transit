@@ -213,3 +213,80 @@ fn deactivating_bounce_options_are_refused_for_a_source() {
     }
     assert_eq!(e.session().to_json().unwrap(), before);
 }
+
+/// Decision 3a: a receiving track duplicated alone is parked (the original keeps its route); a
+/// source duplicated alone gets no receivers; a source and its receivers duplicated together form
+/// their own set; undo removes the copies.
+#[test]
+fn duplicates_park_or_form_their_own_set() {
+    let (mut e, drums, ret, _) = engine();
+    take(&mut e, ret, drums, 2);
+    let dup = e.execute("track.duplicate", &json!({"tracks": [ret.0]})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+    assert_eq!(state(&e, dup), AudioRouteState::Parked);
+    assert!(matches!(state(&e, ret), AudioRouteState::Connected { .. }));
+    let i = e.session().track_index(dup).unwrap();
+    assert_eq!(e.session().audio_route_label(i).unwrap(), "No input");
+    assert_eq!(e.session().audio_route_tip(i).unwrap(), "Snare feeds Return");
+    assert!(e.undo());
+    assert!(e.session().track(dup).is_none());
+    let copies = e.execute("track.duplicate", &json!({"tracks": [drums.0, ret.0]})).unwrap()["tracks"].clone();
+    let (d2, r2) = (TrackId(copies[0].as_u64().unwrap()), TrackId(copies[1].as_u64().unwrap()));
+    let a = e.session().track(r2).unwrap().audio_from.clone().unwrap();
+    assert_eq!((a.track, a.parked), (d2, false), "the copy follows the copied source");
+    assert_eq!(e.session().track(ret).unwrap().audio_from.as_ref().unwrap().track, drums, "the original keeps its source");
+    let alone = e.execute("track.duplicate", &json!({"tracks": [drums.0]})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+    assert_eq!(transit_model::audio_from::receivers(e.session(), alone).count(), 0, "a source copied alone has no receivers");
+}
+
+/// Decision 3a.4: a receiving track imported without its source is parked, even beside a track of
+/// its source's name; imported with it, it follows the copy.
+#[test]
+fn an_imported_receiver_follows_its_source_or_is_parked() {
+    let dir = transit_test_support::TestDir::new("audio-route-import");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (donor_engine, drums, ret, _) = engine();
+    let mut donor_engine = donor_engine;
+    take(&mut donor_engine, ret, drums, 2);
+    let path = dir.join("donor.transit");
+    std::fs::write(&path, donor_engine.session().to_json().unwrap()).unwrap();
+    let mut s = Session::default();
+    s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums"));
+    let mut e = Engine::new(s);
+    let p = path.to_string_lossy().into_owned();
+    e.execute("file.import_session_data", &json!({"path": p, "tracks": ["Return"]})).unwrap();
+    let r = e.session().tracks.iter().find(|t| t.name.starts_with("Return")).unwrap().id;
+    assert_eq!(state(&e, r), AudioRouteState::Parked, "its source did not come along");
+    e.execute("file.import_session_data", &json!({"path": p, "tracks": ["Drums", "Return"]})).unwrap();
+    let pasted: Vec<&transit_model::Track> = e.session().tracks.iter().filter(|t| t.name.starts_with("Return")).collect();
+    let last = pasted.last().unwrap();
+    let a = last.audio_from.as_ref().unwrap();
+    assert!(!a.parked);
+    assert!(e.session().track(a.track).unwrap().name.starts_with("Drums") && a.track != e.session().tracks[0].id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Decision 3a.4 with ADR 0065's import rule: a receiving track imported without its source names
+/// no track here, even when the donor's source id is the id of an unrelated track in this session,
+/// so its tip never names that track.
+#[test]
+fn an_imported_parked_receiver_names_no_track_here() {
+    let dir = transit_test_support::TestDir::new("audio-route-import-id");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut donor, drums, ret, _) = engine();
+    take(&mut donor, ret, drums, 2);
+    let path = dir.join("donor.transit");
+    std::fs::write(&path, donor.session().to_json().unwrap()).unwrap();
+    let mut s = Session::default();
+    let keys = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Keys"));
+    s.track_mut(keys).unwrap().instrument = Some(Insert::new(PLUGIN));
+    assert_eq!(keys, drums, "the donor's source id is an unrelated track's id here");
+    let mut e = Engine::new(s);
+    e.execute("file.import_session_data", &json!({"path": path.to_string_lossy(), "tracks": ["Return"]})).unwrap();
+    let r = e.session().tracks.iter().find(|t| t.name.starts_with("Return")).unwrap().id;
+    assert_eq!(state(&e, r), AudioRouteState::Parked);
+    let a = e.session().track(r).unwrap().audio_from.clone().unwrap();
+    assert!(a.source().is_some_and(|id| e.session().track(id).is_none()), "names no track here: {a:?}");
+    let tip = e.session().audio_route_tip(e.session().track_index(r).unwrap()).unwrap();
+    assert_eq!(tip, "The track Snare came from is not in this session");
+    let _ = std::fs::remove_dir_all(&dir);
+}
