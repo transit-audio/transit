@@ -222,7 +222,10 @@ fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [transit_midi::Note])) -> 
             let ClipContent::Midi { sequence } = &mut c.content else { continue };
             // Only the visible notes (ADR 0052 decision 17): what the left edge hides is untouched.
             let (hidden, mut visible): (Vec<_>, Vec<_>) = std::mem::take(&mut sequence.notes).into_iter().partition(|x| hides && x.start < 0);
+            let before = visible.clone();
             f(&mut visible);
+            // Poly aftertouch follows the notes whose pitch changed (a transpose).
+            transit_midi::ops::follow_pitch_changes(&mut sequence.ctrls, &before, &visible);
             n += visible.len();
             sequence.notes = hidden;
             sequence.notes.extend(visible);

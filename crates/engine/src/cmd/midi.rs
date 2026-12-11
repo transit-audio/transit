@@ -327,12 +327,15 @@ fn pitch_edit(e: &mut Engine, p: &Value, command: &str, pitch: impl Fn(u8) -> u8
     if selected.iter().any(|&i| i >= seq.notes.len()) {
         return Err(bad(command, "index out of range"));
     }
+    let before = seq.notes.clone();
     let mut edited = Vec::with_capacity(selected.len());
     for i in selected {
         let note = &mut seq.notes[i];
         note.pitch = pitch(note.pitch);
         edited.push(*note);
     }
+    // Poly aftertouch follows the selected notes it belongs to; the rest of it stays.
+    transit_midi::ops::follow_pitch_changes(&mut seq.ctrls, &before, &seq.notes);
     seq.sort();
     Ok(json!({"notes": edited}))
 }
@@ -359,6 +362,9 @@ fn notes_constrain(e: &mut Engine, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod pitch_tests;
+
+#[cfg(test)]
+mod ctrl_follow_tests;
 
 #[cfg(test)]
 mod tests {

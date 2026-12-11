@@ -214,3 +214,30 @@ fn sequence_serde_round_trip() {
     let json = serde_json::to_string(&seq).unwrap();
     assert_eq!(serde_json::from_str::<Sequence>(&json).unwrap(), seq);
 }
+
+fn poly(tick: i64, channel: u8, key: u8) -> CtrlEvent {
+    CtrlEvent { tick, channel, kind: CtrlKind::PolyPressure(key), value: 50 }
+}
+
+#[test]
+fn follow_pitch_changes_moves_only_pressure_inside_the_span_on_the_channel_of_changed_notes() {
+    let before = vec![n(60, 0, 480), Note { channel: 1, ..n(60, 0, 480) }, n(64, 0, 480)];
+    let mut after = before.clone();
+    after[0].pitch = 62;
+    after[2].pitch = 127;
+    let mut ctrls = vec![poly(10, 0, 60), poly(10, 1, 60), poly(10, 0, 64), poly(480, 0, 60), poly(10, 0, 99)];
+    follow_pitch_changes(&mut ctrls, &before, &after);
+    let keys: Vec<_> = ctrls.iter().map(|c| c.kind).collect();
+    // Channel 0 key 60 and key 64 follow; channel 1 (note unchanged), the event at the note's end
+    // tick and the event no note owns stay.
+    assert_eq!(
+        keys,
+        vec![
+            CtrlKind::PolyPressure(62),
+            CtrlKind::PolyPressure(60),
+            CtrlKind::PolyPressure(127),
+            CtrlKind::PolyPressure(60),
+            CtrlKind::PolyPressure(99)
+        ]
+    );
+}
