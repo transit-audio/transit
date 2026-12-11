@@ -352,7 +352,7 @@ impl Continuations {
             let nt = new.track(st.id);
             let same = matches!((old.track(st.id), nt), (Some(o), Some(n)) if o.ticks_timebase == n.ticks_timebase);
             if !same {
-                clear_jumping(st, false);
+                clear_jumping(st);
             }
             match self.strips.binary_search_by_key(&st.id, |(id, _)| *id) {
                 Ok(i) => {
@@ -407,12 +407,28 @@ impl MixEngine {
     }
 }
 
-/// A clearing change on a strip that held an offset, or (`held`) whose MIDI ownership cursors were
-/// in force: what a samples-timebase MIDI track's clips sound was placed by the offset, and what a
-/// track holding cursors sounds may still owe offs its cursors would have sent, so its clip notes
-/// are released and its controllers chased, as at a seek. Then everything goes.
-pub(crate) fn clear_jumping(st: &mut Strip, held: bool) {
-    if st.cont.offset != 0 || held {
+/// A recording latch on a strip (ADR 0066 sections 5 and 7): its ownership and continuation go. A
+/// samples-timebase track that sat offset jumps ([`clear_jumping`]). A track whose cursors were in
+/// force may owe offs they would have sent, which the walk without them will not send (their notes'
+/// offs placed before the next block): at the next block exactly the clip notes the track no longer
+/// sounds across that block's start are released (the #556 edit release, against the cleared
+/// ownership) and its controllers chased (a controller backlog is not lost); a note it still
+/// sounds, on that track or any other, keeps sounding, so a punch-in cuts no held pad.
+pub(crate) fn clear_latched(st: &mut Strip) {
+    let held = st.own.holding();
+    st.own.clear();
+    if held && st.cont.offset == 0 {
+        st.edited = true;
+        st.chase = true;
+    }
+    clear_jumping(st);
+}
+
+/// A clearing change on a strip that held an offset: what a samples-timebase MIDI track's clips
+/// sound was placed by the offset, so its clip notes are released and its controllers chased, as
+/// at a seek. Then everything goes.
+pub(crate) fn clear_jumping(st: &mut Strip) {
+    if st.cont.offset != 0 {
         if let Some(i) = &mut st.instrument {
             match i.events.as_deref_mut() {
                 Some(e) => e.release_clips(&mut *i.plugin),

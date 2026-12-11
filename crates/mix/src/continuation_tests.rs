@@ -885,11 +885,12 @@ fn a_tempo_edit_after_the_playhead_continues_nothing_and_a_later_clip_edit_is_he
 
 /// Section 5 with section 3: a recording latch (a punch-in on the fly) while a MIDI track's
 /// ownership cursors are in force (an owed drain after a slowdown with a MIDI Track Offset) clears
-/// them, and the offs they still owed would never go: so the latch is a jump for that track, as
-/// for one that sat offset: its instrument path releases its clip notes and chases, and its
-/// external output reports the jump (it ends what it holds of the track and chases it). Base
-/// failure: neither (a note sounding then holds until the next jump). Control: `held` passed as
-/// false in `clear_continuation`, and `self.holding` dropped from `clear_latch`.
+/// them, and the offs they still owed would never go. Narrowed after review r2: the latch is no
+/// jump for that track (it sat at no offset); its instrument path releases, at the next block, the
+/// clip notes the track no longer sounds (the #556 edit release against the cleared ownership) and
+/// chases its controllers, and its external output reports a latch, not a jump (it ends only what
+/// the track no longer sounds). Base failure: neither (a note sounding then holds until the next
+/// jump). Control: `clear_latched` sets neither flag, and `self.holding` dropped from `clear_latch`.
 #[test]
 fn a_punch_in_during_an_owed_drain_releases_the_tracks_clip_notes() {
     use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
@@ -906,11 +907,105 @@ fn a_punch_in_during_an_owed_drain_releases_the_tracks_clip_notes() {
     live.play_to(sec(2.0), 256);
     live.tempo(&retimed(&s, 60.0));
     let strip = |live: &Live| {
-        live.rig.eng.plan.as_deref().unwrap().tables.strips.iter().find(|st| st.id == t).map(|st| (st.own.holding(), st.chase)).unwrap()
+        let plan = live.rig.eng.plan.as_deref().unwrap();
+        plan.tables.strips.iter().find(|st| st.id == t).map(|st| (st.own.holding(), st.edited, st.chase)).unwrap()
     };
     assert!(strip(&live).0, "the instrument path holds cursors (the 600 owed points drain)");
     assert!(live.rig.eng.external_midi().1.of(t).unwrap().holding(), "the external output holds cursors");
     live.rig.eng.clear_continuation();
-    assert_eq!(strip(&live), (false, true), "the latch released the clip notes and chases");
-    assert!(live.rig.eng.external_midi().1.of(t).unwrap().take_jumped(), "the external output jumps for the track");
+    assert_eq!(strip(&live), (false, true, true), "the latch releases what the track no longer sounds, and chases");
+    let (_, mut own) = live.rig.eng.external_midi();
+    let own = own.of(t).unwrap();
+    assert!(!own.take_jumped(), "no jump: the track sat at no offset");
+    assert!(own.take_latched(), "the external output ends what the track no longer sounds");
+}
+
+/// A fake instrument that keeps every MIDI message it is sent (notes as note-on and note-off
+/// messages, all-notes-off as controller 123).
+struct Hears {
+    inner: Box<dyn Plugin>,
+    heard: Arc<std::sync::Mutex<Vec<[u8; 3]>>>,
+}
+
+impl Plugin for Hears {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.inner.info()
+    }
+    fn prepare(&mut self, sr: f32, mb: usize, ch: usize) {
+        self.inner.prepare(sr, mb, ch);
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn set_param(&mut self, id: &str, v: f32) -> bool {
+        self.inner.set_param(id, v)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.inner.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        self.inner.process(io, frames);
+    }
+    fn note_on(&mut self, _offset: usize, note: u8, velocity: u8) {
+        self.heard.lock().unwrap().push([0x90, note, velocity]);
+    }
+    fn note_off(&mut self, _offset: usize, note: u8) {
+        self.heard.lock().unwrap().push([0x80, note, 0]);
+    }
+    fn midi(&mut self, _offset: usize, msg: [u8; 3]) {
+        self.heard.lock().unwrap().push(msg);
+    }
+    fn all_notes_off(&mut self) {
+        self.heard.lock().unwrap().push([0xB0, 123, 0]);
+    }
+}
+
+/// Section 5, the latch narrowed (review r2): a punch-in cuts no pad on a track whose cursors were
+/// in force. An instrument track holds a pad (a musical clip from 0 s, one note from 9.48 s) and a
+/// time-locked clip from 9 s; a tempo edit at 10 s (120 to 60 BPM) continues the time-locked clip,
+/// so the track holds cursors. A recording latch then clears them: the pad is still sounding where
+/// the track plays on, so it keeps sounding (no off, no all-notes-off) through the latch block and
+/// after. Base failure: the latch released every clip note of the track (the pad's off at once).
+/// Control: `clear_latched` jumps a holding track (`clear_jumping` with the release).
+#[test]
+fn a_punch_in_cuts_no_pad_on_a_track_whose_cursors_were_in_force() {
+    use transit_midi::{Note, Sequence};
+    use transit_model::Insert;
+    let mut s = Session { tempo: TempoMap::new(120.0, 4, 4).unwrap(), ..Session::default() };
+    let t = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    s.track_mut(t).unwrap().instrument = Some(Insert::new("clap:test.hears"));
+    // The pad's note from tick 18 200 (9.48 s at 120 BPM) to well after the edit.
+    let pad = vec![Note { pitch: 48, velocity: 100, release_velocity: 64, channel: 0, start: 18_200, length: 50_000 }];
+    let (pad_id, locked_id) = (s.new_clip_id(), s.new_clip_id());
+    let mut locked = Clip::midi(locked_id, "locked", sec(9.0), sec(20.0), Sequence::default());
+    locked.time_locked = true;
+    let clips = &mut s.track_mut(t).unwrap().playlist_mut().unwrap().clips;
+    clips.push(Clip::midi(pad_id, "pad", 0, sec(30.0), Sequence { notes: pad, ..Default::default() }));
+    clips.push(locked);
+    let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let hears = Hears { inner: transit_dsp::create("gain").unwrap(), heard: Arc::clone(&heard) };
+    let mut rig = crate::tests::PlanRig::new(512).fake(t, INSTRUMENT_SLOT, hears);
+    rig.publish(&s);
+    let mut pos = sec(9.0) / 512 * 512;
+    while pos < sec(10.0) {
+        rig.render(pos);
+        pos += 512;
+    }
+    assert!(heard.lock().unwrap().iter().any(|m| m[0] == 0x90 && m[1] == 48 && m[2] > 0), "the pad is sounding: {:?}", heard.lock().unwrap());
+    let new = retimed(&s, 60.0);
+    let at = converted(&s, &new, pos);
+    rig.publish(&new);
+    rig.eng.re_anchor(&s, pos, at);
+    rig.render(at);
+    let holding = |rig: &crate::tests::PlanRig| rig.eng.plan.as_deref().unwrap().tables.strips.iter().any(|st| st.id == t && st.own.holding());
+    assert!(holding(&rig), "the track holds cursors (its time-locked clip is continued)");
+    heard.lock().unwrap().clear();
+    rig.eng.clear_continuation();
+    for j in 1..=4 {
+        rig.render(at + 512 * j);
+    }
+    let got = std::mem::take(&mut *heard.lock().unwrap());
+    assert!(!holding(&rig), "the latch cleared the cursors");
+    let off = |m: &[u8; 3]| (m[0] & 0xF0 == 0x80 || (m[0] & 0xF0 == 0x90 && m[2] == 0)) && m[1] == 48;
+    assert!(!got.iter().any(|m| off(m) || (m[0] & 0xF0 == 0xB0 && m[1] == 123)), "the pad keeps sounding through the latch: {got:?}");
 }
