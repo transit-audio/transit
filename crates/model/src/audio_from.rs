@@ -18,7 +18,7 @@
 //! to its live instance: the mix gives an output it does not declare no buffer, so the receiving
 //! track plays silence, as a disconnected one does.
 
-use crate::{Session, TrackId};
+use crate::{BusId, Route, Session, Track, TrackId, TrackKind};
 
 /// The instance a route takes its output from (decision 1.5). In M1 to M5 only the instrument slot;
 /// from M6 an insert, by its saved key.
@@ -120,12 +120,212 @@ impl AudioFrom {
     }
 }
 
+/// Why `t` has no outputs to give (decision 1.4), `None` when it can be a source. The reasons are
+/// decision 1.6's; "it is not an instrument track" is the wording for the kinds the record gives no
+/// reason for (audio, aux, folder, master, VCA), as ADR 0065's source list words the same fact.
+/// Whether its instrument declares any extra output is the live instance's to say (the engine's
+/// output table), not this function's.
+#[must_use]
+pub fn source_problem(s: &Session, t: &Track) -> Option<&'static str> {
+    if t.is_rack() || s.rack_of(t).is_some() {
+        Some("it is a rack")
+    } else if t.external_instrument().is_some() {
+        Some("it holds an External Instrument")
+    } else if !matches!(t.kind, TrackKind::Instrument | TrackKind::Midi) {
+        Some("it is not an instrument track")
+    } else if t.freeze.is_some() {
+        Some("it is frozen")
+    } else if t.instrument.is_none() {
+        Some(ONE_OUTPUT)
+    } else {
+        None
+    }
+}
+
+/// Decision 1.6's reason for an instrument with no extra output.
+pub const ONE_OUTPUT: &str = "its instrument declares one output";
+
+/// Decision 1.6: "<track> has no extra outputs: <reason>".
+#[must_use]
+pub fn no_outputs_refusal(name: &str, reason: &str) -> String {
+    format!("{name} has no extra outputs: {reason}")
+}
+
+/// Decision 1.2: "Snare already feeds Drums Snare".
+#[must_use]
+pub fn taken_refusal(output: &str, taker: &str) -> String {
+    format!("{output} already feeds {taker}")
+}
+
+/// Decision 1.7: converting a receiving track to a folder.
+#[must_use]
+pub fn folder_refusal(name: &str) -> String {
+    format!("{name} takes an instrument output: clear its input first")
+}
+
+/// Why a receiving track hears nothing from its route (decision 3), apart from a loop cut, which is
+/// the route graph's, and an output the live instance does not declare, which only the host knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unresolved {
+    /// The source track is not in the session (deleted, or a hand-edited file).
+    SourceMissing,
+    /// The track names itself (a hand-edited file).
+    OwnSource,
+    /// The receiving track is not an aux track (a hand-edited file).
+    NotAux,
+    /// The source's slot is empty or holds a different plug-in than the route names.
+    Replaced,
+    /// The source cannot give outputs (decision 1.4), with decision 1.6's reason. A frozen source
+    /// (only from a hand-edited file) makes its routes inert (decision 5.3).
+    BadSource(&'static str),
+}
+
+/// The state of a track's route (decision 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioRouteState {
+    /// The track takes no instrument output.
+    None,
+    /// The route is parked (decisions 1.5, 3a): no input.
+    Parked,
+    /// The route is connected: `source` is the index of its source in [`Session::tracks`].
+    Connected { source: usize },
+    /// The route names a source it cannot resolve: no input.
+    Disconnected(Unresolved),
+}
+
+/// A track's effective input (decision 1.7): its route when it has one, else its `mixer.input`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EffectiveInput<'a> {
+    /// The track reads this route (a bus, hardware, the main mix or nothing): it takes no output.
+    Route(&'a Route),
+    /// The track takes `output` of the track at index `source`, connected.
+    Output { source: usize, output: &'a OutputKey },
+    /// The track has a route that feeds it nothing (parked or disconnected): no input.
+    Nothing,
+}
+
+impl EffectiveInput<'_> {
+    /// The bus the track reads, `None` when its effective input is not a bus.
+    #[must_use]
+    pub fn bus(&self) -> Option<BusId> {
+        match self {
+            EffectiveInput::Route(Route::Bus(b)) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
 impl Session {
+    /// The state of the route of the track at index `i` (see [`AudioRouteState`]).
+    #[must_use]
+    pub fn audio_route_state(&self, i: usize) -> AudioRouteState {
+        let Some(t) = self.tracks.get(i) else { return AudioRouteState::None };
+        let Some(from) = &t.audio_from else { return AudioRouteState::None };
+        if from.parked {
+            return AudioRouteState::Parked;
+        }
+        let Some(k) = from.source().and_then(|id| self.track_index(id)) else { return AudioRouteState::Disconnected(Unresolved::SourceMissing) };
+        if k == i {
+            return AudioRouteState::Disconnected(Unresolved::OwnSource);
+        }
+        if t.kind != TrackKind::Aux {
+            return AudioRouteState::Disconnected(Unresolved::NotAux);
+        }
+        let Some(src) = self.tracks.get(k) else { return AudioRouteState::Disconnected(Unresolved::SourceMissing) };
+        if let Some(reason) = source_problem(self, src).filter(|r| *r != ONE_OUTPUT) {
+            return AudioRouteState::Disconnected(Unresolved::BadSource(reason));
+        }
+        match &src.instrument {
+            Some(ins) if ins.plugin == from.plugin => AudioRouteState::Connected { source: k },
+            _ => AudioRouteState::Disconnected(Unresolved::Replaced),
+        }
+    }
+
+    /// The effective input of the track at index `i` (decision 1.7).
+    #[must_use]
+    pub fn effective_input(&self, i: usize) -> EffectiveInput<'_> {
+        let Some(t) = self.tracks.get(i) else { return EffectiveInput::Route(&Route::None) };
+        match (&t.audio_from, self.audio_route_state(i)) {
+            (None, _) => EffectiveInput::Route(&t.mixer.input),
+            (Some(from), AudioRouteState::Connected { source }) => EffectiveInput::Output { source, output: &from.output },
+            (Some(_), _) => EffectiveInput::Nothing,
+        }
+    }
+
+    /// The track that takes `output` of `source`'s slot `slot` by an unparked route, if any
+    /// (decision 1.2: an output feeds at most one track).
+    #[must_use]
+    pub fn output_taker(&self, source: TrackId, slot: SourceSlot, output: &OutputKey) -> Option<&Track> {
+        self.tracks.iter().find(|t| t.audio_from.as_ref().is_some_and(|a| !a.parked && a.names(source, slot, output)))
+    }
+
     /// Whether any track has the field (the `plugin_outputs` need, decision 1.5).
     #[must_use]
     pub fn has_audio_routes(&self) -> bool {
         self.tracks.iter().any(|t| t.audio_from.is_some())
     }
+
+    /// The input a person sees for the track at index `i`: "Drums · Snare" for a connected route,
+    /// `None` for a track without a route, and "No input" for a parked or disconnected one (its tip
+    /// is [`Session::audio_route_tip`]).
+    #[must_use]
+    pub fn audio_route_label(&self, i: usize) -> Option<String> {
+        let t = self.tracks.get(i)?;
+        let from = t.audio_from.as_ref()?;
+        Some(match self.audio_route_state(i) {
+            AudioRouteState::Connected { source } => {
+                format!("{} · {}", self.tracks.get(source).map_or("", |x| x.name.as_str()), output_name(&from.output))
+            }
+            _ => NO_INPUT.to_string(),
+        })
+    }
+
+    /// The tip a parked or disconnected receiving track shows (decisions 3 and 3a), and "Drums is
+    /// inactive" for a connected route whose source is inactive (connected but silent, decision 3's
+    /// table); `None` for any other connected route or a track without one.
+    #[must_use]
+    pub fn audio_route_tip(&self, i: usize) -> Option<String> {
+        let t = self.tracks.get(i)?;
+        let from = t.audio_from.as_ref()?;
+        let source = from.source().and_then(|id| self.track(id));
+        let src = source.map_or_else(|| format!("track {}", from.track), |x| x.name.clone());
+        match self.audio_route_state(i) {
+            AudioRouteState::None => None,
+            AudioRouteState::Connected { source } => self.tracks.get(source).filter(|x| x.inactive).map(|x| format!("{} is inactive", x.name)),
+            AudioRouteState::Parked => {
+                let taker = from.source().and_then(|id| self.output_taker(id, from.slot, &from.output));
+                Some(match (taker, source) {
+                    (Some(x), _) => format!("{} feeds {}", output_name(&from.output), x.name),
+                    (None, Some(_)) => format!("{} · {} is free: choose it again to take it", src, output_name(&from.output)),
+                    // Pasted from another session without its source (decision 3a.4).
+                    (None, None) => format!("The track {} came from is not in this session", output_name(&from.output)),
+                })
+            }
+            AudioRouteState::Disconnected(why) => Some(match why {
+                Unresolved::SourceMissing => "The track it took audio from was deleted".to_string(),
+                Unresolved::OwnSource => format!("{} cannot take audio from itself", t.name),
+                Unresolved::NotAux => format!("{} is not an aux track", t.name),
+                Unresolved::Replaced => format!("{src} no longer holds {}", plugin_name(&from.plugin)),
+                Unresolved::BadSource("it is frozen") => format!("{src} is frozen; unfreeze it to hear this output"),
+                Unresolved::BadSource(reason) => no_outputs_refusal(&src, reason),
+            }),
+        }
+    }
+}
+
+/// The input label of a track with no input.
+pub const NO_INPUT: &str = "No input";
+
+/// An output's name for a person: its declared name, else "Output <n>".
+#[must_use]
+pub fn output_name(o: &OutputKey) -> String {
+    if o.name.trim().is_empty() { format!("Output {}", o.number()) } else { o.name.clone() }
+}
+
+/// A plug-in id for a person: the part after the format prefix ("clap:org.x.drums" gives
+/// "org.x.drums").
+fn plugin_name(plugin: &str) -> &str {
+    plugin.split_once(':').map_or(plugin, |(_, rest)| rest)
 }
 
 #[cfg(test)]

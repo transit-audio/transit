@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
-use crate::{ChannelFormat, Insert, Route, TrackKind};
+use crate::{ChannelFormat, EdgeKind, Frozen, Insert, RouteNode, SourceId};
 
 pub(crate) const PLUGIN: &str = "clap:org.soundcraft.test.multi-out";
 
@@ -58,4 +58,77 @@ fn an_older_build_is_warned_by_the_need() {
     let older: Vec<&str> = Session::KNOWN_NEEDS.iter().copied().filter(|n| *n != "plugin_outputs").collect();
     assert_eq!(crate::unknown_needs(&v, &older), vec!["plugin_outputs".to_string()]);
     assert!(crate::unknown_needs(&v, &Session::KNOWN_NEEDS).is_empty());
+}
+
+#[test]
+fn states_follow_the_source() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 1, "Snare");
+    let i = s.track_index(snare).unwrap();
+    let k = s.track_index(drums).unwrap();
+    assert_eq!(s.audio_route_state(i), AudioRouteState::Connected { source: k });
+    assert!(matches!(s.effective_input(i), EffectiveInput::Output { source, .. } if source == k));
+    assert_eq!(s.audio_route_label(i).unwrap(), "Drums · Snare");
+    assert_eq!(s.audio_route_tip(i), None, "connected and playing: no tip");
+    // An inactive source: connected but silent, the label kept and the tip saying why.
+    s.track_mut(drums).unwrap().inactive = true;
+    assert_eq!(s.audio_route_state(i), AudioRouteState::Connected { source: k });
+    assert_eq!(s.audio_route_label(i).unwrap(), "Drums · Snare");
+    assert_eq!(s.audio_route_tip(i).unwrap(), "Drums is inactive");
+    s.track_mut(drums).unwrap().inactive = false;
+    // An emptied slot, then a different plug-in: disconnected, the field unchanged.
+    s.track_mut(drums).unwrap().instrument = None;
+    assert_eq!(s.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::Replaced));
+    s.track_mut(drums).unwrap().instrument = Some(Insert::new("clap:other"));
+    assert_eq!(s.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::Replaced));
+    assert_eq!(s.audio_route_label(i).unwrap(), NO_INPUT);
+    assert_eq!(s.audio_route_tip(i).unwrap(), "Drums no longer holds org.soundcraft.test.multi-out");
+    // The same plug-in again reconnects by its key.
+    s.track_mut(drums).unwrap().instrument = Some(Insert::new(PLUGIN));
+    assert_eq!(s.audio_route_state(i), AudioRouteState::Connected { source: k });
+    // A frozen source (a hand-edited file): inert.
+    s.track_mut(drums).unwrap().freeze = Some(Frozen { source: SourceId(9), start: 0, length: 10, hash: 0, revision: 0, latency: 0 });
+    assert_eq!(s.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::BadSource("it is frozen")));
+    assert_eq!(s.audio_route_tip(i).unwrap(), "Drums is frozen; unfreeze it to hear this output");
+    s.track_mut(drums).unwrap().freeze = None;
+    // The source deleted.
+    s.tracks.retain(|t| t.id != drums);
+    let i = s.track_index(snare).unwrap();
+    assert_eq!(s.audio_route_state(i), AudioRouteState::Disconnected(Unresolved::SourceMissing));
+    assert_eq!(s.audio_route_tip(i).unwrap(), "The track it took audio from was deleted");
+}
+
+/// The route graph: a connected route is an edge from the source to the receiver, which renders a
+/// layer later; the receiver's kept bus (never stored, but a plan or a hand edit could hold one) is
+/// not an input edge; a parked or disconnected route is no edge.
+#[test]
+fn a_connected_route_is_an_edge_and_the_bus_is_not() {
+    let mut s = Session::default();
+    let bus = s.add_bus("B", ChannelFormat::Stereo);
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 1, "Snare");
+    s.track_mut(snare).unwrap().mixer.input = Route::Bus(bus);
+    let (k, i) = (s.track_index(drums).unwrap(), s.track_index(snare).unwrap());
+    let g = s.route_graph();
+    assert!(g.edges().iter().any(|e| e.kind == EdgeKind::InstrumentOutput && e.from == RouteNode::Track(k) && e.to == RouteNode::Track(i)));
+    assert!(!g.edges().iter().any(|e| e.kind == EdgeKind::Input && e.to == RouteNode::Track(i)), "the effective input is the route");
+    let l = g.layering();
+    assert!(l.depth[i] > l.depth[k]);
+    s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().parked = true;
+    assert!(!s.route_graph().edges().iter().any(|e| e.kind == EdgeKind::InstrumentOutput));
+}
+
+/// A parked route whose source is not a track of this session (pasted from another session without
+/// it) says so, naming no track.
+#[test]
+fn a_parked_route_from_elsewhere_names_no_track() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 1, "Snare");
+    s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().parked = true;
+    let i = s.track_index(snare).unwrap();
+    assert_eq!(s.audio_route_tip(i).unwrap(), "Drums · Snare is free: choose it again to take it");
+    s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().track = TrackId(9999);
+    assert_eq!(s.audio_route_tip(i).unwrap(), "The track Snare came from is not in this session");
 }

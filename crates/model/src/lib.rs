@@ -59,7 +59,7 @@ mod track_group;
 mod unplaced_take;
 pub use unplaced_take::{PassId, UnplacedTake};
 
-pub use audio_from::{AudioFrom, OutputKey, SourceSlot};
+pub use audio_from::{AudioFrom, AudioRouteState, EffectiveInput, OutputKey, SourceSlot};
 pub use automation::{AutoParam, AutomationLane, AutomationMode, AutomationPoint};
 pub use clip::{
     Clip, ClipContent, ClipLoop, Fade, FadeShape, MAX_STRETCH, MIN_CYCLE, MIN_STRETCH, WholeFades, clip_load_note, is_clip_load_note, snap_stretch,
