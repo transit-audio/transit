@@ -844,7 +844,12 @@ fn prepare_audio(
             continue;
         }
         let not_placed = e.session().track(tid).is_none().then(|| "track was deleted".to_string());
+        // The pass ends where its end says, also when the file holds more: a pass punched out while
+        // playback continued ends at the record-off's applied frame, and its writer ran on until
+        // the take was collected (ADR 0069 section 1.5). What lies past the end stays in the file,
+        // hidden past the clip's edge. A pass ended by Stop has an end at or past its files.
         let frames = i64::try_from(got.frames()).unwrap_or(0);
+        let frames = end.map_or(frames, |end| frames.min(end.max(1)));
         let (pieces, merged, short) = take_pieces(start, pass, cycle, frames, end.unwrap_or(frames));
         let early_laps = (pieces.len() > 1).then(|| pieces.iter().filter(|p| p.at < 0).count());
         let (pieces, hidden) = from_bar_one(pieces);
@@ -1247,3 +1252,6 @@ mod converted_rate_take_tests;
 #[cfg(test)]
 #[path = "record_tests.rs"]
 mod record_tests;
+#[cfg(test)]
+#[path = "punch_out_audio_tests.rs"]
+mod punch_out_audio_tests;
