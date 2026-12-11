@@ -261,22 +261,27 @@ fn a_punch_in_over_an_existing_clip_whose_pedal_is_down() {
     assert_eq!(pedal_at(&heard, end + 2_000), 127, "the old pedal is still down after the take");
 }
 
-/// Two punches in one pass of playback: each take carries the player's own state at its `b`; the
-/// second's held pedal does not leak into the first. Control: one snapshot shared by both passes
-/// (the capture's clear at the second prepare removed).
+/// Two punches in one pass of playback, each with a state of its own: the first with the pedal
+/// down and the wheel at 40, the second with the pedal up and the wheel at 90. Each take starts
+/// with its own state; nothing of the first pass's snapshot reaches the second (its pedal would
+/// sound through the second take). Control: the capture keeping the snapshot across passes
+/// (`take_snapshot` cloning instead of taking, and the `clear` at the next prepare removed).
 #[test]
 fn two_punches_in_one_pass_each_start_with_their_own_state() {
     let (mut app, t, _dir) = playing();
-    let first = punch_in(&mut app, &[]);
+    let wheel = |value| Message::Control { cc: 1, value };
+    let first = punch_in(&mut app, &[held(t, 0, 1, pedal(127)), held(t, 0, 2, wheel(40))]);
     let end1 = punch_out(&mut app, first, &[(500, key(0, t, 60, true)), (1_000, key(0, t, 60, false))]);
     for _ in 0..8 {
         step_frames(&mut app, 256);
     }
-    let second = punch_in(&mut app, &[held(t, 0, 1, pedal(127))]);
+    let second = punch_in(&mut app, &[held(t, 0, 3, wheel(90))]);
     let end2 = punch_out(&mut app, second, &[(500, key(0, t, 62, true)), (1_000, key(0, t, 62, false))]);
     let heard = hear(&app, t, 0, end2 + 4_096);
-    assert_eq!(pedal_at(&heard, end1 - 10), 0, "the first take: no pedal");
-    assert_eq!(pedal_at(&heard, second.position.sample + 1_200), 127, "the second take: the pedal held at its b");
+    let (b1, b2) = (first.position.sample, second.position.sample);
+    assert!(end1 < b2, "two takes: {end1} {b2}");
+    assert_eq!((pedal_at(&heard, b1 + 600), value_at(&heard, b1 + 600, 0xB0, 1)), (127, Some(40)), "the first take: its own state");
+    assert_eq!((pedal_at(&heard, b2 + 600), value_at(&heard, b2 + 600, 0xB0, 1)), (0, Some(90)), "the second take: its own state");
     assert_eq!(pedal_at(&heard, end2 + 100), 0);
 }
 
