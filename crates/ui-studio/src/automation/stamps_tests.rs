@@ -2,12 +2,37 @@
 //! interface parts): a point of Volume, the trim lane or Mute waits for the mix's report of where
 //! its value took effect and is written there; dropped reports write nothing and say so once; a
 //! report under an older tempo map is retimed; nothing goes before the pass start; a report behind
-//! the previous one starts a new run. The reports come through the test seam
-//! (`Stamps::deliver`), as a Player's would.
+//! the previous one starts a new run; the lead-in rule holds only until a wrap or a Locate. The
+//! reports come through the test seam (`Stamps::deliver`), as a Player's would.
+//!
+//! Frames that report or move a control run with the clock held ([`T::held`]), so no write step
+//! falls between them and the report positions are the test's own.
 
 use super::*;
 use crate::automation::stamps::DROPPED_NOTE;
 use transit_mix::{StampLane, WriteStamp};
+
+impl T {
+    /// `n` frames in which no time passes: the simulated transport stands still, so no write step
+    /// falls in them (a value that changes is still named).
+    fn held(&mut self, n: usize) {
+        for _ in 0..n {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+                time: Some(self.time),
+                ..Default::default()
+            };
+            self.app.raw_input_hook(&mut raw);
+            let app = &mut self.app;
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            });
+            out.textures_delta.clear();
+            self.shapes = out.shapes;
+        }
+    }
+}
 
 /// A Write track whose Volume points come from reports, playing from `from`.
 fn stamped_pass(t: &mut T, from: i64) -> TrackId {
@@ -26,13 +51,13 @@ fn stamped_pass(t: &mut T, from: i64) -> TrackId {
 /// Moves the fader to `db` and lets the pass name it; the newest step's number.
 fn move_to(t: &mut T, a: TrackId, db: f32) -> u64 {
     t.app.run("mix.volume", json!({"tracks": [a.0], "db": db})).unwrap();
-    t.frames(2);
-    *t.app.auto.stamps.pending_serials().last().expect("a pending point")
+    t.held(2);
+    *t.app.auto.stamps.pending_for(a).last().expect("a pending point")
 }
 
 fn report(t: &mut T, a: TrackId, serial: u64, at: i64) {
     t.app.auto.stamps.deliver(WriteStamp { serial, track: a, lane: StampLane::Volume, at });
-    t.frames(1);
+    t.held(1);
 }
 
 /// P.8: a stamped lane writes nothing at the transport position; its point goes where the report
@@ -140,4 +165,89 @@ fn a_report_behind_the_previous_one_starts_a_new_run() {
         report(&mut t, a, s, at);
     }
     assert_eq!(t.points(a, &AutoParam::Volume), vec![(48_100, -3.0), (48_500, -4.0), (94_000, -1.0), (94_900, -2.0)]);
+}
+
+/// C1 (review of A1): the lead-in rule holds only until a wrap or a Locate. A pass begun at 60,000
+/// inside a cycle [48,000, 96,000): the end of lap 1 is reported at 94,500, then lap 2 at 48,100 and
+/// 48,600, before the pass start: real audio that played, written where it falls; and no point is
+/// added at the pass start (the lane had no lead-in report).
+///
+/// Fails before the fix: 48,100 and 48,600 are dropped as "before the start". Negative control: in
+/// `stamps::lead_in`, return `at < start` (the rule for the whole pass).
+#[test]
+fn after_a_wrap_points_before_the_pass_start_are_written_where_they_fall() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 60_000);
+    let start = t.app.auto.stamps.pass_start().unwrap();
+    assert!((60_000..62_000).contains(&start), "{start}");
+    for (db, at) in [(-1.0, 94_500), (-2.0, 48_100), (-3.0, 48_600)] {
+        let s = move_to(&mut t, a, db);
+        report(&mut t, a, s, at);
+    }
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(48_100, -2.0), (48_600, -3.0), (94_500, -1.0)], "no point at the start {start}");
+}
+
+/// C1, a backward Locate: a lane whose lead-in report (before the start, kept back) is followed by
+/// a report behind it (the stage reached the Locate) writes from there, with no point at the pass
+/// start; a lane whose first report comes after the transport jumped back has no lead-in at all.
+///
+/// Fails before the fix: every report below the start is dropped. Negative control: in
+/// `stamps::lead_in`, ignore the report behind the previous one (keep it back), then separately,
+/// ignore `jumped`.
+#[test]
+fn after_a_backward_locate_points_before_the_pass_start_are_written() {
+    // The lead-in report, then the Locate reaching the stage.
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 60_000);
+    let start = t.app.auto.stamps.pass_start().unwrap();
+    let lead = move_to(&mut t, a, -1.0);
+    report(&mut t, a, lead, start - 1_536);
+    assert!(t.points(a, &AutoParam::Volume).is_empty(), "the lead-in is kept back");
+    for (db, at) in [(-2.0, 50_100), (-3.0, 50_600)] {
+        let s = move_to(&mut t, a, db);
+        report(&mut t, a, s, at);
+    }
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(50_100, -2.0), (50_600, -3.0)], "written, nothing at the start {start}");
+    // The transport jumps back before the lane's first report.
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 60_000);
+    t.app.run("transport.locate", json!({"at": 50_000})).unwrap();
+    t.frames(2);
+    assert!(t.app.engine.transport.position < 60_000, "the Locate took");
+    for (db, at) in [(-2.0, 50_100), (-3.0, 50_600)] {
+        let s = move_to(&mut t, a, db);
+        report(&mut t, a, s, at);
+    }
+    assert_eq!(t.points(a, &AutoParam::Volume), vec![(50_100, -2.0), (50_600, -3.0)]);
+}
+
+/// C1 over three laps of the cycle [48,000, 96,000), the pass begun at 60,000 behind a latency of
+/// 1,536: only the lead-in report (58,464) is kept back; lap 1 begins at the pass start; every
+/// later lap writes its points below the start as well as above it, each where it is reported.
+///
+/// Fails before the fix: laps 2 and 3 lose everything in [48,000, 60,000) and gain a point at
+/// 60,000 each. Negative control: as above.
+#[test]
+fn a_ride_across_three_laps_writes_every_lap_where_it_played() {
+    let mut t = T::new();
+    let a = stamped_pass(&mut t, 60_000);
+    let start = t.app.auto.stamps.pass_start().unwrap();
+    let lead = move_to(&mut t, a, -1.0);
+    report(&mut t, a, lead, start - 1_536);
+    let laps: [&[(f32, i64)]; 3] = [
+        &[(-2.0, start + 100), (-3.0, 95_000)],
+        &[(-4.0, 95_900), (-5.0, 48_100), (-6.0, 59_000), (-7.0, 61_000), (-8.0, 95_500)],
+        &[(-9.0, 48_200), (-10.0, 59_500)],
+    ];
+    for (lap, reports) in laps.iter().enumerate() {
+        for &(db, at) in *reports {
+            let s = move_to(&mut t, a, db);
+            report(&mut t, a, s, at);
+            assert!(t.points(a, &AutoParam::Volume).contains(&(at, db)), "lap {}: {db} dB at {at}: {:?}", lap + 1, t.points(a, &AutoParam::Volume));
+        }
+    }
+    let pts = t.points(a, &AutoParam::Volume);
+    assert!(!pts.iter().any(|p| p.0 == start - 1_536), "the lead-in is never written: {pts:?}");
+    assert!(pts.iter().filter(|p| (48_000..60_000).contains(&p.0)).count() >= 3, "laps 2 and 3 below the start: {pts:?}");
+    assert!(!pts.contains(&(start, -5.0)) && !pts.contains(&(start, -9.0)), "no point at the start for a later lap: {pts:?}");
 }

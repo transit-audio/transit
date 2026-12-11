@@ -66,6 +66,7 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
             // A loop or a locate (forward: a new segment, so the skipped range is not cleared):
             // the next points start a new run. A stamped lane's runs follow its reports instead,
             // which reach the jump only when the audio does.
+            stamps::jump(app, pos < last);
             let stamped: Vec<(TrackId, String)> = app.auto.last.keys().filter(|k| app.auto.stamps.stamped(k)).cloned().collect();
             app.auto.last.retain(|k, _| stamped.contains(k));
             app.auto.last_v.retain(|k, _| stamped.contains(k));

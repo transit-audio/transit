@@ -17,9 +17,14 @@
 //!   since (a tempo edit while writing), the point on a bar-timebase track is moved by the same
 //!   retime the edit applied to the lane's points (`retime::Conversion`, the old map's tick at the
 //!   new map's sample); a samples-timebase track's point keeps its sample.
-//! - **Before the pass start** (the drawn playhead where the pass began, at least 0): a point
-//!   reported before it is not written; the first point of that lane at or after it is also
-//!   written once at the pass start, so the ride begins exactly there.
+//! - **Before the pass start** (the drawn playhead where the pass began, at least 0), during the
+//!   pass's lead-in only: a point reported before the start while the stage still reads the audio
+//!   from before Play is not written, and the first point of that lane at or after the start is
+//!   also written once at the start, so the ride begins exactly there. The lead-in of a lane ends
+//!   at its first report at or after the start, or at a report behind its previous one (the stage
+//!   reached a loop wrap or a Locate); a lane with no report before the transport first jumped back
+//!   has none. After that every report is written where it falls: after a wrap or a Locate the
+//!   reads give the true source positions, so a report before the start is audio that played.
 //! - **Runs.** A report behind the lane's previous one (a loop wrap or a Locate reaching the
 //!   stage) starts a new run, and one more than [`super::WRITE_GAP_STEPS`] write steps ahead
 //!   starts a new segment, as the transport's jumps do for the lanes stamped by the interface.
@@ -68,6 +73,11 @@ pub(crate) struct Stamps {
     start: Option<Samples>,
     /// Lanes that had a point before the pass start, waiting for their first point at or after it.
     before_start: HashSet<(TrackId, String)>,
+    /// Per lane: the last report kept back during the lead-in; the lanes whose lead-in has ended.
+    lead_last: HashMap<(TrackId, String), Samples>,
+    led: HashSet<(TrackId, String)>,
+    /// The transport jumped back (a loop wrap or a Locate) during the pass.
+    jumped: bool,
     /// The ring's dropped count when the pass began, and whether the pass said so.
     dropped_at_start: u64,
     said: bool,
@@ -110,6 +120,12 @@ impl Stamps {
     pub(crate) fn pass_start(&self) -> Option<Samples> {
         self.start
     }
+
+    /// The step numbers of `track`'s pending points, oldest first (tests).
+    #[cfg(test)]
+    pub(crate) fn pending_for(&self, track: TrackId) -> Vec<u64> {
+        self.pending.iter().filter(|p| p.track == track).map(|p| p.serial).collect()
+    }
 }
 
 /// The lane the mix stamps for `lane` on `t`, if it stamps it and a Player is open to report it.
@@ -138,6 +154,13 @@ pub(super) fn begin(app: &mut StudioApp) {
     app.auto.stamps.start = Some(app.engine.transport.position.max(0));
     app.auto.stamps.dropped_at_start = dropped(app);
     app.auto.stamps.said = false;
+    app.auto.stamps.jumped = false;
+}
+
+/// The transport jumped (`back`: a loop wrap or a backward Locate): a lane whose first report
+/// comes after a backward jump has no lead-in.
+pub(super) fn jump(app: &mut StudioApp, back: bool) {
+    app.auto.stamps.jumped |= back;
 }
 
 /// The pass ended: points still pending are not written, nothing stays named.
@@ -148,6 +171,9 @@ pub(super) fn end(app: &mut StudioApp) {
     st.last_x.clear();
     st.release_after.clear();
     st.before_start.clear();
+    st.lead_last.clear();
+    st.led.clear();
+    st.jumped = false;
     st.start = None;
     app.engine.set_writing(0, &[]);
 }
@@ -245,11 +271,11 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
     }
     let step = s.sample_rate.samples(WRITE_STEP_S);
     let start = app.auto.stamps.start.unwrap_or(0);
-    if at < start {
+    if lead_in(&mut app.auto.stamps, &key, at, start) {
         app.auto.stamps.before_start.insert(key);
         return;
     }
-    let first = app.auto.stamps.before_start.remove(&key);
+    let first = app.auto.stamps.before_start.remove(&key) && at >= start;
     if first {
         // The ride begins exactly at the pass start, holding the value of its first point there.
         forget_run(app, &key);
@@ -268,6 +294,28 @@ fn place(app: &mut StudioApp, x: WriteStamp) {
         app.auto.stamps.last_x.remove(&key);
         forget_run(app, &key);
     }
+}
+
+/// Whether a report of lane `key` at `at` falls in the pass's lead-in, before the pass start while
+/// the stage still reads the audio from before Play (kept back, not written). The lead-in ends at
+/// the lane's first report at or after the start, or at a report behind its previous one (the
+/// stage reached a wrap or a Locate); a lane whose first report comes after the transport jumped
+/// back has none.
+fn lead_in(st: &mut Stamps, key: &(TrackId, String), at: Samples, start: Samples) -> bool {
+    if at >= start || st.led.contains(key) {
+        st.led.insert(key.clone());
+        return false;
+    }
+    match st.lead_last.get(key).copied() {
+        Some(prev) if at < prev => {}
+        None if st.jumped => {}
+        _ => {
+            st.lead_last.insert(key.clone(), at);
+            return true;
+        }
+    }
+    st.led.insert(key.clone());
+    false
 }
 
 /// The lane's next point starts a new run: nothing between its last point and the next is cleared.
