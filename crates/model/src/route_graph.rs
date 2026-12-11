@@ -956,6 +956,9 @@ pub fn new_cycle(before: &Session, after: &Session) -> Option<Vec<TrackId>> {
 mod midi;
 pub(crate) use midi::midi_loop_notes;
 
+#[path = "route_graph_solo.rs"]
+mod solo;
+
 #[cfg(test)]
 mod tests {
     use super::*;
