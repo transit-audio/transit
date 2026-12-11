@@ -106,7 +106,7 @@ impl Consumer {
     /// An adoption of `new` after `old` (the shells of `new`, the cursors carried).
     fn adopt(&mut self, old: &Session, new: &Session) {
         let mut shell = MidiOwnership::prepare(new, new.track(self.t).unwrap(), self.rack);
-        self.own.carry_into(&mut shell, old, new, self.t);
+        self.own.carry_into(&mut shell, old, new, self.t, 0);
         self.own = shell;
     }
 

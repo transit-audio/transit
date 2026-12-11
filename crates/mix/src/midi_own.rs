@@ -27,11 +27,12 @@
 //! block is bounded by the clips' events in the spans walked.
 
 use super::*;
-use crate::continuation::ClipFinder;
+use crate::continuation::{ClipFinder, next_clip};
 use crate::midi::{
     ClipEvent, Destination, RANK_LAST, Rtp, Seed, grid_start, midi_loop_frame, midi_offset, note_spans, pedal_slot_cc, pedal_state_before,
     played_note, visit_clip,
 };
+use crate::midi_entry::MidiEntry;
 use transit_model::ClipId;
 
 /// Events a window of [`WINDOW`] frames may carry at most (ADR 0057).
@@ -70,6 +71,9 @@ struct Cursor {
     /// For a cursor a re-anchor made: its value then, and the last tick from the clip's start that
     /// the re-anchor's plan placed before its boundary R' (the note-owed-whole test).
     made: Option<(Option<ClipKey>, i64)>,
+    /// The clip is continued by an entry, or was (section 7): the ordinary walk neither sends nor
+    /// owes its events until the next clearing change. Carried with the cursor by clip identity.
+    quiet: bool,
 }
 
 impl Cursor {
@@ -152,6 +156,21 @@ pub struct MidiOwnership {
     /// A recording latch cleared a time offset that was not 0, so the track's clip events jump: the
     /// external output releases what it holds of the track and chases it, as at a jump.
     jumped: bool,
+    /// The continued time-locked MIDI clips (ADR 0066 sections 3 and 7; at most two, as a
+    /// crossfade's): each placed by its own fractional base ([`crate::midi_entry`]), its clip's
+    /// cursor quiet for the ordinary walk.
+    entries: [Option<MidiEntry>; 2],
+}
+
+/// How the owned walk reads one clip slot.
+#[derive(Clone, Copy)]
+enum Route {
+    /// The shared whole-tick walk.
+    Ordinary,
+    /// The clip's entry.
+    Entry(MidiEntry),
+    /// Suppressed: an entry ended, the clip stays silent until the next clearing change.
+    Quiet,
 }
 
 /// An event as the owned walk sees it.
@@ -211,13 +230,15 @@ fn tracks<'a>(s: &'a Session, t: &'a Track, rack: bool) -> [(Option<&'a Track>, 
 
 /// Visits every event of `t` (and of its rack, when the consumer plays it) that `s` places in
 /// `lo..hi`, as [`Item`]s in visit order: the track's own clips, then its rack's; each clip once, in
-/// playlist order.
+/// playlist order, each read by its route (an entry's fractional base, or the shared walk).
+/// `route` is read before each clip, so `f` may change the state between clips.
 fn visit_items<S>(
     s: &Session,
     t: &Track,
     (own, with_rack): (usize, bool),
     (lo, hi): (Samples, Samples),
     st: &mut S,
+    route: &impl Fn(&S, usize) -> Route,
     f: &mut impl FnMut(&mut S, Item),
 ) {
     let sr = s.sample_rate;
@@ -229,21 +250,28 @@ fn visit_items<S>(
         let dest = if rack { Destination::INTERNAL } else { Destination::of(track) };
         for (i, clip) in track.clips().iter().enumerate() {
             let slot = first + i;
-            let base = s.tempo.samples_to_ticks(clip.start, sr);
-            let tick = |at: Samples| s.tempo.samples_to_ticks(at, sr).saturating_sub(base);
-            visit_clip(s, track, clip, dest, lo.saturating_sub(o), hi.saturating_sub(o), &mut |at, pair_at, seed, event| {
-                let pair = seed.partner(at == pair_at).map(|p| ClipKey { tick: tick(pair_at), seed: p });
-                let item = Item {
-                    at: at.saturating_add(o),
-                    key: ClipKey { tick: tick(at), seed },
-                    pair,
-                    pair_at: pair_at.saturating_add(o),
-                    slot,
-                    rack,
-                    event,
-                };
+            let route = route(st, slot);
+            if matches!(route, Route::Quiet) {
+                continue;
+            }
+            let mut push = |at: Samples, tick: i64, pair_at: Samples, pair_tick: i64, seed: Seed, event: ClipEvent| {
+                let pair = seed.partner(at == pair_at).map(|p| ClipKey { tick: pair_tick, seed: p });
+                let item =
+                    Item { at: at.saturating_add(o), key: ClipKey { tick, seed }, pair, pair_at: pair_at.saturating_add(o), slot, rack, event };
                 f(st, item);
-            });
+            };
+            let (from, to) = (lo.saturating_sub(o), hi.saturating_sub(o));
+            match route {
+                // A continued time-locked clip, placed by its entry's fractional base.
+                Route::Entry(e) => crate::midi_entry::visit(s, track, clip, &e, dest, from, to, &mut push),
+                _ => {
+                    let base = s.tempo.samples_to_ticks(clip.start, sr);
+                    let tick = |at: Samples| s.tempo.samples_to_ticks(at, sr).saturating_sub(base);
+                    visit_clip(s, track, clip, dest, from, to, &mut |at, pair_at, seed, event| {
+                        push(at, tick(at), pair_at, tick(pair_at), seed, event)
+                    });
+                }
+            }
         }
     }
 }
@@ -264,6 +292,7 @@ fn walk<S>(
     from: Samples,
     until: Samples,
     st: &mut S,
+    route: impl Fn(&S, usize) -> Route,
     keep: impl Fn(&S, &Item) -> bool,
     mut each: impl FnMut(&mut S, Item) -> bool,
 ) -> bool {
@@ -273,7 +302,7 @@ fn walk<S>(
     let (mut lo, mut hi) = (from, until);
     while lo < until {
         let (mut used, mut overflow) = (0usize, false);
-        visit_items(s, t, n, (lo, hi), st, &mut |st, item| {
+        visit_items(s, t, n, (lo, hi), st, &route, &mut |st, item| {
             if !keep(st, &item) {
                 return;
             }
@@ -294,7 +323,7 @@ fn walk<S>(
             // again, so an event sent in this sample is not sent twice.
             let mut stopped = false;
             for rank in 0..=RANK_LAST {
-                visit_items(s, t, n, (lo, hi), st, &mut |st, item| {
+                visit_items(s, t, n, (lo, hi), st, &route, &mut |st, item| {
                     if stopped || item.key.seed.rank() != rank || !keep(st, &item) {
                         return;
                     }
@@ -342,6 +371,27 @@ impl MidiOwnership {
         self.retired = [0; 2];
         self.time_offset = 0;
         self.jumped = false;
+        self.entries = [None; 2];
+    }
+
+    /// The entry continuing the clip of `slot`, if any.
+    fn entry(&self, slot: usize) -> Option<&MidiEntry> {
+        self.entries.iter().flatten().find(|e| e.slot == slot)
+    }
+
+    /// How the walk reads the clip of `slot`.
+    fn route(&self, slot: usize) -> Route {
+        match self.entry(slot) {
+            Some(e) => Route::Entry(*e),
+            None if matches!(self.slots.get(slot), Some(Some(c)) if c.quiet) => Route::Quiet,
+            None => Route::Ordinary,
+        }
+    }
+
+    /// A continued or suppressed clip keeps the cursors in force until the next clearing change:
+    /// the plain path (today's walk) would sound a suppressed clip again.
+    fn keeps(&self) -> bool {
+        self.entries.iter().any(Option::is_some) || self.slots.iter().flatten().any(|c| c.quiet)
     }
 
     /// A recording latch on the external output (ADR 0066 sections 5 and 7): [`Self::clear`], and
@@ -378,13 +428,25 @@ impl MidiOwnership {
     /// the old plan placed before `was` (a clip the old plan did not hold: at its last event before
     /// `at` under the new one), recording that value and the last tick `new` places before `at` for
     /// the note-owed-whole test; a clip with a cursor keeps it unchanged, except that a time-locked
-    /// clip's moves up to its last event before `at` under `new`. A track on the samples
+    /// clip's that is not continued moves up to its last event before `at` under `new`. A
+    /// time-locked clip sounding at `was` gets an entry (at most two), and an entry already there
+    /// keeps its read point under the new map ([`crate::midi_entry`]). A track on the samples
     /// timebase reads its material at a position that does not jump: nothing changes side there.
     pub(crate) fn re_anchor(&mut self, old: &Session, new: &Session, t: &Track, was: Samples, at: Samples) {
         if !t.ticks_timebase {
             return;
         }
         let own = self.own;
+        {
+            let lists = Lists::of(new, t);
+            for e in self.entries.iter_mut().flatten() {
+                if let Some((track, _, _)) = lists.slot(own, e.slot) {
+                    e.rebase(old, new, midi_offset(new, track), was, at);
+                }
+            }
+        }
+        // An edit after the playhead moves nothing (rule 1.5): nothing new is continued.
+        let made = was != at && self.make_entries(old, new, t, was, at);
         // The old plan's own and rack tracks, looked up once.
         let old_own = old.track(t.id);
         let old_rack = old_own.and_then(|ot| old.rack_of(ot)).map(|(r, _)| r);
@@ -406,17 +468,17 @@ impl MidiOwnership {
             Some((clip.id, then, last_tick_before(new, clip, midi_offset(new, track), at)))
         };
         let changes = (0..self.slots.len()).filter_map(&mut place).any(|(_, then, now)| then.is_some_and(|then| then != now));
-        if !changes && !self.holding {
+        if !changes && !self.holding && !made {
             return;
         }
         for slot in 0..self.slots.len() {
             if let Some(Some(cursor)) = self.slots.get_mut(slot) {
-                // A time-locked clip's cursor follows the newest playhead (the interim of revision
-                // 6 while its entries are unbuilt): under this plan its start tick moved again, and
-                // nothing of it the new playhead has passed is sent late. Never moved back, so
-                // nothing is sent twice; a note whose off it passes is released by the #556 edit
-                // release (the off is no longer owed).
-                if let Some((track, clip, _)) = lists.slot(own, slot).filter(|(_, c, _)| c.time_locked) {
+                // A time-locked clip that is not continued (it did not sound at the boundary, or
+                // both entry slots were taken) has its cursor follow the newest playhead: under this
+                // plan its start tick moved again, and nothing of it the new playhead has passed is
+                // sent late (revision 6). Never moved back, so nothing is sent twice; a note whose off
+                // it passes is released by the #556 edit release (the off is no longer owed).
+                if let Some((track, clip, _)) = lists.slot(own, slot).filter(|(_, c, _)| c.time_locked && !cursor.quiet) {
                     cursor.advance(ClipKey::through(last_tick_before(new, clip, midi_offset(new, track), at)));
                 }
                 continue;
@@ -425,15 +487,66 @@ impl MidiOwnership {
             let cursor = match then {
                 Some(then) => {
                     let sent = Some(ClipKey::through(then));
-                    Cursor { id, sent, made: Some((sent, now)) }
+                    Cursor { id, sent, made: Some((sent, now)), quiet: false }
                 }
-                None => Cursor { id, sent: Some(ClipKey::through(now)), made: None },
+                None => Cursor { id, sent: Some(ClipKey::through(now)), made: None, quiet: false },
             };
             if let Some(c) = self.slots.get_mut(slot) {
                 *c = Some(cursor);
             }
         }
+        self.refresh(new, t, at);
         self.holding = true;
+    }
+
+    /// Inside a re-anchor (`old` played to `was`, `new` plays on from `at`): each time-locked MIDI
+    /// clip of `t` (and of its rack, for a consumer that plays it) sounding at `was` under `old` that
+    /// has no entry and is not suppressed gets one while a slot is free (the first two in playlist
+    /// order), and its cursor is set quiet: a cursor it had is kept (what it sent stays sent); a clip
+    /// without one gets one at its last event the old plan placed before `was` (section 3: those
+    /// were sent). Whether an entry was made.
+    fn make_entries(&mut self, old: &Session, new: &Session, t: &Track, was: Samples, at: Samples) -> bool {
+        let Some(ot) = old.track(t.id) else { return false };
+        let (own, lists, olists) = (self.own, Lists::of(new, t), Lists::of(old, ot));
+        let mut finders = [ClipFinder::default(); 2];
+        let mut made = false;
+        for slot in 0..self.slots.len() {
+            let Some((track, clip, rack)) = lists.slot(own, slot) else { continue };
+            if !clip.time_locked || self.entry(slot).is_some() || matches!(self.slots.get(slot), Some(Some(c)) if c.quiet) {
+                continue;
+            }
+            let Some(free) = self.entries.iter().position(Option::is_none) else { break };
+            let Some(otrack) = (if rack { olists.rack } else { Some(olists.own) }) else { continue };
+            let i = if rack { slot - own } else { slot };
+            let Some((_, oc)) = finders.get_mut(usize::from(rack)).and_then(|f| f.find(otrack.clips(), i, clip.id)) else { continue };
+            let o_old = midi_offset(old, otrack);
+            let Some(entry) = MidiEntry::make(old, oc, o_old, was, new, midi_offset(new, track), at, slot) else { continue };
+            if let Some(e) = self.entries.get_mut(free) {
+                *e = Some(entry);
+            }
+            match self.slots.get_mut(slot) {
+                Some(Some(c)) => c.quiet = true,
+                Some(none) => {
+                    let sent = Some(ClipKey::through(last_tick_before(old, oc, o_old, was)));
+                    *none = Some(Cursor { id: clip.id, sent, made: None, quiet: true });
+                }
+                None => continue,
+            }
+            made = true;
+        }
+        made
+    }
+
+    /// Each entry against the plan in force `s` (its track `t`) from render position `at`: where the
+    /// next clip of its playlist begins (the rule the audio entries share, [`next_clip`]).
+    fn refresh(&mut self, s: &Session, t: &Track, at: Samples) {
+        let (own, lists) = (self.own, Lists::of(s, t));
+        let held = self.entries.map(|e| e.map(|e| e.id));
+        for e in self.entries.iter_mut().flatten() {
+            if let Some((track, _, _)) = lists.slot(own, e.slot) {
+                e.until = next_clip(track.clips(), &held, at.saturating_sub(midi_offset(s, track)));
+            }
+        }
     }
 
     /// The ownership the adopted plan's `shell` takes over from `self` (adoption, audio thread):
@@ -441,8 +554,10 @@ impl MidiOwnership {
     /// with the same musical content (by identity); the cursor of a clip that is gone or whose
     /// content differs is retired: its backlog discarded, the pedals it held down released at the
     /// next block. A change of the track's real-time properties or MIDI Track Offset retires every
-    /// cursor. Bounded by the clips holding cursors and their events.
-    pub(crate) fn carry_into(&self, shell: &mut MidiOwnership, old: &Session, new: &Session, id: TrackId) {
+    /// cursor. An entry goes on with its clip's cursor (at the clip's slot in `new`), its next-clip
+    /// limit taken against `new` from render position `at`; a retired clip's entry ends there.
+    /// Bounded by the clips holding cursors and their events.
+    pub(crate) fn carry_into(&self, shell: &mut MidiOwnership, old: &Session, new: &Session, id: TrackId, at: Samples) {
         shell.window = self.window;
         shell.last_owed = self.last_owed;
         shell.retired = self.retired;
@@ -476,6 +591,11 @@ impl MidiOwnership {
                         *c = Some(*cursor);
                         shell.holding = true;
                     }
+                    if let (Some(e), Some(free)) = (self.entry(slot), shell.entries.iter().position(Option::is_none))
+                        && let Some(e2) = shell.entries.get_mut(free)
+                    {
+                        *e2 = Some(e.at_slot(to));
+                    }
                 }
                 None => {
                     // Retired (section 3, revision 8): the pedals it held down go up at the next block.
@@ -495,6 +615,7 @@ impl MidiOwnership {
                 }
             }
         }
+        shell.refresh(new, nt, at);
     }
 
     /// While cursors are in force, a clip a later plan added (or a retired one) is owned from the
@@ -508,7 +629,7 @@ impl MidiOwnership {
             let Some((track, clip, _)) = lists.slot(self.own, slot) else { continue };
             let sent = Some(ClipKey::through(last_tick_before(s, clip, midi_offset(s, track), pos)));
             if let Some(c) = self.slots.get_mut(slot) {
-                *c = Some(Cursor { id: clip.id, sent, made: None });
+                *c = Some(Cursor { id: clip.id, sent, made: None, quiet: false });
             }
         }
     }
@@ -522,9 +643,14 @@ impl MidiOwnership {
             let Some(cursor) = cursor else { continue };
             let Some((track, clip, _)) = lists.slot(self.own, slot) else { continue };
             let o = midi_offset(s, track);
-            let at = match cursor.sent {
-                None => clip.start.min(grid_start(s, clip)),
-                Some(k) => {
+            let at = match (self.entry(slot), cursor.sent) {
+                // A continued clip: placed by its entry.
+                (Some(e), Some(k)) => e.at(s, k.tick as f64).saturating_sub(1),
+                (Some(e), None) => e.at(s, e.first_tick() as f64),
+                // A suppressed clip owes nothing.
+                (None, _) if cursor.quiet => continue,
+                (None, None) => clip.start.min(grid_start(s, clip)),
+                (None, Some(k)) => {
                     let base = s.tempo.samples_to_ticks(clip.start, sr);
                     s.tempo.tick_to_samples(base.saturating_add(k.tick), sr).saturating_sub(1)
                 }
@@ -539,22 +665,40 @@ impl MidiOwnership {
         let sr = s.sample_rate;
         let lists = Lists::of(s, t);
         self.slots.iter().enumerate().all(|(slot, cursor)| {
-            let Some(Cursor { sent: Some(k), .. }) = cursor else { return true };
+            let Some(Cursor { sent: Some(k), quiet, .. }) = cursor else { return true };
             let Some((track, clip, _)) = lists.slot(self.own, slot) else { return true };
-            let base = s.tempo.samples_to_ticks(clip.start, sr);
-            s.tempo.tick_to_samples(base.saturating_add(k.tick).saturating_add(1), sr).saturating_add(midi_offset(s, track)) <= pos
+            let next = match self.entry(slot) {
+                Some(e) => e.at(s, k.tick.saturating_add(1) as f64),
+                None if *quiet => return true,
+                None => s.tempo.tick_to_samples(s.tempo.samples_to_ticks(clip.start, sr).saturating_add(k.tick).saturating_add(1), sr),
+            };
+            next.saturating_add(midi_offset(s, track)) <= pos
         })
     }
 
     /// After a block whose events up to `end` all went: a clip's cursor moves up to its last tick
     /// wholly before `end` (keeping the owed walk of later blocks short); never back.
+    /// An entry whose end lies before `end` has sent everything it sends (its clip stays
+    /// suppressed) and goes.
     fn settle(&mut self, s: &Session, t: &Track, end: Samples) {
         let (own, lists) = (self.own, Lists::of(s, t));
+        let entries = self.entries;
         for (slot, cursor) in self.slots.iter_mut().enumerate() {
             let Some(cursor) = cursor else { continue };
             let Some((track, clip, _)) = lists.slot(own, slot) else { continue };
-            let last = last_tick_before(s, clip, midi_offset(s, track), end).saturating_sub(1);
-            cursor.advance(ClipKey::through(last));
+            let o = midi_offset(s, track);
+            let last = match entries.iter().flatten().find(|e| e.slot == slot) {
+                Some(e) => e.last_tick_before(s, end.saturating_sub(o)),
+                None if cursor.quiet => continue,
+                None => last_tick_before(s, clip, o, end),
+            };
+            cursor.advance(ClipKey::through(last.saturating_sub(1)));
+        }
+        for e in self.entries.iter_mut() {
+            let ended = e.is_some_and(|e| lists.slot(own, e.slot).is_none_or(|(track, _, _)| e.stop(s).saturating_add(midi_offset(s, track)) < end));
+            if ended {
+                *e = None;
+            }
         }
     }
 
@@ -642,6 +786,7 @@ pub(crate) fn owned_events(
                 from,
                 pos,
                 &mut state,
+                |(o, _), slot| o.route(slot),
                 |(o, _), item| keep(o, item),
                 |(o, room), item| {
                     *room.2 = true;
@@ -670,7 +815,7 @@ pub(crate) fn owned_events(
             return;
         }
         let window_passed = own.last_owed.is_none_or(|f| frame >= f.saturating_add(WINDOW));
-        if !found && window_passed && own.sent_behind(s, t, pos) {
+        if !found && window_passed && own.sent_behind(s, t, pos) && !own.keeps() {
             own.clear();
         }
     }
@@ -682,20 +827,30 @@ pub(crate) fn owned_events(
         // The block's own events count in the window too (section 3: "the block's other events
         // counted"): one the window has no room for at its frame stops the walk, and it and the
         // track's later events become owed at the next block, in order.
-        let all_went = walk(s, t, n, pos, end, own, keep, |o, item| {
-            let at = usize::try_from(item.at - pos).unwrap_or(0);
-            let f = frame.saturating_add(at as u64);
-            let (all, non) = o.window.room(f);
-            if all == 0 || (non == 0 && !is_release(&item.event)) {
-                return false;
-            }
-            deliver(at, item.rack, item.event);
-            o.note(f, &item.event);
-            if let Some(Some(c)) = o.slots.get_mut(item.slot) {
-                c.advance(item.key);
-            }
-            true
-        });
+        let all_went = walk(
+            s,
+            t,
+            n,
+            pos,
+            end,
+            own,
+            |o, slot| o.route(slot),
+            keep,
+            |o, item| {
+                let at = usize::try_from(item.at - pos).unwrap_or(0);
+                let f = frame.saturating_add(at as u64);
+                let (all, non) = o.window.room(f);
+                if all == 0 || (non == 0 && !is_release(&item.event)) {
+                    return false;
+                }
+                deliver(at, item.rack, item.event);
+                o.note(f, &item.event);
+                if let Some(Some(c)) = o.slots.get_mut(item.slot) {
+                    c.advance(item.key);
+                }
+                true
+            },
+        );
         if all_went {
             own.settle(s, t, end);
         }
@@ -721,8 +876,17 @@ pub(crate) fn owed_offs(s: &Session, t: &Track, own: &MidiOwnership, mut visit: 
     }
     let (sr, lists) = (s.sample_rate, Lists::of(s, t));
     for (slot, cursor) in own.slots.iter().enumerate() {
-        let Some(Cursor { sent: Some(sent), .. }) = cursor else { continue };
+        let Some(Cursor { sent: Some(sent), quiet, .. }) = cursor else { continue };
         let Some((track, clip, rack)) = lists.slot(own.own, slot) else { continue };
+        match own.entry(slot) {
+            Some(e) => {
+                crate::midi_entry::owed_offs(s, track, clip, e, *sent, |pitch, channel| visit(rack, pitch, channel));
+                continue;
+            }
+            // A suppressed clip whose entry ended sounds nothing.
+            None if *quiet => continue,
+            None => {}
+        }
         let ClipContent::Midi { sequence } = &clip.content else { continue };
         if clip.muted {
             continue;
@@ -846,12 +1010,13 @@ impl Ownerships {
 
     /// Adoption: the adopted plan's shells take over the active ownerships (`strips` and
     /// `external` of the plan in force), which come back in their place for the control side.
-    pub(crate) fn adopt(&mut self, strips: &mut [Strip], external: &mut Box<[(TrackId, MidiOwnership)]>, old: &Session, new: &Session) {
+    /// `at` is where the next block continues (the entries' next-clip limits are taken from there).
+    pub(crate) fn adopt(&mut self, strips: &mut [Strip], external: &mut Box<[(TrackId, MidiOwnership)]>, old: &Session, new: &Session, at: Samples) {
         for st in strips.iter_mut() {
             match self.strips.binary_search_by_key(&st.id, |(id, _)| *id) {
                 Ok(i) => {
                     if let Some((_, shell)) = self.strips.get_mut(i) {
-                        st.own.carry_into(shell, old, new, st.id);
+                        st.own.carry_into(shell, old, new, st.id, at);
                         std::mem::swap(&mut st.own, shell);
                     }
                 }
@@ -862,7 +1027,7 @@ impl Ownerships {
             if let Ok(i) = external.binary_search_by_key(id, |(id, _)| *id)
                 && let Some((_, was)) = external.get(i)
             {
-                was.carry_into(shell, old, new, *id);
+                was.carry_into(shell, old, new, *id, at);
             }
         }
         std::mem::swap(external, &mut self.external);

@@ -134,6 +134,7 @@ pub use meter_rms::RMS_WINDOW_MS;
 use meter_rms::RmsWindow;
 use monitor_gate::{MonitorGate, switch_samples};
 mod midi;
+mod midi_entry;
 mod midi_fx;
 mod midi_own;
 mod note_delay;

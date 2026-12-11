@@ -313,7 +313,7 @@ impl MixEngine {
         // The boundary ownership of MIDI clip events goes into the adopted plan's shells, sized by
         // its own session, cursors carried by clip identity (ADR 0066 section 3); the displaced
         // shells return in the envelope.
-        plan.ownership.adopt(&mut active.tables.strips, &mut active.external, &plan.session, &active.session);
+        plan.ownership.adopt(&mut active.tables.strips, &mut active.external, &plan.session, &active.session, self.last_end);
         // The audio continuation's suppression flags likewise, carried by clip identity; the entries
         // are checked against the adopted plan from where the next block continues (ADR 0066
         // section 7).

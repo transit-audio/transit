@@ -958,6 +958,11 @@ impl LoopFrame {
         k_min..=last.min(k_min.saturating_add(4096))
     }
 
+    /// The frame's grid in session ticks, when it is on the grid: its origin and loop edges.
+    pub(crate) fn grid_ticks(&self) -> Option<(i64, i64, i64)> {
+        self.grid.map(|g| (g.origin, g.start, g.end))
+    }
+
     /// The latest repeat (`k >= 1`) of a point `rel` samples into the clip that sounds before
     /// `until`, for chase; `None` when the first repeat is not before it.
     pub fn latest_before(&self, s: &Session, rel: Samples, until: Samples) -> Option<Samples> {
