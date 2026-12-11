@@ -366,12 +366,34 @@ impl Session {
     /// (frozen, inactive, muted, or its edge cut as a loop on load), in session order. A parked or
     /// disconnected route activates nothing. What a host keeps active beside its main and sidechain
     /// buses; the mix's taps are the subset it reads ([`Session::output_taps`]).
+    ///
+    /// The same in a plan's session ([`Session::with_frozen_audio`]), where a frozen receiving
+    /// track has become an audio track of its render: its route, which would read as disconnected
+    /// there (not an aux), still counts while its freeze does, so freezing a receiver keeps its
+    /// output active (decision 4.1: its sound must not return to the source's main output).
     #[must_use]
     pub fn routed_outputs(&self, source: usize) -> Vec<u32> {
         (0..self.tracks.len())
-            .filter(|&i| self.audio_route_state(i) == AudioRouteState::Connected { source })
+            .filter(|&i| match self.audio_route_state(i) {
+                AudioRouteState::Connected { source: k } => k == source,
+                AudioRouteState::Disconnected(Unresolved::NotAux) => {
+                    self.tracks.get(i).is_some_and(|t| t.freeze.is_some()) && self.frozen_route_source(i) == Some(source)
+                }
+                _ => false,
+            })
             .filter_map(|i| self.tracks.get(i)?.audio_from.as_ref().map(|a| a.output.index))
             .collect()
+    }
+
+    /// The source a frozen receiving track's route would resolve to if the track were the aux it
+    /// was before its freeze lowered it (see [`Session::routed_outputs`]).
+    fn frozen_route_source(&self, i: usize) -> Option<usize> {
+        let from = self.tracks.get(i)?.audio_from.as_ref().filter(|a| !a.parked)?;
+        let k = self.track_index(from.source()?).filter(|&k| k != i)?;
+        let src = self.tracks.get(k)?;
+        let resolves =
+            source_problem(self, src).is_none_or(|r| r == ONE_OUTPUT) && src.instrument.as_ref().is_some_and(|ins| ins.plugin == from.plugin);
+        resolves.then_some(k)
     }
 
     /// Whether any track has the field (the `plugin_outputs` need, decision 1.5).

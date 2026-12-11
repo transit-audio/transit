@@ -296,6 +296,12 @@ fn the_routed_outputs_follow_the_routes_not_the_receivers_state() {
     let at = |s: &Session, id| s.track_index(id).unwrap();
     assert_eq!(s.routed_outputs(at(&s, drums)), vec![1, 2, 3]);
     assert_eq!(s.routed_outputs(at(&s, other)), vec![4]);
+    // As a plan's session lowers a frozen receiver (an audio track of its render): still routed.
+    let mut plan = s.clone();
+    plan.track_mut(tom).unwrap().kind = TrackKind::Audio;
+    assert_eq!(plan.routed_outputs(at(&plan, drums)), vec![1, 2, 3], "a frozen receiver keeps its output routed");
+    plan.track_mut(tom).unwrap().freeze = None;
+    assert_eq!(plan.routed_outputs(at(&plan, drums)), vec![1, 2], "an audio track that is not frozen takes nothing");
     s.track_mut(drums).unwrap().instrument = Some(Insert::new("vst3:another"));
     assert!(s.routed_outputs(at(&s, drums)).is_empty(), "a replaced plug-in disconnects its routes");
 }
