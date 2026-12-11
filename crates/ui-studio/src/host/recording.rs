@@ -342,7 +342,12 @@ impl StudioApp {
         let records: Vec<_> = take.events[from..].iter().filter_map(journal_record).collect();
         // Render-worker overruns while the pass recorded (ADR 0029) go in as marks, never events.
         let marks = self.player.as_ref().map(transit_playback::Player::midi_recording_overruns).unwrap_or_default();
-        let mut written = journal.append(&header, &records, take.events.len()).and_then(|()| journal.mark(&header, marks));
+        // The live controller snapshot, once, as a record of its own (ADR 0069 section 4.3, S1).
+        let held = held_of(take);
+        let mut written = journal
+            .snapshot(&header, &held)
+            .and_then(|()| journal.append(&header, &records, take.events.len()))
+            .and_then(|()| journal.mark(&header, marks));
         if flush && written.is_ok() {
             written = journal.flush();
         }
@@ -1026,6 +1031,21 @@ pub(crate) struct LapMark {
 fn journal_record(e: &transit_playback::midi_capture::CapturedEvent) -> Option<transit_engine::midi_journal::Record> {
     let kept = rec_event(0, e)?;
     Some(transit_engine::midi_journal::Record { frame: e.frame, track: e.track, channel: e.channel, approximate: e.approximate, msg: kept.msg })
+}
+
+/// The pass's live controller snapshot (ADR 0069 section 4.3, S1) as the engine takes it: the
+/// entries of the pass's tracks, in sending order.
+fn held_of(take: &transit_playback::MidiTake) -> Vec<transit_engine::midi_take::Held> {
+    take.snapshot
+        .iter()
+        .filter(|h| take.tracks.contains(&h.track))
+        .filter_map(|h| {
+            let as_captured =
+                transit_playback::midi_capture::CapturedEvent { frame: 0, track: h.track, channel: h.channel, message: h.message, approximate: false };
+            let kept = rec_event(0, &as_captured)?;
+            Some(transit_engine::midi_take::Held { track: h.track, channel: h.channel, msg: kept.msg, order: h.order })
+        })
+        .collect()
 }
 
 /// A captured live message as the engine's recorder takes it; controllers it cannot keep (14-bit
