@@ -40,6 +40,8 @@ struct Log {
     /// A block ran while a request was pending (E.3 forbids it).
     processed_while_pending: AtomicBool,
     fail_service: AtomicBool,
+    /// From this block on (1-based, run-in counted) every block reports a processing error.
+    error_from: AtomicUsize,
     /// The service waits for this before it answers (a stuck service).
     hold_service: Mutex<Option<mpsc::Receiver<()>>>,
 }
@@ -79,6 +81,10 @@ impl Plugin for Fake {
     }
     fn latency(&self) -> usize {
         self.log.latency.load(Ordering::Acquire)
+    }
+    fn process_errors(&self) -> u64 {
+        let (from, n) = (self.log.error_from.load(Ordering::Acquire), self.log.blocks.load(Ordering::Acquire));
+        if from == 0 || n < from { 0 } else { (n - from + 1) as u64 }
     }
     fn offline_service(&mut self) -> Option<Box<dyn OfflineService>> {
         Some(Box::new(Service(Arc::clone(&self.log))))
@@ -481,14 +487,17 @@ fn a_live_instance_is_left_alone_while_a_render_services_its_own() {
     assert!(host.shutdown(STALL));
 }
 
-/// Instances on two host threads in one render (before G.3: the slow-load handover put the second
-/// plug-in's creation on a fresh thread): one service splits into one entry per thread, each run on
-/// the thread that made its instance.
+/// Instances on two host threads in one render (before G.3): one service splits into one entry per
+/// thread, each run on the thread that made its instance. The second thread comes from the
+/// slow-load handover, forced by the `hand_queued_creations_over` seam while the first creation is
+/// held by a channel: no budget and no clock decides it. The first creation is always the one
+/// running (jobs run oldest first, and the builder lists slot 0 first), so the second is queued
+/// when the handover moves it.
 /// Negative control: `Host::service_offline` sending every entry to the first instance's thread:
 /// the second instance is serviced on the wrong thread (and its key is unknown there: Failed).
 #[test]
 fn a_render_with_instances_on_two_host_threads_services_each_on_its_own() {
-    let host = host(Config { timeout: Duration::from_millis(100), ..Config::default() });
+    let host = host(Config::default());
     let mut s = session(48_000);
     let t = s.tracks[0].id;
     s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.second-module"));
@@ -496,15 +505,17 @@ fn a_render_with_instances_on_two_host_threads_services_each_on_its_own() {
     for l in [&first_log, &second_log] {
         l.ask_at.store(run_in_blocks() + 1, Ordering::Release);
     }
-    // The first creation waits until the second was made elsewhere (the handover moved it).
+    // The first creation says it started, then waits until the second was made elsewhere.
+    let (started_tx, started_rx) = mpsc::channel::<()>();
     let (made_tx, made_rx) = mpsc::channel::<()>();
-    let made_rx = Mutex::new(Some(made_rx));
+    let first = Mutex::new(Some((started_tx, made_rx)));
     let made_tx = Mutex::new(made_tx);
     let (a, b) = (Arc::clone(&first_log), Arc::clone(&second_log));
     let factory: OfflineFactory = Arc::new(move |spec: &InstanceSpec, _, _| {
         if spec.id == ID {
-            if let Some(rx) = made_rx.lock().unwrap().take() {
-                let _ = rx.recv_timeout(STALL);
+            if let Some((started, made)) = first.lock().unwrap().take() {
+                started.send(()).unwrap();
+                let _ = made.recv_timeout(STALL);
             }
             Some(fake(&a, spec.ch))
         } else {
@@ -514,6 +525,8 @@ fn a_render_with_instances_on_two_host_threads_services_each_on_its_own() {
         }
     });
     let mut render = OfflineRender::start_on(Some(host.clone()), factory, RangeRender::prepare(&s, None, Range::new(0, 4096), 1024), "Export");
+    started_rx.recv_timeout(STALL).unwrap();
+    host.hand_queued_creations_over();
     let mut out = Vec::new();
     run_blocking(
         &mut render,
@@ -530,6 +543,26 @@ fn a_render_with_instances_on_two_host_threads_services_each_on_its_own() {
     assert_ne!(t1, t2, "the two instances live on two host threads");
     assert_eq!(first_log.serviced.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), vec![t1]);
     assert_eq!(second_log.serviced.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), vec![t2]);
+    drop(render);
+    assert!(host.shutdown(STALL));
+}
+
+/// E.4, first class: a hosted insert that reports processing errors during the render (ADR 0064
+/// 7.4: CLAP_PROCESS_ERROR, counted by `Plugin::process_errors`, forwarded by the host's wrapper)
+/// gets a "reported a processing error" entry; the render completes. The plan's slots are read after
+/// the last block, and an offline render never calls `MixEngine::reset`, so nothing clears them.
+/// Negative control: `failed_hosted_slots` returning an empty list.
+#[test]
+fn a_processing_error_during_the_render_is_reported() {
+    let host = host(Config::default());
+    let log = Arc::new(Log::default());
+    log.error_from.store(run_in_blocks() + 2, Ordering::Release);
+    let s = session(48_000);
+    let mut render = start(&host, &log, &s, Range::new(0, 8192));
+    assert_eq!(run(&mut render).unwrap().len(), 8192);
+    let issues = render.issues();
+    assert_eq!(issues.iter().map(|x| (x.slot, x.issue)).collect::<Vec<_>>(), vec![(0, Issue::ProcessingError)]);
+    assert!(issue_entry(&s, &issues[0]).ends_with("reported a processing error; those blocks are silent."));
     drop(render);
     assert!(host.shutdown(STALL));
 }
