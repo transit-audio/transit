@@ -851,7 +851,12 @@ pub fn step_bounce(app: &mut StudioApp, ctx: &egui::Context) {
         }
         Ok(Some(done)) => {
             app.finish.layout.last_bounce = Some(json!({"path": path, "seconds": secs, "bytes": done.bytes, "peak_db": done.peak_db}));
-            format!("Exported to {path} ({secs:.1} s, peak {:.1} dBFS)", done.peak_db)
+            let mut status = format!("Exported to {path} ({secs:.1} s, peak {:.1} dBFS)", done.peak_db);
+            // ADR 0018 E.4: the hosted inserts and instruments that rendered silent or partly.
+            for x in job.plugin_issues() {
+                status.push_str(&format!(" {}", transit_engine::io::issue_entry(app.engine.session(), &x)));
+            }
+            status
         }
         Err(e) => e.to_string(),
     });
@@ -983,18 +988,23 @@ pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
         app.finish.layout.bounce = None;
         return;
     }
+    // What a render waits for while the plug-in main thread makes or services its plug-ins (ADR
+    // 0018 E.2): "Waiting for <plug-in>: <what the host runs now>".
     let running = match (&app.finish.job, &app.finish.path_job, &app.finish.consolidated_job) {
-        (Some(j), _, _) => Some((j.path().file_name().unwrap_or_default().to_string_lossy().into_owned(), j.progress())),
-        (None, Some(j), _) => Some((format!("{} stems", j.files().len()), j.progress())),
-        (None, None, Some(j)) => Some(("consolidated tracks".to_string(), j.progress())),
+        (Some(j), _, _) => Some((j.path().file_name().unwrap_or_default().to_string_lossy().into_owned(), j.progress(), j.waiting_for())),
+        (None, Some(j), _) => Some((format!("{} stems", j.files().len()), j.progress(), j.waiting_for())),
+        (None, None, Some(j)) => Some(("consolidated tracks".to_string(), j.progress(), None)),
         (None, None, None) => None,
     };
-    if let Some((name, progress)) = running {
+    if let Some((name, progress, waiting)) = running {
         let mut cancel = crate::modal::escape(ctx, crate::modal::layer_of(egui::Id::new("bounce_progress")));
         crate::chrome::raw_modal(ctx, egui::Id::new("bounce_progress")).show(ctx, |ui| {
             ui.set_width(320.0);
             ui.label(egui::RichText::new(format!("Exporting {name}")).strong());
             ui.add(egui::ProgressBar::new(progress));
+            if let Some(waiting) = &waiting {
+                ui.label(egui::RichText::new(waiting).color(TOKENS.text_dim));
+            }
             ui.horizontal(|ui| {
                 let b = ui.button("Cancel");
                 app.finish.cancel = crate::arrange::r4(b.rect);

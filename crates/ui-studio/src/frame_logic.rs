@@ -573,6 +573,13 @@ impl StudioApp {
         // queued for the plug-in main thread runs here, every frame. Nothing elsewhere.
         let _ran = transit_playback::run_plugin_main_thread_jobs();
         let ctx = ui.ctx().clone();
+        // A worker that queues for it (the consolidated stems export, ADR 0018 E.8) asks for the
+        // frame that runs its jobs; installed once (nothing where the host has its own thread).
+        static WAKE: std::sync::Once = std::sync::Once::new();
+        WAKE.call_once(|| {
+            let c = ctx.clone();
+            transit_playback::set_plugin_main_thread_wake(std::sync::Arc::new(move || c.request_repaint()));
+        });
         theme::follow(&ctx);
         ui.set_style(ctx.global_style());
         // The Instrument view's remove question is a dialog drawn here, before the keys it holds.
