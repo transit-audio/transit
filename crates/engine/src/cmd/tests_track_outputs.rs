@@ -230,6 +230,25 @@ fn the_bounce_note_follows_the_zone_notice() {
     assert_eq!(transit_model::audio_from::bounce_note(e.session(), drums), None);
 }
 
+/// The demo's key (ADR 0015 with decision 1.3): a receiving track is an aux, so it can key the
+/// built-in Compressor on an FX channel (an aux reading a bus), post- or pre-fader, in one undo step.
+#[test]
+fn a_receiving_track_keys_a_compressor_on_an_fx_channel() {
+    use transit_model::{KeyFrom, KeySource, Tap};
+    let (mut e, drums, kick, b) = engine();
+    take(&mut e, kick, drums, 2);
+    let comp = e.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Bass Comp"));
+    e.session_mut().track_mut(comp).unwrap().mixer.input = Route::Bus(b);
+    e.execute("mix.insert", &json!({"track": comp.0, "slot": 0, "plugin": "compressor"})).unwrap();
+    let key = |e: &Engine| e.session().track(comp).unwrap().mixer.inserts[0].as_ref().unwrap().key;
+    for (tap, want) in [("post", Tap::Post), ("pre", Tap::Pre)] {
+        let steps = e.undo_history().len();
+        e.execute("mix.insert_key", &json!({"track": comp.0, "slot": 0, "from": {"track": kick.0}, "tap": tap})).unwrap();
+        assert_eq!(key(&e), Some(KeySource { from: KeyFrom::Track(kick), tap: want }), "{tap}");
+        assert_eq!(e.undo_history().len(), steps + 1, "one undo step");
+    }
+}
+
 /// Decision 3a: a receiving track duplicated alone is parked (the original keeps its route); a
 /// source duplicated alone gets no receivers; a source and its receivers duplicated together form
 /// their own set; undo removes the copies.

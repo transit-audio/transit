@@ -958,3 +958,36 @@ pub(crate) fn empty_list_note(format: &str, noun: &str, none_loaded: Option<&str
         None => format!("No {format} {noun} found"),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use transit_model::{AudioFrom, ChannelFormat, OutputKey, Route, Session, SourceSlot};
+
+    /// ADR 0068 decision 1.3 with the key dropdown: a receiving track is an aux, so the Key list of an
+    /// insert on an FX channel (an aux) offers it, by its name; an insert on an audio track does not
+    /// (an aux renders after the audio tracks, ADR 0015 section 4).
+    #[test]
+    fn a_receiving_track_is_a_key_source_for_an_fx_channel() {
+        let mut s = Session::default();
+        let drums = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Drums"));
+        s.track_mut(drums).unwrap().instrument = Some(Insert::new("clap:x.drums"));
+        let kick = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Drums Kick"));
+        s.track_mut(kick).unwrap().audio_from = Some(AudioFrom {
+            track: drums,
+            slot: SourceSlot::Instrument,
+            plugin: "clap:x.drums".into(),
+            output: OutputKey { index: 1, id: Some(2), name: "Kick".into(), channels: 1 },
+            parked: false,
+        });
+        let fx = s.add_bus("FX", ChannelFormat::Stereo);
+        let comp = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Bass Comp"));
+        s.track_mut(comp).unwrap().mixer.input = Route::Bus(fx);
+        let bass = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Bass"));
+        let (tracks, _) = key_sources(&s, comp);
+        assert!(tracks.contains(&(kick, "Drums Kick".to_string())), "{tracks:?}");
+        let (tracks, _) = key_sources(&s, bass);
+        assert!(!tracks.iter().any(|(t, _)| *t == kick), "{tracks:?}");
+    }
+}
