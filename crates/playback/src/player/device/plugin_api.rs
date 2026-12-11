@@ -169,6 +169,15 @@ impl Player {
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.owner().is_ok_and(|owner| owner.has_key_input(track, slot))
     }
+    /// The outputs the live plug-in in this slot declares beyond its main one (ADR 0068): the
+    /// engine's table is filled from here (`Engine::set_plugin_outputs`).
+    pub fn plugin_outputs(&self, track: TrackId, slot: usize) -> Vec<transit_dsp::OutputDesc> {
+        self.owner().map_or_else(|_| Vec::new(), |owner| owner.plugin_outputs(track, slot))
+    }
+    /// Whether an instance that declares outputs came or went since the last call (ADR 0068).
+    pub fn take_plugin_outputs_changed(&self) -> bool {
+        self.owner().is_ok_and(|mut owner| owner.take_plugin_outputs_changed())
+    }
     pub fn open_editor(&self, track: TrackId, slot: usize) -> Result<(), String> {
         self.owner().map_err(|e| e.to_string())?.open_editor(track, slot)?;
         self.shared.editors_open.store(true, Ordering::Relaxed);

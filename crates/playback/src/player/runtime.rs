@@ -495,6 +495,12 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.handles.has_key_input(track, slot)
     }
+    pub fn plugin_outputs(&self, track: TrackId, slot: usize) -> Vec<transit_dsp::OutputDesc> {
+        self.handles.plugin_outputs(track, slot)
+    }
+    pub fn take_plugin_outputs_changed(&mut self) -> bool {
+        self.handles.take_outputs_changed()
+    }
     pub fn open_editor(&mut self, track: TrackId, slot: usize) -> Result<(), String> {
         self.handles.open_editor(track, slot)
     }

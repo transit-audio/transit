@@ -146,6 +146,9 @@ struct Entry {
     refused: bool,
     /// The plug-in has a sidechain input (read once, at creation).
     key_input: bool,
+    /// The outputs it declares beyond its main one (ADR 0068), read once, at creation: after its
+    /// stored state is restored and it is prepared, so they are the layout it plays (decision 4.5).
+    outputs: Vec<transit_dsp::OutputDesc>,
     /// The plug-in's name, for the status line.
     name: &'static str,
     /// The session holds a state for it: restored at creation, or captured since. Until then a
@@ -222,6 +225,9 @@ pub struct Handles {
     /// A plug-in in the plan said its own state changed since the UI last asked (issue #574,
     /// [`Self::take_state_changed`]).
     state_changed: bool,
+    /// An instance that declares extra outputs was taken in or released since the UI last asked
+    /// ([`Self::take_outputs_changed`], ADR 0068).
+    outputs_changed: bool,
     /// Where the next timed read ([`Self::capture_states_timed`]) starts in the plan's slots.
     timed_cursor: usize,
     /// How long one [`Self::capture_states`] may wait for plug-ins in all.
@@ -259,6 +265,7 @@ impl Handles {
             loaded: Vec::new(),
             editor_opened: Vec::new(),
             state_changed: false,
+            outputs_changed: false,
             timed_cursor: 0,
             save_deadline: DEFAULT_SAVE_DEADLINE,
             unrefreshed: Vec::new(),
@@ -727,10 +734,12 @@ impl Handles {
         let editor = made.plugin.editor();
         let state = made.plugin.state_reader();
         let key_input = made.plugin.has_key_input();
+        let outputs = made.plugin.outputs();
+        self.outputs_changed |= !outputs.is_empty();
         let name = made.plugin.info().name;
         // Frozen state the audio callback answers (the Texture insert, the Texture Synth, #241).
         let needs_callback = matches!(made.plugin.info().id, "texture" | "texture_synth");
-        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, name, stored, needs_callback });
+        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, outputs, name, stored, needs_callback });
         Some(made)
     }
 
@@ -748,10 +757,11 @@ impl Handles {
 
     pub fn release(&mut self, bindings: impl IntoIterator<Item = SlotBinding>) {
         for binding in bindings {
-            if let Some(mut entry) = self.entries.remove(&(binding.0, binding.2))
-                && let Some(editor) = &mut entry.editor
-            {
-                editor.close();
+            if let Some(mut entry) = self.entries.remove(&(binding.0, binding.2)) {
+                self.outputs_changed |= !entry.outputs.is_empty();
+                if let Some(editor) = &mut entry.editor {
+                    editor.close();
+                }
             }
             self.active.retain(|&(track, _), generation| (track, *generation) != (binding.0, binding.2));
         }
@@ -777,6 +787,14 @@ impl Handles {
     /// Whether the live plug-in in this slot has a sidechain input.
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.entry(track, slot).is_some_and(|entry| entry.key_input)
+    }
+    /// The outputs the live plug-in in this slot declares beyond its main one (ADR 0068).
+    pub fn plugin_outputs(&self, track: TrackId, slot: usize) -> Vec<transit_dsp::OutputDesc> {
+        self.entry(track, slot).map_or_else(Vec::new, |entry| entry.outputs.clone())
+    }
+    /// Whether an instance that declares outputs came or went since the last call (ADR 0068).
+    pub fn take_outputs_changed(&mut self) -> bool {
+        std::mem::take(&mut self.outputs_changed)
     }
     pub fn open_editor(&mut self, track: TrackId, slot: usize) -> Result<(), String> {
         let entry = self.entry_mut(track, slot).ok_or_else(|| "this plugin instance is not active".to_owned())?;
