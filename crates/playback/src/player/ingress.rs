@@ -38,6 +38,9 @@ pub struct Packet {
     pub source: Source,
     pub message: Message,
     pub raw: InputEvent,
+    /// The input stream the message came from (the worker's slot and the input's identity), whose
+    /// controller state the audio thread keeps (ADR 0069 section 4.3, S1).
+    pub stream: crate::live_controllers::Stream,
     /// Explicit monitoring lookahead in output-device frames, never callbacks.
     pub lookahead: u32,
     /// False for a track with an external MIDI destination (#61): the audio thread only
@@ -181,6 +184,9 @@ pub struct Route {
 
 pub(super) struct Input {
     id: u64,
+    /// The input's stream slot, below `sources::PORTS` and held by no other attached input: the
+    /// row of its controller state on the audio thread (assigned when the worker takes it).
+    stream: u16,
     consumer: InputConsumer,
     routes: Vec<(sources::Permit, Route)>,
     /// MIDI Monitor bookkeeping (#91), including discarding closed-window SysEx captures.
@@ -469,6 +475,7 @@ impl Worker {
         self.attach
             .try_send(Update::Input(Box::new(Input {
                 id,
+                stream: 0,
                 consumer,
                 routes: vec![(permit.clone(), route)],
                 mon: Mon::default(),
@@ -504,6 +511,7 @@ impl Worker {
         self.attach
             .try_send(Update::Input(Box::new(Input {
                 id,
+                stream: 0,
                 consumer,
                 routes: Vec::new(),
                 mon,

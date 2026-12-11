@@ -66,6 +66,10 @@ impl Pump {
                 Ok(Update::Input(input)) => {
                     if self.inputs.len() < sources::PORTS && input.healthy() {
                         let mut input = input;
+                        // A stream slot no attached input holds (one is free: fewer than PORTS
+                        // are attached), so its controller state has a row of its own.
+                        let free = (0..sources::PORTS).find(|slot| !self.inputs.iter().any(|i| usize::from(i.stream) == *slot));
+                        input.stream = free.and_then(|slot| u16::try_from(slot).ok()).unwrap_or(u16::MAX);
                         if let Some(monitor) = &self.monitor {
                             input.mon.slot = monitor.shared().claim(input.id).map(|slot| (Arc::clone(monitor.shared()), slot));
                             let counters = input.consumer.counters();
@@ -452,6 +456,7 @@ impl Pump {
                     source: Source { port: token.port(), channel, generation: token.generation() },
                     message,
                     raw,
+                    stream: crate::live_controllers::Stream { slot: input.stream, id: input.id },
                     lookahead: route.lookahead,
                     deliver: route.deliver,
                 };

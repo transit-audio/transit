@@ -82,8 +82,29 @@ impl Player {
         };
         let mut capture = self.capture.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())?;
         capture.as_mut().ok_or_else(|| PlayerError::Faulted.to_string())?.clear();
-        *self.midi_pass.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())? = Some(MidiPass { reader, tracks });
+        let routes = self.snapshot_routes(&tracks);
+        *self.midi_pass.try_borrow_mut().map_err(|_| PlayerError::Busy.to_string())? = Some(MidiPass { reader, tracks, routes });
         Ok(())
+    }
+    /// The routes live input reaches `tracks` through now (none without MIDI input).
+    fn snapshot_routes(&self, tracks: &[TrackId]) -> Vec<crate::live_controllers::Route> {
+        self.midi.try_borrow().ok().and_then(|midi| midi.as_ref().map(|native| native.snapshot_routes(tracks))).unwrap_or_default()
+    }
+    /// The pass's routes: those at its preparation and those now, so a route made or dropped
+    /// during the pass does not lose a track its snapshot.
+    fn pass_routes(&self, pass: &MidiPass) -> Vec<crate::live_controllers::Route> {
+        let mut routes = pass.routes.clone();
+        for route in self.snapshot_routes(&pass.tracks) {
+            if !routes.contains(&route) {
+                routes.push(route);
+            }
+        }
+        routes
+    }
+    /// Controller snapshot entries of the pass so far that were lost (never expected: the queue
+    /// holds the whole table), for the host's report.
+    pub fn midi_held_lost(&self) -> u64 {
+        self.capture.try_borrow().ok().and_then(|capture| capture.as_ref().map(crate::midi_capture::Capture::held_lost)).unwrap_or(0)
     }
     /// The latch of the MIDI pass under way, once the audio thread applied it.
     pub fn midi_recording_latch(&self) -> Option<record::start::Point> {
@@ -136,7 +157,7 @@ impl Player {
             events: capture.events().to_vec(),
             dropped: 0,
             device_rate: self.device_rate,
-            snapshot: capture.snapshot().to_vec(),
+            snapshot: capture.held(&self.pass_routes(pass)),
         })
     }
     /// End the MIDI pass: everything captured, the latch and the loss count. None when no pass
@@ -146,7 +167,7 @@ impl Player {
         let mut capture = self.capture.try_borrow_mut().ok()?;
         let capture = capture.as_mut()?;
         let (events, dropped) = capture.finish();
-        let snapshot = capture.take_snapshot();
+        let snapshot = capture.take_snapshot(&self.pass_routes(&pass));
         let start = match pass.reader.status() {
             Status::Started(point) => Some(point),
             _ => None,

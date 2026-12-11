@@ -674,6 +674,12 @@ impl Audio {
             if !sources.permits_sequence(packet.source.port, packet.source.generation, packet.raw.seq) {
                 return ActionResult::Event(transit_mix::EventOutcome::RevokedSource);
             }
+            // Every live controller updates its stream's row of the snapshot table, recording or
+            // not, whatever track the route feeds (S1); after the capture start, so a value sent at
+            // the start is an event, not an entry.
+            if let Some(capture) = capture.as_mut() {
+                capture.observe(packet.stream, packet.source.channel, &packet.message);
+            }
             let mapped =
                 state.clock_map.zip(state.clock_now).and_then(|(map, now)| map.host_to_frame(state.clock_key, packet.raw.host_arrival_ns, now).ok());
             // Live playing remains available during warmup, invalid estimates or
@@ -702,11 +708,6 @@ impl Audio {
             // slice 1): the rack holds no takes.
             let admitted =
                 matches!(result, ActionResult::MidiBuffered | ActionResult::MidiBufferedApproximate) && packet.target.1 != transit_mix::RACK_SLOT;
-            // Every admitted live controller updates the snapshot table, recording or not (S1);
-            // after the capture start, so a value sent at the start is an event, not an entry.
-            if admitted && let Some(capture) = capture.as_mut() {
-                capture.observe(packet.target.0, packet.source.channel, &packet.message);
-            }
             if admitted
                 && (state.count_in.is_some() || (state.recording && state.playing))
                 && let Some(capture) = capture

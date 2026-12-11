@@ -448,6 +448,20 @@ impl Native {
         self.out.release_track(track);
     }
 
+    /// The routes live input reaches `tracks` through, as the controller snapshot gives its
+    /// entries to tracks (ADR 0069 section 4.3, S1): each attached input's stream identity and the
+    /// channels the route admits.
+    pub(super) fn snapshot_routes(&self, tracks: &[transit_model::TrackId]) -> Vec<crate::live_controllers::Route> {
+        let mut out = Vec::new();
+        for input in &self.inputs {
+            let Some((stream, _)) = &input.attached else { continue };
+            for binding in input.routes.iter().filter(|binding| tracks.contains(&binding.route.target.0)) {
+                out.push(crate::live_controllers::Route { track: binding.route.target.0, stream: *stream, channels: binding.route.channels });
+            }
+        }
+        out
+    }
+
     pub(super) fn take_notes(&self) -> Vec<super::PlayedNote> {
         self.worker.take_notes()
     }

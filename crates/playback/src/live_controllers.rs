@@ -1,20 +1,42 @@
-//! The live controller snapshot (ADR 0069 section 4.3, S1).
+//! The live controller state (ADR 0069 section 4.3, S1).
 //!
-//! For each track that live MIDI input reaches, the audio thread keeps the last value the live
-//! input sent for every controller kind on every channel: each controller number except the
-//! parameter-number controllers (CC 6, 38, 96 to 101) and the channel mode messages (CC 120 to
-//! 127), pitch bend, channel pressure and program: 115 kinds on 16 channels, 1,840 entries. For a
-//! pedal that is the live input's own value, not the mix's combined maximum over holders. Two
-//! live inputs on one track share the table, as one live holder.
+//! For each live MIDI input stream (one input port as the ingress worker attached it), the audio
+//! thread keeps the last value the stream sent for every controller kind on every channel: each
+//! controller number except the parameter-number controllers (CC 6, 38, 96 to 101) and the
+//! channel mode messages (CC 120 to 127), pitch bend, channel pressure and program: 115 kinds on
+//! 16 channels, 1,840 entries. For a pedal that is the live input's own value, not the mix's
+//! combined maximum over holders.
 //!
-//! Every admitted live event updates it, whether or not a pass records. When a recording pass's
-//! capture starts (its latch, or its count-in's start), the audio thread copies the written entries
-//! into the capture as one snapshot ([`crate::midi_capture`]), a record of its own and never a
-//! timed event, so no rate conversion can fold it into the take.
+//! Every live event the audio thread receives from a stream updates it, whether or not a pass
+//! records. When a recording pass's capture starts (its latch, or its count-in's start), the audio
+//! thread copies every written entry into the capture once ([`crate::midi_capture`]), keyed by
+//! stream, a record of its own and never a timed event. The control side gives each of the pass's
+//! tracks the entries of the streams its routes take, on the channels they admit
+//! ([`attribute`]): two live inputs on one track are one live holder, ordered by sending order.
+//!
+//! **Invariant (maintainer, 2026-12-11): the live controller state that a punch-in on an armed
+//! track needs is always present, for any number of tracks. No capacity limit evicts or drops it.**
+//! It holds by construction, not by size:
+//!
+//! - The state is keyed by the input stream, never by track: every track a stream reaches (armed,
+//!   monitored, or armed later) reads the one row of that stream, so no count of tracks enters.
+//!   A track armed after the pedal went down reads the value its stream already holds.
+//! - One row per stream slot: the ingress worker attaches at most [`STREAMS`] inputs at once and
+//!   gives each a slot no other attached input holds (`ingress::pump`), and the row is indexed by
+//!   that slot. No stream ever takes another's row; nothing is searched for or evicted.
+//! - A slot passes to another input only after its input was detached (closed, unplugged). The row
+//!   is reset at the new input's first message (its identity differs), and [`attribute`] reads a
+//!   row only under the identity a track's route names, so a stale row is never read.
+//! - The snapshot queue holds [`STREAMS`] x [`ENTRIES`] entries, every entry the table can hold,
+//!   and is written once per pass: no entry of the snapshot is ever dropped.
+//!
+//! What it cannot hold: a value sent while no track received the stream. Transit opens an input
+//! only while some track takes it (armed or input-monitored) or the MIDI Monitor, MIDI Learn or a
+//! transport button needs it, and only a track's route carries the stream's messages to the audio
+//! thread, so such a value never reaches it.
 //!
 //! The table is allocated once, before the audio thread owns it; updating it and reading it out
-//! are bounded and allocation free. It follows [`TRACKS`] tracks at once: a further track takes
-//! the slot of the track whose input sent least recently.
+//! are bounded and allocation free.
 
 use transit_mix::Message;
 use transit_model::TrackId;
@@ -23,10 +45,11 @@ use transit_model::TrackId;
 pub const KINDS: usize = 115;
 /// MIDI channels.
 pub const CHANNELS: usize = 16;
-/// Entries per track.
+/// Entries per stream.
 pub const ENTRIES: usize = KINDS * CHANNELS;
-/// Tracks followed at once.
-pub const TRACKS: usize = 8;
+/// Streams followed at once: the ingress worker attaches at most this many inputs, each in a slot
+/// of its own below it.
+pub const STREAMS: usize = crate::player::sources::PORTS;
 
 const BEND: usize = 112;
 const PRESSURE: usize = 113;
@@ -80,14 +103,59 @@ fn slot_of(message: &Message) -> Option<(usize, u16)> {
     }
 }
 
-/// One written entry of the snapshot: the last value `track`'s live input sent on `channel` for
+/// A live input stream as a packet carries it: the ingress worker's slot for the input (below
+/// [`STREAMS`]) and the input's identity, which no later input reuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stream {
+    pub slot: u16,
+    pub id: u64,
+}
+
+impl Stream {
+    /// Not a live input stream (the interface's own audition, a test): never followed.
+    pub const NONE: Stream = Stream { slot: u16::MAX, id: 0 };
+}
+
+/// One written entry as the audio thread copies it: the last value `stream` sent on `channel` for
 /// one kind, and the order it was sent in among all the table's writes (larger is later).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamEntry {
+    pub stream: u64,
+    pub channel: u8,
+    pub message: Message,
+    pub order: u64,
+}
+
+/// One entry of a pass's snapshot, given to one of its tracks ([`attribute`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SnapshotEntry {
     pub track: TrackId,
     pub channel: u8,
     pub message: Message,
     pub order: u64,
+}
+
+/// One route a track takes live input through: the track, the stream's identity, and the
+/// channels the route admits (bit per channel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Route {
+    pub track: TrackId,
+    pub stream: u64,
+    pub channels: u16,
+}
+
+/// The snapshot entries of `routes`' tracks: each entry of a stream a route takes, on a channel it
+/// admits, given to that route's track (a track takes a stream through one route); in sending
+/// order. Control side.
+pub fn attribute(entries: &[StreamEntry], routes: &[Route]) -> Vec<SnapshotEntry> {
+    let mut out: Vec<SnapshotEntry> = Vec::new();
+    for e in entries {
+        for r in routes.iter().filter(|r| r.stream == e.stream && r.channels & (1 << (e.channel & 15)) != 0) {
+            out.push(SnapshotEntry { track: r.track, channel: e.channel, message: e.message, order: e.order });
+        }
+    }
+    out.sort_by_key(|e| e.order);
+    out
 }
 
 /// One entry: the value and the order it was written in (0: never written).
@@ -97,56 +165,70 @@ struct Entry {
     order: u64,
 }
 
-/// The table of [`TRACKS`] tracks.
+/// The table: one row of [`ENTRIES`] per stream slot.
 pub struct LiveControllers {
-    tracks: [Option<TrackId>; TRACKS],
-    /// The order of each track's last write (the least recent is replaced first).
-    last: [u64; TRACKS],
+    /// The identity of the stream each row holds (`None`: never written).
+    ids: [Option<u64>; STREAMS],
     entries: Box<[[Entry; ENTRIES]]>,
+    /// Each row's written entries, in the order first written, and how many.
+    written: Box<[[u16; ENTRIES]]>,
+    counts: [usize; STREAMS],
     next: u64,
 }
 
 impl Default for LiveControllers {
     fn default() -> Self {
-        LiveControllers { tracks: [None; TRACKS], last: [0; TRACKS], entries: vec![[Entry::default(); ENTRIES]; TRACKS].into_boxed_slice(), next: 0 }
+        LiveControllers {
+            ids: [None; STREAMS],
+            entries: vec![[Entry::default(); ENTRIES]; STREAMS].into_boxed_slice(),
+            written: vec![[0; ENTRIES]; STREAMS].into_boxed_slice(),
+            counts: [0; STREAMS],
+            next: 0,
+        }
     }
 }
 
 impl LiveControllers {
-    /// A live `message` on `channel` reached `track`: remember it if it is a kind the snapshot
-    /// keeps. Bounded and allocation free.
-    pub fn observe(&mut self, track: TrackId, channel: u8, message: &Message) {
-        let Some((slot, value)) = slot_of(message) else { return };
-        let i = match self.tracks.iter().position(|t| *t == Some(track)) {
-            Some(i) => i,
-            None => {
-                // An empty slot, else the track whose input sent least recently.
-                let i = self
-                    .tracks
-                    .iter()
-                    .position(Option::is_none)
-                    .unwrap_or_else(|| self.last.iter().enumerate().min_by_key(|(_, order)| **order).map_or(0, |(i, _)| i));
-                self.tracks[i] = Some(track);
-                self.entries[i].fill(Entry::default());
-                i
-            }
-        };
-        self.next = self.next.saturating_add(1);
-        self.last[i] = self.next;
-        if let Some(e) = self.entries[i].get_mut(usize::from(channel & 15) * KINDS + slot) {
-            *e = Entry { value, order: self.next };
+    /// A live `message` on `channel` arrived from `stream`: remember it if it is a kind the
+    /// snapshot keeps. False only for a stream outside the worker's slots ([`Stream::NONE`]), which
+    /// is no live input. Bounded and allocation free.
+    pub fn observe(&mut self, stream: Stream, channel: u8, message: &Message) -> bool {
+        let row = usize::from(stream.slot);
+        if row >= STREAMS {
+            return false;
         }
+        let Some((slot, value)) = slot_of(message) else { return true };
+        if self.ids[row] != Some(stream.id) {
+            // Another input in this slot: the one before it was detached, its state gone with it.
+            let count = self.counts[row];
+            let (written, entries) = (&self.written[row], &mut self.entries[row]);
+            for &k in &written[..count] {
+                entries[usize::from(k)] = Entry::default();
+            }
+            self.counts[row] = 0;
+            self.ids[row] = Some(stream.id);
+        }
+        self.next = self.next.saturating_add(1);
+        let k = usize::from(channel & 15) * KINDS + slot;
+        if self.entries[row][k].order == 0 {
+            let n = self.counts[row];
+            self.written[row][n] = u16::try_from(k).unwrap_or(0);
+            self.counts[row] = n + 1;
+        }
+        self.entries[row][k] = Entry { value, order: self.next };
+        true
     }
 
-    /// Every written entry, track by track in table order (the reader sorts by `order`). Bounded
-    /// and allocation free.
-    pub fn snapshot(&self, mut out: impl FnMut(SnapshotEntry)) {
-        for (i, track) in self.tracks.iter().enumerate() {
-            let Some(track) = *track else { continue };
-            for (k, e) in self.entries[i].iter().enumerate().filter(|(_, e)| e.order > 0) {
+    /// Every written entry, row by row (the reader sorts by `order`): at most [`STREAMS`] x
+    /// [`ENTRIES`]. Bounded and allocation free.
+    pub fn snapshot(&self, mut out: impl FnMut(StreamEntry)) {
+        for (row, id) in self.ids.iter().enumerate() {
+            let Some(stream) = *id else { continue };
+            for &k in &self.written[row][..self.counts[row]] {
+                let (k, e) = (usize::from(k), self.entries[row][usize::from(k)]);
                 let channel = u8::try_from(k / KINDS).unwrap_or(0);
                 if let Some(message) = message(k % KINDS, e.value) {
-                    out(SnapshotEntry { track, channel, message, order: e.order });
+                    out(StreamEntry { stream, channel, message, order: e.order });
                 }
             }
         }
@@ -163,10 +245,21 @@ mod tests {
         Message::Control { cc, value }
     }
 
-    fn entries(t: &LiveControllers) -> Vec<SnapshotEntry> {
+    fn entries(t: &LiveControllers) -> Vec<StreamEntry> {
         let mut v = Vec::new();
         t.snapshot(|e| v.push(e));
+        v.sort_by_key(|e| e.order);
         v
+    }
+
+    const KEYS: Stream = Stream { slot: 3, id: 41 };
+
+    fn route(track: u64, stream: Stream) -> Route {
+        Route { track: TrackId(track), stream: stream.id, channels: u16::MAX }
+    }
+
+    fn pedal_of(got: &[SnapshotEntry], track: u64) -> Option<Message> {
+        got.iter().rfind(|e| e.track == TrackId(track) && matches!(e.message, Message::Control { cc: 64, .. })).map(|e| e.message)
     }
 
     #[test]
@@ -185,34 +278,118 @@ mod tests {
     #[test]
     fn the_last_value_per_kind_and_channel_with_its_order_and_no_allocation() {
         let mut t = LiveControllers::default();
-        let track = TrackId(3);
         let ((), heap) = measure(|| {
-            t.observe(track, 0, &cc(64, 127));
-            t.observe(track, 0, &cc(1, 20));
-            t.observe(track, 1, &cc(64, 100));
-            t.observe(track, 0, &cc(64, 90));
-            t.observe(track, 0, &Message::PitchBend { value: 9_000 });
-            t.observe(track, 0, &cc(6, 5));
-            t.observe(track, 0, &cc(123, 0));
+            t.observe(KEYS, 0, &cc(64, 127));
+            t.observe(KEYS, 0, &cc(1, 20));
+            t.observe(KEYS, 1, &cc(64, 100));
+            t.observe(KEYS, 0, &cc(64, 90));
+            t.observe(KEYS, 0, &Message::PitchBend { value: 9_000 });
+            t.observe(KEYS, 0, &cc(6, 5));
+            t.observe(KEYS, 0, &cc(123, 0));
         });
         assert!(heap.is_zero(), "{heap:?}");
-        let mut got = entries(&t);
-        got.sort_by_key(|e| e.order);
-        let got: Vec<(u8, Message, u64)> = got.iter().map(|e| (e.channel, e.message, e.order)).collect();
+        let got: Vec<(u64, u8, Message, u64)> = entries(&t).iter().map(|e| (e.stream, e.channel, e.message, e.order)).collect();
         assert_eq!(
             got,
-            vec![(0, cc(1, 20), 2), (1, cc(64, 100), 3), (0, cc(64, 90), 4), (0, Message::PitchBend { value: 9_000 }, 5)],
+            vec![(41, 0, cc(1, 20), 2), (41, 1, cc(64, 100), 3), (41, 0, cc(64, 90), 4), (41, 0, Message::PitchBend { value: 9_000 }, 5)],
             "the half pedal as sent; CC 6 and 123 are not kept"
         );
     }
 
+    /// The maintainer's invariant (2026-12-11): one keyboard (one stream) reaching 1, 9, 64 or 200
+    /// MIDI tracks, one of them armed: every message arrives once per route that carries it, and
+    /// the armed track's pedal and wheel are present whatever the count. The state is the
+    /// stream's, never a track's, so no count of tracks can evict it. Base (the table keyed by
+    /// track, 8 at once): from 9 tracks on, only the last message survived. Control: the row keyed
+    /// by the packet's target track (a table of 8 tracks) instead of the stream's slot.
     #[test]
-    fn a_ninth_track_takes_the_slot_of_the_least_recent_one() {
-        let mut t = LiveControllers::default();
-        for k in 0..9u64 {
-            t.observe(TrackId(k), 0, &cc(1, 10));
+    fn one_stream_on_1_9_64_and_200_tracks_keeps_the_armed_tracks_state() {
+        for tracks in [1u64, 9, 64, 200] {
+            let mut t = LiveControllers::default();
+            // Each message reaches every receiving track: the audio thread sees one packet per
+            // route (the worker attaches at most 64 routes; the table does not count them).
+            for message in [cc(64, 127), cc(1, 70), cc(7, 100)] {
+                for _ in 0..tracks {
+                    assert!(t.observe(KEYS, 0, &message));
+                }
+            }
+            let armed = tracks - 1;
+            let got = attribute(&entries(&t), &[route(armed, KEYS)]);
+            assert_eq!(pedal_of(&got, armed), Some(cc(64, 127)), "{tracks} tracks");
+            assert!(got.iter().any(|e| e.message == cc(1, 70)), "{tracks} tracks: the wheel");
         }
-        let tracks: Vec<u64> = entries(&t).iter().map(|e| e.track.0).collect();
-        assert!(!tracks.contains(&0) && tracks.contains(&8) && tracks.len() == TRACKS, "{tracks:?}");
+    }
+
+    /// Several armed tracks on one stream each get its whole state; a track on another stream gets
+    /// only that stream's. Control: `attribute` giving each entry to the first route only.
+    #[test]
+    fn several_armed_tracks_each_get_their_streams_state() {
+        let mut t = LiveControllers::default();
+        let other = Stream { slot: 9, id: 77 };
+        t.observe(KEYS, 0, &cc(64, 127));
+        t.observe(other, 0, &cc(64, 0));
+        t.observe(other, 0, &cc(1, 33));
+        let got = attribute(&entries(&t), &[route(1, KEYS), route(2, KEYS), route(3, KEYS), route(4, other)]);
+        for armed in [1, 2, 3] {
+            assert_eq!(pedal_of(&got, armed), Some(cc(64, 127)), "track {armed}");
+        }
+        assert_eq!(pedal_of(&got, 4), Some(cc(64, 0)));
+        assert!(!got.iter().any(|e| e.track.0 < 4 && e.message == cc(1, 33)), "{got:?}");
+    }
+
+    /// The pedal went down while the stream reached another track (input-monitored); the track is
+    /// armed afterwards and sends nothing before Record: its route names the stream, and the
+    /// state is already there. Control: entries given only to tracks the stream's messages
+    /// targeted.
+    #[test]
+    fn a_track_armed_after_the_pedal_went_down_gets_the_pedal() {
+        let mut t = LiveControllers::default();
+        t.observe(KEYS, 0, &cc(64, 127));
+        // Armed later: no message reached it; only its route says which stream it takes.
+        let got = attribute(&entries(&t), &[route(12, KEYS)]);
+        assert_eq!(pedal_of(&got, 12), Some(cc(64, 127)));
+    }
+
+    /// A route admitting channel 3 only takes the stream's channel 3 state.
+    #[test]
+    fn a_route_takes_only_the_channels_it_admits() {
+        let mut t = LiveControllers::default();
+        t.observe(KEYS, 0, &cc(64, 127));
+        t.observe(KEYS, 2, &cc(64, 90));
+        let got = attribute(&entries(&t), &[Route { track: TrackId(5), stream: KEYS.id, channels: 1 << 2 }]);
+        assert_eq!(got.iter().map(|e| (e.channel, e.message)).collect::<Vec<_>>(), vec![(2, cc(64, 90))]);
+    }
+
+    /// No eviction path exists: every stream slot of the worker has a row of its own, so all
+    /// [`STREAMS`] streams with every entry written stay whole. A slot reused by a newly attached
+    /// input (an unplug and reconnect: a new identity) resets that row only, and the old identity's
+    /// state is never read again. Control: the reset skipped (the new input reads the unplugged
+    /// one's pedal).
+    #[test]
+    fn every_stream_keeps_a_row_of_its_own_and_a_reused_slot_starts_clean() {
+        let mut t = LiveControllers::default();
+        let ((), heap) = measure(|| {
+            for slot in 0..STREAMS {
+                let stream = Stream { slot: u16::try_from(slot).unwrap(), id: 1_000 + slot as u64 };
+                for channel in 0..16u8 {
+                    for c in (0..=127u8).filter(|c| cc_slot(*c).is_some()) {
+                        t.observe(stream, channel, &cc(c, 1));
+                    }
+                    t.observe(stream, channel, &Message::PitchBend { value: 1 });
+                    t.observe(stream, channel, &Message::ChannelPressure { value: 1 });
+                    t.observe(stream, channel, &Message::Program { program: 1 });
+                }
+            }
+        });
+        assert!(heap.is_zero(), "{heap:?}");
+        assert_eq!(entries(&t).len(), STREAMS * ENTRIES, "every entry of every stream kept");
+        // The input in slot 3 is unplugged and a new one attached in its slot.
+        let plugged = Stream { slot: 3, id: 5_000 };
+        t.observe(plugged, 0, &cc(1, 9));
+        let all = entries(&t);
+        assert_eq!(all.iter().filter(|e| e.stream == 5_000).count(), 1, "the new input starts clean");
+        assert!(!all.iter().any(|e| e.stream == 1_003), "the unplugged input's state is gone");
+        assert_eq!(all.len(), (STREAMS - 1) * ENTRIES + 1, "no other row touched");
+        assert!(!t.observe(Stream::NONE, 0, &cc(64, 127)), "no live input: not followed");
     }
 }
