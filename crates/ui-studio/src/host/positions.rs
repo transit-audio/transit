@@ -115,7 +115,9 @@ impl StudioApp {
     /// tempo edits came since (ADR 0066 rule 1.9, 2026-12-11), so the Song Position it names is the
     /// one already sent and a tempo edit while stopped publishes nothing new.
     pub fn stopped_position(&self) -> Option<StoppedPosition> {
-        self.positions.stopped.map(|s| StoppedPosition { position: kept_on_its_beat(&self.positions.stopped_map, self.engine.session(), s.position), ..s })
+        self.positions
+            .stopped
+            .map(|s| StoppedPosition { position: kept_on_its_beat(&self.positions.stopped_map, self.engine.session(), s.position), ..s })
     }
 
     /// The latest stopped-position publication as the hosted transport sender takes it, while it

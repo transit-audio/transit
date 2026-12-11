@@ -70,9 +70,10 @@ impl Sender {
                 // A skipped crossing is a preparation gap, unless every crossing skipped lies at or
                 // before the last running crossing the port sent (a waiting clock replanned behind
                 // the run that already sent them: #784, related defect (k)).
-                let sent_already = self.ports.get(i).and_then(|p| p.clock.last_cross).zip(Progression::new(event, map, 0)).is_some_and(
-                    |(last, exact)| exact.instant_fx(exact.crossing(k - 1)).is_some_and(|before| before <= last + i128::from(MIN_SENT_SLACK_NS) * FX),
-                );
+                let sent_already =
+                    self.ports.get(i).and_then(|p| p.clock.last_cross).zip(Progression::new(event, map, 0)).is_some_and(|(last, exact)| {
+                        exact.instant_fx(exact.crossing(k - 1)).is_some_and(|before| before <= last + i128::from(MIN_SENT_SLACK_NS) * FX)
+                    });
                 if k > natural
                     && !sent_already
                     && let Some(p) = self.ports.get_mut(i)

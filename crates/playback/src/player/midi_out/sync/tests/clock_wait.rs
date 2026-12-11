@@ -151,7 +151,11 @@ fn a_transport_byte_behind_owed_clocks_waits_at_most_their_count_times_the_minim
             for jump in [Jump::Stop, Jump::Locate] {
                 for read in [Read::OnTime, Read::Together] {
                     for x in jumps() {
-                        let what = format!("{} Clock {clock} {jump:?} at B + {:.1} ms read {read:?}", if song { "Song" } else { "Pattern" }, x as f64 / 48.0);
+                        let what = format!(
+                            "{} Clock {clock} {jump:?} at B + {:.1} ms read {read:?}",
+                            if song { "Song" } else { "Pattern" },
+                            x as f64 / 48.0
+                        );
                         let c = case(song, clock, jump, x, read, 0);
                         assert_eq!(c.faults, 0, "{what}: no fault");
                         assert_no_clock_inside_a_restart(&c, &what);
@@ -199,7 +203,11 @@ fn a_transport_byte_behind_owed_clocks_with_a_late_worker_waits_count_times_spac
             for jump in [Jump::Stop, Jump::Locate] {
                 for read in [Read::OnTime, Read::Together] {
                     for x in jumps() {
-                        let what = format!("{} {jump:?} at B + {:.1} ms read {read:?}, {late_ms} ms late", if song { "Song" } else { "Pattern" }, x as f64 / 48.0);
+                        let what = format!(
+                            "{} {jump:?} at B + {:.1} ms read {read:?}, {late_ms} ms late",
+                            if song { "Song" } else { "Pattern" },
+                            x as f64 / 48.0
+                        );
                         let c = case(song, true, jump, x, read, late);
                         cases += 1;
                         assert_no_clock_inside_a_restart(&c, &what);
@@ -272,7 +280,10 @@ fn the_60_to_600_bpm_recovery_sends_38_clocks_at_the_minimum_spacing_and_ends_81
     let compressed: Vec<i64> = (100..200).filter(|&k| (sent(k) - sent(k - 1)) as f64 <= H_600 + 1.0).collect();
     let train = (sent(136) - sent(99)) as f64 / 1e6;
     let end = (sent(137) - read) as f64 / 1e6;
-    eprintln!("limit (b): {} compressed clocks after crossing 99 (99 to 136), train {train:.2} ms, recovery ends {end:.2} ms after the read", compressed.len());
+    eprintln!(
+        "limit (b): {} compressed clocks after crossing 99 (99 to 136), train {train:.2} ms, recovery ends {end:.2} ms after the read",
+        compressed.len()
+    );
     assert_eq!(compressed, (100..=136).collect::<Vec<_>>(), "crossings 100 to 136 each the minimum spacing after the one before");
     assert!((train - 37.0 * H_600 / 1e6).abs() < 0.01, "the train lasts {train} ms");
     // Crossing 137 on its grid deadline: crossing k of the 600 BPM run presented 200 (k - 96)
