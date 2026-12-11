@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use super::*;
-use crate::{ChannelFormat, EdgeKind, Frozen, Insert, RouteNode, SourceId};
+use crate::{EdgeKind, Frozen, Insert, RouteNode, SourceId};
 
 pub(crate) const PLUGIN: &str = "clap:org.soundcraft.test.multi-out";
 
@@ -153,6 +153,26 @@ fn a_connected_route_is_an_edge_and_the_bus_is_not() {
     assert!(l.depth[i] > l.depth[k]);
     s.track_mut(snare).unwrap().audio_from.as_mut().unwrap().parked = true;
     assert!(!s.route_graph().edges().iter().any(|e| e.kind == EdgeKind::InstrumentOutput));
+}
+
+/// The plan's lowering: a connected route reads a bus of its own of the output's width, and the
+/// source lists the tap; the user's session is unchanged.
+#[test]
+fn the_plan_lowers_a_connected_route_onto_a_bus() {
+    let mut s = Session::default();
+    let drums = source(&mut s, "Drums");
+    let snare = receiver(&mut s, drums, 1, "Snare");
+    let parked = receiver(&mut s, drums, 2, "Hat");
+    s.track_mut(parked).unwrap().audio_from.as_mut().unwrap().parked = true;
+    let s = std::sync::Arc::new(s);
+    let plan = s.with_output_busses();
+    let id = output_bus_id(snare);
+    assert!(is_output_bus(id));
+    assert_eq!(plan.track(snare).unwrap().mixer.input, Route::Bus(id));
+    assert_eq!(plan.track(parked).unwrap().mixer.input, Route::None);
+    assert_eq!(plan.busses.iter().filter(|b| is_output_bus(b.id)).count(), 1);
+    assert_eq!(plan.output_taps(plan.track_index(drums).unwrap()), vec![(key(1, "Snare", 2), id)]);
+    assert!(s.busses.is_empty() && s.track(snare).unwrap().mixer.input == Route::None);
 }
 
 /// A parked route whose source is not a track of this session (pasted from another session without

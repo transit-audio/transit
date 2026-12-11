@@ -18,7 +18,7 @@
 //! to its live instance: the mix gives an output it does not declare no buffer, so the receiving
 //! track plays silence, as a disconnected one does.
 
-use crate::{BusId, Route, Session, Track, TrackId, TrackKind};
+use crate::{Bus, BusId, ChannelFormat, Route, Session, Track, TrackId, TrackKind};
 
 /// The instance a route takes its output from (decision 1.5). In M1 to M5 only the instrument slot;
 /// from M6 an insert, by its saved key.
@@ -311,10 +311,82 @@ impl Session {
             }),
         }
     }
+
+    /// The plan's session with every connected route lowered onto a bus of its own (control thread;
+    /// allocates). Each receiving track's `mixer.input` becomes that bus, so the mix renders it as an
+    /// aux reading a bus (its source, channel mapping, delay compensation, storage and the render
+    /// graph's rows all read the bus), while the source strip fills the bus from its taken output
+    /// ([`Session::output_taps`]). A route the route graph cuts (a loaded loop) gets no bus. The
+    /// session the user edits never holds these busses: their ids are out of the session's range
+    /// ([`is_output_bus`]). Without routes this is `self`.
+    #[must_use]
+    pub fn with_output_busses(self: &std::sync::Arc<Self>) -> std::sync::Arc<Session> {
+        if !self.tracks.iter().any(|t| t.audio_from.as_ref().is_some_and(|a| !a.parked)) {
+            return std::sync::Arc::clone(self);
+        }
+        let cut: Vec<usize> = self
+            .route_graph()
+            .layering()
+            .cut
+            .iter()
+            .filter_map(|e| match (e.kind, e.to) {
+                (crate::EdgeKind::InstrumentOutput, crate::RouteNode::Track(to)) => Some(to),
+                _ => None,
+            })
+            .collect();
+        let mut s = (**self).clone();
+        for i in 0..self.tracks.len() {
+            let (AudioRouteState::Connected { .. }, Some(t)) = (self.audio_route_state(i), self.tracks.get(i)) else { continue };
+            if cut.contains(&i) {
+                continue;
+            }
+            let Some(from) = &t.audio_from else { continue };
+            let id = output_bus_id(t.id);
+            let channels = usize::from(from.output.channels.max(1));
+            s.busses.push(Bus { id, name: format!("{} output", t.name), format: ChannelFormat::for_channels(channels) });
+            if let Some(r) = s.tracks.get_mut(i) {
+                r.mixer.input = Route::Bus(id);
+            }
+        }
+        std::sync::Arc::new(s)
+    }
+
+    /// In a plan's session ([`Session::with_output_busses`]): the outputs the track at index
+    /// `source` gives, each with the bus the receiving track reads, in session order of the
+    /// receiving tracks. Empty for every track of a session the lowering did not touch.
+    #[must_use]
+    pub fn output_taps(&self, source: usize) -> Vec<(OutputKey, BusId)> {
+        let Some(src) = self.tracks.get(source) else { return Vec::new() };
+        self.tracks
+            .iter()
+            .filter_map(|t| {
+                let from = t.audio_from.as_ref().filter(|a| !a.parked && a.source() == Some(src.id))?;
+                match &t.mixer.input {
+                    Route::Bus(b) if is_output_bus(*b) => Some((from.output.clone(), *b)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
 }
 
 /// The input label of a track with no input.
 pub const NO_INPUT: &str = "No input";
+
+/// The bus a plan's session gives the receiving track `receiver` ([`Session::with_output_busses`]).
+#[must_use]
+pub fn output_bus_id(receiver: TrackId) -> BusId {
+    BusId(OUTPUT_BUS_BIT | receiver.0)
+}
+
+/// Whether `id` is a bus [`Session::with_output_busses`] made (never one of the session's own: ids
+/// come from one session counter, far below this bit).
+#[must_use]
+pub fn is_output_bus(id: BusId) -> bool {
+    id.0 & OUTPUT_BUS_BIT != 0
+}
+
+const OUTPUT_BUS_BIT: u64 = 1 << 61;
 
 /// An output's name for a person: its declared name, else "Output <n>".
 #[must_use]
