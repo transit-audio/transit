@@ -350,10 +350,15 @@ impl MixEngine {
         }
     }
 
-    /// The active plan's Session.
+    /// The active plan's Session. With a plan this never touches the lazily built fallback (an
+    /// eager `map_or` default built it on the first call, 23 allocations, wherever that call ran,
+    /// the audio thread included).
     #[must_use]
     pub fn session(&self) -> &Arc<Session> {
-        self.plan.as_deref().map_or(&NO_SESSION, |p| &p.session)
+        match self.plan.as_deref() {
+            Some(p) => &p.session,
+            None => &NO_SESSION,
+        }
     }
 
     /// Each strip's meter in the active plan, by track.
