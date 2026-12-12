@@ -416,6 +416,7 @@ mod clock_tempo;
 mod faults;
 mod pattern;
 mod pattern_bars;
+mod pattern_late;
 mod pattern_replan;
 mod recovery;
 mod slots;

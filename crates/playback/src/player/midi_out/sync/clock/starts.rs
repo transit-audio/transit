@@ -126,12 +126,19 @@ impl Sender {
 
     /// A Pattern start's Start was queued for crossing `k` of `event`: the run it starts goes behind
     /// the running clock the device waits with (never clearing it), its ticks waiting for that Start
-    /// and catching up if it goes late (as [`Self::clock_begin`]'s transport runs do).
+    /// and catching up if it goes late (as [`Self::clock_begin`]'s transport runs do). The waiting
+    /// clock ends before the bar line's crossing: that crossing is the device's step 1, the first
+    /// Clock after the Start. A Start too late for its lead goes at once, and the bar line's
+    /// crossing can then lie within [`BAR_START_SLACK_NS`] of it; as a crossing of the waiting clock
+    /// it would go just before the Start, and the device would count the next crossing as step 1.
     pub(in super::super) fn clock_await(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, k: i64) {
         let now = self.readout;
         let Some(p) = self.ports.get_mut(i) else { return };
         if !p.config.clock {
             return;
+        }
+        if let Some(bar) = Progression::new(event, map, 0).map(|prog| prog.crossing(k)) {
+            p.clock.runs.for_each(|run| run.end = run.end.min(bar - HALF_SAMPLE));
         }
         let mut run = Run::new(*event, Arc::clone(map), k, false);
         run.awaits = true;
