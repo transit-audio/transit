@@ -131,6 +131,7 @@ fn the_note_list_rule_flags_whole_replacements_and_honors_its_markers() {
         assert!(flagged(line).is_none(), "{line}");
     }
     assert!(!marked("seq.notes = v.into(); // pitch: kept"), "a kept marker needs its reason");
-    let split = code_lines("fn f() {\n    sequence\n        .notes = moved.into();\n}\n");
+    // Only the joined line shows the take: `&mut sequence` on one line, `.notes);` on the next.
+    let split = code_lines("fn f() {\n    let old = std::mem::take(&mut sequence\n        .notes);\n}\n");
     assert!(split.iter().any(|(_, l)| flagged(l).is_some()), "{split:?}");
 }
