@@ -100,21 +100,24 @@ pub struct Compensation {
     /// report is one change, whatever number of elements moved in it.
     pub first: u64,
     pub latest: u64,
+    /// Strips (and key entries) that resumed from a gap inside the interval so far, counted one
+    /// per strip and block (0 while exact): two strips resuming in one block count two.
+    pub gaps: u32,
 }
 
 impl Compensation {
     /// An entry that runs on from `key`.
     #[must_use]
     pub fn new(key: u64, latency: u64, approximate: Approximate) -> Self {
-        let Approximate { approximate, bound, unknown, first, latest } = approximate;
-        Compensation { key, end: u64::MAX, latency, approximate, bound, unknown, first, latest }
+        let Approximate { approximate, bound, unknown, first, latest, gaps } = approximate;
+        Compensation { key, end: u64::MAX, latency, approximate, bound, unknown, first, latest, gaps }
     }
 
     /// Whether a block with `c` continues this run: the delay figure, the approximate state, the
     /// accumulated bound, the unknown flag and the interval's identity all equal.
     fn same_as(&self, c: &Compensation) -> bool {
-        (self.latency, self.approximate, self.bound, self.unknown, self.first, self.latest)
-            == (c.latency, c.approximate, c.bound, c.unknown, c.first, c.latest)
+        (self.latency, self.approximate, self.bound, self.unknown, self.first, self.latest, self.gaps)
+            == (c.latency, c.approximate, c.bound, c.unknown, c.first, c.latest, c.gaps)
     }
 }
 
@@ -128,6 +131,8 @@ pub struct Approximate {
     /// The interval's identity (see [`Compensation::first`]).
     pub first: u64,
     pub latest: u64,
+    /// See [`Compensation::gaps`].
+    pub gaps: u32,
 }
 
 /// The newest [`RING`] compensation entries, strictly increasing by key (rule 2.2).
@@ -141,7 +146,7 @@ pub struct CompensationRing {
 
 impl Default for CompensationRing {
     fn default() -> Self {
-        let empty = Compensation { key: 0, end: u64::MAX, latency: 0, approximate: true, bound: 0, unknown: false, first: 0, latest: 0 };
+        let empty = Compensation { key: 0, end: u64::MAX, latency: 0, approximate: true, bound: 0, unknown: false, first: 0, latest: 0, gaps: 0 };
         CompensationRing { entries: [empty; RING], len: 0, dropped: 0 }
     }
 }
@@ -227,6 +232,7 @@ pub struct Interval {
     changes: u64,
     first: u64,
     latest: u64,
+    gaps: u32,
     crossfade: u64,
     max_block: u64,
 }
@@ -244,6 +250,7 @@ impl Interval {
             changes: 0,
             first: 0,
             latest: 0,
+            gaps: 0,
             crossfade: crossfade as u64,
             max_block: max_block as u64,
         }
@@ -260,6 +267,12 @@ impl Interval {
     /// `S` over every table reported since the record was last exact"); `gap` (a strip resumed from
     /// a gap) makes it unknown until the record is exact again (L4).
     pub fn report(&mut self, frames: usize, changed: bool, gap: bool, s: usize) -> Approximate {
+        self.report_gaps(frames, changed, u32::from(gap), s)
+    }
+
+    /// [`Interval::report`] with the number of strips that resumed from a gap in the block.
+    pub fn report_gaps(&mut self, frames: usize, changed: bool, gaps: u32, s: usize) -> Approximate {
+        let gap = gaps > 0;
         let (n_c, s_new) = (self.n, s as u64);
         if changed {
             self.changes = self.changes.saturating_add(1);
@@ -267,17 +280,19 @@ impl Interval {
                 self.bound = self.s_prev.saturating_add(s_new);
                 self.unknown = gap;
                 self.first = self.changes;
+                self.gaps = gaps;
             } else {
                 self.bound = self.bound.saturating_add(s_new);
                 self.unknown |= gap;
+                self.gaps = self.gaps.saturating_add(gaps);
             }
             self.latest = self.changes;
         }
         let approximate = self.step(frames, changed, s);
         if !approximate {
-            (self.bound, self.unknown, self.first, self.latest) = (0, false, 0, 0);
+            (self.bound, self.unknown, self.first, self.latest, self.gaps) = (0, false, 0, 0, 0);
         }
-        Approximate { approximate, bound: self.bound, unknown: self.unknown, first: self.first, latest: self.latest }
+        Approximate { approximate, bound: self.bound, unknown: self.unknown, first: self.first, latest: self.latest, gaps: self.gaps }
     }
 
     fn step(&mut self, frames: usize, changed: bool, s: usize) -> bool {
