@@ -77,3 +77,24 @@ fn the_silent_clock_thread_is_the_audio_thread_and_allocates_only_its_buffer() {
     assert!(marked, "the silent clock's passes mark their thread as the audio thread");
     assert_eq!((heap.allocs, heap.bytes), (1, 16_384 * 4), "only the loop's buffer was allocated on the silent clock: {heap:?}");
 }
+
+/// A panic in the silent clock's loop outside the render (the render catches its own) fails the
+/// output as a render panic does: the Player reports a bug, playback stops, and the thread ends
+/// cleanly instead of dying unseen (its thread is the audio thread, whose panics the engine's hook
+/// only counts).
+#[test]
+fn a_panic_in_the_silent_clock_loop_fails_the_output_and_ends_the_thread_cleanly() {
+    let (mut player, access, _clock) = Player::prepare(Arc::new(four_strips()), 48_000, transit_model::IoMap::default()).unwrap();
+    player.start_silent(access, |task| std::thread::Builder::new().name("silent clock under test".into()).spawn(task));
+    let fault = Arc::clone(&player.fault);
+    transit_rt::testing::stall::until("the silent clock runs", || fault.beats.load(Ordering::Relaxed) >= 5);
+    player.service().unwrap();
+    player.play(0, None, None).unwrap();
+    transit_rt::testing::stall::until("playing", || player.is_playing());
+    assert_eq!(player.trouble(), None);
+    fault.panic_in_silent_loop.store(true, Ordering::Release);
+    let worker = player.silent_worker.take().unwrap();
+    assert!(worker.join().is_ok(), "the silent clock's thread ends cleanly");
+    assert!(!player.is_playing(), "playback stopped");
+    assert_eq!(player.trouble(), Some(crate::OutputTrouble::Bug), "the Player reports the failure");
+}

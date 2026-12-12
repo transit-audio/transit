@@ -165,6 +165,9 @@ struct Fault {
     beats: std::sync::atomic::AtomicU64,
     /// The UI has been told.
     reported: AtomicBool,
+    /// Test seam: the silent clock's loop panics outside the render on its next pass.
+    #[cfg(test)]
+    panic_in_silent_loop: AtomicBool,
 }
 
 impl Fault {

@@ -876,27 +876,46 @@ impl Player {
             let mut data = vec![0.0f32; 16_384];
             let mut last = std::time::Instant::now();
             let mut pacer = SilentPacer::default();
-            while !stop.load(Ordering::Acquire) {
-                std::thread::park_timeout(std::time::Duration::from_millis(10));
-                if stop.load(Ordering::Acquire) {
-                    break;
-                }
-                let now = std::time::Instant::now();
-                let frames = pacer.advance(now - last, rate, data.len() / 2);
-                last = now;
-                let Some(frames) = frames else {
-                    if let Some(signal) = &failure_signal {
-                        signal.fault();
+            // The loop runs under `catch_unwind`, as the null backend's does: its thread is marked as
+            // the audio thread, whose panics the engine's hook only counts, so a panic outside the
+            // render (which `Audio::fill` catches itself) would otherwise end the fallback clock
+            // unseen. It fails the output instead, as a render panic does.
+            let paced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                while !stop.load(Ordering::Acquire) {
+                    std::thread::park_timeout(std::time::Duration::from_millis(10));
+                    if stop.load(Ordering::Acquire) {
+                        break;
                     }
-                    fault.failed.store(true, Ordering::Release);
-                    shared.playing.store(false, Ordering::Release);
-                    break;
-                };
-                let len = frames * 2;
-                fault.beats.fetch_add(1, Ordering::Relaxed);
-                if let Some(data) = data.get_mut(..len) {
-                    callback.silent_block(data);
+                    let now = std::time::Instant::now();
+                    let frames = pacer.advance(now - last, rate, data.len() / 2);
+                    last = now;
+                    let Some(frames) = frames else {
+                        if let Some(signal) = &failure_signal {
+                            signal.fault();
+                        }
+                        fault.failed.store(true, Ordering::Release);
+                        shared.playing.store(false, Ordering::Release);
+                        break;
+                    };
+                    let len = frames * 2;
+                    fault.beats.fetch_add(1, Ordering::Relaxed);
+                    #[cfg(test)]
+                    if fault.panic_in_silent_loop.load(Ordering::Acquire) {
+                        panic!("a panic in the silent clock's loop, outside the render");
+                    }
+                    if let Some(data) = data.get_mut(..len) {
+                        callback.silent_block(data);
+                    }
                 }
+            }));
+            if let Err(payload) = paced {
+                if let Some(signal) = &failure_signal {
+                    signal.fault();
+                }
+                fault.failed.store(true, Ordering::Release);
+                shared.playing.store(false, Ordering::Release);
+                // A payload whose own drop panics must not end this thread unseen either.
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)));
             }
         }));
         match spawn {
