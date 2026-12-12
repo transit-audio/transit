@@ -324,7 +324,7 @@ impl Player {
         audio.set_applied(publisher);
         *player.applied.get_mut() = Some(lanes.ledger);
         // The heard records (ADR 0072 rule 2.12): the callback writes, the host reads once per step.
-        let (heard_in, heard_out) = triple_buffer::triple_buffer(&crate::heard::HeardRecord::NONE);
+        let (heard_in, heard_out) = triple_buffer::triple_buffer(&crate::heard::HeardPublication::none());
         audio.set_heard(heard_in);
         *player.heard.get_mut() = Some(heard_out);
         match owner.midi_lane() {

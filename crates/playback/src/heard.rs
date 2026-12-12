@@ -17,8 +17,14 @@
 
 use crate::timeline_map::{History, MapError, Position, SEGMENTS, Segment};
 
-/// Compensation entries the ring keeps (rule 2.2).
-pub const RING: usize = 16;
+/// Compensation entries the ring keeps. Rule 2.2 said 16; the ring definition as amended
+/// 2026-12-12 (ADR 0073 rule 3.6) appends an entry whenever the bound or the unknown state moves,
+/// which a plug-in changing its latency every block does every block: 64 entries cover a burst of
+/// one change per block for 64 blocks (at least 85 ms at 64-frame blocks and 48 kHz), more than
+/// the host's step between two reads. On overflow the OLDEST entry is dropped (the newest never is)
+/// and [`CompensationRing::dropped`] counts it; a frame before the oldest retained entry is
+/// reported as such by [`CompensationRing::entry_at`], and a consumer reads it as unknown.
+pub const RING: usize = 64;
 
 /// One heard record, as the audio thread publishes it once per callback (rule 2.12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,13 +58,76 @@ impl HeardRecord {
     };
 }
 
-/// A block's compensation, keyed by the output frame presenting its first render sample.
+/// What the callback publishes once per callback (rule 2.12): the record, and the compensation
+/// entries kept then, for a consumer that looks up the block containing an output frame (a take's
+/// latch, ADR 0073 rule 3.6). A copy of fixed size: the writer never waits or allocates.
+#[derive(Debug, Clone, Copy)]
+pub struct HeardPublication {
+    pub record: HeardRecord,
+    pub ring: CompensationRing,
+}
+
+impl HeardPublication {
+    /// Nothing published yet.
+    #[must_use]
+    pub fn none() -> Self {
+        HeardPublication { record: HeardRecord::NONE, ring: CompensationRing::default() }
+    }
+}
+
+/// A run of blocks with one compensation, keyed by the output frame presenting the first render
+/// sample of its first block. A consumer finds the entry that contains an output frame (never a
+/// position, which a loop repeats): `key ≤ frame < end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Compensation {
     pub key: u64,
+    /// The key of the next entry (`u64::MAX` for the newest: it runs on).
+    pub end: u64,
     /// `A`, in render samples (with delay compensation off, the master chain's `M`, rule 2.16).
     pub latency: u64,
+    /// The blocks are inside an approximate interval (rule 2.3), or compensation is off (2.16).
     pub approximate: bool,
+    /// While approximate: the accumulated error bound of rule 2.3 in render samples, the sum of
+    /// `S` over every table reported since the record was last exact (`S_old + S_new` for one
+    /// change). 0 while exact.
+    pub bound: u64,
+    /// A strip resumed from a gap inside the interval: the error is not bounded by `S` (rule 2.3,
+    /// L4), so `bound` does not bound it.
+    pub unknown: bool,
+    /// The interval's identity: the ordinal (in the stream generation, from 1) of the change that
+    /// opened it, and of the latest change that extended it; both 0 while exact. One long interval
+    /// keeps `first`; a second, overlapping change keeps `first` and moves `latest`. One block's
+    /// report is one change, whatever number of elements moved in it.
+    pub first: u64,
+    pub latest: u64,
+}
+
+impl Compensation {
+    /// An entry that runs on from `key`.
+    #[must_use]
+    pub fn new(key: u64, latency: u64, approximate: Approximate) -> Self {
+        let Approximate { approximate, bound, unknown, first, latest } = approximate;
+        Compensation { key, end: u64::MAX, latency, approximate, bound, unknown, first, latest }
+    }
+
+    /// Whether a block with `c` continues this run: the delay figure, the approximate state, the
+    /// accumulated bound, the unknown flag and the interval's identity all equal.
+    fn same_as(&self, c: &Compensation) -> bool {
+        (self.latency, self.approximate, self.bound, self.unknown, self.first, self.latest)
+            == (c.latency, c.approximate, c.bound, c.unknown, c.first, c.latest)
+    }
+}
+
+/// What [`Interval::report`] says of one block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Approximate {
+    pub approximate: bool,
+    /// The accumulated bound (see [`Compensation::bound`]).
+    pub bound: u64,
+    pub unknown: bool,
+    /// The interval's identity (see [`Compensation::first`]).
+    pub first: u64,
+    pub latest: u64,
 }
 
 /// The newest [`RING`] compensation entries, strictly increasing by key (rule 2.2).
@@ -66,11 +135,14 @@ pub struct Compensation {
 pub struct CompensationRing {
     entries: [Compensation; RING],
     len: usize,
+    /// Entries dropped by overflow in the stream generation.
+    dropped: u64,
 }
 
 impl Default for CompensationRing {
     fn default() -> Self {
-        CompensationRing { entries: [Compensation { key: 0, latency: 0, approximate: true }; RING], len: 0 }
+        let empty = Compensation { key: 0, end: u64::MAX, latency: 0, approximate: true, bound: 0, unknown: false, first: 0, latest: 0 };
+        CompensationRing { entries: [empty; RING], len: 0, dropped: 0 }
     }
 }
 
@@ -84,35 +156,53 @@ impl CompensationRing {
         while self.len > 0 && self.entries.get(self.len - 1).is_some_and(|e| e.key >= c.key) {
             self.len -= 1;
         }
-        if let Some(newest) = self.len.checked_sub(1).and_then(|i| self.entries.get(i))
-            && newest.latency == c.latency
-            && newest.approximate == c.approximate
-        {
-            return;
+        if let Some(newest) = self.len.checked_sub(1).and_then(|i| self.entries.get_mut(i)) {
+            if newest.same_as(&c) {
+                // The run goes on (an entry a discard removed no longer ends it).
+                newest.end = u64::MAX;
+                return;
+            }
+            newest.end = c.key;
         }
         if self.len == RING {
             self.entries.rotate_left(1);
             self.len -= 1;
+            self.dropped = self.dropped.saturating_add(1);
         }
         if let Some(slot) = self.entries.get_mut(self.len) {
-            *slot = c;
+            *slot = Compensation { end: u64::MAX, ..c };
             self.len += 1;
         }
     }
 
-    /// `A(f)` and whether it is approximate: the newest entry with key at or before `f`; for an
-    /// `f` before the oldest retained entry, the oldest, approximate. `None` before any entry.
+    /// The entry containing output frame `f` (`key ≤ f < end`), and whether `f` lies before the
+    /// oldest retained entry (then the oldest is given, and is to be read as approximate). `None`
+    /// before any entry.
+    #[must_use]
+    pub fn entry_at(&self, f: u64) -> Option<(Compensation, bool)> {
+        let kept = self.entries.get(..self.len)?;
+        match kept.iter().rev().find(|e| e.key <= f && f < e.end) {
+            Some(e) => Some((*e, false)),
+            None => kept.first().map(|e| (*e, true)),
+        }
+    }
+
+    /// `A(f)` and whether it is approximate: the entry containing `f`; for an `f` before the
+    /// oldest retained entry, the oldest, approximate. `None` before any entry.
     #[must_use]
     pub fn lookup(&self, f: u64) -> Option<(u64, bool)> {
-        let kept = self.entries.get(..self.len)?;
-        match kept.iter().rev().find(|e| e.key <= f) {
-            Some(e) => Some((e.latency, e.approximate)),
-            None => kept.first().map(|e| (e.latency, true)),
-        }
+        self.entry_at(f).map(|(e, before)| (e.latency, e.approximate || before))
     }
 
     pub fn clear(&mut self) {
         self.len = 0;
+    }
+
+    /// Entries the ring dropped by overflow (the oldest each time): a consumer that saw fewer
+    /// than this missed some, and reads the frames they covered as unknown.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.dropped
     }
 
     /// The retained entries, oldest first.
@@ -130,6 +220,13 @@ pub struct Interval {
     n: u64,
     quiet: u64,
     s_prev: u64,
+    /// The accumulated bound and the unknown flag of the interval open now (rule 2.3).
+    bound: u64,
+    unknown: bool,
+    /// Changes counted in the stream generation, and the open interval's first and latest.
+    changes: u64,
+    first: u64,
+    latest: u64,
     crossfade: u64,
     max_block: u64,
 }
@@ -138,12 +235,52 @@ impl Interval {
     /// `crossfade`: the mix's edge crossfade (`XFADE`); `max_block`: its largest block (`N`).
     #[must_use]
     pub fn new(crossfade: usize, max_block: usize) -> Self {
-        Interval { n: 0, quiet: 0, s_prev: 0, crossfade: crossfade as u64, max_block: max_block as u64 }
+        Interval {
+            n: 0,
+            quiet: 0,
+            s_prev: 0,
+            bound: 0,
+            unknown: false,
+            changes: 0,
+            first: 0,
+            latest: 0,
+            crossfade: crossfade as u64,
+            max_block: max_block as u64,
+        }
     }
 
     /// A block of `frames` render samples was rendered with the mix's report: whether it is
     /// approximate (its first sample's count is below `quiet`). Integer arithmetic only.
     pub fn block(&mut self, frames: usize, changed: bool, s: usize) -> bool {
+        self.report(frames, changed, false, s).approximate
+    }
+
+    /// [`Interval::block`] with the accumulated bound: a change while the record is exact opens it
+    /// at `S_old + S_new`; a change inside an open interval adds its new `S` (rule 2.3, "the sum of
+    /// `S` over every table reported since the record was last exact"); `gap` (a strip resumed from
+    /// a gap) makes it unknown until the record is exact again (L4).
+    pub fn report(&mut self, frames: usize, changed: bool, gap: bool, s: usize) -> Approximate {
+        let (n_c, s_new) = (self.n, s as u64);
+        if changed {
+            self.changes = self.changes.saturating_add(1);
+            if n_c >= self.quiet {
+                self.bound = self.s_prev.saturating_add(s_new);
+                self.unknown = gap;
+                self.first = self.changes;
+            } else {
+                self.bound = self.bound.saturating_add(s_new);
+                self.unknown |= gap;
+            }
+            self.latest = self.changes;
+        }
+        let approximate = self.step(frames, changed, s);
+        if !approximate {
+            (self.bound, self.unknown, self.first, self.latest) = (0, false, 0, 0);
+        }
+        Approximate { approximate, bound: self.bound, unknown: self.unknown, first: self.first, latest: self.latest }
+    }
+
+    fn step(&mut self, frames: usize, changed: bool, s: usize) -> bool {
         let (n_c, s) = (self.n, s as u64);
         if changed {
             let w = self.s_prev.saturating_add(s).saturating_mul(2).saturating_add(self.crossfade).saturating_add(self.max_block.saturating_mul(2));

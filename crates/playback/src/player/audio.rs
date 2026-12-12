@@ -448,7 +448,7 @@ impl Audio {
     }
 
     /// Where the heard records go (ADR 0072 rule 2.12). Main, before the callback starts.
-    pub(super) fn set_heard(&mut self, input: triple_buffer::Input<crate::heard::HeardRecord>) {
+    pub(super) fn set_heard(&mut self, input: triple_buffer::Input<crate::heard::HeardPublication>) {
         self.transport.heard.set_output(input);
     }
 
