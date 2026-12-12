@@ -13,7 +13,14 @@
 //! - every other sample is silence.
 //!
 //! The static level of each path (pan and send laws) is taken from its first impulse, which every
-//! lane reads before its first step.
+//! lane reads before its first edge.
+//!
+//! The lanes' edges sit one sample from the reads of chosen impulses of the scene's first path,
+//! drawn for the reads the scene must give: a Volume step down at an impulse's read (a read one
+//! sample later already takes it), a step back up one sample before another's (a read one sample
+//! earlier still takes the old value), and a mute whose closing and opening ramps (decision 6's
+//! count over 240 samples) hold two impulses' reads, where every sample of error changes the gain by
+//! 1/240. So a read wrong by one sample in either direction fails, at every latency.
 #![allow(dead_code)]
 
 use crate::fixture::*;
@@ -29,34 +36,48 @@ pub const EVERY: i64 = 500;
 pub const END: i64 = 9_000;
 /// Rendered samples: past the last impulse behind the longest delay.
 pub const LEN: usize = 11_500;
-/// The mute's ramps (both ways) last this many samples; impulses never fall inside one.
+/// The gate's ramp at 48 kHz (decision 6, `N_s`).
 const RAMP: i64 = 240;
 
-/// One fader's lanes: Volume steps by `db` after `step`; Mute over `[mute.0, mute.1)`.
+/// The `i`-th impulse of the first source.
+fn impulse(i: i64) -> i64 {
+    FIRST + i * EVERY
+}
+
+/// One fader's lanes: Volume 0 dB, down by `db` after `down` (the value at `down` itself is the
+/// first point's, 0 dB), back to 0 dB after `up`; Mute over `[mute.0, mute.1)` with the gate's ramps.
 #[derive(Clone, Copy, Debug)]
 pub struct Fader {
-    pub step: i64,
+    pub down: i64,
+    pub up: i64,
     pub db: f64,
-    pub mute: Option<(i64, i64)>,
+    pub mute: (i64, i64),
 }
 
 impl Fader {
-    /// The lanes' gain at position `x` (the Volume step's dB, times the gate: 0 from the mute's
-    /// start until its release ramp has ended).
+    /// Edges one sample from the reads `read(q)` of impulses 3 and 6 (Volume) and inside the ramps
+    /// at impulses 9 and 11 (Mute), offset by `shift` impulses for a second fader on the same path.
+    fn at(read: impl Fn(i64) -> i64, db: f64, shift: i64) -> Fader {
+        let r = |i: i64| read(impulse(i + shift));
+        Fader { down: r(3), up: r(6) - 1, db, mute: (r(9) - 100, r(11) - 50) }
+    }
+
+    /// The lanes' gain at position `x`: the Volume value (two points at one time give the first's
+    /// value there) times the gate, the audible share of the lane positions `[x - 239, x]`.
     pub fn gain(&self, x: i64) -> f64 {
-        if self.mute.is_some_and(|(a, b)| x >= a && x < b + RAMP) {
-            return 0.0;
-        }
-        if x > self.step { 10f64.powf(self.db / 20.0) } else { 1.0 }
+        let db = if x > self.down && x <= self.up { self.db } else { 0.0 };
+        let (a, b) = self.mute;
+        let muted = (x - RAMP + 1..=x).filter(|y| *y >= a && *y < b).count() as f64;
+        10f64.powf(db / 20.0) * (RAMP as f64 - muted) / RAMP as f64
     }
 
     fn draw(&self, s: &mut Session, t: TrackId) {
         let tr = s.track_mut(t).unwrap();
         tr.mixer.automation_mode = transit_model::AutomationMode::Read;
-        tr.automation.push(lane(AutoParam::Volume, &[(0, 0.0), (self.step, 0.0), (self.step, self.db as f32)]));
-        if let Some((a, b)) = self.mute {
-            tr.automation.push(lane(AutoParam::Mute, &[(0, 0.0), (a, 1.0), (b, 0.0)]));
-        }
+        let db = self.db as f32;
+        tr.automation.push(lane(AutoParam::Volume, &[(0, 0.0), (self.down, 0.0), (self.down, db), (self.up, db), (self.up, 0.0)]));
+        let (a, b) = self.mute;
+        tr.automation.push(lane(AutoParam::Mute, &[(0, 0.0), (a, 1.0), (b, 0.0)]));
     }
 }
 
@@ -88,14 +109,6 @@ pub struct Scene {
     pub paths: Vec<Path>,
 }
 
-/// The lanes' steps and mute edges sit where no impulse of the scene is read, so no impulse meets a
-/// step's own sample or a mute ramp: 255 past a multiple of 500 (the impulses are read at 0, 37, 53,
-/// 90, 100, 153 and 250 past one), and for the latent aux 40 past one (read at 0, 311, 348 and 411
-/// past one). Each scene's input arrival is large enough, at some latency of the matrix, to carry an
-/// impulse across an edge, so a read that leaves the arrival out fails every scene.
-const STEP_A: Fader = Fader { step: 3_255, db: -6.0, mute: Some((6_255, 7_255)) };
-const STEP_B: Fader = Fader { step: 4_255, db: -12.0, mute: None };
-const STEP_L: Fader = Fader { step: 3_040, db: -6.0, mute: Some((6_040, 7_040)) };
 /// The latency of the track feeding the latent aux (its aux's input arrival).
 const FEED: usize = 311;
 
@@ -113,31 +126,37 @@ fn source(s: &mut Session, name: &str, first: i64, inserts: &[Insert], output: R
 pub fn scene(kind: Kind, latency: usize, compensation: bool) -> Scene {
     let mut s = session(compensation);
     let l = latency as i64;
+    // Where a fader `d` samples down the path reads an impulse from `q`: its source position with
+    // compensation on, the render position it reaches the fader at with it off (L1).
+    let read = |d: i64| move |q: i64| if compensation { q } else { q + d };
     let paths = match kind {
         Kind::SendToAux => {
             let b = bus(&mut s, "Send");
             let a = source(&mut s, "A", FIRST, &[delay(latency)], Route::None);
             s.track_mut(a).unwrap().mixer.sends[0] = send(b);
             let x = summing(&mut s, TrackKind::Aux, "Aux", b, Vec::new());
-            STEP_A.draw(&mut s, x);
-            vec![Path { first: FIRST, faders: vec![(STEP_A, l)], delay: l }]
+            let f = Fader::at(read(l), -6.0, 0);
+            f.draw(&mut s, x);
+            vec![Path { first: FIRST, faders: vec![(f, l)], delay: l }]
         }
         Kind::Group => {
             let g = bus(&mut s, "Group");
             source(&mut s, "A", FIRST, &[delay(latency)], Route::Bus(g));
             source(&mut s, "B", FIRST_B, &[], Route::Bus(g));
             let grp = summing(&mut s, TrackKind::Folder, "Group", g, Vec::new());
-            STEP_A.draw(&mut s, grp);
-            vec![Path { first: FIRST, faders: vec![(STEP_A, l)], delay: l }, Path { first: FIRST_B, faders: vec![(STEP_A, 0)], delay: 0 }]
+            let f = Fader::at(read(l), -6.0, 0);
+            f.draw(&mut s, grp);
+            vec![Path { first: FIRST, faders: vec![(f, l)], delay: l }, Path { first: FIRST_B, faders: vec![(f, 0)], delay: 0 }]
         }
         Kind::LatentAux => {
             let b = bus(&mut s, "Send");
             let a = source(&mut s, "A", FIRST, &[delay(FEED)], Route::None);
             s.track_mut(a).unwrap().mixer.sends[0] = send(b);
             let x = summing(&mut s, TrackKind::Aux, "Aux", b, vec![delay(latency)]);
-            STEP_L.draw(&mut s, x);
             let d = FEED as i64 + l;
-            vec![Path { first: FIRST, faders: vec![(STEP_L, d)], delay: d }]
+            let f = Fader::at(read(d), -6.0, 0);
+            f.draw(&mut s, x);
+            vec![Path { first: FIRST, faders: vec![(f, d)], delay: d }]
         }
         Kind::Nested => {
             let b1 = bus(&mut s, "Send");
@@ -146,10 +165,13 @@ pub fn scene(kind: Kind, latency: usize, compensation: bool) -> Scene {
             s.track_mut(a).unwrap().mixer.sends[0] = send(b1);
             let x1 = summing(&mut s, TrackKind::Aux, "Aux 1", b1, vec![delay(53)]);
             s.track_mut(x1).unwrap().mixer.output = Route::Bus(b2);
-            STEP_B.draw(&mut s, x1);
+            let d = l + 53;
+            let inner = Fader::at(read(d), -12.0, 1);
+            inner.draw(&mut s, x1);
             let x2 = summing(&mut s, TrackKind::Aux, "Aux 2", b2, Vec::new());
-            STEP_A.draw(&mut s, x2);
-            vec![Path { first: FIRST, faders: vec![(STEP_B, l + 53), (STEP_A, l + 53)], delay: l + 53 }]
+            let outer = Fader::at(read(d), -6.0, 0);
+            outer.draw(&mut s, x2);
+            vec![Path { first: FIRST, faders: vec![(inner, d), (outer, d)], delay: d }]
         }
     };
     Scene { session: s, paths }
