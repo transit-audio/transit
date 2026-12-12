@@ -38,6 +38,9 @@ pub struct AuPlugin {
     channels: usize,
     latency: usize,
     tail: usize,
+    /// The last `prepare` could not configure and initialize the unit
+    /// ([`Plugin::refused_activation`]).
+    refused: bool,
 }
 
 impl AuPlugin {
@@ -57,6 +60,7 @@ impl AuPlugin {
             channels: 2,
             latency: 0,
             tail: 0,
+            refused: false,
         }
     }
 
@@ -92,17 +96,23 @@ impl Plugin for AuPlugin {
             Ok(_) => {
                 self.latency = self.inst.latency();
                 self.tail = self.inst.tail();
+                self.refused = false;
             }
             Err(e) => {
                 log::warn!("{}: {e}", self.info.id);
                 self.latency = 0;
                 self.tail = 0;
+                self.refused = true;
             }
         }
         // Re-send every value so a re-initialized unit matches the session.
         for (&id, &v) in self.ids.iter().zip(&self.values) {
             self.inst.set_param(id, v);
         }
+    }
+
+    fn refused_activation(&self) -> bool {
+        self.refused
     }
 
     fn reset(&mut self) {

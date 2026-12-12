@@ -294,16 +294,28 @@ fn card_body(
     let kind = load.map_or(kind, |l| load_text(l, last));
     // A loaded plug-in that does not answer (#213): the same marker and hover as the insert row.
     let hang = if load.is_none() { app.slot_hang(t, key_slot, &plugin) } else { None };
-    let kind = if hang.is_some() { UNRESPONSIVE.to_string() } else { kind };
-    // Unresponsive is an error (#326): the message in `text` after a `meter.hot` triangle.
+    // A live plug-in that refused to activate when it was made (ADR 0018 E.4): silent, and said.
+    let refused = load.is_none() && hang.is_none() && ins.is_some() && app.player.as_ref().is_some_and(|pl| pl.could_not_start(t, key_slot));
+    let kind = if hang.is_some() {
+        UNRESPONSIVE.to_string()
+    } else if refused {
+        COULD_NOT_START.to_string()
+    } else {
+        kind
+    };
+    // Unresponsive and Could not start are errors (#326): the message in `text` after a
+    // `meter.hot` triangle.
     let kind_at = pos2(r.min.x + 8.0, title.max.y + 12.0);
-    let kind_r = if hang.is_some() {
+    let kind_r = if hang.is_some() || refused {
         crate::chrome::status_text(&pc, kind_at, &kind, FontId::proportional(10.0), crate::chrome::Severity::Error)
     } else {
         pc.text(kind_at, Align2::LEFT_CENTER, &kind, FontId::proportional(10.0), TOKENS.text_dim)
     };
     if let Some(hang) = hang {
         ui.interact(kind_r.intersect(lane), ui.id().with(("unresponsive", t.0, salt)), Sense::hover()).on_hover_text(app.hang_tip(hang, &name));
+    }
+    if refused {
+        ui.interact(kind_r.intersect(lane), ui.id().with(("could_not_start", t.0, salt)), Sense::hover()).on_hover_text(could_not_start_tip(&name));
     }
     if let Some(load) = load {
         // How long so far, the phase and how long it took last time (#67), on the status text itself.
@@ -505,6 +517,16 @@ pub(crate) const SLOW: &str = "Loading… (slow)";
 /// host's creation budget (ADR 0018): the slot is empty; when the creation returns, the plug-in is
 /// taken after all (there is no Retry, amendment D.2).
 pub(crate) const NOT_RESPONDING: &str = "Not responding";
+
+/// What a device card and an insert slot say about a live plug-in that refused to activate when it
+/// was made (VST3 `setActive` or `setupProcessing` failed, CLAP `activate` returned false, an Audio
+/// Unit failed to initialize, or its port layout was refused): its slot is silent (ADR 0018 E.4).
+pub(crate) const COULD_NOT_START: &str = "Could not start";
+
+/// The hover text of [`COULD_NOT_START`] for the plug-in `name`.
+pub(crate) fn could_not_start_tip(name: &str) -> String {
+    format!("{name} could not start: it refused to activate, so its slot renders silent. Remove or replace it, or reopen the session to try again.")
+}
 
 /// What the mixer insert row, the device card and the arrange track header say about a loaded
 /// plug-in that does not answer: its host thread is stuck or given up on (#205), or a render

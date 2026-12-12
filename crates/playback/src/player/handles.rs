@@ -152,6 +152,9 @@ struct Entry {
     stored: bool,
     /// Texture reads its state only at an audio block boundary.
     needs_callback: bool,
+    /// It refused to activate when it was made ([`transit_dsp::Plugin::refused_activation`]): its
+    /// slot is silent and reads "Could not start".
+    could_not_start: bool,
 }
 
 /// Where a third-party instance the next plan needs is on its way to being made.
@@ -698,7 +701,11 @@ impl Handles {
         let name = made.plugin.info().name;
         // Frozen state the audio callback answers (the Texture insert, the Texture Synth, #241).
         let needs_callback = matches!(made.plugin.info().id, "texture" | "texture_synth");
-        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, name, stored, needs_callback });
+        let could_not_start = made.plugin.refused_activation();
+        if could_not_start {
+            log::warn!("{name}: could not start (it refused to activate); its slot is silent");
+        }
+        self.entries.insert(key, Entry { editor, state, refused: made.refused_state, key_input, name, stored, needs_callback, could_not_start });
         Some(made)
     }
 
@@ -745,6 +752,11 @@ impl Handles {
     /// Whether the live plug-in in this slot has a sidechain input.
     pub fn has_key_input(&self, track: TrackId, slot: usize) -> bool {
         self.entry(track, slot).is_some_and(|entry| entry.key_input)
+    }
+    /// Whether this slot's live plug-in refused to activate when it was made: it is silent and the
+    /// slot reads "Could not start" (ADR 0018 E.4, live use).
+    pub fn could_not_start(&self, track: TrackId, slot: usize) -> bool {
+        self.entry(track, slot).is_some_and(|entry| entry.could_not_start)
     }
     pub fn open_editor(&mut self, track: TrackId, slot: usize) -> Result<(), String> {
         let entry = self.entry_mut(track, slot).ok_or_else(|| "this plugin instance is not active".to_owned())?;

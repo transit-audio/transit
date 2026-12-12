@@ -25,6 +25,37 @@ struct Gate {
     states: Mutex<Vec<Option<Vec<u8>>>>,
     open: Mutex<bool>,
     opened: Condvar,
+    /// The plug-ins made from now on refuse their activation (ADR 0018 E.4, live use).
+    refuse: std::sync::atomic::AtomicBool,
+}
+
+/// A made plug-in that says it refused its activation (as a hosted plug-in whose `activate` failed).
+struct Refuses(Box<dyn transit_dsp::Plugin>);
+
+impl transit_dsp::Plugin for Refuses {
+    fn info(&self) -> &'static transit_dsp::PluginInfo {
+        self.0.info()
+    }
+    fn prepare(&mut self, sr: f32, max_block: usize, channels: usize) {
+        self.0.prepare(sr, max_block, channels);
+    }
+    fn reset(&mut self) {
+        self.0.reset();
+    }
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        self.0.set_param(id, value)
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.0.param(id)
+    }
+    fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        for c in io.iter_mut() {
+            c.iter_mut().take(frames).for_each(|s| *s = 0.0);
+        }
+    }
+    fn refused_activation(&self) -> bool {
+        true
+    }
 }
 
 impl Gate {
@@ -49,7 +80,11 @@ fn gated(gate: &Arc<Gate>, hold: usize) -> Factory {
                 open = gate.opened.wait(open).unwrap();
             }
         }
-        transit_mix::create_instance("macro_oscillator", None, 48_000.0, 512, spec.ch)
+        let made = transit_mix::create_instance("macro_oscillator", None, 48_000.0, 512, spec.ch)?;
+        if gate.refuse.load(Ordering::SeqCst) {
+            return Some(transit_mix::NewInstance { plugin: Box::new(Refuses(made.plugin)), ..made });
+        }
+        Some(made)
     })
 }
 
@@ -175,6 +210,11 @@ impl T {
         self.app.mixer.devices.cards.iter().find(|c| c.slot.is_none()).cloned().expect("an instrument card")
     }
 
+    fn row(&self, t: TrackId, slot: usize) -> crate::mixer::InsertRow {
+        let strip = self.app.mixer.layout.strips.iter().find(|s| s.track == t.0).expect("a strip");
+        strip.inserts.iter().find(|r| r.slot == slot).cloned().expect("an insert row")
+    }
+
     fn stuck(&self, t: TrackId, slot: usize) -> bool {
         self.app.player.as_ref().unwrap().stuck(t, slot)
     }
@@ -278,6 +318,41 @@ fn a_not_responding_slot_has_no_retry_and_loads_when_its_creation_returns() {
     assert_eq!(t.gate.calls(), 1, "made once");
     assert_eq!(*t.gate.states.lock().unwrap(), vec![Some(vec![1])], "with its stored state");
     assert_eq!(history(&mut t), undo, "nothing was an undo step");
+}
+
+/// ADR 0018 E.4 in live use (ruling D1, 2026-12-12): a hosted plug-in that refused to activate when
+/// it was made is said on its slot: the device card and the mixer row read "Could not start", and the
+/// tip names the plug-in and says it renders silent.
+/// Base failure: the slot read its kind ("CLAP instrument") and the row nothing; the refusal was only
+/// logged. Negative control: `Handles::capture_stored` storing `could_not_start: false`: the card
+/// reads "CLAP instrument".
+#[test]
+fn a_plug_in_that_refused_to_activate_reads_could_not_start_on_its_card_and_row() {
+    let mut t = T::new(Duration::from_secs(10), Duration::from_secs(20), Arc::new(Instant::now), Duration::from_secs(10), 0);
+    t.gate.refuse.store(true, Ordering::SeqCst);
+    let keys = t.track("instrument");
+    t.host_plugin(keys, None, &[1]);
+    let fx = t.track("audio");
+    t.host_plugin(fx, Some(0), &[2]);
+    t.app.ui.mixer_full = true;
+    t.app.focus(keys);
+    assert!(
+        t.frames_until(Duration::from_secs(10), |t| {
+            let p = t.app.player.as_ref().unwrap();
+            p.could_not_start(keys, SLOT) && p.could_not_start(fx, 0)
+        }),
+        "both refused"
+    );
+    t.frames(3);
+    assert_eq!(t.card().status, crate::devices::COULD_NOT_START);
+    assert!(t.row(fx, 0).status.ends_with(crate::devices::COULD_NOT_START), "{}", t.row(fx, 0).status);
+    let name = t.app.plugin_name(HOSTED, true);
+    assert_eq!(
+        crate::devices::could_not_start_tip(&name),
+        format!(
+            "{name} could not start: it refused to activate, so its slot renders silent. Remove or replace it, or reopen the session to try again."
+        )
+    );
 }
 
 /// Issue #75 follow-up: the Play button pulses only while the wait is on the normal path. A
