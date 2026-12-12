@@ -442,6 +442,7 @@ fn write_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
             // a visible note takes Delay with playback's clamp at tick 0; a valid looped clip has
             // no hidden notes and no clamp, as playback plays it.
             let hides = transit_mix::left_edge_hides(c);
+            let looping = c.looping.filter(|l| l.is_valid()).is_some();
             let ClipContent::Midi { sequence } = &mut c.content else { continue };
             // The baked Transpose moves each note's poly aftertouch with it, as playback did.
             notes += transit_midi::ops::edit_notes(sequence, |all| {
@@ -450,14 +451,29 @@ fn write_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
                     n.velocity = (i64::from(n.velocity) + r.velocity).clamp(1, 127) as u8;
                     n.pitch = (i64::from(n.pitch) + r.transpose).clamp(0, 127) as u8;
                     n.length = ((n.length as f64 * r.duration_pct / 100.0).round() as i64).max(1);
-                    n.start = n.start.saturating_add(r.delay_ticks);
-                    if hides {
-                        n.start = n.start.max(0);
-                    }
                     baked += 1;
                 }
                 baked
             });
+            // Delay moves the whole clip's content as playback delayed it (crates/mix `played_note` and
+            // the controller walk): every visible note, and every visible controller event of every kind
+            // (bends, CC and sustain, pressure, programs), each with playback's own clamp at tick 0.
+            let delay = r.delay_ticks;
+            if delay != 0 {
+                sequence.retime(
+                    |start, length| match hides && start < 0 {
+                        true => (start, length),
+                        false if hides => (start.saturating_add(delay).max(0), length),
+                        false => (start.saturating_add(delay), length),
+                    },
+                    |tick| match hides && tick < 0 {
+                        true => tick,
+                        false if looping => tick.saturating_add(delay),
+                        false => tick.saturating_add(delay).max(0),
+                    },
+                );
+                sequence.sort();
+            }
         }
         let pre = format!("rtp.{}.", t.0);
         s.edit.values.retain(|k, _| !k.starts_with(&pre));
