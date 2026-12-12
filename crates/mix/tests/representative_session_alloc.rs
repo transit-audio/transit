@@ -6,25 +6,29 @@
 //! adoption of a structural plan during playback. Compile and reclaim run unmeasured, as on the
 //! control thread.
 //!
-//! The rendering thread is marked as the audio thread, as the device callback marks its own:
-//! an unmarked thread renders a run of four or more strips on Rayon's global pool (the offline
-//! path, `run_strips`), and that pool allocates: its registry on first use, then a new block of
-//! its job queue every 63 jobs.
+//! Each callback goes through the shared `rt_callback`, which marks the thread as the audio
+//! thread, as the device callback marks its own: an unmarked thread renders a run of four or more
+//! strips on Rayon's global pool (the offline path, `run_strips`), and that pool allocates: its
+//! registry on first use, then a new block of its job queue every 63 jobs.
 //!
 //! The binary installs `transit_rt::testing::CountingAlloc` and counts the test thread only.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "support/rt_callback.rs"]
+mod rt_callback;
+
+use rt_callback::{Callback, rt_callback};
 use std::sync::Arc;
 use transit_audio_io::AudioBuffer;
 use transit_mix::{
     Adoption, DeviceGeneration, InstanceSpec, MixEngine, PlanCompiler, PlanEnvelope, PlanGeneration, PlanLimits, RenderTarget, TransportEpoch,
-    mark_audio_thread, plan_sinks, unmark_audio_thread,
+    plan_sinks,
 };
 use transit_model::{
     ChannelFormat, Clip, Frozen, HardwareLatency, Insert, IoMap, KeyFrom, KeySource, MidiOutChannel, MidiOutPort, MidiOutput, Route, SendSlot,
     Session, SourceAudio, SourceId, Tap, TrackId, TrackKind,
 };
-use transit_rt::testing::{AllocStats, CountingAlloc, measure};
+use transit_rt::testing::CountingAlloc;
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -164,23 +168,18 @@ impl Rig {
 
     /// Control thread: compiles `s` as the next plan.
     fn compile(&mut self, s: &Session) -> PlanEnvelope {
-        unmark_audio_thread();
         self.generation += 1;
         let block = self.block;
         let mut maker = |spec: &InstanceSpec, _: transit_mix::SlotGen| {
             transit_mix::create_instance(&spec.id, spec.state.as_deref(), SR as f32, block, spec.ch)
                 .map(|n| transit_mix::NewInstance { plugin: n.plugin, refused_state: false })
         };
-        let env = self.compiler.compile(Arc::new(s.clone()), self.compiler.active(), PlanGeneration::from_raw(self.generation), &mut maker).unwrap();
-        mark_audio_thread();
-        env
+        self.compiler.compile(Arc::new(s.clone()), self.compiler.active(), PlanGeneration::from_raw(self.generation), &mut maker).unwrap()
     }
 
     /// Control thread: takes back what an adoption displaced.
     fn reclaim(&mut self, env: PlanEnvelope) {
-        unmark_audio_thread();
         self.compiler.reclaim(env);
-        mark_audio_thread();
     }
 
     /// One device callback of `self.block` frames: `before` (the transport's work on the audio
@@ -194,8 +193,9 @@ impl Rig {
                 *x = (t + i).checked_sub(D).map_or(0.0, |k| self.device[c][k]);
             }
         }
+        let phase = format!("{phase}, position {pos}");
         let (mix, out) = (&mut self.mix, &mut self.out);
-        let ((), stats) = measure(|| {
+        rt_callback(Callback { index: self.blocks, phase: &phase, block }, || {
             before(mix);
             match wrap {
                 // Two renders in one callback, as the transport issues them at a loop end (what
@@ -208,10 +208,6 @@ impl Rig {
                 None => mix.render_active(pos as i64, block, out),
             }
         });
-        if stats != AllocStats::default() {
-            unmark_audio_thread();
-            panic!("callback {} ({phase}, block size {block}, position {pos}) allocated or freed on the audio thread: {stats:?}", self.blocks);
-        }
         for (k, &d) in self.dest.iter().enumerate() {
             for i in 0..block {
                 self.device[usize::from(d)][t + i] += self.out[self.main_w + k][i];
@@ -228,7 +224,6 @@ fn play_representative_session(block: usize) {
     let frames = 5 * per_phase * block + block;
     let (mut s, dry) = representative();
     let mut rig = Rig::new(&s, block, frames);
-    mark_audio_thread();
     // The first plan is adopted in the first callback, as the device's first callback does.
     let mut env = rig.compile(&s);
     let mut pos = 0;
@@ -292,7 +287,6 @@ fn play_representative_session(block: usize) {
         rig.callback("play after adoption", pos, None, |_| {});
         pos += block;
     }
-    unmark_audio_thread();
     assert!(rig.blocks > 200, "{} callbacks", rig.blocks);
     assert_eq!(rig.mix.status().capacity_exceeded, 0, "the plan's delay lines hold the round trip");
 }
@@ -321,3 +315,4 @@ fn the_representative_session_allocates_nothing_at_512_frame_blocks() {
 fn the_representative_session_allocates_nothing_at_1024_frame_blocks() {
     play_representative_session(1_024);
 }
+
