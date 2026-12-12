@@ -34,13 +34,15 @@ pub(crate) fn strip_bytes(ch: usize, block: usize, cap: usize, inserts: usize, c
 }
 
 /// Checks every limit and the prepared bytes, with each strip's delay capacity from `cap_of`
-/// (0: the strip keeps its live lines). Allocates nothing.
+/// (0: the strip keeps its live lines) and the click line's capacity `click` (#801). Allocates
+/// nothing.
 pub(super) fn measure(
     s: &Session,
     l: &PlanLimits,
     block: usize,
     cap_of: &dyn Fn(&Track, usize) -> usize,
     key_cap_of: &dyn Fn(&Track, usize) -> usize,
+    click: usize,
 ) -> Result<(), CompileError> {
     over("tracks", s.tracks.len(), l.tracks.into())?;
     over("buses", s.busses.len(), l.buses.into())?;
@@ -122,6 +124,7 @@ pub(super) fn measure(
     }
     bytes = add(bytes, mul(mul(main_ch, block)?, size_of::<f32>())?)?;
     bytes = add(bytes, mul(main_ch, StripMeter::CHANNEL_BYTES)?)?;
+    bytes = add(bytes, crate::click::ClickLine::bytes(click, s.sample_rate.as_f64(), block))?;
     bytes = add(bytes, mul(cells, size_of::<CellLoc>() + 2 * size_of::<bool>())?)?;
     bytes = add(bytes, mul(s.tracks.len(), size_of::<(TrackId, u16)>() + size_of::<BusId>())?)?;
     // Conservative tail table/run and edge storage bound, including deduplication scratch.
@@ -155,7 +158,7 @@ mod tail_tests {
         let t = s.add_track(TrackKind::Aux, ChannelFormat::Mono, None);
         s.track_mut(t).unwrap().mixer.input = Route::Bus(id);
         let limits = PlanLimits { prepared_bytes: 0, ..PlanLimits::default() };
-        let need = |s: &Session| match measure(s, &limits, 128, &|_, _| 0, &|_, _| 0) {
+        let need = |s: &Session| match measure(s, &limits, 128, &|_, _| 0, &|_, _| 0, 0) {
             Err(CompileError::ResourceLimit { what: "prepared_bytes", need, .. }) => need,
             other => panic!("{other:?}"),
         };
@@ -165,8 +168,8 @@ mod tail_tests {
         assert_eq!(live_need - inactive_need, 2 * 128 * size_of::<f32>() + size_of::<(usize, Option<(BusId, BusBuf)>)>() + 2 * size_of::<Vec<f32>>());
         s.track_mut(t).unwrap().inactive = false;
         let limits = PlanLimits { prepared_bytes: live_need - 1, ..limits };
-        assert!(measure(&s, &limits, 128, &|_, _| 0, &|_, _| 0).is_err());
+        assert!(measure(&s, &limits, 128, &|_, _| 0, &|_, _| 0, 0).is_err());
         let limits = PlanLimits { prepared_bytes: live_need, ..limits };
-        assert!(measure(&s, &limits, 128, &|_, _| 0, &|_, _| 0).is_ok());
+        assert!(measure(&s, &limits, 128, &|_, _| 0, &|_, _| 0, 0).is_ok());
     }
 }

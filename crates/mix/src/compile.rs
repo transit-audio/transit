@@ -144,6 +144,8 @@ struct Desc {
     /// chains with a stage that asks for one (ADR 0057, decision 7; [`crate::midi_fx::latency`]).
     /// Part of the structure, so changed figures always bring new tables.
     midi: Vec<(TrackId, crate::midi_fx::latency::Figures)>,
+    /// The click line's capacity: the longest delay compensation it holds (#801).
+    click: usize,
 }
 
 /// What the compiler knows of one plan's tables.
@@ -246,6 +248,8 @@ pub struct PlanCompiler {
     /// next plans size that strip's lines for it. Cleared once a confirmed plan holds it, and
     /// dropped when it does not fit the limits.
     hints: HashMap<TrackId, usize>,
+    /// Delay the click asked for beyond its line's capacity (#801), kept like `hints`.
+    click_hint: usize,
     /// Teardown began ([`PlanCompiler::clear_pool`]): reclaimed instances are released, not pooled.
     closing: bool,
     /// A torn envelope came back: the engine is faulted and the active plan is what it still owns.
@@ -418,6 +422,7 @@ impl PlanCompiler {
             pool: Vec::new(),
             released: Vec::new(),
             hints: HashMap::new(),
+            click_hint: 0,
             closing: false,
             faulted: None,
             loops: Vec::new(),
@@ -551,6 +556,16 @@ impl PlanCompiler {
                 *h = (*h).max(need);
             }
         }
+        if self.active.desc.as_ref().is_some_and(|d| d.click < need) {
+            self.click_hint = self.click_hint.max(need);
+        }
+    }
+
+    /// The click line's capacity for a delay of `need` samples, raised to the click's hint when
+    /// `hints` (#801).
+    fn click_cap(&self, need: usize, hints: bool, mode: CompileMode) -> usize {
+        let hint = if hints && mode == CompileMode::Update { self.click_hint } else { 0 };
+        self.delay_capacity(need.max(hint))
     }
 
     /// A new instance or strip generation. Never wraps: an exhausted counter is an error.
@@ -701,9 +716,9 @@ impl PlanCompiler {
             (_, true) => 0,
             (cap, false) => cap,
         };
-        measure(&session, &self.limits, block, &least, &|_, _| 0)?;
+        measure(&session, &self.limits, block, &least, &|_, _| 0, self.delay_capacity(0))?;
         // Path-based (F05): the slowest path into any summing point bounds every edge's delay.
-        let need = path_need(&session, &|t: &Track| {
+        let latency = |t: &Track| {
             let rate = self.target.sample_rate;
             let hw = crate::hardware::latency_of(t, &self.io, rate).saturating_add(crate::external::latency_of(t, &self.io, rate));
             match &t.freeze {
@@ -713,29 +728,35 @@ impl PlanCompiler {
                 }
                 None => hw,
             }
-        });
+        };
+        let need = path_need(&session, &latency);
+        // The click line holds Main's whole delay, the masters' inserts included (#801).
+        let click_need = main_need(&session, need, &latency);
         let sized = |me: &Self, hints: bool| {
             let cap_of = |t: &Track, ch: usize| match me.strip_cap(t, ch, need, hints, mode) {
                 (_, true) => 0,
                 (cap, false) => cap,
             };
             let key_cap = |t: &Track, ch: usize| me.strip_cap(t, ch, need, hints, mode).0;
-            measure(&session, &me.limits, block, &cap_of, &key_cap)
+            measure(&session, &me.limits, block, &cap_of, &key_cap, me.click_cap(click_need, hints, mode))
         };
         if let Err(e) = sized(self, true) {
             // A hinted delay that does not fit is dropped: the strip stays clamped and reported.
-            if self.hints.is_empty() {
+            if self.hints.is_empty() && self.click_hint == 0 {
                 return Err(e);
             }
             sized(self, false)?;
             log::warn!("mix: dropping delay-capacity hints that exceed the plan limits ({e:?})");
             self.hints.clear();
+            self.click_hint = 0;
         }
+        let click = self.click_cap(click_need, true, mode);
         // Admitted by `measure` above (ADR 0058 G1a, G1): the fader stage reads it from the active plan.
         let gain_indexes = Arc::new(GainIndexes { snapshot: next.get(), ..gain_index::build(&session) });
 
         let id = PlanIdentity { generation: next, base, target: self.target };
         let mut description = self.describe(&session, need, mode);
+        description.desc.click = click;
         let loops = std::mem::take(&mut description.order.loops);
         // A session loaded with a routing loop: say so once, not on every plan.
         if loops != self.loops {
@@ -1128,6 +1149,9 @@ impl PlanCompiler {
                     // A hint is done once a confirmed strip holds it (lines never shrink under it).
                     let (active, limit) = (&self.active, self.limits.delay_samples);
                     self.hints.retain(|t, h| active.strips.iter().any(|s| s.track == *t && s.cap < capacity_for(*h, limit)));
+                    if active.desc.as_ref().is_some_and(|d| d.click >= capacity_for(self.click_hint, limit)) {
+                        self.click_hint = 0;
+                    }
                 }
                 EnvelopeState::Rejected { .. } | EnvelopeState::Pending => {
                     if let (false, Some(sh), Some(tables)) = (self.closing, p.shadow, env.plan.tables.as_mut()) {

@@ -312,6 +312,8 @@ impl MixEngine {
             }
             fault_point(3);
             std::mem::swap(&mut active.tables, new);
+            // Clicks already on their way to Main still sound where they were put (#801).
+            active.tables.click.take_pending(&new.click);
             // The displaced instruments' queued events retire with them (F10).
             MixEngine::retire_events(&mut self.events.status, &mut new.strips);
         }
@@ -568,7 +570,8 @@ impl MixEngine {
         if tail_eligible && !tail_done {
             tables.prepare_block(s, pos, frames, sample_rate, !self.input.is_empty(), self.input_aligned, status, self.pool.as_ref());
         }
-        let PlanTables { strips, phase1, aux_end, layers, keys, graph, busses, main, main_fmt, main_meter, sinks, pre_click, clicked, .. } = tables;
+        let PlanTables { strips, phase1, aux_end, layers, keys, graph, busses, main, main_fmt, main_meter, sinks, pre_click, clicked, click, .. } =
+            tables;
         let (phase1, aux_end) = (*phase1, *aux_end);
         let main_fmt = *main_fmt;
         let n_strips = strips.len();
@@ -761,19 +764,28 @@ impl MixEngine {
         // copied into a buffer sized with Main, at the offset it has in the callback, on every
         // sub-block (a click may start part way through a callback). `clicked` accumulates over the
         // callback; `render_active` clears it first.
-        *clicked |= ticking || self.count_in.is_some();
+        *clicked |= ticking || self.count_in.is_some() || click.sounding();
         for (to, from) in pre_click.iter_mut().zip(main.iter()) {
             let n = frames.min(from.len()).min(to.len().saturating_sub(offset));
             if let Some(dst) = to.get_mut(offset..offset + n) {
                 dst.copy_from_slice(&from[..n]);
             }
         }
+        // The click is heard with the music of its beat (#801): every path into Main is padded to
+        // the plan's delay compensation `device`, so each beat's blip goes into the click line that
+        // much after its frame, and the line plays into Main as the output reaches it.
+        let mut short = 0;
         if ticking {
-            click::render(s, pos, frames, main, self.metronome_gain);
+            short = click::render(s, pos, frames, click, device);
         }
         if let Some(c) = self.count_in {
-            click::render_count_in(s, c, frames, main, self.metronome_gain);
+            short = short.max(click::render_count_in(s, c, frames, click, device));
         }
+        if short > 0 {
+            status.capacity_exceeded = status.capacity_exceeded.saturating_add(1);
+            status.required_latency = status.required_latency.max(u32::try_from(short).unwrap_or(u32::MAX));
+        }
+        click.play(main, frames, self.metronome_gain);
         mark(Phase::Output, None);
         for (c, o) in out.iter_mut().enumerate() {
             let src = main.get(c);

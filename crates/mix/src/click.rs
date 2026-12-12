@@ -1,46 +1,58 @@
+//! The metronome click (#801): each blip is written whole, once, into the plan's click line at the
+//! frame where Main plays the music of its beat (its render frame plus the plan's delay
+//! compensation in force in the block that renders the beat), and the line is added to Main after
+//! the masters as the output reaches it.
 use super::*;
 
 /// Blip length in seconds.
 const LEN_S: f64 = 0.03;
 
-/// Sound settings: gain (session level times the transport trim), then the accent and normal
-/// (hz, velocity) pairs.
-fn sound(s: &Session, trim: f32) -> (f64, (f64, f64), (f64, f64)) {
-    let gain = f64::from(db_to_gain(s.edit.value("click.volume_db", -6.0).clamp(-60.0, 12.0) as f32)) * f64::from(trim);
+/// A blip's length in samples at `rate` Hz.
+pub(crate) fn blip_len(rate: f64) -> usize {
+    (LEN_S * rate) as usize
+}
+
+/// Sound settings: gain (the session's click level), then the accent and normal (hz, velocity)
+/// pairs. The transport's trim is applied as the line is played ([`ClickLine::play`]).
+fn sound(s: &Session) -> (f64, (f64, f64), (f64, f64)) {
+    let gain = f64::from(db_to_gain(s.edit.value("click.volume_db", -6.0).clamp(-60.0, 12.0) as f32));
     let accent = (note_hz(s.edit.value("click.accent_note", 84.0)), s.edit.value("click.accent_velocity", 127.0));
     let normal = (note_hz(s.edit.value("click.normal_note", 72.0)), s.edit.value("click.normal_velocity", 100.0));
     (gain, accent, normal)
 }
 
-/// The count-in's beats: `elapsed` samples of the count-in precede this block. Allocation-free.
-pub fn render_count_in(s: &Session, c: CountInClick, frames: usize, main: &mut [Vec<f32>], trim: f32) {
-    let len = (LEN_S * s.sample_rate.as_f64()) as i64;
-    let (gain, accent, normal) = sound(s, trim);
+/// The count-in's beats starting in this block (`elapsed` samples of the count-in precede it),
+/// each written into `line` `delay` samples after its frame. Allocation-free.
+pub(crate) fn render_count_in(s: &Session, c: CountInClick, frames: usize, line: &mut ClickLine, delay: usize) -> usize {
+    let rate = s.sample_rate.as_f64();
+    let (gain, accent, normal) = sound(s);
     let beat = c.beat.max(1);
     let end = c.elapsed.saturating_add(frames as i64);
-    // A blip that began in an earlier block still rings into this one.
-    let mut k = (c.elapsed.saturating_sub(len)).max(0) / beat;
+    let mut short = 0;
+    // The first beat at or after the block's start: a blip is written whole when its beat starts.
+    let mut k = (c.elapsed.max(0).saturating_add(beat - 1)) / beat;
     while k.saturating_mul(beat) < end {
         let at = k * beat;
-        if at.saturating_add(len) > c.elapsed {
-            let first = k % i64::from(c.per_bar.max(1)) == 0;
-            let (hz, vel) = if first { accent } else { normal };
-            let amp = gain * (vel.clamp(1.0, 127.0) / 127.0);
-            blip(main, at - c.elapsed, frames, hz, amp as f32, s.sample_rate.as_f64());
-        }
+        let first = k % i64::from(c.per_bar.max(1)) == 0;
+        let (hz, vel) = if first { accent } else { normal };
+        let amp = gain * (vel.clamp(1.0, 127.0) / 127.0);
+        short = short.max(line.blip(usize::try_from(at - c.elapsed).unwrap_or(0), delay, hz, amp as f32, rate));
         k += 1;
     }
+    short
 }
 
-pub fn render(s: &Session, pos: Samples, frames: usize, main: &mut [Vec<f32>], trim: f32) {
+/// The click's beats starting in the block of `frames` at `pos`, each written into `line` `delay`
+/// samples after its frame. Returns the delay asked for when the line could not hold it (else 0).
+pub(crate) fn render(s: &Session, pos: Samples, frames: usize, line: &mut ClickLine, delay: usize) -> usize {
     let sr = s.sample_rate;
     let rate = sr.as_f64();
-    let len = (LEN_S * rate) as i64;
     let end = pos.saturating_add(frames as i64);
-    let (gain, accent, normal) = sound(s, trim);
-    // Start one blip length early so a click that began in an earlier block still rings into this one.
-    // Not floored at bar 1: the click sounds in the pre-count zone too (ADR 0052 decision 5).
-    let t0 = s.tempo.samples_to_ticks(pos.saturating_sub(len), sr).saturating_sub(1);
+    let (gain, accent, normal) = sound(s);
+    let mut short = 0;
+    // From the beat at or before the block's start. Not floored at bar 1: the click sounds in the
+    // pre-count zone too (ADR 0052 decision 5).
+    let t0 = s.tempo.samples_to_ticks(pos, sr).saturating_sub(1);
     let mut tick = t0.saturating_sub(s.tempo.bar_beat_at_tick(t0).tick);
     // Blocks hold a few beats at most; the guard only protects against a malformed tempo map.
     for _ in 0..4096 {
@@ -48,33 +60,130 @@ pub fn render(s: &Session, pos: Samples, frames: usize, main: &mut [Vec<f32>], t
         if at >= end {
             break;
         }
-        if at.saturating_add(len) > pos {
+        if at >= pos {
             let (hz, vel) = if s.tempo.bar_beat_at_tick(tick).beat == 1 { accent } else { normal };
             let amp = gain * (vel.clamp(1.0, 127.0) / 127.0);
-            blip(main, at - pos, frames, hz, amp as f32, rate);
+            short = short.max(line.blip(usize::try_from(at - pos).unwrap_or(0), delay, hz, amp as f32, rate));
         }
         tick = tick.saturating_add(s.tempo.meter_at_tick(tick).ticks_per_beat());
     }
+    short
 }
 
-/// Adds one decaying sine blip whose first sample sits `rel` frames into the block (negative
-/// when it began before the block) to every channel.
-fn blip(main: &mut [Vec<f32>], rel: i64, frames: usize, hz: f64, amp: f32, rate: f64) {
-    let len = (LEN_S * rate) as usize;
-    let w = std::f64::consts::TAU * hz / rate;
-    let first = usize::try_from(-rel).unwrap_or(0);
-    for i in first..len {
-        let Ok(at) = usize::try_from(rel + i as i64) else { continue };
-        if at >= frames {
-            break;
+/// The click on its way to Main (#801): a mono ring holding what the click will play from the next
+/// output sample on. A blip is written whole into it, once, when its beat is rendered, at the
+/// beat's frame plus the delay compensation in force then; each block plays (and clears) the
+/// ring's next samples into Main. So a change of delay compensation never moves or repeats a click
+/// already written: the clicks rendered before it keep their place, the ones after it take the new
+/// delay, and none sounds twice or not at all. Sized by the compiler, off the audio thread, for
+/// the plan's longest delay ([`ClickLine::new`]); a longer delay is clamped and reported.
+#[derive(Default)]
+pub(crate) struct ClickLine {
+    ring: Vec<f32>,
+    /// Ring index of the next output sample.
+    read: usize,
+    /// Samples from `read` that may hold a blip; the rest of the ring is silence.
+    pending: usize,
+    /// A blip's length at the plan's rate.
+    len: usize,
+    /// The largest block the plan renders.
+    block: usize,
+}
+
+impl ClickLine {
+    /// A line for delays up to `cap` samples, at `rate` Hz, in blocks up to `block`: `cap` + one
+    /// blip + one block samples. Control thread.
+    pub(crate) fn new(cap: usize, rate: f64, block: usize) -> Self {
+        let len = blip_len(rate);
+        ClickLine { ring: vec![0.0; cap.saturating_add(len).saturating_add(block)], read: 0, pending: 0, len, block }
+    }
+
+    /// Bytes [`ClickLine::new`] allocates, for the plan's storage accounting.
+    pub(crate) fn bytes(cap: usize, rate: f64, block: usize) -> usize {
+        cap.saturating_add(blip_len(rate)).saturating_add(block).saturating_mul(size_of::<f32>())
+    }
+
+    /// The longest delay the line holds for a blip starting anywhere in a block.
+    fn longest(&self) -> usize {
+        self.ring.len().saturating_sub(self.len).saturating_sub(self.block)
+    }
+
+    /// Writes one blip whose first sample plays `rel + delay` samples from the next output sample.
+    /// A delay longer than the line holds is clamped; it is returned (else 0) so the shortfall is
+    /// reported and the next plan sizes the line for it.
+    fn blip(&mut self, rel: usize, delay: usize, hz: f64, amp: f32, rate: f64) -> usize {
+        let size = self.ring.len();
+        if size == 0 || rel >= self.block.max(1) {
+            return 0;
         }
-        let env = (-6.0 * i as f64 / len as f64).exp() as f32;
-        let v = ((w * i as f64).sin() as f32) * env * amp;
-        for ch in main.iter_mut() {
-            if let Some(d) = ch.get_mut(at) {
+        let short = if delay > self.longest() { delay } else { 0 };
+        let start = rel.saturating_add(delay.min(self.longest()));
+        let w = std::f64::consts::TAU * hz / rate;
+        for i in 0..self.len {
+            let env = (-6.0 * i as f64 / self.len as f64).exp() as f32;
+            let v = ((w * i as f64).sin() as f32) * env * amp;
+            if let Some(d) = self.ring.get_mut((self.read + start + i) % size) {
                 *d += v;
             }
         }
+        self.pending = self.pending.max(start + self.len);
+        short
+    }
+
+    /// Whether anything is still to play.
+    pub(crate) fn sounding(&self) -> bool {
+        self.pending > 0
+    }
+
+    /// Adds the next `frames` samples, times `trim`, to every channel of `main`, and clears them.
+    pub(crate) fn play(&mut self, main: &mut [Vec<f32>], frames: usize, trim: f32) {
+        let size = self.ring.len();
+        if size == 0 {
+            return;
+        }
+        for i in 0..frames.min(self.pending) {
+            let at = (self.read + i) % size;
+            let v = self.ring.get(at).copied().unwrap_or(0.0) * trim;
+            if let Some(x) = self.ring.get_mut(at) {
+                *x = 0.0;
+            }
+            for ch in main.iter_mut() {
+                if let Some(d) = ch.get_mut(i) {
+                    *d += v;
+                }
+            }
+        }
+        self.read = (self.read + frames) % size;
+        self.pending = self.pending.saturating_sub(frames);
+    }
+
+    /// Drops what is still to play (a Stop or Locate: the delayed music is dropped too).
+    pub(crate) fn clear(&mut self) {
+        let size = self.ring.len();
+        for i in 0..self.pending.min(size) {
+            if let Some(x) = self.ring.get_mut((self.read + i) % size) {
+                *x = 0.0;
+            }
+        }
+        self.pending = 0;
+    }
+
+    /// Takes over what `old` still has to play (a plan replaced while clicks are on their way), as
+    /// far as this line holds it. Copies only; allocates nothing.
+    pub(crate) fn take_pending(&mut self, old: &ClickLine) {
+        self.clear();
+        let (size, osize) = (self.ring.len(), old.ring.len());
+        if size == 0 || osize == 0 {
+            return;
+        }
+        let n = old.pending.min(size);
+        for i in 0..n {
+            let v = old.ring.get((old.read + i) % osize).copied().unwrap_or(0.0);
+            if let Some(x) = self.ring.get_mut((self.read + i) % size) {
+                *x = v;
+            }
+        }
+        self.pending = n;
     }
 }
 

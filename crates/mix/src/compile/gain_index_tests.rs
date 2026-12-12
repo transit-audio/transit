@@ -19,7 +19,7 @@ fn with_envelope(mut s: Session, track: TrackId, points: i64) -> Session {
 /// The prepared bytes `s` needs, as the first (smallest-delay) measure reports them.
 fn need(s: &Session) -> usize {
     let limits = PlanLimits { prepared_bytes: 0, ..PlanLimits::default() };
-    match crate::compile::measure(s, &limits, 256, &|_, _| 0, &|_, _| 0) {
+    match crate::compile::measure(s, &limits, 256, &|_, _| 0, &|_, _| 0, 0) {
         Err(CompileError::ResourceLimit { what: "prepared_bytes", need, .. }) => need,
         other => panic!("{other:?}"),
     }

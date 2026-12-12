@@ -75,6 +75,8 @@ mod automation;
 /// each bar. Settings come from `setup.click_countoff` (`click.*` values).
 mod click;
 #[cfg(test)]
+mod click_latency_tests;
+#[cfg(test)]
 mod clip_direct_tests;
 #[cfg(test)]
 mod clip_loop_tests;
@@ -262,7 +264,9 @@ pub use render_pool::{
     mark_audio_thread, on_audio_thread, resolve_strip_deadline_percent, strip_deadline_override, strip_deadline_share, strip_deadline_text,
     unmark_audio_thread,
 };
-use routing::{MixOut, PdcWalk, is_aux, live, log_loops, path_need, pdc_visit, processing_order, route_into, strip_channels, strip_format};
+use routing::{
+    MixOut, PdcWalk, is_aux, live, log_loops, main_need, path_need, pdc_visit, processing_order, route_into, strip_channels, strip_format,
+};
 pub use sample_tap::{READ_MARGIN, SAMPLE_FRAMES, SampleTap};
 #[cfg(feature = "testing")]
 pub use sched_seam::Mute;
@@ -1083,6 +1087,8 @@ impl MixEngine {
             for m in p.tables.strips.iter_mut().map(|s| &mut s.meter).chain(std::iter::once(&mut p.tables.main_meter)) {
                 m.zero();
             }
+            // The clicks on their way to Main go with the delayed music (#801).
+            p.tables.click.clear();
         }
     }
 
