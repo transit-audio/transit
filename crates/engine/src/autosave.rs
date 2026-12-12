@@ -1000,5 +1000,9 @@ mod tests;
 mod tests_journal;
 
 #[cfg(test)]
+#[path = "tests_placement_recovery.rs"]
+mod tests_placement_recovery;
+
+#[cfg(test)]
 #[path = "tests_autosave_unloaded.rs"]
 mod tests_unloaded;
