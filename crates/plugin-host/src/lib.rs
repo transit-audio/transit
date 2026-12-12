@@ -783,10 +783,19 @@ pub struct Host {
 }
 
 impl Host {
-    /// A host with its first thread started (unless `config.inline`). If the thread cannot be
-    /// started, the host runs inline.
+    /// A host of its own with its thread started (unless `config.inline`), for tests (feature
+    /// `testing`). The plug-in main thread is process-wide (ADR 0018 amendment, section F.4):
+    /// programs, the studio and embedders use [`shared`].
+    #[cfg(feature = "testing")]
+    #[doc(hidden)]
     #[must_use]
     pub fn new(config: Config) -> Host {
+        Host::start(config)
+    }
+
+    /// A host with its first thread started (unless `config.inline`). If the thread cannot be
+    /// started, the host runs inline.
+    fn start(config: Config) -> Host {
         let inline = config.inline;
         let creation_timeout = AtomicU64::new(u64::try_from(config.creation_timeout.as_nanos()).unwrap_or(u64::MAX));
         let host = Host {
@@ -994,7 +1003,7 @@ impl Host {
 
 /// The process's plug-in host, started on first use with [`Hooks::formats`] and the defaults.
 pub fn shared() -> &'static Host {
-    shared_cell().get_or_init(|| Host::new(Config { hooks: Hooks::formats(), ..Config::default() }))
+    shared_cell().get_or_init(|| Host::start(Config { hooks: Hooks::formats(), ..Config::default() }))
 }
 
 fn shared_cell() -> &'static OnceLock<Host> {

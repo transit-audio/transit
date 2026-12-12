@@ -35,7 +35,8 @@ transit-engine = { workspace = true, features = ["test-hooks"] }
 transit-playback = { workspace = true, features = ["test-hooks"] }
 transit-clap-host = { workspace = true, features = ["test-hooks"] }
 transit-vst3-host = { workspace = true, features = ["test-hooks"] }
-transit-plugin-host.workspace = true
+# Tests make plug-in hosts of their own (`Host::new`, ADR 0018 F.4).
+transit-plugin-host = { workspace = true, features = ["testing"] }
 transit-audio-backend.workspace = true
 transit-midi-io = { workspace = true, features = ["fake"] }
 
