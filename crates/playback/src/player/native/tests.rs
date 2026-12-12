@@ -77,6 +77,19 @@ impl Fixture {
         Self { native: install(native), owner, ports, midi, epoch }
     }
 
+    /// The output thread's hosted sender publishes its first guard request (revision 0, nothing
+    /// sending) on its own schedule, and control settles it at its next service as the guard's
+    /// authority (ADR 0043 section 5, installment 1d). A test that writes the guard directly
+    /// ([`Native::update_guard`]) waits here first: once that request is read and in force, it
+    /// cannot replace the test's update later, however late the output thread runs under load.
+    #[track_caller]
+    fn settle_out_guard(&mut self) {
+        until(|| {
+            self.tick();
+            self.native.guard_view().settled >= 1
+        });
+    }
+
     fn tick(&mut self) {
         self.owner.service();
         self.ports.plans.service(&mut plan_bridge::callback_scope(), true);
