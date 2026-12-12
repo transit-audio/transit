@@ -215,7 +215,10 @@ fn repeated_drops_in_a_full_queue_lose_no_clock_through_the_callback_inside_a_lo
         }
         // Limit (a) through the callback (a rising sweep, so each dropped span speeds up): a bridge
         // clock comes early, never late (within the 0.1 pulse of the presentation rounding), and
-        // less than a whole pulse early. Measured: 0.746 early, 0.002 late, both modes.
+        // strictly less than a whole pulse early. That is the bound for ANY merged bridge: n clocks
+        // spread evenly over a span whose crossings are a pulse apart come at most (n - 1) / n of a
+        // pulse early, below 1 whatever n (the merges set n, so no smaller number is a bound).
+        // Measured here: 0.746 early, 0.002 late, both modes; asserted: the bound, not the measure.
         eprintln!("limit (a) through the callback, {name}: {early:.3} of a pulse early at worst, {late:.3} late");
         assert!(late < 0.1, "{name}: a bridge clock {late} of a pulse late");
         assert!(early < 1.0, "{name}: a bridge clock {early} of a pulse early");
