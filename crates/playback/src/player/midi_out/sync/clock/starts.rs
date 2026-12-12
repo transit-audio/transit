@@ -138,13 +138,13 @@ impl Sender {
 
     /// A continuing record that reports a wrap in its own block ([`Run::wrapped_into`]: Cycle
     /// turned off at the wrap, a tempo adopted in the wrap's block): a Pattern or Clock-only port
-    /// continues its clock as at a wrap ([`Self::clock_carry`]); a Song Position port, which a wrap
-    /// repositions with transport bytes this record cannot stand for, faults visibly instead of
-    /// counting on from the old lap (#804).
+    /// continues its clock as at a wrap ([`Self::clock_carry`]), as a Wrap record would have it do
+    /// (#804). A Song Position port, which a wrap repositions with transport bytes, is left as it
+    /// was before this correction: this record continues nothing for it.
     pub(in super::super) fn clock_wrapped(&mut self, i: usize, event: &AppliedEvent, map: &Arc<TempoMap>, now_ns: u64) {
         let Some(p) = self.ports.get(i) else { return };
         if p.config.transport && p.config.song_position {
-            return self.fault_port(i);
+            return;
         }
         self.clock_carry(i, event, map, now_ns);
     }
