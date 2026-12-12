@@ -1091,8 +1091,8 @@ fn a_click_on_a_point_never_moves_it_and_a_drag_commits_its_preview() {
 }
 
 /// A point dragged in time past its neighbor or onto it: both points stay, none is lost or
-/// duplicated, and the list is in time order (a point moved onto another's tick sorts before it,
-/// as the sort is stable). Negative control: in `cc::lane`, commit the old tick on the release
+/// duplicated, and the list is in time order (here the point comes from the left, so on the
+/// neighbor's tick it sorts before it: the sort is stable and the moved point keeps its place). Negative control: in `cc::lane`, commit the old tick on the release
 /// (the move in time is lost).
 #[test]
 fn a_point_dragged_past_or_onto_its_neighbor_keeps_both_points_in_order() {
