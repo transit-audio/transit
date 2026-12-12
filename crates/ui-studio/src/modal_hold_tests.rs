@@ -341,7 +341,7 @@ fn a_queued_sampler_offer_is_refused_behind_a_dialog() {
 fn every_dialog_flag_is_in_the_mask() {
     use crate::sampler_panel::{PadsView, kit_load, kit_presets};
     type Set = fn(&mut StudioApp);
-    let sets: [(&str, Set); 18] = [
+    let sets: [(&str, Set); 19] = [
         ("save changes", |a| a.dialog = Some(Dialog::SaveChanges { then: ("session.new".into(), json!({})) })),
         ("delete tracks", |a| a.dialog = Some(Dialog::DeleteTracks { tracks: Vec::new(), clips: false })),
         ("export audio", |a| a.dialog = Some(Dialog::Bounce)),
@@ -349,6 +349,7 @@ fn every_dialog_flag_is_in_the_mask() {
         ("bounce in place", |a| a.dialog = Some(Dialog::BounceInPlace)),
         ("hidden tracks", |a| a.dialog = Some(Dialog::HiddenTracks)),
         ("delete take", |a| a.dialog = Some(Dialog::DeleteTake { track: transit_model::TrackId(1), take: 1 })),
+        ("quit while rendering", |a| a.dialog = Some(Dialog::QuitRendering { dirty: true, back: None })),
         ("about", |a| a.about.open = true),
         ("quantize", |a| a.keys.quantize_open = true),
         ("hardware insert", |a| a.mixer.hw_picker = Some(transit_model::TrackId(1))),
@@ -406,7 +407,7 @@ fn every_dialog_flag_is_in_the_mask() {
     let expected: [(&str, usize); 13] = [
         ("about.rs", 1),
         ("bounce_in_place.rs", 2),
-        ("closing.rs", 1),
+        ("closing.rs", 2),
         ("dawproject.rs", 1),
         ("finish.rs", 5),
         ("hardware_ui.rs", 1),

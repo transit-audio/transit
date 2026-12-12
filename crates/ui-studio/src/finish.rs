@@ -300,8 +300,9 @@ pub fn rect(r: R4) -> Rect {
 }
 
 /// Quit ends every render and export under way (#789): the run path's Quit (here, through
-/// [`refuses`]) and the start of closing from any entry path (the control channel's `app.quit` sets
-/// the quit flag directly). Every kind of render job a branch adds is ended here, so closing never
+/// [`refuses`]), a quitting answer to the quit question (`closing::quit_question`: File > Quit and
+/// the window's close button ask before anything is cancelled) and the start of closing from any
+/// entry path (the control channel's `app.quit` sets the quit flag directly). Every kind of render job a branch adds is ended here, so closing never
 /// shuts plug-in hosting down under a render still using it: the stepped render (a print or a
 /// DAWproject export, ADR 0018 G.2) is dropped here, which sends its hosted instances to their host
 /// threads (E.6) before the close's plug-in host step queues the shutdown behind them.
@@ -1002,6 +1003,11 @@ fn choices_with_help(
 
 /// File > Export Audio: the form, then the progress window with Cancel (or Escape).
 pub fn bounce_dialog(app: &mut StudioApp, ctx: &egui::Context) {
+    // The quit question names the render and stands alone over it; the render runs on meanwhile.
+    if matches!(app.dialog, Some(Dialog::QuitRendering { .. })) {
+        app.finish.layout.bounce = None;
+        return;
+    }
     if let Some((bar, of, fraction)) = app.realtime_progress() {
         let mut cancel = crate::modal::escape(ctx, crate::modal::layer_of(egui::Id::new("bounce_realtime")));
         crate::chrome::raw_modal(ctx, egui::Id::new("bounce_realtime")).show(ctx, |ui| {
