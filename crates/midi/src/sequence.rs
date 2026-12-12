@@ -173,8 +173,9 @@ impl<const N: usize> PartialEq<[Note; N]> for Notes {
 /// The MIDI content of a region or track.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Sequence {
-    /// Notes, sorted by `(start, pitch)` after [`Sequence::sort`].
-    pub notes: Vec<Note>,
+    /// Notes, sorted by `(start, pitch)` after [`Sequence::sort`]. Read-only but through
+    /// [`crate::ops::edit_notes`] ([`Notes`]).
+    pub notes: Notes,
     /// Controller events, sorted by tick after [`Sequence::sort`].
     pub ctrls: Vec<CtrlEvent>,
 }
@@ -193,7 +194,7 @@ impl Sequence {
     /// Sorts notes by `(start, pitch, channel, length, velocity)` and controller events by tick
     /// (stable, so same-tick events keep their order).
     pub fn sort(&mut self) {
-        self.notes.sort_by_key(|a| (a.start, a.pitch, a.channel, a.length, a.velocity));
+        self.notes.0.sort_by_key(|a| (a.start, a.pitch, a.channel, a.length, a.velocity));
         self.ctrls.sort_by_key(|c| c.tick);
     }
 
@@ -203,8 +204,7 @@ impl Sequence {
     /// take can shift or bound everything at once. Does not sort.
     pub fn retime(&mut self, mut note: impl FnMut(i64, i64) -> (i64, i64), tick: impl FnMut(i64) -> i64) {
         let mut tick = tick;
-        // pitch: kept retime moves time only
-        for n in self.notes.iter_mut() {
+        for n in self.notes.0.iter_mut() {
             (n.start, n.length) = note(n.start, n.length);
         }
         for c in &mut self.ctrls {
@@ -235,8 +235,8 @@ impl Sequence {
     pub fn remove_duplicates(&mut self) -> usize {
         let before = self.notes.len() + self.ctrls.len();
         // Longest first within each (start, pitch, channel) group, then keep the first.
-        self.notes.sort_by(|a, b| (a.start, a.pitch, a.channel, b.length).cmp(&(b.start, b.pitch, b.channel, a.length)));
-        self.notes.dedup_by(|later, kept| later.start == kept.start && later.pitch == kept.pitch && later.channel == kept.channel);
+        self.notes.0.sort_by(|a, b| (a.start, a.pitch, a.channel, b.length).cmp(&(b.start, b.pitch, b.channel, a.length)));
+        self.notes.0.dedup_by(|later, kept| later.start == kept.start && later.pitch == kept.pitch && later.channel == kept.channel);
 
         self.ctrls.sort_by_key(|c| c.tick);
         let mut kept: Vec<CtrlEvent> = Vec::with_capacity(self.ctrls.len());

@@ -220,7 +220,7 @@ pub fn read_smf(bytes: &[u8]) -> Result<Smf, MidiError> {
 /// Open note-ons for one (channel, pitch), oldest first: `(model tick, velocity)`.
 type OpenNotes = Vec<VecDeque<(i64, u8)>>;
 
-fn close_note(open: &mut OpenNotes, notes: &mut Vec<Note>, channel: u8, pitch: u8, tick: i64, release: u8) {
+fn close_note(open: &mut OpenNotes, notes: &mut crate::Notes, channel: u8, pitch: u8, tick: i64, release: u8) {
     let key = usize::from(channel & 0x0F) * 128 + usize::from(pitch & 0x7F);
     let Some(stack) = open.get_mut(key) else { return };
     if stack.is_empty() {
@@ -321,9 +321,8 @@ fn read_track(body: &[u8], base: usize, conv: TickConv, g: &mut Globals, budget:
                     0
                 };
                 match status & 0xF0 {
-                    // pitch: kept the reader builds new notes
                     0x80 => close_note(&mut open, &mut seq.notes, channel, d1, tick, d2),
-                    0x90 if d2 == 0 => close_note(&mut open, &mut seq.notes, channel, d1, tick, DEFAULT_RELEASE), // pitch: kept the reader builds new notes
+                    0x90 if d2 == 0 => close_note(&mut open, &mut seq.notes, channel, d1, tick, DEFAULT_RELEASE),
                     0x90 => {
                         if let Some(stack) = open.get_mut(usize::from(channel) * 128 + usize::from(d1)) {
                             stack.push_back((tick, d2));

@@ -227,7 +227,7 @@ fn midi_op(e: &mut Engine, p: &Value, f: impl Fn(&mut [transit_midi::Note])) -> 
                 let mut visible: Vec<_> = shown.iter().map(|&i| notes[i]).collect();
                 f(&mut visible);
                 for (&i, v) in shown.iter().zip(&visible) {
-                    notes[i] = *v; // pitch: edit_notes
+                    notes[i] = *v;
                 }
                 visible.len()
             });
@@ -296,7 +296,7 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
         {
             transit_midi::ops::edit_notes(sequence, |all| {
                 for (index, note) in indices.iter().zip(&notes) {
-                    all[*index] = *note; // pitch: edit_notes
+                    all[*index] = *note;
                 }
             });
         }
