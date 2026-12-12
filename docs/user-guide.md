@@ -216,6 +216,33 @@ arriving, with the last measured tempo.
 **Copy last 100 lines** and **Copy report** copy what the list shows, with the same filters, clock
 setting and Pause; the report adds the port lines, the dropped-event counts and each line's bytes.
 
+### Log to File
+
+The window keeps the last 5000 lines, which is not enough for a timing report. **Log to File**
+writes them to a file instead. It is off by default and turns itself off: it stops when you turn
+it off, when you close the MIDI Monitor and when transit quits, and nothing is logged in the
+background. While it is on the button stays lit and shows the file's size as it grows.
+
+- **Where.** Each run makes a new file named `midi-monitor-<UTC date>-<UTC time>.log` in the
+  `logs` folder of transit's settings folder, beside `transit.log`. Turning it on again makes
+  another file; an old file is never appended to. **Show in folder** opens the file in your file
+  manager (before the first run it opens the logs folder).
+- **Size limit.** A file stops at 64 MB. The window says so and the file's last lines say so.
+  Turn the toggle on again for a new file.
+- **Lines.** The same lines the window shows, each with its bytes in brackets and its host time
+  in nanoseconds (`host_ns`), as in Copy report. Clock pulses, received and sent, are always
+  written, whatever **Show clock pulses** and the other filters say, because a timing report
+  needs them; the window's list is unchanged. Filters, Pause and Learn never change the file.
+- **Header.** The file starts with what a troubleshooter asks for first: the transit version and
+  build, the operating system, the MIDI backend, every port with its direction, sync mode (for an
+  output, the sync messages it sends) and delay, the audio sample rate and buffer size, and the
+  tempo and loop range when logging started. It holds nothing that names you or your computer:
+  no user name, computer name or folder path, and not its own location.
+- **Lost events.** Writing happens on its own thread, away from the audio and MIDI threads, so it
+  cannot disturb the timing it measures. If a line cannot be queued, or the Monitor's own buffer
+  dropped events before they reached the log, they are counted: the window shows how many are
+  missing from the file, and the file says the same where it happened and again in its last line.
+
 ## MIDI Mappings
 
 Window > MIDI Mappings lists every controller mapping: the session's, and this computer's
