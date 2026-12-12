@@ -603,6 +603,35 @@ fn a_change_found_after_the_cancel_asks_to_save_saying_the_render_was_cancelled(
     assert!(host.shutdown(STALL));
 }
 
+/// A quitting answer given before a recording take's Stop has landed leaves the render running and
+/// applies once the take has stopped: the render is cancelled then and Quit goes ahead (before,
+/// `app.quit` was refused while recording and transit stayed open with the render cancelled).
+/// Negative control: drop the take-stop wait in `answer_quit_question`: the render is cancelled at
+/// once and nothing quits.
+// timing: host-timeout every handshake gives up after STALL (30 s), past the 10 s request timeout
+#[test]
+fn a_quit_answer_waits_for_the_take_to_stop_before_cancelling_the_render() {
+    let (mut app, t, host, release, started) = rig();
+    app.engine.mark_clean();
+    app.toggle_freeze(t).unwrap();
+    started.recv_timeout(STALL).unwrap();
+    app.request_close();
+    // The take's Stop has not landed yet when the answer comes.
+    crate::host::testing::set_guard_recording(&mut app, true);
+    app.answer_quit_question(crate::chrome::Choice::Default);
+    assert!(app.finish.render.is_some(), "the render keeps running until the take has stopped");
+    assert!(!app.quit_requested);
+    app.retry_close_after_stop();
+    assert!(app.finish.render.is_some() && !app.quit_requested, "still waiting");
+    crate::host::testing::set_guard_recording(&mut app, false);
+    app.retry_close_after_stop();
+    assert!(app.finish.render.is_none(), "cancelled once the take stopped");
+    assert!(app.quit_requested, "and Quit went ahead: {}", app.status);
+    release.send(()).unwrap();
+    transit_engine::io::offline_render::hooks::clear();
+    assert!(host.shutdown(STALL));
+}
+
 /// A second close request while the quit question is up (the window's close button again) changes
 /// nothing: the question and the dialog it covers stay as they were. Negative control: drop the
 /// `QuitRendering` guard in `request_close`: the question covers itself.
