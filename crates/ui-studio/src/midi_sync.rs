@@ -248,7 +248,7 @@ pub(crate) fn same_device_as(source: Option<&SyncPort>, out: &SyncPort) -> bool 
 }
 
 /// Display names: two listed ports of one backend sharing a name read `<name> · port <n>`.
-fn display_names(ports: &[SyncPort]) -> Vec<String> {
+pub(crate) fn display_names(ports: &[SyncPort]) -> Vec<String> {
     ports
         .iter()
         .map(|p| {
