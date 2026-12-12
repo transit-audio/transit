@@ -106,13 +106,14 @@ fn a_device_reopen_keeps_the_held_pedal_of_a_carried_input_and_drops_one_not_car
     assert!(pedal(tb2).is_empty(), "the input not carried has nothing: {:?}", take.snapshot);
 }
 
-/// A carried input that no track can route to once the replacement's plan is in is still closed:
-/// before the plan is adopted it is kept open (its track's binding is pending), and once the plan
-/// is adopted its track (a MIDI track with no instrument) has no binding and loads nothing, so the
-/// input closes as any unrouted input. Control: the bound dropped (an input kept open while any
-/// track that wants it has no binding).
+/// A carried input whose selecting track has no instrument stays open across the reopen and after
+/// the plan is in: input ownership follows the track's selection, not its instrument (#760, ruled
+/// 2026-12-12; this test asserted until then that such an input closes once the plan is adopted).
+/// It closes when its last consumer goes: the track disarmed. Controls: no capture-only route for
+/// a track without an instrument binding (C closes once the plan is in); a disarmed track still
+/// routed (C never closes).
 #[test]
-fn a_carried_input_with_no_route_once_the_plan_is_adopted_is_still_closed() {
+fn a_carried_input_whose_track_has_no_instrument_stays_open_until_its_last_consumer_goes() {
     let fake = Fake::default();
     let a = fake.add_input("Keys A");
     let c = fake.add_input("Keys C");
@@ -121,15 +122,154 @@ fn a_carried_input_with_no_route_once_the_plan_is_adopted_is_still_closed() {
     until(&old, "both inputs open and routed", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 2 && s.routes == 2));
     let inputs = old.take_midi_inputs().expect("the old Player had MIDI");
     drop(old);
-    // After the reopen C's track has no instrument: nothing will ever route C.
+    // After the reopen C's track has no instrument.
     let (s2, _, tc) = session(&a, &c);
     let mut s2 = Arc::unwrap_or_clone(s2);
     let track = s2.track_mut(tc).unwrap();
     track.kind = TrackKind::Midi;
     track.instrument = None;
-    let new = open(Arc::new(s2), &fake);
+    let requested = Arc::new(s2.clone());
+    let new = open(Arc::clone(&requested), &fake);
     new.adopt_midi_inputs(inputs);
     new.service().unwrap();
-    assert_eq!(new.midi_status().unwrap().open_inputs, 2, "both carried inputs wait while the plan is pending");
-    until(&new, "A routed and C closed once the plan is adopted", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1));
+    assert_eq!(new.midi_status().unwrap().open_inputs, 2, "both carried inputs stay open from the first service");
+    until(&new, "the plan adopted and both inputs routed", |p| p.plays(&requested) && p.midi_status().is_ok_and(|s| s.routes == 2));
+    for _ in 0..8 {
+        serve(&new);
+    }
+    assert_eq!(new.midi_status().unwrap().open_inputs, 2, "C stays open: its track still selects it");
+    s2.track_mut(tc).unwrap().mixer.record_arm = false;
+    new.update_session(Arc::new(s2)).unwrap();
+    until(&new, "C closed with its last consumer", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1));
+}
+
+// ---- #760: input ownership follows the track's selection, the instrument only delivery ----
+
+/// A session with one armed track on `selection`: `instrument` None makes it a MIDI track with no
+/// instrument.
+fn one_track(selection: MidiInput, instrument: Option<&str>) -> (Arc<Session>, TrackId) {
+    let mut s = Session::default();
+    let kind = if instrument.is_some() { TrackKind::Instrument } else { TrackKind::Midi };
+    let id = s.add_track(kind, ChannelFormat::Stereo, None);
+    let track = s.track_mut(id).unwrap();
+    track.instrument = instrument.map(Insert::new);
+    track.mixer.record_arm = true;
+    track.midi_input = selection;
+    (Arc::new(s), id)
+}
+
+/// Records on `t` while `play` sends messages through the port: the take's events and snapshot.
+fn take_of(p: &Player, t: TrackId, play: impl FnOnce()) -> transit_playback::MidiTake {
+    p.prepare_midi_recording(vec![t], None).unwrap();
+    p.record_midi_with_count_in(Some(0), None, None, None).unwrap();
+    until(p, "the pass latched", |p| p.midi_recording_latch().is_some());
+    play();
+    until(p, "the played messages captured", |p| p.midi_recording_snapshot().is_some_and(|take| take.events.len() >= 3));
+    p.midi_recording_snapshot().unwrap()
+}
+
+/// An armed track with no instrument records what is played, silently (both reference DAWs record
+/// MIDI on an armed MIDI track whatever its instrument). Its input is open and routed, capture
+/// only. Control: no capture-only route (the input never opens).
+#[test]
+fn an_armed_track_with_no_instrument_records_the_notes_and_controllers_played() {
+    let fake = Fake::default();
+    let a = fake.add_input("Keys A");
+    let (s, t) = one_track(selected(&a), None);
+    let p = open(s, &fake);
+    until(&p, "the input open and routed for capture", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1));
+    let port = fake.input_port(&a).unwrap();
+    let take = take_of(&p, t, || {
+        assert!(port.deliver(0, &[0xB0, 1, 33]));
+        assert!(port.deliver(0, &[0x90, 60, 100]));
+        assert!(port.deliver(0, &[0x80, 60, 0]));
+    });
+    let messages: Vec<_> = take.events.iter().filter(|e| e.track == t).map(|e| e.message).collect();
+    assert!(messages.contains(&transit_mix::Message::Control { cc: 1, value: 33 }), "{messages:?}");
+    assert!(messages.iter().any(|m| matches!(m, transit_mix::Message::NoteOn { key: 60, .. })), "{messages:?}");
+}
+
+/// A track whose instrument failed (an instrument that cannot be made) records likewise, and a
+/// pedal pressed and released while it has no instrument is current in the take's snapshot:
+/// released, not left held. Control: no capture-only route (no snapshot entry, no events).
+#[test]
+fn a_track_whose_instrument_failed_records_and_its_snapshot_sees_a_pedal_released_meanwhile() {
+    let fake = Fake::default();
+    let a = fake.add_input("Keys A");
+    let (s, t) = one_track(selected(&a), Some("no_such_instrument"));
+    let p = open(s, &fake);
+    until(&p, "the input open and routed for capture", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1));
+    let port = fake.input_port(&a).unwrap();
+    let decided = p.midi_capture_decided();
+    assert!(port.deliver(0, &[0xB0, 64, 127]));
+    assert!(port.deliver(0, &[0xB0, 64, 0]));
+    until(&p, "the audio thread saw the pedal down and up", |p| p.midi_capture_decided() >= decided + 2);
+    let take = take_of(&p, t, || {
+        assert!(port.deliver(0, &[0xB0, 1, 33]));
+        assert!(port.deliver(0, &[0x90, 60, 100]));
+        assert!(port.deliver(0, &[0x80, 60, 0]));
+    });
+    let pedal: Vec<_> = take
+        .snapshot
+        .iter()
+        .filter(|e| e.track == t && matches!(e.message, transit_mix::Message::Control { cc: 64, .. }))
+        .map(|e| e.message)
+        .collect();
+    assert_eq!(pedal, vec![transit_mix::Message::Control { cc: 64, value: 0 }], "released, as the musician left it");
+    assert!(take.events.iter().any(|e| matches!(e.message, transit_mix::Message::NoteOn { key: 60, .. })));
+}
+
+/// "All inputs" on an armed track with no instrument holds every present input port (an exclusive
+/// driver keeps other programs off them while the track is armed); a port unplugged closes and,
+/// plugged in again, opens. Control: no capture-only route (no port opens).
+#[test]
+fn all_inputs_on_an_armed_track_with_no_instrument_holds_every_present_port() {
+    let fake = Fake::default();
+    let keys: Vec<PortKey> = ["Keys A", "Keys B", "Keys C"].iter().map(|n| fake.add_input(n)).collect();
+    let (s, _) = one_track(MidiInput { port: MidiPort::All, channel: None }, None);
+    let p = open(s, &fake);
+    until(&p, "every present port open and routed", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 3 && s.routes == 3));
+    fake.remove_input(&keys[1]);
+    until(&p, "the unplugged port closed", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 2 && s.routes == 2));
+    fake.add_input("Keys B");
+    until(&p, "the port plugged in again opened", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 3 && s.routes == 3));
+}
+
+/// Swapping the instrument of an armed track keeps its input open under the same identity (the
+/// port is opened once and never closed and opened again), and a track without an instrument given
+/// one keeps its input too.
+/// Control: no capture-only route (the track with no instrument has no open input before the
+/// swap).
+#[test]
+fn swapping_or_adding_an_instrument_keeps_the_input_open_under_the_same_identity() {
+    let fake = Fake::default();
+    let a = fake.add_input("Keys A");
+    let (s, t) = one_track(selected(&a), None);
+    let p = open(Arc::clone(&s), &fake);
+    until(&p, "the input open for capture", |p| p.midi_status().is_ok_and(|s| s.open_inputs == 1 && s.routes == 1));
+    let port = fake.input_port(&a).unwrap();
+    let open_after_a_probe = |p: &Player| {
+        let decided = p.midi_capture_decided();
+        assert!(port.deliver(0, &[0xB0, 1, 10]));
+        until(p, "the probe reached the audio thread", |p| p.midi_capture_decided() > decided);
+        p.midi_status().unwrap().open_inputs
+    };
+    assert_eq!(open_after_a_probe(&p), 1);
+    let mut next = Arc::unwrap_or_clone(s);
+    for instrument in ["macro_oscillator", "sampler"] {
+        let track = next.track_mut(t).unwrap();
+        track.kind = TrackKind::Instrument;
+        track.instrument = Some(Insert::new(instrument));
+        let requested = Arc::new(next.clone());
+        p.update_session(Arc::clone(&requested)).unwrap();
+        // Every service on the way: the input never closes.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !p.plays(&requested) {
+            assert!(Instant::now() < deadline, "the plan with {instrument} never played");
+            serve(&p);
+            assert_eq!(p.midi_status().unwrap().open_inputs, 1, "the input stayed open while {instrument} came in");
+        }
+        assert_eq!(open_after_a_probe(&p), 1, "{instrument}");
+    }
+    assert_eq!(fake.input_opens(&a), 1, "opened once, never closed and opened again");
 }
