@@ -220,3 +220,28 @@ fn writing_the_tracks_delay_moves_every_controller_with_the_notes() {
         ]
     );
 }
+
+/// A negative Delay bakes earlier, with playback's clamp: controller events (the clip does not
+/// loop) stop at tick 0, notes move by the delay unless the clip's left edge hides them, where they
+/// stop at 0 too (as `played_note` plays them).
+/// Negative control: drop the `sequence.retime(..)` call in `write_rtp` (the controllers stay).
+#[test]
+fn writing_a_negative_delay_moves_controllers_earlier_with_playbacks_clamp() {
+    let (mut e, clip) = fixture();
+    let seq = seq_mut(&mut e, ClipId(clip), "test").unwrap();
+    seq.ctrls = vec![chan(0, CtrlKind::Program, 5), chan(50, CtrlKind::PitchBend, 4000), chan(70, CtrlKind::Cc(64), 127), poly(100, 60, 10)];
+    let notes_before: Vec<i64> = seq.notes.iter().map(|n| n.start).collect();
+    let (track, hides) = {
+        let (t, c) = e.session().find_clip(ClipId(clip)).unwrap();
+        (t, transit_mix::left_edge_hides(c))
+    };
+    e.session_mut().edit.values.insert(crate::cmd::more_util::track_key("rtp", track, "delay"), -60.0);
+    e.execute("track.write_midi_rtp", &json!({"tracks": [track.0]})).unwrap();
+    let seq = seq_mut(&mut e, ClipId(clip), "test").unwrap();
+    let want: Vec<i64> = notes_before.iter().map(|s| if hides { (s - 60).max(0) } else { s - 60 }).collect();
+    assert_eq!(seq.notes.iter().map(|n| n.start).collect::<Vec<_>>(), want);
+    assert_eq!(
+        seq.ctrls.iter().map(|c| (c.tick, c.kind)).collect::<Vec<_>>(),
+        vec![(0, CtrlKind::Program), (0, CtrlKind::PitchBend), (10, CtrlKind::Cc(64)), (40, CtrlKind::PolyPressure(60))]
+    );
+}
