@@ -677,3 +677,7 @@ impl StudioApp {
 #[cfg(test)]
 #[path = "admission_tests.rs"]
 mod admission_tests;
+
+#[cfg(test)]
+#[path = "admission_fence_tests.rs"]
+mod admission_fence_tests;
