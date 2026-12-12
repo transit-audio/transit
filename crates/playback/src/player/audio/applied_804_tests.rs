@@ -82,9 +82,19 @@ fn assert_clock_runs_on(trace: &Trace, delay_ms: f64, what: &str) {
     let sent = presented(until);
     assert!(expected.len() > 300, "{what}: {} crossings expected", expected.len());
     let first_off = expected.iter().zip(&sent).position(|(e, s)| (*s as i64 - *e as i64).abs() > MATCH_NS);
+    // For the failure message: the records read after the last Clock sent (the one a lost
+    // continuation stops at).
+    let last_sent = trace.sent.iter().rev().find(|s| s.message == Message::Clock).map_or(0, |s| s.at);
+    let after: Vec<String> = trace
+        .reads
+        .iter()
+        .filter(|r| r.at > last_sent && r.kind != AppliedKind::Span)
+        .take(6)
+        .map(|r| format!("{:?} publication {} read {} presented {:?}", r.kind, r.publication, r.at, r.host_ns))
+        .collect();
     assert!(
         sent.len() == expected.len() && first_off.is_none(),
-        "{what}: {} Clocks against {} crossings through {until}; first mismatch at {first_off:?}: sent {:?}, expected {:?}",
+        "{what}: {} Clocks against {} crossings through {until}; first mismatch at {first_off:?}: sent {:?}, expected {:?}; records read after the last Clock: {after:?}",
         sent.len(),
         expected.len(),
         first_off.and_then(|k| sent.get(k.saturating_sub(1)..(k + 2).min(sent.len()))),
