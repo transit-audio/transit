@@ -686,6 +686,25 @@ defaults are `"new"`, `"mute"` and the whole track. `range` (session samples) pr
 `start`. `clip.bounce {clips?, destination?, source?}` prints the selected clips' spans as described above. `track.show_hidden {tracks?}` shows the given tracks, or all hidden tracks
 when omitted. `track.hide {tracks, hidden: false}` also shows them.
 
+## Quitting while a render runs
+
+File > Quit or the window's close button while an export, a DAWproject export, a freeze, a flatten
+or a Bounce in Place is rendering asks first, and nothing is cancelled until you answer. With no
+unsaved changes the question is **Quit transit?**, with the line "An export is running. Quitting
+cancels it." (it names what runs: "Freezing Bass is running.", "A DAWproject export is running."),
+and **Quit** or **Cancel**. With unsaved changes it is the save question with the render named in
+it, **Save changes to "Song"?**, "An export is running. Quitting cancels it. Your changes are lost
+if you don't save them.", and **Don't Save**, **Cancel** or **Save and Quit**. Enter is the
+highlighted button and Escape is Cancel. **Cancel** leaves everything as it was: the render keeps
+going and the session is untouched. **Quit**, **Don't Save** and **Save and Quit** cancel the
+render (nothing it would have applied is applied and no partial file stays), then save if asked and
+quit. If that save fails, transit stays open and the status line says so, for example "Not saved:
+\<reason>. The export was cancelled; transit stays open.": the cancelled render cannot be resumed,
+so start it again when you are ready. If the render finishes while the question is up, the question
+goes away and Quit goes on as if asked then: the save question if there are unsaved changes (a
+finished freeze is one), otherwise transit quits. The control channel's `app.quit` asks nothing:
+it cancels a running render and quits, as it always has.
+
 ## Audio setup
 
 ### Audio devices on Windows
