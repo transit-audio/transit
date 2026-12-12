@@ -175,3 +175,23 @@ fn the_acceptance_rejects_a_missing_or_repeated_final_crossing() {
         assert!(failed, "the final crossing {}: the assertion must fail", if repeat { "repeated" } else { "missing" });
     }
 }
+
+/// A one-bar loop at 120 BPM from song zero on a port configured `config`, Cycle turned off
+/// `back` frames before lap 2's end, records read `lead` ns ahead of their frame.
+fn cycle_off(config: PortConfig, back: u64, lead: u64) -> Trace {
+    let looped = Some(Range { start: 0, end: 96_000 });
+    let script = [(0, Action::Play { from: 0, looped }), (192_000 - back, Action::SetLoop(None))];
+    run_timed(Session::default(), config, &script, 400_000, 0, Timing { block: 128, latency: lead, hold: None, wake: None })
+}
+
+/// Cycle off in the wrap's own block when the Loop record is read before the lap's last Clock is
+/// sent: a positive Delay (+15 ms) with a 10 ms record lead puts that Clock 5.8 ms before the
+/// wrap's presentation, after the record is read. The clock runs on with every crossing once.
+#[test]
+fn cycle_off_read_before_the_laps_last_clock_never_faults_the_port() {
+    for back in (0..256u64).step_by(32) {
+        let config = PortConfig { transport: true, song_position: false, clock: true, idle_clock: true, output_delay_ms: 15.0 };
+        let trace = cycle_off(config, back, 10_000_000);
+        assert_clock_runs_on(&trace, 15.0, &format!("Cycle off {back} frames before lap 2's end, Delay +15 ms, lead 10 ms"));
+    }
+}
