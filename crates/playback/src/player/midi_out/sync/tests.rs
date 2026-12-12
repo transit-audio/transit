@@ -406,6 +406,7 @@ mod clock_handover;
 mod clock_held;
 mod clock_idle;
 mod clock_jump;
+mod clock_kept;
 mod clock_late;
 mod clock_limits;
 mod clock_owed;

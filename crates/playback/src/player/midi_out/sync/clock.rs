@@ -894,7 +894,7 @@ impl Sender {
             // wrap follows) continues it as any continuing record does, from the crossing it
             // reached. Dropping it left such a record nothing to continue, and the running clock
             // stopped for good with no fault (#804).
-            if p.clock.runs.len == 1 && p.clock.runs.front().is_some_and(Run::waits_for_wrap) {
+            if playing && p.clock.runs.len == 1 && p.clock.runs.front().is_some_and(Run::waits_for_wrap) {
                 break;
             }
             p.clock.promote();
