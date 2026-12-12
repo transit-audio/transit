@@ -260,3 +260,22 @@ fn a_monitor_armed_toggle_does_not_publish_a_pending_edit_under_a_start() {
     assert_ne!(app.status, SUPERSEDED);
     until(&mut app, 20, |a| a.player.as_ref().unwrap().has_requested_session(&a.engine.session_arc()));
 }
+
+/// The ruling's one exception (review r1, B-N3): a second start admitted while the first is pending
+/// runs its own preconditions, whose session publication carries the waiting option. The first
+/// start's group is closed by the second, so the supersession only refuses a closed group's start:
+/// the transport plays from the second start's position, and the option applies.
+#[test]
+fn a_second_start_during_start_pending_publishes_the_waiting_option_with_its_own_session() {
+    let mut app = app();
+    app.run("track.new", json!({"kind": "audio"})).unwrap();
+    assert_eq!(app.run("transport.play", json!({})).unwrap()["transport"], "submitted");
+    turn_on_while_waiting(&mut app);
+    assert_eq!(app.run("transport.play", json!({"from": 96_000})).unwrap()["transport"], "submitted");
+    assert_eq!(player(&app).requested_low_latency(), Some(0.0), "published with the second start's session");
+    until(&mut app, 20, |a| a.lifecycle.phase != TransportPhase::StartPending);
+    assert_eq!(app.lifecycle.phase, TransportPhase::Playing, "{}", app.status);
+    assert!(app.engine.transport.position >= 96_000, "the second start's position: {}", app.engine.transport.position);
+    until(&mut app, 20, |a| !a.low_latency.pending);
+    assert_eq!(app.status, ON);
+}
