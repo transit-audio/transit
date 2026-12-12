@@ -1,8 +1,8 @@
 //! An offline render through the plug-in main thread (ADR 0018, amendment 2026-12-09, section E).
 //!
 //! - **Preparing (E.1, E.2).** The render does not create its hosted plug-ins: it submits one
-//!   creation job per hosted instance to the plug-in host (`submit_for`: the module's thread until
-//!   the single main thread of installment G.3), which creates, restores and prepares it there and
+//!   creation job per hosted instance to the plug-in main thread (`Host::submit`; one thread per
+//!   process since installment G.3), which creates, restores and prepares it there and
 //!   adopts it offline. The render is in its preparing phase until every job finished or failed,
 //!   and never blocks while it polls ([`OfflineRender::next_step`] answers [`Next::Waiting`]); a caller
 //!   off the UI thread waits between polls in waits of at most [`WAIT`] that check its cancel flag
@@ -172,7 +172,7 @@ impl OfflineRender {
                 .iter()
                 .map(|spec| Creation {
                     spec: spec.clone(),
-                    pending: Some(host.submit_for(&spec.id, creation(spec.clone(), sr, max_block, &me.factory))),
+                    pending: Some(host.submit(creation(spec.clone(), sr, max_block, &me.factory))),
                     made: None,
                 })
                 .collect()

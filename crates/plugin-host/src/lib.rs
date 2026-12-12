@@ -11,23 +11,20 @@
 //! and whose drop sends the instance back to its host thread to be destroyed there. Its editor
 //! and state reader stay on the host thread; the wrapper hands out proxies that send requests.
 //!
+//! **One plug-in main thread** (ADR 0018 amendment 2026-12-09, section F.1). The host starts one
+//! thread with it and never replaces it: every creation, state read, editor call, servicing and
+//! destruction of every hosted plug-in runs there, in the order submitted, one job per turn of its
+//! loop. There is no takeover, no slow-load handover, no rehome and no routing by plug-in module.
+//!
 //! **Stuck plug-ins.** A job or tick that runs longer than [`Config::timeout`], a creation that
 //! runs longer than [`Config::creation_timeout`], or a window message (a plug-in's modal dialog
-//! runs inside one) that runs longer than [`Config::dispatch_timeout`], wedges its thread:
-//! [`Host::check`] marks it, starts a fresh host thread for new creations, and moves the
-//! creations that had not started to it.
-//!
-//! **Slow creations are not stuck** (issue #82). A heavy instrument on a loaded machine can take
-//! longer than the request timeout to make; that is work, not a hang, so a creation has the long
-//! budget. Once it has run past the request timeout, the creations queued behind it move to a
-//! fresh thread (it is not marked wedged), except creations of a plug-in module that thread has
-//! started: every creation of one module runs on one thread ([`Host::submit_for`], module
-//! `module_thread`). Its result is delivered whenever it returns, even after it was reported
-//! stuck. A wedged
-//! thread is never joined. **When the call returns, the thread is responsive again** and goes on
-//! serving its own instances (state reads, editors, destruction); only new creations stay on the
-//! fresh thread. A thread that never returns keeps its instances, leaked rather than destroyed
-//! elsewhere.
+//! runs inside one) that runs longer than [`Config::dispatch_timeout`], wedges the thread:
+//! [`Host::check`] marks it and logs the plug-in and the call. It stays the main thread: what is
+//! queued behind it waits, and a request for one of its instances answers "not responding" at once.
+//! A wedged thread is never joined. **When the call returns, the thread is responsive again** and
+//! runs its queue in order. A slow creation (past the request timeout, within its own budget,
+//! issue #82) is work, not a hang: everything waits behind it, and its result is delivered whenever
+//! it returns, even after it was reported stuck.
 //!
 //! **A stuck call is named** (issue #205). Every busy section carries the plug-in and the call it
 //! runs ([`Busy`]); the watchdog logs both when the section first runs past its budget and every
@@ -62,7 +59,6 @@ mod editor_windows;
 mod host_loop;
 mod hosted;
 mod main_thread;
-mod module_thread;
 mod offline;
 mod phases;
 mod seams;
@@ -84,7 +80,7 @@ pub use offline::{OfflineInstance, OfflineServicing, RenderId};
 pub use phases::{Clock, LoadPhase, PhaseLog, loading_text, log_lines, open_log_line, report_phase, scope as phase_scope, seconds_text};
 #[cfg(feature = "testing")]
 #[doc(hidden)]
-pub use seams::{before_creation_send, record_loop_steps};
+pub use seams::record_loop_steps;
 pub use stuck::{Busy, RELOG_EVERY, StuckCall, call};
 pub use stuck_windows::HiddenWindows;
 
@@ -142,7 +138,7 @@ pub const INLINE_BY_DEFAULT: bool = cfg!(target_os = "macos");
 #[derive(Clone)]
 pub struct Config {
     /// Longest a job or tick may run before the thread counts as wedged. A creation that runs
-    /// longer is slow: the creations queued behind it move to a fresh thread.
+    /// longer is slow (its own budget is [`Config::creation_timeout`]): everything waits behind it.
     pub timeout: Duration,
     /// Longest a creation ([`Host::submit`]) may run before its thread counts as wedged and the
     /// creation reads [`Status::Stuck`].
@@ -184,24 +180,19 @@ pub(crate) enum Msg {
     Offline(Arc<offline::Entry>),
 }
 
-/// One queued job. Taking it claims it, so a job that was moved to a fresh thread runs once.
+/// One queued job. Taking it claims it: a job dropped from its [`Pending`] before it started is
+/// gone when the thread reaches it.
 struct JobCell {
     job: Mutex<Option<Job>>,
     /// A creation ([`Host::submit`]): it runs on the creation budget.
     creation: bool,
     /// What it runs, for the watchdog (issue #205).
     busy: Busy,
-    /// A creation's plug-in module ([`Host::submit_for`]): every creation of one module runs on
-    /// one thread (`module_thread`).
-    module: Option<module_thread::Module>,
 }
 
 impl JobCell {
     fn take(&self) -> Option<Job> {
         lock(&self.job).take()
-    }
-    fn claimed(&self) -> bool {
-        lock(&self.job).is_none()
     }
 }
 
@@ -245,10 +236,8 @@ pub(crate) struct Worker {
     /// only while that section still runs ([`Worker::is_wedged`]), so a mark that lands just
     /// after the call returned never reads as wedged.
     wedged: AtomicU64,
-    /// The thread accepts jobs (false once it has closed its gate or been parked).
+    /// The thread accepts jobs (false once it has closed its gate).
     running: AtomicBool,
-    /// Jobs that may move to a fresh thread if this one wedges (creation jobs).
-    movable: Mutex<Vec<Arc<JobCell>>>,
     thread: OnceLock<std::thread::ThreadId>,
     /// What the current (or last) busy section runs (issue #205).
     label: Mutex<Busy>,
@@ -275,7 +264,6 @@ impl Worker {
             creating: AtomicBool::new(false),
             wedged: AtomicU64::new(0),
             running: AtomicBool::new(true),
-            movable: Mutex::new(Vec::new()),
             thread: OnceLock::new(),
             label: Mutex::new(Busy::any(call::START)),
             logged: Mutex::new((0, Duration::ZERO)),
@@ -418,22 +406,11 @@ impl Worker {
     /// Queues `job` (labeled `busy`), or leaks it (and whatever it owns) when the thread is gone:
     /// plug-in objects are never destroyed on another thread than their own.
     pub(crate) fn send_or_leak(&self, busy: Busy, job: impl FnOnce(&mut Ctx) + Send + 'static) {
-        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(job))), creation: false, busy, module: None });
+        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(job))), creation: false, busy });
         if let Err(cell) = self.send(cell) {
             log::debug!("plug-in host: the thread of an instance is gone; leaking what it owned");
             std::mem::forget(cell);
         }
-    }
-
-    /// Takes a creation of a module bound to this thread, handed on by the thread that received
-    /// it (`module_thread::take`): queued here and movable if this thread wedges. False when the
-    /// thread no longer takes jobs.
-    pub(crate) fn adopt_creation(&self, cell: Arc<JobCell>) -> bool {
-        let mut list = lock(&self.movable);
-        list.retain(|c| !c.claimed());
-        list.push(Arc::clone(&cell));
-        drop(list);
-        self.send(cell).is_ok()
     }
 
     pub(crate) fn is_current_thread(&self) -> bool {
@@ -451,13 +428,9 @@ impl Worker {
     }
 
     /// Logs the section marked wedged a moment ago (at `budget`) and remembers it was logged.
-    fn log_first(&self, budget: Duration, older: bool) {
+    fn log_first(&self, budget: Duration) {
         let busy = self.busy_label();
-        if older {
-            log::error!("{}", stuck::older_line(&busy, &self.name, budget));
-        } else {
-            log::error!("{}", stuck::first_line(&busy, &self.name, budget));
-        }
+        log::error!("{}", stuck::first_line(&busy, &self.name, budget));
         if let Some((section, ran)) = self.busy_section() {
             *lock(&self.logged) = (section, ran);
         }
@@ -566,7 +539,7 @@ impl<T> Pending<T> {
             FAILED => Status::Failed,
             RUNNING => {
                 let ran = lock(&self.slot.started).map_or(Duration::ZERO, |t| t.elapsed());
-                // Every frame: a slow creation hands the ones queued behind it to a fresh thread.
+                // Every frame: the watchdog marks a section past its budget (issue #205).
                 self.host.check();
                 let budget = self.budget.unwrap_or_else(|| self.host.inner.creation_timeout());
                 if ran >= budget { Status::Stuck } else { Status::Waiting { running: true } }
@@ -776,6 +749,7 @@ pub fn plugin_name(id: &str) -> Arc<str> {
 struct Inner {
     config: Config,
     current: Mutex<Option<Arc<Worker>>>,
+    /// Every host thread started (the one plug-in main thread; none in inline mode).
     workers: Mutex<Vec<Arc<Worker>>>,
     /// Inline mode: the one context, used on the plug-in main thread (module `main_thread`).
     inline: Mutex<Option<Ctx>>,
@@ -791,8 +765,6 @@ struct Inner {
     main_wake: Mutex<Option<MainWake>>,
     closed: AtomicBool,
     wedged: AtomicUsize,
-    /// The thread each plug-in module is bound to, by each key it is known by (`module_thread`).
-    modules: Mutex<HashMap<Arc<str>, Arc<Worker>>>,
     /// `config.creation_timeout` in nanoseconds (a test seam may change it, module `seams`).
     creation_timeout: AtomicU64,
 }
@@ -831,7 +803,6 @@ impl Host {
                 main_wake: Mutex::new(None),
                 closed: AtomicBool::new(false),
                 wedged: AtomicUsize::new(0),
-                modules: Mutex::new(HashMap::new()),
             }),
         };
         let started = !inline && host.start_worker().is_some();
@@ -899,28 +870,16 @@ impl Host {
         Some(worker)
     }
 
-    /// Runs `job` on the host thread (in inline mode: at once on the plug-in main thread, queued
-    /// for it from any other thread) and returns its result to poll.
-    /// Creation jobs (`movable`) run on the creation budget and move to a fresh thread if theirs
-    /// wedges, or is held by a slow creation, before starting them; jobs for an existing
-    /// instance stay on the instance's thread ([`Host::submit_to`]).
-    /// The job names its plug-in with [`Ctx::name_job`] (issue #205).
+    /// Runs `job` on the plug-in main thread (in inline mode: at once when this is that thread,
+    /// queued for it from any other thread) and returns its result to poll. A job that makes (or
+    /// loads the module of) a plug-in, or reads what a fresh instance says: it runs on the
+    /// creation budget, after every job queued before it (ADR 0018 F.1: one thread, in order);
+    /// jobs for an existing instance go to it through the instance's handles. The job names its
+    /// plug-in with [`Ctx::name_job`] (issue #205).
     pub fn submit<T: Send + 'static>(&self, job: impl FnOnce(&mut Ctx) -> T + Send + 'static) -> Pending<T> {
         self.check();
         let worker = lock(&self.inner.current).clone();
-        self.submit_on(worker, true, Busy::any(call::CREATING), None, job)
-    }
-
-    /// [`Host::submit`] for a job that makes (or loads the module of) plug-in `plugin_id`: every
-    /// creation of one plug-in module runs on one host thread for the life of the process, the
-    /// one that started its first creation, so the module and its instances see one main thread.
-    /// A creation of a module whose thread is busy waits behind it, also behind a slow creation;
-    /// the slow-load handover moves only creations of other modules (`module_thread`).
-    pub fn submit_for<T: Send + 'static>(&self, plugin_id: &str, job: impl FnOnce(&mut Ctx) -> T + Send + 'static) -> Pending<T> {
-        self.check();
-        let module = module_thread::module(plugin_id);
-        let worker = module_thread::route(&self.inner, &module).or_else(|| lock(&self.inner.current).clone());
-        self.submit_on(worker, true, Busy::any(call::CREATING), Some(module), job)
+        self.submit_on(worker, true, Busy::any(call::CREATING), job)
     }
 
     pub(crate) fn submit_to<T: Send + 'static>(
@@ -929,19 +888,18 @@ impl Host {
         busy: Busy,
         job: impl FnOnce(&mut Ctx) -> T + Send + 'static,
     ) -> Pending<T> {
-        self.submit_on(Some(Arc::clone(worker)), false, busy, None, job)
+        self.submit_on(Some(Arc::clone(worker)), false, busy, job)
     }
 
     fn submit_on<T: Send + 'static>(
         &self,
         worker: Option<Arc<Worker>>,
-        movable: bool,
+        creation: bool,
         busy: Busy,
-        module: Option<module_thread::Module>,
         job: impl FnOnce(&mut Ctx) -> T + Send + 'static,
     ) -> Pending<T> {
         let slot = Arc::new(Slot { state: AtomicU8::new(QUEUED), started: Mutex::new(None), value: Mutex::new(None), done: Condvar::new() });
-        let budget = (!movable).then_some(self.inner.config.timeout);
+        let budget = (!creation).then_some(self.inner.config.timeout);
         let theirs = Arc::clone(&slot);
         // Marks the job failed if it is dropped without running (cancelled, or its thread gone).
         let unrun = Unrun(Arc::clone(&slot));
@@ -981,7 +939,7 @@ impl Host {
             failed(&slot);
             return Pending { slot, cell: None, host: self.clone(), budget };
         };
-        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(wrapped))), creation: movable, busy, module });
+        let cell = Arc::new(JobCell { job: Mutex::new(Some(Box::new(wrapped))), creation, busy });
         if inline {
             if worker.send(Arc::clone(&cell)).is_err() {
                 drop(cell.take());
@@ -989,128 +947,27 @@ impl Host {
             main_thread::after_send(&self.inner);
             return Pending { slot, cell: Some(cell), host: self.clone(), budget };
         }
-        if movable {
-            let mut list = lock(&worker.movable);
-            list.retain(|c| !c.claimed());
-            list.push(Arc::clone(&cell));
-            drop(list);
-            seams::run_before_creation_send();
-        }
         if worker.send(Arc::clone(&cell)).is_err() {
-            // Dropping the job marks the slot failed (`Unrun`). A job no longer here was claimed
-            // meanwhile: a check moved it to another thread, which settles the slot (it may be
-            // running it: marking it failed here would overwrite that).
+            // The thread has closed its gate: dropping the job marks the slot failed (`Unrun`).
             drop(cell.take());
         }
         Pending { slot, cell: Some(cell), host: self.clone(), budget }
     }
 
-    /// Notices a wedged host thread: if the current one has been busy for longer than its
-    /// section's budget, it is marked, a fresh thread takes over, and the creation jobs it had not
-    /// started move there. A creation past the request timeout but within its own budget is slow,
-    /// not wedged: the creations queued behind it move to a fresh thread, which becomes current,
-    /// and the slow one finishes where it is (issue #82). Cheap; the UI calls it every frame
+    /// The watchdog (issue #205): marks a host thread that has been busy for longer than its
+    /// section's budget as wedged and logs the plug-in and the call, then again every
+    /// [`RELOG_EVERY`] while it stays stuck. It moves nothing and starts nothing (ADR 0018 F.1): the
+    /// thread stays the main thread, and its queue waits for it. Cheap; the UI calls it every frame
     /// (polling a [`Pending`] does too).
     pub fn check(&self) {
-        let current = lock(&self.inner.current).clone();
-        // A thread that is no longer current (it wedged once and came back, or a slow creation
-        // handed the creations behind it on) is only marked: its state reads and editors answer at
-        // once while it is stuck. The creations still queued on it (its modules') move on.
-        let mut unresponsive = Vec::new();
-        for w in lock(&self.inner.workers).iter() {
-            if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, w)) {
-                continue;
-            }
+        let workers: Vec<Arc<Worker>> = lock(&self.inner.workers).clone();
+        for w in &workers {
             let budget = w.budget(&self.inner.config, self.inner.creation_timeout());
             if w.overdue(budget).is_some_and(|section| w.mark_wedged(section)) {
                 self.inner.wedged.fetch_add(1, Ordering::AcqRel);
-                w.log_first(budget, true);
+                w.log_first(budget);
             }
             w.relog();
-            if !w.responsive() {
-                unresponsive.push(Arc::clone(w));
-            }
-        }
-        for w in &unresponsive {
-            self.rehome(w);
-        }
-        let Some(current) = current else { return };
-        let budget = current.budget(&self.inner.config, self.inner.creation_timeout());
-        if !current.overdue(budget).is_some_and(|section| current.mark_wedged(section)) {
-            let timeout = self.inner.config.timeout;
-            // Creations of a module bound to the slow thread stay behind it (`module_thread`).
-            let queued = || self.unstarted(&current).iter().any(|c| !module_thread::bound_to(&self.inner, c, &current));
-            if current.in_creation_longer_than(timeout) && queued() && !self.inner.closed.load(Ordering::Acquire) {
-                log::warn!(
-                    "plug-in host: a plug-in has been loading for more than {timeout:?}; the plug-ins queued behind it load on a new host thread"
-                );
-                self.take_over(&current, true);
-            }
-            return;
-        }
-        self.inner.wedged.fetch_add(1, Ordering::AcqRel);
-        current.log_first(budget, false);
-        if self.inner.closed.load(Ordering::Acquire) {
-            return;
-        }
-        self.take_over(&current, false);
-    }
-
-    /// The creations queued on `worker` that have not started (read without holding its list).
-    fn unstarted(&self, worker: &Worker) -> Vec<Arc<JobCell>> {
-        lock(&worker.movable).iter().filter(|c| !c.claimed()).cloned().collect()
-    }
-
-    /// Starts a fresh host thread for new creations and moves the creations `current` had not
-    /// started to it. `slow`: `current` is held by a slow creation, not wedged; the creations of
-    /// modules bound to it stay queued there, since a module's calls all come from one thread
-    /// (`module_thread`). A wedged thread hands them all over (ADR 0018 section 5).
-    fn take_over(&self, current: &Arc<Worker>, slow: bool) {
-        let Some(fresh) = self.start_worker() else {
-            *lock(&self.inner.current) = None;
-            return;
-        };
-        let waiting: Vec<_> = std::mem::take(&mut *lock(&current.movable)).into_iter().filter(|c| !c.claimed()).collect();
-        let (stay, go): (Vec<_>, Vec<_>) = waiting.into_iter().partition(|c| slow && module_thread::bound_to(&self.inner, c, current));
-        if !stay.is_empty() {
-            log::info!(
-                "plug-in host: {} creation(s) of the plug-in module loading on {} stay queued behind it (one thread per module)",
-                stay.len(),
-                current.name
-            );
-            lock(&current.movable).extend(stay);
-        }
-        for cell in go {
-            lock(&fresh.movable).push(Arc::clone(&cell));
-            let _ = fresh.send(cell);
-        }
-    }
-
-    /// Moves the creations `from` had not started to the current thread: `from` is not current
-    /// and is wedged, given up on or closed, so a creation queued there (one of a module bound to
-    /// it) would wait for a thread that may never run it again. ADR 0018 section 5: creations that
-    /// had not started move to the thread that took over; the current thread takes their module
-    /// over (`module_thread::take`). With no current thread they fail, so their slots say so.
-    fn rehome(&self, from: &Worker) {
-        let waiting: Vec<_> = std::mem::take(&mut *lock(&from.movable)).into_iter().filter(|c| !c.claimed()).collect();
-        if waiting.is_empty() {
-            return;
-        }
-        let to = lock(&self.inner.current).clone().filter(|c| !std::ptr::eq(&**c, from));
-        log::warn!(
-            "plug-in host: {} does not respond; {} creation(s) queued on it {}",
-            from.name,
-            waiting.len(),
-            to.as_ref().map_or_else(|| "fail: no host thread takes them".to_owned(), |t| format!("move to {}", t.name))
-        );
-        for cell in waiting {
-            let sent = to.as_ref().is_some_and(|t| {
-                lock(&t.movable).push(Arc::clone(&cell));
-                t.send(Arc::clone(&cell)).is_ok()
-            });
-            if !sent {
-                drop(cell.take());
-            }
         }
     }
 

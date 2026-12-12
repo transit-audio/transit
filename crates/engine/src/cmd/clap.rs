@@ -66,24 +66,19 @@ fn hosted_info(id: &str, wait: std::time::Duration) -> std::result::Result<Optio
     };
     let submit = || {
         let owned = id.to_owned();
-        transit_plugin_host::shared().submit_for(id, move |_| {
+        transit_plugin_host::shared().submit(move |_| {
             transit_clap_host::plugin_info(&owned).or_else(|| transit_vst3_host::plugin_info(&owned)).or_else(|| transit_au_host::plugin_info(&owned))
         })
     };
-    let mut fresh = running.is_none();
-    let mut read = running.unwrap_or_else(submit);
+    let read = running.unwrap_or_else(submit);
     let deadline = std::time::Instant::now() + wait;
     loop {
         match read.poll() {
             transit_plugin_host::Status::Ready(info) => return Ok(info),
             transit_plugin_host::Status::Failed => return Ok(None),
-            // An earlier read whose thread stopped responding: ask the thread that took over.
-            transit_plugin_host::Status::Stuck if !fresh => {
-                read = submit();
-                fresh = true;
-            }
-            // Its thread is not responding, or is busy (another plug-in's dialog): say so; the
-            // next call asks again.
+            // The plug-in main thread is not responding, or is busy (another plug-in's dialog):
+            // say so; the next call polls the same read again (ADR 0018 F.1: no other thread to
+            // ask, and a second read would only queue behind the first).
             transit_plugin_host::Status::Stuck => {
                 info_reads().push((id.to_owned(), read));
                 return Err(Loading);

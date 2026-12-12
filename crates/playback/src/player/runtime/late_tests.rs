@@ -386,9 +386,8 @@ fn a_not_responding_slot_loads_by_itself_when_its_creation_returns() {
 /// Review B2 of #82: the same hosted instrument picked again on a "Loading… (slow)" slot (the
 /// engine writes it without a state). The slot keeps its identity, so the compile keeps it vacant
 /// and stages nothing; the pending creation must start again with the new spec, and the slot
-/// ends bound. The late instance for the old state is destroyed, not bound. The new creation is
-/// of the same plug-in module as the one still running, so it waits behind it on the module's
-/// host thread (one main thread per module) and is made once the old creation returns.
+/// ends bound. The late instance for the old state is destroyed, not bound. The new creation waits
+/// behind the old one on the one plug-in main thread (ADR 0018 F.1) and is made once it returns.
 #[test]
 fn picking_the_same_plug_in_again_on_a_slow_slot_makes_it_again_and_binds_it() {
     let mut rig =
@@ -406,13 +405,13 @@ fn picking_the_same_plug_in_again_on_a_slow_slot_makes_it_again_and_binds_it() {
     for _ in 0..20 {
         rig.frame();
     }
-    assert_eq!(rig.gate.calls(), 1, "the new creation waits behind the old one on the module's thread");
+    assert_eq!(rig.gate.calls(), 1, "the new creation waits behind the old one on the plug-in main thread");
     assert!(rig.runtime.any_loading() && rig.runtime.binding(t, SLOT).is_none());
     rig.gate.open();
     assert!(rig.frames_until(|r| r.binding(t, SLOT).is_some() && !r.any_loading()), "the slot was made again and bound");
     assert_eq!(rig.gate.calls(), 2);
     assert_eq!(rig.gate.states.lock().unwrap()[1], None, "made again with the new (empty) state");
-    assert_eq!(rig.gate.threads_of(HOSTED).len(), 1, "both creations ran on the module's thread");
+    assert_eq!(rig.gate.threads_of(HOSTED).len(), 1, "both creations ran on the plug-in main thread");
     let drops = Arc::clone(&rig.gate.drops);
     assert!(rig.frames_until(|_| drops.load(Ordering::SeqCst) == 1), "the late instance for the old state was destroyed");
     for _ in 0..20 {
@@ -469,16 +468,16 @@ fn a_load_publishes_its_phases_in_order_and_reports_the_time_in_each() {
     rig.retire();
 }
 
-/// Two instances of one hosted plug-in, the first slow to load (a heavy instrument restoring a
-/// large state), and another plug-in queued behind them. VST3 and CLAP give a module one main
-/// thread: every creation, state restore, state read and destruction of the module's instances
-/// comes from one thread. The slow-load handover (issue #82) moves the other plug-in to a fresh
-/// host thread, so it loads while the slow one is held; the second instance of the slow plug-in
-/// stays queued behind the first on their module's thread, and is made there once the first
-/// returns. The other plug-in is a different module: its creation proves the handover happened
-/// before the slow creation returned, so the check needs no time window.
+/// ADR 0018 F.1 (H.9 at the player): two instances of one hosted plug-in, the first slow to load (a
+/// heavy instrument restoring a large state), and another plug-in queued behind them. There is one
+/// plug-in main thread and no slow-load handover: the other plug-in waits behind the slow one too
+/// (its slot reads "Loading… (slow)" past the display budget, which is longer than the request
+/// timeout that used to move it), and every call into every plug-in comes from that one thread.
+/// Base failure: the handover moved the other plug-in to a fresh host thread, where it was bound
+/// while the first was held (its slot never read slow). Negative control: restore the handover in
+/// `Host::check`: the other plug-in binds before the first returns.
 #[test]
-fn a_second_instance_of_a_slow_plug_in_stays_on_its_module_thread_while_another_plug_in_loads_elsewhere() {
+fn every_plug_in_waits_behind_a_slow_load_on_the_one_main_thread() {
     let stored = [0x42];
     let mut rig = rig_of(
         &[HOSTED, HOSTED, OTHER],
@@ -491,18 +490,20 @@ fn a_second_instance_of_a_slow_plug_in_stays_on_its_module_thread_while_another_
     let (first, second, other) = (rig.tracks[0], rig.tracks[1], rig.tracks[2]);
     let gate = Arc::clone(&rig.gate);
     assert!(rig.frames_until(|_| gate.calls() == 1), "the first instance's creation started");
-    // Past the request timeout the other plug-in moves to a fresh host thread and is bound while
-    // the first instance is still held.
-    assert!(rig.frames_until(|r| r.binding(other, SLOT).is_some()), "the other plug-in skipped the slow load");
+    // Past the display budget (and so past the request timeout): the other plug-in still waits.
+    assert!(rig.frames_until(|r| matches!(r.slot_load(other, SLOT), Some(SlotLoad::Slow { .. }))), "the other plug-in waits behind the slow load");
+    for _ in 0..20 {
+        rig.frame();
+    }
+    assert!(rig.runtime.binding(other, SLOT).is_none(), "nothing loads while the first is held");
+    assert!(rig.runtime.binding(second, SLOT).is_none());
+    assert_eq!(gate.calls(), 1, "no other creation started");
     assert_eq!(rig.runtime.plugin_host_wedged(), 0, "a slow creation does not wedge its thread");
-    assert_ne!(rig.gate.threads_of(OTHER), rig.gate.threads_of(HOSTED), "the other plug-in was made on another host thread");
-    assert_eq!(rig.gate.threads_of(HOSTED).len(), 1, "the second instance was made on a second thread while the first was held");
-    assert!(rig.runtime.binding(second, SLOT).is_none(), "the second instance waits behind the first");
-    // The first returns: the second is made after it, on the same thread.
+    // The first returns: the queue runs, in order, on the same thread.
     rig.gate.open();
     assert!(
-        rig.frames_until(|r| r.binding(first, SLOT).is_some() && r.binding(second, SLOT).is_some() && !r.any_loading()),
-        "both instances are bound"
+        rig.frames_until(|r| [first, second, other].iter().all(|t| r.binding(*t, SLOT).is_some()) && !r.any_loading()),
+        "every instance is bound"
     );
     rig.runtime.service();
     let session = Arc::clone(rig.runtime.requested_session());
@@ -512,10 +513,9 @@ fn a_second_instance_of_a_slow_plug_in_stays_on_its_module_thread_while_another_
     let calls = rig.gate.calls_seen();
     let gate = Arc::clone(&rig.gate);
     rig.retire();
-    // Destruction runs on the instances' host threads after the retire returns.
+    // Destruction runs on the host thread after the retire returns.
     let destroyed = || calls.lock().unwrap().iter().filter(|(id, call, _)| id == HOSTED && *call == "destroy").count();
-    transit_rt::testing::stall::until("the two destroy jobs the retire sent", || destroyed() >= 2);
-    assert_eq!(destroyed(), 2, "both instances were destroyed");
-    let seen: Vec<_> = calls.lock().unwrap().iter().filter(|(id, _, _)| id == HOSTED).map(|(_, call, _)| *call).collect();
-    assert_eq!(gate.threads_of(HOSTED).len(), 1, "every call into the module came from one thread: {seen:?}");
+    transit_rt::testing::stall::until("the two destroy jobs of the slow plug-in", || destroyed() >= 2);
+    assert_eq!(gate.threads_of(HOSTED).len(), 1, "every call into the slow plug-in came from one thread");
+    assert_eq!(gate.threads_of(OTHER), gate.threads_of(HOSTED), "and the other plug-in's from the same thread");
 }
