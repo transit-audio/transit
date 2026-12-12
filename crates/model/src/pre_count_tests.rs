@@ -127,3 +127,66 @@ fn a_session_with_hidden_notes_round_trips_and_a_build_without_the_entry_warns()
     let note = crate::unknown_needs_note(&old).unwrap();
     assert!(note.contains("midi_hidden_notes") && note.contains("saving it from here can drop them"), "{note}");
 }
+
+// ---- audio clips in the zone (ADR 0052 decision 18.9, slice 8) -------------------------------
+
+/// The `KNOWN_NEEDS` of the last build before audio clips could sit in the zone.
+const BEFORE_AUDIO_ZONE: [&str; 10] = [
+    "clip_anchor",
+    "clip_loop",
+    "clip_scale_mode",
+    "device_pages",
+    "hosted_midi_effects",
+    "midi_hidden_notes",
+    "midi_routes",
+    "pre_count",
+    "sampler_patch",
+    "sampler_slicing_modes",
+];
+
+/// An audio track holding one clip at `start`, a quarter second into its source.
+fn session_with_audio_at(start: i64) -> Session {
+    let mut s = Session::default();
+    let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(ClipId(20), "a", crate::SourceId(1), 12_000, start, 48_000));
+    s
+}
+
+#[test]
+fn the_audio_pre_count_need_is_listed_exactly_when_an_audio_clip_on_any_playlist_starts_before_0() {
+    for (start, listed) in [(48_000, false), (0, false), (-1, true), (-24_000, true)] {
+        let s = session_with_audio_at(start);
+        assert_eq!(s.needs().contains(&"audio_pre_count"), listed, "audio clip at {start}");
+        assert_eq!(s.needs().contains(&"pre_count"), listed, "audio clip at {start}: the zone's own need too");
+    }
+    // A MIDI clip in the zone alone lists only `pre_count`.
+    let s = session_with_clip_at(-96_000);
+    assert!(s.needs().contains(&"pre_count") && !s.needs().contains(&"audio_pre_count"));
+    // An audio clip in the zone on an inactive playlist counts: the file holds it.
+    let mut s = session_with_audio_at(0);
+    let t = s.tracks[0].id;
+    s.track_mut(t).unwrap().playlists.push(Playlist {
+        name: "take 2".into(),
+        clips: vec![Clip::audio(ClipId(21), "b", crate::SourceId(1), 0, -6_000, 12_000)],
+    });
+    assert_eq!(s.tracks[0].active_playlist, 0);
+    assert!(s.needs().contains(&"audio_pre_count"));
+}
+
+#[test]
+fn a_session_with_an_audio_clip_in_the_zone_round_trips_and_a_build_without_the_entry_warns() {
+    let s = session_with_audio_at(-24_000);
+    let text = s.to_json().unwrap();
+    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let written: Vec<&str> = v["needs"].as_array().unwrap().iter().filter_map(|x| x.as_str()).collect();
+    assert_eq!(written, ["audio_pre_count", "pre_count"]);
+    let back = Session::from_json(&text).unwrap();
+    assert!(back.load_notes.is_empty(), "this build knows the need: {:?}", back.load_notes);
+    assert_eq!(back.tracks[0].clips(), s.tracks[0].clips(), "the start and the offset are unchanged");
+    assert_eq!(back.start(), -24_000);
+    // A build that knows `pre_count` and not `audio_pre_count` warns on load (ADR 0023 rule 3).
+    let old = crate::unknown_needs(&v, &BEFORE_AUDIO_ZONE);
+    assert_eq!(old, vec!["audio_pre_count".to_string()]);
+    let note = crate::unknown_needs_note(&old).unwrap();
+    assert!(note.contains("audio_pre_count") && note.contains("saving it from here can drop them"), "{note}");
+}
