@@ -9,9 +9,10 @@ use super::*;
 ///
 /// A lane the mix stamps (Volume, the trim lane, Mute, with a Player open) is not written at the
 /// step's transport position: its point waits for the mix's report of where the value took effect
-/// ([`super::stamps`], ADR 0058 P.8). Such a lane is named by a step, or by any frame between
-/// steps, in which its value changed since its last naming, so the snapshot that first carries a
-/// value reports it; a still lane publishes nothing (its step's point rides on the last naming).
+/// ([`super::stamps`], ADR 0058 P.8). Every such lane is named in each snapshot the pass publishes,
+/// and a snapshot is published only when a named value or the names changed: a still hand publishes
+/// nothing, and its hold is closed where the mix reports it ended.
+
 pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     use AutomationMode as M;
     let playing = app.is_playing();
@@ -19,7 +20,7 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     sync_touched(app, held, now);
     let any = app.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
     let may = playing && any;
-    app.engine.hold_merge((may || stamps::waiting(app)).then_some(PASS));
+    app.engine.hold_merge(may.then_some(PASS));
     // The points whose moves the mix has reported go in first: each report is where a value took
     // effect while playing (P.8).
     stamps::receive(app);
@@ -27,7 +28,10 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         // Stopped: nothing new is written, and a click leaves no pulse for the next Play. The
         // reports of what played before the Stop reached the mix are still written (P.8).
         app.auto.touches.iter_mut().for_each(|x| x.fresh = false);
-        if !stamps::wait_for_stop(app) {
+        if stamps::wait_for_stop(app) {
+            // Gestures made while the pass waits join its undo step.
+            app.engine.hold_merge(Some(PASS));
+        } else {
             finish(app);
         }
         return;
@@ -61,7 +65,6 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
             // A loop or a locate (forward: a new segment, so the skipped range is not cleared):
             // the next points start a new run. A stamped lane's runs follow its reports instead,
             // which reach the jump only when the audio does.
-            stamps::jump(app, pos < last);
             let stamped: Vec<(TrackId, String)> = app.auto.last.keys().filter(|k| app.auto.stamps.stamped(k)).cloned().collect();
             app.auto.last.retain(|k, _| stamped.contains(k));
             app.auto.last_v.retain(|k, _| stamped.contains(k));
@@ -75,6 +78,8 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
     }
     let mut touched: Vec<(TrackId, Lane)> = gesture_lane(app).filter(|_| held).into_iter().collect();
     touched.extend(app.auto.touches.iter().map(|x| (x.track, x.lane.clone())));
+    #[cfg(test)]
+    touched.append(&mut app.auto.stamps.seam_touch);
     let s = app.engine.session_arc();
     if stepping {
         for x in &mut app.auto.touches {
@@ -118,7 +123,7 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
             _ => {}
         }
     }
-    let mut names: Vec<(TrackId, Vec<AutoParam>)> = Vec::new();
+    let mut stamped: Vec<stamps::Write> = Vec::new();
     for (id, lane) in writes {
         let Some(t) = s.track(id) else { continue };
         if !lane.valid(t) {
@@ -127,25 +132,13 @@ pub(crate) fn write_pass(app: &mut StudioApp, held: bool, now: f64) {
         let v = lane.static_value(t);
         let held_lane = touched.iter().any(|(i, l)| *i == id && *l == lane);
         if let Some(stamp) = stamps::stamp_lane(app, t, &lane) {
-            // Unchanged since its last naming: nothing to publish; a step's point rides on that
-            // naming (unless a jump came between: then the step names the lane again).
-            if stamps::named(app, &(id, lane.id())).is_some_and(|n| n.to_bits() == v.to_bits())
-                && (!stepping || stamps::still(app, t, stamp, &lane, v, held_lane, pos))
-            {
-                continue;
-            }
-            let param = stamps::keep(app, t, stamp, &lane, v, held_lane, pos);
-            match names.iter_mut().find(|(i, _)| *i == id) {
-                Some((_, ps)) if !ps.contains(&param) => ps.push(param),
-                Some(_) => {}
-                None => names.push((id, vec![param])),
-            }
+            stamped.push(stamps::Write { track: id, lane, stamp, value: v, held: held_lane });
         } else if stepping {
             write_point(app, &s, id, &lane, pos, v, held_lane);
         }
     }
     drop(s);
-    stamps::name(app, &names);
+    stamps::step(app, stamped, stepping);
 }
 
 /// The pass ends: what it wrote is thinned as part of its undo step, and nothing of it is kept.
@@ -395,7 +388,7 @@ pub(crate) fn note_pass_edit(app: &mut StudioApp) {
 }
 
 /// Whether a write pass holds the undo merge (the frame must not end it), a stopped pass waiting
-/// for the mix's last reports included.
+/// for the mix's last reports included (a gesture made during that wait joins the pass's step).
 pub(crate) fn passing(app: &StudioApp) -> bool {
     app.auto.writing || stamps::waiting(app)
 }
