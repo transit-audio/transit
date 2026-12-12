@@ -518,6 +518,7 @@ fn removed_and_replaced_routes_release_old_generations_and_can_rearm() {
     f.ready(1, 2);
     let capture = f.native.inputs[0].routes.iter().find(|b| b.route.target.0 == edit).unwrap();
     assert!(!capture.route.deliver, "capture only: nothing is delivered to an instrument");
+    let capture = capture.port.permit();
     assert!(f.native.inputs[0].routes.iter().any(|b| b.route.target.0 == keep));
     assert!(!old.admits());
     assert!(f.release_sources().contains(&(old.token().port(), old.token().generation())));
@@ -530,6 +531,9 @@ fn removed_and_replaced_routes_release_old_generations_and_can_rearm() {
     let replacement = f.native.inputs[0].routes.iter().find(|b| b.route.target.0 == edit).unwrap();
     assert_ne!(replacement.route.target, old_target);
     assert_ne!(replacement.port.token(), old.token());
+    // The capture-only route the instrument's return replaced is released too.
+    assert!(!capture.admits());
+    assert!(f.release_sources().contains(&(capture.token().port(), capture.token().generation())));
     fake.input_port(&key).unwrap().deliver(1_000, &[0x90, 60, 100]);
     let packets = f.packets(2);
     assert!(packets.iter().all(|p| p.target != old_target));
