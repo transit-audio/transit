@@ -232,8 +232,11 @@ fn a_reset_cuts_the_history_and_every_reopen_starts_a_fresh_one() {
 }
 
 /// What the history adds to the capture callback, measured (printed, not asserted: no wall-clock
-/// assertion): the same callbacks through a recorder's shared state without and with it.
+/// assertion): the same callbacks through a recorder's shared state without and with it. A bench,
+/// ignored in test runs: `cargo test -p transit-playback --lib -- --ignored
+/// the_history_cost_per_callback_is_measured --nocapture --test-threads=1`.
 #[test]
+#[ignore = "a bench: prints the added time per callback, asserts nothing"]
 fn the_history_cost_per_callback_is_measured() {
     for ch in [2usize, 12] {
         for block in [64usize, 256, 1024] {
@@ -269,11 +272,12 @@ fn the_history_cost_per_callback_is_measured() {
     }
 }
 
-/// The history is not read by placement: a take recorded through the callback with it is the same
-/// file, byte for byte, as one recorded without it (ADR 0073 section 7's proof obligation for
-/// take files, at the capture level).
+/// A take recorded through the callback is the same file, byte for byte, whether the input has a
+/// history or none (an input whose history storage could not be had records as before). Both runs
+/// are at this head; the comparison against the base's files is the baseline harness's
+/// (`placement_matches_the_baseline`, ADR 0073 section 7).
 #[test]
-fn a_take_file_is_byte_identical_with_and_without_the_history() {
+fn a_take_file_is_the_same_with_no_history_as_with_one() {
     let dir = transit_test_support::TestDir::new("history-byte-identical");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -304,4 +308,34 @@ fn a_take_file_is_byte_identical_with_and_without_the_history() {
     assert!(files[0].len() > 44, "the take holds audio");
     assert_eq!(files[0], files[1], "byte-identical take files");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// System Audio rides on the same capture callback (`tap.widen` in `capture_callbacks`, no
+/// callback of its own): the history holds the device's channels and the loopback pair, every
+/// frame once, at the frames the device delivered them.
+#[test]
+fn the_history_holds_the_system_audio_pair_beside_the_device_channels() {
+    let device = format();
+    let fake = FakeBackend::new(device).with_capture(CH as u16, false).with_loopback(device);
+    let plan = ab::Backend::plan_capture(&fake, &ab::InputWish::default()).unwrap();
+    let mut recorder = Recorder::build(&fake, &plan.endpoint, &plan.attempts[0], None, None, true).unwrap();
+    recorder.start().unwrap();
+    recorder.attach_system_audio(crate::system_audio::open_on(&fake, None));
+    assert_eq!((recorder.channels, recorder.input_history().channels()), (4, 4));
+    let browser: Vec<f32> = (0..480).flat_map(|_| [0.5, -0.5]).collect();
+    for _ in 0..6 {
+        assert!(fake.pump_loopback(480, &mut SliceSource { data: &browser, channels: 2 }));
+    }
+    let mut next = 0;
+    pump(&fake, device, &mut next, 4, 480, 0);
+    let history = recorder.input_history();
+    let mut out = Vec::new();
+    let span = history.read(history.generation(), 0, &mut out).unwrap();
+    assert_eq!(span, Span { from: 0, to: 1_920 }, "every frame once");
+    for (f, frame) in out.chunks(4).enumerate() {
+        let f = f as u64;
+        assert_eq!(frame[..2], [sample(f, 0, CH, 0), sample(f, 1, CH, 0)], "frame {f}: the device's channels");
+        assert!(frame[2..].iter().all(|x| x.is_finite()), "frame {f}: the pair");
+    }
+    assert!(out.chunks(4).any(|frame| frame[2..] == [0.5, -0.5]), "the loopback reached the history");
 }
