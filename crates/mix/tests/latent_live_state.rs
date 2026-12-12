@@ -113,8 +113,9 @@ fn the_fader_stages_live_state_behind_latency_follows_decision_15_at_every_parti
         (12_288, Act::Locate(30_000)),
         // The release: the Touch return toward the lane, read 1,536 behind.
         (16_384, Act::Publish(released)),
-        // A loop wrap mid-return.
-        (17_408, Act::Locate(2_000)),
+        // A loop wrap mid-return, into the Mute lane's closed span: where the wrap reaches the
+        // stage (1,536 later, inside a block of 1,024) the lane gate starts again at the new read.
+        (17_408, Act::Locate(6_500)),
         // A press and move with Stop: the hand ramp runs on in stopped monitoring.
         (24_576, Act::Publish(held_low)),
         (24_576, Act::Stop),
