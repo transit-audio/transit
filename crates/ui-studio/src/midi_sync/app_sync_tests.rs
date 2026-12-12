@@ -196,6 +196,31 @@ fn a_renamed_identified_port_sends_shows_its_fault_and_is_resynced() {
     assert_eq!(r.bytes(&back), [vec![STOP]], "while stopped nothing more is sent: no Start or Continue");
 }
 
+/// The rig never steps the MIDI clock past records the output worker has not read: `step` settles
+/// a whole pass of the worker before it moves the clock, so with the worker held (the test-hooks
+/// seam) a step cannot finish and the clock stays where it was; let go, the same step goes through.
+/// The held step is cut short by a short stall bound injected for this one wait (the shared stall
+/// module's negative-control use), never by a bound of the test's own. Base: holds (the settle
+/// added by the rig change). Control: the settle removed from `step` (the clock moves while held).
+#[test]
+fn the_rig_does_not_step_the_midi_clock_past_records_the_worker_has_not_read() {
+    let fake = Fake::default();
+    let _out = fake.add_output("Seq");
+    let mut r = Rig::new(fake, "sync-rig-held");
+    r.steps(2);
+    r.app.player.as_ref().unwrap().hold_midi_output_for_test(true);
+    transit_rt::testing::stall::until("the output worker held", || r.app.player.as_ref().unwrap().midi_output_held_for_test());
+    let before = r.clock.now_ns();
+    let held = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        transit_rt::testing::stall::with_bound(std::time::Duration::from_millis(200), || r.step());
+    }));
+    assert!(held.is_err(), "a step with the worker held does not finish");
+    assert_eq!(r.clock.now_ns(), before, "the clock did not move past the records the worker has not read");
+    r.app.player.as_ref().unwrap().hold_midi_output_for_test(false);
+    r.step();
+    assert!(r.clock.now_ns() > before, "let go, the step goes through");
+}
+
 /// Song Position `n` as its bytes.
 fn spp(n: u16) -> Vec<u8> {
     vec![0xf2, (n & 0x7f) as u8, (n >> 7) as u8]
