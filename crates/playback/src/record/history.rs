@@ -29,8 +29,9 @@
 //! records as it always has.
 //!
 //! **The committed-frame read** ([`InputHistory::committed`]) names the first frame not yet
-//! committed (the exclusive end), and is published after the block's samples: every frame before it
-//! is readable (until overwritten). It generalizes `start::Shared::input_next`, which only paired
+//! committed (the exclusive end) of the current run, with that run's first frame, as one consistent
+//! pair; it is published after the block's samples, so every frame of the pair's range is readable
+//! (until overwritten). It generalizes `start::Shared::input_next`, which only paired
 //! inputs publish, which names the next frame and which is published before the samples are copied;
 //! that one is left as it is, since the latch's fallback reads it (step S5's second half moves the
 //! press fallback onto this read).
@@ -78,10 +79,13 @@ pub struct InputHistory {
     copied: AtomicU64,
 }
 
-/// The committed-frame read: the first frame not yet committed in `generation`, `end` exclusive.
+/// The committed-frame read, one consistent pair: the current run of `generation` starts at frame
+/// `from` and its frames are committed up to `end`, exclusive, with `from < end`: so `end - 1` is a
+/// committed frame of this run and of this open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Committed {
     pub generation: u64,
+    pub from: u64,
     pub end: u64,
 }
 
@@ -232,10 +236,20 @@ impl InputHistory {
         self.cut.store(true, Ordering::Release);
     }
 
-    /// The committed-frame read, None before the first block.
+    /// The committed-frame read: the current run's first frame and its committed end, as one pair.
+    /// None when no frame of the current run is committed: before the first block, after a block of
+    /// no frames, while a new run's first block is still being written (the end would be the run
+    /// before's), and after a cut (the input is being reopened; its frames are no longer current).
+    ///
+    /// One read protocol: `committed` first (acquire), then `cut` and `origin`. A new run's origin is
+    /// always past every committed end, so an origin newer than the end shows as `end <= from`.
     pub fn committed(&self) -> Option<Committed> {
         let end = self.committed.load(Ordering::Acquire);
-        (self.origin.load(Ordering::Acquire) != NONE).then_some(Committed { generation: self.generation, end })
+        if self.cut.load(Ordering::Acquire) {
+            return None;
+        }
+        let from = self.origin.load(Ordering::Acquire);
+        (from != NONE && from < end).then_some(Committed { generation: self.generation, from, end })
     }
 
     /// Copy the retained frames from `from` up to the committed end into `out` (cleared first;

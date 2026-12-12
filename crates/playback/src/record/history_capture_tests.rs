@@ -196,27 +196,33 @@ fn the_history_runs_on_across_takes_punch_after_punch() {
 /// open's frames, sized for the new open.
 #[test]
 fn a_reset_cuts_the_history_and_every_reopen_starts_a_fresh_one() {
-    let fake = FakeBackend::new(format()).with_capture(CH as u16, false);
-    let recorder = opened(&fake);
-    let mut next = 0;
-    pump(&fake, format(), &mut next, 4, 256, 0);
-    assert!(fake.inject_error(ab::Direction::Input, ab::StreamError::ResetRequested));
-    pump(&fake, format(), &mut next, 2, 256, 0);
-    let old = recorder.input_history().generation();
-    assert_eq!(recorder.input_history().committed().map(|c| c.end), Some(1_024), "nothing after the reset");
-    drop(recorder);
+    let mut old = Vec::new();
+    for error in [ab::StreamError::ResetRequested, ab::StreamError::Stalled] {
+        let fake = FakeBackend::new(format()).with_capture(CH as u16, false);
+        let recorder = opened(&fake);
+        let mut next = 0;
+        pump(&fake, format(), &mut next, 4, 256, 0);
+        assert!(fake.inject_error(ab::Direction::Input, error));
+        pump(&fake, format(), &mut next, 2, 256, 0);
+        let history = recorder.input_history();
+        old.push(history.generation());
+        assert_eq!(history.committed(), None, "{error:?}: no current committed frame after the cut");
+        let mut out = Vec::new();
+        assert_eq!(history.read(history.generation(), 0, &mut out).unwrap(), Span { from: 0, to: 1_024 }, "{error:?}: nothing after it");
+        drop(recorder);
+    }
 
     for (rate, channels) in [(48_000u32, CH as u16), (44_100, CH as u16), (48_000, 4)] {
         let format = ab::Format::new(rate, channels, ab::SampleFormat::F32);
         let fake = FakeBackend::new(format).with_capture(channels, false);
         let recorder = opened(&fake);
         let history = recorder.input_history();
-        assert_ne!(history.generation(), old);
+        assert!(!old.contains(&history.generation()));
         assert_eq!((history.rate(), history.channels()), (rate, usize::from(channels)));
         assert_eq!(history.capacity(), u64::from(rate) * 4);
         assert_eq!(history.committed(), None, "a fresh history holds nothing");
         let mut out = Vec::new();
-        assert!(history.read(old, 0, &mut out).is_err(), "the old open's generation is refused");
+        assert!(old.iter().all(|g| history.read(*g, 0, &mut out).is_err()), "the old opens' generations are refused");
         let mut next = 0;
         pump(&fake, format, &mut next, 3, 256, 1_000_000);
         let span = history.read(history.generation(), 0, &mut out).unwrap();

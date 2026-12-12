@@ -36,7 +36,7 @@ fn the_committed_read_names_the_exclusive_end_and_every_frame_before_it_reads_ba
     let mut out = Vec::new();
     assert_eq!(h.read(h.generation(), 0, &mut out).unwrap(), Span { from: 0, to: 0 });
     h.write(0, &block(0, 256, 2));
-    assert_eq!(h.committed(), Some(Committed { generation: h.generation(), end: 256 }), "the first frame not committed");
+    assert_eq!(h.committed(), Some(Committed { generation: h.generation(), from: 0, end: 256 }), "the first frame not committed");
     let span = h.read(h.generation(), 100, &mut out).unwrap();
     assert_eq!(span, Span { from: 100, to: 256 });
     assert_frames(span, &out, 2);
@@ -152,7 +152,29 @@ fn after_a_cut_no_block_is_history() {
     h.write(0, &block(0, 64, 2));
     h.cut();
     assert_eq!(h.write(64, &block(64, 64, 2)), 0);
-    assert_eq!(h.committed().map(|c| c.end), Some(64));
+    let mut out = Vec::new();
+    assert_eq!(h.read(h.generation(), 0, &mut out).unwrap(), Span { from: 0, to: 64 }, "what came before the cut stays readable");
+}
+
+/// N1 of the review: the committed-frame read is one consistent pair of the current run, never an
+/// end of 0, an end from the run before, or an end after a cut.
+#[test]
+fn the_committed_read_is_none_until_a_frame_of_the_current_run_is_committed() {
+    // A first block of no frames commits nothing: no `end - 1` to take.
+    let h = InputHistory::with_frames(48_000, 2, 1_000);
+    h.write(0, &[]);
+    assert_eq!(h.committed(), None, "an end of 0");
+    h.write(0, &block(0, 100, 2));
+    assert_eq!(h.committed(), Some(Committed { generation: h.generation(), from: 0, end: 100 }));
+    // A new run's first block claimed but not committed: the end is the old run's.
+    let (start, end) = h.begin(500, 200).unwrap();
+    assert_eq!(h.committed(), None, "the old run's end with the new run's origin");
+    h.copy(500, &block(500, 100, 2), start, end);
+    h.commit(end, 200);
+    assert_eq!(h.committed(), Some(Committed { generation: h.generation(), from: 500, end: 600 }));
+    // After a cut the input is being reopened: no committed frame is current.
+    h.cut();
+    assert_eq!(h.committed(), None, "an end after a cut");
 }
 
 #[test]
