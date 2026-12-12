@@ -57,6 +57,11 @@ pub struct Header {
     /// same plan. Older builds ignore the field.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub punch_in: bool,
+    /// Each armed MIDI track's placement shift, latched with the start (ADR 0073 rule 3.12):
+    /// empty in a journal written before it existed, whose events place as before; until
+    /// activation every shift is 0. Older builds ignore the field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shifts: Vec<crate::take_placement::TrackShift>,
 }
 
 /// The device and session side of a [`Header`].
@@ -84,7 +89,13 @@ impl Header {
             tracks,
             count_in: plan.count_in,
             punch_in: plan.punch_in,
+            shifts: Vec::new(),
         }
+    }
+
+    /// The header with each armed track's latched shift (ADR 0073 rule 3.12).
+    pub fn with_shifts(self, shifts: Vec<crate::take_placement::TrackShift>) -> Header {
+        Header { shifts, ..self }
     }
 }
 
@@ -485,12 +496,21 @@ pub struct JournalPass {
     pub cut_off: Option<usize>,
     /// The pass's live controller snapshot (ADR 0069 section 4.3, S1).
     pub held: Vec<Held>,
+    /// Each armed track's placement shift, from the header (ADR 0073 rule 3.12).
+    pub shifts: Vec<crate::take_placement::TrackShift>,
 }
 
 impl JournalPass {
     /// The pass's MIDI side, for [`crate::io::place_pass`].
     pub fn midi(&self) -> crate::io::MidiPass<'_> {
-        crate::io::MidiPass { plan: &self.plan, events: &self.events, stop: self.stop, wrap: self.loop_range, held: &self.held }
+        crate::io::MidiPass {
+            shifts: crate::take_placement::Shifts(&self.shifts),
+            plan: &self.plan,
+            events: &self.events,
+            stop: self.stop,
+            wrap: self.loop_range,
+            held: &self.held,
+        }
     }
 }
 
@@ -527,7 +547,7 @@ pub fn read_pass(path: &Path, takes: Vec<crate::io::Take>) -> Result<JournalPass
         punch_in: h.punch_in,
     };
     let held = journal.snapshot.clone();
-    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held })
+    Ok(JournalPass { plan, events, stop, loop_range: h.loop_range, cut_off, held, shifts: h.shifts.clone() })
 }
 
 /// After a recovered pass placed `ids` (`before`: the session before it was placed): the new clips

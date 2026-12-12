@@ -176,8 +176,13 @@ fn transact(e: &mut Engine, v: &Validated, pass: PassId, target: Target) -> Resu
     let held: Vec<_> = v.journal.iter().flat_map(|j| &j.snapshot).map(|h| crate::midi_take::Held { track: to(h.track), ..*h }).collect();
     // The retained plan's timing only: its take paths and journal path are not used.
     let plan = Recording { end: v.manifest.end, takes: Vec::new(), midi_journal: None, midi_placed: false, ..v.plan.clone() };
+    // Each MIDI track's shift from the kept journal's header (ADR 0073 rule 3.12), mapped as its events are.
+    let shifts: Vec<_> =
+        v.journal.iter().flat_map(|j| &j.header.shifts).map(|s| crate::take_placement::TrackShift { track: to(s.track), ..*s }).collect();
     let midi = match (&v.manifest.journal, v.manifest.midi_stop) {
-        (Some(_), Some(stop)) => Some(MidiPass { plan: &plan, events: &events, stop, wrap: plan.cycle, held: &held }),
+        (Some(_), Some(stop)) => {
+            Some(MidiPass { shifts: crate::take_placement::Shifts(&shifts), plan: &plan, events: &events, stop, wrap: plan.cycle, held: &held })
+        }
         (Some(_), None) => return Err(Stop::Damaged(Damage("the Stop held notes end at is not set".into()))),
         (None, _) => None,
     };

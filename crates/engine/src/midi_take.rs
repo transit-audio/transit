@@ -23,6 +23,7 @@
 
 use crate::Engine;
 use crate::io::Recording;
+use crate::take_placement::Shifts;
 use serde_json::json;
 use transit_midi::{CtrlEvent, CtrlKind, Note, Sequence};
 use transit_model::{Clip, ClipContent, ClipId, TrackId};
@@ -208,6 +209,40 @@ fn events_end(events: &[RecEvent], stop: Samples) -> Samples {
 /// As [`build_wrapping`], with `end` the pass's end (samples since the latch, the same for every
 /// track). Also returns how many laps a final take holds past the lap limit (0: none, #522).
 fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, wrap: Option<Range>, end: Samples) -> (Vec<Built>, i64) {
+    build_shifted(tempo, sr, events, cut, wrap, end, Shifts::default())
+}
+
+/// One track's take where it is placed (ADR 0073 rule 3.5): every event at `o - s`, after
+/// [`taken`] decided on `o` unshifted what is kept, dropped or a pickup. With a pickup the first
+/// stretch starts where the count-in start is placed; without one it starts at the latch, and
+/// what is placed before it (the count-in's controllers, and the events with `0 <= o < s`, notes
+/// included) is kept hidden before the clip's start, never dropped. A shift of 0 changes nothing.
+fn shifted(t: Taken, s: Samples) -> Taken {
+    if s <= 0 {
+        return t;
+    }
+    let place = |e: RecEvent| RecEvent { offset: e.offset.saturating_sub(s), ..e };
+    let mut events: Vec<RecEvent> = t.events.into_iter().map(place).collect();
+    let mut hidden: Vec<RecEvent> = t.hidden.into_iter().map(place).collect();
+    if t.lead < 0 {
+        return Taken { lead: t.lead.saturating_sub(s), events, hidden };
+    }
+    let after = events.split_off(events.partition_point(|e| e.offset < 0));
+    hidden.append(&mut events);
+    Taken { lead: 0, events: after, hidden }
+}
+
+/// [`build_laps`] with each track's placement shift (ADR 0073 rule 3.5; `shifts` empty: every
+/// track at 0, as before). Held notes end at Stop where it is placed, `stop - s`.
+fn build_shifted(
+    tempo: &TempoMap,
+    sr: SampleRate,
+    events: &[RecEvent],
+    cut: &Cut,
+    wrap: Option<Range>,
+    end: Samples,
+    shifts: Shifts<'_>,
+) -> (Vec<Built>, i64) {
     let mut tracks: Vec<TrackId> = Vec::new();
     for e in events {
         if !tracks.contains(&e.track) {
@@ -217,7 +252,9 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
     let mut out = Vec::new();
     let mut merged = 0;
     for track in tracks {
-        let Taken { lead, events: mine, hidden } = taken(events.iter().filter(|e| e.track == track).collect(), cut);
+        let shift = shifts.of(track).samples;
+        let Taken { lead, events: mine, hidden } = shifted(taken(events.iter().filter(|e| e.track == track).collect(), cut), shift);
+        let cut = &Cut { stop: cut.stop.saturating_sub(shift), ..*cut };
         let mine: Vec<&RecEvent> = mine.iter().collect();
         let last = mine.last().map_or(0, |e| e.offset);
         // Laps as an audio take of the same pass is cut (#567).
@@ -232,9 +269,10 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
             let range = cut.punch.map_or(Range::new(cut.start + lead, end), |p| Range::new(p.start.max(cut.start), p.end.min(end)));
             vec![Segment { window: Range::new(lead, stop.saturating_add(1)), range, origin: cut.start + lead }]
         };
-        // Held notes survive wraps: (channel, pitch, start offset, velocity).
-        // The earliest matching note-on wins, including notes carried from a previous lap.
-        let mut held: Vec<(u8, u8, Samples, u8)> = Vec::new();
+        // Held notes survive wraps: (channel, pitch, start offset, velocity, hidden before the
+        // first clip's start: ADR 0073 rule 3.5's lead). The earliest matching note-on wins,
+        // including notes carried from a previous lap.
+        let mut held: Vec<(u8, u8, Samples, u8, bool)> = Vec::new();
         for (k, seg) in segments.into_iter().enumerate() {
             let Segment { window, range, origin } = seg;
             if range.is_empty() {
@@ -244,8 +282,15 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
             let base = tempo.samples_to_ticks(range.start, sr);
             let tick = |sample: Samples| tempo.samples_to_ticks(sample.clamp(range.start, range.end), sr) - base;
             let mut sequence = Sequence::default();
-            let close = |sequence: &mut Sequence, held_note: (u8, u8, Samples, u8), end: Samples, release: u8| {
-                let (channel, pitch, started, velocity) = held_note;
+            // Before the clip's start (hidden lead), unclamped: at least a tick before it.
+            let before = |sample: Samples| (tempo.samples_to_ticks(sample.min(range.end), sr) - base).min(-1);
+            let close = |sequence: &mut Sequence, held_note: (u8, u8, Samples, u8, bool), end: Samples, release: u8| {
+                let (channel, pitch, started, velocity, lead) = held_note;
+                if lead {
+                    let (a, b) = (before(at(started)), tempo.samples_to_ticks(end.min(range.end), sr) - base);
+                    sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
+                    return;
+                }
                 // A release exactly at the wrap closes the previous lap without a new note.
                 if started < window.start && end == origin {
                     return;
@@ -253,6 +298,23 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
                 let (a, b) = (tick(at(started.max(window.start))), tick(end));
                 sequence.notes.push(Note { pitch, velocity, release_velocity: release, channel, start: a, length: (b - a).max(1) });
             };
+            // The first clip keeps what is placed before its start, hidden by its left edge: the
+            // controllers of a count-in where nothing was played, and with a shift the lead's
+            // notes and controllers (ADR 0073 rule 3.5), at least a tick before it.
+            if k == 0 {
+                for e in &hidden {
+                    match e.msg {
+                        Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), true)),
+                        Msg::NoteOff { pitch, velocity } => {
+                            if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
+                                let note = held.remove(i);
+                                close(&mut sequence, note, at(e.offset), if velocity == 0 { 64 } else { velocity.min(127) });
+                            }
+                        }
+                        _ => sequence.ctrls.extend(ctrl_event(e, before(cut.start.saturating_add(e.offset)))),
+                    }
+                }
+            }
             // The events are sorted by offset: the window's are one run of them.
             let (lo, hi) = (mine.partition_point(|e| e.offset < window.start), mine.partition_point(|e| e.offset < window.end));
             for e in mine.get(lo..hi).unwrap_or_default() {
@@ -261,7 +323,7 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
                     continue;
                 }
                 match e.msg {
-                    Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127))),
+                    Msg::NoteOn { pitch, velocity } => held.push((e.channel, pitch, e.offset, velocity.clamp(1, 127), false)),
                     Msg::NoteOff { pitch, velocity } => {
                         if let Some(i) = held.iter().position(|h| h.0 == e.channel && h.1 == pitch) {
                             let note = held.remove(i);
@@ -271,15 +333,13 @@ fn build_laps(tempo: &TempoMap, sr: SampleRate, events: &[RecEvent], cut: &Cut, 
                     _ => sequence.ctrls.extend(ctrl_event(e, tick(sample))),
                 }
             }
-            // The first clip keeps the controllers of a count-in where nothing was played,
-            // before its left edge, so they stay silent: at least a tick before it.
-            if k == 0 {
-                let at = |e: &RecEvent| tempo.samples_to_ticks(cut.start.saturating_add(e.offset), sr).saturating_sub(base).min(-1);
-                sequence.ctrls.extend(hidden.iter().filter_map(|e| ctrl_event(e, at(e))));
-            }
-            // Close this lap, retaining held notes so the next lap resumes them at offset zero.
+            // Close this lap, retaining held notes so the next lap resumes them at offset zero (a
+            // hidden lead note resumes as any held note does).
             for &note in &held {
                 close(&mut sequence, note, range.end, 64);
+            }
+            for h in &mut held {
+                h.4 = false;
             }
             if sequence.notes.is_empty() && sequence.ctrls.is_empty() {
                 continue;
@@ -312,7 +372,7 @@ fn midi_pass_end(e: &Engine, plan: &Recording, events: &[RecEvent], stop: Sample
 /// while a take records does not change the loop that take was recorded with (#81). Numbered as a
 /// pass of its own ([`crate::takes::pass`]); a refused pass places nothing.
 pub fn place_midi_recording_wrapping(e: &mut Engine, plan: &Recording, events: &[RecEvent], stop: Samples, wrap: Option<Range>) -> Vec<ClipId> {
-    let midi = crate::io::MidiPass { plan, events, stop, wrap, held: &[] };
+    let midi = crate::io::MidiPass { shifts: Default::default(), plan, events, stop, wrap, held: &[] };
     match crate::io::place_pass(e, plan, Vec::new(), false, Some(midi)).midi {
         crate::io::MidiOutcome::Placed(ids) => ids,
         crate::io::MidiOutcome::Empty | crate::io::MidiOutcome::Refused => Vec::new(),
@@ -435,12 +495,23 @@ pub(crate) fn copy_allowed(track: &transit_model::Track) -> bool {
 /// placing and saying nothing. `stop` is the samples from the latch to Stop; `wrap` the loop the transport
 /// cycled over; `held` the live controller snapshot, read only for a piece that starts at a punch
 /// edge (ADR 0069 section 4.3, S2).
-pub fn prepare(e: &mut Engine, plan: &Recording, events: &[RecEvent], held: &[Held], stop: Samples, wrap: Option<Range>) -> PreparedMidi {
+///
+/// `shifts`: each track's placement shift (ADR 0073 rule 3.5), the journal header's for a recovered
+/// pass; empty places every track as before.
+pub fn prepare(
+    e: &mut Engine,
+    plan: &Recording,
+    events: &[RecEvent],
+    held: &[Held],
+    stop: Samples,
+    wrap: Option<Range>,
+    shifts: Shifts<'_>,
+) -> PreparedMidi {
     let cut = Cut { start: plan.start, pass: plan.pass, punch: plan.punch, stop, count_in: plan.count_in };
     let end = midi_pass_end(e, plan, events, stop);
     let (mut built, merged) = {
         let s = e.session();
-        build_laps(&s.tempo, s.sample_rate, events, &cut, wrap, end)
+        build_shifted(&s.tempo, s.sample_rate, events, &cut, wrap, end, shifts)
     };
     crate::punch_edges::entry(&mut built, plan, events, held);
     // Said once the pass is placed, never for a refused one (#25).
@@ -1188,3 +1259,7 @@ mod tests {
         assert_eq!(got, [(224, vec![0xC0, 4]), (224, vec![0xB0, 1, 80]), (224, vec![0x90, 60, 90])]);
     }
 }
+
+#[cfg(test)]
+#[path = "midi_take_shift_tests.rs"]
+mod shift_tests;

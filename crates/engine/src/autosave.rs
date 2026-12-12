@@ -551,8 +551,9 @@ pub fn recover(e: &mut Engine, left: &Leftover) -> Result<Recovery> {
         e.warn(crate::midi_journal::cut_off_note(n));
     }
     // A take whose placement was latched but whose shift was not written recovers with 0 and is
-    // said (ADR 0073 rule 3.12); a plan written before the shifts existed says nothing.
-    if placed.refused.is_none() && plan.takes.iter().any(|t| t.shift().missing) {
+    // said (ADR 0073 rule 3.12); a plan or journal written before the shifts existed says nothing.
+    let midi_missing = pass.as_ref().is_some_and(|p| crate::take_placement::Shifts(&p.shifts).any_missing(p.events.iter().map(|ev| &ev.track)));
+    if placed.refused.is_none() && (plan.takes.iter().any(|t| t.shift().missing) || midi_missing) {
         e.warn(crate::take_placement::MISSING_SHIFT_NOTE.to_string());
     }
     let midi = Ok(match (pass, placed.midi) {
