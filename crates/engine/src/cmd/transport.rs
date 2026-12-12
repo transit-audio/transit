@@ -96,10 +96,10 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-/// Where Rewind and Fast Forward move from: the playhead while playing, else the insertion point
-/// read from the session start (ADR 0052 decision 7).
+/// Where Rewind and Fast Forward move from: the drawn playhead while playing (ADR 0072 section 3),
+/// else the insertion point read from the session start (ADR 0052 decision 7).
 fn cur(e: &Engine) -> i64 {
-    if e.transport.playing { e.transport.position } else { crate::zone_read::selection(e.session()).start }
+    if e.transport.playing { e.transport.playhead() } else { crate::zone_read::selection(e.session()).start }
 }
 
 fn locate(e: &mut Engine, at: i64) -> Result<Value> {
@@ -280,3 +280,7 @@ mod tests {
         assert!(e.session().edit.loop_range.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "heard_readers_tests.rs"]
+mod heard_readers_tests;
