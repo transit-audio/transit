@@ -126,8 +126,10 @@ struct Shared {
 }
 
 impl Shared {
-    /// Without an input history (it holds nothing and the callback copies nothing into it).
-    #[cfg(test)]
+    /// Without an input history (it holds nothing and the callback copies nothing into it). For
+    /// the detached recorders tests and test hooks build.
+    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg_attr(not(test), allow(dead_code))]
     fn new(ring: CaptureRing) -> Shared {
         Shared::with_history(ring, history::InputHistory::with_frames(0, 0, 0))
     }
