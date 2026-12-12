@@ -305,6 +305,9 @@ struct Counters {
     deferred: AtomicU64,
     age: AtomicU64,
     maximum_age: AtomicU64,
+    /// The most frames one hosted `process` call carries on this device (`player::hosted_block`),
+    /// 0 until the device's buffer is known: written on control, read by every render.
+    hosted_block: AtomicUsize,
 }
 
 /// Identity of this actual pair, independent of numeric device/plan generations.
@@ -706,6 +709,19 @@ impl Control {
     pub(super) fn can_prepare(&self) -> bool {
         self.port.credits() != 0
     }
+    /// The most frames one hosted `process` call carries on this device (`player::hosted_block`),
+    /// once the device's buffer is known: hosted instances made from now on are prepared for it,
+    /// and from the next block on no render is longer ([`Audio::render_cap`]). Clamped to the
+    /// engine's buffers.
+    pub fn set_hosted_block(&mut self, frames: usize) {
+        let frames = frames.clamp(1, self.target.max_block as usize);
+        self.counters.hosted_block.store(frames, Ordering::Release);
+    }
+    /// [`Control::set_hosted_block`]'s figure; `None` until it is set (hosted instances are then
+    /// prepared for the engine's buffers, which no render exceeds).
+    pub fn hosted_block(&self) -> Option<usize> {
+        Some(self.counters.hosted_block.load(Ordering::Acquire)).filter(|&n| n > 0)
+    }
     pub(super) fn issued(&self) -> PlanGeneration {
         self.issued
     }
@@ -975,6 +991,16 @@ impl Audio {
     pub fn engine(&self) -> &MixEngine {
         &self.mix
     }
+    /// The most frames one render may carry: the engine's buffers, or fewer once the device's
+    /// hosted block is set ([`Control::set_hosted_block`]), so no hosted plug-in is ever handed
+    /// more than it was prepared for. One relaxed load; the audio thread reads it per block.
+    pub fn render_cap(&self) -> usize {
+        let max = self.mix.max_block();
+        match self.counters.hosted_block.load(Ordering::Relaxed) {
+            0 => max,
+            n => n.min(max),
+        }
+    }
     /// Give the mix the phase marker its render writes (#162).
     pub fn set_phase_marker(&mut self, marker: Arc<transit_rt::phase_marker::PhaseMarker>) {
         self.mix.set_phase_marker(marker);
@@ -1039,6 +1065,7 @@ impl Audio {
     }
     pub fn flush_releases(&mut self, frames: usize) {
         if !self.faulted() {
+            let frames = frames.min(self.render_cap());
             self.mix.flush_releases(frames);
         }
     }

@@ -49,7 +49,9 @@ impl Audio {
             let next = state.timeline.next_output();
             state.publish(applied::AppliedKind::Wrap, None, None, next);
         }
-        let mut frames = quantum.clamp(1, self.plans.engine().max_block());
+        // Never longer than the hosted plug-ins were prepared for (`player::hosted_block`): the
+        // cuts below only shorten the block.
+        let mut frames = quantum.clamp(1, self.plans.render_cap());
         if state.playing
             && state.loop_engaged
             && let Some(range) = state.looped
@@ -320,7 +322,7 @@ impl Audio {
                 // Only what this callback still reads (#724): up to the converter's reach at its
                 // last frame, never a whole callback started mid-callback, so the block ends with
                 // the callback and its live input is not held one callback late.
-                let quantum = self.read.reach(callback_frames - at, step, self.plans.engine().max_block())?;
+                let quantum = self.read.reach(callback_frames - at, step, self.plans.render_cap())?;
                 let coordinates = self.input_coordinates(last, callback_frames - at - 1 + rest, step);
                 self.plans.set_input_coordinates(coordinates);
                 self.render_next(quantum, actions)?;

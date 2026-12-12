@@ -1437,6 +1437,7 @@ fn an_external_instruments_notes_are_not_stamped_with_the_mixs_delay() {
 mod converter;
 mod count_in;
 pub(super) mod fakes;
+mod hosted_block;
 mod loop_wrap;
 mod monitor_path;
 mod plain_start;
