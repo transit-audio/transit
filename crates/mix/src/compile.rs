@@ -126,6 +126,11 @@ struct Desc {
     sinks: Vec<SinkSpec>,
     /// Resolved output/send sink indices, in strip render order.
     sink_routes: Vec<Vec<Option<usize>>>,
+    /// Each strip's destinations, in strip render order: its output and each send slot's target
+    /// (ADR 0072 requirement H1-D). `tail` describes the aux rows and `sink_routes` the output
+    /// paths only, so without these a track rerouted from one bus to another, or to Main, would be
+    /// a Session-only plan, which keeps every edge's tap and line with no change observed.
+    destinations: Vec<(Route, Vec<Option<Route>>)>,
     /// The machine's input paths.
     inputs: Vec<IoPath>,
     /// Each strip's monitored input channels for a named input route, resolved here (control
@@ -881,6 +886,11 @@ impl PlanCompiler {
         }
         desc.sinks = plan_sinks(s, &self.io, self.target.out_channels).sinks;
         desc.sink_routes = rows.iter().filter_map(|&ti| s.tracks.get(ti)).map(|t| sink::sink_routes(t, &desc.sinks)).collect();
+        desc.destinations = rows
+            .iter()
+            .filter_map(|&ti| s.tracks.get(ti))
+            .map(|t| (t.mixer.output.clone(), t.mixer.sends.iter().map(|x| x.as_ref().map(|x| x.target.clone())).collect()))
+            .collect();
         desc.inputs = self.io.paths_of(IoDirection::Input).cloned().collect();
         desc.input_routes = rows.iter().filter_map(|&ti| s.tracks.get(ti)).map(|t| crate::strip::input_route(t, &self.io)).collect();
         for t in rows.iter().filter_map(|&ti| s.tracks.get(ti)).filter(|t| t.kind != TrackKind::Vca) {
