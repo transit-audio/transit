@@ -846,6 +846,8 @@ mod external_typing_tests;
 #[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
+mod heard_player_tests;
+#[cfg(test)]
 mod heard_readers_tests;
 #[cfg(test)]
 mod help_tests;
