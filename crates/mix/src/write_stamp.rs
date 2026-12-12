@@ -108,7 +108,6 @@ impl WriteStamp {
 pub struct WriteStamps {
     rx: rtrb::Consumer<WriteStamp>,
     dropped: Arc<AtomicU64>,
-    stops: Arc<AtomicU64>,
 }
 
 impl WriteStamps {
@@ -124,22 +123,12 @@ impl WriteStamps {
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
-
-    /// The times the engine went from playing to stopped (never reset). Every report of a block
-    /// rendered before such a stop is in the ring once the count shows it.
-    #[must_use]
-    pub fn stops(&self) -> u64 {
-        self.stops.load(Ordering::Acquire)
-    }
 }
 
 /// The producer side, kept by the engine.
 pub(crate) struct StampWriter {
     tx: rtrb::Producer<WriteStamp>,
     dropped: Arc<AtomicU64>,
-    stops: Arc<AtomicU64>,
-    /// The last block rendered was playing (the stop counter's state).
-    counted: bool,
     /// The last block rendered was playing.
     playing: bool,
     /// The step number of the last adopted snapshot.
@@ -156,18 +145,8 @@ impl StampWriter {
     pub(crate) fn new() -> (StampWriter, WriteStamps) {
         let (tx, rx) = rtrb::RingBuffer::new(WRITE_STAMPS);
         let dropped = Arc::new(AtomicU64::new(0));
-        let stops = Arc::new(AtomicU64::new(0));
-        let writer = StampWriter {
-            tx,
-            dropped: Arc::clone(&dropped),
-            stops: Arc::clone(&stops),
-            counted: false,
-            playing: false,
-            serial: 0,
-            due: false,
-            ends: Vec::with_capacity(WRITE_STAMPS),
-        };
-        (writer, WriteStamps { rx, dropped, stops })
+        let writer = StampWriter { tx, dropped: Arc::clone(&dropped), playing: false, serial: 0, due: false, ends: Vec::with_capacity(WRITE_STAMPS) };
+        (writer, WriteStamps { rx, dropped })
     }
 
     /// Audio thread, at adoption: the adopted snapshot's step number. A new nonzero number is due a
@@ -178,15 +157,6 @@ impl StampWriter {
             self.serial = serial;
             self.due = serial != 0;
         }
-    }
-
-    /// Audio thread, after every block of samples (after its report): the first stopped block after
-    /// a playing one counts a stop, released after the playing blocks' reports.
-    pub(crate) fn rendered(&mut self, stopped: bool) {
-        if stopped && self.counted {
-            self.stops.fetch_add(1, Ordering::Release);
-        }
-        self.counted = !stopped;
     }
 
     fn push(&mut self, x: WriteStamp) {

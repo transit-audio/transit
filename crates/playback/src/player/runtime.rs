@@ -333,10 +333,6 @@ impl<T: Copy, R: Copy> RuntimeControl<T, R> {
     pub fn write_stamps_dropped(&self) -> u64 {
         self.control.sessions.bridge.write_stamps_dropped()
     }
-    /// See [`crate::plan_bridge::Control::write_stamp_stops`].
-    pub fn write_stamp_stops(&self) -> u64 {
-        self.control.sessions.bridge.write_stamp_stops()
-    }
     /// See [`crate::plan_bridge::Control::request_render_measurement`].
     pub fn request_render_measurement(&self, identity: u64) -> bool {
         self.control.sessions.bridge.request_render_measurement(identity)

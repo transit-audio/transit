@@ -816,12 +816,6 @@ impl Control {
         self.write_stamps.lock().map_or(0, |r| r.dropped())
     }
 
-    /// The times this engine went from playing to stopped (never reset): once it moves past the
-    /// value read while playing, every write stamp of that play is ready to take (ADR 0058 P.8).
-    pub fn write_stamp_stops(&self) -> u64 {
-        self.write_stamps.lock().map_or(0, |r| r.stops())
-    }
-
     /// The ids of the tracks whose strips a render worker has held past
     /// [`transit_mix::HELD_SECS`] (#213); empty without workers.
     pub fn held_tracks(&self) -> Vec<u64> {

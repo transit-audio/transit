@@ -120,31 +120,3 @@ fn a_jump_and_a_stop_report_where_the_reads_ended() {
     );
     assert!(got.iter().all(|x| !x.lead_in), "offset 0: every read played");
 }
-
-/// P.8 at Stop: the first stopped block after playing counts one stop, after the playing blocks'
-/// reports are in the ring; more stopped blocks, or stopped blocks before any play, count nothing.
-///
-/// Negative control: count every stopped block (the count moves while still stopped).
-#[test]
-fn a_stop_is_counted_once_after_the_playing_blocks_reports() {
-    let (mut w, mut r) = StampWriter::new();
-    let busses = BusTable::default();
-    let s = named(3, &[AutoParam::Volume]);
-    w.rendered(true);
-    assert_eq!(r.stops(), 0, "stopped from the start: no stop");
-    w.adopted(3);
-    w.report(at(&s, &busses, 500, false), std::iter::empty());
-    w.rendered(false);
-    assert_eq!(r.stops(), 0, "playing");
-    w.rendered(true);
-    assert_eq!(r.stops(), 1, "the first stopped block counts the stop");
-    let mut got = Vec::new();
-    r.drain(&mut got);
-    assert_eq!(got.iter().map(|x| (x.serial, x.at)).collect::<Vec<_>>(), vec![(3, 500)], "the playing block's report is in the ring");
-    w.rendered(true);
-    w.rendered(true);
-    assert_eq!(r.stops(), 1, "still stopped");
-    w.rendered(false);
-    w.rendered(true);
-    assert_eq!(r.stops(), 2, "a second stop");
-}

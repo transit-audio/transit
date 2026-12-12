@@ -36,12 +36,6 @@ impl Player {
     pub fn write_stamps_dropped(&self) -> u64 {
         self.owner().ok().map_or(0, |owner| owner.write_stamps_dropped())
     }
-    /// The times the live engine went from playing to stopped, 0 while no runtime is open (a new
-    /// runtime counts from 0). Once it moves past the value read while playing, every write stamp
-    /// of that play is ready for [`Player::take_write_stamps`] (ADR 0058 P.8).
-    pub fn write_stamp_stops(&self) -> u64 {
-        self.owner().ok().map_or(0, |owner| owner.write_stamp_stops())
-    }
     /// Posts a render measurement request (#174; docs/contributing/knowledge/render-graph-measurement.md):
     /// the live engine captures its counters at a later block's entry. False without render
     /// workers, or while a request or response is outstanding. Never waits for the audio side.
