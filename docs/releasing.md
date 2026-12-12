@@ -178,7 +178,9 @@ What is signed, in this order, in the `windows-x86_64` build job of `release.yml
 
 1. `transit.exe` and `audio-bench.exe`, before they go into the MSI and the zip (so both carry the
    signed files). transit ships no DLLs today; the last check below fails the release if an
-   unsigned `.exe` or `.dll` is ever added to the package.
+   unsigned `.exe` or `.dll` is ever added to the package folder the zip is made from. It scans
+   that folder and the MSI file itself; a file placed only inside the MSI must be added to the
+   signing list when it is added to `transit.wxs`.
 2. The MSI.
 
 Every signature is SHA-256 with an RFC 3161 timestamp from `http://timestamp.acs.microsoft.com`
@@ -192,12 +194,12 @@ When signing happens:
 | Run | Windows files |
 |---|---|
 | A tag (`v*`): a release | Signed. Signing is required: a missing setting, a failed login, a failed signature or a failed verification fails the build job, and `publish` needs that job, so nothing is published. |
-| `release.yml` run by hand with **sign** on | Signed, and nothing is published (publishing needs a tag). The full-size rehearsal. |
-| `release.yml` run by hand with **sign** off | Unsigned; the job says so in a notice. |
+| `release.yml` run by hand with **sign** on | Signed, and nothing is published (only a pushed tag publishes, never a manual run). The full-size rehearsal. |
+| `release.yml` run by hand with **sign** off | Unsigned when run from a branch; the job says so in a notice. (Run from a tag it signs, and still publishes nothing.) |
 | CI on pull requests and `main` (`ci.yml`), local builds | Unsigned. They never request a token and never enter the signing environment. |
 
 `publish` writes `transit-<tag>-SHA256SUMS.txt` after every build job has finished, so the
-checksums are of the signed files; the file is attested and uploaded with the rest.
+checksums are of the signed files; the file is submitted for attestation and uploaded with the rest.
 
 #### GitHub configuration
 
