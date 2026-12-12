@@ -19,9 +19,9 @@ fn serve(p: &Player) {
     std::thread::sleep(Duration::from_millis(2));
 }
 
-/// Serves until `ready`. // timing: a stall bound that only ends a hung wait; success requires the
-/// named state.
+/// Serves until `ready`: success requires the named state; the bound only ends a hung wait.
 fn until(p: &Player, what: &str, ready: impl Fn(&Player) -> bool) {
+    // timing: stall-bound the MIDI device thread and ingress worker are real threads the state comes from; 30 s is a give-up
     let deadline = Instant::now() + Duration::from_secs(30);
     while !ready(p) {
         assert!(Instant::now() < deadline, "did not reach: {what}");
