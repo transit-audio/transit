@@ -144,11 +144,11 @@ fn latent_inserts(t: &mut T, track: TrackId) {
     let s = t.app.engine.session_mut();
     s.edit.delay_compensation = true;
     let m = &mut s.track_mut(track).unwrap().mixer;
-    for slot in 0..5 {
+    for slot in m.inserts.iter_mut().take(5) {
         let mut ins = transit_model::Insert::new("compressor");
         ins.params.insert("lookahead".into(), 10.0);
         ins.params.insert("threshold".into(), 0.0);
-        m.inserts[slot] = Some(ins);
+        *slot = Some(ins);
     }
 }
 
