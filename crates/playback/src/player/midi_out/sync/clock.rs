@@ -291,6 +291,16 @@ impl Run {
         self.ends_at_loop_end() && ticks(map, after.origin()) + CLOCK_TICKS as f64 <= ticks(&self.map, before.position_at_frame(event.output_frame))
     }
 
+    /// Whether `event` takes the wrap path for a port configured `config` ([`Self::wrapped_into`]):
+    /// always for a Pattern or Clock-only port; for a Song Position port only once this run's
+    /// crossings are all sent, where the record continues nothing for it (as on main). Read before
+    /// them, the record continues the run as an ordinary continuation does, which faults the port
+    /// visibly (a Stop to its device), as on main: never a silent stop (review of the #804
+    /// correction, B1).
+    fn reports_wrap(&self, event: &AppliedEvent, map: &TempoMap, config: super::PortConfig) -> bool {
+        self.wrapped_into(event, map) && (self.exhausted() || !(config.transport && config.song_position))
+    }
+
     /// What is left of a canceled run: the clocks of its bridge, nothing else ([`Self::into_bridge`]).
     /// It numbers nothing: no run continues from it, and what the runs before it reached passes
     /// through it to the runs behind it ([`PortClock::current`], [`PortClock::promote`]).
@@ -1394,7 +1404,7 @@ impl Sender {
             return;
         }
         let Some(latest) = p.clock.runs.latest() else { return };
-        if latest.wrapped_into(event, map) {
+        if latest.reports_wrap(event, map, p.config) {
             return self.clock_wrapped(i, event, map, now_ns);
         }
         let (anchor, approximate) = match event.host_ns {
@@ -1433,7 +1443,7 @@ impl Sender {
             return;
         }
         let Some(latest) = p.clock.runs.latest() else { return };
-        if latest.wrapped_into(event, map) {
+        if latest.reports_wrap(event, map, p.config) {
             return self.clock_wrapped(i, event, map, now_ns);
         }
         let (anchor, approximate) = match event.host_ns {

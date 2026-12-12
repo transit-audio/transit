@@ -201,6 +201,22 @@ fn cycle_off_read_before_the_laps_last_clock_never_faults_the_port() {
     }
 }
 
+/// The same on a Song Position port: its clock must not stop silently. The correction adds no
+/// positioning policy for such a port, so it keeps main's visible fault: the port faults once and
+/// its device gets a Stop at the fold, and no Clock follows it (the known limit: a fault, not a
+/// repositioning).
+#[test]
+fn a_song_position_port_keeps_its_visible_fault_when_the_wrap_is_reported_before_the_laps_last_clock() {
+    let config = PortConfig { transport: true, song_position: true, clock: true, idle_clock: true, output_delay_ms: 15.0 };
+    let trace = cycle_off(config, 0, 10_000_000);
+    let fold = loop_record(&trace);
+    assert_eq!(trace.counts.faults, 1, "{:?}", trace.counts);
+    let after: Vec<Message> = trace.sent.iter().filter(|s| s.at + 10_000_000 >= fold && s.message != Message::Clock).map(|s| s.message).collect();
+    assert_eq!(after, [Message::Stop], "the fault's Stop, nothing else, from the fold on");
+    let stop = trace.sent.iter().rfind(|s| s.message == Message::Stop).unwrap().at;
+    assert!(!trace.sent.iter().any(|s| s.message == Message::Clock && s.at > stop + 100_000_000), "no running Clock after the fault");
+}
+
 /// A Clock-only port, Cycle off folded into the wrap at Delay -15 ms with a 0.7 ms lead: the clock
 /// runs on as at a Wrap on a Clock-only port (its first crossing after the record, by the
 /// Clock-only rule), never sent late as a constant lateness: every Clock from 100 ms after the
