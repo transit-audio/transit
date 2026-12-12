@@ -96,12 +96,16 @@ fn a_second_plug_in_waits_on_the_same_thread_behind_a_slow_first_and_no_thread_s
 /// H.10: the one thread held past the creation budget. No thread starts; the creations queued
 /// behind it stay queued (not started, not failed); the stuck call names the plug-in; Hide windows
 /// sends no job; once the call returns, the queue runs there in order.
+/// The request timeout is zero, so the held creation is also past it from the start: the slow-load
+/// handover (#82) would move the queue at once, as the takeover at the wedge would later.
 /// Base failure: the wedge starts a fresh thread that takes the queued creations and makes them
-/// while the first is held. Negative control: restore `take_over(.., false)` for a wedged current
-/// thread in `Host::check`: `host_threads()` reads 2 and the queued creations run first.
+/// while the first is held. Negative controls: restore `take_over(.., false)` for a wedged current
+/// thread in `Host::check` (`host_threads()` reads 2 and the queued creations run first), or the
+/// slow-load handover at the request timeout (`take_over(.., true)`): the queued creations run on
+/// the fresh thread ("every call on the one thread" fails).
 #[test]
 fn the_one_thread_held_past_the_creation_budget_keeps_its_queue_and_runs_it_in_order_when_it_returns() {
-    let host = Host::new(Config { timeout: Duration::from_millis(200), creation_timeout: stall::bound(), inline: false, ..Config::default() });
+    let host = Host::new(Config { timeout: Duration::ZERO, creation_timeout: stall::bound(), inline: false, ..Config::default() });
     let order = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::new(Log::default());
     let hold = Hold::new();
@@ -146,7 +150,11 @@ fn the_one_thread_held_past_the_creation_budget_keeps_its_queue_and_runs_it_in_o
     stall::until("the thread going idle after its queue", || jobs_before_idle(&steps, 3).is_some());
     assert_eq!(jobs_before_idle(&steps, 3), Some(3), "the three creations: Hide windows sent no job");
     assert_eq!(host.host_threads(), 1);
-    assert_eq!(host.wedged(), 0, "it answers again");
+    // A zero request timeout can mark a tick for the moment it runs: wait for the thread idle.
+    stall::until("the thread answering again", || {
+        host.check();
+        host.wedged() == 0
+    });
     drop(made);
     assert!(host.shutdown(stall::bound()));
 }
